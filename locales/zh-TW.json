@@ -215,6 +215,8 @@
     "setting.tex_lod_scale_slod3.label": "紋理距離 (超遠 3)",
     "setting.tex_lod_scale_slod4.about": "超遠景模型 4 級紋理細節距離縮放。",
     "setting.tex_lod_scale_slod4.label": "紋理距離 (超遠 4)",
+    "setting.nvapi_cvv.about": "針對已開啟 Resizable BAR / 擴展 BAR1 (> 256 MiB) 但無法使用 D3D12 GPU_UPLOAD 的 NVIDIA 顯卡（如 RTX 20 系，或 Win10 / 舊版 Win11 下的 RTX 30/40/50 系），可選啟用 NVAPI CPU 可寫視訊記憶體 (CVV)。預設關閉，下次啟動生效。",
+    "setting.nvapi_cvv.label": "NVAPI 視訊記憶體直寫 (CVV)",
     "setting.texture_detail.about": "將串流紋理整體降低 1 或 2 級：每降 1 級可節省約四分之三的近景視訊記憶體佔用，適合記憶體吃緊時使用（見 F9 面板 VRAM）。",
     "setting.texture_detail.label": "紋理細節",
     "setting.texture_quality.about": "紋理品質，未發現讀取方。",

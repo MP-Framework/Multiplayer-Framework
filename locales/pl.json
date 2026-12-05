@@ -215,6 +215,8 @@
     "setting.tex_lod_scale_slod3.label": "Zasięg teks., dal. 3",
     "setting.tex_lod_scale_slod4.about": "Skala zasięgu dla bardzo dalekich modeli, poziom 4.",
     "setting.tex_lod_scale_slod4.label": "Zasięg teks., dal. 4",
+    "setting.nvapi_cvv.about": "Opcjonalna pamięć VRAM widoczna dla CPU przez NVIDIA NVAPI dla kart NVIDIA z Resizable BAR / rozszerzonym BAR1 (> 256 MiB) bez D3D12 GPU_UPLOAD (np. RTX 20 Turing lub RTX 30/40/50 na Windows 10 / przed Win11 24H2). Domyślnie wyłączone; działa od następnego uruchomienia.",
+    "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.texture_detail.about": "Tekstury strumieniowane 1 lub 2 poziomy niżej: oszczędza ok. 75% VRAM bliskich tekstur na poziom (zob. F9).",
     "setting.texture_detail.label": "Szczegóły tekstur",
     "setting.texture_quality.about": "Jakość tekstur; brak znalezionego czytelnika.",

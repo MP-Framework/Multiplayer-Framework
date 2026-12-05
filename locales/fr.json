@@ -215,6 +215,8 @@
     "setting.tex_lod_scale_slod3.label": "Dist. tex., loin 3",
     "setting.tex_lod_scale_slod4.about": "Échelle de distance pour modèles très lointains, niv. 4.",
     "setting.tex_lod_scale_slod4.label": "Dist. tex., loin 4",
+    "setting.nvapi_cvv.about": "VRAM visible par le CPU via NVIDIA NVAPI (optionnel) pour les GPU NVIDIA avec Resizable BAR / BAR1 étendu (> 256 Mio) sans D3D12 GPU_UPLOAD (ex. RTX 20 Turing ou RTX 30/40/50 sous Windows 10 / avant Win11 24H2). Désactivé par défaut ; prend effet au prochain démarrage.",
+    "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.texture_detail.about": "Textures streamées 1 ou 2 niveaux plus bas : réduit d'env. 75% la VRAM des textures proches par niveau (voir F9).",
     "setting.texture_detail.label": "Détail des textures",
     "setting.texture_quality.about": "Qualité des textures ; aucun lecteur trouvé.",
