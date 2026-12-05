@@ -81,21 +81,100 @@ fn parse_vk(name: &str) -> Option<u8> {
             return Some(b);
         }
     }
+    if let Some(hex) = s.strip_prefix("0X") {
+        if let Ok(v) = u8::from_str_radix(hex, 16) {
+            return Some(v);
+        }
+    }
     match s.as_str() {
-        "SPACE" => Some(0x20),
-        "SHIFT" | "LSHIFT" => Some(0x10),
-        "CTRL" | "LCTRL" | "CONTROL" => Some(0x11),
-        "ALT" | "LALT" => Some(0x12),
+        "SPACE" | "SPACEBAR" => Some(0x20),
+        "SHIFT" => Some(0x10),
+        "LSHIFT" | "LEFT_SHIFT" | "LEFTSHIFT" => Some(0xA0),
+        "RSHIFT" | "RIGHT_SHIFT" | "RIGHTSHIFT" => Some(0xA1),
+        "CTRL" | "CONTROL" => Some(0x11),
+        "LCTRL" | "LCONTROL" | "LEFT_CTRL" | "LEFTCTRL" => Some(0xA2),
+        "RCTRL" | "RCONTROL" | "RIGHT_CTRL" | "RIGHTCTRL" => Some(0xA3),
+        "ALT" | "MENU" => Some(0x12),
+        "LALT" | "LMENU" | "LEFT_ALT" | "LEFTALT" => Some(0xA4),
+        "RALT" | "RMENU" | "RIGHT_ALT" | "RIGHTALT" => Some(0xA5),
         "TAB" => Some(0x09),
         "ENTER" | "RETURN" => Some(0x0D),
         "ESC" | "ESCAPE" => Some(0x1B),
         "BACKSPACE" | "BACK" => Some(0x08),
-        "UP" => Some(0x26),
-        "DOWN" => Some(0x28),
-        "LEFT" => Some(0x25),
-        "RIGHT" => Some(0x27),
+        "UP" | "ARROW_UP" => Some(0x26),
+        "DOWN" | "ARROW_DOWN" => Some(0x28),
+        "LEFT" | "ARROW_LEFT" => Some(0x25),
+        "RIGHT" | "ARROW_RIGHT" => Some(0x27),
         "CAPSLOCK" | "CAPS" => Some(0x14),
+        "INSERT" | "INS" => Some(0x2D),
+        "DELETE" | "DEL" => Some(0x2E),
+        "HOME" => Some(0x24),
+        "END" => Some(0x23),
+        "PAGEUP" | "PGUP" => Some(0x21),
+        "PAGEDOWN" | "PGDN" => Some(0x22),
+        "F1" => Some(0x70),
+        "F2" => Some(0x71),
+        "F3" => Some(0x72),
+        "F4" => Some(0x73),
+        "F5" => Some(0x74),
+        "F6" => Some(0x75),
+        "F7" => Some(0x76),
+        "F8" => Some(0x77),
+        "F9" => Some(0x78),
+        "F10" => Some(0x79),
+        "F11" => Some(0x7A),
+        "F12" => Some(0x7B),
+        "NUM0" | "NUMPAD0" => Some(0x60),
+        "NUM1" | "NUMPAD1" => Some(0x61),
+        "NUM2" | "NUMPAD2" => Some(0x62),
+        "NUM3" | "NUMPAD3" => Some(0x63),
+        "NUM4" | "NUMPAD4" => Some(0x64),
+        "NUM5" | "NUMPAD5" => Some(0x65),
+        "NUM6" | "NUMPAD6" => Some(0x66),
+        "NUM7" | "NUMPAD7" => Some(0x67),
+        "NUM8" | "NUMPAD8" => Some(0x68),
+        "NUM9" | "NUMPAD9" => Some(0x69),
+        "MINUS" | "-" => Some(0xBD),
+        "EQUALS" | "PLUS" | "=" => Some(0xBB),
+        "COMMA" | "," => Some(0xBC),
+        "PERIOD" | "DOT" | "." => Some(0xBE),
+        "SLASH" | "/" => Some(0xBF),
+        "SEMICOLON" | ";" => Some(0xBA),
+        "LBRACKET" | "[" => Some(0xDB),
+        "RBRACKET" | "]" => Some(0xDD),
+        "BACKSLASH" | "\\" => Some(0xDC),
+        "GRAVE" | "TILDE" | "`" => Some(0xC0),
+        "QUOTE" | "'" => Some(0xDE),
         _ => None,
+    }
+}
+
+fn parse_ini_text(text: &str) -> HashMap<String, String> {
+    let mut custom = HashMap::new();
+    for line in text.trim_start_matches('\u{FEFF}').lines() {
+        let t = line.split([';', '#']).next().unwrap_or("").trim();
+        if t.is_empty() || t.starts_with('[') {
+            continue;
+        }
+        if let Some((k, v)) = t.split_once('=') {
+            let key = k.trim().trim_start_matches('\u{FEFF}').to_ascii_lowercase();
+            let val = v.trim().to_owned();
+            if !key.is_empty() && !val.is_empty() {
+                custom.insert(key, val);
+            }
+        }
+    }
+    custom
+}
+
+fn key_held(keys: &[KeyState], vk: u8) -> bool {
+    // `gameinput::host::keys()` intentionally omits generic VK_SHIFT/CONTROL/MENU
+    // (0x10..=0x12) and reports left/right virtual keys (0xA0..=0xA5) instead.
+    match vk {
+        0x10 => keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1)),
+        0x11 => keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)),
+        0x12 => keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5)),
+        _ => keys.iter().any(|k| k.virtual_key == vk),
     }
 }
 
@@ -119,27 +198,43 @@ fn load_config() -> &'static Bindings {
             .map_or(true, |v| v.trim() != "0");
 
         let mut custom: HashMap<String, String> = HashMap::new();
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(explicit) = std::env::var("LARP_CONTROLS_INI") {
+            let trimmed = explicit.trim();
+            if !trimmed.is_empty() {
+                candidates.push(std::path::PathBuf::from(trimmed));
+            }
+        }
         if let Ok(exe) = std::env::current_exe() {
-            let candidates = [
-                exe.parent().and_then(|p| p.parent()).map(|r| r.join("controls.ini")),
-                exe.parent().map(|p| p.join("controls.ini")),
-            ];
-            for path in candidates.into_iter().flatten() {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    tracing::info!(path = %path.display(), "loaded custom controls.ini");
-                    for line in text.lines() {
-                        let t = line.split([';', '#']).next().unwrap_or("").trim();
-                        if let Some((k, v)) = t.split_once('=') {
-                            custom.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
-                        }
-                    }
-                    break;
-                }
+            if let Some(root) = exe.parent().and_then(|p| p.parent()) {
+                candidates.push(root.join("controls.ini"));
+                candidates.push(root.join("data").join("7952987A").join("controls.ini"));
+            }
+            if let Some(bin) = exe.parent() {
+                candidates.push(bin.join("controls.ini"));
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("controls.ini"));
+        }
+        for path in candidates {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                custom = parse_ini_text(&text);
+                tracing::info!(
+                    path = %path.display(),
+                    entries = custom.len(),
+                    "loaded custom controls.ini"
+                );
+                break;
             }
         }
 
-        if let Some(v) = custom.get("sensitivity").and_then(|s| s.parse::<f32>().ok()) {
-            if v.is_finite() && v > 0.05 {
+        if let Some(v) = custom
+            .get("sensitivity")
+            .or_else(|| custom.get("mouse_sensitivity"))
+            .and_then(|s| s.parse::<f32>().ok())
+        {
+            if v.is_finite() && v >= 0.01 {
                 sens = v;
             }
         }
@@ -459,7 +554,7 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
-        if keys.iter().any(|k| k.virtual_key == vk) {
+        if key_held(keys, vk) {
             1.0
         } else {
             0.0
@@ -499,7 +594,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
-    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.05);
+    let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.01);
     let (mut rx, mut ry) = smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed));
 
     // If vehicle auto-center is disabled, keep tiny deadzone-breaking nudge only when moving
@@ -523,5 +618,47 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         left_y: on(cfg.move_up) - on(cfg.move_down),
         right_x: rx,
         right_y: ry,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ks(vk: u8) -> KeyState {
+        KeyState {
+            virtual_key: vk,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ini_parses_with_utf8_bom_comments_and_sections() {
+        let raw = "\u{FEFF}sensitivity = 2.5 ; fast\r\n[Controls]\r\njump = E # remap jump\r\nsprint = LSHIFT\r\n";
+        let map = parse_ini_text(raw);
+        assert_eq!(map.get("sensitivity").map(String::as_str), Some("2.5"));
+        assert_eq!(map.get("jump").map(String::as_str), Some("E"));
+        assert_eq!(map.get("sprint").map(String::as_str), Some("LSHIFT"));
+    }
+
+    #[test]
+    fn modifier_vks_match_left_and_right_host_keys() {
+        // Host reports VK_LSHIFT (0xA0), VK_RCONTROL (0xA3), VK_LMENU (0xA4)
+        let keys = [ks(0xA0), ks(0xA3), ks(0xA4)];
+        assert!(key_held(&keys, 0x10), "generic SHIFT must match VK_LSHIFT");
+        assert!(key_held(&keys, 0xA0), "explicit LSHIFT must match VK_LSHIFT");
+        assert!(!key_held(&keys, 0xA1), "explicit RSHIFT must not match VK_LSHIFT");
+        assert!(key_held(&keys, 0x11), "generic CTRL must match VK_RCONTROL");
+        assert!(key_held(&keys, 0x12), "generic ALT must match VK_LMENU");
+    }
+
+    #[test]
+    fn parse_vk_supports_extended_keys() {
+        assert_eq!(parse_vk("SHIFT"), Some(0x10));
+        assert_eq!(parse_vk("LSHIFT"), Some(0xA0));
+        assert_eq!(parse_vk("RCTRL"), Some(0xA3));
+        assert_eq!(parse_vk("F5"), Some(0x74));
+        assert_eq!(parse_vk("NUM0"), Some(0x60));
+        assert_eq!(parse_vk("0x45"), Some(0x45));
     }
 }

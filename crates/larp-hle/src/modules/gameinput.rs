@@ -209,7 +209,7 @@ trait Source: Send {
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
-    if mouse::controls_mode() == mouse::ControlsMode::Mnk || mouse::mouse_captured() {
+    if mouse::mnk_enabled() {
         return mouse::mnk_pad(keys);
     }
     let on = |vk: u8| {
