@@ -9,8 +9,9 @@
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::time::Instant;
 
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
@@ -253,6 +254,11 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
             MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             RAW_DX.store(0, Ordering::Relaxed);
             RAW_DY.store(0, Ordering::Relaxed);
+            if let Ok(mut f) = LOOK_FILTER.lock() {
+                f.vx = 0.0;
+                f.vy = 0.0;
+                f.last = None;
+            }
             tracing::debug!("mouse: released");
         }
     }
@@ -388,8 +394,69 @@ pub fn handle_window_message(
     }
 }
 
+struct LookFilter {
+    vx: f32,
+    vy: f32,
+    last: Option<Instant>,
+}
+
+static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
+    vx: 0.0,
+    vy: 0.0,
+    last: None,
+});
+
+/// Converts raw mouse counts accumulated since the last 250 Hz poll into a smooth,
+/// polling-rate-independent right-stick vector. Filtering velocity with a ~20 ms time
+/// constant eliminates beat-frequency judder between the 4 ms poll loop and 30–60 Hz
+/// game reads (Issue #11).
+fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
+    let now = Instant::now();
+    let (vx, vy) = {
+        let mut f = LOOK_FILTER.lock().unwrap_or_else(|e| e.into_inner());
+        let dt = f
+            .last
+            .replace(now)
+            .map(|t| now.duration_since(t).as_secs_f32())
+            .unwrap_or(0.004)
+            .clamp(0.001, 0.05);
+        // Instantaneous velocity in counts/sec
+        let inst_vx = dx / dt;
+        let inst_vy = dy / dt;
+        // Exponential smoothing (~20 ms tau while moving, faster ~12 ms decay when stopped)
+        let tau = if dx != 0.0 || dy != 0.0 { 0.020 } else { 0.012 };
+        let alpha = 1.0 - (-dt / tau).exp();
+        f.vx += (inst_vx - f.vx) * alpha;
+        f.vy += (inst_vy - f.vy) * alpha;
+        if f.vx.abs() < 1.0 {
+            f.vx = 0.0;
+        }
+        if f.vy.abs() < 1.0 {
+            f.vy = 0.0;
+        }
+        (f.vx, f.vy)
+    };
+
+    // Map counts/sec to [-1, 1]: ~2200 counts/sec at sens 1.0 hits full stick deflection,
+    // with a gentle power curve + small deadzone-clear floor so slow aiming feels linear.
+    let norm = (sens / 2200.0).max(1e-5);
+    let shape = |v: f32| -> f32 {
+        let mag = (v.abs() * norm).min(1.0);
+        if mag < 0.004 {
+            return 0.0;
+        }
+        let curved = 0.08 + 0.92 * mag.powf(0.85);
+        curved.min(1.0).copysign(v)
+    };
+
+    let rx = shape(vx);
+    let y_sign = if invert_y { 1.0 } else { -1.0 };
+    let ry = shape(vy * y_sign);
+    (rx, ry)
+}
+
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
-pub fn mnk_pad(keys: &[KeyState]) -> PadState {
+pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
         if keys.iter().any(|k| k.virtual_key == vk) {
@@ -433,11 +500,7 @@ pub fn mnk_pad(keys: &[KeyState]) -> PadState {
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
     let sens = f32::from_bits(SENS_BITS.load(Ordering::Relaxed)).max(0.05);
-    // Smooth scaling from raw mouse counts per 4 ms poll to [-1, 1] stick deflection
-    let scale = 0.045 * sens;
-    let mut rx = (dx * scale).clamp(-1.0, 1.0);
-    let y_sign = if INVERT_Y.load(Ordering::Relaxed) { 1.0 } else { -1.0 };
-    let mut ry = (dy * scale * y_sign).clamp(-1.0, 1.0);
+    let (mut rx, mut ry) = smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed));
 
     // If vehicle auto-center is disabled, keep tiny deadzone-breaking nudge only when moving
     if !VEHICLE_AUTO_CENTER.load(Ordering::Relaxed) && rx.abs() < 0.02 && ry.abs() < 0.02 {
