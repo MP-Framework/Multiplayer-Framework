@@ -647,7 +647,15 @@ impl Hub {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
-            let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
+            let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
+            let held_by_trainer = menu_share::exchange(all_buttons);
+            if held_by_trainer != 0 {
+                for pad in pads.iter_mut().flatten() {
+                    pad.buttons &= !held_by_trainer;
+                }
+            }
             let typed = Instant::now();
             let keys = source.keys();
             stats::poll_host(wait, typed.elapsed());
@@ -1565,4 +1573,77 @@ mod host {
         }
     }
 
+}
+
+/// `LARP_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
+/// (the Z-ROX trainer). We publish the host pads' buttons there, and while the menu says it is
+/// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
+/// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
+/// ends the hold within a second. Without the switch no page is mapped and nothing changes.
+///
+/// Ported from Darner / Zettrox's `cgbj-controller-hold.patch` (Z-ROX), GPL-3.0.
+mod menu_share {
+    use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// "ZROX" in the address, 64 KiB aligned; the menu looks for the page here.
+    pub const ADDRESS: usize = 0x5A52_4F58_0000;
+    const MAGIC: u32 = 0x5A52_4F58;
+    const MENU_BUTTONS: u32 = UP | DOWN | LEFT | RIGHT | A | B | LEFT_SHOULDER | RIGHT_SHOULDER;
+
+    #[repr(C)]
+    struct Page {
+        magic: AtomicU32,
+        version: AtomicU32,
+        buttons: AtomicU32,
+        menu_open: AtomicU32,
+        heartbeat: AtomicU32,
+    }
+
+    static PAGE: LazyLock<Option<&'static Page>> =
+        LazyLock::new(|| if super::super::trainer() { map() } else { None });
+    static BEAT: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
+
+    #[cfg(windows)]
+    fn map() -> Option<&'static Page> {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        // SAFETY: a fresh committed page at a fixed address, or null if it is taken.
+        let at = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if at as usize != ADDRESS {
+            tracing::info!("trainer menu page not mapped (address taken)");
+            return None;
+        }
+        // SAFETY: committed, zeroed, ours for the process' life; only atomics live there.
+        let page = unsafe { &*(at as *const Page) };
+        page.version.store(1, Ordering::Relaxed);
+        page.magic.store(MAGIC, Ordering::Release);
+        tracing::info!("trainer menu page mapped (LARP_TRAINER=1)");
+        Some(page)
+    }
+
+    #[cfg(not(windows))]
+    fn map() -> Option<&'static Page> {
+        None
+    }
+
+    /// Publishes the host pads' `buttons`; returns the buttons to hold back from the title.
+    pub fn exchange(buttons: u32) -> u32 {
+        let Some(page) = *PAGE else { return 0 };
+        page.buttons.store(buttons, Ordering::Release);
+        if page.menu_open.load(Ordering::Acquire) != 1 {
+            return 0;
+        }
+        let beat = page.heartbeat.load(Ordering::Acquire);
+        let mut last = BEAT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if last.0 != beat || last.1.is_none() {
+            *last = (beat, Some(now));
+        }
+        if last.1.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+            return 0;
+        }
+        MENU_BUTTONS
+    }
 }

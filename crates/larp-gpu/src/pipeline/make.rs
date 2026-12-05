@@ -117,6 +117,14 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
+        if let Some(why) = left_out(&self.shaders) {
+            tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
+            let _ = self.made.set(None);
+            let (lock, done) = &DONE;
+            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+            done.notify_all();
+            return;
+        }
         let host = || match &self.base {
             None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
             Some(base) => {
@@ -1250,4 +1258,42 @@ fn say_drained() {
             "host pipelines: all made"
         );
     }
+}
+
+/// Breakable-glass alpha prepass pixel shader that crashes AMD's `amdxc64`
+/// shader compiler on RX 9060 XT / 9070 XT (RDNA 3/4). Skipped automatically
+/// on AMD GPUs unless `LARP_AMD_GLASS_PREPASS=1`.
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+/// Shader hashes whose pipelines are skipped via `LARP_LEAVE_OUT=<hash>[,...]`.
+fn leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| {
+        std::env::var("LARP_LEAVE_OUT")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_ascii_lowercase())
+            .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .collect()
+    })
+}
+
+fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    if *KEEP.get_or_init(|| std::env::var_os("LARP_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    static IS_AMD: OnceLock<bool> = OnceLock::new();
+    let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
+    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+}
+
+fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
+        return Some("named in LARP_LEAVE_OUT");
+    }
+    if amd_glass_left_out(shaders) {
+        return Some("AMD amdxc64 breakable-glass prepass crash workaround (LARP_AMD_GLASS_PREPASS=1 keeps it)");
+    }
+    None
 }

@@ -120,28 +120,33 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad):
-    // enabled automatically when a PlayStation pad is connected or LARP_PROMPTS=playstation
-    // (set LARP_PROMPTS=xbox to keep Xbox prompts).
+    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
+    // and PC Keyboard key-cap prompts:
+    //   LARP_PROMPTS=auto (default): PlayStation prompts if a DualSense/DS4 pad is connected
+    //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
+    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
+    //   LARP_PROMPTS=xbox: keep stock Xbox prompts
     {
         let prompts_env = std::env::var("LARP_PROMPTS").ok();
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
-        let want_ps = match env_lc.as_deref() {
-            Some("xbox") => false,
-            Some("playstation" | "ps" | "dualsense") => true,
-            _ => larp_hle::modules::gameinput::playstation_pad_present(),
+        let style = match env_lc.as_deref() {
+            Some("xbox") => None,
+            Some("playstation" | "ps" | "dualsense") => Some(larp_game::prompts::Style::PlayStation),
+            Some("keys" | "keycaps" | "keyboard" | "kb") => Some(larp_game::prompts::Style::KeyCaps),
+            _ if larp_hle::modules::gameinput::playstation_pad_present() => {
+                Some(larp_game::prompts::Style::PlayStation)
+            }
+            _ => None,
         };
-        if want_ps {
+        if let Some(style) = style {
+            let label = match style {
+                larp_game::prompts::Style::PlayStation => "PlayStation symbols",
+                larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
+            };
             if let Some(b) = build {
-                match unsafe {
-                    larp_game::prompts::hook::install(
-                        &image,
-                        b.key_prompts,
-                        larp_game::prompts::Style::PlayStation,
-                    )
-                } {
-                    Ok(()) => println!("prompts        PlayStation symbols: hook placed"),
-                    Err(refused) => println!("prompts        PlayStation symbols: {refused}"),
+                match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
+                    Ok(()) => println!("prompts        {label}: hook placed"),
+                    Err(refused) => println!("prompts        {label}: {refused}"),
                 }
             }
         }
