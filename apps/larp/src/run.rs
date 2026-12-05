@@ -24,7 +24,8 @@ pub fn run(
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = larp_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
-    match larp_game::identify(&hash) {
+    let build = larp_game::identify(&hash);
+    match build {
         Some(build) => println!("build          {} ({hash})", build.label),
         None => println!("build          unknown ({hash})"),
     }
@@ -118,6 +119,33 @@ pub fn run(
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());
+    }
+    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad):
+    // enabled automatically when a PlayStation pad is connected or LARP_PROMPTS=playstation
+    // (set LARP_PROMPTS=xbox to keep Xbox prompts).
+    {
+        let prompts_env = std::env::var("LARP_PROMPTS").ok();
+        let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
+        let want_ps = match env_lc.as_deref() {
+            Some("xbox") => false,
+            Some("playstation" | "ps" | "dualsense") => true,
+            _ => larp_hle::modules::gameinput::playstation_pad_present(),
+        };
+        if want_ps {
+            if let Some(b) = build {
+                match unsafe {
+                    larp_game::prompts::hook::install(
+                        &image,
+                        b.key_prompts,
+                        larp_game::prompts::Style::PlayStation,
+                    )
+                } {
+                    Ok(()) => println!("prompts        PlayStation symbols: hook placed"),
+                    Err(refused) => println!("prompts        PlayStation symbols: {refused}"),
+                }
+            }
+        }
+        larp_hle::modules::gameinput::install_dualsense_triggers();
     }
     // Which processors title threads run on, before anything starts one.
     larp_hle::modules::placement::start();

@@ -24,9 +24,20 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod playstation;
 mod script;
 mod sdl;
 mod stats;
+
+/// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
+pub fn playstation_pad_present() -> bool {
+    playstation::present()
+}
+
+/// Installs the DualSense adaptive-trigger hook when `LARP_DS_TRIGGERS=1` is set.
+pub fn install_dualsense_triggers() {
+    playstation::install_hook();
+}
 
 /// The documented errors.
 pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
@@ -398,7 +409,11 @@ impl Device {
             root_id: id,
             supported_input: kind(index),
             // Low and high frequency.
-            rumble_motors: if index < PADS { 0x3 } else { 0 },
+            rumble_motors: if index < PADS {
+                if playstation::enabled() { 0xF } else { 0x3 }
+            } else {
+                0
+            },
             ..Default::default()
         };
         Device {
@@ -1185,12 +1200,15 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
         // SAFETY: checked non-null; four motor levels.
         unsafe { *params }
     };
+    if playstation::enabled() {
+        playstation::set_levels(left_trigger, right_trigger);
+    }
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
@@ -1428,9 +1446,13 @@ mod host {
         BUTTONS.iter().filter(|(_, bit)| buttons & bit != 0).fold(0, |all, (host, _)| all | host)
     }
 
+    /// Native PlayStation HID pad IDs currently assigned to each slot.
+    static PS_SLOT_IDS: [AtomicU64; PADS] = [const { AtomicU64::new(u64::MAX) }; PADS];
+
     #[derive(Default)]
     pub(super) struct Host {
         packets: Packets,
+        ps_cache: Vec<(u64, PadState)>,
     }
 
     impl Source for Host {
@@ -1448,25 +1470,41 @@ mod host {
                     }
                 });
             });
-            if !CONNECTED[slot].load(Ordering::Relaxed) {
-                return None;
+            if slot == 0 {
+                self.ps_cache = if super::playstation::mode() == super::playstation::Mode::Off {
+                    Vec::new()
+                } else {
+                    super::playstation::pads()
+                };
             }
-            let mut state = XINPUT_STATE::default();
-            let asked = Instant::now();
-            // SAFETY: room for the state.
-            let failed = unsafe { XInputGetState(slot as u32, &mut state) } != 0;
-            stats::get_state(asked.elapsed(), !failed);
-            if failed {
+            if CONNECTED[slot].load(Ordering::Relaxed) {
+                let mut state = XINPUT_STATE::default();
+                let asked = Instant::now();
+                // SAFETY: room for the state.
+                let failed = unsafe { XInputGetState(slot as u32, &mut state) } != 0;
+                stats::get_state(asked.elapsed(), !failed);
+                if !failed {
+                    PS_SLOT_IDS[slot].store(u64::MAX, Ordering::Relaxed);
+                    let down = u32::from(state.Gamepad.wButtons)
+                        | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
+                        | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
+                    let pad = convert(&state.Gamepad);
+                    self.packets.read(slot, state.dwPacketNumber, down, &pad);
+                    return Some(pad);
+                }
                 CONNECTED[slot].store(false, Ordering::Relaxed);
                 self.packets.gone(slot);
-                return None;
             }
-            let down = u32::from(state.Gamepad.wButtons)
-                | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
-                | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
-            let pad = convert(&state.Gamepad);
-            self.packets.read(slot, state.dwPacketNumber, down, &pad);
-            Some(pad)
+            // Fall back to native PlayStation HID pads (DualSense / DualShock 4) in empty slots.
+            let empty_before = (0..slot)
+                .filter(|&i| !CONNECTED[i].load(Ordering::Relaxed))
+                .count();
+            if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
+                PS_SLOT_IDS[slot].store(ps_id, Ordering::Relaxed);
+                return Some(ps_pad);
+            }
+            PS_SLOT_IDS[slot].store(u64::MAX, Ordering::Relaxed);
+            None
         }
 
         fn keys(&mut self) -> Vec<KeyState> {
@@ -1475,6 +1513,11 @@ mod host {
 
         fn rumbler(&self) -> Rumbler {
             Box::new(|slot, low, high| {
+                let ps_id = PS_SLOT_IDS[slot].load(Ordering::Relaxed);
+                if ps_id != u64::MAX {
+                    super::playstation::rumble(ps_id, low, high);
+                    return;
+                }
                 let speeds = XINPUT_VIBRATION {
                     wLeftMotorSpeed: low,
                     wRightMotorSpeed: high,
