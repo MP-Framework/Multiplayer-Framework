@@ -61,6 +61,8 @@ Features ported from **Darner** (GPL-3.0-or-later) and community patches into `l
   - Adjust picture brightness from `-2.0` to `+2.0` EV live in the `F10` overlay menu or via `settings.ini` / `LARP_EXPOSURE`, without restarting.
 - **HDR10 Output (`LARP_HDR=1`)**:
   - Queries Windows HDR display luminance via `IDXGIOutput6` and presents in `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`. Optional overrides: `LARP_HDR_MAX_NITS` and `LARP_HDR_PAPER_WHITE` (80–500 nits, default 150).
+- **Multi-Language Support (`LARP_LANGUAGE` / `--lang` / `F10` Menu)**:
+  - Bundled translations for English (`en`), German (`de`), French (`fr`), Polish (`pl`), Turkish (`tr`), Simplified Chinese (`zh-CN`), and Traditional Chinese (`zh-TW`) with automatic OS language detection, Unicode/CJK overlay rendering, and live switching from the `F10` settings menu.
 
 ---
 
