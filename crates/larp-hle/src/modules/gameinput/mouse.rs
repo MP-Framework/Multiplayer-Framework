@@ -253,45 +253,74 @@ fn load_config() -> &'static Bindings {
         WHEEL_INVERT.store(wheel_inv, Ordering::Relaxed);
         VEHICLE_AUTO_CENTER.store(auto_center, Ordering::Relaxed);
 
-        let key_for = |name: &str, default: u8| -> u8 {
-            custom.get(name).and_then(|s| parse_vk(s)).unwrap_or(default)
+        let key_for = |names: &[&str], default: u8| -> Vec<u8> {
+            for &name in names {
+                if let Some(raw) = custom.get(name) {
+                    let parsed: Vec<u8> = raw
+                        .split(',')
+                        .filter_map(|part| parse_vk(part.trim()))
+                        .collect();
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+            vec![default]
         };
 
-        // Natural PC GTA keybinds (works alongside mouse look & triggers)
-        let buttons = vec![
-            (key_for("menu", 0x1B), MENU),              // Escape -> Start/Pause
-            (key_for("pause", b'P'), MENU),             // P -> Pause
-            (key_for("view", b'V'), VIEW),              // V -> Camera / View
-            (key_for("map", b'M'), MENU),               // M -> Menu
-            (key_for("sprint", 0x10), A),               // Shift -> A (Sprint / Handbrake)
-            (key_for("confirm", 0x0D), A),              // Enter -> A
-            (key_for("jump", 0x20), X),                 // Space -> X (Jump / Handbrake)
-            (key_for("reload", b'R'), B),               // R -> B (Reload / Back)
-            (key_for("cancel", 0x08), B),               // Backspace -> B
-            (key_for("enter_vehicle", b'F'), Y),        // F -> Y (Enter/Exit vehicle)
-            (key_for("interact", b'E'), RIGHT),         // E -> D-pad Right (Interact)
-            (key_for("weapon_wheel", 0x09), LEFT_SHOULDER), // Tab -> LB (Weapon Wheel)
-            (key_for("cover", b'Q'), RIGHT_SHOULDER),   // Q -> RB (Cover)
-            (key_for("crouch", 0x11), LEFT_STICK),      // Ctrl -> L3 (Crouch/Stealth)
-            (key_for("look_behind", b'C'), RIGHT_STICK),// C -> R3 (Look Behind)
-            (key_for("dpad_up", 0x26), UP),
-            (key_for("dpad_down", 0x28), DOWN),
-            (key_for("dpad_left", 0x25), LEFT),
-            (key_for("dpad_right", 0x27), RIGHT),
-            (b'1', UP),                                 // Phone / D-pad Up
-            (b'2', DOWN),                               // Character wheel / D-pad Down
-            (b'3', LEFT),                               // D-pad Left
-            (b'4', RIGHT),                              // D-pad Right
-        ];
+        // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
+        // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
+        // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
+        let mut buttons: Vec<(u8, u32)> = Vec::new();
+        let mut push_bind = |names: &[&str], default: u8, bit: u32| {
+            for vk in key_for(names, default) {
+                buttons.push((vk, bit));
+            }
+        };
+        push_bind(&["menu", "start"], 0x1B, MENU);
+        push_bind(&["pause"], b'P', MENU);
+        push_bind(&["view", "back", "select"], b'V', VIEW);
+        push_bind(&["map"], b'M', MENU);
+        push_bind(&["a", "sprint"], 0x10, A);
+        push_bind(&["confirm"], 0x0D, A);
+        push_bind(&["x", "jump"], 0x20, X);
+        push_bind(&["b", "reload"], b'R', B);
+        push_bind(&["cancel"], 0x08, B);
+        push_bind(&["y", "enter_vehicle"], b'F', Y);
+        push_bind(&["interact"], b'E', RIGHT);
+        push_bind(&["lb", "weapon_wheel"], 0x09, LEFT_SHOULDER);
+        push_bind(&["rb", "cover"], b'Q', RIGHT_SHOULDER);
+        push_bind(&["ls", "crouch"], 0x11, LEFT_STICK);
+        push_bind(&["rs", "look_behind"], b'C', RIGHT_STICK);
+        push_bind(&["dpadup", "dpad_up"], 0x26, UP);
+        push_bind(&["dpaddown", "dpad_down"], 0x28, DOWN);
+        push_bind(&["dpadleft", "dpad_left"], 0x25, LEFT);
+        push_bind(&["dpadright", "dpad_right"], 0x27, RIGHT);
+        buttons.push((b'1', UP));
+        buttons.push((b'2', DOWN));
+        buttons.push((b'3', LEFT));
+        buttons.push((b'4', RIGHT));
+
+        let single_key = |names: &[&str], default: u8| -> u8 {
+            key_for(names, default).into_iter().next().unwrap_or(default)
+        };
+
+        tracing::info!(
+            sensitivity = sens,
+            invert_y,
+            wheel_invert = wheel_inv,
+            binds = buttons.len(),
+            "mouse & keyboard config ready"
+        );
 
         Bindings {
             buttons,
-            left_trigger_vk: key_for("aim_key", b'Z'),
-            right_trigger_vk: key_for("shoot_key", b'X'),
-            move_up: key_for("move_up", b'W'),
-            move_down: key_for("move_down", b'S'),
-            move_left: key_for("move_left", b'A'),
-            move_right: key_for("move_right", b'D'),
+            left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
+            right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
+            move_up: single_key(&["moveup", "move_up"], b'W'),
+            move_down: single_key(&["movedown", "move_down"], b'S'),
+            move_left: single_key(&["moveleft", "move_left"], b'A'),
+            move_right: single_key(&["moveright", "move_right"], b'D'),
         }
     })
 }
@@ -353,6 +382,7 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
                 f.vx = 0.0;
                 f.vy = 0.0;
                 f.last = None;
+                f.last_motion = None;
             }
             tracing::debug!("mouse: released");
         }
@@ -493,18 +523,20 @@ struct LookFilter {
     vx: f32,
     vy: f32,
     last: Option<Instant>,
+    last_motion: Option<Instant>,
 }
 
 static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
     vx: 0.0,
     vy: 0.0,
     last: None,
+    last_motion: None,
 });
 
-/// Converts raw mouse counts accumulated since the last 250 Hz poll into a smooth,
-/// polling-rate-independent right-stick vector. Filtering velocity with a ~20 ms time
-/// constant eliminates beat-frequency judder between the 4 ms poll loop and 30–60 Hz
-/// game reads (Issue #11).
+/// Converts raw mouse counts into a responsive right-stick vector using Darner's
+/// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
+/// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
+/// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
 fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
     let now = Instant::now();
     let (vx, vy) = {
@@ -515,39 +547,36 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
             .map(|t| now.duration_since(t).as_secs_f32())
             .unwrap_or(0.004)
             .clamp(0.001, 0.05);
-        // Instantaneous velocity in counts/sec
-        let inst_vx = dx / dt;
-        let inst_vy = dy / dt;
-        // Exponential smoothing (~20 ms tau while moving, faster ~12 ms decay when stopped)
-        let tau = if dx != 0.0 || dy != 0.0 { 0.020 } else { 0.012 };
-        let alpha = 1.0 - (-dt / tau).exp();
-        f.vx += (inst_vx - f.vx) * alpha;
-        f.vy += (inst_vy - f.vy) * alpha;
-        if f.vx.abs() < 1.0 {
+        if dx != 0.0 || dy != 0.0 {
+            f.last_motion = Some(now);
+        }
+        if f.last_motion
+            .is_none_or(|t| now.duration_since(t).as_millis() >= 40)
+        {
             f.vx = 0.0;
-        }
-        if f.vy.abs() < 1.0 {
             f.vy = 0.0;
+            return (0.0, 0.0);
         }
+        // Exponential smoothing (~20 ms tau, matching Darner's mnk.rs)
+        let weight = 1.0 - (-dt / 0.020).exp();
+        // Scale so `sensitivity = 1.0` maps ~800 counts/sec to full stick deflection
+        // (responsive PC-like feel; scales linearly with `sensitivity` in controls.ini).
+        let scale = sens * 0.00125 / dt;
+        let y_sign = if invert_y { 1.0 } else { -1.0 };
+        let target_x = dx * scale;
+        let target_y = dy * y_sign * scale;
+        f.vx += weight * (target_x - f.vx);
+        f.vy += weight * (target_y - f.vy);
         (f.vx, f.vy)
     };
 
-    // Map counts/sec to [-1, 1]: ~2200 counts/sec at sens 1.0 hits full stick deflection,
-    // with a gentle power curve + small deadzone-clear floor so slow aiming feels linear.
-    let norm = (sens / 2200.0).max(1e-5);
-    let shape = |v: f32| -> f32 {
-        let mag = (v.abs() * norm).min(1.0);
-        if mag < 0.004 {
-            return 0.0;
-        }
-        let curved = 0.08 + 0.92 * mag.powf(0.85);
-        curved.min(1.0).copysign(v)
-    };
-
-    let rx = shape(vx);
-    let y_sign = if invert_y { 1.0 } else { -1.0 };
-    let ry = shape(vy * y_sign);
-    (rx, ry)
+    let length = vx.hypot(vy);
+    if length <= 0.001 {
+        return (0.0, 0.0);
+    }
+    // Darner radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
+    let gain = (0.24 + 0.76 * length.min(1.0)) / length;
+    ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
 }
 
 /// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
