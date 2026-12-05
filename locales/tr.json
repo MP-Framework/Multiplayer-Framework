@@ -215,6 +215,8 @@
     "setting.tex_lod_scale_slod3.label": "Doku mes., uzak 3",
     "setting.tex_lod_scale_slod4.about": "Çok uzak modeller için doku mesafesi ölçeği, seviye 4.",
     "setting.tex_lod_scale_slod4.label": "Doku mes., uzak 4",
+    "setting.nvapi_cvv.about": "D3D12 GPU_UPLOAD bulunmayan ancak Resizable BAR / genişletilmiş BAR1 (> 256 MiB) sahibi NVIDIA GPU'lar (ör. RTX 20 Turing veya Windows 10 / 24H2 öncesi Win11'de RTX 30/40/50) için isteğe bağlı NVAPI CPU-görünür VRAM. Varsayılan kapalı; sonraki başlatmada geçerlidir.",
+    "setting.nvapi_cvv.label": "NVAPI CPU-Visible VRAM (CVV)",
     "setting.texture_detail.about": "Akış dokularını 1–2 seviye daha düşük ister: her seviye yakın doku VRAM kullanımını yaklaşık %75 azaltır (F9 paneline bakın).",
     "setting.texture_detail.label": "Doku ayrıntısı",
     "setting.texture_quality.about": "Doku kalitesi; okuyucu bulunamadı.",
