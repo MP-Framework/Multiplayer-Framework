@@ -322,6 +322,26 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
+/// Returns the explicitly requested output resolution `(width, height)` from
+/// `LARP_RESOLUTION` or `settings.ini`, or `None` when left at default.
+pub fn requested_resolution() -> Option<(u32, u32)> {
+    let guard = state();
+    let s = guard.as_ref()?;
+    for o in &s.opts {
+        if matches!(o.def.target, Target::OutputSize { .. }) {
+            let val = o
+                .env
+                .as_ref()
+                .map(|(_, v)| *v)
+                .or_else(|| o.running.map(|i| o.def.choices[i].value));
+            if let Some(v) = val {
+                return Some(size_of(v));
+            }
+        }
+    }
+    None
+}
+
 pub fn load(path: PathBuf) {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -616,6 +636,14 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 let (w, h) = size_of(v);
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));
+                // When rendering below 4K (e.g. 2560x1440 or 1920x1080 on Series X), enable
+                // the title's legacy 4K UI layout flag (+0x638) and size (+0x63C/+0x640) so
+                // HUD/menus scale properly and match the patched UI memory pool (Issues #7, #14).
+                if (w, h) != (3840, 2160) {
+                    write(block, 0x638, Kind::Bool, 1.0);
+                    write(block, 0x63C, Kind::U32, 3840.0);
+                    write(block, 0x640, Kind::U32, 2160.0);
+                }
             }
             Target::UpscalerScale
             | Target::Reflex
