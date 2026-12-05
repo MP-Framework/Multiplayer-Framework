@@ -24,6 +24,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+pub mod mouse;
 mod playstation;
 mod script;
 mod sdl;
@@ -208,6 +209,9 @@ trait Source: Send {
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
+    if mouse::controls_mode() == mouse::ControlsMode::Mnk || mouse::mouse_captured() {
+        return mouse::mnk_pad(keys);
+    }
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
             1.0

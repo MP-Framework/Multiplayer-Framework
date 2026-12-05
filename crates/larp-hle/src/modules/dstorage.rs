@@ -229,11 +229,23 @@ extern "system" fn create_queue(
     )
 }
 
+fn staging_override() -> Option<u64> {
+    static BYTES: OnceLock<Option<u64>> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::env::var("LARP_DSTORAGE_STAGING_MB")
+            .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|mb| mb.clamp(16, 512) << 20)
+    })
+}
+
 /// The title asks for 32 MiB and stops if this fails.
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
-    tracing::debug!(size, "dstorage: staging buffer size");
+    let effective = staging_override().unwrap_or_else(|| u64::from(size));
+    tracing::debug!(requested = size, effective, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size);
+        scheduler.lock().staging = effective;
     }
     S_OK
 }
@@ -419,7 +431,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
-                    staging: STAGING,
+                    staging: staging_override().unwrap_or(STAGING),
                     starved: false,
                     clock: [0; 3],
                     now: 0,
@@ -431,7 +443,13 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let default_workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = std::env::var("LARP_DSTORAGE_WORKERS")
+            .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1, 64))
+            .unwrap_or(default_workers);
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()

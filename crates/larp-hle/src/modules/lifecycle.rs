@@ -160,6 +160,7 @@ fn hook(hwnd: HWND) {
         wm::SetPropW(hwnd, TITLE_PROC, title as *mut c_void);
         wm::SetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC, window_proc as *const () as isize);
     }
+    super::theme::apply(hwnd);
 }
 
 extern "system" fn window_proc(
@@ -186,7 +187,13 @@ extern "system" fn window_proc(
     // Alt+Enter is the layer's (a console title has no such key): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.
+    if message == wm::WM_SETTINGCHANGE {
+        super::theme::apply_for_setting(hwnd, lparam);
+    }
     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
+        return 0;
+    }
+    if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
         return 0;
     }
     // SAFETY: the procedure `hook` stored, called the way the system would.

@@ -25,7 +25,18 @@ Both the **untouched original `larp` release source (`1c2a608`)** and our **enha
 
 Features ported from **Darner** (GPL-3.0-or-later) and community patches into `larp.exe`:
 
-- **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar, and **adaptive triggers** (`LARP_DS_TRIGGERS=1`).
+- **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar (`LARP_DS_LIGHTBAR=RRGGBB|off`), **adaptive triggers** (`LARP_DS_TRIGGERS=1`), and trigger rumble (`LARP_DS_TRIGGER_RUMBLE=1`).
+- **Full Mouse & Keyboard Support (`LARP_CONTROLS=auto|mnk|pad`)**:
+  - Raw Input (`WM_INPUT`) mouse look, LMB/RMB triggers, MMB/XButton1/XButton2, scroll-wheel cycling (`LARP_WHEEL_SCROLL_INVERT=1`), mouse sensitivity (`LARP_MOUSE_SENS=1.0`), Y-invert (`LARP_MOUSE_INVERT_Y=1`), vehicle auto-center toggle (`LARP_VEHICLE_AUTO_CENTER=0`), and custom keybinds via `controls.ini`.
+- **Display Mode, Refresh Rate & Dark Title Bar**:
+  - `LARP_DISPLAY_MODE=borderless|fullscreen|windowed`, `LARP_DISPLAY_REFRESH=<Hz>`, and `LARP_DARK_TITLE=auto|1|0` (Windows 11 dark title bar).
+- **Startup Hardware & Driver Advisor**:
+  - Automatically warns on launch if NVIDIA's shader heap (`0x001ABC0F`) is still at 512 MiB or if desktop RAM is running below SMBIOS rated speed (XMP/EXPO off). Set `LARP_NO_ADVISOR=1` to silence.
+- **One-Click Bug Report Packager (`larp zip-logs`)**:
+  - Bundles `play.log`, `crashes.log`, `options.ini`, `controls.ini`, and `settings.ini` into a `.zip` with the Windows username stripped out.
+- **DirectStorage & Shader Preload Tuning**:
+  - `LARP_DSTORAGE_WORKERS=<1..64>` and `LARP_DSTORAGE_STAGING_MB=<16..512>` for faster NVMe world streaming.
+  - `LARP_PRELOAD_THREADS=low|medium|high|max|<N>` to control shader compilation CPU load (already-compiled pipeline blobs on disk are automatically skipped/resumed).
 - **PlayStation & Keyboard Button Prompts** (`LARP_PROMPTS=auto|playstation|keys|xbox`):
   - `auto` (default): automatically shows PlayStation symbols (Cross / Circle / Square / Triangle / L1–R2 / Touchpad) when a DualSense or DS4 is connected.
   - `keys` / `keyboard`: shows PC keyboard key caps.

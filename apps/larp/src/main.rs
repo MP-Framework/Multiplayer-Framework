@@ -3,6 +3,7 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+mod advisor;
 mod agility;
 mod census;
 mod copyback;
@@ -18,6 +19,7 @@ mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod ziplogs;
 
 use std::path::PathBuf;
 
@@ -129,6 +131,9 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
+    /// Bundle the latest logs and settings into a `.zip` with the Windows
+    /// username stripped out for safe bug reports.
+    ZipLogs,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
     #[cfg(windows)]
@@ -204,6 +209,7 @@ fn main() -> Result<()> {
             title_args,
         } => {
             if execute {
+                advisor::check();
                 mods::load_mfg();
                 mods::load_mods();
             }
@@ -219,6 +225,7 @@ fn main() -> Result<()> {
             )
         }
         Command::Config => show_config(),
+        Command::ZipLogs => ziplogs::run(),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
             let own = std::env::current_exe()

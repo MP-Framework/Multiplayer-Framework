@@ -12546,6 +12546,46 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
+            // and optional exclusive fullscreen refresh rate (`LARP_DISPLAY_REFRESH=<Hz>`).
+            let display_mode = std::env::var("LARP_DISPLAY_MODE")
+                .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            match display_mode.as_str() {
+                "borderless" | "borderless-fullscreen" | "borderless_fullscreen" => {
+                    switch_borderless(hwnd);
+                    tracing::info!("display mode: borderless fullscreen applied at startup");
+                }
+                "fullscreen" | "exclusive" => {
+                    if let Some(hz) = std::env::var("LARP_DISPLAY_REFRESH")
+                        .or_else(|_| std::env::var("DARNER_DISPLAY_REFRESH"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .filter(|&r| (24..=500).contains(&r))
+                    {
+                        let target = DXGI_MODE_DESC {
+                            Width: width,
+                            Height: height,
+                            RefreshRate: DXGI_RATIONAL {
+                                Numerator: hz,
+                                Denominator: 1,
+                            },
+                            Format: format,
+                            ..Default::default()
+                        };
+                        let _ = swap_chain.ResizeTarget(&target);
+                    }
+                    if swap_chain.SetFullscreenState(true, None).is_ok() {
+                        tracing::info!("display mode: exclusive fullscreen applied at startup");
+                    } else {
+                        switch_borderless(hwnd);
+                        tracing::info!("display mode: exclusive fullscreen refused, fell back to borderless");
+                    }
+                }
+                _ => {}
+            }
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(
