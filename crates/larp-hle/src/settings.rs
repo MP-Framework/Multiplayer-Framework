@@ -261,7 +261,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerator => larp_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::Language => {
-            const LANG_TAGS: [&str; 7] = ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW"];
+            const LANG_TAGS: [&str; 8] = ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "pt-BR"];
             let tag = match value {
                 Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
                 _ => None,
