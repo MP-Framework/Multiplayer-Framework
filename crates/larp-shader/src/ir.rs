@@ -79,12 +79,45 @@ pub enum Exit {
     Indirect,
 }
 
+/// Inline successor list for a basic block's [`Exit`] (0..=2 edges),
+/// avoiding heap `Vec` allocations during CFG traversals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Successors {
+    items: [usize; 2],
+    len: u8,
+}
+
+impl Successors {
+    #[inline]
+    fn one(b: usize) -> Self {
+        Self { items: [b, 0], len: 1 }
+    }
+}
+
+impl std::ops::Deref for Successors {
+    type Target = [usize];
+    #[inline]
+    fn deref(&self) -> &[usize] {
+        &self.items[..usize::from(self.len)]
+    }
+}
+
+impl IntoIterator for Successors {
+    type Item = usize;
+    type IntoIter = std::iter::Take<std::array::IntoIter<usize, 2>>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter().take(usize::from(self.len))
+    }
+}
+
 impl Exit {
-    pub fn successors(&self) -> Vec<usize> {
+    #[inline]
+    pub fn successors(&self) -> Successors {
         match *self {
-            Exit::Jump(b) => vec![b],
-            Exit::Branch { taken, not_taken } => vec![taken, not_taken],
-            Exit::End | Exit::Indirect => vec![],
+            Exit::Jump(b) => Successors { items: [b, 0], len: 1 },
+            Exit::Branch { taken, not_taken } => Successors { items: [taken, not_taken], len: 2 },
+            Exit::End | Exit::Indirect => Successors { items: [0, 0], len: 0 },
         }
     }
 }
@@ -272,6 +305,15 @@ fn unspill(
             }
             _ => None,
         }
+    }
+    // Fast path: scalar parking only ever matches `v_writelane_b32` or
+    // `v_readlane_b32`. Skip the full `fields()` + `effects()` pass for the
+    // common case where no lane spill/reload exists.
+    if !list
+        .iter()
+        .any(|inst| matches!(inst.name(), Some("v_writelane_b32" | "v_readlane_b32")))
+    {
+        return Vec::new();
     }
     // VGPRs used by parking alone, the scalar codes the program uses, and
     // per instruction the scalar codes it writes.
@@ -709,6 +751,37 @@ thread_local! {
     static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+thread_local! {
+    /// See [`stall_guard_off`].
+    static STALL_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`note_still_wide`].
+    static STILL_WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether [`without_skips`] leaves out the cautious half of its stall guard (the skips kept
+/// in front of a region that reads lanes and has any loop): for a console wave64 compute
+/// program that the guard leaves at 64 lanes on a host of 32-lane waves, which refuses its
+/// pipeline, so the program would not run at all ([`without_stall_guard`]). A skip in front
+/// of a loop that provably never ends for a wave with no lane is kept either way.
+pub(crate) fn stall_guard_off() -> bool {
+    STALL_GUARD_OFF.get()
+}
+
+/// Runs `f` with [`stall_guard_off`]; says whether the program was still left at 64 lanes
+/// ([`note_still_wide`]).
+pub(crate) fn without_stall_guard<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let before = STALL_GUARD_OFF.replace(true);
+    let wide = STILL_WIDE.replace(false);
+    let r = f();
+    STALL_GUARD_OFF.set(before);
+    (r, STILL_WIDE.replace(wide))
+}
+
+/// The program translated under [`without_stall_guard`] is left at 64 lanes all the same.
+pub(crate) fn note_still_wide() {
+    STILL_WIDE.set(true);
+}
+
 /// Runs `f` with [`gone_on`] for the program being translated on this thread.
 pub(crate) fn with_gone<R>(on: bool, f: impl FnOnce() -> R) -> R {
     let before = GONE.replace(on);
@@ -874,7 +947,7 @@ fn unfit(p: &Program) -> Vec<usize> {
         // the ways a wave with no lane left may go, inside the region: no cycle
         let next = |x: usize| -> Vec<usize> {
             let all = match ways[x] {
-                Some(w) if site.region[w.header] => vec![w.to],
+                Some(w) if site.region[w.header] => Successors::one(w.to),
                 _ => p.blocks[x].exit.successors(),
             };
             all.into_iter().filter(|&t| site.region[t]).collect()
@@ -995,6 +1068,187 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         }
         v
     };
+    // Port of Darner water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
+    // keep `s_cbranch_execz` skips whose skipped region contains a loop that never ends
+    // when EXEC is empty (otherwise the watchdog aborts the tile and leaves dark 8x8
+    // mosaic slabs on the water surface, Issue #24).
+    let stalls = |b: usize, target: usize, first: usize, inside: &[bool]| -> bool {
+        use std::collections::{BTreeMap, BTreeSet, HashSet};
+        type Facts = (BTreeSet<Value>, BTreeMap<Value, bool>);
+        type State = (usize, usize, Facts);
+        let exec = |r: &(Reg, Value)| matches!(r.0, Reg::S(c) if c == EXEC || c == EXEC + 1);
+        let empty_mask = |inst: &Inst, facts: &Facts, low: u8| {
+            let mut dwords = inst
+                .reads
+                .iter()
+                .filter(|r| matches!(r.0, Reg::S(c) if c == low || c == low + 1))
+                .peekable();
+            dwords.peek().is_some() && dwords.all(|r| facts.0.contains(&r.1))
+        };
+        let Some(branch) = p.blocks[b].insts.last() else {
+            return false;
+        };
+        let mut facts: Facts = Default::default();
+        facts.0.extend(branch.reads.iter().filter(|r| exec(r)).map(|r| r.1));
+        if facts.0.is_empty() {
+            return false;
+        }
+        let step = |(x, from, mut facts): State| -> (bool, Vec<State>) {
+            let block = &p.blocks[x];
+            let at = block.preds.iter().position(|&q| q == from);
+            let merged: Vec<(Value, bool, Option<bool>)> = block
+                .phis
+                .iter()
+                .map(|phi| match at.and_then(|at| phi.args.get(at)) {
+                    Some(a) => (phi.value, facts.0.contains(a), facts.1.get(a).copied()),
+                    None => (phi.value, false, None),
+                })
+                .collect();
+            let set = |facts: &mut Facts, v: Value, empty: bool, scc: Option<bool>| {
+                if empty {
+                    facts.0.insert(v);
+                } else {
+                    facts.0.remove(&v);
+                }
+                match scc {
+                    Some(s) => {
+                        facts.1.insert(v, s);
+                    }
+                    None => {
+                        facts.1.remove(&v);
+                    }
+                }
+            };
+            for (v, empty, scc) in merged {
+                set(&mut facts, v, empty, scc);
+            }
+            for inst in &block.insts {
+                let name = inst.name();
+                let none = empty_mask(inst, &facts, EXEC);
+                let mut empty = vec![false; inst.writes.len()];
+                let mut scc = None;
+                if matches!(name, "s_mov_b32" | "s_mov_b64")
+                    && inst.reads.len() == inst.writes.len()
+                    && inst.reads.iter().chain(&inst.writes).all(|r| matches!(r.0, Reg::S(_)))
+                {
+                    for (e, r) in empty.iter_mut().zip(&inst.reads) {
+                        *e = facts.0.contains(&r.1);
+                    }
+                } else if none && name.contains("saveexec") {
+                    let narrows = name.starts_with("s_and_saveexec") || name.starts_with("s_andn1_saveexec");
+                    for (e, w) in empty.iter_mut().zip(&inst.writes) {
+                        *e = match w.0 {
+                            Reg::S(_) if exec(w) => narrows,
+                            Reg::S(_) => true,
+                            _ => false,
+                        };
+                    }
+                    scc = narrows.then_some(false);
+                } else if none && name.starts_with("v_cmp") {
+                    empty.fill(true);
+                }
+                for (e, w) in empty.into_iter().zip(&inst.writes) {
+                    set(&mut facts, w.1, e, if w.0 == Reg::Scc { scc } else { None });
+                }
+            }
+            let on = |t: usize, facts: Facts| (t != target && inside[t]).then_some((t, x, facts));
+            match block.exit {
+                Exit::Jump(t) => (true, on(t, facts).into_iter().collect()),
+                Exit::Branch { taken, not_taken } => {
+                    let decided = block.insts.last().and_then(|last| match last.name() {
+                        "s_cbranch_execz" => empty_mask(last, &facts, EXEC).then_some(taken),
+                        "s_cbranch_execnz" => empty_mask(last, &facts, EXEC).then_some(not_taken),
+                        "s_cbranch_vccz" => empty_mask(last, &facts, VCC).then_some(taken),
+                        "s_cbranch_vccnz" => empty_mask(last, &facts, VCC).then_some(not_taken),
+                        name @ ("s_cbranch_scc0" | "s_cbranch_scc1") => last
+                            .read(Reg::Scc)
+                            .and_then(|v| facts.1.get(&v))
+                            .map(|&s| if s == (name == "s_cbranch_scc1") { taken } else { not_taken }),
+                        _ => None,
+                    });
+                    match decided {
+                        Some(t) => (true, on(t, facts).into_iter().collect()),
+                        None => (
+                            false,
+                            on(taken, facts.clone()).into_iter().chain(on(not_taken, facts)).collect(),
+                        ),
+                    }
+                }
+                Exit::End | Exit::Indirect => (false, Vec::new()),
+            }
+        };
+        let decided_cycle = |start: State| -> bool {
+            let mut seen: HashSet<State> = HashSet::new();
+            let mut work = vec![start];
+            let mut budget = 20_000u32;
+            while let Some(start) = work.pop() {
+                if !seen.insert(start.clone()) {
+                    continue;
+                }
+                let mut chain = vec![start.clone()];
+                let mut at = start;
+                loop {
+                    budget -= 1;
+                    if budget == 0 {
+                        return false;
+                    }
+                    let (decided, next) = step(at);
+                    if !decided {
+                        work.extend(next);
+                        break;
+                    }
+                    let Some(next) = next.into_iter().next() else {
+                        break;
+                    };
+                    if chain.contains(&next) {
+                        return true;
+                    }
+                    if !seen.insert(next.clone()) {
+                        break;
+                    }
+                    chain.push(next.clone());
+                    at = next;
+                }
+            }
+            false
+        };
+        let any_cycle = |start: State| -> bool {
+            let mut visiting = HashSet::new();
+            let mut finished = HashSet::new();
+            let mut work = vec![(false, start)];
+            let mut budget = 20_000u32;
+            while let Some((leaving, state)) = work.pop() {
+                if leaving {
+                    visiting.remove(&state);
+                    finished.insert(state);
+                    continue;
+                }
+                if finished.contains(&state) {
+                    continue;
+                }
+                if budget == 0 || !visiting.insert(state.clone()) {
+                    return true;
+                }
+                budget -= 1;
+                let (_, next) = step(state.clone());
+                work.push((true, state));
+                work.extend(next.into_iter().map(|s| (false, s)));
+            }
+            false
+        };
+        let reads_lanes = (0..n).filter(|&x| inside[x]).any(|x| {
+            p.blocks[x]
+                .insts
+                .iter()
+                .any(|i| i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane"))
+        });
+        let start: State = (first, b, facts);
+        // A loop that provably never ends for a wave with no lane is always guarded. The
+        // second test (a region that reads lanes and has any loop at all) is a cautious one
+        // that also holds for loops bounded by scalar counters, which end on any wave; it is
+        // left out under `stall_guard_off`.
+        decided_cycle(start.clone()) || !stall_guard_off() && reads_lanes && any_cycle(start)
+    };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
         let mut inside = vec![false; n];
@@ -1041,6 +1295,9 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         // together with an outer one) change nothing in that: the lanes that would have
         // skipped arrive from the region instead, with the same scalars.
         if !deep && join.preds.iter().any(|&q| q != b && !inside[q]) {
+            return None;
+        }
+        if stalls(b, target, first, &inside) {
             return None;
         }
         Some(inside)
@@ -1137,11 +1394,36 @@ fn contains(set: &RegSet, reg: Reg) -> bool {
     set[i / 64] >> (i % 64) & 1 != 0
 }
 
-/// In [`Reg`] order, which is also index order.
+/// In [`Reg`] order, which is also index order. Ported from slatefield's
+/// sparse register-set walk in VIctory/Darner: most blocks use only a
+/// handful of the 513 possible registers.
 fn members(set: &RegSet) -> impl Iterator<Item = Reg> + '_ {
-    (0..REGS)
-        .filter(|&i| set[i / 64] >> (i % 64) & 1 != 0)
-        .map(reg_at)
+    let (mut word, mut bits) = (0, set[0]);
+    std::iter::from_fn(move || loop {
+        if bits != 0 {
+            let at = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            return (at < REGS).then(|| reg_at(at));
+        }
+        word += 1;
+        bits = *set.get(word)?;
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_members_match_a_full_scan_in_register_order() {
+    let verify = |set: RegSet| {
+        let scan = (0..REGS).filter(|&i| (set[i / 64] >> (i % 64)) & 1 != 0).map(reg_at);
+        assert!(members(&set).eq(scan));
+    };
+    verify([0; REGS.div_ceil(64)]);
+    verify([u64::MAX; REGS.div_ceil(64)]); // Includes padding in the final word.
+    let mut spread = [0; REGS.div_ceil(64)];
+    for i in [0, 63, 64, 255, 256, 257, 319, 320, REGS - 1] {
+        insert(&mut spread, reg_at(i));
+        verify(spread);
+    }
 }
 
 /// `outs` is sorted by register, and holds every register live out.
@@ -1335,12 +1617,9 @@ fn multi_entry_loop(blocks: &[Block], inside: &[bool]) -> Option<(Vec<bool>, Vec
         let mut seen = vec![false; blocks.len()];
         let mut stack = vec![from];
         while let Some(b) = stack.pop() {
-            let next = if forward {
-                blocks[b].exit.successors()
-            } else {
-                blocks[b].preds.clone()
-            };
-            for n in next {
+            let succs = blocks[b].exit.successors();
+            let next: &[usize] = if forward { &succs } else { &blocks[b].preds };
+            for &n in next {
                 if inside[n] && !seen[n] {
                     seen[n] = true;
                     stack.push(n);

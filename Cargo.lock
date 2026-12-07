@@ -417,6 +417,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
+ "iced-x86",
  "larp-core",
  "larp-game",
  "larp-gpu",
@@ -438,6 +439,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "thiserror",
+ "tracing",
  "tracing-subscriber",
 ]
 
@@ -456,7 +458,13 @@ dependencies = [
 name = "larp-game"
 version = "0.1.0"
 dependencies = [
+ "larp-core",
+ "larp-formats",
+ "larp-loader",
  "memchr",
+ "thiserror",
+ "tracing",
+ "windows-sys 0.61.2",
  "zlib-rs",
 ]
 
@@ -467,6 +475,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "cc",
+ "larp-core",
  "larp-formats",
  "larp-pipeline",
  "larp-shader",
@@ -482,6 +491,7 @@ name = "larp-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "larp-core",
  "larp-formats",
  "larp-game",
  "larp-gpu",
@@ -490,6 +500,7 @@ dependencies = [
  "larp-tracy",
  "opus-pure",
  "tracing",
+ "windows",
  "windows-sys 0.61.2",
  "zlib-rs",
 ]
