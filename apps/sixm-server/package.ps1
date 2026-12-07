@@ -1,5 +1,6 @@
-# Makes the sixm-server package for hosts: dist\sixm-server-p<protocol>.zip,
-# from the release build (cargo build --release -p sixm-server first).
+# Makes the release zips from the release build (cargo build --release -p
+# sixm-server -p sixm first): dist\sixm-server-p<protocol>.zip for hosts and
+# dist\sixm-mod-p<protocol>.zip (sixm.dll) for players.
 #
 #   .\apps\sixm-server\package.ps1
 #
@@ -10,7 +11,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $exe = Join-Path $root 'target\release\sixm-server.exe'
-if (-not (Test-Path $exe)) { throw "no $exe: build it first (cargo build --release -p sixm-server)" }
+if (-not (Test-Path $exe)) { throw "no ${exe}: build it first (cargo build --release -p sixm-server)" }
 
 $proto = Select-String -Path (Join-Path $root 'crates\larp-net\src\proto.rs') -Pattern '^pub const VERSION: u32 = (\d+);' |
     ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1
@@ -42,9 +43,57 @@ foreach ($never in '*.key', '*.cert') {
     if (Get-ChildItem $stage -Recurse -Filter $never) { throw "the package holds a $never file" }
 }
 
+# A binary must not hold the builder's home folder or user name (paths
+# compiled in): build with debug info off and the home folder remapped.
+function Assert-NoBuilderPaths([string]$file) {
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $texts = [Text.Encoding]::ASCII.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes)
+    foreach ($s in $HOME, "\$env:USERNAME\") {
+        foreach ($t in $texts) {
+            if ($t.IndexOf($s, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "$(Split-Path $file -Leaf) holds this PC's home folder or user name: build with debug = false and RUSTFLAGS=--remap-path-prefix=<home>=~"
+            }
+        }
+    }
+}
+Assert-NoBuilderPaths (Join-Path $stage 'sixm-server.exe')
+
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path $stage -DestinationPath $zip
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 "made dist\$name.zip ($size MB)"
 Get-ChildItem $stage -Recurse -File | ForEach-Object { '  ' + $_.FullName.Substring($stage.Length + 1) }
+
+# The players' zip: the mod and how to use it.
+$dll = Join-Path $root 'target\release\sixm.dll'
+if (-not (Test-Path $dll)) { throw "no ${dll}: build it first (cargo build --release -p sixm)" }
+$modName = "sixm-mod-p$proto"
+$modStage = Join-Path $dist $modName
+if (Test-Path $modStage) { Remove-Item $modStage -Recurse -Force }
+New-Item -ItemType Directory -Force $modStage | Out-Null
+Copy-Item $dll $modStage
+Assert-NoBuilderPaths (Join-Path $modStage 'sixm.dll')
+Set-Content -Path (Join-Path $modStage 'README.txt') -Encoding utf8 -Value @"
+sixm, protocol ${proto}: multiplayer for larp.
+
+Install: copy sixm.dll into larp's mods folder (%LOCALAPPDATA%\larp\mods) and
+start larp with mods on. larp loads it, and loads a newer copy while running.
+
+Play, from the F8 console in the game:
+  servers        the server list
+  join 3         join the third server listed
+  connect <address[:port]>   join a server by address
+  name <name>    the name others see
+  help           everything else
+
+In a server: T opens the chat, / starts a command (/help lists them),
+Enter sends, Esc closes.
+
+A server must speak protocol $proto too; one that doesn't says so when you join.
+"@
+$modZip = Join-Path $dist "$modName.zip"
+if (Test-Path $modZip) { Remove-Item $modZip -Force }
+Compress-Archive -Path $modStage -DestinationPath $modZip
+$size = [math]::Round((Get-Item $modZip).Length / 1MB, 1)
+"made dist\$modName.zip ($size MB)"

@@ -28,5 +28,9 @@ collapsible_match = "allow"
 manual_clamp = "allow"
 undocumented_unsafe_blocks = "allow"
 
+# Released binaries carry no debug info or symbols, which would hold the
+# builder's paths. Build releases with the home folder mapped too
+# (RUSTFLAGS=--remap-path-prefix=<home>=~); package.ps1 checks.
 [profile.release]
-debug = "line-tables-only"
+debug = false
+strip = true
