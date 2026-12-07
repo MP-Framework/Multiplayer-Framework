@@ -24,9 +24,17 @@ extern "system" fn create_device(
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,
 /// then the process ends as the console ends a title.
+///
+/// The compiled pipelines still queued for the disk are written first, and
+/// the list of the title's creations saved (`save_pipeline_cache`, as at a
+/// window's close): ending without that lost every pipeline compiled since
+/// the writer last caught up, and the next start compiled them again (after
+/// one removal in the world, thousands of the 88,000 listed). Writing them
+/// needs no GPU: the blobs are in memory, taken before the removal.
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     larp_loader::log_crash(&format!("larp: host GPU failure: {what}"));
+    save_pipeline_cache();
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };

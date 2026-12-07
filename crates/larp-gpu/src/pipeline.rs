@@ -627,19 +627,62 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
-    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
-    let hashes = HASHES.get_or_init(|| {
+/// The shader hashes whose draws and dispatches are skipped: those of
+/// `LARP_SKIP_PIPELINES` at the start, then as the control file changes them
+/// ([`skip_shader`], `larp_hle::control`). [`ANY_SKIPPED`] spares every draw
+/// the lock while none is.
+static SKIPS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+static ANY_SKIPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn skips_from_env() {
+    static READ: OnceLock<()> = OnceLock::new();
+    READ.get_or_init(|| {
         let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
+        let hashes = parse_skip_hashes(&value);
+        if !hashes.is_empty() {
+            ANY_SKIPPED.store(true, std::sync::atomic::Ordering::Release);
+        }
+        *SKIPS.write().unwrap_or_else(|e| e.into_inner()) = hashes;
     });
-    if hashes.is_empty() {
+}
+
+fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<String> {
+    skips_from_env();
+    if !ANY_SKIPPED.load(std::sync::atomic::Ordering::Acquire) {
         return None;
     }
+    let hashes = SKIPS.read().unwrap_or_else(|e| e.into_inner());
     shaders
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
-        .map(|shader| shader.hash.as_str())
+        .map(|shader| shader.hash.clone())
+}
+
+/// Skips (`on`) or restores the draws and dispatches of the shader whose
+/// 16-digit hash is `hash`, from the next one recorded. Returns the hashes
+/// skipped now, or `Err` for a malformed hash.
+pub fn skip_shader(hash: &str, on: bool) -> Result<Vec<String>, String> {
+    skips_from_env();
+    let hash = hash.trim().to_ascii_lowercase();
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("`{hash}` is not a 16-digit shader hash"));
+    }
+    let mut hashes = SKIPS.write().unwrap_or_else(|e| e.into_inner());
+    if on {
+        if !hashes.contains(&hash) {
+            hashes.push(hash);
+        }
+    } else {
+        hashes.retain(|h| *h != hash);
+    }
+    ANY_SKIPPED.store(!hashes.is_empty(), std::sync::atomic::Ordering::Release);
+    Ok(hashes.clone())
+}
+
+/// The shader hashes skipped now.
+pub fn skipped_shaders() -> Vec<String> {
+    skips_from_env();
+    SKIPS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {

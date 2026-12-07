@@ -98,6 +98,8 @@ pub(crate) struct Shadow {
     /// The frame a title buffer's copy was last asked for in (for the
     /// count of small copies asked for per frame, [`SMALL`]).
     seen: AtomicU64,
+    /// The frame the copy was last counted in [`PC_ASKED`] (copies in the PC's memory).
+    pc_seen: AtomicU64,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
     /// `buffer` is in the card's memory and `data` maps it there
@@ -171,6 +173,11 @@ struct Card {
     /// The buffers' bytes (the title buffer's, rounded up to 64 KiB).
     size: u64,
 }
+
+/// Since the last frame line: host copies in the PC's memory that lists
+/// asked for (shaders read them over the bus), each once a frame, and their
+/// bytes: windows outside buffers (0, 1), title buffers' copies (2, 3).
+pub(crate) static PC_ASKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Small title buffers' copies (under [`CARD_LEAST`]), alive
 /// (they stay in the PC's memory). Then per frame line (taken): 1/2 copies
@@ -1626,6 +1633,20 @@ impl Shadow {
         address - self.start
     }
 
+    /// A copy shaders read in the PC's memory (over the bus): counted once a
+    /// frame in [`PC_ASKED`].
+    fn note_pc(&self) {
+        if self.owned || self.mapped || self.card.is_some() {
+            return;
+        }
+        let frame = crate::frame::current();
+        if self.pc_seen.load(Ordering::Relaxed) != frame && self.pc_seen.swap(frame, Ordering::Relaxed) != frame {
+            let at = if self.window { 0 } else { 2 };
+            PC_ASKED[at].fetch_add(1, Ordering::Relaxed);
+            PC_ASKED[at + 1].fetch_add(self.len, Ordering::Relaxed);
+        }
+    }
+
     /// Brings `len` bytes at `address` up to date when `list` is submitted,
     /// and keeps the copy alive until the list is reset. `ask`: who asks,
     /// and what the title declared (diagnostics, `crate::askwhy`).
@@ -1636,6 +1657,7 @@ impl Shadow {
             self.owned_use(list, address, len, ask);
             return;
         }
+        self.note_pc();
         let len = len.min(self.start + self.len - address);
         list.defer_refresh(self, address as usize, len as usize, ask);
     }
@@ -1713,6 +1735,7 @@ impl Shadow {
             self.owned_use(list, address, len, ask);
             return;
         }
+        self.note_pc();
         let len = len.min(self.start + self.len - address);
         list.defer_exact(self, address as usize, len as usize, ask);
     }
@@ -1753,6 +1776,7 @@ impl Shadow {
             },
             card: None,
             seen: AtomicU64::new(u64::MAX),
+            pc_seen: AtomicU64::new(u64::MAX),
             window: false,
             mapped: false,
             owned: false,
@@ -1857,9 +1881,22 @@ impl Shadow {
     /// ([`Shadow::refresh`], [`Shadow::gpu_writes`], [`Shadow::update`]);
     /// its bytes go up from title memory through the feed. Not counted with
     /// the copies of memory the GPU owns.
-    fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
+    /// With `LARP_FED_MAPPED=1` the heap is a GPU upload heap the CPU maps
+    /// (`crate::heapfeed::mapped_on`), and its mapping is the second of the
+    /// answer: the feed writes the title's bytes there in place.
+    fn fed_copy(start: u64, len: u64) -> Option<(Shadow, Option<usize>)> {
         let size = len.next_multiple_of(1 << 16);
-        let (buffer, heap) = host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size)?;
+        let host = host()?;
+        let mapped = crate::heapfeed::mapped_on()
+            .then(|| host.uav_buffer_in_heap_mapped(crate::hostmem::Pool::FedHeap, size))
+            .flatten();
+        let (buffer, heap, data) = match mapped {
+            Some((buffer, heap, data)) => (buffer, heap, Some(data as usize)),
+            None => {
+                let (buffer, heap) = host.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size)?;
+                (buffer, heap, None)
+            }
+        };
         crate::host::name(&buffer, || format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -1868,7 +1905,7 @@ impl Shadow {
         shadow.owned = true;
         shadow.fed = true;
         shadow.lines = Some(Lines { heap, bytes: size, made: Mutex::new(Vec::new()) });
-        Some(shadow)
+        Some((shadow, data))
     }
 
     /// Whether the copy's bytes can be had in a buffer on another element
@@ -4416,9 +4453,11 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
         crate::heapfeed::beside(start, len);
         return None;
     }
-    let fed = Shadow::fed_copy(from, to - from).map(Arc::new);
+    let made = Shadow::fed_copy(from, to - from);
+    let mapped = made.as_ref().and_then(|m| m.1);
+    let fed = made.map(|m| Arc::new(m.0));
     if let Some(fed) = &fed
-        && crate::heapfeed::fill(fed)
+        && crate::heapfeed::fill(fed, mapped)
     {
         return Some(fed.clone());
     }
@@ -4432,6 +4471,19 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
     filled
 }
 
+/// Whether small title buffers' copies are made in the card's memory the
+/// CPU maps (`LARP_SMALL_MAPPED=1`, a test), not the PC's.
+fn small_mapped() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var("LARP_SMALL_MAPPED").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("host copies: small title buffers' copies are in the card's memory the CPU maps (LARP_SMALL_MAPPED=1)");
+        }
+        on
+    });
+    *ON
+}
+
 /// A mirrored copy of the title buffer `[start, start + len)`: a buffer in
 /// the PC's memory of its size on 64 KiB (views ending in the buffer's last
 /// 256 bytes fit; shaders write some buffers, so not upload memory), and,
@@ -4439,6 +4491,20 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 /// see, the one in the PC's memory then the CPU's side ([`card_for`]).
 fn mirrored(start: u64, len: u64) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
+    // Test (`LARP_SMALL_MAPPED=1`): a small one in the card's memory the
+    // CPU maps, as a window is ([`window_mapped_for`]), so shaders do not
+    // read it over the bus.
+    if size < CARD_LEAST
+        && small_mapped()
+        && let Some((buffer, data)) = window_mapped_for(size)
+    {
+        crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}, mapped on the card"));
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+        shadow.mapped = true;
+        return Some(shadow);
+    }
     let (buffer, data) = host()?.shared_buffer(crate::hostmem::Pool::Copies, size)?;
     crate::host::name(&buffer, || format!("title buffer {start:#x}+{len:#x}"));
     let (buffer, card) = match card_for(size) {

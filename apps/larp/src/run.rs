@@ -123,6 +123,8 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
+    // Live control from outside (`LARP_CONTROL`, `larp-mcp`): a thread that tails a file.
+    larp_hle::control::start();
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
@@ -158,6 +160,12 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
+    // Script starts and the game mode's content, open to mods (world.rs).
+    crate::world::install(&hash, image.base());
+    crate::scripttrace::install(image.base());
+    crate::scripttrace::install_blip_trace(image.base());
+    // Last: mods' DLLs run code of their own at load (`LARP_MODS`).
+    crate::mods::install(&hash, image.base(), exe);
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

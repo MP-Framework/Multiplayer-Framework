@@ -1,0 +1,17 @@
+[package]
+name = "larp-freemode"
+description = "A larp mod: free roam in the world without the story's missions, on the story's lighter base content."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+larp-mod-api.workspace = true
+
+[lints]
+workspace = true

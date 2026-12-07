@@ -487,6 +487,7 @@ fn twin_texture(
     let mut texture: Option<ID3D12Resource> = None;
     // SAFETY: the description has the host layout, as in `host_texture`;
     // the out pointer is ours.
+    let _call = crate::calls::enter("CreateCommittedResource", concat!("title texture (host layout), at resource.rs:", line!()));
     let made = unsafe {
         host.device.CreateCommittedResource(
             &heap,
@@ -549,6 +550,7 @@ fn twin_texture(
         };
         let mut texture: Option<ID3D12Resource> = None;
         // SAFETY: as for the first twin.
+        let _call = crate::calls::enter("CreateCommittedResource", concat!("depth twin, at resource.rs:", line!()));
         let made = unsafe {
             host.device.CreateCommittedResource(
                 &heap,
@@ -2280,6 +2282,7 @@ fn host_texture(
             let _zone = larp_tracy::zone!("host texture: CreatePlacedResource2");
             // SAFETY: as the committed creation below, in a live heap at
             // an offset of its layout's.
+            let _call = crate::calls::enter("CreatePlacedResource", concat!("title texture (placed), at resource.rs:", line!()));
             let made = unsafe {
                 device.CreatePlacedResource2(
                     pool_heap,
@@ -2315,6 +2318,7 @@ fn host_texture(
         // SAFETY: a description of the host's layout, a clear value of the
         // same (format, then color or depth and stencil), the formats as
         // many as given; the out pointer is ours.
+        let _call = crate::calls::enter("CreateCommittedResource", concat!("title texture (committed), at resource.rs:", line!()));
         let made = unsafe {
             device.CreateCommittedResource3(
                 &heap,

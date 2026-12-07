@@ -1,0 +1,16 @@
+[package]
+name = "sixm-server"
+description = "sixm's server, and a headless test client (`sixm-server bot`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+larp-net = { path = "../../crates/larp-net" }
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "signal", "time"] }
+clap.workspace = true
+
+[lints]
+workspace = true

@@ -395,6 +395,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         };
         let mut heap: Option<ID3D12Heap> = None;
         // SAFETY: plain creation.
+        let _call = crate::calls::enter("CreateHeap", format!("{} MB, at poolheap.rs:{}", desc.SizeInBytes >> 20, line!()));
         let made = unsafe { host.device.CreateHeap(&desc, &mut heap) };
         let Some(heap) = made.as_ref().ok().and(heap) else {
             tracing::warn!(

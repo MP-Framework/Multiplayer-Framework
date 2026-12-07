@@ -1,0 +1,7 @@
+# Gets from the title to the opening cutscene with nobody at the pad.
+# The title takes input once every queued pipeline is made (~47 s into the
+# last run); the scene loaded ~20 s after the press. Several presses of A in
+# case the title needs more than one; all fall before the scene starts.
+50s press A
+56s press A
+62s press A

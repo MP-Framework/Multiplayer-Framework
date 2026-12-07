@@ -336,6 +336,76 @@ pub struct Capacities {
     /// bytes (three in the placer, one in the page allocation). No other
     /// code names the table.
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
+    /// A set of targets made at start in a block of the console's size
+    /// (64 or 82 MiB, by console model) breaks unless at most 2 MiB of the
+    /// block is left over (`cmp rax, 1FFFFFh; jbe` over an `int3`): sized
+    /// for the title's 3840x2160, a smaller output (`LARP_RESOLUTION`)
+    /// leaves more (34 MiB at 2560x1440). The `jbe` (and the `int3` after
+    /// it), made a `jmp`: the block is only roomier than the targets need.
+    pub leftover_break: (usize, [u8; 3], [u8; 3]),
+}
+
+/// The title's script runtime, for mods (`apps/larp` `mods.rs`): the
+/// per-frame update of every script thread, and where the thread that runs
+/// a native is found. Natives themselves are found by their stubs
+/// (`cmp dword [rcx+10h], 0` then, for a negative count, `mov r64, imm64`
+/// of the native's hash), not listed here.
+#[derive(Debug, Clone, Copy)]
+pub struct Script {
+    /// `scr_thread_update_all(collection)`: runs every script thread once,
+    /// on the title's game thread, every frame.
+    pub update_all: Function,
+    /// In the title's static TLS block: the pointer to the thread holder,
+    /// whose +8 is the script thread natives run for (null outside one).
+    pub holder_at: usize,
+    /// Offsets in the image of the thread table's slot count (a u32, a
+    /// power of two) and its pointer: 16-byte slots, +0 the id (a u32, 0 for
+    /// a free slot), +8 the thread.
+    pub thread_count: usize,
+    pub thread_table: usize,
+    /// In a thread: its state (a byte, `killed` when ended) and its run
+    /// context, which it owns for its life (a pointer, null before its first
+    /// run): the object the title's runner puts at TLS + `holder_at`, with
+    /// the thread at +8.
+    pub thread_state_at: usize,
+    pub killed: u8,
+    /// The lock every native's handler enters first and leaves last (a
+    /// recursive lock: +0 the owner's thread id in the high half, +10h the
+    /// depth), and the function that leaves it once: for a call that faults
+    /// with it held.
+    pub native_lock: usize,
+    pub native_unlock: usize,
+    pub thread_context_at: usize,
+    /// The screen fades to and from black, as the title's cutscene and
+    /// camera code call them: `fade_in(ms, &argb, 0, 0)` (it calls the
+    /// fade core with "in") and `fade_out(ms, hold)` (black, "out").
+    pub fade_in: usize,
+    pub fade_out: usize,
+    /// `mode_content_find(count, entries, hash)`: the entry of the game
+    /// modes' content table (0x48-byte entries, +0 the mode's hash) for a
+    /// mode, or null. Every reader of the table finds an entry through it:
+    /// the content apply when the mode changes (which rebuilds the table
+    /// first), and about twenty callers through the lookup of the current
+    /// mode's entry that falls back to the bare entry ([`game_mode::BARE`]).
+    /// world.rs replaces it (for a mod asking for the bare content) to answer the story's hash with
+    /// the bare entry, so the story's mode runs with the bare content.
+    pub content_find: Function,
+    /// The handler of `START_NEW_SCRIPT_WITH_NAME_HASH(hash, args, count)`:
+    /// the only way scripts are started (the story's flow script starts
+    /// each mission with it). Its context's first argument is the name
+    /// hash; it writes the new thread's id to the result.
+    pub start_script: Function,
+}
+
+/// Game-mode name hashes (`atStringHash` of the name).
+pub mod game_mode {
+    /// The story: the mode the title boots (its only one but
+    /// `DefaultGameMode`, which this build asserts on), and its content
+    /// entry: the bare entry's items and sixteen more.
+    pub const STORY000: u32 = 0x5B5E_EFFE;
+    /// The bare content entry: what a mode without an entry of its own gets.
+    /// No mode of the mode manager's is this hash; its name is not known.
+    pub const BARE: u32 = 0xFF2E_93E0;
 }
 
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
@@ -1119,6 +1189,8 @@ pub struct Hooks {
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
     pub viewports: Option<Viewports>,
+    /// The script runtime, for mods.
+    pub script: Option<Script>,
     /// `xmem_alloc_wc_256_or_break(size) -> address`: a block of ray-tracing structure memory
     /// from the write-combined heap (it calls `xmem_alloc_bvh_q(size, 1)` and breaks on a null
     /// return). Its callers: the structure arena's block (`xmem_bvh_arena_create_q`), each top
@@ -1516,6 +1588,38 @@ const HOOKS: &[Hooks] = &[Hooks {
             snapshot_counter: 0xABC_E2A8,
         },
     }),
+    script: Some(Script {
+        // push r15; push r14; push rsi; push rdi.
+        update_all: Function { rva: 0x4F6_77A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] },
+        // scr_thread_current_id: mov rdx, [tls + 1478h]; mov rax, [rdx + 8]; mov eax, [rax + 348h].
+        holder_at: 0x1478,
+        // scr_thread_find: mov r8d, [count]; ... mov rdx, [table].
+        thread_count: 0x98C_1840,
+        thread_table: 0x98C_1848,
+        thread_state_at: 0x344,
+        killed: 7,
+        // Every handler: lea rdi, [lock]; call enter (title+0x4B40); ...; jmp leave.
+        native_lock: 0xAAD_44E0,
+        native_unlock: 0x4D9_DAB0,
+        // sub_141D87EB0: if the fader is up, core(ms, 1 (in), &argb, 0, ..).
+        fade_in: 0x1D8_7EB0,
+        // sub_143DDC280: core(ms, 0 (out), &0xFF000000, hold, ..); the
+        // title's own "fade out if faded in" calls it with (600, 1).
+        fade_out: 0x3DD_C280,
+        // test ecx, ecx; jz short; mov ecx, ecx. Its callers: title+0x604EC0
+        // (the current mode's entry, else the bare one) and the content
+        // apply, title+0x2EDD7C0.
+        content_find: Function { rva: 0x60_4F30, entry: &[0x85, 0xC9, 0x74, 0x1C, 0x89, 0xC9], rip_relative: &[] },
+        start_script: Function {
+            rva: 0x3DD_F420,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE],
+            rip_relative: &[],
+        },
+        // scr_thread_start (title+0x1C17F00): allocates 0x3020 bytes,
+        // constructs the context (vtable title+0x654FD20, thread at +8), and
+        // keeps it at +388h (deleting the one there before).
+        thread_context_at: 0x388,
+    }),
     viewports: Some(Viewports {
         // g_frame_viewports_q; g_frame_render_thread +0x58 and +0x5C, as
         // pass_postfx_chain_q picks between them.
@@ -1547,6 +1651,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x247_40EC, [0x4C, 0x8D, 0x1D]),
             (0x5EB_278D, [0x4C, 0x8D, 0x05]),
         ],
+        leftover_break: (0x247_AF2B, [0x76, 0x01, 0xCC], [0xEB, 0x01, 0xCC]),
     }),
     upscaler_mode: Some(UpscalerMode {
         pick: Function {

@@ -59,6 +59,8 @@
 //!   the twin to the depth texture ([`Read::twins`]). The entry's sync
 //!   and access are also passed as a global barrier, which orders the
 //!   twin's writes and reads: the texture barrier does not name the twin.
+//! - No sync in a layout other than UNDEFINED becomes every stage with any
+//!   access ([`opened`]): the layer's reads behind it have no barrier.
 //! - Everything else, the subresource range and the flags, is the title's.
 //!
 //! What the layer records of its own on a title texture outside these: at
@@ -244,6 +246,21 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
         }
         _ => (layout, access, sync),
     }
+}
+
+/// A side of a title texture entry, `(layout, access, sync)` as [`side`]
+/// gives it, with no sync (and no access) in a layout that is not
+/// UNDEFINED: any access, every stage. The specification lets nothing touch
+/// a subresource in the rest of the `ExecuteCommandLists` call behind a
+/// barrier whose SyncAfter is NONE but another barrier with SyncBefore
+/// NONE; the layer's own reads of the texture in the layout it is left in
+/// (its copies of the upscaler's inputs and a cast view's, the module's
+/// notes) come with no barrier, and one run had the debug layer's id 1417
+/// on 1122 such reads. Every stage before or after orders all that NONE
+/// orders, and more. A side in UNDEFINED keeps NONE: the layer brackets a
+/// texture there from it ([`bracket`]).
+fn opened((layout, access, sync): (u32, u32, u32)) -> (u32, u32, u32) {
+    if sync == SYNC_NONE && layout != LAYOUT_UNDEFINED { (layout, ACCESS_COMMON, SYNC_ALL) } else { (layout, access, sync) }
 }
 
 /// The layout a title texture's host texture is made in for the layout the
@@ -752,7 +769,7 @@ impl Read {
             return;
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
-        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        let [before, after] = [0, 1].map(|i| opened(side(r.layout[i], r.access[i], r.sync[i], depth_unordered)));
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1602,5 +1619,20 @@ pub(crate) mod stats {
             c[SYNC_420],
             c[SYNC_418],
         );
+    }
+}
+
+#[cfg(test)]
+mod opened_tests {
+    use super::*;
+
+    /// No sync in a kept layout opens to every stage; into UNDEFINED, and
+    /// any side with a sync, stay as they are.
+    #[test]
+    fn opens_none_in_a_layout() {
+        assert_eq!(opened((LAYOUT_GENERIC_READ, ACCESS_NO_ACCESS, SYNC_NONE)), (LAYOUT_GENERIC_READ, ACCESS_COMMON, SYNC_ALL));
+        assert_eq!(opened((LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE)), (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE));
+        let read = (LAYOUT_GENERIC_READ, ACCESS_SHADER_RESOURCE, SYNC_ALL_SHADING);
+        assert_eq!(opened(read), read);
     }
 }

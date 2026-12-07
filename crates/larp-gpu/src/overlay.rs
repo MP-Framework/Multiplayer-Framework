@@ -95,9 +95,46 @@ enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    /// Mods' ([`ModSurface`]).
+    ModMenu = 3,
+    ModHud = 4,
+    ModNotice = 5,
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 6] = [Place::Middle, Place::Corner, Place::Top, Place::ModMenu, Place::ModHud, Place::ModNotice];
+
+/// Where a mod's panel is drawn (`larp`'s `mods.rs`): drawn as the corner
+/// panel is, at the scale the system sets for text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModSurface {
+    /// The left side, a fifth of the way down: a mod's menu.
+    Menu,
+    /// The top right corner: a mod's readouts.
+    Hud,
+    /// The middle of the bottom, above the title's subtitles: notices.
+    Notice,
+}
+
+impl ModSurface {
+    fn place(self) -> Place {
+        match self {
+            ModSurface::Menu => Place::ModMenu,
+            ModSurface::Hud => Place::ModHud,
+            ModSurface::Notice => Place::ModNotice,
+        }
+    }
+}
+
+/// Shows `panel` on a mod's surface from the next present on, in place of
+/// the one shown there.
+pub fn show_mod(surface: ModSurface, panel: Panel) {
+    put(surface.place(), panel);
+}
+
+/// Shows nothing on a mod's surface from the next present on.
+pub fn hide_mod(surface: ModSurface) {
+    take_away(surface.place());
+}
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -106,7 +143,7 @@ struct Slot {
     panel: Mutex<Option<(u64, Panel)>>,
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
+static SLOTS: [Slot; 6] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 6];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -543,7 +580,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; 6] = [const { Mutex::new(None) }; 6];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -600,7 +637,7 @@ mod copy {
                 let s = scale(panel, width, height);
                 (s > 0).then(|| Look::menu(s))
             }
-            Place::Corner | Place::Top => {
+            Place::Corner | Place::Top | Place::ModMenu | Place::ModHud | Place::ModNotice => {
                 let look = Look::corner(corner_scale(height));
                 let (w, h) = size(panel, &look);
                 (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(look)
@@ -637,6 +674,10 @@ mod copy {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => (inset, inset),
             Place::Top => ((width - f.Width) / 2, inset),
+            Place::ModMenu => (inset, (height / 5).min(height - f.Height - inset)),
+            Place::ModHud => (width - f.Width - inset, inset),
+            // Above the bottom eighth, where the title puts its subtitles.
+            Place::ModNotice => ((width - f.Width) / 2, (height - height / 8).saturating_sub(f.Height).max(inset)),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.

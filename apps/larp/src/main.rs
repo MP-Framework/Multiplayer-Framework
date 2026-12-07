@@ -6,15 +6,19 @@
 mod agility;
 mod census;
 mod copyback;
+mod guard;
 mod heap_events;
 mod hooks;
 mod inspect;
 mod mips;
+mod mods;
 mod pieces;
 mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod scripttrace;
+mod world;
 
 use std::path::PathBuf;
 

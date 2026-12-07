@@ -57,6 +57,36 @@ pub fn key() {
     tracing::debug!(frame, "capture key: this frame is captured with its targets");
 }
 
+/// The control file asks for a picture (`larp_hle::control`): as the capture
+/// key ([`key`]), the frame the next presents show is saved as
+/// `frame-<n>.png` in the capture folder (with its targets too in a build
+/// with diagnostics). Returns that frame's number and the folder.
+/// The frame [`request_with_overlay`] asked for: read back after the
+/// layer's panels (the menu, the performance panel, mods' panels) are drawn
+/// over it, where a plain request reads the title's picture alone.
+static WITH_OVERLAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// [`request`], with the layer's panels in the picture.
+pub fn request_with_overlay() -> Result<(u64, PathBuf), String> {
+    let asked = request()?;
+    WITH_OVERLAY.store(asked.0, std::sync::atomic::Ordering::Relaxed);
+    Ok(asked)
+}
+
+/// Whether frame `n` is read back with the layer's panels drawn on it.
+pub(crate) fn with_overlay(n: u64) -> bool {
+    WITH_OVERLAY.load(std::sync::atomic::Ordering::Relaxed) == n
+}
+
+pub fn request() -> Result<(u64, PathBuf), String> {
+    let Some(folder) = folder() else {
+        return Err("no capture folder: larp was started without LARP_CAPTURE".to_owned());
+    };
+    let frame = crate::queue::presented() + 3;
+    NOW.store(frame, std::sync::atomic::Ordering::Relaxed);
+    Ok((frame, folder.clone()))
+}
+
 /// The capture that what is recorded now belongs to, `window` being the
 /// frame the next present shows: that frame if it is captured
 /// ([`listed`]), or the one after it when that one was asked for on demand
@@ -253,7 +283,15 @@ pub(crate) fn wanted(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(every);
-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
+    folder().is_some() && (n.is_power_of_two() && !asked_only() || listed(n) || before_world || in_world)
+}
+
+/// `LARP_CAPTURE_ASKED=1`: no power-of-two frames, only those asked for
+/// (the control file's `screenshot`, the capture key, `now`) or listed: a
+/// capture folder that adds no readbacks to a run being timed.
+fn asked_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CAPTURE_ASKED").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.

@@ -197,7 +197,51 @@ fn wide(path: *const u16) -> Wide {
     };
     let host = translate(path_slice);
     trace(path_slice, host.as_deref());
+    let host = hide(path_slice, host);
     Wide(path, host)
+}
+
+/// The file names `LARP_HIDE_FILES` lists (comma separated, lowercase).
+fn hidden_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        std::env::var("LARP_HIDE_FILES")
+            .unwrap_or_default()
+            .split(',')
+            .map(|n| n.trim().to_ascii_lowercase())
+            .filter(|n| !n.is_empty())
+            .collect()
+    })
+}
+
+/// Logs the first time each archive (`.rpf`) is asked for; for a file
+/// `LARP_HIDE_FILES` names, a host path that does not exist, so the title
+/// finds no such file whichever call asks.
+fn hide(path: &[u16], host: Option<Vec<u16>>) -> Option<Vec<u16>> {
+    let text = String::from_utf16_lossy(path).to_ascii_lowercase();
+    let name = text.rsplit(['\\', '/']).next().unwrap_or(&text);
+    let hidden = hidden_names().iter().any(|h| h == name);
+    if name.ends_with(".rpf") {
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.iter().any(|s| *s == text) {
+            seen.push(text.clone());
+            tracing::info!("title archive: {text}{}", if hidden { " (hidden: LARP_HIDE_FILES)" } else { "" });
+        }
+    }
+    if !hidden {
+        return host;
+    }
+    let mut gone: Vec<u16> = match host {
+        Some(mut h) => {
+            h.pop();
+            h
+        }
+        None => path.to_vec(),
+    };
+    gone.extend(".larp-hidden".encode_utf16());
+    gone.push(0);
+    Some(gone)
 }
 
 /// Every title path at trace level, with the host path if rewritten.

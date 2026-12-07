@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows Performance Recorder profile for larp's device removals: the GPU kernel's (DxgKrnl) video
+  memory, residency, paging and device-status events, in a ring in memory (the last minutes are kept;
+  saved after a removal). No CPU sampling, and stacks only for the device mark and GPU faults, so the
+  ring reaches back as far as it can.
+  Used by gpu-trace.ps1.
+
+  DxgKrnl keywords: Base 0x1, Resource 0x40, Memory 0x80, StatusChangeNotify 0x100, DriverEvents 0x400,
+  GPUVA 0x100000, VidMmWorkerThread 0x200000, Diagnostics 0x400000. At the start, a rundown of what
+  exists already (Base, Resource, Memory).
+-->
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <SystemCollector Id="SystemCollector" Name="NT Kernel Logger">
+      <BufferSize Value="1024"/>
+      <Buffers Value="32"/>
+    </SystemCollector>
+    <EventCollector Id="EventCollector" Name="larp GPU memory">
+      <BufferSize Value="1024"/>
+      <Buffers Value="1024"/>
+    </EventCollector>
+    <SystemProvider Id="SystemProvider">
+      <Keywords>
+        <Keyword Value="ProcessThread"/>
+        <Keyword Value="Loader"/>
+      </Keywords>
+    </SystemProvider>
+    <!-- DxgKrnl by its GUID, with NonPagedMemory as Windows' own GPU profile has it: the kernel logs from
+         where paged buffers cannot be used, and without it nothing of it reached the trace (13:12 run). -->
+    <!-- Stacks for three rare events only: 467 VidSchMarkDeviceAsError (its stack is the thread, and the
+         call of larp's, in which the card driver gave the device up), 71 AllocationFault (a GPU page fault)
+         and 513 UpdateGpuVirtualAddressFailure. -->
+    <EventProvider Id="DxgKrnl" Name="802ec45a-1e99-4b83-9920-87c98277ba9d" NonPagedMemory="true" Level="5" Strict="true" Stack="true">
+      <Keywords>
+        <Keyword Value="0x00000000007005C1"/>
+      </Keywords>
+      <CaptureStateOnStart Timeout="30">
+        <Keyword Value="0x00000000000000C1"/>
+      </CaptureStateOnStart>
+      <StackFilters FilterIn="true">
+        <EventId Value="467"/>
+        <EventId Value="71"/>
+        <EventId Value="513"/>
+      </StackFilters>
+    </EventProvider>
+    <EventProvider Id="Dxgi" Name="Microsoft-Windows-DXGI" Level="4">
+      <Keywords>
+        <Keyword Value="0x1"/>
+      </Keywords>
+    </EventProvider>
+    <Profile Id="LarpGpu.Verbose.Memory" Name="LarpGpu" Description="larp: GPU kernel video memory and device status" LoggingMode="Memory" DetailLevel="Verbose">
+      <Collectors>
+        <SystemCollectorId Value="SystemCollector">
+          <SystemProviderId Value="SystemProvider"/>
+        </SystemCollectorId>
+        <EventCollectorId Value="EventCollector">
+          <EventProviders>
+            <EventProviderId Value="DxgKrnl"/>
+            <EventProviderId Value="Dxgi"/>
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>

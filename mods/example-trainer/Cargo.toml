@@ -1,0 +1,17 @@
+[package]
+name = "example-trainer"
+description = "A sample larp mod: shows where the player is and changes the time of day, from hotkeys."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+larp-mod-api.workspace = true
+
+[lints]
+workspace = true

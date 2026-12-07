@@ -13,7 +13,8 @@
 //!
 //! Reserved resources need tiled resources tier 1 (`D3D12_FEATURE_D3D12_OPTIONS`); below it
 //! they "cannot be used, not even for buffers". There, or where the creation fails,
-//! [`Sparse::new`] makes nothing and the caller makes the buffer whole.
+//! [`Sparse::new`] makes nothing and the caller makes the buffer whole. So too for the classes
+//! a test names to be made whole ([`whole_class`], `LARP_SPARSE_WHOLE`; by default none).
 //!
 //! "Mappings start off all NULL when a resource is initially created", and on tier 1 "GPU
 //! reads or writes to NULL mappings are undefined": nothing may touch a chunk that is not
@@ -37,8 +38,11 @@
 //! The queue operations ([`send`], from `Host::submit` beside the layer's other sends, ahead of
 //! the submission's lists and under the submission lock): every taken chunk is mapped, on the
 //! graphics queue, the send marked so that every compute submission from here on goes behind
-//! it; every chunk to be unmapped is mapped to NULL there, behind every compute flight in the
-//! air, and its piece goes back once the submission has finished (`crate::host::retire`). All
+//! it; every chunk to be unmapped is mapped to NULL there, and its piece goes back once the
+//! submission has finished (`crate::host::retire`). Mappings and unmappings alike go behind
+//! every compute flight in the air and everything sent to the copy queue so far
+//! (`Host::tiles_send`): no other queue's writes to a buffer are in flight while its mappings
+//! change, which the D3D12 debug layer flags as a race (ID 1047) even for other tiles. All
 //! of a buffer's mappings go to the one queue, so they run in the order they were decided. A
 //! span taken while a list is recorded has its chunks mapped at the start of the next
 //! submission, whichever it is, ahead of that submission's lists; the list is submitted then or
@@ -50,12 +54,11 @@
 //! every send that maps a chunk of theirs is followed by a signal of a fence of its own on the
 //! graphics queue (`Host::geometry_tiles_sent`), and the copy queue waits for it before the
 //! copies of that submission or any later one (`Host::copies_behind_tiles`): a copy into a
-//! piece runs with the piece's chunks mapped. An unmapping needs no such wait: a chunk is
-//! unmapped only when no piece holds it, and one a piece takes after that is mapped anew, behind
-//! the unmapping on the same queue. A copy queued for a piece released since
-//! may run with its chunk unmapped, and is dropped there: such a buffer is reserved only from
-//! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
-//! rounded up past a piece's end may reach a chunk with no memory).
+//! piece runs with the piece's chunks mapped. The other way round, every mapping waits for the
+//! copies sent before it (`Host::tiles_send`), so a copy queued for a piece released since has
+//! run before its chunk is unmapped. (Such a buffer is reserved only from tier 2, where "writes
+//! to NULL mappings are discarded" and reads of them give zeros: a read rounded up past a
+//! piece's end may reach a chunk with no memory.)
 //!
 //! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
 //! structure's record, a range of the positions' pool, what a top level holds or what a heap
@@ -245,14 +248,78 @@ pub(crate) fn whole(class: Class) {
     WHOLE[class as usize].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Whether buffers of `class` are made whole although the device has tiled resources:
+/// `LARP_SPARSE_WHOLE`, the classes by name (`structures`, `positions`, `geometry`, comma
+/// separated, `all`, or `none`), by default none. (`LARP_RT_WHOLE` makes every class whole,
+/// [`tier`].)
+///
+/// A test switch, not a fix. Runs on an RTX 3080 (driver 32.0.16.2140) lost the device at the
+/// same point of a cutscene, 90 to 125 s into it, from inside the card driver's
+/// `ExecuteCommandLists` on the graphics queue. Each class made whole on its own (2026-12-06),
+/// and all three at once at a normal frame rate (`LARP_RT_WHOLE` with coarser textures), lost
+/// it at the same point: the reserved buffers are not why. (A run with all three whole at
+/// 3 frames a second, the card's memory over-committed, went past it: too slow to reach it.)
+pub(crate) fn whole_class(class: Class) -> bool {
+    static CLASSES_WHOLE: std::sync::OnceLock<[bool; CLASSES]> = std::sync::OnceLock::new();
+    CLASSES_WHOLE.get_or_init(|| {
+        let asked = std::env::var("LARP_SPARSE_WHOLE").ok();
+        let classes = parse_whole(asked.as_deref());
+        tracing::info!(
+            structures = classes[Class::Structures as usize],
+            positions = classes[Class::Positions as usize],
+            geometry = classes[Class::Geometry as usize],
+            "reserved buffers: these classes are made whole although the device has tiled resources (LARP_SPARSE_WHOLE, \
+             by default none)"
+        );
+        classes
+    })[class as usize]
+}
+
+/// The classes `LARP_SPARSE_WHOLE` (`asked`) names, by [`Class`] index ([`whole_class`]).
+fn parse_whole(asked: Option<&str>) -> [bool; CLASSES] {
+    let mut classes = [false; CLASSES];
+    match asked.map(str::trim) {
+        None | Some("") | Some("none") => {}
+        Some(list) => {
+            for name in list.split(',').map(|n| n.trim().to_ascii_lowercase()) {
+                match name.as_str() {
+                    "structures" => classes[Class::Structures as usize] = true,
+                    "positions" => classes[Class::Positions as usize] = true,
+                    "geometry" => classes[Class::Geometry as usize] = true,
+                    "all" => classes = [true; CLASSES],
+                    _ => {}
+                }
+            }
+        }
+    }
+    classes
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::*;
+
+    #[test]
+    fn names_the_classes() {
+        let s = Class::Structures as usize;
+        let p = Class::Positions as usize;
+        let g = Class::Geometry as usize;
+        assert_eq!(parse_whole(None), [false; CLASSES]);
+        assert_eq!(parse_whole(Some("none")), [false; CLASSES]);
+        let both = parse_whole(Some("Positions, geometry"));
+        assert!(!both[s] && both[p] && both[g]);
+        assert_eq!(parse_whole(Some("all")), [true; CLASSES]);
+    }
+}
+
 impl Sparse {
     /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
     /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
-    /// ([`Class::tier`]) or where it cannot be made (said once): the caller makes the buffer
-    /// whole.
+    /// ([`Class::tier`]), for a class made whole ([`whole_class`]), or where it cannot be made
+    /// (said once): the caller makes the buffer whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
+        if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) || whole_class(class) {
             return None;
         }
         let width = size.max(1).next_multiple_of(chunk);
@@ -497,10 +564,10 @@ pub(crate) fn send(host: &crate::host::Host) {
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
     if !unmaps.is_empty() {
-        host.tiles_send(true, |queue| update(queue, &mut unmaps));
+        host.tiles_send(|queue| update(queue, &mut unmaps));
     }
     if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps));
+        host.tiles_send(|queue| update(queue, &mut maps));
     }
     if geometry {
         host.geometry_tiles_sent();

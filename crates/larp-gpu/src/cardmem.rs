@@ -39,6 +39,12 @@
 //!
 //! What was given up is counted in every build and said with the account's
 //! line ([`line`]).
+//!
+//! **The room.** The system's budget is a share of the card that does not
+//! shrink for what other programs hold on it: the budget is also bounded by
+//! the room left by them (`crate::cardroom`). While the use stays over the
+//! target the layer takes the streamed textures down a level itself
+//! ([`AutoDrop`]), up to [`MOST_TEXTURE_DROP`], and back as room comes.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -105,8 +111,14 @@ pub fn ask(budget: Option<u64>) {
 /// The card's memory as the layer goes by it, in bytes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Figures {
-    /// The budget: the system's, or the launch's where that is lower.
+    /// The budget: the system's, or the launch's or the room's
+    /// (`crate::cardroom`) where that is lower.
     pub(crate) budget: u64,
+    /// The system's or the launch's, with no bound of the room: what copies
+    /// are placed by ([`may_place`]).
+    pub(crate) allowed: u64,
+    /// The room the other programs leave on the card, where it is known.
+    pub(crate) room: Option<u64>,
     /// The system's own budget.
     pub(crate) system: u64,
     /// The card's own memory in use, by the system's count.
@@ -159,11 +171,25 @@ fn look() -> (Option<Figures>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
+    let room = crate::cardroom::room();
+    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| {
+        let allowed = if asked == 0 { system } else { system.min(asked) };
+        Figures { budget: room.map_or(allowed, |r| allowed.min(r)), allowed, room, system, used }
     });
+    if let Some(f) = l.figures {
+        let mut auto = AUTO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(level) = auto.look(Instant::now(), f.used, f.target()) {
+            AUTO_DROP.store(u64::from(level), Relaxed);
+            tracing::info!(
+                "card memory: the use {} MB is {} the target {} MB: streamed textures {level} levels below the title's \
+                 choice by the layer (the player's: {})",
+                f.used >> 20,
+                if f.used > f.target() { "over" } else { "well under" },
+                f.target() >> 20,
+                TEXTURE_DROP.load(Relaxed)
+            );
+        }
+    }
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
@@ -204,10 +230,64 @@ pub fn ask_texture_drop(levels: u32) {
 /// coarsest stays.
 const MOST_TEXTURE_DROP: u32 = 2;
 
-/// The levels below the title's choice; read at every band the title
-/// chooses.
+/// The levels below the title's choice: the player's or the layer's
+/// ([`AutoDrop`]), the more; read at every band the title chooses.
 pub fn texture_drop() -> u32 {
-    TEXTURE_DROP.load(Relaxed) as u32
+    TEXTURE_DROP.load(Relaxed).max(AUTO_DROP.load(Relaxed)) as u32
+}
+
+/// The levels the layer takes the streamed textures down by itself
+/// ([`AutoDrop`]).
+static AUTO_DROP: AtomicU64 = AtomicU64::new(0);
+static AUTO: Mutex<AutoDrop> = Mutex::new(AutoDrop::new());
+
+/// The layer's own texture detail: a level down while the use has stayed
+/// over the target for [`OVER_FOR`], and a level back up while it has stayed
+/// [`BACK_ROOM`] under it for [`UNDER_FOR`]; at least [`SETTLE`] between
+/// two steps, for the title to stream by the last. Dropping the kept
+/// textures (`crate::mips`) answers a use over the target first, at once;
+/// this answers one that stays.
+#[derive(Debug)]
+pub(crate) struct AutoDrop {
+    level: u32,
+    over_since: Option<Instant>,
+    under_since: Option<Instant>,
+    changed: Option<Instant>,
+}
+
+/// How long the use stays over the target before a level down.
+const OVER_FOR: Duration = Duration::from_secs(2);
+/// How far under the target, and how long, before a level back up.
+const BACK_ROOM: u64 = 1 << 30;
+const UNDER_FOR: Duration = Duration::from_secs(30);
+/// The least time between two steps.
+const SETTLE: Duration = Duration::from_secs(10);
+
+impl AutoDrop {
+    pub(crate) const fn new() -> Self {
+        Self { level: 0, over_since: None, under_since: None, changed: None }
+    }
+
+    /// One look at the use: the new level where it changes.
+    pub(crate) fn look(&mut self, now: Instant, used: u64, target: u64) -> Option<u32> {
+        let over = used > target;
+        let well_under = used.saturating_add(BACK_ROOM) < target;
+        self.over_since = if over { Some(self.over_since.unwrap_or(now)) } else { None };
+        self.under_since = if well_under { Some(self.under_since.unwrap_or(now)) } else { None };
+        let settled = self.changed.is_none_or(|at| now.duration_since(at) >= SETTLE);
+        let held = |since: Option<Instant>, d: Duration| since.is_some_and(|at| now.duration_since(at) >= d);
+        let level = if settled && self.level < MOST_TEXTURE_DROP && held(self.over_since, OVER_FOR) {
+            self.level + 1
+        } else if settled && self.level > 0 && held(self.under_since, UNDER_FOR) {
+            self.level - 1
+        } else {
+            return None;
+        };
+        self.level = level;
+        self.changed = Some(now);
+        (self.over_since, self.under_since) = (None, None);
+        Some(level)
+    }
 }
 
 /// The title's band choice is the layer's: [`ask_texture_drop`] reaches it.
@@ -241,7 +321,11 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    // By the budget with no bound of the room, as before it: the copies are
+    // made at a load, and a load whose copies go to the PC's memory takes
+    // long enough for the title's own watchdog to end it (a run capped at
+    // 7168 MB with coarser textures). The target bounds them on a full card.
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= (f.allowed / 10 * 8).min(f.target());
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
@@ -331,14 +415,28 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
             mb(all.saturating_sub(pooled))
         )
     });
+    let room = match (f.room, crate::cardroom::capacity_and_others()) {
+        (Some(room), Some((capacity, others))) => {
+            format!(", the room {} MB (the card's {} less the others' {} and {})", mb(room), mb(capacity), mb(others), mb(crate::cardroom::HEADROOM))
+        }
+        _ => String::new(),
+    };
+    let auto = AUTO_DROP.load(Relaxed);
+    let auto = if auto > 0 { format!("; streamed textures {auto} levels down by the layer") } else { String::new() };
     format!(
-        "; the card's budget: target {} of a budget of {}{}, the use {} it by {}; by class: {classes} (what no pool names \
+        "; the card's budget: target {} of a budget of {}{}{room}, the use {} it by {}{auto}; by class: {classes} (what no pool names \
          is with the required){heaps}; since the last line: {} of {} looks over the target, {} kept textures dropped for \
          it ({} MB), {} textures placed in a heap made past it, {} given a heap of their own; of {} streamed textures \
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.room.is_some_and(|r| r < f.allowed) {
+            " (the room's)"
+        } else if f.budget < f.system {
+            " (--card-budget)"
+        } else {
+            ""
+        },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -351,4 +449,53 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn a_level_down_after_the_use_stays_over() {
+        let t0 = Instant::now();
+        let mut a = AutoDrop::new();
+        assert_eq!(a.look(t0, 8 * GB, 7 * GB), None);
+        assert_eq!(a.look(t0 + Duration::from_secs(1), 8 * GB, 7 * GB), None);
+        assert_eq!(a.look(t0 + Duration::from_secs(2), 8 * GB, 7 * GB), Some(1));
+        // Not again before it settles, however long it stays over.
+        assert_eq!(a.look(t0 + Duration::from_secs(9), 8 * GB, 7 * GB), None);
+        assert_eq!(a.look(t0 + Duration::from_secs(12), 8 * GB, 7 * GB), Some(2));
+        // Two at most.
+        assert_eq!(a.look(t0 + Duration::from_secs(40), 8 * GB, 7 * GB), None);
+    }
+
+    #[test]
+    fn a_look_under_starts_the_wait_again() {
+        let t0 = Instant::now();
+        let mut a = AutoDrop::new();
+        a.look(t0, 8 * GB, 7 * GB);
+        a.look(t0 + Duration::from_millis(1500), 6 * GB, 7 * GB);
+        assert_eq!(a.look(t0 + Duration::from_millis(2500), 8 * GB, 7 * GB), None);
+        assert_eq!(a.look(t0 + Duration::from_millis(4500), 8 * GB, 7 * GB), Some(1));
+    }
+
+    #[test]
+    fn a_level_back_up_only_well_under_and_after_a_while() {
+        let t0 = Instant::now();
+        let mut a = AutoDrop::new();
+        a.look(t0, 8 * GB, 7 * GB);
+        assert_eq!(a.look(t0 + Duration::from_secs(2), 8 * GB, 7 * GB), Some(1));
+        // Under, but not by a GB: stays.
+        let s = t0 + Duration::from_secs(3);
+        a.look(s, 6 * GB + GB / 2, 7 * GB);
+        assert_eq!(a.look(s + Duration::from_secs(60), 6 * GB + GB / 2, 7 * GB), None);
+        // Well under for 30 s: back up.
+        let s = s + Duration::from_secs(61);
+        assert_eq!(a.look(s, 5 * GB, 7 * GB), None);
+        assert_eq!(a.look(s + Duration::from_secs(29), 5 * GB, 7 * GB), None);
+        assert_eq!(a.look(s + Duration::from_secs(30), 5 * GB, 7 * GB), Some(0));
+        assert_eq!(a.look(s + Duration::from_secs(90), 5 * GB, 7 * GB), None);
+    }
 }

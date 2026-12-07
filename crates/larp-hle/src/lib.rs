@@ -12,6 +12,8 @@
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
 mod host;
+pub mod control;
+pub mod modinput;
 pub mod modules;
 mod registry;
 pub mod rainrange;

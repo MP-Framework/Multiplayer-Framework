@@ -2887,13 +2887,20 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        let head = larp_tracy::zone_fine!("draw: bind: heaps, root, pipeline");
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
             self.set_again(list);
         }
+        // Its pipeline state, made again if the sweeper gave it back
+        // (`crate::pipeline::host::PsoSlot`).
+        let Some(pso) = p.pso.get() else {
+            once!("draw: a pipeline state given back could not be made again: its draws are dropped");
+            return false;
+        };
         if compute || crate::cardzones::draws_by_pipeline() {
-            crate::cardzones::mark(list, p.pso.as_raw() as u64, || crate::cardzones::pipeline(p));
+            crate::cardzones::mark(list, pso.as_raw() as u64, || crate::cardzones::pipeline(p));
         } else {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
@@ -2932,16 +2939,24 @@ impl State {
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        if self.host_pipeline != p.pso.as_raw() as usize {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
-            self.host_pipeline = p.pso.as_raw() as usize;
+        if self.host_pipeline != pso.as_raw() as usize {
+            {
+                // (The driver's part: a spare's first bind puts its code in
+                // the driver's heap.)
+                let _zone = larp_tracy::zone_fine!("draw: SetPipelineState (driver)");
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(&pso) };
+            }
+            self.host_pipeline = pso.as_raw() as usize;
             list.used_pipeline(&p.name);
-            // The title may release the pipeline before it submits the list.
-            list.keep(&p.pso);
+            // The title may release the pipeline before it submits the
+            // list, and the sweeper its state.
+            list.keep(&pso);
             list.keep(&p.root);
         }
+        drop(head);
         for stage in &p.stages {
+            let lead = larp_tracy::zone_fine!("draw: bind: stage checks");
             let t = stage.translated();
             let plan = &stage.plan;
             // Diagnostics, with the fed heap's check: what the stage's roots
@@ -2970,8 +2985,10 @@ impl State {
             crate::nullviews::begin();
             // A stage that reads a view descriptor through a table reads
             // its view tables through lists (`t<SLOT_TABLES>`).
+            drop(lead);
             let mut made = std::mem::take(&mut self.scratch.made);
             made.clear();
+            let tables = larp_tracy::zone_fine!("draw: bind: tables");
             let list_view = if plan.lists {
                 match self.table_lists(list, t, plan, compute, &mut made) {
                     Some(view) => Some(view),
@@ -2989,6 +3006,7 @@ impl State {
                 self.sampler_tables(list, &plan.table_used, compute);
                 None
             };
+            drop(tables);
             #[cfg(feature = "diagnostics")]
             crate::nullviews::end(stage.shader.stage, &stage.shader.hash);
             STORES.set(true);
@@ -3004,6 +3022,7 @@ impl State {
             let writes = t.stores;
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
+                let _zone = larp_tracy::zone_fine!("draw: bind: memory by address");
                 // A shader that stores only through its views declares no copy of title memory
                 // by address written (every one was, each list: GBs a frame compared on the
                 // CPU).
@@ -3017,6 +3036,7 @@ impl State {
                 None
             };
             if let Some((param, dwords)) = stage.user_data {
+                let _zone = larp_tracy::zone_fine!("draw: bind: user data");
                 let mut values = std::mem::take(&mut self.scratch.values);
                 values.clear();
                 values.resize(dwords as usize, 0);
@@ -3048,6 +3068,7 @@ impl State {
             self.scratch.made = made;
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
+            let views_zone = larp_tracy::zone_fine!("draw: bind: root views");
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
                     if srv && slot == larp_shader::emit::SLOT_MEMORY {
@@ -3140,6 +3161,8 @@ impl State {
                     unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
                 }
             }
+            drop(views_zone);
+            let _uavs = larp_tracy::zone_fine!("draw: bind: root writable views");
             for &(slot, param) in &stage.root_uavs {
                 if crate::rt::is_positions_slot(slot) {
                     // Ours: the positions' pool, or the instance array of the top level bound
@@ -3378,12 +3401,13 @@ impl State {
     /// title writes recorded later in the same list are not seen.
     fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
         let _zone = larp_tracy::zone_fine!("draw: heap buffer views pass");
-        let heap = self
+        let this = self
             .heaps
             .iter()
-            .filter(|&&h| h != 0)
-            .map(|&h| crate::descriptor::heap(h as This))
-            .find(|h| !h.samplers())?;
+            .copied()
+            .filter(|&h| h != 0)
+            .find(|&h| !crate::descriptor::heap(h as This).samplers())?;
+        let heap = crate::descriptor::heap(this as This);
         let host = heap.host()?;
         let gpu = host.strides_gpu()?;
         let asked = (list.id(), gpu);
@@ -3410,9 +3434,23 @@ impl State {
         if FRAME.swap(frame, Ordering::Relaxed) == frame {
             return Some(gpu);
         }
+        // (Tried on a thread of its own while the list recorded on, the
+        // list waiting for it at its close: the cut's frame time did not
+        // move, 38.8 ms against 38.0 here, 2026-12-06.)
+        heap_pass(heap, host, list, frame);
+        Some(gpu)
+    }
+}
+
+/// The frame's pass of [`State::heap_buffers`] over the buffer views of the
+/// view heap `heap` (host heap `host`) for `list`: every one made ready,
+/// and their host copies' refreshes asked of `list`.
+fn heap_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::host::HostHeap, list: &HostList, frame: u64) {
         let started = std::time::Instant::now();
+        let _pass = larp_tracy::zone!("heap pass: the frame's pass");
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
+        let which = larp_tracy::zone!("heap pass: which slots");
         // Per host heap: what each slot's buffer view reads, kept from pass
         // to pass ([`Picks`]; to look at all 83,000 slots takes 0.1 s at
         // best). A pass looks again at the slots something named since the
@@ -3502,6 +3540,8 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        drop(which);
+        let look = larp_tracy::zone!("heap pass: look at slots", "{} slots, all: {all}", slots.len());
         for (n, &index) in slots.iter().enumerate() {
             let _before = picks.take(index);
             // For a slot of the sweep's share: whether the title wrote it
@@ -3590,6 +3630,8 @@ impl State {
                 picks.put(index, now);
             }
         }
+        drop(look);
+        let spans_zone = larp_tracy::zone!("heap pass: spans");
         // Per host copy, the span its picked views cover ([`Picks`]' own).
         let views = picks.views;
         let spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, u64, u64)> = picks
@@ -3609,6 +3651,8 @@ impl State {
         static WHOLE: std::sync::Mutex<Option<crate::host::FastMap<usize, u64>>> = std::sync::Mutex::new(None);
         let mut whole = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
         let whole = whole.get_or_insert_with(Default::default);
+        drop(spans_zone);
+        let _refresh = larp_tracy::zone!("heap pass: refresh copies", "{} copies, {} MB", spans.len(), bytes >> 20);
         for (shadow, from, to) in &spans {
             if shadow.unwatched() {
                 // By the copy's number: a copy made where one let go was
@@ -3643,9 +3687,9 @@ impl State {
                 "buffer views picked by index: those of the heap made ready"
             );
         }
-        Some(gpu)
-    }
+}
 
+impl State {
     /// For the frame listing, after a dropped dispatch's line: its group
     /// counts and the compute root arguments it was recorded with (root
     /// constants as hex dwords, root views with the title buffer they
@@ -4847,6 +4891,7 @@ impl State {
         };
         let host = heap.host()?;
         let heap_key = std::ptr::from_ref(heap) as usize;
+        let begin = larp_tracy::zone_fine!("tables: the counts now");
         let staged_here = crate::descriptor::stage::region_in(&host.heap);
         // Live from here, before any look at a staged view
         // (`crate::descriptor::stage::Live`): what the lists name and made
@@ -4871,6 +4916,7 @@ impl State {
         if !t.host.half_views.is_empty() {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
+        drop(begin);
         for table_plan in &plan.tables {
             let slot = table_plan.slot;
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
@@ -4933,7 +4979,9 @@ impl State {
             let reads = Reads { named: &table_plan.named, bits: &table_plan.named_bits, picks };
             let lent = self.lent.take().unwrap_or_default();
             let mut built = std::mem::replace(self.built_mut(compute, at), lent);
+            let stand_zone = larp_tracy::zone_fine!("tables: stand");
             let stood = self.stand(list, host, heap, heap_key, staged_here, (table, first, described), now, reads, &mut built);
+            drop(stand_zone);
             self.lent = Some(std::mem::replace(self.built_mut(compute, at), built));
             stood?;
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
@@ -5029,6 +5077,7 @@ impl State {
             words.push(host.title_null());
             starts.push(Placed { slot: 0, source: Source::Own(0), len: 1, chunk: 0, offset: 0 });
         }
+        let _place = larp_tracy::zone_fine!("tables: put and place the lists");
         // The stage's own lists, together.
         if !words.is_empty() {
             let (chunk, offset) = self.put(list, heap_key, host, words)?;

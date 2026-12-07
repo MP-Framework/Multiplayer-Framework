@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "larp": {
+      "command": "C:\\Users\\traid\\Documents\\src\\src\\tools\\bin\\larp-mcp.exe",
+      "args": [],
+      "env": {
+        "LARP_SHADER_REPLACE": "C:\\Users\\traid\\Documents\\src\\src\\target\\shader-replace"
+      }
+    }
+  }
+}

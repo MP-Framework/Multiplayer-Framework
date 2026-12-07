@@ -6,12 +6,14 @@
 //! pools) gets one buffer in the card's memory, which shaders bind and
 //! which is the layer's only copy of it (`crate::shadow`, the fed heap).
 //! Its whole range goes up once when it is made ([`fill`]). After that the
-//! title-side hooks call [`written`] with each range the title announces:
-//! the bytes are taken from title memory into upload memory at once, on the
-//! caller's thread, and a copy of them into the card buffer is queued.
-//! Ahead of every host submission the copies queued so far go to the copy
-//! queue (`crate::host`, `Host::copy_send`), and the submission's queue
-//! waits for them (`Host::behind_copies`). Nothing comes back from the card
+//! title-side hooks call [`written`] with each range the title announces.
+//! Where the card buffer is in the card's memory the CPU maps (the default,
+//! [`mapped_on`]), the bytes are taken from title memory straight into their
+//! place in it, on the caller's thread. Otherwise they are taken into upload
+//! memory and a copy of them into the card buffer is queued: ahead of every
+//! host submission the copies queued so far go to the copy queue
+//! (`crate::host`, `Host::copy_send`), and the submission's queue waits for
+//! them (`Host::behind_copies`). Nothing comes back from the card
 //! and nothing is compared: the card's own writes live in the card buffer
 //! alone, and the ranges the card alone writes (the title's frame heaps 4
 //! and 5, [`cards_own`]) are never a copy's destination.
@@ -274,6 +276,34 @@ static RANGE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Whether copies are queued (asked at every submission).
 static QUEUED: AtomicBool = AtomicBool::new(false);
 
+/// The CPU's mapping of the card buffer where it is in a GPU upload heap
+/// ([`mapped_on`]), 0 otherwise. Set once, under the feed's lock, before
+/// the heap is.
+static MAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The card buffer is made in the card's memory the CPU maps (a GPU upload
+/// heap, over resizable BAR) unless `LARP_FED_MAPPED=0`, and an announcement writes
+/// the title's bytes there in place, under the feed's lock as it queued
+/// them before: nothing goes through upload memory or the copy queue, and
+/// no submission waits for the copy queue for it. The card's bytes then
+/// change when the title's announcement is made, not at the next
+/// submission: as the console's memory does when the title writes it,
+/// which is earlier still. Measured on the opening cut (release, 10 GB
+/// card): 34.3 and 33.2 ms a frame against 36.0 through the copy queue, the
+/// worst frame 206 and 173 ms against 226, the copy queue's lists 4.7 a frame
+/// against 12.7. An adapter without GPU upload heaps feeds through the copy
+/// queue as before.
+pub(crate) fn mapped_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_FED_MAPPED").is_none_or(|v| v != "0");
+        if !on {
+            tracing::info!("the fed graphics heap: through the copy queue (LARP_FED_MAPPED=0)");
+        }
+        on
+    })
+}
+
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
 /// then ranges refused (in the card's own memory) and their bytes; ranges
 /// dropped before the card buffer was made and their bytes; reads of title
@@ -327,6 +357,24 @@ impl Feed {
     /// made, and nothing was taken or queued.
     fn queue(&mut self, start: usize, from: usize, to: usize, made: &mut Option<Made>) -> Result<(), Want> {
         let len = (to - from) as u64;
+        // The card buffer mapped: the bytes go there in place, now.
+        let mapped = MAPPED.load(Ordering::Relaxed);
+        if mapped != 0 {
+            let dst = (mapped + (from - start)) as *mut u8;
+            #[cfg(feature = "diagnostics")]
+            if let Some(model) = &mut self.model {
+                let beside = &mut model[from - start..to - start];
+                take(from, beside.as_mut_ptr(), to - from);
+                // SAFETY: `dst` is the mapping's `to - from` bytes at the
+                // range's place, apart from the model.
+                unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), dst, to - from) };
+                sfence();
+                return Ok(());
+            }
+            take(from, dst, to - from);
+            sfence();
+            return Ok(());
+        }
         let Piece { buffer, offset, data, arena } = self.staging.cut_from(len, made)?;
         // With the check: taken into the model, and from there into the
         // upload memory (write-combined: not read back).
@@ -348,6 +396,13 @@ impl Feed {
     }
 }
 
+/// The write-combined stores to the mapped card buffer drained, ahead of
+/// whatever submission comes next on another thread.
+fn sfence() {
+    // SAFETY: a store fence, nothing else.
+    unsafe { std::arch::x86_64::_mm_sfence() };
+}
+
 /// No upload memory could be made for a range of the heap: it did not go
 /// up (said once).
 fn no_upload_memory() {
@@ -363,7 +418,7 @@ fn no_upload_memory() {
 /// what was made is dropped with the lock let go. False if no upload memory
 /// could be had for it (the heap is then not fed), or if another fill came
 /// first.
-pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
+pub(crate) fn fill(shadow: &Arc<Shadow>, mapped: Option<usize>) -> bool {
     let (start, len) = shadow.span();
     let (start, end) = (start as usize, (start + len) as usize);
     let mut made: Option<Made> = None;
@@ -378,6 +433,8 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         if check_on() {
             feed.model = Some(vec![0; end - start]);
         }
+        // The mapping, if any, before the first fill: it goes there in place.
+        MAPPED.store(mapped.unwrap_or(0), Ordering::Relaxed);
         if let Err(want) = feed.queue(start, start, end, &mut made) {
             #[cfg(feature = "diagnostics")]
             {
@@ -412,7 +469,8 @@ pub(crate) fn fill(shadow: &Arc<Shadow>) -> bool {
         drop(made);
         tracing::info!(
             "the title's graphics heap {start:#x}+{len:#x}: one buffer in the card's memory, fed from title memory at the \
-             title's announcements through the copy queue; nothing compared, nothing fetched back, no guards"
+             title's announcements {}; nothing compared, nothing fetched back, no guards",
+            if mapped.is_some() { "written in place (the CPU maps it)" } else { "through the copy queue" }
         );
         return true;
     }
@@ -1493,7 +1551,7 @@ pub(crate) fn line(frames: f64) {
         Event::Layer,
     ]
     .map(e);
-    tracing::debug!(
+    tracing::info!(
         "the fed graphics heap per frame: copies queued (MB) at cache write-backs {:.1} ({:.2}), the frame heaps' flip \
          {:.1} ({:.2}), transient releases {:.1} ({:.2}), transient kicks {:.1} ({:.2}), retired transient pages still held at an \
          enqueue {:.1} ({:.2}), the material constants {:.1} \

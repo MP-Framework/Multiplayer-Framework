@@ -53,6 +53,12 @@ extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
         pool.BlockSize = block;
+        // Which heaps the system moves out first when the card is full: the streamed textures
+        // (the title asks for them again by distance, and a frame reads few of them), before the
+        // targets every frame draws to and the buffers of the layer's other heaps (normal). With
+        // all at one priority, a full card at a cutscene's heaviest cut had the system move
+        // allocations out and in hundreds of times a second until the device was removed.
+        pool.ResidencyPriority = i == 1 ? D3D12_RESIDENCY_PRIORITY_HIGH : D3D12_RESIDENCY_PRIORITY_LOW;
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
     if (FAILED(hr)) {

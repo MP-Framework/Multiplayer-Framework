@@ -58,6 +58,46 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// In [`IDLE`]'s list of pipelines whose state is given back idle.
+    listed_idle: AtomicBool,
+    /// A draw or dispatch of an earlier run asked for it ([`predicted`]):
+    /// made at the start and kept as a spare, not bound (no room in the
+    /// driver's heap), so its first draw does not wait for it.
+    predicted: bool,
+    /// A kept pipeline's blob, while its pipeline state or spare
+    /// lives or it waits to be made again ([`Pending::made_again`]): made
+    /// again from memory, not from its entry on disk. Let go with its
+    /// spare ([`sweep`]). A predicted one has it from its first making
+    /// again on.
+    blob: Mutex<super::blobs::Kept>,
+}
+
+/// Bytes of the blobs pipelines keep ([`Pending::blob`]).
+static BLOB_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The most bytes of blobs kept (`LARP_BLOBS_KEPT_MB`, default 512; the cut
+/// kept 420 MB).
+fn blob_budget() -> u64 {
+    static BUDGET: OnceLock<u64> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("LARP_BLOBS_KEPT_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(512) << 20
+    })
+}
+
+/// Whether a draw or dispatch of an earlier run asked for the pipeline
+/// with `key` (`super::created::asked`, read once).
+fn predicted(key: &str) -> bool {
+    static ASKED: OnceLock<HashSet<String>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let asked = super::created::asked();
+            tracing::info!(
+                asked = asked.len(),
+                "pipelines: those draws asked for in earlier runs are kept from the start as spares, not bound"
+            );
+            asked
+        })
+        .contains(key)
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -69,7 +109,9 @@ unsafe impl Sync for Pending {}
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
         let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
+        let predicted = predicted(&key);
         Pending {
+            predicted,
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -80,6 +122,8 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: None,
+            listed_idle: AtomicBool::new(false),
+            blob: Mutex::new(None),
         }
     }
 
@@ -87,18 +131,75 @@ impl Pending {
     /// (`super::quad_pipeline`): the same shaders and graphics state, and a key
     /// of its own.
     pub(crate) fn quad_of(base: &Arc<Pending>) -> Pending {
+        let key = quad_key(&base.key);
         Pending {
+            predicted: predicted(&key),
             shaders: base.shaders.clone(),
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
             made: OnceLock::new(),
-            key: quad_key(&base.key),
+            key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             base: Some(base.clone()),
+            listed_idle: AtomicBool::new(false),
+            blob: Mutex::new(None),
         }
+    }
+
+    /// Its pipeline state made again after the sweeper gave it back
+    /// ([`super::host::PsoSlot`]): the host pipeline made as at first (from
+    /// its blob on disk), its state taken.
+    pub(crate) fn made_again(&self) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState> {
+        let started = Instant::now();
+        let made = self.host_again();
+        let us = started.elapsed().as_micros() as u64;
+        MADE_AGAIN_US.fetch_add(us, Ordering::Relaxed);
+        MADE_AGAIN_MAX_US.fetch_max(us, Ordering::Relaxed);
+        let pso = made?.pso.take();
+        if pso.is_some() {
+            MADE_AGAIN.fetch_add(1, Ordering::Relaxed);
+            held_anew();
+        } else {
+            tracing::warn!(key = %self.key, "pipelines: a pipeline state given back could not be made again");
+        }
+        pso
+    }
+
+    /// Its pipeline state made again as a spare, off the draw threads
+    /// ([`super::host::PsoSlot::make_spare`]).
+    fn made_spare(&self) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState> {
+        self.host_again()?.pso.take()
+    }
+
+    /// The host pipeline made again (its pipeline state was released), from
+    /// its kept blob if it has one ([`Pending::blob`]), which it keeps.
+    fn host_again(&self) -> Option<HostPipeline> {
+        let given = self.blob.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (made, blob) = super::blobs::keeping(given, || match &self.base {
+            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+            Some(base) => HostPipeline::new(&self.shaders, base.graphics.as_deref(), true),
+        });
+        if made.is_some() && blob.is_some() {
+            self.keep_blob(blob);
+        }
+        made
+    }
+
+    /// Keeps `blob` as its blob ([`Pending::blob`]), or lets its blob go
+    /// (`None`), counted in [`BLOB_BYTES`].
+    fn keep_blob(&self, blob: super::blobs::Kept) {
+        let len = |k: &super::blobs::Kept| k.as_ref().map_or(0, |(_, b)| b.len() as u64);
+        let added = len(&blob);
+        // Past the budget a new blob is not kept: made again from disk.
+        if added > 0 && BLOB_BYTES.load(Ordering::Relaxed) + added > blob_budget() {
+            return;
+        }
+        let old = std::mem::replace(&mut *self.blob.lock().unwrap_or_else(|e| e.into_inner()), blob);
+        BLOB_BYTES.fetch_add(added, Ordering::Relaxed);
+        BLOB_BYTES.fetch_sub(len(&old), Ordering::Relaxed);
     }
 
     /// What identifies it across runs ([`key_of`]).
@@ -117,17 +218,26 @@ impl Pending {
         if self.made.get().is_some() {
             return;
         }
-        let host = || match &self.base {
-            None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
-            Some(base) => {
-                let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
-                if let Some(p) = &made {
-                    tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
-                    #[cfg(feature = "diagnostics")]
-                    crate::draw::quad_variant_made(p.quad_stage);
+        // The blob it was made with, kept with it if it is kept
+        // ([`Pending::blob`]).
+        let made_blob = std::cell::RefCell::new(None);
+        let host = || {
+            let (made, blob) = super::blobs::keeping(None, || match &self.base {
+                None => HostPipeline::new(&self.shaders, self.graphics.as_deref(), false),
+                Some(base) => {
+                    let made = HostPipeline::new(&self.shaders, base.graphics.as_deref(), true);
+                    if let Some(p) = &made {
+                        tracing::debug!(shaders = ?self.shaders, pixel_stage_added = p.quad_stage, "quad mask variant: made");
+                        #[cfg(feature = "diagnostics")]
+                        crate::draw::quad_variant_made(p.quad_stage);
+                    }
+                    made
                 }
-                made
+            });
+            if blob.is_some() {
+                *made_blob.borrow_mut() = blob;
             }
+            made
         };
         // A graphics pipeline nothing has asked for is made only for its
         // blob (released below), so not at all when its blob is there
@@ -136,7 +246,8 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        let warming = !self.computes() && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        // A predicted one is made and kept as a spare ([`Pending::predicted`]).
+        let warming = !self.computes() && !self.predicted && self.asked.load(Ordering::Relaxed) == u64::MAX;
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
             let released = {
@@ -157,7 +268,7 @@ impl Pending {
             made = host();
         }
         let compute = made.is_some() && self.computes();
-        let keep = made.is_none() || compute || {
+        let keep = made.is_none() || compute || self.predicted || {
             let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
             let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
             if !asked {
@@ -170,6 +281,15 @@ impl Pending {
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             let _ = self.made.set(made);
+            if let Some(Some(h)) = self.made.get() {
+                h.pso.owner.store(std::ptr::from_ref(self).cast_mut(), Ordering::Relaxed);
+                // Not a predicted one's: most are never released, and
+                // theirs came to 641 MB at the cut. Its blob is kept once
+                // it is made again ([`Pending::host_again`]).
+                if !self.predicted {
+                    self.keep_blob(made_blob.take());
+                }
+            }
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
@@ -316,12 +436,18 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
     if p.asked.load(Ordering::Relaxed) == u64::MAX
         && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        && let Some(base) = &p.base
     {
-        // The next start makes the variant with its pipeline ([`listed`]).
-        super::created::note_quad(&base.key);
+        // The next start keeps it as a spare ([`Pending::predicted`]).
+        if !p.predicted {
+            super::created::note_asked(&p.key);
+        }
+        if let Some(base) = &p.base {
+            // The next start makes the variant with its pipeline ([`listed`]).
+            super::created::note_quad(&base.key);
+        }
     }
     if p.made.get().is_none() {
+        let started = Instant::now();
         start(p, REQUESTED);
         if waits_for_all() {
             wait_for(p, frame);
@@ -331,8 +457,265 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 wait_lasting(p, frame);
             }
         }
+        FIRST_WAIT_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        FIRST_WAITS.fetch_add(1, Ordering::Relaxed);
     }
-    p.made.get()?.as_ref()
+    let made = p.made.get()?.as_ref()?;
+    if !p.listed_idle.load(Ordering::Relaxed) {
+        list_idle(p);
+    }
+    Some(made)
+}
+
+/// Milliseconds since the first call: when a pipeline state was last bound.
+pub(crate) fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Pipelines made and used, whose pipeline states the sweeper gives back
+/// once idle for `LARP_PSO_IDLE_S` seconds (30; 0: never), or, past
+/// `LARP_PSO_HELD_MAX` held (1500; 0: no cap), least recently bound first;
+/// and the counts: given back idle, given back for room, made again.
+static IDLE: Mutex<Vec<std::sync::Weak<Pending>>> = Mutex::new(Vec::new());
+static GIVEN_BACK: AtomicU64 = AtomicU64::new(0);
+static FOR_ROOM: AtomicU64 = AtomicU64::new(0);
+static MADE_AGAIN: AtomicU64 = AtomicU64::new(0);
+/// Time spent making pipeline states again (summed over threads), and the
+/// longest one since the last line; time draws waited for pipelines asked
+/// for the first time, and how many.
+static MADE_AGAIN_US: AtomicU64 = AtomicU64::new(0);
+static MADE_AGAIN_MAX_US: AtomicU64 = AtomicU64::new(0);
+static FIRST_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static FIRST_WAITS: AtomicU64 = AtomicU64::new(0);
+/// Pipeline states held anew (first bound or made again) since the last
+/// sweep; past [`WAKE_AFTER`] a bind wakes the sweeper early.
+static HELD_ANEW: AtomicU64 = AtomicU64::new(0);
+static SWEEPER_THREAD: OnceLock<std::thread::Thread> = OnceLock::new();
+const WAKE_AFTER: u64 = 64;
+
+fn idle_after() -> Option<Duration> {
+    static AFTER: OnceLock<Option<Duration>> = OnceLock::new();
+    *AFTER.get_or_init(|| {
+        let s = std::env::var("LARP_PSO_IDLE_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30);
+        let after = (s > 0).then(|| Duration::from_secs(s));
+        match after {
+            Some(after) => tracing::info!(
+                held_max = held_max(),
+                "pipelines: a pipeline state unused for {after:?}, or the least recently bound past held_max, is given back and made again at its next use (the driver's 512 MB heap of bound pipelines' code; LARP_PSO_IDLE_S, LARP_PSO_HELD_MAX)"
+            ),
+            None => tracing::info!("pipelines: every pipeline state is kept (LARP_PSO_IDLE_S=0)"),
+        }
+        after
+    })
+}
+
+/// The most pipeline states held at once (`LARP_PSO_HELD_MAX`; 0: no cap).
+fn held_max() -> usize {
+    static MAX: OnceLock<usize> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::env::var("LARP_PSO_HELD_MAX").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1500)
+    })
+}
+
+/// Spares made, taken by a bind, and dropped unused for
+/// `LARP_PSO_SPARE_S` seconds (300).
+static SPARES_MADE: AtomicU64 = AtomicU64::new(0);
+static SPARES_TAKEN: AtomicU64 = AtomicU64::new(0);
+static SPARES_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Pipelines whose pipeline state was released, for the spare makers.
+static SPARES: (Mutex<VecDeque<Arc<Pending>>>, Condvar) = (Mutex::new(VecDeque::new()), Condvar::new());
+const SPARE_MAKERS: usize = 2;
+
+fn spare_after() -> Duration {
+    static AFTER: OnceLock<Duration> = OnceLock::new();
+    *AFTER.get_or_init(|| {
+        Duration::from_secs(
+            std::env::var("LARP_PSO_SPARE_S").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(300),
+        )
+    })
+}
+
+/// A bind took a spare.
+pub(crate) fn spare_taken() {
+    SPARES_TAKEN.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Queues `p`, whose pipeline state was released, for its spare.
+fn queue_spare(p: Arc<Pending>) {
+    let (queue, ready) = &SPARES;
+    queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(p);
+    ready.notify_one();
+}
+
+/// A spare maker: makes the queued pipelines' spares, the last released
+/// first (likelier to be bound again soon; an older one may have been made
+/// at a bind meanwhile).
+fn make_spares() {
+    larp_tracy::thread_name("larp: pipeline spares");
+    let (queue, ready) = &SPARES;
+    loop {
+        let p = {
+            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(p) = q.pop_back() {
+                    break p;
+                }
+                q = ready.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        if let Some(Some(h)) = p.made.get()
+            && h.pso.make_spare(|| p.made_spare())
+        {
+            SPARES_MADE.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Counts a pipeline state held anew; wakes the sweeper after a burst.
+pub(crate) fn held_anew() {
+    if HELD_ANEW.fetch_add(1, Ordering::Relaxed) + 1 == WAKE_AFTER {
+        if let Some(t) = SWEEPER_THREAD.get() {
+            t.unpark();
+        }
+    }
+}
+
+/// Lists `p` for the sweeper, which starts with the first.
+fn list_idle(p: &Arc<Pending>) {
+    let Some(after) = idle_after() else {
+        p.listed_idle.store(true, Ordering::Relaxed);
+        return;
+    };
+    if p.listed_idle.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+    idle.push(Arc::downgrade(p));
+    static SWEEPER: std::sync::Once = std::sync::Once::new();
+    SWEEPER.call_once(|| {
+        let spawned = std::thread::Builder::new().name("larp pipeline sweeper".into()).spawn(move || sweep(after));
+        match spawned {
+            Ok(handle) => {
+                let _ = SWEEPER_THREAD.set(handle.thread().clone());
+            }
+            Err(e) => tracing::warn!("pipelines: no sweeper thread ({e}): every pipeline state is kept"),
+        }
+        for n in 0..SPARE_MAKERS {
+            let spawned = std::thread::Builder::new().name(format!("larp pipeline spares {n}")).spawn(make_spares);
+            if let Err(e) = spawned {
+                tracing::warn!("pipelines: no spare maker thread ({e}): released pipeline states are made at their bind");
+            }
+        }
+    });
+    drop(idle);
+    held_anew();
+}
+
+/// Every second, or sooner after a burst of new binds: gives back the
+/// pipeline states unused for `after`, then, past [`held_max`], the least
+/// recently bound not bound in the last two seconds nor [`RECENT_FRAMES`]
+/// frames. (Half a second alone thrashed: a scene of ~1,750 pipelines under
+/// a cap of 1,000 made ~600 again a second, at 0.5 fps, so that its
+/// two-second frames outlasted the half second.)
+fn sweep(after: Duration) {
+    const RECENT_MS: u64 = 2000;
+    const RECENT_FRAMES: u64 = 30;
+    let max = held_max();
+    let mut said = Instant::now();
+    let mut most = 0usize;
+    let mut blob_times = super::blobs::times_us();
+    loop {
+        std::thread::park_timeout(Duration::from_secs(1));
+        HELD_ANEW.store(0, Ordering::Relaxed);
+        let now = now_ms();
+        let before = now.saturating_sub(after.as_millis() as u64);
+        let listed: Vec<Arc<Pending>> = {
+            let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+            idle.retain(|w| w.strong_count() > 0);
+            idle.iter().filter_map(std::sync::Weak::upgrade).collect()
+        };
+        let spare_before = now.saturating_sub(spare_after().as_millis() as u64);
+        let mut held: Vec<(u64, &Arc<Pending>, &HostPipeline)> = Vec::new();
+        let mut spares = 0usize;
+        for p in &listed {
+            if let Some(Some(h)) = p.made.get() {
+                if h.pso.release_if_idle(before) {
+                    GIVEN_BACK.fetch_add(1, Ordering::Relaxed);
+                    queue_spare(p.clone());
+                    continue;
+                }
+                if h.pso.drop_spare_if_idle(spare_before) {
+                    SPARES_DROPPED.fetch_add(1, Ordering::Relaxed);
+                    // Unused that long: made again from disk if ever.
+                    p.keep_blob(None);
+                    continue;
+                }
+                match h.pso.state() {
+                    (true, _) => held.push((h.pso.used(), p, h)),
+                    (_, true) => spares += 1,
+                    _ => {}
+                }
+            }
+        }
+        most = most.max(held.len());
+        let mut held_now = held.len();
+        if max > 0 && held.len() > max {
+            held.sort_unstable_by_key(|&(used, _, _)| used);
+            let over = held.len() - max;
+            let recent = now.saturating_sub(RECENT_MS);
+            let recent_frame = crate::frame::current().saturating_sub(RECENT_FRAMES);
+            let mut freed = 0;
+            for &(_, p, h) in &held {
+                if freed == over {
+                    break;
+                }
+                if h.pso.release_for_room(recent, recent_frame) {
+                    freed += 1;
+                    queue_spare(p.clone());
+                }
+            }
+            FOR_ROOM.fetch_add(freed as u64, Ordering::Relaxed);
+            held_now -= freed;
+        }
+        drop(held);
+        drop(listed);
+        // Every 5 s while pipelines are made again or waited for, else 30 s.
+        let busy = MADE_AGAIN_US.load(Ordering::Relaxed) > 0 || FIRST_WAIT_US.load(Ordering::Relaxed) > 0;
+        let every = if busy { 5 } else { 30 };
+        if said.elapsed() >= Duration::from_secs(every) {
+            said = Instant::now();
+            let times = super::blobs::times_us();
+            let (read_ms, with_blob_ms, compiled_ms) = (
+                (times.0 - blob_times.0) / 1000,
+                (times.1 - blob_times.1) / 1000,
+                (times.2 - blob_times.2) / 1000,
+            );
+            blob_times = times;
+            tracing::info!(
+                read_ms,
+                with_blob_ms,
+                compiled_ms,
+                held = held_now,
+                most_held = std::mem::take(&mut most),
+                given_back_idle = GIVEN_BACK.load(Ordering::Relaxed),
+                given_back_for_room = FOR_ROOM.load(Ordering::Relaxed),
+                made_again = MADE_AGAIN.load(Ordering::Relaxed),
+                made_again_ms = MADE_AGAIN_US.swap(0, Ordering::Relaxed) / 1000,
+                longest_made_again_ms = MADE_AGAIN_MAX_US.swap(0, Ordering::Relaxed) / 1000,
+                first_waits = FIRST_WAITS.swap(0, Ordering::Relaxed),
+                first_wait_ms = FIRST_WAIT_US.swap(0, Ordering::Relaxed) / 1000,
+                spares,
+                spares_made = SPARES_MADE.load(Ordering::Relaxed),
+                spares_taken = SPARES_TAKEN.load(Ordering::Relaxed),
+                spares_dropped = SPARES_DROPPED.load(Ordering::Relaxed),
+                spares_queued = SPARES.0.lock().unwrap_or_else(|e| e.into_inner()).len(),
+                blobs_kept_mb = BLOB_BYTES.load(Ordering::Relaxed) >> 20,
+                blobs_from_memory = super::blobs::from_memory(),
+                "pipelines: pipeline states bound (held), released and spares (times since the last line, over all threads)"
+            );
+        }
+    }
 }
 
 /// Whether a draw or dispatch whose pipeline is being made waits for it,
@@ -833,6 +1216,16 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// variant drew to the two six-target sets, which 6,924 of the listed
 /// creations do.
 fn listed() {
+    // Profiling runs (an Nsight GPU Trace, where the driver keeps no cache
+    // and the whole list takes many minutes): only what the title creates.
+    if std::env::var("LARP_PIPELINES_LISTED").is_ok_and(|v| v.trim() == "0") {
+        tracing::info!(
+            "pipelines: the list of earlier runs is not queued (LARP_PIPELINES_LISTED=0): each is made when the title creates it"
+        );
+        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        progress();
+        return;
+    }
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();

@@ -321,6 +321,59 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
     }
 }
 
+/// Keys the control file holds down (`crate::modinput::press`), added to
+/// the host's as if typed there, focus or not.
+fn with_injected(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    for vk in crate::modinput::injected() {
+        if !keys.iter().any(|k| k.virtual_key == vk) {
+            keys.push(KeyState { scan_code: host::scan_code(vk), virtual_key: vk, ..Default::default() });
+        }
+    }
+    keys
+}
+
+/// What the control file's `pad` holds (`crate::modinput::pad`), put on the
+/// first pad (made up, connected, if there is none).
+fn with_injected_pad(mut pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
+    let Some(hold) = crate::modinput::pad_injected() else { return pads };
+    let pad = pads[0].get_or_insert_with(PadState::default);
+    pad.buttons |= hold.buttons;
+    for (to, from) in [
+        (&mut pad.left_x, hold.left_x),
+        (&mut pad.left_y, hold.left_y),
+        (&mut pad.right_x, hold.right_x),
+        (&mut pad.right_y, hold.right_y),
+        (&mut pad.left_trigger, hold.left_trigger),
+        (&mut pad.right_trigger, hold.right_trigger),
+    ] {
+        if let Some(v) = from {
+            *to = v;
+        }
+    }
+    pads
+}
+
+/// Mods' share of a poll (`crate::modinput`), after the layer's menu took
+/// its own: the keys and the first host pad recorded for them, and while a
+/// mod holds the input, pads at rest and no keys for the title.
+fn mod_input((pads, keys): ([Option<PadState>; PADS], Vec<KeyState>)) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+    let pad = pads.iter().flatten().next().map(|p| crate::modinput::Pad {
+        connected: true,
+        buttons: p.buttons,
+        left_trigger: p.left_trigger,
+        right_trigger: p.right_trigger,
+        left_x: p.left_x,
+        left_y: p.left_y,
+        right_x: p.right_x,
+        right_y: p.right_y,
+    });
+    if crate::modinput::observe(keys.iter().map(|k| k.virtual_key), pad) {
+        (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
+    } else {
+        (pads, keys)
+    }
+}
+
 /// While the layer makes the title's pipelines the title gets pads at
 /// rest and no keys (`larp_gpu::pipeline::holding_input`): it stands at
 /// its menu, and its world starts with a press made after the last
@@ -640,7 +693,11 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let (pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
+        let keys = with_injected(keys);
+        // The control file's pad goes in as the host's would: the layer's
+        // menu and mods see it too.
+        let pads = with_injected_pad(pads);
+        let (pads, keys) = held_at_menu(mod_input(menu_input(pads, perf_key(keys))));
         let events = self.state().poll(&self.devices, pads, keys);
         stats::polled();
         self.deliver(events);
@@ -1510,6 +1567,12 @@ mod host {
                 ..Default::default()
             })
             .collect()
+    }
+
+    /// A virtual key's scan code, as the host's keyboard reports it.
+    pub(super) fn scan_code(vk: u8) -> u32 {
+        // SAFETY: plain query.
+        unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) }
     }
 
     /// The foreground window is one of ours (the title's or our fallback).

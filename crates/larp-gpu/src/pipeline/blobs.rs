@@ -221,7 +221,7 @@ fn label_now() -> String {
 }
 
 /// A creation of this thread, listed in [`CALLS`] until dropped.
-struct Call(u32, u64, #[allow(dead_code)] larp_tracy::Zone);
+struct Call(u32, u64, #[allow(dead_code)] larp_tracy::Zone, #[allow(dead_code)] crate::calls::Call);
 
 fn call(what: &'static str, name: &str) -> Call {
     let (thread, since) = (crate::host::thread_id(), crate::host::now_us());
@@ -235,7 +235,8 @@ fn call(what: &'static str, name: &str) -> Call {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((thread, what, format!("{name} {label}"), since));
-    Call(thread, since, zone)
+    let mine = crate::calls::enter(if what == "load" { "CreatePipelineState (from blob)" } else { "CreatePipelineState (compile)" }, format!("{name} {label}"));
+    Call(thread, since, zone, mine)
 }
 
 impl Drop for Call {
@@ -318,6 +319,51 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
     (made, passed)
 }
 
+/// A pipeline's blob kept in memory, with its entry's name ([`keeping`]).
+pub(crate) type Kept = Option<(String, Arc<[u8]>)>;
+
+thread_local! {
+    /// [`keeping`]'s: the blob given (read instead of the disk), the blob
+    /// the creation used or got from the host, and whether one is kept.
+    static GIVEN: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) };
+    static TAKEN: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) };
+    static KEEPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Blobs [`read`] found in memory ([`keeping`]) instead of on disk.
+static FROM_MEMORY: AtomicU64 = AtomicU64::new(0);
+
+/// `make`'s result and the blob the pipeline [`pipeline`] made in it was
+/// created with or got from the host (the last, if several). `given`, a
+/// blob kept from an earlier creation of the same pipeline, is read
+/// instead of its entry on disk.
+///
+/// For a pipeline state made again after it was released (`super::make`):
+/// read from disk, its blob took 2.4 ms on average and up to 230 ms while
+/// the title streamed textures from the same disk (the cut, Tracy), and
+/// the draw threads binding it waited.
+pub(crate) fn keeping<T>(given: Kept, make: impl FnOnce() -> T) -> (T, Kept) {
+    GIVEN.set(given);
+    TAKEN.set(None);
+    KEEPING.set(true);
+    let made = make();
+    KEEPING.set(false);
+    GIVEN.set(None);
+    (made, TAKEN.take())
+}
+
+/// The blob a pipeline was created with or got, for [`keeping`].
+fn taken(name: &str, blob: &Arc<[u8]>) {
+    if KEEPING.get() {
+        TAKEN.set(Some((name.to_owned(), blob.clone())));
+    }
+}
+
+/// Blobs read from memory ([`keeping`]).
+pub(crate) fn from_memory() -> u64 {
+    FROM_MEMORY.load(Relaxed)
+}
+
 /// Whether [`pipeline`] passed over the creation it was last asked for on
 /// this thread ([`unless_on_disk`]): not a failure, and not to be tried
 /// another way.
@@ -346,6 +392,11 @@ enum Found {
 
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
+    let given = GIVEN.with_borrow(|g| g.as_ref().filter(|(n, _)| n == name).map(|(_, b)| b.clone()));
+    if let Some(blob) = given {
+        FROM_MEMORY.fetch_add(1, Relaxed);
+        return Found::Blob(blob);
+    }
     if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
         return Found::Blob(blob.clone());
     }
@@ -474,6 +525,7 @@ pub(crate) fn pipeline(
             };
             match made {
                 Ok(pso) => {
+                    taken(name, &blob);
                     COUNTS.with_blob[kind].add(created.elapsed());
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
@@ -542,7 +594,10 @@ pub(crate) fn pipeline(
     drop(getting);
     COUNTS.get_blob.add(asked.elapsed());
     match blob {
-        Ok(blob) if !blob.is_empty() => queue(name, blob, replace),
+        Ok(blob) if !blob.is_empty() => {
+            taken(name, &blob);
+            queue(name, blob, replace);
+        }
         Ok(_) => {
             COUNTS.blob_failed.fetch_add(1, Relaxed);
         }
@@ -679,14 +734,37 @@ pub(crate) fn save_soon() {
     send(Job::Created);
 }
 
-/// At the end (`end_title`): waits up to 2 s for the
-/// writer's queue to be written, then says the counts.
+/// At the end (`end_title`, a host GPU failure): waits for the writer's
+/// queue to be written while it shrinks, then says the counts. A queue of
+/// tens of thousands (a long compile that ends at once) takes far longer
+/// than the 2 s this once waited, and what is left is compiled again by the
+/// next start; so the wait ends only when the queue is empty, when it has
+/// not shrunk for 2 s (the writer is stuck), or at 120 s.
 pub(crate) fn end() {
     let began = Instant::now();
-    while COUNTS.queue.load(Relaxed) > 0 && began.elapsed() < Duration::from_secs(2) {
+    let (mut left, mut moved) = (COUNTS.queue.load(Relaxed), Instant::now());
+    if left > 0 {
+        tracing::info!(left, "pipeline blobs: writing the compiled pipelines still queued before the end");
+    }
+    while left > 0 && moved.elapsed() < Duration::from_secs(2) && began.elapsed() < Duration::from_secs(120) {
         std::thread::sleep(Duration::from_millis(10));
+        let now = COUNTS.queue.load(Relaxed);
+        if now < left {
+            moved = Instant::now();
+        }
+        left = now;
+    }
+    if left > 0 {
+        tracing::warn!(left, "pipeline blobs: the end came with compiled pipelines unwritten; the next start makes them again");
     }
     say("the end");
+}
+
+/// Microseconds spent since the start (over all threads): reading entries,
+/// creating pipelines with their blob, and without one.
+pub(crate) fn times_us() -> (u64, u64, u64) {
+    let total = |timed: &[Timed; 3]| timed.iter().map(|t| t.0[1].load(Relaxed)).sum::<u64>();
+    (COUNTS.read.0[1].load(Relaxed), total(&COUNTS.with_blob), total(&COUNTS.without))
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the

@@ -1084,7 +1084,10 @@ impl Queue {
 /// the lock).
 fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut Queue, Cut) -> R) -> Option<R> {
     let want = {
-        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = {
+            let _zone = larp_tracy::zone_fine!("texture events: wait for the upload queue");
+            QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+        };
         let q = g.get_or_insert_with(Queue::default);
         if !may(q) {
             return None;
@@ -1094,8 +1097,14 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
             Err(want) => want,
         }
     };
-    let made = make_upload(want)?;
-    let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let made = {
+        let _zone = larp_tracy::zone!("texture events: make upload memory", "{len} bytes");
+        make_upload(want)?
+    };
+    let mut g = {
+        let _zone = larp_tracy::zone!("texture events: wait for the upload queue again");
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+    };
     let q = g.get_or_insert_with(Queue::default);
     if !may(q) {
         drop(g);

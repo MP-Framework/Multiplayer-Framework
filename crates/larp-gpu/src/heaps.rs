@@ -32,7 +32,7 @@
 //! **Heaps go back.** A piece is taken from the fullest heap that has room
 //! for it, so that pieces gather in few heaps and the others empty. A heap
 //! with every piece free is released, but for one spare of each kind kept
-//! empty for the next buffers: made and let go every frame, they would
+//! empty for the next buffers (upload memory keeps several, [`spares`]): made and let go every frame, they would
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one
@@ -124,6 +124,63 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// How many empty heaps of a kind are kept for the next buffers (module
+/// comment, "Heaps go back"). Upload memory keeps
+/// `LARP_UPLOAD_HEAPS_KEPT` (default 6, 768 MiB of system memory at most):
+/// a burst of streamed mips takes several heaps at once and gives them back
+/// within a second, and making a heap of 128 MiB holds the driver up for
+/// 85-130 ms, every thread's list resets with it (the cut, 10 heaps made
+/// and let go in 80 s). The other kinds keep one.
+fn spares(kind: usize) -> usize {
+    static UPLOAD: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    if kind != Kind::Upload as usize {
+        return 1;
+    }
+    *UPLOAD.get_or_init(|| {
+        std::env::var("LARP_UPLOAD_HEAPS_KEPT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(6)
+    })
+}
+
+/// Held by the one take of a kind making a heap ([`take`]).
+static MAKING: [Mutex<()>; 4] = [const { Mutex::new(()) }; 4];
+
+/// What [`cut`] found.
+enum Cut {
+    Piece((ID3D12Heap, usize, u64)),
+    /// No heap has room; one may be made.
+    NoRoom,
+    /// No heap has room, and none can be made.
+    Refused,
+}
+
+/// A piece of `len` bytes from the fullest heap of `kind` with a free piece
+/// that long, first fit within it.
+fn cut(kind: Kind, len: u64) -> Cut {
+    let mut pools = pools();
+    let pool = &mut pools[kind as usize];
+    let fullest = pool
+        .heaps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| {
+            let h = h.as_ref()?;
+            let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
+            Some((h.free_bytes, i, at, n))
+        })
+        .min_by_key(|&(free, ..)| free);
+    if let Some((_, i, at, n)) = fullest
+        && let Some(h) = pool.heaps[i].as_mut()
+    {
+        h.free.remove(&at);
+        if n > len {
+            h.free.insert(at + len, n - len);
+        }
+        h.free_bytes -= len;
+        return Cut::Piece((h.heap.clone(), i, at));
+    }
+    if pool.refused { Cut::Refused } else { Cut::NoRoom }
+}
+
 /// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
 /// offset. Taken from the fullest heap with a free piece that long (module
 /// comment, "Heaps go back"), first fit within it; a heap is made when none
@@ -135,36 +192,29 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
 /// heap is then installed under the lock, in a free number looked for again
 /// (one may have been released meanwhile), with its first piece cut from it.
 /// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+/// releases it before. A heap that empties goes by the rule for empty heaps,
+/// as any other.
+///
+/// One heap of a kind is made at a time ([`MAKING`]): a take short of room
+/// waits for the one making, then looks for room again, which the heap just
+/// made usually has. Twenty storage workers short of room at once (a burst
+/// of streamed mips, each a buffer of upload memory of its own) made twenty
+/// heaps of 128 MiB at once before.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
-        let mut pools = pools();
-        let pool = &mut pools[kind as usize];
-        let fullest = pool
-            .heaps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.as_ref()?;
-                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
-                Some((h.free_bytes, i, at, n))
-            })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
-            && let Some(h) = pool.heaps[i].as_mut()
-        {
-            h.free.remove(&at);
-            if n > len {
-                h.free.insert(at + len, n - len);
-            }
-            h.free_bytes -= len;
-            return Some((h.heap.clone(), i, at));
-        }
-        if pool.refused {
-            return None;
-        }
+    match cut(kind, len) {
+        Cut::Piece(p) => return Some(p),
+        Cut::Refused => return None,
+        Cut::NoRoom => {}
+    }
+    let _making = {
+        let _zone = larp_tracy::zone!("heaps: wait for the heap being made");
+        MAKING[kind as usize].lock().unwrap_or_else(|e| e.into_inner())
+    };
+    match cut(kind, len) {
+        Cut::Piece(p) => return Some(p),
+        Cut::Refused => return None,
+        Cut::NoRoom => {}
     }
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: HEAP,
@@ -183,8 +233,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
     let mut heap: Option<ID3D12Heap> = None;
-    // SAFETY: plain creation.
-    let made = unsafe { device.CreateHeap(&desc, &mut heap) };
+    let _call = crate::calls::enter("CreateHeap", format!("{} MB, at heaps.rs:{}", desc.SizeInBytes >> 20, line!()));
+    let made = {
+        let _zone = larp_tracy::zone!("heaps: CreateHeap (driver)", "kind {}", kind as usize);
+        // SAFETY: plain creation.
+        unsafe { device.CreateHeap(&desc, &mut heap) }
+    };
     let Some(heap) = made.ok().and(heap) else {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
@@ -244,8 +298,9 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+        let other_empty =
+            || pool.heaps.iter().enumerate().filter(|&(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty)).count();
+        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() >= spares(kind) {
             pool.heaps[heap].take()
         } else {
             None
@@ -256,6 +311,7 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
         let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
         crate::hostmem::heap_of_pieces_gone(place, HEAP);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
+        let _zone = larp_tracy::zone!("heaps: release a heap (driver)", "kind {kind}");
         drop(h);
     }
 }
@@ -352,8 +408,12 @@ pub(crate) fn buffer(
         ..Default::default()
     };
     let mut made: Option<ID3D12Resource> = None;
-    // SAFETY: a heap of ours and a piece of it nothing else lies in.
-    let placed = unsafe { device.CreatePlacedResource(&heap, at, &desc, state, None, &mut made) };
+    let _call = crate::calls::enter("CreatePlacedResource", format!("{}x{} at heaps.rs:{}", desc.Width, desc.Height, line!()));
+    let placed = {
+        let _zone = larp_tracy::zone!("heaps: CreatePlacedResource (driver)");
+        // SAFETY: a heap of ours and a piece of it nothing else lies in.
+        unsafe { device.CreatePlacedResource(&heap, at, &desc, state, None, &mut made) }
+    };
     let Some(buffer) = placed.as_ref().ok().and(made) else {
         give(kind as usize, number, at, len);
         static SAID: std::sync::Once = std::sync::Once::new();

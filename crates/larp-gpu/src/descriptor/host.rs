@@ -236,6 +236,24 @@ pub(crate) fn probe_view_limit() {
             };
             made.is_ok()
         };
+        // What the driver says it takes (Agility SDK 1.613 on; 0 where not
+        // said).
+        let mut o19 = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+        // SAFETY: a plain query filling our structure.
+        let said = unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS19,
+                (&raw mut o19).cast(),
+                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS19>() as u32,
+            )
+        };
+        tracing::info!(
+            "host view heaps: the driver says a shader-visible view heap takes at most {} views, a sampler heap {} ({} with              static samplers){}",
+            o19.MaxViewDescriptorHeapSize,
+            o19.MaxSamplerDescriptorHeapSize,
+            o19.MaxSamplerDescriptorHeapSizeWithStaticSamplers,
+            if said.is_err() { " (not said: no OPTIONS19)" } else { "" }
+        );
         let views = if fits(UNCAPPED_VIEWS) {
             UNCAPPED_VIEWS
         } else {
@@ -1541,6 +1559,16 @@ impl HostHeap {
             DEVICE_WRITES[0].fetch_max(u64::from(index) + 1, Relaxed);
             if index >= self.count {
                 DEVICE_WRITES[1].fetch_add(1, Relaxed);
+            }
+        }
+        // The highest title slot mirrored so far, said at each 64K it
+        // crosses: a device removal at the same point of a scene every run
+        // may be a slot past what the card's own view table holds.
+        {
+            static HIGH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let before = HIGH.fetch_max(index, std::sync::atomic::Ordering::Relaxed);
+            if index > before && index >> 16 != before >> 16 {
+                tracing::info!(index, for_draw, "host view heap: the highest title slot mirrored so far passes {}K", (index >> 16) * 64);
             }
         }
         if index >= self.count {

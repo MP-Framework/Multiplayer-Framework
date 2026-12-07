@@ -1,0 +1,6 @@
+# start-story.input for the diagnostics build: it takes input only once every queued pipeline is made,
+# ~176 s after launch (run 2026-12-07 01:36), so the presses of A come later.
+185s press A
+191s press A
+197s press A
+205s press A

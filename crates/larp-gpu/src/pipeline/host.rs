@@ -511,12 +511,174 @@ impl Stage {
     }
 }
 
+/// A host pipeline's pipeline state, released while the title does not
+/// use it and made again (from its blob on disk) at its next use.
+///
+/// NVIDIA's driver keeps the code of every pipeline state bound on a device
+/// in one heap of 2,097,152 entries of 256 bytes (512 MB, driver
+/// 32.0.16.2140), grown at binds and never past that: the bind that needs
+/// more fails the submission, and the device is removed (the opening
+/// cutscene, ~113 s in, every run: 1.93 million entries at its start). The
+/// layer's ~100,000 pipelines, all kept, filled it. A released one's code
+/// goes back to the heap. Released after an idle time alone, a burst of new
+/// binds (the cutscene's cut at ~2 min) still filled it with 60 s and ~1,800
+/// held, so the sweeper also caps how many are held.
+///
+/// Only a bind takes room in the heap, not a creation (the ~100,000 made at
+/// the start left it at 61,000 entries), so a released one is made again at
+/// once off the draw threads, as a spare that is not bound: its next bind
+/// takes it without waiting. (Made again at the bind, ~5 ms each on the
+/// title's recording threads, ~1,230 of them at the cut: 9.5 s of its
+/// hitch.) A spare unused for long is dropped ([`super::make`]).
+pub(crate) struct PsoSlot {
+    pso: std::sync::Mutex<Held>,
+    /// When it was last bound ([`super::make::now_ms`]).
+    used: std::sync::atomic::AtomicU64,
+    /// The frame it was last bound in ([`crate::frame::current`]).
+    frame: std::sync::atomic::AtomicU64,
+    /// The pipeline it belongs to, which makes it again; null until it is
+    /// made (the pipeline is never moved or dropped before its parts).
+    pub(crate) owner: std::sync::atomic::AtomicPtr<super::make::Pending>,
+}
+
+/// A slot's pipeline state, and whether it has been bound since it was made
+/// (a spare has not: it takes no room in the driver's heap).
+struct Held {
+    pso: Option<ID3D12PipelineState>,
+    bound: bool,
+    /// It is a spare ([`PsoSlot::make_spare`]) not taken yet.
+    spare: bool,
+}
+
+impl PsoSlot {
+    fn new(pso: ID3D12PipelineState) -> PsoSlot {
+        PsoSlot {
+            pso: std::sync::Mutex::new(Held { pso: Some(pso), bound: false, spare: false }),
+            used: std::sync::atomic::AtomicU64::new(super::make::now_ms()),
+            frame: std::sync::atomic::AtomicU64::new(crate::frame::current()),
+            owner: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.pso.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The pipeline state for a bind: its spare, or made again here if it
+    /// was released and has none yet.
+    pub(crate) fn get(&self) -> Option<ID3D12PipelineState> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.used.store(super::make::now_ms(), Relaxed);
+        self.frame.store(crate::frame::current(), Relaxed);
+        let _zone = larp_tracy::zone_fine!("pipeline slot: get (made again if released)");
+        let mut held = self.held();
+        if held.pso.is_none() {
+            let owner = self.owner.load(Relaxed);
+            if owner.is_null() {
+                return None;
+            }
+            // SAFETY: the pipeline that holds this slot, alive while it is.
+            held.pso = unsafe { &*owner }.made_again();
+        } else if held.spare {
+            super::make::spare_taken();
+        }
+        held.spare = false;
+        held.bound = held.pso.is_some();
+        held.pso.clone()
+    }
+
+    /// Releases the bound pipeline state where it was last bound before
+    /// `before` and can be made again; whether it did (its spare is the
+    /// caller's to make: [`PsoSlot::make_spare`]).
+    pub(crate) fn release_if_idle(&self, before: u64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.used.load(Relaxed) >= before || self.owner.load(Relaxed).is_null() {
+            return false;
+        }
+        let mut held = self.held();
+        // Bound since (under the lock, which a bind takes after its stamp).
+        if self.used.load(Relaxed) >= before || !held.bound {
+            return false;
+        }
+        held.bound = false;
+        held.pso.take().is_some()
+    }
+
+    /// Releases the bound pipeline state where it was last bound before
+    /// both `before` (milliseconds) and the frame `before_frame`, so a
+    /// frame's working set is kept however long its frames take; whether it
+    /// did (as [`PsoSlot::release_if_idle`]).
+    pub(crate) fn release_for_room(&self, before: u64, before_frame: u64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.frame.load(Relaxed) >= before_frame || self.owner.load(Relaxed).is_null() {
+            return false;
+        }
+        let mut held = self.held();
+        if self.used.load(Relaxed) >= before || self.frame.load(Relaxed) >= before_frame || !held.bound {
+            return false;
+        }
+        held.bound = false;
+        held.pso.take().is_some()
+    }
+
+    /// Makes the spare of a released pipeline state (`made`, off the draw
+    /// threads), unless a bind made one meanwhile; whether it was kept.
+    pub(crate) fn make_spare(&self, made: impl FnOnce() -> Option<ID3D12PipelineState>) -> bool {
+        if self.held().pso.is_some() {
+            return false;
+        }
+        let Some(pso) = made() else { return false };
+        let mut held = self.held();
+        if held.pso.is_some() {
+            return false;
+        }
+        held.pso = Some(pso);
+        held.bound = false;
+        held.spare = true;
+        true
+    }
+
+    /// Drops a spare unused since `before` (it is made at its next bind);
+    /// whether it did.
+    pub(crate) fn drop_spare_if_idle(&self, before: u64) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.used.load(Relaxed) >= before || self.owner.load(Relaxed).is_null() {
+            return false;
+        }
+        let mut held = self.held();
+        if self.used.load(Relaxed) >= before || held.bound {
+            return false;
+        }
+        held.spare = false;
+        held.pso.take().is_some()
+    }
+
+    /// When it was last bound ([`super::make::now_ms`]).
+    pub(crate) fn used(&self) -> u64 {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether its pipeline state is bound (holds room in the driver's
+    /// heap), and whether it is a spare.
+    pub(crate) fn state(&self) -> (bool, bool) {
+        let held = self.held();
+        (held.pso.is_some() && held.bound, held.pso.is_some() && !held.bound)
+    }
+
+    /// The pipeline state taken out (a pipeline made again gives its own).
+    pub(crate) fn take(&self) -> Option<ID3D12PipelineState> {
+        self.held().pso.take()
+    }
+}
+
 pub(crate) struct HostPipeline {
     /// A compute pipeline (else graphics).
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
-    pub(crate) pso: ID3D12PipelineState,
+    /// Its pipeline state, which an idle pipeline gives back
+    /// ([`PsoSlot`]).
+    pub(crate) pso: PsoSlot,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
@@ -797,7 +959,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 compute: true,
                 mesh: false,
-                pso,
+                pso: PsoSlot::new(pso),
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -859,7 +1021,7 @@ impl HostPipeline {
             return Some(HostPipeline {
                 compute: false,
                 mesh: true,
-                pso,
+                pso: PsoSlot::new(pso),
                 root,
                 stages: bound,
                 name: format!("{shaders:?}"),
@@ -988,7 +1150,7 @@ impl HostPipeline {
         Some(HostPipeline {
             compute: false,
             mesh: false,
-            pso,
+            pso: PsoSlot::new(pso),
             root,
             stages: bound,
             name: format!("{shaders:?}"),

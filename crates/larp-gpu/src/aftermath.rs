@@ -27,8 +27,9 @@
 //! and refuses to enable crash dumps (driver version not supported, in a
 //! bare prefix of Proton's Wine).
 //!
-//! The driver's features asked for: resource tracking and the shaders'
-//! debug information. Not its shader error reporting, with which the card
+//! The driver's features asked for: resource tracking, and the shaders'
+//! debug information only with `LARP_AFTERMATH_SHADER_INFO=1` (it has the
+//! driver make every stored pipeline again). Not its shader error reporting, with which the card
 //! stops at reads it otherwise lets pass; not event markers, which the
 //! layer does not set; not call stacks.
 
@@ -53,9 +54,22 @@ const WATCH_DX: u32 = 0x1;
 /// only that of the shaders in it (else one call for every shader the
 /// driver compiles).
 const DEFER_DEBUG_INFO: u32 = 0x1;
-/// `GFSDK_Aftermath_FeatureFlags_EnableResourceTracking` and
-/// `_GenerateShaderDebugInfo`.
-const FEATURES: u32 = 0x2 | 0x8;
+/// `GFSDK_Aftermath_FeatureFlags_EnableResourceTracking`.
+const FEATURES: u32 = 0x2;
+/// `GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo`, only with
+/// `LARP_AFTERMATH_SHADER_INFO=1`: with it the driver made the run's 88,000
+/// stored pipelines again at the start, about 8 a second (blobs it took,
+/// none written: over an hour and a half, where 700 a second is usual),
+/// and a dump without it still has the fault, its address and resource and
+/// the shaders that ran, by hash (the lines need source this layer lacks).
+const SHADER_DEBUG_INFO: u32 = 0x8;
+
+/// The features asked for ([`FEATURES`], and [`SHADER_DEBUG_INFO`] when
+/// `LARP_AFTERMATH_SHADER_INFO=1`).
+fn features() -> u32 {
+    let info = std::env::var("LARP_AFTERMATH_SHADER_INFO").is_ok_and(|v| v.trim() == "1");
+    if info { FEATURES | SHADER_DEBUG_INFO } else { FEATURES }
+}
 /// `GFSDK_Aftermath_GpuCrashDumpDecoderFlags_ALL_INFO` without
 /// `_SHADER_MAPPING_INFO`.
 const DECODE: u32 = 0x3FFF & !0x100;
@@ -244,11 +258,14 @@ pub(crate) fn enable() {
 pub(crate) fn initialize(device: &ID3D12Device) {
     let Some(lib) = LIB.get() else { return };
     // SAFETY: the call as the header declares it, on a live device.
-    let result = unsafe { (lib.initialize)(API, FEATURES, device.as_raw()) };
+    let features = features();
+    let result = unsafe { (lib.initialize)(API, features, device.as_raw()) };
     if ok(result) {
-        tracing::debug!(
+        tracing::info!(
             folder = %lib.folder.display(),
-            "Aftermath: on; the driver tracks resources and keeps the shaders' debug information, and a fault's dump goes to the folder"
+            shader_debug_info = features & SHADER_DEBUG_INFO != 0,
+            "Aftermath: on; the driver tracks resources (and keeps the shaders' debug information with \
+             LARP_AFTERMATH_SHADER_INFO=1), and a fault's dump goes to the folder"
         );
     } else {
         tracing::warn!(

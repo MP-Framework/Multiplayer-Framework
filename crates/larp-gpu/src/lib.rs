@@ -29,6 +29,8 @@ mod made;
 mod heaps;
 mod sparse;
 pub mod cardmem;
+mod cardroom;
+mod umdcatch;
 mod hostmem;
 mod poolheap;
 pub mod heapfeed;
@@ -70,6 +72,10 @@ pub mod fence;
 pub mod frame;
 mod finals;
 pub mod cardzones;
+/// Each thread's last D3D12 calls, for a removal's report.
+pub(crate) mod calls;
+/// The layer's own breadcrumbs (`LARP_CRUMBS`).
+pub(crate) mod crumbs;
 mod fillclose;
 mod formatviews;
 mod halves;
@@ -101,6 +107,7 @@ mod safecopy;
 mod staging;
 #[cfg(feature = "diagnostics")]
 mod nullviews;
+mod ngfxtrace;
 #[cfg(feature = "diagnostics")]
 mod skinstat;
 pub mod signature;
@@ -123,7 +130,7 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{alt_enter, on_every_report, on_failure, on_frame_thread, on_report};
-pub use hostmem::title_wc_heap;
+pub use hostmem::{report_now as memory_report_now, title_wc_heap};
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
 /// that maps (`unmap` false) or takes away (true) a view of title memory,

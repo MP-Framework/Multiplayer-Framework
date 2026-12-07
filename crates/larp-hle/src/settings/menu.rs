@@ -165,7 +165,7 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGES.len();
     } else if act & CONFIRM != 0 {
-        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
+        match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some() && !super::unpinned()) {
             Some(var) => {
                 s.menu.note = Some(format!(
                     "Fixed by {var} in the environment: not changed here."
@@ -189,13 +189,21 @@ fn act_on(s: &mut State, act: u32) {
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
-/// once, and given to the title at once or at the next start.
-fn change(s: &mut State, o: usize, to: Pick) {
+/// once, and given to the title at once or at the next start. An option
+/// the environment fixes is changed only with `LARP_SETTINGS_UNPIN=1`
+/// ([`super::unpinned`]): the environment's value then gives way to `to`
+/// for the rest of the run.
+pub(super) fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
-    if opt.wanted == to {
+    let released = opt.env.is_some();
+    if released && !super::unpinned() || opt.wanted == to && !released {
         return;
     }
-    let (was, def) = (opt.text(opt.wanted), opt.def);
+    let def = opt.def;
+    let was = match opt.env.take() {
+        Some((text, _)) => format!("{text} ({})", def.env.unwrap_or_default()),
+        None => opt.text(opt.wanted),
+    };
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
@@ -347,6 +355,11 @@ fn show(s: &State) {
     }
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
+            (Some((text, _)), Some(var)) if super::unpinned() => (
+                format!("Started from {var}={text}; a change here takes over for the rest of this run."),
+                Tone::Fixed,
+                String::new(),
+            ),
             (Some((text, _)), Some(var)) => (
                 format!("Fixed by {var}={text} in the environment; the file's value is not used."),
                 Tone::Fixed,

@@ -713,3 +713,339 @@ fn thread() -> String {
     let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!("thread {id}")
 }
+
+/// `LARP_SETTINGS_UNPIN=1`: an option a variable fixes (`run-larp.ps1`'s
+/// resolution, frame rate, upscaler and the rest) starts from the
+/// variable's value, but the F10 menu and the control file can change it;
+/// the change holds for the rest of the run (the variable gives the value
+/// again at the next start).
+fn unpinned() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SETTINGS_UNPIN").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// When a change of option `o` takes effect, in words.
+fn when_text(s: &State, o: usize) -> String {
+    match s.opts[o].when(s.live) {
+        When::Now => "at once".to_owned(),
+        When::Reset => "at the title's frame reset".to_owned(),
+        When::Start(why) => format!("at the next start ({why})"),
+    }
+}
+
+/// The option whose key is `key` (any case).
+fn find(s: &State, key: &str) -> Result<usize, String> {
+    s.opts
+        .iter()
+        .position(|o| o.def.key.eq_ignore_ascii_case(key.trim()))
+        .ok_or_else(|| format!("no setting `{}`", key.trim()))
+}
+
+/// The changes `pairs` (key, value) checked whole: every key known, every
+/// value one of its option's, no option fixed for the run. Nothing is
+/// changed if one is not.
+fn checked(s: &State, pairs: &[(&str, &str)]) -> Result<Vec<(usize, Pick)>, String> {
+    let mut out = Vec::new();
+    let mut bad = Vec::new();
+    for (key, value) in pairs {
+        let o = match find(s, key) {
+            Ok(o) => o,
+            Err(e) => {
+                bad.push(e);
+                continue;
+            }
+        };
+        let def = s.opts[o].def;
+        if s.opts[o].env.is_some() && !unpinned() {
+            bad.push(format!(
+                "`{}` is fixed for this run by {} (start with LARP_SETTINGS_UNPIN=1, run-larp.ps1's default, to change it)",
+                def.key,
+                def.env.unwrap_or_default()
+            ));
+            continue;
+        }
+        match parse(def, value.trim()) {
+            Some(to) => out.push((o, to)),
+            None => bad.push(format!("`{}` is not a value of {} ({})", value.trim(), def.key, file::values(def))),
+        }
+    }
+    if bad.is_empty() { Ok(out) } else { Err(format!("nothing changed: {}", bad.join("; "))) }
+}
+
+/// Makes the changes, all under one hold of the state: changes of the
+/// title's block reach its settings manager in one set (one frame reset
+/// for all of the restart list), each written to the settings file.
+fn apply_all(s: &mut State, changes: &[(usize, Pick)]) -> Vec<String> {
+    let mut said = Vec::new();
+    for &(o, to) in changes {
+        let opt = &s.opts[o];
+        if opt.env.is_none() && opt.wanted == to {
+            said.push(format!("{} = {} (already)", opt.def.key, opt.text(to)));
+            continue;
+        }
+        menu::change(s, o, to);
+        said.push(format!("{} = {}, {}", s.opts[o].def.key, s.opts[o].text(to), when_text(s, o)));
+    }
+    said
+}
+
+/// The first change the control file makes in a run saves the options as
+/// they stood before it, as the snapshot `before-control`.
+static BEFORE_SAVED: AtomicBool = AtomicBool::new(false);
+
+fn before_control(s: &State) {
+    if !BEFORE_SAVED.swap(true, Ordering::Relaxed) {
+        match snapshot_write(s, "before-control") {
+            Ok(_) => {}
+            Err(e) => tracing::warn!("settings: the snapshot before-control not written: {e}"),
+        }
+    }
+}
+
+/// The control file changes options (`crate::control`), as the F10 menu
+/// does ([`menu::change`]): `key value`, or several `key=value` at once.
+/// Written to the settings file and given to the title at once, at its
+/// frame reset or at the next start; checked whole first, so that a bad
+/// one changes nothing.
+pub fn control_set(args: &str) -> Result<Vec<String>, String> {
+    let args = args.trim();
+    let pairs: Vec<(&str, &str)> = if args.contains('=') {
+        args.split_whitespace()
+            .map(|p| p.split_once('=').ok_or_else(|| format!("`{p}` is not key=value")))
+            .collect::<Result<_, _>>()?
+    } else {
+        match args.split_once(char::is_whitespace) {
+            Some((k, v)) if !v.trim().is_empty() => vec![(k, v.trim())],
+            _ => return Err("usage: set <key> <value>, or set <key>=<value> <key>=<value> ...".to_owned()),
+        }
+    };
+    let mut guard = state();
+    let s = guard.as_mut().ok_or("the settings file is not loaded yet")?;
+    let changes = checked(s, &pairs)?;
+    before_control(s);
+    Ok(apply_all(s, &changes))
+}
+
+/// The options whose key or label holds `filter` (any case; all for an
+/// empty one), a line each: key, value in effect, the file's value, the
+/// default, choices, when a change takes effect, page and label; with 12
+/// options or fewer, what each does too.
+pub fn control_list(filter: &str) -> Vec<String> {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return vec!["the settings file is not loaded yet".to_owned()] };
+    let f = filter.trim().to_ascii_lowercase();
+    let picked: Vec<usize> = (0..s.opts.len())
+        .filter(|&i| {
+            let d = s.opts[i].def;
+            f.is_empty() || d.key.to_ascii_lowercase().contains(&f) || d.label.to_ascii_lowercase().contains(&f)
+        })
+        .collect();
+    let about = picked.len() <= 12;
+    picked
+        .into_iter()
+        .map(|i| {
+            let o = &s.opts[i];
+            let now = match &o.env {
+                Some((t, _)) if unpinned() => format!("{t} (from {}, changeable)", o.def.env.unwrap_or_default()),
+                Some((t, _)) => format!("{t} (fixed by {})", o.def.env.unwrap_or_default()),
+                None => o.text(o.running),
+            };
+            let waiting = if o.queued.is_some() {
+                "; a change waits for the title's settings update"
+            } else if o.env.is_none() && o.wanted != o.running {
+                "; the file's value takes effect at the next start"
+            } else {
+                ""
+            };
+            let when = match o.when(s.live) {
+                When::Now => "now",
+                When::Reset => "reset",
+                When::Start(_) => "start",
+            };
+            let page = match o.def.page {
+                larp_game::settings::Page::Picture => "picture",
+                larp_game::settings::Page::Untested => "untested",
+            };
+            let mut line = format!(
+                "{} = {now} | file {} | default {} | [{}] | takes effect {when} | {page} | {}{waiting}",
+                o.def.key,
+                o.text(o.wanted),
+                o.text(None),
+                file::values(o.def),
+                o.def.label
+            );
+            if about {
+                line.push_str(&format!(" — {}", o.def.about));
+            }
+            line
+        })
+        .collect()
+}
+
+/// The folder of the snapshots: `snapshots` beside the settings file.
+fn snapshots_dir(s: &State) -> PathBuf {
+    s.path.parent().map_or_else(|| PathBuf::from("snapshots"), |p| p.join("snapshots"))
+}
+
+fn snapshot_path(s: &State, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(format!("`{name}` is not a snapshot name (letters, digits, - and _, at most 64)"));
+    }
+    Ok(snapshots_dir(s).join(format!("{name}.ini")))
+}
+
+/// Writes every option's value as the run has it (the file's value, or
+/// `default`) to the snapshot `name`. One a variable gives is kept as the
+/// variable's value where that is one of its choices (so that a restore
+/// undoes a change of it), else left out.
+fn snapshot_write(s: &State, name: &str) -> Result<String, String> {
+    let path = snapshot_path(s, name)?;
+    std::fs::create_dir_all(snapshots_dir(s)).map_err(|e| format!("{}: {e}", snapshots_dir(s).display()))?;
+    let mut text = String::from("; larp settings snapshot: `settings restore <name>` puts these values back.\n");
+    let mut kept = 0;
+    for o in &s.opts {
+        match &o.env {
+            Some((t, _)) => match parse(o.def, t) {
+                Some(Some(i)) => {
+                    text.push_str(&format!("{} = {} ; from {}\n", o.def.key, o.def.choices[i].text, o.def.env.unwrap_or_default()));
+                    kept += 1;
+                }
+                _ => text.push_str(&format!("; {} = {t} (from {}, not one of its choices: not kept)\n", o.def.key, o.def.env.unwrap_or_default())),
+            },
+            None => {
+                text.push_str(&format!("{} = {}\n", o.def.key, o.wanted.map_or("default", |i| o.def.choices[i].text)));
+                kept += 1;
+            }
+        }
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("{kept} options saved to {}", path.display()))
+}
+
+/// The control file's `settings` subcommands: `save <name>`, `restore
+/// <name>`, `reset` (every option the title's own, or the layer's
+/// default), `snapshots`. `None` if `args` is none of them (a filter).
+pub fn control_snapshot(args: &str) -> Option<Result<Vec<String>, String>> {
+    let (verb, name) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
+    let verb = verb.to_ascii_lowercase();
+    if !matches!(verb.as_str(), "save" | "restore" | "reset" | "snapshots") {
+        return None;
+    }
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return Some(Err("the settings file is not loaded yet".to_owned())) };
+    Some(match verb.as_str() {
+        "save" => snapshot_write(s, name).map(|t| vec![t]),
+        "snapshots" => {
+            let dir = snapshots_dir(s);
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .map(|r| {
+                    r.filter_map(|e| e.ok())
+                        .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".ini").map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            Ok(vec![format!("{} ({}): {}", dir.display(), names.len(), if names.is_empty() { "none".to_owned() } else { names.join(", ") })])
+        }
+        "reset" => {
+            // Options a variable fixes keep its value.
+            let changes: Vec<(usize, Pick)> =
+                (0..s.opts.len()).filter(|&o| s.opts[o].env.is_none() && s.opts[o].wanted.is_some()).map(|o| (o, None)).collect();
+            before_control(s);
+            let mut said = apply_all(s, &changes);
+            said.insert(0, format!("{} options back to default", changes.len()));
+            Ok(said)
+        }
+        _ => (|| {
+            let path = snapshot_path(s, name)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut pairs = Vec::new();
+            let mut skipped = Vec::new();
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';')) {
+                let Some((k, v)) = line.split_once('=') else { continue };
+                let (k, v) = (k.trim(), v.split(';').next().unwrap_or("").trim());
+                match find(s, k) {
+                    Ok(o) if s.opts[o].env.is_some() => skipped.push(format!("{k} (fixed by {})", s.opts[o].def.env.unwrap_or_default())),
+                    Ok(_) => pairs.push((k, v)),
+                    Err(_) => skipped.push(format!("{k} (no such setting now)")),
+                }
+            }
+            let changes = checked(s, &pairs)?;
+            before_control(s);
+            let changed: Vec<String> = apply_all(s, &changes).into_iter().filter(|l| !l.ends_with("(already)")).collect();
+            let mut said = vec![format!("{} restored from {}: {} changed", name.trim(), path.display(), changed.len())];
+            said.extend(changed);
+            if !skipped.is_empty() {
+                said.push(format!("left as they are: {}", skipped.join(", ")));
+            }
+            Ok(said)
+        })(),
+    })
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    /// The control file's settings commands on a settings file of their
+    /// own, without the title (nothing is live: changes of the title's
+    /// options take effect at the next start).
+    #[test]
+    fn set_snapshot_restore_reset() {
+        let dir = std::env::temp_dir().join(format!("larp-settings-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: this test alone reads these variables.
+        unsafe {
+            std::env::set_var("LARP_SETTINGS_UNPIN", "1");
+            std::env::set_var("LARP_REFLEX", "on");
+        }
+        let ini = dir.join("settings.ini");
+        load(ini.clone());
+
+        let rt = control_list("rt_");
+        assert_eq!(rt.len(), 4, "{rt:?}");
+        assert!(rt.iter().all(|l| l.contains("| file title |") && l.contains(" — ")), "{rt:?}");
+        assert!(control_list("").len() > 50);
+        let reflex = control_list("reflex");
+        assert!(reflex[0].contains("from LARP_REFLEX, changeable"), "{reflex:?}");
+
+        // Checked whole: a bad key changes nothing.
+        let e = control_set("rt_local_shadows=low nope=1").unwrap_err();
+        assert!(e.contains("no setting `nope`"), "{e}");
+        assert!(!std::fs::read_to_string(&ini).unwrap().contains("rt_local_shadows = low"));
+        assert!(control_set("rt_local_shadows=off").is_err());
+        assert!(control_set("rt_local_shadows").is_err());
+
+        let said = control_set("rt_directional_shadows=low rt_dynamic_shadows=off").unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert!(text.contains("rt_directional_shadows = low") && text.contains("rt_dynamic_shadows = off"), "{text}");
+        let before = std::fs::read_to_string(dir.join("snapshots").join("before-control.ini")).unwrap();
+        assert!(before.contains("rt_directional_shadows = default"), "{before}");
+        assert!(before.contains("reflex = on ; from LARP_REFLEX"), "{before}");
+
+        // One value, the other form; an option the launcher started.
+        assert_eq!(control_set("rt_lod_light_shadows off").unwrap().len(), 1);
+        control_set("reflex off").unwrap();
+        assert!(control_list("reflex")[0].starts_with("reflex = off |"), "{:?}", control_list("reflex"));
+
+        assert!(control_snapshot("save test-1").unwrap().is_ok());
+        assert!(control_snapshot("save ../x").unwrap().is_err());
+        let back = control_snapshot("restore before-control").unwrap().unwrap();
+        assert!(back[0].contains("4 changed"), "{back:?}");
+        let text = std::fs::read_to_string(&ini).unwrap();
+        assert!(text.contains("rt_directional_shadows = default") && text.contains("reflex = on"), "{text}");
+        assert!(control_list("reflex")[0].starts_with("reflex = on |"), "{:?}", control_list("reflex"));
+
+        control_snapshot("restore test-1").unwrap().unwrap();
+        assert!(std::fs::read_to_string(&ini).unwrap().contains("rt_dynamic_shadows = off"));
+        let reset = control_snapshot("reset").unwrap().unwrap();
+        assert!(reset[0].starts_with("4 options back"), "{reset:?}");
+        let list = control_snapshot("snapshots").unwrap().unwrap();
+        assert!(list[0].contains("before-control, test-1"), "{list:?}");
+        assert!(control_snapshot("shadow").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

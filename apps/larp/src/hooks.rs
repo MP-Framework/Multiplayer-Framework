@@ -95,6 +95,15 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         return;
     };
     larp_hle::title_wc_heap(base + c.wc_heap_allocator);
+    // A smaller output than the title's leaves more of the start's block of
+    // targets over than its check allows (`Capacities::leftover_break`).
+    let (rva, old, new) = c.leftover_break;
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`; the bytes are compared first, and no title code runs yet.
+    match unsafe { larp_loader::patch(base + rva, &old, &new) } {
+        Ok(()) => tracing::debug!("hook: the start's check of left-over target memory at title+{rva:#x} passed over"),
+        Err(e) => tracing::warn!("hook: the start's check of left-over target memory at title+{rva:#x} not patched: {e}"),
+    }
     // The heap committed as it is used: both entries hooked, or the heap
     // stays the title's own commit (at the size patched below).
     let entries = [

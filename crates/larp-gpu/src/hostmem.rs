@@ -384,17 +384,21 @@ pub(crate) fn second() {
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let passed = over && !OVER.swap(true, Ordering::Relaxed);
+    let asked = ASKED.swap(false, Ordering::Relaxed);
+    if asked {
+        line(groups, passed, true);
+    }
     if !passed && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
-    line(groups, passed);
+    line(groups, passed, false);
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under
 /// the mip handles' lock (`crate::mips::kept_bytes`): once a line, not by
-/// the panel.
-fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
+/// the panel. `asked`: for the control file, at info level.
+fn line(groups: Option<[[u64; 4]; 2]>, passed: bool, asked: bool) {
     let mb = |b: u64| b >> 20;
     let a = now();
     let kept = crate::mips::kept_bytes();
@@ -427,7 +431,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
-    tracing::debug!(
+    let text = format!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
          streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
@@ -464,4 +468,18 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
         },
         crate::cardmem::line(&a, kept)
     );
+    // Asked for by the control file: at info, so a release build logs it.
+    if asked {
+        tracing::info!(target: "larp::control", "memory report: {text}");
+    } else {
+        tracing::info!("{text}");
+    }
+}
+
+/// The control file asks for the account's line (`larp_hle::control`): it is
+/// written at the next once-a-second look ([`second`]), at info level.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+pub fn report_now() {
+    ASKED.store(true, Ordering::Relaxed);
 }
