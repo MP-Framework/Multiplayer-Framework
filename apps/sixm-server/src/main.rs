@@ -63,7 +63,7 @@ mod resources;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use larp_net::server::{ServerOptions, start};
-use larp_net::{Client, Event, Identity, ObjectKind, PlayerState, World, flags};
+use larp_net::{Client, Event, Identity, Impact, ImpactKind, ObjectKind, PlayerState, World, flags};
 
 #[derive(Parser)]
 #[command(about = "sixm's server")]
@@ -733,7 +733,7 @@ fn bot(
             {
                 swing_lands = None;
                 if dead_at.is_none() {
-                    client.hit(target, fight.damage, 0);
+                    client.impact(Impact::hit(target, ImpactKind::Melee, fight.damage, 0, [0.0; 3]));
                 }
             }
             if fight.die_every > 0.0 {

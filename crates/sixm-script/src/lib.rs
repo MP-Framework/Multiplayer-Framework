@@ -320,6 +320,22 @@ impl Vm {
         self.guarded(|| Ok(call_all(&self.handlers, event, &args))).unwrap_or_else(|e| vec![e])
     }
 
+    /// Fires local event `event` with `args` as a question: `false` if a
+    /// handler returned `false` (it cancels what the event is about), else
+    /// `true`. A handler's error doesn't cancel. Also gives the errors.
+    pub fn ask(&self, event: &str, args: &[Json]) -> (bool, Vec<String>) {
+        let args = match self.args(None, args) {
+            Ok(a) => a,
+            Err(e) => return (true, vec![e]),
+        };
+        self.guarded(|| Ok(ask_all(&self.handlers, event, &args))).unwrap_or_else(|e| (true, vec![e]))
+    }
+
+    /// Whether the resource listens for local event `event`.
+    pub fn handles(&self, event: &str) -> bool {
+        matches!(self.handlers.raw_get::<Value>(event), Ok(Value::Table(_)))
+    }
+
     /// Whether the resource listens for net event `event`.
     pub fn listens(&self, event: &str) -> bool {
         matches!(self.net_handlers.raw_get::<Value>(event), Ok(Value::Table(_)))
@@ -424,6 +440,19 @@ fn call_all(handlers: &Table, event: &str, args: &MultiValue) -> Vec<String> {
         }
     }
     errors
+}
+
+fn ask_all(handlers: &Table, event: &str, args: &MultiValue) -> (bool, Vec<String>) {
+    let Ok(Value::Table(list)) = handlers.raw_get::<Value>(event) else { return (true, Vec::new()) };
+    let (mut go_on, mut errors) = (true, Vec::new());
+    for f in list.sequence_values::<Function>().flatten() {
+        match f.call::<Value>(args.clone()) {
+            Ok(Value::Boolean(false)) => go_on = false,
+            Ok(_) => {}
+            Err(e) => errors.push(format!("{event}: {}", err(e))),
+        }
+    }
+    (go_on, errors)
 }
 
 /// JSON as a Lua value: null is nil, arrays and objects plain tables.

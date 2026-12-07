@@ -8,10 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The protocol's version; a server refuses clients of another.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 /// This version's ALPN; the handshake offers the older ones too (`tls`), so
 /// a mismatch is refused with a reason, not a failed handshake.
-pub const ALPN: &[u8] = b"sixm/7";
+pub const ALPN: &[u8] = b"sixm/8";
 /// The port a server takes unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30_120;
 /// The longest reliable message accepted (a resource's bundle is the
@@ -140,6 +140,74 @@ pub enum ObjectKind {
     Vehicle,
 }
 
+/// An entity of someone's (see `mods/sixm/REPLICATION.md`): a player's ped
+/// (by the player's id) or a shared object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityRef {
+    Player(u32),
+    Object(u32),
+}
+
+impl std::fmt::Display for EntityRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            EntityRef::Player(id) => write!(f, "player #{id}"),
+            EntityRef::Object(id) => write!(f, "object {id}"),
+        }
+    }
+}
+
+/// What an [`Impact`] was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactKind {
+    Melee,
+    Bullet,
+    /// A vehicle ran into it (or it into one).
+    Vehicle,
+    /// Bodies or cars touching, no damage meant: a shove.
+    Push,
+    Explosion,
+    Other,
+}
+
+/// Something one player's game did to another's entity, seen on its clone
+/// there: the entity's owner applies it to the real one (rule 3 of
+/// `REPLICATION.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Impact {
+    pub target: EntityRef,
+    pub kind: ImpactKind,
+    /// Health to take off (0: no damage, a push).
+    pub damage: i32,
+    /// The weapon's hash; 0 for none known.
+    #[serde(default)]
+    pub weapon: u64,
+    /// The bone hit, if the game said (-1: not known).
+    #[serde(default = "no_bone")]
+    pub bone: i32,
+    /// Where it landed, in the world.
+    pub at: [f32; 3],
+    /// The change of velocity it gave the clone (m/s, world axes).
+    #[serde(default)]
+    pub impulse: [f32; 3],
+    /// It knocked the clone over.
+    #[serde(default)]
+    pub ragdoll: bool,
+}
+
+fn no_bone() -> i32 {
+    -1
+}
+
+impl Impact {
+    /// A hit for `damage` on player `target`'s ped: the plainest impact.
+    pub fn hit(target: u32, kind: ImpactKind, damage: i32, weapon: u64, at: [f32; 3]) -> Impact {
+        Impact { target: EntityRef::Player(target), kind, damage, weapon, bone: -1, at, impulse: [0.0; 3], ragdoll: false }
+    }
+}
+
 /// A thing every player sees (a car someone spawned). One player owns it:
 /// that player's game moves it and sends its state ([`Datagram::Object`]);
 /// everyone else shows a copy. The server hands it on when its owner
@@ -175,11 +243,12 @@ pub enum ClientMsg {
     Command { line: String },
     /// Send resource `name`'s bundle (not in our cache).
     Fetch { name: String },
-    /// We hurt player `target`'s puppet: `damage` health off them.
-    Hit { target: u32, damage: i32, weapon: u64 },
+    /// We did something to an entity that isn't ours (we hit, shot or shoved
+    /// its clone): for its owner to apply.
+    Impact { impact: Impact },
     /// Our player started a melee attack, at player `target` if one
     /// (their ped, or their puppet here): every other game has our puppet
-    /// swing the same way. The damage comes as [`ClientMsg::Hit`].
+    /// swing the same way. The damage comes as an [`ClientMsg::Impact`].
     Melee { target: Option<u32> },
     /// We died, killed by player `killer` if one was.
     Died { killer: Option<u32>, weapon: u64 },
@@ -230,8 +299,8 @@ pub enum ServerMsg {
     Bundle { bundle: Bundle },
     /// The world now (sent when it changes, and every minute).
     World { world: World },
-    /// Player `from` hurt us: take `damage` off our health.
-    Hit { from: u32, damage: i32, weapon: u64 },
+    /// Player `from` did this to an entity of ours: apply it.
+    Impact { from: u32, impact: Impact },
     /// Player `from` started a melee attack, at player `target` if one.
     Melee { from: u32, target: Option<u32> },
     /// Player `id` died, killed by `killer` if a player did it.
@@ -256,7 +325,7 @@ pub struct PlayerState {
     pub heading: f32,
     /// Metres a second.
     pub speed: f32,
-    /// The vehicle's velocity when driving (m/s), else zero.
+    /// Its velocity (m/s): the vehicle's when in one, else the ped's.
     pub velocity: [f32; 3],
     pub health: i16,
     /// [`flags`] bits: movement state, in a vehicle, driving.
@@ -313,6 +382,8 @@ pub mod flags {
     pub const CROUCHING: u16 = 64;
     /// Dead, until respawned.
     pub const DEAD: u16 = 128;
+    /// Ragdolled (knocked over, falling, thrown): clones are left to physics.
+    pub const RAGDOLL: u16 = 256;
 }
 
 /// An unreliable message.

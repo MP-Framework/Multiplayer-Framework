@@ -28,7 +28,8 @@
 //! - `execute(line)`: runs a command as the console;
 //! - `emit(name, ...)` reaches every resource (after the running handler);
 //! - events `player_joined(player)`, `player_left(player)`,
-//!   `resource_started(name)`.
+//!   `resource_started(name)`, and `impact(from, impact)` when a player hits,
+//!   shoots or shoves someone else's entity (returning `false` cancels it).
 //!
 //! A command line from a player (`/name args` they typed that no client
 //! script took) runs the resource command `name` with the player as the
@@ -43,7 +44,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use larp_net::server::{Handle, Scripts, Target};
-use larp_net::{Bundle, PlayerInfo};
+use larp_net::{Bundle, Impact, PlayerInfo};
 use mlua::{Lua, Value, Variadic};
 use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
@@ -77,6 +78,8 @@ enum In {
     Command { from: u32, line: String },
     /// A console line, and where its answer goes.
     Console(String, mpsc::Sender<String>),
+    /// An impact for the resources to pass or cancel, and where the verdict goes.
+    Impact { from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool> },
 }
 
 /// The server's side of [`Scripts`]: hands everything to the scripts'
@@ -95,6 +98,10 @@ impl Scripts for ToThread {
     }
     fn command(&self, from: u32, line: String) {
         let _ = self.0.send(In::Command { from, line });
+    }
+    fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
+        // A send that fails drops the verdict's sender: the server lets the impact go on.
+        let _ = self.0.send(In::Impact { from, impact, verdict });
     }
 }
 
@@ -272,6 +279,9 @@ impl Host {
                 let said = self.console(&line);
                 let _ = reply.send(said);
             }
+            In::Impact { from, impact, verdict } => {
+                let _ = verdict.send(self.impact(from, &impact));
+            }
         }
         self.do_later();
     }
@@ -295,6 +305,29 @@ impl Host {
                 }
             }
         }
+    }
+
+    /// Whether every running resource lets `from`'s impact go on.
+    fn impact(&self, from: u32, impact: &Impact) -> bool {
+        if !self.running.values().any(|r| r.vm.handles("impact")) {
+            return true;
+        }
+        let args = [Json::from(from), serde_json::to_value(impact).unwrap_or(Json::Null)];
+        let mut go_on = true;
+        for (name, r) in &self.running {
+            if !r.vm.handles("impact") {
+                continue;
+            }
+            let (yes, errors) = r.vm.ask("impact", &args);
+            for e in errors {
+                (self.log)(format!("[{name}] error: {e}"));
+            }
+            if !yes {
+                (self.log)(format!("[{name}] cancelled #{from}'s impact on {}", impact.target));
+                go_on = false;
+            }
+        }
+        go_on
     }
 
     fn fire_all(&self, event: &str, args: &[Json]) {

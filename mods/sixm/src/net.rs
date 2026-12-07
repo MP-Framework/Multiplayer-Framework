@@ -214,6 +214,11 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             if world::is_crouching(m, player) {
                 s.flags |= flags::CROUCHING;
             }
+            if world::is_ragdoll(m, player) {
+                s.flags |= flags::RAGDOLL;
+            }
+            let vel = world::velocity(m, player);
+            s.velocity = [vel.x, vel.y, vel.z];
         }
     }
     if dead {

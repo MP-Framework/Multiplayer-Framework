@@ -81,6 +81,26 @@ Events: `player_joined(player)`, `player_left(player)`,
 `resource_started(name)` (to the resource itself, when started or
 restarted), `resource_stopping()`.
 
+`impact(from, impact)` comes when player `from` hits, shoots or shoves an
+entity someone else owns, before it reaches the owner. `impact` is a table:
+`target` (`{player = id}` or `{object = id}`), `kind` (`"melee"`,
+`"bullet"`, `"vehicle"`, `"push"`, `"explosion"`, `"other"`), `damage`,
+`weapon` (a hash, 0 for none), `bone`, `at`, `impulse` and `ragdoll`. A
+handler that returns `false` cancels it (no damage, no shove), as for
+friendly fire or a safe zone:
+
+```lua
+on("impact", function(from, impact)
+    if impact.target.player and in_safe_zone(impact.target.player) then
+        return false
+    end
+end)
+```
+
+The server has checked it first: the target exists and `from` is near
+enough for the kind (12 m on foot, 40 m for a vehicle, 300 m for a
+bullet).
+
 A command line from a player, typed in chat as `/name args`, runs the
 command `name` of whichever resource has it, with the player as the source.
 If no client script took it first, it goes to the server. A player who

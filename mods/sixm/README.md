@@ -60,10 +60,11 @@ holds the id 15 s) and joins again at load. Dying never disconnects: the player 
 
 ## Phase 2: how other players show
 
-- **State.** Each client sends its state 20 times a second (larp-net `PlayerState`, protocol 7):
+- **State.** Each client sends its state 20 times a second (larp-net `PlayerState`, protocol 8):
   - position, heading in degrees, speed, and velocity in a vehicle;
   - health, and the weapon (a 32-bit hash);
-  - flag bits: walking, running, sprinting, in a vehicle, driver, jumping, crouching;
+  - flag bits: walking, running, sprinting, in a vehicle, driver, jumping, crouching, ragdolled;
+  - its velocity on foot too;
   - in a vehicle, its pitch and roll and the player's seat (-1 the driver, 0 and up passengers);
   - the vehicle's model and the ped's model, both 64-bit;
   - the sender's clock in ms.
@@ -114,11 +115,20 @@ soak of about 3 minutes had no other snaps and no native faults:
 
 ## Phase 3: fights and a shared world
 
-- **Hits.** Each game owns its own player's ped, so damage is applied where the victim plays.
-  - A puppet is topped up to the most health the game lets it have (200), and topped up again every
-    tick. Health the player takes off it (`HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY` with the player or the
-    player's vehicle) goes to its player as a `Hit`, through the server, to that player only.
-  - A hit on us is taken off our ped with `APPLY_DAMAGE_TO_PED`, our puppet of the hitter as the source.
+- **Hits** (protocol 8, `REPLICATION.md`). Each game owns its own player's ped; the game's own hit
+  detection decides every hit, and sixm carries that decision to the victim's game.
+  - A puppet has its player's real health, so the game fights it as anyone: staggers, knock-downs.
+    Within 8 m of our player it reacts to events (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS` off: on, it
+    ignored being hit too); farther it ignores them, so the game's AI can't take it over.
+  - Health the player takes off it (`HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY` with the player or the player's
+    vehicle) goes to its player as an `Impact`: melee, bullet or vehicle, our weapon's hash and the bone
+    hit (`GET_PED_LAST_DAMAGE_BONE`). The server passes it only to that player, only from someone near
+    enough, and server resources may cancel it (`on("impact", ...)`).
+  - An impact on us goes through `APPLY_DAMAGE_TO_PED(ped, damage, bone, source, false, weapon)` with our
+    puppet of the hitter as the source: the game's own damage event, which is what a ped reacts to.
+  - The puppet isn't steered for 1.2 s after a hit, nor while its player's state says ragdolled.
+  - Hitting a player would be a crime to the game: the max wanted level is 0 while connected.
+  - States reach only players within 400 m of the entity.
 - **Fists: puppets fight back when their player does.** This build has one player and no netcode of its
   own (player by index is `index == 0 ? the player : none`), so other players are puppet peds, and a
   puppet only does what its player does.

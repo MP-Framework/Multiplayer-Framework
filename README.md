@@ -24,6 +24,18 @@ From [Releases](../../releases):
 
 sixm needs larp to run; larp isn't part of this repository.
 
+## What is shared
+
+The game has no netcode of its own here, so sixm carries each thing across
+itself. Shared now: players moving, jumping and driving (cars are pushed
+along, so their wheels don't steer); fist fights, shooting and running people
+over (the game's own hit detection, applied in the victim's game); deaths and
+respawns; the time and weather; cars spawned as shared objects; chat and
+server resources.
+
+Not shared yet: traffic, pedestrians and police (each game has its own), car
+damage, shoves and cars ramming cars, loose objects, explosions and fires.
+
 ## Host a server
 
 Unzip `sixm-server-p<N>.zip`, look over `server.toml`, run `start.bat`.

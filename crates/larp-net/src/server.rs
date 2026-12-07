@@ -1,6 +1,10 @@
 //! The server: holds who is in, checks their keys, passes pings and fights
 //! along reliably and states unreliably. It owns the shared world (the
-//! clock, the weather) and who owns each shared object.
+//! clock, the weather) and who owns each entity: a player's ped is theirs,
+//! each shared object its owner's. What a player does to an entity of
+//! someone else's comes as an [`Impact`], checked here and passed to the
+//! entity's owner alone; states go only to players near the entity
+//! ([`RELEVANT`]). `mods/sixm/REPLICATION.md` has the model.
 //!
 //! What a server's game does beyond that (chat, rules, modes) is its
 //! resources': scripts `sixm-server` runs ([`Scripts`]) and client
@@ -16,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::identity;
-use crate::proto::{Bundle, ClientMsg, Datagram, NetObject, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
 /// How a server runs.
@@ -60,6 +64,30 @@ pub trait Scripts: Send + Sync {
     fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>);
     /// Player `from` sent a command line (`name args...`).
     fn command(&self, from: u32, line: String);
+    /// Player `from` did `impact` to someone's entity: answer on `verdict`
+    /// whether it goes on to the owner (`false` cancels it). No answer within
+    /// [`IMPACT_WAIT`] lets it go on.
+    fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
+        let _ = (from, impact, verdict.send(true));
+    }
+}
+
+/// How long an impact waits for the resources' verdict.
+pub const IMPACT_WAIT: Duration = Duration::from_millis(25);
+/// A player gets the states of entities this near (m) them, and of no others.
+pub const RELEVANT: f32 = 400.0;
+/// Impacts a player may send at once, and how fast more come back (30 a second).
+pub const IMPACT_LIMIT: Limit = Limit { burst: 30.0, every: Duration::from_millis(33) };
+
+/// How far (m) from its target an impact of `kind` may come from: the
+/// sender's last place against the target's.
+pub fn reach(kind: ImpactKind) -> f32 {
+    match kind {
+        ImpactKind::Melee | ImpactKind::Push => 12.0,
+        ImpactKind::Vehicle => 40.0,
+        ImpactKind::Explosion => 60.0,
+        ImpactKind::Bullet | ImpactKind::Other => 300.0,
+    }
 }
 
 impl Default for ServerOptions {
@@ -111,6 +139,24 @@ struct Hub {
 impl Hub {
     fn world_now(&self) -> World {
         self.world.advanced(self.world_at.elapsed())
+    }
+
+    /// Who owns `e`, and where it last was (if known).
+    fn entity(&self, e: EntityRef) -> Option<(u32, Option<[f32; 3]>)> {
+        match e {
+            EntityRef::Player(id) => self.peers.get(&id).map(|p| (id, p.pos)),
+            EntityRef::Object(id) => self.objects.get(&id).map(|o| (o.owner, Some(o.pos))),
+        }
+    }
+
+    /// The connections of the players other than `but` within [`RELEVANT`]
+    /// of `at` (and of those whose place isn't known yet).
+    fn near(&self, at: [f32; 3], but: u32) -> Vec<quinn::Connection> {
+        self.peers
+            .iter()
+            .filter(|(id, p)| **id != but && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
+            .map(|(_, p)| p.conn.clone())
+            .collect()
     }
 
     /// The player nearest `at` other than `but`: the one with a known place
@@ -457,6 +503,28 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
     }
 }
 
+/// Whose `impact` from player `from` is, or why it goes no further (an
+/// empty reason: dropped without a word, as an impact on one's own entity).
+fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
+    let Some((owner, at)) = h.entity(impact.target) else {
+        return (0, Some(format!("no {}", impact.target)));
+    };
+    if owner == from {
+        return (owner, Some(String::new()));
+    }
+    let finite = |v: [f32; 3]| v.iter().all(|x| x.is_finite());
+    if !finite(impact.at) || !finite(impact.impulse) {
+        return (owner, Some("not a number".into()));
+    }
+    let mine = h.peers.get(&from).and_then(|p| p.pos);
+    if let (Some(a), Some(b)) = (mine, at)
+        && dist(a, b) > reach(impact.kind)
+    {
+        return (owner, Some(format!("{} is {:.0} m away for a {:?}", impact.target, dist(a, b), impact.kind)));
+    }
+    (owner, None)
+}
+
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
@@ -537,6 +605,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     });
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
+    let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
     let ended = loop {
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
@@ -570,11 +639,29 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             }
                         }
                     }
-                    ClientMsg::Hit { target, damage, weapon } => {
-                        // The victim's own game takes the damage off: it owns its ped.
-                        let damage = damage.clamp(0, 10_000);
-                        if target != id && damage > 0 && send_to(&shared, target, ServerMsg::Hit { from: id, damage, weapon }) {
-                            log(format!("#{id} hit #{target} for {damage}"));
+                    ClientMsg::Impact { impact } => {
+                        if !impacts.take() {
+                            continue;
+                        }
+                        let (owner, problem) = check_impact(&hub(&shared), id, &impact);
+                        if let Some(problem) = problem {
+                            if !problem.is_empty() {
+                                log(format!("#{id}'s impact dropped: {problem}"));
+                            }
+                            continue;
+                        }
+                        // The resources may cancel it (a safe zone, a team).
+                        if let Some(s) = scripts() {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            s.impact(id, impact, tx);
+                            if let Ok(Ok(false)) = tokio::time::timeout(IMPACT_WAIT, rx).await {
+                                continue;
+                            }
+                        }
+                        let mut impact = impact;
+                        impact.damage = impact.damage.clamp(0, 10_000);
+                        if send_to(&shared, owner, ServerMsg::Impact { from: id, impact }) && impact.damage > 0 {
+                            log(format!("#{id} hit {} for {} ({:?})", impact.target, impact.damage, impact.kind));
                         }
                     }
                     ClientMsg::Melee { target } => {
@@ -616,7 +703,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             if let Some(p) = h.peers.get_mut(&id) {
                                 p.pos = Some(state.pos);
                             }
-                            h.peers.iter().filter(|(pid, _)| **pid != id).map(|(_, p)| p.conn.clone()).collect()
+                            h.near(state.pos, id)
                         };
                         for c in others {
                             let _ = c.send_datagram(out.clone());
@@ -630,7 +717,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 Some(o) if o.owner == id => {
                                     o.pos = state.pos;
                                     o.heading = state.heading;
-                                    Some(h.peers.iter().filter(|(pid, _)| **pid != id).map(|(_, p)| p.conn.clone()).collect())
+                                    Some(h.near(state.pos, id))
                                 }
                                 _ => None,
                             }

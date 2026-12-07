@@ -142,3 +142,17 @@ fn resources_do_not_share_globals() {
     a.load("t", "shared = 1").unwrap();
     assert_eq!(b.eval("return shared").unwrap(), json!(null));
 }
+
+#[test]
+fn a_handler_may_say_no() {
+    let vm = Vm::new("t", Limits::SERVER, |_| {}).unwrap();
+    assert!(!vm.handles("impact"));
+    assert_eq!(vm.ask("impact", &[serde_json::json!(5)]), (true, vec![]), "no handler: yes");
+    vm.load("t", "on('impact', function(n) return n < 10 end) on('impact', function() end)").unwrap();
+    assert!(vm.handles("impact"));
+    assert!(vm.ask("impact", &[serde_json::json!(5)]).0);
+    assert!(!vm.ask("impact", &[serde_json::json!(50)]).0, "one false cancels");
+    vm.load("u", "on('impact', function() error('oops') end)").unwrap();
+    let (yes, errors) = vm.ask("impact", &[serde_json::json!(5)]);
+    assert!(yes && errors.len() == 1, "an error doesn't cancel");
+}

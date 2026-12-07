@@ -487,8 +487,15 @@ pub fn max_health(m: &Mod, entity: Guid) -> Option<i32> {
 /// Takes `amount` off `ped`'s health as hurt by `source`
 /// (`APPLY_DAMAGE_TO_PED`, title+0x4BD88B0: ped, amount, an int, the
 /// source entity, a bool, an int).
-pub fn apply_damage(m: &Mod, ped: Guid, amount: i32, source: Option<Guid>) {
-    m.call(n::APPLY_DAMAGE_TO_PED, &Args::new().guid(ped).int(amount).int(0).guid(source.unwrap_or(Guid::NONE)).bool(false).int(0));
+/// `APPLY_DAMAGE_TO_PED(ped, amount, bone, source, p4, weapon)` (handler
+/// title+0x4BD88B0, worker +0x4BE15B0): takes the health off, then makes
+/// the game's damage event for the ped (the bone's component, -1 none; the
+/// weapon, negative for the game's default 0x4C9EF866; `source` as the
+/// inflictor) and queues it, which is what a ped reacts to. Weapon 0 is not
+/// "none": it makes an event with weapon 0.
+pub fn apply_damage(m: &Mod, ped: Guid, amount: i32, bone: i32, source: Option<Guid>, weapon: u64) {
+    let weapon = if weapon == 0 { -1 } else { weapon as u32 as i32 };
+    m.call(n::APPLY_DAMAGE_TO_PED, &Args::new().guid(ped).int(amount).int(bone).guid(source.unwrap_or(Guid::NONE)).bool(false).int(weapon));
 }
 
 pub fn is_dead(m: &Mod, ped: Guid) -> bool {
@@ -551,4 +558,33 @@ pub fn no_ambient_this_frame(m: &Mod) {
 pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
     let is = |h: u64| m.call(h, &Args::new().guid(ped)).is_some_and(|r| r.bool());
     exists(m, ped) && !is_dead(m, ped) && !is(n::IS_PED_RAGDOLL) && !is(n::IS_PED_FALLING) && !is(n::IS_PED_GETTING_UP)
+}
+
+/// Whether `ped` is ragdolled (`IS_PED_RAGDOLL`).
+pub fn is_ragdoll(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// The bone `ped` was last hit on, if the game says
+/// (`GET_PED_LAST_DAMAGE_BONE(ped, &out)`).
+pub fn last_damage_bone(m: &Mod, ped: Guid) -> Option<i32> {
+    let mut out: i64 = -1;
+    let said = m.call(n::GET_PED_LAST_DAMAGE_BONE, &Args::new().guid(ped).ptr(&raw mut out))?.bool();
+    let bone = out as i32;
+    (said && bone > 0).then_some(bone)
+}
+
+/// Whether `ped` ignores events (`SET_BLOCKING_OF_NON_TEMPORARY_EVENTS`):
+/// blocked, it does not react to threats, but not to being hit either.
+pub fn block_events(m: &Mod, ped: Guid, block: bool) {
+    m.call(n::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &Args::new().guid(ped).bool(block));
+}
+
+/// The most wanted the player can get (`GET_MAX_WANTED_LEVEL`).
+pub fn max_wanted(m: &Mod) -> Option<i32> {
+    m.call(n::GET_MAX_WANTED_LEVEL, &Args::new()).map(|r| r.int())
+}
+
+pub fn set_max_wanted(m: &Mod, level: i32) {
+    m.call(n::SET_MAX_WANTED_LEVEL, &Args::new().int(level));
 }

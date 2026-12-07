@@ -12,19 +12,28 @@
 //! vehicles are synced by their driver. A puppet vehicle stops for anyone on
 //! foot in its way and is never put in place onto someone.
 //!
-//! Phase 3: a puppet's health is a buffer ([`crate::combat::PUPPET_HEALTH`])
-//! topped up every tick; what the player takes off it is a hit on its
-//! player, which [`tick`] returns. A puppet dies when its player's state
+//! Phase 3: a puppet has its player's health, so the game fights it as it
+//! would anyone; what the player takes off it is a hit on its player, which
+//! [`tick`] returns, and it is put back to its player's health. A puppet dies when its player's state
 //! says [`flags::DEAD`] and is made again when it stops saying so. A player
 //! driving a shared object ([`crate::objects`]) sits in that object's
 //! vehicle here instead of a puppet vehicle of its own.
+//!
+//! Replication (`REPLICATION.md`): the game decides every hit on a puppet
+//! (who, with what weapon, on what bone); [`tick`] passes each on as an
+//! [`Impact`] for the puppet's player, whose game applies it through the same
+//! path (`APPLY_DAMAGE_TO_PED` with that weapon, bone and our puppet as the
+//! source, which queues the game's own damage event, so the game plays its
+//! own reaction). The puppet's local reaction plays for [`IMPACT_HOLD`] (not
+//! steered); it is not steered either while its player's state says
+//! [`flags::RAGDOLL`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod, Vector3, game};
-use larp_net::{PlayerState, View, flags};
+use larp_net::{Impact, ImpactKind, PlayerState, View, flags};
 
 use crate::world;
 
@@ -57,6 +66,14 @@ const SPAWN_WAIT: Duration = Duration::from_secs(5);
 /// How long a new puppet ped stands before its first task.
 const FRESH: Duration = Duration::from_millis(1000);
 const FIND_RADIUS: f32 = 4.0;
+/// How long a puppet's own reaction to an impact plays before it is steered again.
+const IMPACT_HOLD: Duration = Duration::from_millis(1200);
+/// Within this (m) of our player a puppet reacts to events (to being hit:
+/// the game's own reaction); farther, it ignores them, so the game's AI
+/// does not take it over (fleeing, cowering).
+const REACT_RANGE: f32 = 8.0;
+/// Farther than this (m) from a puppet, damage we did it was a shot.
+const MELEE_RANGE: f32 = 6.0;
 
 /// An entity of a puppet's, from asked to there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -132,6 +149,16 @@ struct Puppet {
     fight_cleared_at: Option<Instant>,
     swings: u32,
     hurt: i32,
+    /// Whether our vehicle did the damage in `hurt`.
+    hurt_by_vehicle: bool,
+    /// When we last struck it: its reaction plays until IMPACT_HOLD after.
+    struck_at: Option<Instant>,
+    /// The impact we gave it this tick, for its player.
+    impact: Option<Impact>,
+    /// Impacts given since it came.
+    impacts: u32,
+    /// Whether it reacts to events now (near our player).
+    events_open: bool,
 }
 
 /// A puppet's vehicle another puppet may ride in: whose, which, what model.
@@ -153,7 +180,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, vehicle: Slot::None, tasked: None, health: 0, weapon: 0, seated_check: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0 }
+        Puppet { ped: Slot::None, vehicle: Slot::None, tasked: None, health: 0, weapon: 0, seated_check: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
     }
 }
 
@@ -313,8 +340,8 @@ fn v3(p: [f32; 3]) -> Vector3 {
 
 /// Spawns, steers and removes puppets to match `view`; `shared` are the
 /// shared objects' vehicles here (owner, vehicle, model). Gives back the
-/// hits the player gave puppets: (their player, health).
-pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<(u32, i32)> {
+/// impacts the player gave puppets, for their players.
+pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
     let mut hits = Vec::new();
     // As for spawns: nothing is made while the screen is faded out.
     if !puppets().on || !world::screen_faded_in(m) {
@@ -349,20 +376,25 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
         step(m, &mut p, &s, model, &hosts, *id);
-        if p.hurt > 0 {
-            hits.push((*id, p.hurt));
-            p.hurt = 0;
+        if let Some(i) = p.impact.take() {
+            hits.push(i);
         }
         puppets().by_player.insert(*id, p);
     }
     hits
 }
 
-/// Keeps a puppet's health at the buffer and counts what the player took
+/// Keeps a puppet's health at its player's and counts what the player took
 /// off it; kills it when its player is dead, and makes it again after.
 /// False when the puppet is not to be steered this tick.
+///
+/// The puppet has its player's real health (and our player's max, the same
+/// kind of character), so the game's melee treats it as it would anyone that
+/// hurt: staggers, knock-downs, takedowns. What we take off it goes to its
+/// player as an impact, and the puppet is put back to its player's health,
+/// which the player's state then lowers.
 fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
-    use crate::combat::PUPPET_HEALTH;
+    let want = i32::from(s.health).max(1);
     if s.flags & flags::DEAD != 0 {
         if !p.dead {
             m.log("puppet: its player died");
@@ -404,7 +436,16 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
     // game in the player's melee update (title+0x8119FD, 2026-12-07).
     throw_queued(m, p, ped);
     let swinging = p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD);
-    if !swinging && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
+    // Near our player it reacts to events, so a hit plays the game's own
+    // reaction on it; farther, it ignores them.
+    let near = game::player_ped(m).and_then(|me| game::coords(m, me)).zip(game::coords(m, ped)).is_some_and(|(a, b)| a.distance(b) < REACT_RANGE);
+    if near != p.events_open {
+        world::block_events(m, ped, !near);
+        p.events_open = near;
+    }
+    // A hit's reaction is the game's melee playing on it: left alone.
+    let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
+    if !swinging && !reacting && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
         world::end_tasks(m, ped);
         p.fight_cleared_at = Some(Instant::now());
         p.tasked = None;
@@ -412,12 +453,13 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
     }
     let Some(base) = p.base else {
         world::make_fightable(m, ped);
-        world::set_max_health(m, ped, PUPPET_HEALTH);
-        world::set_health(m, ped, PUPPET_HEALTH);
+        let max = game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(want);
+        world::set_max_health(m, ped, max);
+        world::set_health(m, ped, want);
         world::clear_damage(m, ped);
         let got = world::health(m, ped).unwrap_or(0);
         if got > 0 {
-            m.log(&format!("puppet: health topped up to {got}"));
+            m.log(&format!("puppet: health set to its player's, {got} of {max}"));
             p.base = Some(got);
         }
         return true;
@@ -429,9 +471,14 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
         });
         if by_player {
             p.hurt += base - health;
+            p.hurt_by_vehicle = game::player_ped(m).and_then(|me| world::vehicle_of(m, me)).is_some_and(|v| world::damaged_by(m, ped, v));
         }
-        world::set_health(m, ped, base);
         world::clear_damage(m, ped);
+    }
+    if health != want {
+        // Back to its player's health: what we took off went to them.
+        world::set_health(m, ped, want);
+        p.base = world::health(m, ped).filter(|&h| h > 0).or(Some(want));
     }
     true
 }
@@ -514,6 +561,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         world::set_weapon(m, ped, s.weapon);
         p.weapon = s.weapon;
     }
+    struck(m, p, ped, player);
     // A passenger rides in any puppet's or shared vehicle of its model
     // nearby; a driver only in a shared object it owns (it steers that).
     let passenger = in_vehicle && s.seat >= 0;
@@ -584,6 +632,15 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     let target = v3(s.pos);
     let error = at.distance(target);
     p.note(error);
+    let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
+    let down = s.flags & flags::RAGDOLL != 0;
+    if (reacting || down) && error <= SNAP_ON_FOOT * if down { 2.0 } else { 1.0 } {
+        // Its own reaction to what we did plays (or its player is down):
+        // steering now would stand it up mid-fall.
+        p.doing = if down { "ragdolled" } else { "reacting" };
+        p.tasked = None;
+        return;
+    }
     if (p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD)) && error <= SNAP_ON_FOOT {
         // Its player's swing is playing: a go-to now would cut it short.
         p.doing = "swinging";
@@ -777,11 +834,36 @@ pub fn report(view: &View) -> String {
         let veh = q.vehicle.guid().map(|g| format!(" vehicle {g}")).unwrap_or_default();
         let mean = if q.ticks > 0 { q.error_sum / q.ticks as f32 } else { 0.0 };
         lines.push(format!(
-            "#{id} {name}: ped {ped}{veh}; {} {:.2} m off; since the last report {} ticks, error mean {mean:.2} max {:.2} m, {} put in place, {} stopped for someone, {} jumps, {} held back, {} swings ({} on a later try, {} given up), {} fights of its own stopped",
-            q.doing, q.error, q.ticks, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.swing_retried, q.swing_dropped, q.fights_stopped
+            "#{id} {name}: ped {ped}{veh}; {} {:.2} m off; since the last report {} ticks, error mean {mean:.2} max {:.2} m, {} put in place, {} stopped for someone, {} jumps, {} held back, {} swings ({} on a later try, {} given up), {} fights of its own stopped; {} impacts given",
+            q.doing, q.error, q.ticks, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.swing_retried, q.swing_dropped, q.fights_stopped, q.impacts
         ));
         (q.ticks, q.error_sum, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.fights_stopped) = (0, 0.0, 0.0, 0, 0, 0, 0, 0, 0);
         (q.swing_retried, q.swing_dropped) = (0, 0);
     }
     lines.join("\n")
+}
+
+/// The hit the game gave puppet `ped` (of player `player`) this tick, as
+/// [`fight`] counted it: an impact for its player, with our weapon and the
+/// bone the game says it hit.
+fn struck(m: &Mod, p: &mut Puppet, ped: Guid, player: u32) {
+    let damage = std::mem::take(&mut p.hurt);
+    let by_vehicle = std::mem::take(&mut p.hurt_by_vehicle);
+    if damage <= 0 {
+        return;
+    }
+    let Some(me) = game::player_ped(m) else { return };
+    let Some(at) = game::coords(m, ped) else { return };
+    let kind = if by_vehicle {
+        ImpactKind::Vehicle
+    } else if game::coords(m, me).is_some_and(|c| c.distance(at) > MELEE_RANGE) {
+        ImpactKind::Bullet
+    } else {
+        ImpactKind::Melee
+    };
+    let mut impact = Impact::hit(player, kind, damage, if by_vehicle { 0 } else { world::weapon(m, me) }, [at.x, at.y, at.z]);
+    impact.bone = world::last_damage_bone(m, ped).unwrap_or(-1);
+    p.impact = Some(impact);
+    p.struck_at = Some(Instant::now());
+    p.impacts += 1;
 }

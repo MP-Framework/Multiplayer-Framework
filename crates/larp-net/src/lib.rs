@@ -21,7 +21,7 @@ pub mod tls;
 
 pub use client::{Client, Event, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, NO_SEAT, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
+pub use proto::{Bundle, EntityRef, Impact, ImpactKind, NO_SEAT, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -337,16 +337,109 @@ mod tests {
         assert_eq!(event(&c, |e| matches!(e, Event::Melee { .. })), Some(Event::Melee { from: ia, target: Some(ib) }));
         a.melee(Some(999));
         assert_eq!(event(&b, |e| matches!(e, Event::Melee { .. })), Some(Event::Melee { from: ia, target: None }));
-        a.hit(ib, 40, 7);
-        assert_eq!(event(&b, |e| matches!(e, Event::Hit { .. })), Some(Event::Hit { from: ia, damage: 40, weapon: 7 }));
+        let hit = Impact::hit(ib, ImpactKind::Melee, 40, 7, [0.0; 3]);
+        a.impact(hit);
+        assert_eq!(event(&b, |e| matches!(e, Event::Impact { .. })), Some(Event::Impact { from: ia, impact: hit }));
         b.died(Some(ia), 7);
         assert_eq!(event(&c, |e| matches!(e, Event::Died { .. })), Some(Event::Died { id: ib, killer: Some(ia), weapon: 7 }));
         b.respawned();
         assert_eq!(event(&a, |e| matches!(e, Event::Respawned(_))), Some(Event::Respawned(ib)));
         let rest = c.events();
-        assert!(!rest.iter().any(|e| matches!(e, Event::Hit { .. })), "c was not hit");
+        assert!(!rest.iter().any(|e| matches!(e, Event::Impact { .. })), "c was not hit");
         assert!(!a.events().iter().any(|e| matches!(e, Event::Melee { .. })), "a doesn't get its own swings");
         drop((a, b, c, server));
+    }
+
+    /// Impacts go to the owner of what was hit (a player's ped, an object's
+    /// owner), never back to the sender, and not from out of reach.
+    #[test]
+    fn impacts_reach_the_owner_only() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 2).id.unwrap(), wait_for(&b, |v| v.players.len() == 2).id.unwrap());
+        wait_for(&c, |v| v.players.len() == 2);
+        for (cl, x) in [(&a, 0.0), (&b, 5.0), (&c, 8.0)] {
+            cl.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+        }
+        // b's car; a shoves it: b gets the push, c nothing.
+        b.spawn_object(ObjectKind::Vehicle, 0xabc, [6.0, 0.0, 0.0], 0.0);
+        let car = wait_for(&a, |v| !v.objects.is_empty()).objects.keys().next().copied().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let push = Impact {
+            target: EntityRef::Object(car),
+            kind: ImpactKind::Push,
+            damage: 0,
+            weapon: 0,
+            bone: -1,
+            at: [6.0, 0.0, 0.0],
+            impulse: [1.5, 0.0, 0.0],
+            ragdoll: false,
+        };
+        a.impact(push);
+        assert_eq!(event(&b, |e| matches!(e, Event::Impact { .. })), Some(Event::Impact { from: ia, impact: push }));
+        // Its own car: dropped. A punch from 30 m: out of reach, dropped.
+        b.impact(push);
+        a.send_state(PlayerState { seq: 2, pos: [35.0, 0.0, 0.0], ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(200));
+        a.impact(Impact::hit(ib, ImpactKind::Melee, 20, 0, [5.0, 0.0, 0.0]));
+        // A shot from there is in reach.
+        let shot = Impact::hit(ib, ImpactKind::Bullet, 30, 0x1234, [5.0, 0.0, 0.0]);
+        a.impact(shot);
+        assert_eq!(event(&b, |e| matches!(e, Event::Impact { .. })), Some(Event::Impact { from: ia, impact: shot }));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!b.events().iter().any(|e| matches!(e, Event::Impact { .. })), "nothing else reached b");
+        assert!(!c.events().iter().chain(a.events().iter()).any(|e| matches!(e, Event::Impact { .. })), "nor anyone else");
+    }
+
+    /// The server's resources see each impact and may cancel it.
+    #[test]
+    fn resources_may_cancel_impacts() {
+        struct NoBigHits(std::sync::Mutex<Vec<(u32, i32)>>);
+        impl server::Scripts for NoBigHits {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
+                self.0.lock().unwrap().push((from, impact.damage));
+                let _ = verdict.send(impact.damage <= 100);
+            }
+        }
+        let (_rt, server, addr) = serve();
+        let seen = std::sync::Arc::new(NoBigHits(Default::default()));
+        server.set_scripts(seen.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 1).id.unwrap(), wait_for(&b, |v| v.players.len() == 1).id.unwrap());
+        a.impact(Impact::hit(ib, ImpactKind::Melee, 500, 0, [0.0; 3]));
+        let small = Impact::hit(ib, ImpactKind::Melee, 25, 0, [0.0; 3]);
+        a.impact(small);
+        assert_eq!(event(&b, |e| matches!(e, Event::Impact { .. })), Some(Event::Impact { from: ia, impact: small }), "the 500 was cancelled");
+        assert_eq!(*seen.0.lock().unwrap(), vec![(ia, 500), (ia, 25)]);
+    }
+
+    /// States go to the players near the entity only.
+    #[test]
+    fn states_go_to_players_near() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let near = Client::connect(&addr, "near", Identity::generate().unwrap()).unwrap();
+        let far = Client::connect(&addr, "far", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 2).id.unwrap();
+        wait_for(&near, |v| v.players.len() == 2);
+        wait_for(&far, |v| v.players.len() == 2);
+        near.send_state(PlayerState { seq: 1, pos: [100.0, 0.0, 0.0], ..PlayerState::default() });
+        far.send_state(PlayerState { seq: 1, pos: [server::RELEVANT + 500.0, 0.0, 0.0], ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(300));
+        for seq in 1..=5 {
+            a.send_state(PlayerState { seq, pos: [0.0, 0.0, 0.0], ..PlayerState::default() });
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(wait_for(&near, |v| v.states.contains_key(&ia)).states.contains_key(&ia), "near gets a's states");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!far.view().states.contains_key(&ia), "far doesn't");
     }
 
     /// Players get the world on joining, with its clock run on, and every

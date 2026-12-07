@@ -1,10 +1,11 @@
 //! Phase 3: fights and the shared world, on the game's side.
 //!
 //! - **Hits.** Each game owns its player's ped, so damage is applied where
-//!   the victim plays. Puppets carry a buffer of health ([`PUPPET_HEALTH`])
-//!   that is topped up every tick; health the player takes off a puppet
-//!   goes to its player as a hit ([`crate::puppets`] counts it), and a hit
-//!   that comes in is taken off our own ped with `APPLY_DAMAGE_TO_PED`.
+//!   the victim plays. A puppet has its player's health, so the game's own
+//!   melee and weapons treat it as anyone; health the player takes off it
+//!   goes to its player as an impact ([`crate::puppets`] counts it), and an
+//!   impact that comes in is applied to our own ped with
+//!   `APPLY_DAMAGE_TO_PED` and its weapon, bone and source.
 //! - **Deaths.** When our ped dies we say so, with whoever hit us last (in
 //!   the last [`KILL_WINDOW`]) as the killer, and our state carries
 //!   `flags::DEAD`: puppets of us die too. [`RESPAWN_AFTER`] later we
@@ -24,14 +25,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Mod, Vector3, game};
-use larp_net::{Client, Event, View, World};
+use larp_net::{Client, EntityRef, Event, Impact, View, World};
 
 use crate::{puppets, world};
 
-/// The health a puppet is topped up to (the game caps it lower: what it
-/// takes is read back): what the player takes off between two ticks is a
-/// hit; its player's death kills it.
-pub const PUPPET_HEALTH: i32 = 10_000;
 /// A hit this long before our death makes its player the killer.
 pub const KILL_WINDOW: Duration = Duration::from_secs(10);
 pub const RESPAWN_AFTER: Duration = Duration::from_secs(5);
@@ -64,6 +61,8 @@ struct Combat {
     swings_missed: u32,
     /// When the AI's melee damage was last set to none.
     ai_damage_off_at: Option<Instant>,
+    /// The game's max wanted level before we set it to 0 (put back on disconnect).
+    wanted_before: Option<i32>,
 }
 
 static COMBAT: Mutex<Combat> = Mutex::new(Combat {
@@ -85,6 +84,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     swings_replayed: 0,
     swings_missed: 0,
     ai_damage_off_at: None,
+    wanted_before: None,
 });
 
 fn combat() -> std::sync::MutexGuard<'static, Combat> {
@@ -106,9 +106,13 @@ pub fn reset() {
     c.ai_damage_off_at = None;
 }
 
-/// Disconnected: the game's AI does melee damage again.
+/// Disconnected: the game's AI does melee damage again, and the police
+/// come as before.
 pub fn disconnected(m: &Mod) {
     world::ai_melee_damage(m, None);
+    if let Some(level) = combat().wanted_before.take() {
+        world::set_max_wanted(m, level);
+    }
     if let Some(player) = game::player_ped(m) {
         world::puppets_can_hurt(m, player, true);
     }
@@ -134,13 +138,20 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
         if view.id == Some(id) { "you".to_owned() } else { view.players.get(&id).map_or(format!("#{id}"), |p| p.name.clone()) }
     };
     match *e {
-        Event::Hit { from, damage, weapon } => {
+        Event::Impact { from, ref impact } => {
+            // Impacts on our cars come with phase B; ours here is our ped.
+            if !matches!(impact.target, EntityRef::Player(id) if view.id == Some(id)) {
+                return;
+            }
+            let (damage, weapon) = (impact.damage, impact.weapon);
             let Some(player) = game::player_ped(m) else { return };
             if combat().dead.is_some() {
                 return;
             }
             let source = puppets::ped_of(from);
-            world::apply_damage(m, player, damage, source);
+            // The game's own path: its damage event, with the attacker's
+            // puppet as the source, plays the reaction a hit gets here.
+            world::apply_damage(m, player, damage, impact.bone, source, impact.weapon);
             let mut c = combat();
             c.last_hit = Some((from, weapon, Instant::now()));
             c.hits_taken += 1;
@@ -265,6 +276,13 @@ fn apply_world(m: &Mod, view: &View) {
             c.ai_damage_off_at = Some(Instant::now());
             drop(c);
             world::ai_melee_damage(m, Some(0.0));
+            // Players are peds here: hitting one would be a crime. No
+            // wanted level while connected (the game's max is put back after).
+            if combat().wanted_before.is_none() {
+                let before = world::max_wanted(m).unwrap_or(5);
+                combat().wanted_before = Some(before);
+            }
+            world::set_max_wanted(m, 0);
             // Set again each time: a respawn gives a new player ped.
             if let Some(player) = game::player_ped(m) {
                 world::puppets_can_hurt(m, player, false);
@@ -298,13 +316,13 @@ fn apply_world(m: &Mod, view: &View) {
     }
 }
 
-/// Hits our player gave puppets this tick: to their players.
-pub fn hits_given(client: &Client, hits: &[(u32, i32)]) {
+/// Impacts our player gave puppets this tick: to their players.
+pub fn hits_given(client: &Client, hits: &[Impact]) {
     let mut c = combat();
-    for (target, damage) in hits {
-        client.hit(*target, *damage, 0);
+    for i in hits {
+        client.impact(i.clone());
         c.hits_given += 1;
-        c.damage_given += damage;
+        c.damage_given += i.damage;
     }
 }
 

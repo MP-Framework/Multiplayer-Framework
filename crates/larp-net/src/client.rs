@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::identity::Identity;
-use crate::proto::{Bundle, ClientMsg, ResourceRef, DEFAULT_PORT, Datagram, NetObject, ObjectKind, PlayerInfo, PlayerState, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::proto::{Bundle, ClientMsg, Impact, ResourceRef, DEFAULT_PORT, Datagram, NetObject, ObjectKind, PlayerInfo, PlayerState, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
 /// What happened, for the caller to show or act on.
@@ -40,8 +40,9 @@ pub enum Event {
     Notice(String),
     /// The server's world (time, weather, ambient), new or sent again.
     World(World),
-    /// Player `from` hurt us.
-    Hit { from: u32, damage: i32, weapon: u64 },
+    /// Player `from` did this to an entity of ours (our ped, an object we
+    /// own): apply it.
+    Impact { from: u32, impact: Impact },
     /// Player `from` started a melee attack (at player `target`).
     Melee { from: u32, target: Option<u32> },
     /// Player `id` died (killed by `killer`).
@@ -69,7 +70,7 @@ impl std::fmt::Display for Event {
             Event::Script { name, args } => write!(f, "event {name} ({} args)", args.len()),
             Event::Notice(text) => write!(f, "server: {text}"),
             Event::World(w) => write!(f, "world {:02}:{:02}, weather {:08x}, ambient {}", w.hour, w.minute, w.weather, if w.ambient { "on" } else { "off" }),
-            Event::Hit { from, damage, .. } => write!(f, "#{from} hit us for {damage}"),
+            Event::Impact { from, impact } => write!(f, "#{from}: {:?} on {:?} for {}", impact.kind, impact.target, impact.damage),
             Event::Melee { from, target: Some(t) } => write!(f, "#{from} swings at #{t}"),
             Event::Melee { from, target: None } => write!(f, "#{from} swings"),
             Event::Died { id, killer: Some(k), .. } => write!(f, "#{id} was killed by #{k}"),
@@ -212,9 +213,10 @@ impl Client {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Fetch { name: name.to_owned() }));
     }
 
-    /// We hurt player `target` for `damage`.
-    pub fn hit(&self, target: u32, damage: i32, weapon: u64) {
-        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Hit { target, damage, weapon }));
+    /// We did `impact` to an entity of someone else's (hit, shot or shoved
+    /// its clone here): the server passes it to the owner.
+    pub fn impact(&self, impact: Impact) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Impact { impact }));
     }
 
     /// Our player started a melee attack (at player `target`).
@@ -412,7 +414,7 @@ async fn run(
                     lock(&view).world = Some((world, Instant::now()));
                     let _ = events.send(Event::World(world));
                 }
-                Some(ServerMsg::Hit { from, damage, weapon }) => { let _ = events.send(Event::Hit { from, damage, weapon }); }
+                Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
                 Some(ServerMsg::Melee { from, target }) => { let _ = events.send(Event::Melee { from, target }); }
                 Some(ServerMsg::Died { id, killer, weapon }) => { let _ = events.send(Event::Died { id, killer, weapon }); }
                 Some(ServerMsg::Respawned { id }) => { let _ = events.send(Event::Respawned(id)); }

@@ -1,0 +1,106 @@
+# Replication: design
+
+The game has no netcode we can use (its network natives are stubs), so
+sixm's replication is ours from the ground up. This is its model; every
+feature (fights, cars, NPCs) is built on it, not beside it.
+
+## The rules
+
+1. **Everything shared is an entity with one owner.** A player's own ped is
+   theirs; a car is its driver's (or its spawner's, or whoever is nearest);
+   later, NPCs and props are owned the same way. The owner's game simulates
+   the entity for real: physics, animation, AI, health.
+2. **Everyone else shows a clone**, driven by the owner's state: where it
+   is, how it moves, its health, whether it is ragdolled, what it does.
+3. **What you do to an entity you don't own becomes an event to its owner.**
+   You punch a player's puppet, shove it, hit it with a car: your game
+   notices the hit or the contact on its clone, says so (an **impact**),
+   and the clone goes back to following its owner. The owner's game applies
+   the impact to the real entity with the game's own damage and physics, so
+   it reacts as the game would make it react. The result reaches everyone,
+   you included, in the owner's state.
+4. **The server routes, checks and scopes.** It passes an impact only to the
+   target's owner, only from someone close enough to have done it, at most
+   so often; server resources see every impact and may cancel it (as
+   FiveM's `weaponDamageEvent`). It passes an entity's state only to
+   players near it.
+5. **Ownership moves.** The server hands an entity to whoever drives it, to
+   the nearest player when its owner leaves or goes far, or to a player who
+   asks (getting into it).
+
+This is the model FiveM's OneSync uses on GTA V, minus what that game's own
+netcode did for it: here the clones, the events and their application are
+sixm's.
+
+## What travels
+
+**State** (unreliable datagrams, 20 Hz, newest wins): per entity, its
+place, heading, pitch, roll, velocity (on foot too), health, flags (moving,
+jumping, crouching, in a vehicle, driving, dead, **ragdolled**), weapon,
+vehicle and seat. A player's ped is the entity with the player's id; a
+shared object has its own id (`Datagram::Object`).
+
+**Impacts** (reliable, `ClientMsg::Impact` to the server, `ServerMsg::Impact`
+to the owner):
+
+| field | |
+|---|---|
+| `target` | `player <id>` (their ped) or `object <id>` (a car...) |
+| `kind` | `melee`, `bullet`, `vehicle`, `push`, `explosion`, `other` |
+| `damage` | health to take off (0: a push only) |
+| `weapon` | the weapon's hash, 0 for none |
+| `bone` | the bone hit, if the game said (-1 not) |
+| `at` | where it landed, in the world |
+| `impulse` | reserved (m/s, world axes), 0 for now |
+| `ragdoll` | reserved, false for now |
+
+## The game's side
+
+The game already detects every hit and decides every reaction; sixm only
+carries the game's own decision across.
+
+**Clones** (every entity of someone else's), each tick:
+- follow the owner's state ([`puppets`], [`objects`]), DELAY behind;
+- **pass on the hits the game gave them**: the game takes health off the
+  clone (a buffer, topped up after) and records who did it
+  (`HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY`: our ped or our vehicle) and where
+  (`GET_PED_LAST_DAMAGE_BONE`); that, with our weapon, is the impact;
+- after a hit, **let the local reaction play** (no steering for
+  `IMPACT_HOLD`), then follow the owner again: by then the owner's state
+  shows the real reaction;
+- while the owner's state says **ragdolled**, don't steer (the clone would
+  be stood up mid-fall).
+
+**Owned entities** (our ped), for each impact that comes: the game's own
+path. `APPLY_DAMAGE_TO_PED(ped, damage, bone, source, false, weapon)`
+(handler title+0x4BD88B0, worker +0x4BE15B0) takes the health off, then
+builds the game's damage event for the ped with that bone, that weapon
+(negative: the game's default, 0x4C9EF866) and the attacker's clone as the
+inflictor, and queues it on the ped: the event a ped reacts to (hit
+reaction, stagger, knockdown). The result reaches everyone in our state.
+
+## The server's side
+
+- `Impact`: checked (the target exists; the sender is within reach of it:
+  12 m on foot, 40 m in or against a vehicle, 300 m for a bullet; at most 30
+  a second per sender), shown to resources (`on("impact", fn(from, impact))`,
+  returning `false` cancels it), then passed to the target's owner with
+  `from`. Deaths credit the last impact's sender, as before.
+- **Scope**: a state datagram goes only to the players within `RELEVANT`
+  (400 m) of the entity (never back to its owner). A player out of range
+  hears of it again when they come near.
+- Ownership as today for objects; NPCs come in phase C.
+
+## Phases
+
+- **A, the core** (protocol 8): impacts replace `Hit`; the ragdoll flag and
+  on-foot velocity in state; scoping; the resources' impact hook; bots that
+  send impacts. Headless tests for routing, checks, cancelling, scope.
+- **B, fights on it**: the clone's hits with weapon and bone, applied by the
+  owner through the game's damage event; no steering while a reaction or a
+  ragdoll plays. Checked in the game against bots. Shoves without damage and
+  cars against cars come after, from the game's own collision events.
+- **C, the world**: NPCs and props as entities. The server gives each area's
+  population to one player (the first there), whose game spawns and runs it
+  as usual; everyone else's game has its own population off there and shows
+  clones of the owner's. Ownership moves with players.
