@@ -43,6 +43,21 @@ foreach ($never in '*.key', '*.cert') {
     if (Get-ChildItem $stage -Recurse -Filter $never) { throw "the package holds a $never file" }
 }
 
+# A zip of `$dir` (as a folder of that name inside), with `/` in its paths:
+# Windows PowerShell's Compress-Archive writes `\`, which other unzip tools
+# take as part of a file name.
+function New-Zip([string]$dir, [string]$zip) {
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $top = Split-Path $dir -Leaf
+    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        Get-ChildItem $dir -Recurse -File | ForEach-Object {
+            $name = ($top + '/' + $_.FullName.Substring($dir.Length + 1)).Replace([char]92, [char]47)
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally { $archive.Dispose() }
+}
+
 # A binary must not hold the builder's home folder or user name (paths
 # compiled in): build with debug info off and the home folder remapped.
 function Assert-NoBuilderPaths([string]$file) {
@@ -60,7 +75,7 @@ Assert-NoBuilderPaths (Join-Path $stage 'sixm-server.exe')
 
 $zip = Join-Path $dist "$name.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path $stage -DestinationPath $zip
+New-Zip $stage $zip
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 "made dist\$name.zip ($size MB)"
 Get-ChildItem $stage -Recurse -File | ForEach-Object { '  ' + $_.FullName.Substring($stage.Length + 1) }
@@ -94,6 +109,6 @@ A server must speak protocol $proto too; one that doesn't says so when you join.
 "@
 $modZip = Join-Path $dist "$modName.zip"
 if (Test-Path $modZip) { Remove-Item $modZip -Force }
-Compress-Archive -Path $modStage -DestinationPath $modZip
+New-Zip $modStage $modZip
 $size = [math]::Round((Get-Item $modZip).Length / 1MB, 1)
 "made dist\$modName.zip ($size MB)"
