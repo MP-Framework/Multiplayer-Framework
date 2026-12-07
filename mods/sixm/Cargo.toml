@@ -1,0 +1,21 @@
+[package]
+name = "sixm"
+description = "A larp mod: sixm, multiplayer for the free-roam world (phase 0: spawned characters that do as told)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+larp-mod-api.workspace = true
+larp-net = { path = "../../crates/larp-net" }
+mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+serde_json = "1.0.157"
+sixm-script = { version = "0.1.0", path = "../../crates/sixm-script" }
+
+[lints]
+workspace = true

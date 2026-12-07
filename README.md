@@ -1,0 +1,53 @@
+# sixm
+
+Multiplayer for **larp**, as a mod: players join servers, see each other,
+drive and fight together. Each server's game is made of **resources**,
+Luau scripts the server sends its players (chat is one), so anyone can host
+a server and make their own game modes.
+
+| | |
+|---|---|
+| `mods/sixm` | the mod, `sixm.dll`, loaded by larp |
+| `apps/sixm-server` | the server, `sixm-server.exe`, and its default resources |
+| `crates/larp-net` | the network protocol (QUIC), shared by both |
+| `crates/sixm-script` | the Luau sandbox resources run in |
+| `crates/larp-mod-api` | the API larp gives mods |
+| `apps/sixm-list` | the server list website |
+
+## Download
+
+From [Releases](../../releases):
+- `sixm-server-p<N>.zip`: everything to host a server. Read `HOSTING.md` inside.
+- `sixm-mod-p<N>.zip`: `sixm.dll` for players, which goes in larp's mods folder.
+
+`p<N>` is the protocol: a game and a server must have the same one.
+
+sixm needs larp to run; larp isn't part of this repository.
+
+## Host a server
+
+Unzip `sixm-server-p<N>.zip`, look over `server.toml`, run `start.bat`.
+[`apps/sixm-server/HOSTING.md`](apps/sixm-server/HOSTING.md) covers ports,
+tunnels, the server list and admins.
+
+## Make resources
+
+[`apps/sixm-server/resources/README.md`](apps/sixm-server/resources/README.md)
+describes every function scripts have, on the server and in the game. Start
+from a copy of `resources/chat`.
+
+## Build
+
+Windows, with Rust (the version in `rust-toolchain.toml`) and the Visual
+Studio C++ build tools:
+
+```
+cargo build --release -p sixm-server -p sixm
+cargo test -p larp-net -p sixm-script -p sixm-server -p sixm
+```
+
+## Licence
+
+GPL-3.0-or-later (`LICENSE`). The natives list in
+`crates/larp-mod-api/natives` comes from the community GTAVI-Native-Database
+(MIT, its licence beside it).

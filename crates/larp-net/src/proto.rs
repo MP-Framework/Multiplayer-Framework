@@ -1,0 +1,526 @@
+//! What client and server say.
+//!
+//! Reliable messages go on one bidirectional stream per client, each a
+//! little-endian `u32` length and then that much JSON. Positions and the
+//! like go as QUIC datagrams (unreliable, unordered), packed by hand: see
+//! [`Datagram`].
+
+use serde::{Deserialize, Serialize};
+
+/// The protocol's version; a server refuses clients of another.
+pub const VERSION: u32 = 7;
+/// This version's ALPN; the handshake offers the older ones too (`tls`), so
+/// a mismatch is refused with a reason, not a failed handshake.
+pub const ALPN: &[u8] = b"sixm/7";
+/// The port a server takes unless told otherwise.
+pub const DEFAULT_PORT: u16 = 30_120;
+/// The longest reliable message accepted (a resource's bundle is the
+/// biggest).
+pub const MAX_MESSAGE: usize = 1024 * 1024;
+/// The most a resource's client files may come to.
+pub const MAX_BUNDLE: usize = 768 * 1024;
+
+/// A resource the server has for its players: its name and its client
+/// files' hash ([`Bundle::hash_of`]). A game that has that hash cached
+/// runs it from the cache, else fetches it ([`ClientMsg::Fetch`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceRef {
+    pub name: String,
+    pub hash: String,
+}
+
+/// A resource's client side as sent: its files (path -> text) and the
+/// scripts to run, in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    pub name: String,
+    pub hash: String,
+    pub scripts: Vec<String>,
+    pub files: std::collections::BTreeMap<String, String>,
+}
+
+impl Bundle {
+    /// A bundle of `files` running `scripts`, hashed.
+    pub fn new(name: &str, scripts: Vec<String>, files: std::collections::BTreeMap<String, String>) -> Bundle {
+        let hash = Bundle::hash_of(name, &scripts, &files);
+        Bundle { name: name.to_owned(), hash, scripts, files }
+    }
+
+    /// SHA-256 (hex) over the name, the scripts' order and every file.
+    pub fn hash_of(name: &str, scripts: &[String], files: &std::collections::BTreeMap<String, String>) -> String {
+        let mut d = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut part = |b: &[u8]| {
+            d.update(&(b.len() as u64).to_le_bytes());
+            d.update(b);
+        };
+        part(name.as_bytes());
+        for s in scripts {
+            part(s.as_bytes());
+        }
+        for (path, text) in files {
+            part(path.as_bytes());
+            part(text.as_bytes());
+        }
+        d.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Whether its hash is its contents' (a bundle from the network or the
+    /// cache).
+    pub fn is_whole(&self) -> bool {
+        self.hash == Bundle::hash_of(&self.name, &self.scripts, &self.files)
+    }
+
+    /// The bytes of its files.
+    pub fn size(&self) -> usize {
+        self.files.iter().map(|(p, t)| p.len() + t.len()).sum()
+    }
+
+    pub fn reference(&self) -> ResourceRef {
+        ResourceRef { name: self.name.clone(), hash: self.hash.clone() }
+    }
+}
+
+/// A player as everyone sees them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerInfo {
+    /// The server's number for them, for this connection.
+    pub id: u32,
+    pub name: String,
+    /// Their public key, hex: who they are across connections.
+    pub key: String,
+}
+
+impl PlayerInfo {
+    /// The first 8 hex digits of the key, to tell players apart at a glance.
+    pub fn short_key(&self) -> &str {
+        &self.key[..self.key.len().min(8)]
+    }
+}
+
+/// The world every player shares, set by the server: the time of day (its
+/// clock runs on, `ms_per_minute` real milliseconds a game minute), the
+/// weather and whether the game's own people and traffic are about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct World {
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub ms_per_minute: u32,
+    /// The weather type's hash (32-bit); 0 leaves each game's own.
+    pub weather: u32,
+    /// The game's ambient peds and traffic: off, every client clears them.
+    pub ambient: bool,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true }
+    }
+}
+
+impl World {
+    /// The time of day in game seconds since midnight.
+    pub fn day_seconds(&self) -> u32 {
+        u32::from(self.hour) * 3600 + u32::from(self.minute) * 60 + u32::from(self.second)
+    }
+
+    /// This world `by` later: its clock moved on.
+    pub fn advanced(mut self, by: std::time::Duration) -> World {
+        let game_secs = if self.ms_per_minute == 0 { 0 } else { (by.as_millis() as u64 * 60 / u64::from(self.ms_per_minute)) as u32 };
+        let t = (self.day_seconds() + game_secs) % 86_400;
+        (self.hour, self.minute, self.second) = ((t / 3600) as u8, ((t / 60) % 60) as u8, (t % 60) as u8);
+        self
+    }
+}
+
+/// What kind of thing a [`NetObject`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectKind {
+    Vehicle,
+}
+
+/// A thing every player sees (a car someone spawned). One player owns it:
+/// that player's game moves it and sends its state ([`Datagram::Object`]);
+/// everyone else shows a copy. The server hands it on when its owner
+/// leaves or goes far from it, or to a player close to it who asks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetObject {
+    pub id: u32,
+    pub owner: u32,
+    pub kind: ObjectKind,
+    pub model: u64,
+    /// Where it was last known to be.
+    pub pos: [f32; 3],
+    /// Degrees.
+    pub heading: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ClientMsg {
+    /// First thing sent: who this is (name, public key hex) and the version.
+    Hello { name: String, key: String, version: u32 },
+    /// The server's challenge signed with the key (hex).
+    Proof { signature: String },
+    /// Asks the server to pass a ping to player `to`.
+    Ping { to: u32, nonce: u64 },
+    /// The answer to a ping from player `to`.
+    Pong { to: u32, nonce: u64 },
+    /// A resource's event for the server's scripts (`net.emit` in a
+    /// client script): its name and arguments.
+    Event { name: String, args: Vec<serde_json::Value> },
+    /// A command line for the server's resources (`execute` in a client
+    /// script, a command no client resource has): `name args...`.
+    Command { line: String },
+    /// Send resource `name`'s bundle (not in our cache).
+    Fetch { name: String },
+    /// We hurt player `target`'s puppet: `damage` health off them.
+    Hit { target: u32, damage: i32, weapon: u64 },
+    /// Our player started a melee attack, at player `target` if one
+    /// (their ped, or their puppet here): every other game has our puppet
+    /// swing the same way. The damage comes as [`ClientMsg::Hit`].
+    Melee { target: Option<u32> },
+    /// We died, killed by player `killer` if one was.
+    Died { killer: Option<u32>, weapon: u64 },
+    Respawned,
+    /// Make a shared object here, ours.
+    Spawn { kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32 },
+    /// Hand object `object` to us (we are at it, say in its driver's seat).
+    Take { object: u32 },
+    /// Our object goes, for everyone.
+    Remove { object: u32 },
+    Bye,
+    /// Leaving, back in a moment as the same key (sixm reloading): the
+    /// server holds the id for [`crate::server::AWAY_HOLD`] before telling
+    /// anyone this player left.
+    Away,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerMsg {
+    /// Sign these bytes (hex) with your key: proves the key is yours.
+    Challenge { nonce: String },
+    /// In: your id, everyone already here, and the resources to run.
+    Welcome {
+        id: u32,
+        players: Vec<PlayerInfo>,
+        world: World,
+        objects: Vec<NetObject>,
+        #[serde(default)]
+        resources: Vec<ResourceRef>,
+    },
+    Refused { reason: String },
+    Joined { player: PlayerInfo },
+    Left { id: u32 },
+    /// Player `from` pings you: answer with [`ClientMsg::Pong`].
+    Ping { from: u32, nonce: u64 },
+    /// Player `from` answered your ping.
+    Pong { from: u32, nonce: u64 },
+    /// A server script's event for the client scripts (`net.emit`).
+    Event { name: String, args: Vec<serde_json::Value> },
+    /// The server to this player alone (a refused command, an answer).
+    Notice { text: String },
+    /// A resource started or changed (restarted with new files): run it.
+    Started { resource: ResourceRef },
+    /// A resource stopped: stop it.
+    Stopped { name: String },
+    /// The bundle asked for with [`ClientMsg::Fetch`].
+    Bundle { bundle: Bundle },
+    /// The world now (sent when it changes, and every minute).
+    World { world: World },
+    /// Player `from` hurt us: take `damage` off our health.
+    Hit { from: u32, damage: i32, weapon: u64 },
+    /// Player `from` started a melee attack, at player `target` if one.
+    Melee { from: u32, target: Option<u32> },
+    /// Player `id` died, killed by `killer` if a player did it.
+    Died { id: u32, killer: Option<u32>, weapon: u64 },
+    Respawned { id: u32 },
+    /// An object, new or with a new owner.
+    Object { object: NetObject },
+    Removed { object: u32 },
+}
+
+/// A player's state as sent 20 times a second.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerState {
+    /// The sender's count, to drop old ones.
+    pub seq: u32,
+    /// The sender's clock (ms) when this was its state: receivers play
+    /// states back on it, not on when they came.
+    pub time: u32,
+    /// The ped's place, or its vehicle's when in one.
+    pub pos: [f32; 3],
+    /// Degrees, the ped's or its vehicle's.
+    pub heading: f32,
+    /// Metres a second.
+    pub speed: f32,
+    /// The vehicle's velocity when driving (m/s), else zero.
+    pub velocity: [f32; 3],
+    pub health: i16,
+    /// [`flags`] bits: movement state, in a vehicle, driving.
+    pub flags: u16,
+    /// The weapon in hand (a 64-bit hash), 0 for none known.
+    pub weapon: u64,
+    /// The vehicle's model if in one, else 0.
+    pub vehicle: u64,
+    /// The ped's own model (0: the receiver picks).
+    pub model: u64,
+    /// The vehicle's pitch and roll in degrees when in one (its heading is
+    /// [`heading`](Self::heading)), else zero.
+    pub pitch: f32,
+    pub roll: f32,
+    /// The seat in the vehicle: -1 the driver's, 0 and up passengers'; [`NO_SEAT`] on foot.
+    pub seat: i8,
+}
+
+/// [`PlayerState::seat`] on foot.
+pub const NO_SEAT: i8 = -128;
+
+impl Default for PlayerState {
+    fn default() -> Self {
+        PlayerState {
+            seq: 0,
+            time: 0,
+            pos: [0.0; 3],
+            heading: 0.0,
+            speed: 0.0,
+            velocity: [0.0; 3],
+            health: 0,
+            flags: 0,
+            weapon: 0,
+            vehicle: 0,
+            model: 0,
+            pitch: 0.0,
+            roll: 0.0,
+            seat: NO_SEAT,
+        }
+    }
+}
+
+/// [`PlayerState::flags`] bits.
+pub mod flags {
+    pub const WALKING: u16 = 1;
+    pub const RUNNING: u16 = 2;
+    pub const SPRINTING: u16 = 4;
+    pub const IN_VEHICLE: u16 = 8;
+    /// In a vehicle, in the driver's seat: the vehicle's state is this player's to send.
+    pub const DRIVER: u16 = 16;
+    /// Mid-jump (a receiver starts a jump when this turns on).
+    pub const JUMPING: u16 = 32;
+    /// Crouched, sneaking.
+    pub const CROUCHING: u16 = 64;
+    /// Dead, until respawned.
+    pub const DEAD: u16 = 128;
+}
+
+/// An unreliable message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Datagram {
+    /// A player's state; `from` is 0 when a client sends it (the server
+    /// puts the sender in when passing it on).
+    State { from: u32, state: PlayerState },
+    /// A ping of the server itself, echoed back as it is.
+    Echo { nonce: u64, sent_micros: u64 },
+    /// A shared object's state from its owner (the server passes on only
+    /// the owner's): place, heading, velocity, pitch and roll.
+    Object { id: u32, state: PlayerState },
+}
+
+const STATE: u8 = 1;
+const ECHO: u8 = 2;
+const OBJECT: u8 = 3;
+const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4 + 4 + 1;
+
+impl Datagram {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(STATE_LEN);
+        match *self {
+            Datagram::State { from: who, state: s } | Datagram::Object { id: who, state: s } => {
+                b.push(if matches!(self, Datagram::Object { .. }) { OBJECT } else { STATE });
+                b.extend_from_slice(&who.to_le_bytes());
+                b.extend_from_slice(&s.seq.to_le_bytes());
+                b.extend_from_slice(&s.time.to_le_bytes());
+                for v in s.pos {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.extend_from_slice(&s.heading.to_le_bytes());
+                b.extend_from_slice(&s.speed.to_le_bytes());
+                for v in s.velocity {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.extend_from_slice(&s.health.to_le_bytes());
+                b.extend_from_slice(&s.flags.to_le_bytes());
+                b.extend_from_slice(&s.weapon.to_le_bytes());
+                b.extend_from_slice(&s.vehicle.to_le_bytes());
+                b.extend_from_slice(&s.model.to_le_bytes());
+                b.extend_from_slice(&s.pitch.to_le_bytes());
+                b.extend_from_slice(&s.roll.to_le_bytes());
+                b.push(s.seat as u8);
+            }
+            Datagram::Echo { nonce, sent_micros } => {
+                b.push(ECHO);
+                b.extend_from_slice(&nonce.to_le_bytes());
+                b.extend_from_slice(&sent_micros.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Datagram> {
+        let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+        let f32_at = |i: usize| u32_at(i).map(f32::from_bits);
+        let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+        let u64_at = |i: usize| Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?));
+        let tag = *b.first()?;
+        match tag {
+            STATE | OBJECT if b.len() >= STATE_LEN => {
+                let state = PlayerState {
+                    seq: u32_at(5)?,
+                    time: u32_at(9)?,
+                    pos: [f32_at(13)?, f32_at(17)?, f32_at(21)?],
+                    heading: f32_at(25)?,
+                    speed: f32_at(29)?,
+                    velocity: [f32_at(33)?, f32_at(37)?, f32_at(41)?],
+                    health: u16_at(45)? as i16,
+                    flags: u16_at(47)?,
+                    weapon: u64_at(49)?,
+                    vehicle: u64_at(57)?,
+                    model: u64_at(65)?,
+                    pitch: f32_at(73)?,
+                    roll: f32_at(77)?,
+                    seat: *b.get(81)? as i8,
+                };
+                let who = u32_at(1)?;
+                Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
+            }
+            ECHO => Some(Datagram::Echo { nonce: u64_at(1)?, sent_micros: u64_at(9)? }),
+            _ => None,
+        }
+    }
+
+    /// The same datagram with the sender put in (the server's job).
+    pub fn from_player(self, id: u32) -> Datagram {
+        match self {
+            Datagram::State { state, .. } => Datagram::State { from: id, state },
+            other => other,
+        }
+    }
+}
+
+/// Writes one reliable message.
+pub async fn write_msg<T: Serialize>(send: &mut quinn::SendStream, msg: &T) -> Result<(), crate::Error> {
+    let body = serde_json::to_vec(msg)?;
+    send.write_all(&(body.len() as u32).to_le_bytes()).await.map_err(|e| crate::Error::Io(e.to_string()))?;
+    send.write_all(&body).await.map_err(|e| crate::Error::Io(e.to_string()))?;
+    Ok(())
+}
+
+/// Reads `recv`'s messages one after another on a task of their own, into
+/// a channel: what a `select!` loop waits on. (`read_msg` itself is not
+/// cancel-safe: dropped half-way, as a `select!` drops the branches that
+/// lose, it leaves the stream mid-message and the next read takes body
+/// bytes for a length.) The channel ends after the stream's end or an error,
+/// which it gives as the last item.
+pub fn reader<T: for<'de> Deserialize<'de> + Send + 'static>(
+    mut recv: quinn::RecvStream,
+) -> tokio::sync::mpsc::UnboundedReceiver<Result<Option<T>, crate::Error>> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let msg = read_msg::<T>(&mut recv).await;
+            let last = !matches!(msg, Ok(Some(_)));
+            if tx.send(msg).is_err() || last {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// Reads one reliable message; `None` at the stream's end.
+pub async fn read_msg<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream) -> Result<Option<T>, crate::Error> {
+    let mut len = [0u8; 4];
+    match recv.read_exact(&mut len).await {
+        Ok(()) => {}
+        Err(quinn::ReadExactError::FinishedEarly(_)) => return Ok(None),
+        Err(e) => return Err(crate::Error::Io(e.to_string())),
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len > MAX_MESSAGE {
+        return Err(crate::Error::Protocol(format!("a message of {len} bytes")));
+    }
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body).await.map_err(|e| crate::Error::Io(e.to_string()))?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn datagrams_round_trip() {
+        let s = Datagram::State {
+            from: 7,
+            state: PlayerState {
+                seq: 9,
+                time: 123_456,
+                pos: [1.0, -2.5, 3.25],
+                heading: 90.0,
+                speed: 1.5,
+                velocity: [0.5, -1.0, 2.0],
+                health: -3,
+                flags: 5,
+                weapon: 11,
+                vehicle: 0x3d45_e1e6_9ec0_9232,
+                model: u64::MAX,
+                pitch: -4.5,
+                roll: 12.0,
+                seat: 2,
+            },
+        };
+        assert_eq!(Datagram::decode(&s.encode()), Some(s));
+        if let Datagram::State { state, .. } = s {
+            let o = Datagram::Object { id: 5, state };
+            assert_eq!(Datagram::decode(&o.encode()), Some(o));
+        }
+        let e = Datagram::Echo { nonce: 42, sent_micros: 1234 };
+        assert_eq!(Datagram::decode(&e.encode()), Some(e));
+        assert_eq!(Datagram::decode(&[1, 2, 3]), None);
+    }
+
+    #[test]
+    fn messages_are_tagged_json() {
+        let m = ClientMsg::Ping { to: 3, nonce: 4 };
+        let j = serde_json::to_string(&m).unwrap();
+        assert_eq!(j, r#"{"t":"ping","to":3,"nonce":4}"#);
+        assert_eq!(serde_json::from_str::<ClientMsg>(&j).unwrap(), m);
+    }
+
+    #[test]
+    fn a_bundle_is_hashed_whole() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("client.luau".to_owned(), "print('hi')".to_owned());
+        let b = Bundle::new("chat", vec!["client.luau".into()], files);
+        assert!(b.is_whole());
+        assert_eq!(b.hash.len(), 64);
+        let mut changed = b.clone();
+        changed.files.insert("client.luau".into(), "print('ho')".into());
+        assert!(!changed.is_whole(), "a changed file breaks the hash");
+        let mut renamed = b.clone();
+        renamed.name = "other".into();
+        assert!(!renamed.is_whole());
+    }
+
+    #[test]
+    fn the_clock_runs_on() {
+        let w = World { hour: 23, minute: 59, second: 0, ms_per_minute: 2000, ..World::default() };
+        // 4 s real is 2 game minutes: past midnight.
+        let later = w.advanced(std::time::Duration::from_secs(4));
+        assert_eq!((later.hour, later.minute, later.second), (0, 1, 0));
+        let still = World { ms_per_minute: 0, ..w }.advanced(std::time::Duration::from_secs(100));
+        assert_eq!(still.day_seconds(), w.day_seconds());
+    }
+}

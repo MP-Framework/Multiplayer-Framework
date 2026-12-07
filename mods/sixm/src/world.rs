@@ -1,0 +1,554 @@
+//! Spawning and steering characters and vehicles, with the natives this
+//! build takes them by (found in the title; see `larp-mod-api/natives/ours.json`).
+//!
+//! In this build entities are 128-bit guids: the low half is a tag the run
+//! gives every entity (the player's has it too), the high half the handle.
+//! The create natives are asynchronous (see [`request_ped`]): what they make
+//! is found afterwards. Model hashes are 64-bit (`GET_ENTITY_MODEL` gives
+//! them whole).
+//! Many natives take their arguments as one packed C struct spread over the
+//! slots, not a slot per argument: those are built here with [`Packed`].
+
+use larp_mod_api::natives as n;
+use larp_mod_api::{Args, Guid, Mod, Vector3, game};
+
+/// The player's own model, a character that is surely in memory.
+pub const PLAYER_MODEL_FALLBACK: u64 = 0xfbf1_dae4_1545_b75d;
+/// `car`'s model when none is given: the Declasse '72 Tulip, a vehicle
+/// (kind 5) in the model store. (The 32-bit id the story's opening gives its
+/// car, 33a36a69, is not a model this build takes.)
+pub const DEFAULT_CAR: u64 = 0x3d45_e1e6_9ec0_9232;
+
+/// A native's argument struct, written field by field at byte offsets and
+/// sent as slots.
+pub struct Packed {
+    bytes: [u8; 8 * 24],
+    len: usize,
+}
+
+impl Packed {
+    pub fn new(slots: usize) -> Self {
+        Packed { bytes: [0; 8 * 24], len: slots.min(24) }
+    }
+    fn put(&mut self, at: usize, b: &[u8]) -> &mut Self {
+        if at + b.len() <= self.len * 8 {
+            self.bytes[at..at + b.len()].copy_from_slice(b);
+        }
+        self
+    }
+    pub fn f32(&mut self, at: usize, v: f32) -> &mut Self {
+        self.put(at, &v.to_le_bytes())
+    }
+    pub fn i32(&mut self, at: usize, v: i32) -> &mut Self {
+        self.put(at, &v.to_le_bytes())
+    }
+    pub fn u64(&mut self, at: usize, v: u64) -> &mut Self {
+        self.put(at, &v.to_le_bytes())
+    }
+    pub fn vector(&mut self, at: usize, v: Vector3) -> &mut Self {
+        self.f32(at, v.x).f32(at + 4, v.y).f32(at + 8, v.z)
+    }
+    /// The struct's slots, after `args`.
+    pub fn onto(&self, mut args: Args) -> Args {
+        for i in 0..self.len {
+            let mut s = [0u8; 8];
+            s.copy_from_slice(&self.bytes[i * 8..i * 8 + 8]);
+            args = args.u64(u64::from_le_bytes(s));
+        }
+        args
+    }
+}
+
+/// Asks for `model` to be loaded; whether it is now.
+pub fn load_model(m: &Mod, model: u64) -> bool {
+    if m.call(n::HAS_MODEL_LOADED, &Args::new().u64(model)).is_some_and(|r| r.bool()) {
+        return true;
+    }
+    m.call(n::REQUEST_MODEL, &Args::new().u64(model));
+    false
+}
+
+pub fn model_valid(m: &Mod, model: u64) -> bool {
+    m.call(n::IS_MODEL_VALID, &Args::new().u64(model)).is_some_and(|r| r.bool())
+}
+
+pub fn model_of(m: &Mod, entity: Guid) -> Option<u64> {
+    m.call(n::GET_ENTITY_MODEL, &Args::new().guid(entity)).map(|r| r.0[0])
+}
+
+/// `CREATE_PED(model, pos, heading, is_network, p5, p6, ...)`: 14 slots,
+/// as the probe made a ped with (network off, p6 on).
+///
+/// It makes no ped at once: the title queues the request (title+0xC4FF40)
+/// and gives back a promise box, a GC object of the calling script that
+/// nothing of ours keeps, so the guid never reaches us through it. The ped
+/// comes a frame or so later; [`closest_ped`] finds it by place and model.
+/// larp calls it answering as a script whose class may own entities (the
+/// story's): as a plain script the request is refused.
+pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bool {
+    let args = Args::new()
+        .u64(model)
+        .vector(at)
+        .float(heading_degrees.to_radians())
+        .bool(false)
+        .bool(false)
+        .bool(true)
+        .u64(0)
+        .u64(0)
+        .u64(0)
+        .u64(0)
+        .u64(0)
+        .u64(0)
+        .u64(0);
+    m.call(n::CREATE_PED, &args).is_some()
+}
+
+/// `GET_CLOSEST_PED(pos, radius, p3, p4, &out, p6, p7, p8, p9)`: whether a
+/// ped is within `radius` of `at`, and which (its guid written to `out`).
+pub fn closest_ped(m: &Mod, at: Vector3, radius: f32) -> Option<Guid> {
+    let mut out = Guid::NONE;
+    let found = m
+        .call(n::GET_CLOSEST_PED, &Args::new().vector(at).float(radius).bool(true).bool(true).ptr(&raw mut out).int(0).int(0).int(0).int(0))?
+        .bool();
+    (found && out.is_some()).then_some(out)
+}
+
+/// `GET_CLOSEST_VEHICLE(pos, radius, model, flags)`.
+pub fn closest_vehicle(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<Guid> {
+    let g = m.call(n::GET_CLOSEST_VEHICLE, &Args::new().vector(at).float(radius).u64(model).int(70))?.guid();
+    g.is_some().then_some(g)
+}
+
+pub fn set_coords(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
+    game::teleport(m, entity, to)
+}
+
+/// Headings: this build's natives take and give radians (0 north,
+/// counter-clockwise; facing `(-sin h, cos h)`); sixm and larp-net speak
+/// degrees, converted here.
+pub fn set_heading(m: &Mod, entity: Guid, degrees: f32) -> Option<()> {
+    m.call(n::SET_ENTITY_HEADING, &Args::new().guid(entity).float(degrees.to_radians())).map(|_| ())
+}
+
+/// `entity`'s heading in degrees, 0 to 360.
+pub fn heading(m: &Mod, entity: Guid) -> Option<f32> {
+    game::heading(m, entity).map(|r| r.to_degrees().rem_euclid(360.0))
+}
+
+/// `CREATE_VEHICLE(struct)`: a 60h-byte creation struct (+0 model, +20h
+/// position, +30h heading in radians, +3Ah a flag the story sets), then a
+/// u64 and a u32 (zero).
+pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bool {
+    let mut s = Packed::new(14);
+    s.u64(0, model)
+        .u64(0x18, 0xffff_ffff_0000_0000)
+        .vector(0x20, at)
+        .f32(0x30, heading_degrees.to_radians())
+        .u64(0x38, 0xffff_ffff_0001_0000);
+    m.call(n::CREATE_VEHICLE, &s.onto(Args::new())).is_some()
+}
+
+/// `SET_VEHICLE_ON_GROUND_PROPERLY(vehicle, false, 0, false)` (this build's
+/// four arguments): on its wheels, on the ground under it.
+pub fn on_ground(m: &Mod, vehicle: Guid) -> bool {
+    m.call(n::SET_VEHICLE_ON_GROUND_PROPERLY, &Args::new().guid(vehicle).bool(false).int(0).bool(false)).is_some_and(|r| r.bool())
+}
+
+pub fn exists(m: &Mod, entity: Guid) -> bool {
+    m.call(n::DOES_ENTITY_EXIST, &Args::new().guid(entity)).is_some_and(|r| r.bool())
+}
+
+/// Keeps `ped` to its tasks: no reactions to the world (shots, threats,
+/// bumps), its task kept, ours to delete.
+pub fn make_obedient(m: &Mod, ped: Guid) {
+    m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(ped).bool(true).bool(true));
+    m.call(n::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &Args::new().guid(ped).bool(true));
+    m.call(n::SET_PED_KEEP_TASK, &Args::new().guid(ped).int(1));
+    m.call(n::SET_PED_FLEE_ATTRIBUTES, &Args::new().guid(ped).int(0).int(0));
+}
+
+/// The game's `CRIMINAL` relationship group (joaat), one of the 64 groups
+/// this build has (the table at title+0x92DAFF0; `HATES_PLAYER` is not one).
+const CRIMINAL: u32 = 0xB94F_C338;
+
+/// Lets the player fight `ped`. A ped made here starts in group 0xA448EF1C,
+/// which the player likes (`GET_RELATIONSHIP_BETWEEN_PEDS` 2): the game's
+/// lock-on and melee pass it by and punches did not land. In `CRIMINAL`
+/// (relationship 0) they lock on and land (2026-12-07: 30, 30, 19 and a
+/// knockout relayed). The game's AI then fights the player (melee combat,
+/// 40 health off): the puppets clear that every tick ([`in_combat`]).
+/// `IS_PED_IN_COMBAT(ped, nobody)` or `IS_PED_IN_MELEE_COMBAT(ped)`.
+pub fn in_combat(m: &Mod, ped: Guid) -> bool {
+    let melee = m.call(n::IS_PED_IN_MELEE_COMBAT, &Args::new().guid(ped)).is_some_and(|r| r.bool());
+    melee || m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).is_some_and(|r| r.bool())
+}
+
+pub fn make_fightable(m: &Mod, ped: Guid) {
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL));
+}
+
+/// `TASK_GO_STRAIGHT_TO_COORD(ped, struct)`: +0 target, +10h speed (1 walk,
+/// 2 run, 3 sprint), +14h time-out in ms (-1 none), +1Ch the distance to
+/// slide into place, +20h the heading to end on (40000: any).
+pub fn go_to(m: &Mod, ped: Guid, to: Vector3, speed: f32) -> Option<()> {
+    let mut s = Packed::new(10);
+    s.vector(0, to).f32(0x10, speed).i32(0x14, -1).f32(0x1C, 0.5).f32(0x20, 40000.0);
+    m.call(n::TASK_GO_STRAIGHT_TO_COORD, &s.onto(Args::new().guid(ped))).map(|_| ())
+}
+
+/// `TASK_FOLLOW_NAV_MESH_TO_COORD`'s settings: unlike the go-straight
+/// task's, passed by pointer (title+0x16DCF50 reads them). The title loads
+/// +8 and +48h as aligned 16-byte vectors, so the settings start 8 bytes past
+/// a 16-byte boundary (as they lie in a script's memory): a buffer 16-aligned
+/// with the settings at its +8. Unset fields stay zero: +34h an entity guid
+/// and +48h a point the walk is relative to, +5Ch a second guid, +70h a
+/// pointer to more (none).
+#[repr(C, align(16))]
+struct NavMeshTo {
+    bytes: [u8; 0x90],
+}
+
+/// Walks `ped` to `to` along the navigation mesh, around whatever is in the
+/// way (`TASK_FOLLOW_NAV_MESH_TO_COORD(ped, &settings)`): +8 the target, +18h
+/// the speed (1 walk, 2 run, 3 sprint), +1Ch flags, +20h a time-out in ms
+/// (-1 none; 0 is refused), +24h how near counts as there, +2Ch the heading
+/// to end on in radians (40000: any).
+pub fn go_to_around(m: &Mod, ped: Guid, to: Vector3, speed: f32) -> Option<()> {
+    const BASE: usize = 8;
+    let mut n = NavMeshTo { bytes: [0; 0x90] };
+    let mut put = |at: usize, b: &[u8]| n.bytes[BASE + at..BASE + at + b.len()].copy_from_slice(b);
+    put(0x08, &to.x.to_le_bytes());
+    put(0x0C, &to.y.to_le_bytes());
+    put(0x10, &to.z.to_le_bytes());
+    put(0x18, &speed.to_le_bytes());
+    put(0x1C, &0i32.to_le_bytes());
+    put(0x20, &(-1i32).to_le_bytes());
+    put(0x24, &0.5f32.to_le_bytes());
+    put(0x2C, &40000.0f32.to_le_bytes());
+    let settings = n.bytes[BASE..].as_mut_ptr();
+    m.call(n::TASK_FOLLOW_NAV_MESH_TO_COORD, &Args::new().guid(ped).ptr(settings)).map(|_| ())
+}
+
+/// `TASK_MELEE(&settings)`'s settings (title+0x44E1560 → sub_1437C0880
+/// reads them through the pointer): +0 the attacker's guid, +10h the
+/// target's guid, +20h..+22h flags (zero: an attack the task picks), +24h a
+/// melee move hash (zero: none), +40h more flags. Task type 122.
+#[repr(C, align(16))]
+struct MeleeSettings {
+    bytes: [u8; 0x50],
+}
+
+/// `ped` attacks `target` once, the way the game's melee picks
+/// (`TASK_MELEE`).
+pub fn melee(m: &Mod, ped: Guid, target: Guid) -> Option<()> {
+    let mut s = MeleeSettings { bytes: [0; 0x50] };
+    s.bytes[0x00..0x08].copy_from_slice(&ped.low.to_le_bytes());
+    s.bytes[0x08..0x10].copy_from_slice(&ped.high.to_le_bytes());
+    s.bytes[0x10..0x18].copy_from_slice(&target.low.to_le_bytes());
+    s.bytes[0x18..0x20].copy_from_slice(&target.high.to_le_bytes());
+    m.call(n::TASK_MELEE, &Args::new().ptr(s.bytes.as_mut_ptr())).map(|_| ())
+}
+
+/// Whether `ped` is in a melee action now
+/// (`IS_PED_PERFORMING_MELEE_ACTION(ped, -1, 0)`: with flags below zero
+/// title+0x4BE73C0 asks only whether there is an action).
+pub fn in_melee_action(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_PERFORMING_MELEE_ACTION, &Args::new().guid(ped).int(-1).int(0)).is_some_and(|r| r.bool())
+}
+
+/// Who `ped`'s melee is aimed at (`GET_MELEE_TARGET_FOR_PED`).
+pub fn melee_target(m: &Mod, ped: Guid) -> Option<Guid> {
+    m.call(n::GET_MELEE_TARGET_FOR_PED, &Args::new().guid(ped)).map(|r| r.guid()).filter(|g| *g != Guid::default())
+}
+
+/// The damage the game's AI does in melee, as a share (1 normal, 0 none):
+/// while connected only hits from players count, and puppets' swings do
+/// nothing here.
+pub fn ai_melee_damage(m: &Mod, share: Option<f32>) {
+    match share {
+        Some(v) => m.call(n::SET_AI_MELEE_WEAPON_DAMAGE_MODIFIER, &Args::new().float(v)),
+        None => m.call(n::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER, &Args::new()),
+    };
+}
+
+/// Whether `CRIMINAL` peds (the puppets, see [`make_fightable`]) can hurt
+/// `ped`. A replayed swing is a real game punch: with only the AI melee
+/// modifier at 0 one took 50 health (2026-12-07, 70 to 15 with a relayed
+/// hit of 5). With this off the relayed hits alone count (5 a hit).
+pub fn puppets_can_hurt(m: &Mod, ped: Guid, can: bool) {
+    m.call(
+        n::SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP,
+        &Args::new().guid(ped).bool(can).uint(CRIMINAL),
+    );
+}
+
+/// Ends `ped`'s tasks the ordinary way (`CLEAR_PED_TASKS(ped, false, 0)`):
+/// what it is doing winds down, unlike [`stop`].
+pub fn end_tasks(m: &Mod, ped: Guid) {
+    m.call(n::CLEAR_PED_TASKS, &Args::new().guid(ped).bool(false).int(0));
+}
+
+pub fn stop(m: &Mod, ped: Guid) -> Option<()> {
+    m.call(n::CLEAR_PED_TASKS_IMMEDIATELY, &Args::new().guid(ped).bool(false).bool(true)).map(|_| ())
+}
+
+/// `SET_ENTITY_HEALTH(entity, health, killer, p3, p4)`.
+pub fn set_health(m: &Mod, entity: Guid, health: i32) -> Option<()> {
+    m.call(n::SET_ENTITY_HEALTH, &Args::new().guid(entity).int(health).guid(Guid::NONE).bool(false).int(0)).map(|_| ())
+}
+
+pub fn health(m: &Mod, entity: Guid) -> Option<i32> {
+    game::health(m, entity)
+}
+
+/// Deletes `entity` (the delete natives take the script's variable).
+///
+/// A vehicle is emptied first: whoever sits in it is put beside it. Deleting
+/// a vehicle with the player in it (twice, at a mod reload) corrupted the
+/// title's deferred-destroy queue and the game faulted seconds later
+/// (title+0x53FEAD3 / +0x53FEB7B, in sub_1453FEA70).
+pub fn delete(m: &Mod, entity: Guid, vehicle: bool) -> bool {
+    if vehicle {
+        empty_vehicle(m, entity);
+    }
+    let mut var = entity;
+    let native = if vehicle { n::DELETE_VEHICLE } else { n::DELETE_PED };
+    let _ = m.call(native, &Args::new().ptr(&raw mut var));
+    !exists(m, entity)
+}
+
+/// A point `ahead` metres in front of `entity`.
+pub fn ahead_of(m: &Mod, entity: Guid, ahead: f32) -> Option<(Vector3, f32)> {
+    let at = game::coords(m, entity)?;
+    let h = heading(m, entity)?;
+    let r = h.to_radians();
+    Some((Vector3::new(at.x - r.sin() * ahead, at.y + r.cos() * ahead, at.z), h))
+}
+
+pub fn screen_faded_in(m: &Mod) -> bool {
+    m.call(n::IS_SCREEN_FADED_IN, &Args::new()).is_some_and(|r| r.bool())
+}
+
+// ---- phase 2: what a player's state is read from, and what puppets are steered with
+
+/// Metres a second.
+pub fn speed(m: &Mod, entity: Guid) -> f32 {
+    m.call(n::GET_ENTITY_SPEED, &Args::new().guid(entity)).map_or(0.0, |r| r.float())
+}
+
+/// `GET_ENTITY_VELOCITY(entity, 0)`.
+pub fn velocity(m: &Mod, entity: Guid) -> Vector3 {
+    m.call(n::GET_ENTITY_VELOCITY, &Args::new().guid(entity).int(0)).map_or(Vector3::new(0.0, 0.0, 0.0), |r| r.vector())
+}
+
+pub fn set_velocity(m: &Mod, entity: Guid, v: Vector3) {
+    m.call(n::SET_ENTITY_VELOCITY, &Args::new().guid(entity).vector(v));
+}
+
+/// The vehicle `ped` is in or getting into (`GET_VEHICLE_PED_IS_USING(ped, 0)`).
+pub fn vehicle_of(m: &Mod, ped: Guid) -> Option<Guid> {
+    if !game::in_any_vehicle(m, ped).unwrap_or(false) {
+        return None;
+    }
+    let g = m.call(n::GET_VEHICLE_PED_IS_USING, &Args::new().guid(ped).int(0))?.guid();
+    g.is_some().then_some(g)
+}
+
+/// Who sits in `seat` (-1 the driver's).
+pub fn ped_in_seat(m: &Mod, vehicle: Guid, seat: i32) -> Option<Guid> {
+    let g = m.call(n::GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(vehicle).int(seat))?.guid();
+    g.is_some().then_some(g)
+}
+
+/// `SET_PED_INTO_VEHICLE(ped, vehicle, seat)`: at once, no animation.
+pub fn put_in(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
+    m.call(n::SET_PED_INTO_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(seat));
+}
+
+/// The weapon in `ped`'s hand: `GET_CURRENT_PED_WEAPON(ped, &hash, 0, true)`
+/// (a 32-bit hash; unarmed is 5595784f), else the held one.
+pub fn weapon(m: &Mod, ped: Guid) -> u64 {
+    let mut out = 0u64;
+    let ok = m.call(n::GET_CURRENT_PED_WEAPON, &Args::new().guid(ped).ptr(&raw mut out).int(0).bool(true)).is_some_and(|r| r.bool());
+    if ok && out != 0 {
+        return out & 0xffff_ffff;
+    }
+    m.call(n::_GET_PED_CURRENT_HELD_WEAPON, &Args::new().guid(ped)).map_or(0, |r| u64::from(r.uint()))
+}
+
+/// Makes `weapon` the one in hand, if `ped` has it.
+pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) {
+    let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());
+    if has {
+        m.call(n::SET_CURRENT_PED_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(1).int(0).int(0).int(0).int(0));
+    }
+}
+
+/// larp-net's movement bits for `ped`.
+pub fn move_flags(m: &Mod, ped: Guid) -> u16 {
+    use larp_net::flags as f;
+    let is = |native: u64| m.call(native, &Args::new().guid(ped)).is_some_and(|r| r.bool());
+    let mut bits = 0;
+    if is(n::IS_PED_SPRINTING) {
+        bits |= f::SPRINTING;
+    } else if is(n::IS_PED_RUNNING) {
+        bits |= f::RUNNING;
+    } else if is(n::IS_PED_WALKING) {
+        bits |= f::WALKING;
+    }
+    bits
+}
+
+/// [`go_to`] ending on `heading` (degrees).
+pub fn go_to_facing(m: &Mod, ped: Guid, to: Vector3, speed: f32, heading: f32) -> Option<()> {
+    let mut s = Packed::new(10);
+    s.vector(0, to).f32(0x10, speed).i32(0x14, -1).f32(0x1C, 0.25).f32(0x20, heading.to_radians());
+    m.call(n::TASK_GO_STRAIGHT_TO_COORD, &s.onto(Args::new().guid(ped))).map(|_| ())
+}
+
+/// Puts everyone in `vehicle`'s seats (driver and the first few) beside it.
+pub fn empty_vehicle(m: &Mod, vehicle: Guid) {
+    let Some(at) = game::coords(m, vehicle) else { return };
+    let heading = heading(m, vehicle).unwrap_or(0.0).to_radians();
+    // Two and a half metres to the vehicle's left.
+    let beside = Vector3::new(at.x - heading.cos() * 2.5, at.y - heading.sin() * 2.5, at.z + 0.5);
+    for seat in -1..4 {
+        if let Some(ped) = ped_in_seat(m, vehicle, seat) {
+            game::teleport(m, ped, beside);
+        }
+    }
+}
+
+// ---- the rest of phase 2's state: rotation, seats, jumps
+
+/// `GET_ENTITY_ROTATION(entity, 2)`: (pitch, roll, yaw) in degrees, by the
+/// title's own rotation order 2.
+pub fn rotation(m: &Mod, entity: Guid) -> Option<Vector3> {
+    let r = m.call(n::GET_ENTITY_ROTATION, &Args::new().guid(entity).int(2))?.vector();
+    Some(Vector3::new(r.x.to_degrees(), r.y.to_degrees(), r.z.to_degrees()))
+}
+
+/// `SET_ENTITY_ROTATION(entity, rotation, 2, true)` from (pitch, roll, yaw)
+/// in degrees (the native takes radians, like the headings).
+pub fn set_rotation(m: &Mod, entity: Guid, degrees: Vector3) {
+    let r = Vector3::new(degrees.x.to_radians(), degrees.y.to_radians(), degrees.z.to_radians());
+    m.call(n::SET_ENTITY_ROTATION, &Args::new().guid(entity).vector(r).int(2).bool(true));
+}
+
+/// The seat `ped` sits in in `vehicle` (-1 the driver's), if any.
+pub fn seat_of(m: &Mod, ped: Guid, vehicle: Guid) -> Option<i8> {
+    let passengers = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(3, |r| r.int()).clamp(0, 15);
+    (-1..passengers).find(|&seat| ped_in_seat(m, vehicle, seat) == Some(ped)).map(|s| s as i8)
+}
+
+pub fn is_jumping(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_JUMPING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// `TASK_JUMP(ped)`: this build's takes the ped alone (title+0x44C6EF0).
+pub fn jump(m: &Mod, ped: Guid) {
+    m.call(n::TASK_JUMP, &Args::new().guid(ped));
+}
+
+/// Whether `ped` is crouched. No native says so in this build (no
+/// IS_PED_DUCKING or stealth natives): see `CROUCH_FLAG`.
+pub fn is_crouching(m: &Mod, ped: Guid) -> bool {
+    CROUCH_FLAG.is_some_and(|flag| m.call(n::GET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(flag).bool(true)).is_some_and(|r| r.bool()))
+}
+
+/// The ped config flag that is on while crouched, once found (None: not known).
+pub const CROUCH_FLAG: Option<i32> = None;
+
+/// `GET_PED_CONFIG_FLAG(ped, flag, true)`.
+pub fn config_flag(m: &Mod, ped: Guid, flag: i32) -> bool {
+    m.call(n::GET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(flag).bool(true)).is_some_and(|r| r.bool())
+}
+
+// ---- phase 3: fighting and the shared world
+
+/// Whether `victim` was hurt by `by` since its damage was last cleared
+/// (`HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(victim, by, true, true)`).
+pub fn damaged_by(m: &Mod, victim: Guid, by: Guid) -> bool {
+    m.call(n::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY, &Args::new().guid(victim).guid(by).bool(true).bool(true)).is_some_and(|r| r.bool())
+}
+
+pub fn clear_damage(m: &Mod, entity: Guid) {
+    m.call(n::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, &Args::new().guid(entity));
+}
+
+pub fn set_max_health(m: &Mod, entity: Guid, health: i32) {
+    m.call(n::SET_ENTITY_MAX_HEALTH, &Args::new().guid(entity).int(health));
+}
+
+pub fn max_health(m: &Mod, entity: Guid) -> Option<i32> {
+    m.call(n::GET_ENTITY_MAX_HEALTH, &Args::new().guid(entity).int(0)).map(|r| r.int())
+}
+
+/// Takes `amount` off `ped`'s health as hurt by `source`
+/// (`APPLY_DAMAGE_TO_PED`, title+0x4BD88B0: ped, amount, an int, the
+/// source entity, a bool, an int).
+pub fn apply_damage(m: &Mod, ped: Guid, amount: i32, source: Option<Guid>) {
+    m.call(n::APPLY_DAMAGE_TO_PED, &Args::new().guid(ped).int(amount).int(0).guid(source.unwrap_or(Guid::NONE)).bool(false).int(0));
+}
+
+pub fn is_dead(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_DEAD_OR_DYING, &Args::new().guid(ped).bool(true)).is_some_and(|r| r.bool())
+}
+
+/// Brings the local player back to life at `at` facing `heading_degrees`
+/// (`NETWORK_RESURRECT_LOCAL_PLAYER`, title+0x4C15360: the place, the
+/// heading in radians, an int, a slot it does not read, a vector, a bool).
+pub fn resurrect(m: &Mod, at: Vector3, heading_degrees: f32) -> bool {
+    let args = Args::new().vector(at).float(heading_degrees.to_radians()).int(0).int(0).vector(Vector3::new(0.0, 0.0, 0.0)).bool(false);
+    m.call(n::NETWORK_RESURRECT_LOCAL_PLAYER, &args).is_some()
+}
+
+/// The game's time of day (hours, minutes).
+pub fn clock(m: &Mod) -> Option<(i32, i32)> {
+    let h = m.call(n::GET_CLOCK_HOURS, &Args::new())?.int();
+    let min = m.call(n::GET_CLOCK_MINUTES, &Args::new())?.int();
+    Some((h, min))
+}
+
+pub fn set_clock(m: &Mod, hour: u8, minute: u8, second: u8) {
+    m.call(n::SET_CLOCK_TIME, &Args::new().int(i32::from(hour)).int(i32::from(minute)).int(i32::from(second)).bool(false));
+}
+
+/// Stops the game's own clock (`PAUSE_CLOCK(true)`): it then stays where
+/// [`set_clock`] puts it. (`_SET_MILLISECONDS_PER_GAME_MINUTE` does not hold
+/// in free roam: the clock went on at a game minute a real second.)
+pub fn stop_clock(m: &Mod) {
+    m.call(n::PAUSE_CLOCK, &Args::new().bool(true).int(0));
+}
+
+/// Sets the weather now and holds it (`SET_WEATHER_TYPE`, title+0x3E920D0:
+/// the type's hash, three bools, the transition time, two bools); 0 lets
+/// the game's own weather go on.
+pub fn set_weather(m: &Mod, hash: u32) {
+    if hash == 0 {
+        m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(false));
+        m.call(n::CLEAR_OVERRIDE_WEATHER, &Args::new());
+        return;
+    }
+    m.call(n::SET_WEATHER_TYPE, &Args::new().hash(hash).bool(true).bool(true).bool(true).float(0.0).bool(false).bool(false));
+    m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(true));
+}
+
+/// No ambient people or traffic this frame.
+pub fn no_ambient_this_frame(m: &Mod) {
+    let zero = Args::new().float(0.0);
+    m.call(n::_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+    m.call(n::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+    m.call(n::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+    m.call(n::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+    m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+}
+
+/// Whether `ped` can be given a task now: there, alive, on its feet (not
+/// ragdolling, falling or getting up). A task given otherwise is refused by
+/// the title, and its task helper then faults reading the ped back
+/// (title+0x13B42CF; larp lets that fault pass a few times a run).
+pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
+    let is = |h: u64| m.call(h, &Args::new().guid(ped)).is_some_and(|r| r.bool());
+    exists(m, ped) && !is_dead(m, ped) && !is(n::IS_PED_RAGDOLL) && !is(n::IS_PED_FALLING) && !is(n::IS_PED_GETTING_UP)
+}

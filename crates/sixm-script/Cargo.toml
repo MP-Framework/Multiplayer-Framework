@@ -1,0 +1,16 @@
+[package]
+name = "sixm-script"
+description = "sixm's resource scripts: sandboxed Luau, one VM per resource, with events, timers and commands; the server and the game's mod add their own APIs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+
+[lints]
+workspace = true

@@ -1,0 +1,257 @@
+//! The default chat resource, run for real: its server script in this
+//! host with a live server and clients, its client script in a VM with the
+//! game's functions stood in for.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use larp_net::server::{ServerOptions, start};
+use larp_net::{Client, Event, Identity, PlayerState};
+use serde_json::json;
+
+use super::*;
+
+fn shipped() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
+}
+
+fn wait(c: &Client, ms: u64) -> Vec<Event> {
+    let until = Instant::now() + Duration::from_millis(ms);
+    let mut out = Vec::new();
+    while Instant::now() < until {
+        out.extend(c.events());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    out
+}
+
+/// The chat lines (`chat:add`) among `events`: (kind, author, text).
+fn said(events: &[Event]) -> Vec<(String, String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Script { name, args } if name == "chat:add" => {
+                let m = &args[0];
+                Some((m["kind"].as_str()?.to_owned(), m["author"].as_str().unwrap_or("").to_owned(), m["text"].as_str()?.to_owned()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_chat_resource_routes_lines() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let resources = Resources::start(&server, shipped(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    assert!(resources.console("resources").contains("chat 1.0: running, sent to players"), "{}", resources.console("resources"));
+    let addr = server.addr.to_string();
+
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let e = wait(&a, 500);
+    assert!(e.iter().any(|e| matches!(e, Event::Resources(r) if r.iter().any(|r| r.name == "chat"))), "told to run chat: {e:?}");
+    let sugg = e.iter().find_map(|e| match e {
+        Event::Script { name, args } if name == "chat:suggestions" => Some(args[0].clone()),
+        _ => None,
+    });
+    let sugg = sugg.expect("suggestions at join");
+    let names: Vec<&str> = sugg.as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    assert!(names.contains(&"me") && names.contains(&"w") && !names.contains(&"say"), "the restricted /say is not suggested: {names:?}");
+
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    let c = Client::connect(&addr, "carol", Identity::generate().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    let ib = b.view().id.unwrap();
+    for (cl, x) in [(&a, 0.0), (&b, 10.0), (&c, 500.0)] {
+        cl.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    a.events();
+    b.events();
+    c.events();
+
+    a.emit("chat:message", vec![json!("  hello\u{7} all  ")]);
+    a.command("me waves");
+    a.command("l close by");
+    a.command(&format!("w #{ib} just you"));
+    let (la, lb, lc) = (said(&wait(&a, 500)), said(&wait(&b, 10)), said(&wait(&c, 10)));
+    let all = ("say".to_owned(), "alice".to_owned(), "hello all".to_owned());
+    let me = ("me".to_owned(), "alice".to_owned(), "waves".to_owned());
+    let near = ("near".to_owned(), "alice".to_owned(), "close by".to_owned());
+    let whisper = ("whisper".to_owned(), "alice".to_owned(), "just you".to_owned());
+    assert_eq!(lb, vec![all.clone(), me.clone(), near.clone(), whisper.clone()]);
+    assert_eq!(la, lb, "the sender sees its own lines");
+    assert_eq!(lc, vec![all, me], "carol is far, and not whispered to");
+
+    // b answers with /r; a sees it.
+    b.command("r got it");
+    assert!(said(&wait(&a, 400)).contains(&("whisper".to_owned(), "bob".to_owned(), "got it".to_owned())));
+
+    // A burst past the limit: five pass (one was used above), then a line.
+    for i in 0..8 {
+        c.emit("chat:message", vec![json!(format!("line {i}"))]);
+    }
+    let lc = said(&wait(&c, 500));
+    assert_eq!(lc.iter().filter(|l| l.0 == "say").count(), 5, "{lc:?}");
+    assert!(lc.iter().any(|l| l.0 == "system" && l.2.contains("too fast")));
+
+    // Not for players: /say (restricted). For the console: yes.
+    c.command("say hi");
+    assert!(wait(&c, 300).iter().any(|e| matches!(e, Event::Notice(t) if t.contains("admin"))));
+    assert_eq!(resources.console("say from the console"), "");
+    assert!(said(&wait(&a, 300)).contains(&("server".to_owned(), "server".to_owned(), "from the console".to_owned())));
+    c.command("nothing here");
+    assert!(wait(&c, 300).iter().any(|e| matches!(e, Event::Notice(t) if t.contains("unknown command /nothing"))));
+
+    // A leave is said.
+    drop(c);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(said(&wait(&a, 1500)).iter().any(|l| l.2 == "carol left"));
+
+    // A restart sends the same files again: nothing changes for players.
+    assert!(resources.console("restart chat").contains("restarted"));
+    assert!(!wait(&a, 300).iter().any(|e| matches!(e, Event::Started(_))));
+    assert!(resources.console("stop chat").contains("stopped"));
+    assert!(wait(&a, 300).contains(&Event::Stopped("chat".into())));
+    drop((a, b, server));
+}
+
+/// The client script with the game's functions stood in for: what it drew
+/// and sent.
+#[derive(Default)]
+struct Game {
+    pressed: Vec<String>,
+    typed: String,
+    shown: Vec<String>,
+    hidden: bool,
+    emitted: Vec<(String, Vec<Json>)>,
+    executed: Vec<String>,
+    capture: bool,
+    text: bool,
+}
+
+fn client_vm() -> (Vm, Rc<RefCell<Game>>) {
+    let dir = shipped().join("chat");
+    let vm = Vm::new("chat", Limits::CLIENT, |l| eprintln!("{l}")).unwrap();
+    let g = Rc::new(RefCell::new(Game::default()));
+    let s = g.clone();
+    vm.function("input", "pressed", move |_, k: String| Ok(s.borrow().pressed.contains(&k))).unwrap();
+    let s = g.clone();
+    vm.function("input", "typed", move |_, ()| Ok(std::mem::take(&mut s.borrow_mut().typed))).unwrap();
+    let s = g.clone();
+    vm.function("input", "capture", move |_, on: bool| {
+        s.borrow_mut().capture = on;
+        Ok(())
+    })
+    .unwrap();
+    let s = g.clone();
+    vm.function("input", "text", move |_, on: bool| {
+        s.borrow_mut().text = on;
+        Ok(())
+    })
+    .unwrap();
+    let s = g.clone();
+    vm.function("ui", "show", move |_, (surface, columns, rows): (String, u16, mlua::Table)| {
+        assert_eq!((surface.as_str(), columns), ("left", 64));
+        let mut lines = Vec::new();
+        for row in rows.sequence_values::<mlua::Table>() {
+            let row = row?;
+            let mut line = String::new();
+            for span in row.raw_get::<mlua::Table>("spans")?.sequence_values::<mlua::Table>() {
+                let span = span?;
+                let col = span.raw_get::<f64>(1)? as usize;
+                while line.chars().count() < col {
+                    line.push(' ');
+                }
+                line.push_str(&span.raw_get::<String>(2)?);
+            }
+            lines.push(line);
+        }
+        s.borrow_mut().shown = lines;
+        Ok(true)
+    })
+    .unwrap();
+    let s = g.clone();
+    vm.function("ui", "hide", move |_, _: String| {
+        s.borrow_mut().hidden = true;
+        Ok(())
+    })
+    .unwrap();
+    let s = g.clone();
+    vm.function("net", "emit", move |lua, (name, args): (String, Variadic<Value>)| {
+        s.borrow_mut().emitted.push((name, to_json(lua, args)?));
+        Ok(())
+    })
+    .unwrap();
+    let s = g.clone();
+    vm.function("", "execute", move |_, line: String| {
+        s.borrow_mut().executed.push(line);
+        Ok(())
+    })
+    .unwrap();
+    vm.function("", "me", |lua, ()| sixm_script::to_lua(lua, &json!({"id": 1, "name": "alice"}))).unwrap();
+    vm.load("client.luau", &std::fs::read_to_string(dir.join("client.luau")).unwrap()).unwrap();
+    (vm, g)
+}
+
+fn tick(vm: &Vm, g: &Rc<RefCell<Game>>, pressed: &[&str], typed: &str) {
+    {
+        let mut g = g.borrow_mut();
+        g.pressed = pressed.iter().map(|s| s.to_string()).collect();
+        g.typed = typed.to_owned();
+    }
+    let errors = vm.fire("tick", &[]);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn the_chat_box_types_sends_and_shows() {
+    let (vm, g) = client_vm();
+    tick(&vm, &g, &[], "");
+    assert!(g.borrow().shown.is_empty(), "nothing to show yet");
+
+    // T opens it: keys held, text typed; Backspace mends; Enter sends.
+    tick(&vm, &g, &["t"], "");
+    assert!(g.borrow().capture && g.borrow().text);
+    tick(&vm, &g, &[], "helo");
+    tick(&vm, &g, &[], "\u{8}lo wörld");
+    assert!(g.borrow().shown.iter().any(|l| l.starts_with("> hello wörld")), "{:?}", g.borrow().shown);
+    tick(&vm, &g, &[], "\r");
+    assert_eq!(g.borrow().emitted, vec![("chat:message".to_owned(), vec![json!("hello wörld")])]);
+    assert!(!g.borrow().capture && !g.borrow().text, "closed: the keys are the game's again");
+
+    // / opens it with a /; commands are suggested; a command line runs.
+    vm.fire_net("chat:suggestions", None, &[json!([{"name": "me", "help": "an action"}, {"name": "w", "help": "whisper"}])]);
+    tick(&vm, &g, &["slash"], "");
+    tick(&vm, &g, &[], "m");
+    assert!(g.borrow().shown.iter().any(|l| l.contains("/me") && l.contains("an action")), "{:?}", g.borrow().shown);
+    tick(&vm, &g, &[], "e waves\r");
+    assert_eq!(g.borrow().executed, vec!["me waves"]);
+
+    // Up brings back what was sent; Esc closes without sending.
+    tick(&vm, &g, &["t"], "");
+    tick(&vm, &g, &["up"], "");
+    assert!(g.borrow().shown.iter().any(|l| l.starts_with("> /me waves")), "{:?}", g.borrow().shown);
+    tick(&vm, &g, &[], "\u{1b}");
+    assert_eq!(g.borrow().executed.len(), 1);
+
+    // Lines from the server, wrapped to the box, coloured by kind.
+    let long = "word ".repeat(30);
+    vm.fire_net("chat:add", None, &[json!({"kind": "say", "author": "bob", "author_id": 2, "color": [1, 2, 3], "text": long.trim()})]);
+    vm.fire_net("chat:add", None, &[json!({"kind": "whisper", "author": "alice", "author_id": 1, "to_name": "bob", "text": "psst"})]);
+    tick(&vm, &g, &[], "");
+    let shown = g.borrow().shown.clone();
+    assert!(shown[0].starts_with("bob: word word"), "{shown:?}");
+    assert!(shown.iter().all(|l| l.chars().count() <= 64), "{shown:?}");
+    assert!(shown.iter().any(|l| l == "(to bob) psst"), "our own whisper: {shown:?}");
+
+    // /clear is the box's own; the server's commands go on.
+    assert!(vm.command("clear", 1, &[], "clear").is_some());
+    tick(&vm, &g, &[], "");
+    assert!(g.borrow().hidden, "nothing left to show");
+}

@@ -1,0 +1,520 @@
+//! The server's resources: what makes its game, like FiveM's. A resource
+//! is a folder in `--resources` (default `resources/`) with a
+//! `resource.toml`:
+//!
+//! ```toml
+//! description = "Text chat"
+//! version = "1.0"
+//! server_scripts = ["server.luau"]   # run here
+//! client_scripts = ["client.luau"]   # sent to every player and run in their game
+//! files = ["colours.json"]           # more files for the client scripts (`files.read`)
+//! ```
+//!
+//! Every resource in the folder starts with the server (in name order;
+//! `autostart = false` keeps one off). The console starts, stops and
+//! restarts them (`resources`, `start <name>`, `stop <name>`, `restart
+//! <name>`, `refresh` to look for new ones); a restart sends players the
+//! new client scripts at once.
+//!
+//! Server scripts run in `sixm-script`'s sandbox (no files, no network, a
+//! time and memory limit) on a thread of their own, with these besides the
+//! common ones (`docs/resources.md` has them all):
+//! - `net.emit(target, name, ...)`: an event to player `target`'s client
+//!   scripts (-1: everyone's);
+//! - `players()`, `player(id)` (`{id, name, key, pos}`), `notice(id, text)`,
+//!   `kick(id, reason)`, `is_admin(id)` (the console, id 0, is);
+//! - `commands()`: every resource's commands (`{name, help, restricted,
+//!   resource}`), for suggestions;
+//! - `execute(line)`: runs a command as the console;
+//! - `emit(name, ...)` reaches every resource (after the running handler);
+//! - events `player_joined(player)`, `player_left(player)`,
+//!   `resource_started(name)`.
+//!
+//! A command line from a player (`/name args` they typed that no client
+//! script took) runs the resource command `name` with the player as the
+//! source; a `restricted` one only for the console and admins
+//! (`admins.txt`, `--admin <key>` or the console's `admin add`: a player's
+//! public key).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use larp_net::server::{Handle, Scripts, Target};
+use larp_net::{Bundle, PlayerInfo};
+use mlua::{Lua, Value, Variadic};
+use serde::Deserialize;
+use sixm_script::{Json, Limits, Vm, to_json};
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    server_scripts: Vec<String>,
+    #[serde(default)]
+    client_scripts: Vec<String>,
+    #[serde(default)]
+    files: Vec<String>,
+    #[serde(default = "yes")]
+    autostart: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What reaches the scripts' thread.
+enum In {
+    Joined(PlayerInfo),
+    Left(PlayerInfo),
+    Event { from: u32, name: String, args: Vec<Json> },
+    Command { from: u32, line: String },
+    /// A console line, and where its answer goes.
+    Console(String, mpsc::Sender<String>),
+}
+
+/// The server's side of [`Scripts`]: hands everything to the scripts'
+/// thread.
+struct ToThread(mpsc::Sender<In>);
+
+impl Scripts for ToThread {
+    fn joined(&self, player: &PlayerInfo) {
+        let _ = self.0.send(In::Joined(player.clone()));
+    }
+    fn left(&self, player: &PlayerInfo) {
+        let _ = self.0.send(In::Left(player.clone()));
+    }
+    fn event(&self, from: u32, name: String, args: Vec<Json>) {
+        let _ = self.0.send(In::Event { from, name, args });
+    }
+    fn command(&self, from: u32, line: String) {
+        let _ = self.0.send(In::Command { from, line });
+    }
+}
+
+/// The players' keys that may run restricted commands, shared with the
+/// console (which adds and removes them while the server runs).
+pub type Admins = Arc<RwLock<HashSet<String>>>;
+
+/// Whether `key` is an admin's.
+pub fn admin_key(admins: &Admins, key: &str) -> bool {
+    admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
+}
+
+/// The resources' thread, for the console.
+pub struct Resources {
+    tx: mpsc::Sender<In>,
+}
+
+impl Resources {
+    /// Loads the resources in `dir` and starts their thread; the server
+    /// tells it of players from now on.
+    pub fn start(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, log: impl Fn(String) + Send + 'static) -> Resources {
+        let (tx, rx) = mpsc::channel();
+        server.set_scripts(Arc::new(ToThread(tx.clone())));
+        let handle = server.handle();
+        std::thread::Builder::new()
+            .name("sixm-resources".into())
+            .spawn(move || Host::new(handle, dir, admins, Box::new(log)).run(rx))
+            .expect("the resources' thread");
+        Resources { tx }
+    }
+
+    /// Runs a console line that is not the server's own (resources, start,
+    /// a resource's command). Waits for the answer (at most 2 s).
+    pub fn console(&self, line: &str) -> String {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(In::Console(line.to_owned(), tx)).is_err() {
+            return "the resources' thread is gone".into();
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "(no answer)".into())
+    }
+}
+
+/// What scripts asked for that needs every resource: done after the call.
+enum Later {
+    Local(String, Vec<Json>),
+    Execute(String),
+}
+
+struct Running {
+    vm: Vm,
+    manifest: Manifest,
+    has_client: bool,
+}
+
+struct Host {
+    handle: Handle,
+    dir: PathBuf,
+    admins: Admins,
+    log: Arc<dyn Fn(String) + Send>,
+    running: BTreeMap<String, Running>,
+    later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
+    /// Every resource's commands, kept for `commands()` (name, help,
+    /// restricted, resource).
+    commands: std::rc::Rc<std::cell::RefCell<Vec<(String, String, bool, String)>>>,
+}
+
+/// A path in a manifest: relative, inside the resource.
+fn inside(resource: &Path, path: &str) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    if path.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("`{path}`: give a path inside the resource (no `..`, not absolute)"));
+    }
+    Ok(resource.join(p))
+}
+
+fn read(resource: &Path, path: &str) -> Result<String, String> {
+    std::fs::read_to_string(inside(resource, path)?).map_err(|e| format!("{path}: {e}"))
+}
+
+/// A resource's name: what its folder is called, plain.
+fn good_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 48 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+impl Host {
+    fn new(handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
+        Host {
+            handle,
+            dir,
+            admins,
+            log: Arc::from(log),
+            running: BTreeMap::new(),
+            later: Default::default(),
+            commands: Default::default(),
+        }
+    }
+
+    fn say(&self, line: String) {
+        (self.log)(line);
+    }
+
+    /// The resources in the folder, by name, with whether they start on
+    /// their own.
+    fn found(&self) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return out };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let manifest = e.path().join("resource.toml");
+            if good_name(&name) && manifest.is_file() {
+                let auto = std::fs::read_to_string(&manifest).ok().and_then(|t| toml::from_str::<Manifest>(&t).ok()).is_none_or(|m| m.autostart);
+                out.push((name, auto));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn run(mut self, rx: mpsc::Receiver<In>) {
+        let found = self.found();
+        if found.is_empty() {
+            self.say(format!("resources: none in {} (a folder per resource, with a resource.toml)", self.dir.display()));
+        }
+        for (name, auto) in found {
+            if auto {
+                let said = self.start(&name);
+                self.say(said);
+            }
+        }
+        loop {
+            match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(i) => self.take(i),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            for (name, r) in &self.running {
+                for e in r.vm.tick() {
+                    (self.log)(format!("[{name}] error: {e}"));
+                }
+            }
+            self.do_later();
+        }
+    }
+
+    fn take(&mut self, i: In) {
+        match i {
+            In::Joined(p) => {
+                let player = player_json(&p, None);
+                self.fire_all("player_joined", &[player]);
+            }
+            In::Left(p) => {
+                let player = player_json(&p, None);
+                self.fire_all("player_left", &[player]);
+            }
+            In::Event { from, name, args } => {
+                let mut heard = false;
+                for (rname, r) in &self.running {
+                    if r.vm.listens(&name) {
+                        heard = true;
+                        for e in r.vm.fire_net(&name, Some(from), &args) {
+                            (self.log)(format!("[{rname}] error: {e}"));
+                        }
+                    }
+                }
+                if !heard {
+                    (self.log)(format!("#{from} sent event `{name}`, which no resource listens for: dropped"));
+                }
+            }
+            In::Command { from, line } => {
+                if let Err(e) = self.command(from, &line) {
+                    self.handle.notice(from, &e);
+                }
+            }
+            In::Console(line, reply) => {
+                let said = self.console(&line);
+                let _ = reply.send(said);
+            }
+        }
+        self.do_later();
+    }
+
+    fn do_later(&mut self) {
+        // Rounds, as a handler may ask for more (at most a few, against loops).
+        for _ in 0..8 {
+            let later: Vec<Later> = std::mem::take(&mut *self.later.borrow_mut());
+            if later.is_empty() {
+                return;
+            }
+            for l in later {
+                match l {
+                    Later::Local(name, args) => self.fire_all(&name, &args),
+                    Later::Execute(line) => {
+                        let said = self.console(&line);
+                        if !said.is_empty() {
+                            self.say(said);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn fire_all(&self, event: &str, args: &[Json]) {
+        for (name, r) in &self.running {
+            for e in r.vm.fire(event, args) {
+                (self.log)(format!("[{name}] error: {e}"));
+            }
+        }
+    }
+
+    /// Runs command line `line` for `source` (0: the console).
+    fn command(&self, source: u32, line: &str) -> Result<(), String> {
+        let line = line.trim().trim_start_matches('/');
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { return Ok(()) };
+        let args: Vec<String> = words.map(str::to_owned).collect();
+        let name = name.to_lowercase();
+        for (rname, r) in &self.running {
+            let Some(info) = r.vm.command_info(&name) else { continue };
+            if info.restricted && source != 0 && !self.is_admin(source) {
+                return Err(format!("/{name}: only an admin may"));
+            }
+            return match r.vm.command(&name, source, &args, line) {
+                Some(Err(e)) => {
+                    (self.log)(format!("[{rname}] error in /{name}: {e}"));
+                    Err(format!("/{name} failed"))
+                }
+                _ => Ok(()),
+            };
+        }
+        Err(format!("unknown command /{name}"))
+    }
+
+    fn is_admin(&self, id: u32) -> bool {
+        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key))
+    }
+
+    /// A console line: the resources' own commands, else a resource's.
+    fn console(&mut self, line: &str) -> String {
+        let (word, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(w, r)| (w, r.trim()));
+        match word {
+            "resources" => {
+                let found = self.found();
+                let lines: Vec<String> = found
+                    .iter()
+                    .map(|(name, auto)| match self.running.get(name) {
+                        Some(r) => format!(
+                            "  {name} {}: running{}, {} KiB{}",
+                            r.manifest.version,
+                            if r.has_client { ", sent to players" } else { "" },
+                            r.vm.memory() / 1024,
+                            if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) }
+                        ),
+                        None => format!("  {name}: stopped{}", if *auto { "" } else { " (autostart off)" }),
+                    })
+                    .collect();
+                format!("{} resources in {}\n{}", found.len(), self.dir.display(), lines.join("\n"))
+            }
+            "start" | "ensure" if !rest.is_empty() => {
+                if self.running.contains_key(rest) && word == "start" {
+                    return format!("{rest} is running (restart {rest} loads it again)");
+                }
+                self.start(rest)
+            }
+            "restart" if !rest.is_empty() => self.start(rest),
+            "stop" if !rest.is_empty() => self.stop(rest),
+            "refresh" => {
+                let found = self.found();
+                format!("{} resources: {}", found.len(), found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))
+            }
+            _ => match self.command(0, line) {
+                Ok(()) => String::new(),
+                Err(e) => e,
+            },
+        }
+    }
+
+    fn stop(&mut self, name: &str) -> String {
+        match self.running.remove(name) {
+            Some(r) => {
+                r.vm.fire("resource_stopping", &[]);
+                if r.has_client {
+                    self.handle.stop_resource(name);
+                }
+                self.refresh_commands();
+                format!("{name} stopped")
+            }
+            None => format!("{name} is not running"),
+        }
+    }
+
+    /// Loads resource `name` (again, if running).
+    fn start(&mut self, name: &str) -> String {
+        if !good_name(name) {
+            return format!("`{name}` is no resource name (letters, digits, - and _)");
+        }
+        let dir = self.dir.join(name);
+        let loaded = (|| -> Result<Running, String> {
+            let text = std::fs::read_to_string(dir.join("resource.toml")).map_err(|e| format!("resource.toml: {e}"))?;
+            let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("resource.toml: {e}"))?;
+            // The client's files, checked before anything runs.
+            let mut files = BTreeMap::new();
+            for path in manifest.client_scripts.iter().chain(&manifest.files) {
+                files.insert(path.clone(), read(&dir, path)?);
+            }
+            let bundle = Bundle::new(name, manifest.client_scripts.clone(), files);
+            if bundle.size() > larp_net::proto::MAX_BUNDLE {
+                return Err(format!("its client files come to {} KiB, more than {} KiB", bundle.size() / 1024, larp_net::proto::MAX_BUNDLE / 1024));
+            }
+            let log = self.log.clone();
+            let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
+            self.api(&vm)?;
+            for path in &manifest.server_scripts {
+                vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
+            }
+            let has_client = !manifest.client_scripts.is_empty();
+            if has_client {
+                self.handle.start_resource(bundle);
+            }
+            Ok(Running { vm, manifest, has_client })
+        })();
+        match loaded {
+            Ok(r) => {
+                let again = self.running.contains_key(name);
+                let had_client = self.running.get(name).is_some_and(|o| o.has_client);
+                if let Some(old) = self.running.remove(name) {
+                    old.vm.fire("resource_stopping", &[]);
+                }
+                if had_client && !r.has_client {
+                    self.handle.stop_resource(name);
+                }
+                let what = format!(
+                    "{name} {}{}: {} server, {} client scripts",
+                    r.manifest.version,
+                    if again { " restarted" } else { " started" },
+                    r.manifest.server_scripts.len(),
+                    r.manifest.client_scripts.len()
+                );
+                self.running.insert(name.to_owned(), r);
+                self.refresh_commands();
+                let r = &self.running[name];
+                // Players already in, for a resource that greets them.
+                for e in r.vm.fire("resource_started", &[Json::from(name)]) {
+                    (self.log)(format!("[{name}] error: {e}"));
+                }
+                what
+            }
+            Err(e) => format!("{name} not started: {e}"),
+        }
+    }
+
+    fn refresh_commands(&self) {
+        let mut all = Vec::new();
+        for (rname, r) in &self.running {
+            for c in r.vm.commands() {
+                all.push((c.name, c.help, c.restricted, rname.clone()));
+            }
+        }
+        *self.commands.borrow_mut() = all;
+    }
+
+    /// The server's functions for a resource's scripts.
+    fn api(&self, vm: &Vm) -> Result<(), String> {
+        let h = self.handle.clone();
+        vm.function("net", "emit", move |lua, (target, name, args): (i64, String, Variadic<Value>)| {
+            let to = if target < 0 { Target::All } else { Target::Player(target as u32) };
+            h.emit(to, &name, to_json(lua, args)?);
+            Ok(())
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "players", move |lua, ()| {
+            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos))).collect();
+            sixm_script::to_lua(lua, &Json::Array(list))
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "player", move |lua, id: u32| match h.player(id) {
+            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos)),
+            None => Ok(Value::Nil),
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "notice", move |_, (id, text): (u32, String)| {
+            h.notice(id, &text);
+            Ok(())
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "kick", move |_, (id, reason): (u32, Option<String>)| Ok(h.kick(id, reason.as_deref().unwrap_or("kicked"))))?;
+        let (h, admins) = (self.handle.clone(), self.admins.clone());
+        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
+        let commands = self.commands.clone();
+        vm.function("", "commands", move |lua: &Lua, ()| {
+            let list: Vec<Json> = commands
+                .borrow()
+                .iter()
+                .map(|(name, help, restricted, resource)| serde_json::json!({"name": name, "help": help, "restricted": restricted, "resource": resource}))
+                .collect();
+            sixm_script::to_lua(lua, &Json::Array(list))
+        })?;
+        let later = self.later.clone();
+        vm.function("", "execute", move |_, line: String| {
+            later.borrow_mut().push(Later::Execute(line));
+            Ok(())
+        })?;
+        let later = self.later.clone();
+        vm.function("", "emit", move |lua, (name, args): (String, Variadic<Value>)| {
+            later.borrow_mut().push(Later::Local(name, to_json(lua, args)?));
+            Ok(())
+        })?;
+        vm.set("SERVER", true)?;
+        Ok(())
+    }
+}
+
+/// A player as scripts see them.
+fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>) -> Json {
+    let mut j = serde_json::json!({"id": p.id, "name": p.name, "key": p.key});
+    if let Some([x, y, z]) = pos {
+        j["pos"] = serde_json::json!({"x": x, "y": y, "z": z});
+    }
+    j
+}
+
+#[cfg(test)]
+mod tests;

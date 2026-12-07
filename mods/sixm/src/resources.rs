@@ -1,0 +1,644 @@
+//! The server's resources in the game: the client scripts a server sends
+//! (its chat box and whatever else it makes), run here in `sixm-script`'s
+//! sandbox, one VM each.
+//!
+//! At the welcome the server names its resources with their hashes; a
+//! resource cached here (`resources/<hash>.json` in the mod's data folder,
+//! checked against its hash) runs from the cache, else it is fetched. A
+//! restart on the server sends new files at once; leaving the server stops
+//! them all.
+//!
+//! Client scripts have the common functions (`sixm_script`) and these
+//! (`docs/resources.md` in sixm-server has them all):
+//! - `net.emit(name, ...)`: to the server's scripts;
+//! - `execute(line)`: a command line: a client command (`register_command`
+//!   in a client script) runs here, any other goes to the server;
+//! - `ui.show(surface, columns, rows)`, `ui.hide(surface)`,
+//!   `ui.notify(text, ms)`: panels on "left" (a fifth of the way down) or
+//!   "hud" (top right); a row is `{band = "plain"|"title"|"selected"|
+//!   "rule"|"head", spans = {{col, text, color}}}`, a colour `{r, g, b}`
+//!   or "text", "heading", "dim", "value", "good", "warn", "accent";
+//! - `input.capture(on)` (the game gets no keys), `input.text(on)` (keys
+//!   type), `input.typed()` (what was typed since: text, "\r" Enter, "\b"
+//!   Backspace, "\27" Escape), `input.pressed(key)`, `input.down(key)`
+//!   (keys: a letter or digit, "enter", "escape", "tab", "space",
+//!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
+//!   "home", "end", "slash", "f1".."f12");
+//! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
+//! - `files.read(path)`: a file the resource sent;
+//! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
+//!   `server_notice(text)`, `resource_started(name)`.
+//!
+//! What scripts can't do: run sixm's own commands (join, name, spawn...),
+//! touch files, the network or the game beyond this. While sixm's console
+//! (F8) is open, they get no keys.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use larp_mod_api::{Band, Mod, Panel, Surface, Tone, game, vk};
+use larp_net::{Bundle, Client, Event, ResourceRef, View};
+use mlua::{Lua, Table, Value, Variadic};
+use sixm_script::{Json, Limits, Vm, to_json, to_lua};
+
+use crate::console;
+
+/// What a resource's functions share with the runtime (not the VMs).
+#[derive(Default)]
+struct Shared {
+    /// This tick's typed text, for the resource that wants text.
+    typed: String,
+    /// Resources holding the keys, and wanting text.
+    capture: BTreeSet<String>,
+    text: BTreeSet<String>,
+    /// Which resource each surface shows.
+    surfaces: BTreeMap<u32, String>,
+    /// What to send once the calls are done (the network's lock is not to be
+    /// taken inside them).
+    out: Vec<Out>,
+    view: Option<View>,
+    me: Option<(u32, String)>,
+}
+
+enum Out {
+    Emit(String, Vec<Json>),
+    /// A command line no client resource took.
+    Command(String),
+    /// A command line, to run once the calls are done.
+    Execute(String),
+}
+
+struct Running {
+    vm: Vm,
+    hash: String,
+}
+
+#[derive(Default)]
+struct Runtime {
+    running: BTreeMap<String, Running>,
+    /// Resources asked for: name -> the hash expected.
+    wanted: BTreeMap<String, String>,
+    /// The network's events for resources, until the next tick.
+    queue: Vec<Event>,
+    shared: Rc<RefCell<Shared>>,
+    /// Whether sixm holds the keys / wants text (for the console or a resource).
+    capturing: bool,
+    texting: bool,
+    /// Frames the keys have waited to go back to the game for a key to be up.
+    releasing: u32,
+}
+
+/// The runtime, behind a lock: larp calls a mod's ticks from whichever
+/// thread runs the title's script update, and its commands from another, so
+/// a thread's own copy would be a different, empty runtime each time.
+static RT: std::sync::LazyLock<std::sync::Mutex<Held>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Held(Runtime::default())));
+
+/// The runtime as kept in [`RT`].
+struct Held(Runtime);
+
+// SAFETY: the Lua states and the `Rc`s shared with their functions are only
+// ever touched with RT's lock held (every way in is `with_rt`), so no two
+// threads touch them at once; Luau has no tie to the thread that made it.
+unsafe impl Send for Held {}
+
+fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
+    f(&mut RT.lock().unwrap_or_else(|e| e.into_inner()).0)
+}
+
+/// A network event for the resources (from `net`'s tick, which holds the
+/// connection's lock: they run at [`tick`]).
+pub fn queue(e: &Event) {
+    if matches!(
+        e,
+        Event::Connected { .. }
+            | Event::Disconnected(_)
+            | Event::Refused(_)
+            | Event::Resources(_)
+            | Event::Started(_)
+            | Event::Stopped(_)
+            | Event::Bundle(_)
+            | Event::Script { .. }
+            | Event::Notice(_)
+            | Event::Joined(_)
+            | Event::Left(_)
+    ) {
+        with_rt(|rt| rt.queue.push(e.clone()));
+    }
+}
+
+fn cache_path(m: &Mod, hash: &str) -> std::path::PathBuf {
+    m.data_dir().join("resources").join(format!("{hash}.json"))
+}
+
+fn cached(m: &Mod, r: &ResourceRef) -> Option<Bundle> {
+    if r.hash.len() != 64 || !r.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(cache_path(m, &r.hash)).ok()?;
+    let b: Bundle = serde_json::from_str(&text).ok()?;
+    (b.name == r.name && b.hash == r.hash && b.is_whole()).then_some(b)
+}
+
+fn keep(m: &Mod, b: &Bundle) {
+    let path = cache_path(m, &b.hash);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string(b) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn say(m: &Mod, text: &str, tone: Tone) {
+    m.log(&format!("resources: {text}"));
+    console::line(m, text, tone);
+}
+
+/// Once a tick, after the network's: takes the queued events, the keys and
+/// the typed text, runs the scripts, sends what they asked to.
+pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
+    with_rt(|rt| {
+        {
+            let mut s = rt.shared.borrow_mut();
+            s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
+            s.view = view;
+        }
+        for e in std::mem::take(&mut rt.queue) {
+            rt.event(m, client, e);
+        }
+        // No connection (disconnected, joining another): nothing of the last
+        // server's runs.
+        if client.is_none() && !rt.running.is_empty() {
+            let names: Vec<String> = rt.running.keys().cloned().collect();
+            for n in names {
+                rt.stop(m, &n);
+            }
+            rt.wanted.clear();
+        }
+        rt.input(m);
+        let names: Vec<String> = rt.running.keys().cloned().collect();
+        for name in names {
+            let Some(r) = rt.running.get(&name) else { continue };
+            let mut errors = r.vm.fire("tick", &[]);
+            errors.extend(r.vm.tick());
+            for e in errors {
+                say(m, &format!("[{name}] {e}"), Tone::Warn);
+            }
+        }
+        rt.flush(m, client);
+    });
+}
+
+/// Runs a command line as a resource's `execute` would (`mod sixm execute`).
+pub fn execute_line(line: &str) {
+    with_rt(|rt| rt.shared.borrow_mut().out.push(Out::Execute(line.to_owned())));
+}
+
+/// Stops every resource (leaving a server, sixm unloading).
+pub fn stop_all(m: &Mod) {
+    with_rt(|rt| {
+        let names: Vec<String> = rt.running.keys().cloned().collect();
+        for n in names {
+            rt.stop(m, &n);
+        }
+        rt.wanted.clear();
+        rt.queue.clear();
+        rt.input(m);
+        // Nothing is left to hand the keys back later: now, held or not.
+        if rt.capturing {
+            m.capture_input(false);
+            rt.capturing = false;
+        }
+    });
+}
+
+/// What runs, for `mod sixm resources`.
+pub fn report() -> String {
+    with_rt(|rt| {
+        let mut lines: Vec<String> =
+            rt.running.iter().map(|(n, r)| format!("  {n} ({}): running, {} KiB", &r.hash[..8], r.vm.memory() / 1024)).collect();
+        lines.extend(rt.wanted.keys().map(|n| format!("  {n}: coming")));
+        format!("{} resources from the server\n{}", rt.running.len(), lines.join("\n"))
+    })
+}
+
+/// Whether any key of the keyboard is down (mouse buttons aside).
+fn any_key_down(m: &Mod) -> bool {
+    (0x08..=0xFE).any(|k| m.key_down(k))
+}
+
+/// A key's name as its virtual key.
+fn key(name: &str) -> Option<u32> {
+    let n = name.to_ascii_lowercase();
+    Some(match n.as_str() {
+        "enter" | "return" => vk::ENTER,
+        "escape" | "esc" => vk::ESCAPE,
+        "tab" => vk::TAB,
+        "space" => vk::SPACE,
+        "backspace" => vk::BACK,
+        "up" => vk::UP,
+        "down" => vk::DOWN,
+        "left" => vk::LEFT,
+        "right" => vk::RIGHT,
+        "pageup" => vk::PAGE_UP,
+        "pagedown" => vk::PAGE_DOWN,
+        "home" => vk::HOME,
+        "end" => vk::END,
+        "shift" => vk::SHIFT,
+        "ctrl" => vk::CTRL,
+        "slash" | "/" => 0xBF,
+        _ if n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()) => vk::key(n.chars().next()?),
+        _ if n.starts_with('f') => {
+            let f: u32 = n[1..].parse().ok()?;
+            if (1..=12).contains(&f) { vk::F1 + f - 1 } else { return None }
+        }
+        _ => return None,
+    })
+}
+
+fn tone(v: &Value) -> Tone {
+    match v {
+        Value::String(s) => match s.to_str().map(|s| s.to_owned()).unwrap_or_default().as_str() {
+            "heading" => Tone::Heading,
+            "dim" => Tone::Dim,
+            "value" => Tone::Value,
+            "good" => Tone::Good,
+            "warn" => Tone::Warn,
+            "accent" => Tone::Accent,
+            "red" => Tone::RED,
+            _ => Tone::Text,
+        },
+        Value::Table(t) => {
+            let c = |i: usize| t.raw_get::<f64>(i).unwrap_or(255.0).clamp(0.0, 255.0) as u8;
+            Tone::Rgb(c(1), c(2), c(3))
+        }
+        _ => Tone::Text,
+    }
+}
+
+fn surface(name: &str) -> mlua::Result<Surface> {
+    match name {
+        "left" | "menu" => Ok(Surface::Menu),
+        "hud" | "right" => Ok(Surface::Hud),
+        _ => Err(mlua::Error::runtime(format!("no surface `{name}` (left or hud)"))),
+    }
+}
+
+/// A script's rows as a panel.
+fn panel(columns: u16, rows: Table) -> mlua::Result<Panel> {
+    let mut p = Panel::new(columns.clamp(4, 120));
+    for row in rows.sequence_values::<Table>().take(40) {
+        let row = row?;
+        let band = match row.raw_get::<Option<String>>("band")?.as_deref() {
+            Some("title") => Band::Title,
+            Some("selected") => Band::Selected,
+            Some("rule") => Band::Rule,
+            Some("head") => Band::Head,
+            _ => Band::Plain,
+        };
+        let mut spans = Vec::new();
+        if let Some(list) = row.raw_get::<Option<Table>>("spans")? {
+            for span in list.sequence_values::<Table>().take(32) {
+                let span = span?;
+                let col: u16 = span.raw_get::<Option<f64>>(1)?.unwrap_or(0.0).clamp(0.0, 200.0) as u16;
+                let text: String = span.raw_get::<Option<String>>(2)?.unwrap_or_default().chars().take(200).collect();
+                spans.push((col, text, tone(&span.raw_get::<Value>(3)?)));
+            }
+        }
+        p.row(band, spans);
+    }
+    Ok(p)
+}
+
+impl Runtime {
+    fn event(&mut self, m: &Mod, client: Option<&Client>, e: Event) {
+        match e {
+            Event::Disconnected(_) | Event::Refused(_) => {
+                // An ended connection ends its resources.
+                let names: Vec<String> = self.running.keys().cloned().collect();
+                for n in names {
+                    self.stop(m, &n);
+                }
+                self.wanted.clear();
+            }
+            // A welcome names every resource that runs; it comes before the
+            // client's Connected, so that one changes nothing here.
+            Event::Resources(list) => {
+                let names: Vec<String> =
+                    self.running.keys().filter(|n| !list.iter().any(|r| &r.name == *n)).cloned().collect();
+                for n in names {
+                    self.stop(m, &n);
+                }
+                self.wanted.clear();
+                for r in list {
+                    self.want(m, client, r);
+                }
+            }
+            Event::Started(r) => self.want(m, client, r),
+            Event::Stopped(name) => {
+                self.wanted.remove(&name);
+                self.stop(m, &name);
+            }
+            Event::Bundle(b) => {
+                if self.wanted.get(&b.name) != Some(&b.hash) {
+                    m.log(&format!("resources: {} came unasked (or changed since); dropped", b.name));
+                    return;
+                }
+                if !b.is_whole() {
+                    say(m, &format!("resource {}: its files don't match their hash; not run", b.name), Tone::Warn);
+                    return;
+                }
+                self.wanted.remove(&b.name);
+                keep(m, &b);
+                self.start(m, b);
+            }
+            Event::Script { name, args } => {
+                for (rname, r) in &self.running {
+                    if r.vm.listens(&name) {
+                        for e in r.vm.fire_net(&name, None, &args) {
+                            say(m, &format!("[{rname}] {e}"), Tone::Warn);
+                        }
+                    }
+                }
+            }
+            Event::Notice(text) => {
+                say(m, &format!("server: {text}"), Tone::Warn);
+                self.fire_all(m, "server_notice", &[Json::from(text)]);
+            }
+            Event::Joined(p) => self.fire_all(m, "player_joined", &[serde_json::json!({"id": p.id, "name": p.name})]),
+            Event::Left(id) => {
+                let name = self.shared.borrow().view.as_ref().and_then(|v| v.players.get(&id).map(|p| p.name.clone()));
+                self.fire_all(m, "player_left", &[serde_json::json!({"id": id, "name": name})]);
+            }
+            _ => {}
+        }
+    }
+
+    fn fire_all(&self, m: &Mod, event: &str, args: &[Json]) {
+        for (name, r) in &self.running {
+            for e in r.vm.fire(event, args) {
+                say(m, &format!("[{name}] {e}"), Tone::Warn);
+            }
+        }
+    }
+
+    /// Runs resource `r` from the cache, or asks for it.
+    fn want(&mut self, m: &Mod, client: Option<&Client>, r: ResourceRef) {
+        if self.running.get(&r.name).is_some_and(|x| x.hash == r.hash) {
+            return;
+        }
+        match cached(m, &r) {
+            Some(b) => self.start(m, b),
+            None => {
+                self.wanted.insert(r.name.clone(), r.hash.clone());
+                if let Some(c) = client {
+                    c.fetch(&r.name);
+                }
+            }
+        }
+    }
+
+    fn stop(&mut self, m: &Mod, name: &str) {
+        let Some(r) = self.running.remove(name) else { return };
+        for e in r.vm.fire("resource_stopping", &[]) {
+            say(m, &format!("[{name}] {e}"), Tone::Warn);
+        }
+        let mut s = self.shared.borrow_mut();
+        s.capture.remove(name);
+        s.text.remove(name);
+        let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
+        for k in shown {
+            s.surfaces.remove(&k);
+            m.hide_panel(if k == 0 { Surface::Menu } else { Surface::Hud });
+        }
+        drop(s);
+        say(m, &format!("resource {name} stopped"), Tone::Dim);
+    }
+
+    fn start(&mut self, m: &Mod, b: Bundle) {
+        let name = b.name.clone();
+        self.stop(m, &name);
+        let made = (|| -> Result<Vm, String> {
+            let log_m = m.clone();
+            let vm = Vm::new(&name, Limits::CLIENT, move |l| {
+                log_m.log(&l);
+                console::line(&log_m, &l, Tone::Text);
+            })?;
+            self.api(m, &vm, &b)?;
+            for path in &b.scripts {
+                let source = b.files.get(path).ok_or_else(|| format!("{path}: not sent"))?;
+                vm.load(path, source).map_err(|e| format!("{path}: {e}"))?;
+            }
+            Ok(vm)
+        })();
+        match made {
+            Ok(vm) => {
+                for e in vm.fire("resource_started", &[Json::from(name.clone())]) {
+                    say(m, &format!("[{name}] {e}"), Tone::Warn);
+                }
+                say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
+                self.running.insert(name, Running { vm, hash: b.hash });
+            }
+            Err(e) => say(m, &format!("resource {name} not run: {e}"), Tone::Warn),
+        }
+    }
+
+    /// Sets sixm's hold on the keys and typed text from the console and the
+    /// resources; hands the typed text out.
+    fn input(&mut self, m: &Mod) {
+        let console_open = console::is_open();
+        let (capture, text) = {
+            let s = self.shared.borrow();
+            (console_open || !s.capture.is_empty(), console_open || !s.text.is_empty())
+        };
+        // The hold ends only once every key is up: the Enter or Esc that
+        // closed a box is still down that frame, and the title would take
+        // it as a press of its own (Esc opens the pause menu).
+        // (At most about two seconds, should a key read as stuck down.)
+        if capture != self.capturing {
+            self.releasing = if capture { 0 } else { self.releasing + 1 };
+            if capture || self.releasing > 120 || !any_key_down(m) {
+                m.capture_input(capture);
+                self.capturing = capture;
+                self.releasing = 0;
+            }
+        } else {
+            self.releasing = 0;
+        }
+        if text != self.texting {
+            m.want_text(text);
+            self.texting = text;
+        }
+        let typed: String = if text { m.typed().into_iter().collect() } else { String::new() };
+        if console_open {
+            console::typed(m, &typed);
+            self.shared.borrow_mut().typed.clear();
+        } else {
+            self.shared.borrow_mut().typed.push_str(&typed);
+        }
+    }
+
+    /// Sends what the scripts asked to, and runs their command lines.
+    fn flush(&mut self, m: &Mod, client: Option<&Client>) {
+        for _ in 0..4 {
+            let out: Vec<Out> = std::mem::take(&mut self.shared.borrow_mut().out);
+            if out.is_empty() {
+                break;
+            }
+            for o in out {
+                match o {
+                    Out::Emit(name, args) => {
+                        if let Some(c) = client {
+                            c.emit(&name, args);
+                        }
+                    }
+                    Out::Command(line) => match client {
+                        Some(c) => c.command(&line),
+                        None => say(m, "not connected", Tone::Warn),
+                    },
+                    Out::Execute(line) => self.execute(m, &line),
+                }
+            }
+        }
+    }
+
+    /// A command line: a client resource's command, else the server's.
+    fn execute(&self, m: &Mod, line: &str) {
+        let line = line.trim().trim_start_matches('/');
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { return };
+        let args: Vec<String> = words.map(str::to_owned).collect();
+        let me = self.shared.borrow().me.as_ref().map_or(0, |(id, _)| *id);
+        for (rname, r) in &self.running {
+            match r.vm.command(name, me, &args, line) {
+                None => continue,
+                Some(Err(e)) => say(m, &format!("[{rname}] /{name}: {e}"), Tone::Warn),
+                Some(Ok(())) => {}
+            }
+            return;
+        }
+        self.shared.borrow_mut().out.push(Out::Command(line.to_owned()));
+    }
+
+    /// The game's functions for a resource's scripts.
+    fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
+        let name = b.name.clone();
+        let shared = self.shared.clone();
+        vm.function("net", "emit", move |lua, (event, args): (String, Variadic<Value>)| {
+            shared.borrow_mut().out.push(Out::Emit(event, to_json(lua, args)?));
+            Ok(())
+        })?;
+        let shared = self.shared.clone();
+        vm.function("", "execute", move |_, line: String| {
+            shared.borrow_mut().out.push(Out::Execute(line));
+            Ok(())
+        })?;
+
+        let (shared, mm, owner) = (self.shared.clone(), m.clone(), name.clone());
+        vm.function("ui", "show", move |_, (surf, columns, rows): (String, u16, Table)| {
+            let s = surface(&surf)?;
+            let k = s as u32;
+            // The console has the top right while it is open.
+            if s == Surface::Hud && console::is_open() {
+                return Ok(false);
+            }
+            let p = panel(columns, rows)?;
+            shared.borrow_mut().surfaces.insert(k, owner.clone());
+            Ok(mm.show_panel(s, &p))
+        })?;
+        let (shared, mm, owner) = (self.shared.clone(), m.clone(), name.clone());
+        vm.function("ui", "hide", move |_, surf: String| {
+            let s = surface(&surf)?;
+            let mut sh = shared.borrow_mut();
+            if sh.surfaces.get(&(s as u32)) == Some(&owner) {
+                sh.surfaces.remove(&(s as u32));
+                if !(s == Surface::Hud && console::is_open()) {
+                    mm.hide_panel(s);
+                }
+            }
+            Ok(())
+        })?;
+        let mm = m.clone();
+        vm.function("ui", "notify", move |_, (text, ms): (String, Option<u32>)| {
+            mm.notify(&text.chars().take(300).collect::<String>(), ms.unwrap_or(4000).clamp(500, 15_000));
+            Ok(())
+        })?;
+
+        let (shared, owner) = (self.shared.clone(), name.clone());
+        vm.function("input", "capture", move |_, on: bool| {
+            let mut s = shared.borrow_mut();
+            if on { s.capture.insert(owner.clone()) } else { s.capture.remove(&owner) };
+            Ok(())
+        })?;
+        let (shared, owner) = (self.shared.clone(), name.clone());
+        vm.function("input", "text", move |_, on: bool| {
+            let mut s = shared.borrow_mut();
+            if on {
+                s.text.insert(owner.clone());
+            } else {
+                s.text.remove(&owner);
+            }
+            Ok(())
+        })?;
+        let (shared, owner) = (self.shared.clone(), name.clone());
+        vm.function("input", "typed", move |_, ()| {
+            let mut s = shared.borrow_mut();
+            // The text goes to a resource that asked for it, once.
+            if !s.text.contains(&owner) {
+                return Ok(String::new());
+            }
+            Ok(std::mem::take(&mut s.typed))
+        })?;
+        let mm = m.clone();
+        vm.function("input", "pressed", move |_, k: String| {
+            let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
+            Ok(!console::is_open() && mm.key_pressed(vk))
+        })?;
+        let mm = m.clone();
+        vm.function("input", "down", move |_, k: String| {
+            let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
+            Ok(!console::is_open() && mm.key_down(vk))
+        })?;
+
+        let shared = self.shared.clone();
+        vm.function("", "me", move |lua, ()| match &shared.borrow().me {
+            Some((id, name)) => to_lua(lua, &serde_json::json!({"id": id, "name": name})),
+            None => Ok(Value::Nil),
+        })?;
+        let shared = self.shared.clone();
+        vm.function("", "players", move |lua, ()| {
+            let s = shared.borrow();
+            let mut list: Vec<Json> = Vec::new();
+            if let Some((id, name)) = &s.me {
+                list.push(serde_json::json!({"id": id, "name": name}));
+            }
+            if let Some(v) = &s.view {
+                list.extend(v.players.values().map(|p| serde_json::json!({"id": p.id, "name": p.name})));
+            }
+            to_lua(lua, &Json::Array(list))
+        })?;
+        let (shared, mm) = (self.shared.clone(), m.clone());
+        vm.function("", "player", move |lua: &Lua, id: u32| {
+            let s = shared.borrow();
+            let pos = |p: [f32; 3]| serde_json::json!({"x": p[0], "y": p[1], "z": p[2]});
+            let j = match &s.me {
+                Some((me, name)) if *me == id => {
+                    let at = game::player_ped(&mm).and_then(|ped| game::coords(&mm, ped)).map(|v| pos([v.x, v.y, v.z]));
+                    Some(serde_json::json!({"id": id, "name": name, "pos": at}))
+                }
+                _ => s.view.as_ref().and_then(|v| {
+                    v.players.get(&id).map(|p| serde_json::json!({"id": id, "name": p.name, "pos": v.states.get(&id).map(|(st, _)| pos(st.pos))}))
+                }),
+            };
+            match j {
+                Some(j) => to_lua(lua, &j),
+                None => Ok(Value::Nil),
+            }
+        })?;
+        let files = b.files.clone();
+        vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
+        vm.set("CLIENT", true)?;
+        Ok(())
+    }
+}

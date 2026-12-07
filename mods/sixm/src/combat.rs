@@ -1,0 +1,324 @@
+//! Phase 3: fights and the shared world, on the game's side.
+//!
+//! - **Hits.** Each game owns its player's ped, so damage is applied where
+//!   the victim plays. Puppets carry a buffer of health ([`PUPPET_HEALTH`])
+//!   that is topped up every tick; health the player takes off a puppet
+//!   goes to its player as a hit ([`crate::puppets`] counts it), and a hit
+//!   that comes in is taken off our own ped with `APPLY_DAMAGE_TO_PED`.
+//! - **Deaths.** When our ped dies we say so, with whoever hit us last (in
+//!   the last [`KILL_WINDOW`]) as the killer, and our state carries
+//!   `flags::DEAD`: puppets of us die too. [`RESPAWN_AFTER`] later we
+//!   come back with `NETWORK_RESURRECT_LOCAL_PLAYER` where we died (or at
+//!   `mod sixm spawnpoint`), unless the game brought us back itself.
+//! - **Swings.** When our player starts a melee attack we say so, with the
+//!   player whose puppet it is aimed at; every other game has our puppet
+//!   attack the same way (`TASK_MELEE`), so it fights back when we do. The
+//!   game's AI does no melee damage while connected: only hits players
+//!   land count.
+//! - **The world.** The server's clock, weather and ambient setting are
+//!   kept in this game: the game's clock is stopped and set to the server's
+//!   every second, the weather is set when it changes, and with ambient off
+//!   the game's people and traffic are cleared every frame.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use larp_mod_api::{Mod, Vector3, game};
+use larp_net::{Client, Event, View, World};
+
+use crate::{puppets, world};
+
+/// The health a puppet is topped up to (the game caps it lower: what it
+/// takes is read back): what the player takes off between two ticks is a
+/// hit; its player's death kills it.
+pub const PUPPET_HEALTH: i32 = 10_000;
+/// A hit this long before our death makes its player the killer.
+pub const KILL_WINDOW: Duration = Duration::from_secs(10);
+pub const RESPAWN_AFTER: Duration = Duration::from_secs(5);
+const CLOCK_SET_EVERY: Duration = Duration::from_secs(1);
+
+struct Combat {
+    /// Who hit us last, with what, when.
+    last_hit: Option<(u32, u64, Instant)>,
+    /// Dead since; whether the server was told.
+    dead: Option<Instant>,
+    /// Where we died, to come back there.
+    died_at: Option<(Vector3, f32)>,
+    spawn_point: Option<(Vector3, f32)>,
+    /// The world as last applied here.
+    applied: Option<World>,
+    clock_checked: Option<Instant>,
+    clock_logged: Option<Instant>,
+    /// Counts since the connection, for `mod sixm fights`.
+    hits_given: u32,
+    damage_given: i32,
+    hits_taken: u32,
+    damage_taken: i32,
+    deaths: u32,
+    kills: u32,
+    /// Whether our player was in a melee action last tick, and swings
+    /// thrown and replayed (sent by others) since the connection.
+    in_melee: bool,
+    swings_thrown: u32,
+    swings_replayed: u32,
+    swings_missed: u32,
+    /// When the AI's melee damage was last set to none.
+    ai_damage_off_at: Option<Instant>,
+}
+
+static COMBAT: Mutex<Combat> = Mutex::new(Combat {
+    last_hit: None,
+    dead: None,
+    died_at: None,
+    spawn_point: None,
+    applied: None,
+    clock_checked: None,
+    clock_logged: None,
+    hits_given: 0,
+    damage_given: 0,
+    hits_taken: 0,
+    damage_taken: 0,
+    deaths: 0,
+    kills: 0,
+    in_melee: false,
+    swings_thrown: 0,
+    swings_replayed: 0,
+    swings_missed: 0,
+    ai_damage_off_at: None,
+});
+
+fn combat() -> std::sync::MutexGuard<'static, Combat> {
+    COMBAT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether we are dead now (our state's [`flags::DEAD`]).
+pub fn dead() -> bool {
+    combat().dead.is_some()
+}
+
+/// A new connection: the world is applied afresh.
+pub fn reset() {
+    let mut c = combat();
+    c.applied = None;
+    c.clock_checked = None;
+    c.last_hit = None;
+    c.in_melee = false;
+    c.ai_damage_off_at = None;
+}
+
+/// Disconnected: the game's AI does melee damage again.
+pub fn disconnected(m: &Mod) {
+    world::ai_melee_damage(m, None);
+    if let Some(player) = game::player_ped(m) {
+        world::puppets_can_hurt(m, player, true);
+    }
+    combat().ai_damage_off_at = None;
+}
+
+pub fn set_spawn_point(m: &Mod, what: &str) -> Result<String, String> {
+    let mut c = combat();
+    if what == "clear" {
+        c.spawn_point = None;
+        return Ok("respawning where we die".into());
+    }
+    let player = game::player_ped(m).ok_or("no player")?;
+    let at = game::coords(m, player).ok_or("no position")?;
+    let heading = world::heading(m, player).unwrap_or(0.0);
+    c.spawn_point = Some((at, heading));
+    Ok(format!("respawning at {at} from now on (`spawnpoint clear` undoes it)"))
+}
+
+/// One of the client's events: hits on us, deaths, the world.
+pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
+    let name = |id: u32| {
+        if view.id == Some(id) { "you".to_owned() } else { view.players.get(&id).map_or(format!("#{id}"), |p| p.name.clone()) }
+    };
+    match *e {
+        Event::Hit { from, damage, weapon } => {
+            let Some(player) = game::player_ped(m) else { return };
+            if combat().dead.is_some() {
+                return;
+            }
+            let source = puppets::ped_of(from);
+            world::apply_damage(m, player, damage, source);
+            let mut c = combat();
+            c.last_hit = Some((from, weapon, Instant::now()));
+            c.hits_taken += 1;
+            c.damage_taken += damage;
+            drop(c);
+            m.log(&format!("combat: {} hit us for {damage}; health now {:?}", name(from), game::health(m, player)));
+        }
+        Event::Died { id, killer, .. } => {
+            let line = match killer {
+                Some(k) => {
+                    if Some(k) == view.id {
+                        combat().kills += 1;
+                    }
+                    format!("{} killed {}", name(k), name(id))
+                }
+                None => format!("{} died", name(id)),
+            };
+            m.notify(&line, 4000);
+        }
+        Event::Melee { from, target } => {
+            // Aimed at us: our ped; at someone else: their puppet here.
+            let at = match target {
+                Some(t) if view.id == Some(t) => game::player_ped(m),
+                Some(t) => puppets::ped_of(t),
+                None => None,
+            };
+            let done = puppets::swing(m, from, at);
+            let mut c = combat();
+            match &done {
+                Ok(()) => c.swings_replayed += 1,
+                Err(_) => c.swings_missed += 1,
+            }
+            let n = c.swings_replayed + c.swings_missed;
+            drop(c);
+            if n <= 20 || n % 50 == 0 {
+                m.log(&format!("combat: {} swings at {}: {}", name(from), target.map_or("nobody".to_owned(), name), done.err().unwrap_or_else(|| "replayed".into())));
+            }
+        }
+        Event::World(w) => {
+            m.log(&format!("combat: world {:02}:{:02} weather {:08x} ambient {}", w.hour, w.minute, w.weather, w.ambient));
+        }
+        _ => {}
+    }
+    let _ = client;
+}
+
+/// Every tick while connected: deaths, respawns, the world.
+pub fn tick(m: &Mod, client: &Client, view: &View) {
+    let Some(player) = game::player_ped(m) else { return };
+    let dead_now = world::is_dead(m, player) || game::health(m, player).is_some_and(|h| h <= 0);
+    let mut c = combat();
+    match (c.dead, dead_now) {
+        (None, true) => {
+            let killer = c.last_hit.filter(|(_, _, at)| at.elapsed() <= KILL_WINDOW).map(|(k, w, _)| (k, w));
+            client.died(killer.map(|(k, _)| k), killer.map_or(0, |(_, w)| w));
+            c.dead = Some(Instant::now());
+            c.deaths += 1;
+            c.died_at = game::coords(m, player).map(|at| (at, world::heading(m, player).unwrap_or(0.0)));
+            c.last_hit = None;
+            m.log(&format!("combat: we died (killer {:?})", killer.map(|(k, _)| k)));
+        }
+        (Some(_), false) => {
+            // The game brought us back itself.
+            c.dead = None;
+            client.respawned();
+            m.log("combat: back (the game's own respawn)");
+        }
+        (Some(since), true) if since.elapsed() >= RESPAWN_AFTER => {
+            let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
+            drop(c);
+            let ok = world::resurrect(m, at, heading);
+            if let Some(max) = world::max_health(m, player).filter(|h| *h > 0) {
+                world::set_health(m, player, max);
+            }
+            let back = !world::is_dead(m, player);
+            m.log(&format!("combat: resurrect at {at}: called {ok}, alive {back}"));
+            c = combat();
+            if back {
+                c.dead = None;
+                client.respawned();
+                m.notify("sixm: respawned", 2000);
+            } else {
+                // Try again in a while.
+                c.dead = Some(Instant::now());
+            }
+        }
+        _ => {}
+    }
+    drop(c);
+    swings(m, client, player);
+    apply_world(m, view);
+}
+
+/// Sends our player's swings: the start of each melee action, with the
+/// player whose puppet it is aimed at.
+fn swings(m: &Mod, client: &Client, player: larp_mod_api::Guid) {
+    let now = world::in_melee_action(m, player);
+    let mut c = combat();
+    let started = now && !c.in_melee;
+    c.in_melee = now;
+    if !started || c.dead.is_some() {
+        return;
+    }
+    c.swings_thrown += 1;
+    drop(c);
+    let target = world::melee_target(m, player).and_then(puppets::player_of);
+    client.melee(target);
+}
+
+/// Keeps this game's clock, weather and ambient in step with the server's.
+fn apply_world(m: &Mod, view: &View) {
+    // Not while the game loads (a connection made at the loading screen
+    // waits, as puppets and objects do). Deaths are still watched: a death
+    // may fade the screen out.
+    if !world::screen_faded_in(m) {
+        return;
+    }
+    // Only players' hits do damage while connected (see the module's doc).
+    {
+        let mut c = combat();
+        if c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+            c.ai_damage_off_at = Some(Instant::now());
+            drop(c);
+            world::ai_melee_damage(m, Some(0.0));
+            // Set again each time: a respawn gives a new player ped.
+            if let Some(player) = game::player_ped(m) {
+                world::puppets_can_hurt(m, player, false);
+            }
+        }
+    }
+    let Some(w) = view.world_now() else { return };
+    if !w.ambient {
+        world::no_ambient_this_frame(m);
+    }
+    let mut c = combat();
+    let changed = c.applied.is_none_or(|a| a.weather != w.weather || a.ms_per_minute != w.ms_per_minute);
+    if changed {
+        world::set_weather(m, w.weather);
+        c.applied = Some(w);
+        m.log(&format!("combat: world applied: {:02}:{:02}, weather {:08x}, {} ms a minute", w.hour, w.minute, w.weather, w.ms_per_minute));
+    }
+    // The game's own clock is stopped and set to the server's every second:
+    // the game ignores a minute's length set from here (something of the
+    // title's sets its own, a game minute a real second), but a stopped
+    // clock stays stopped.
+    if changed || c.clock_checked.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+        c.clock_checked = Some(Instant::now());
+        world::stop_clock(m);
+        world::set_clock(m, w.hour, w.minute, w.second);
+        if c.clock_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+            c.clock_logged = Some(Instant::now());
+            let ours = world::clock(m);
+            m.log(&format!("combat: clock {:02}:{:02} (the game reads {ours:?})", w.hour, w.minute));
+        }
+    }
+}
+
+/// Hits our player gave puppets this tick: to their players.
+pub fn hits_given(client: &Client, hits: &[(u32, i32)]) {
+    let mut c = combat();
+    for (target, damage) in hits {
+        client.hit(*target, *damage, 0);
+        c.hits_given += 1;
+        c.damage_given += damage;
+    }
+}
+
+pub fn report(view: Option<&View>) -> String {
+    let c = combat();
+    let state = match c.dead {
+        Some(since) => format!("dead for {:.1} s", since.elapsed().as_secs_f32()),
+        None => "alive".into(),
+    };
+    let world = view.and_then(View::world_now).map_or("no world yet".to_owned(), |w| {
+        format!("server time {:02}:{:02}, weather {:08x}, ambient {}", w.hour, w.minute, w.weather, if w.ambient { "on" } else { "off" })
+    });
+    format!(
+        "{state}; gave {} hits ({} health), took {} hits ({} health); {} deaths, {} kills; swung {} times, {} swings of others replayed ({} not)\n{world}",
+        c.hits_given, c.damage_given, c.hits_taken, c.damage_taken, c.deaths, c.kills, c.swings_thrown, c.swings_replayed, c.swings_missed
+    )
+}

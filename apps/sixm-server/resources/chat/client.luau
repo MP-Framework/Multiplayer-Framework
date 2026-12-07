@@ -1,0 +1,307 @@
+--!strict
+-- The chat box, in every player's game. The server's script decides who
+-- hears what; this shows what it sends (`chat:add`) and sends what is typed.
+--
+-- T opens it (/ opens it with a / typed), Enter sends and closes, Esc
+-- closes, Up/Down go through what was sent, Page Up/Down scroll. Closed, new
+-- lines show for FADE seconds. Text goes to the server as `chat:message`;
+-- a line starting with / runs a command (execute): this resource's own
+-- (/clear, /help), else the server's (/me, /l, /w, /r, /players...).
+
+local COLUMNS = 64
+local KEEP = 200 -- lines kept to scroll back through
+local ROWS_OPEN, ROWS_CLOSED = 12, 6
+local FADE = 12 -- seconds a new line stays while the box is closed
+local MAX_INPUT = 200
+local RECALL = 50
+
+type Piece = { text: string, color: any }
+type Line = { at: number, pieces: { Piece } }
+
+local lines: { Line } = {}
+local open = false
+local typing = "" -- the line being typed
+local sent: { string } = {}
+local recall: number? = nil -- where Up/Down are in `sent`
+local draft = "" -- the line being typed before Up
+local scroll = 0 -- rows scrolled back from the newest
+local suggestions: { { name: string, help: string } } = {}
+local shown = false
+
+local function push(pieces: { Piece })
+	table.insert(lines, { at = now(), pieces = pieces })
+	while #lines > KEEP do
+		table.remove(lines, 1)
+	end
+end
+
+local function system(text: string, color: any?)
+	push({ { text = text, color = color or "dim" } })
+end
+
+net.on("chat:add", function(m)
+	if type(m) ~= "table" or type(m.text) ~= "string" then
+		return
+	end
+	local who = tostring(m.author or "?")
+	local c = m.color or "accent"
+	local kind = m.kind
+	if kind == "say" then
+		push({ { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+	elseif kind == "near" then
+		push({ { text = "(near) ", color = "dim" }, { text = who .. ": ", color = c }, { text = m.text, color = "text" } })
+	elseif kind == "me" then
+		push({ { text = "* " .. who .. " " .. m.text, color = c } })
+	elseif kind == "whisper" then
+		local mine = me()
+		if mine and m.author_id == mine.id then
+			push({ { text = "(to " .. tostring(m.to_name or "?") .. ") " .. m.text, color = "accent" } })
+		else
+			push({ { text = "(from " .. who .. ") " .. m.text, color = "accent" } })
+		end
+	elseif kind == "server" then
+		push({ { text = "server: " .. m.text, color = "warn" } })
+	else
+		system(m.text)
+	end
+end)
+
+net.on("chat:suggestions", function(list)
+	if type(list) == "table" then
+		suggestions = list
+	end
+end)
+
+on("server_notice", function(text)
+	system("server: " .. tostring(text), "warn")
+end)
+
+register_command("clear", function()
+	lines = {}
+end, { help = "empties the chat box" })
+
+register_command("help", function()
+	system("T: chat | Enter: send | Esc: close | Up/Down: what you sent | PgUp/PgDn: scroll")
+	system("/clear | /help")
+	for _, s in suggestions do
+		system("/" .. s.name .. (s.help ~= "" and ("  " .. s.help) or ""))
+	end
+end, { help = "the chat's keys and commands" })
+
+-- The pieces of a line laid out in rows of `width` characters, breaking at
+-- spaces where it can; rows after the first indented by two. Each row is a
+-- list of spans {column, text, color}.
+local function rows(pieces: { Piece }, width: number): { { any } }
+	local cells = {}
+	for _, p in pieces do
+		for _, code in utf8.codes(p.text) do
+			table.insert(cells, { ch = utf8.char(code), color = p.color })
+		end
+	end
+	local out = {}
+	local at, first = 1, true
+	while at <= #cells or first do
+		local indent = if first then 0 else 2
+		local room = math.max(1, width - indent)
+		local stop = math.min(at + room - 1, #cells)
+		if stop < #cells then
+			for i = stop, at + math.floor(room / 3), -1 do
+				if cells[i].ch == " " then
+					stop = i
+					break
+				end
+			end
+		end
+		local spans = {}
+		local last = nil
+		for i = at, stop do
+			local c = cells[i]
+			if last and last[3] == c.color then
+				last[2] ..= c.ch
+			else
+				last = { indent + (i - at), c.ch, c.color }
+				table.insert(spans, last)
+			end
+		end
+		table.insert(out, spans)
+		at = stop + 1
+		while at <= #cells and cells[at].ch == " " do
+			at += 1
+		end
+		first = false
+	end
+	return out
+end
+
+local function open_box(with: string)
+	open = true
+	typing = with
+	recall = nil
+	scroll = 0
+	input.capture(true)
+	input.text(true)
+	local _ = input.typed() -- what was typed before it opened is not for the box
+end
+
+local function close_box()
+	open = false
+	typing = ""
+	recall = nil
+	scroll = 0
+	input.text(false)
+	input.capture(false)
+end
+
+-- The last character of `s` off (UTF-8).
+local function drop_last(s: string): string
+	if s == "" then
+		return s
+	end
+	local last = utf8.offset(s, -1)
+	return if last then s:sub(1, last - 1) else ""
+end
+
+local function send(line: string)
+	line = line:match("^%s*(.-)%s*$") or ""
+	if line == "" then
+		return
+	end
+	if sent[#sent] ~= line then
+		table.insert(sent, line)
+		if #sent > RECALL then
+			table.remove(sent, 1)
+		end
+	end
+	if line:sub(1, 1) == "/" then
+		execute(line:sub(2))
+	else
+		net.emit("chat:message", line)
+	end
+end
+
+local function keys()
+	if not open then
+		if input.pressed("t") then
+			open_box("")
+		elseif input.pressed("slash") then
+			open_box("/")
+		end
+		return
+	end
+	local done, line = false, nil
+	for _, code in utf8.codes(input.typed()) do
+		if code == 13 then -- Enter
+			done, line = true, typing
+			break
+		elseif code == 27 then -- Esc
+			done = true
+			break
+		elseif code == 8 then -- Backspace
+			typing = drop_last(typing)
+		elseif code >= 32 and (utf8.len(typing) or 0) < MAX_INPUT then
+			typing ..= utf8.char(code)
+		end
+	end
+	-- Keys held from outside the window (tests) reach key states only.
+	if not done and input.pressed("escape") then
+		done = true
+	elseif not done and input.pressed("enter") then
+		done, line = true, typing
+	end
+	if input.pressed("up") and #sent > 0 then
+		if recall == nil then
+			draft = typing
+			recall = #sent
+		else
+			recall = math.max(1, recall - 1)
+		end
+		typing = sent[recall]
+	end
+	if input.pressed("down") and recall ~= nil then
+		if recall < #sent then
+			recall += 1
+			typing = sent[recall]
+		else
+			recall = nil
+			typing = draft
+		end
+	end
+	if input.pressed("pageup") then
+		scroll += 5
+	end
+	if input.pressed("pagedown") then
+		scroll = math.max(0, scroll - 5)
+	end
+	if done then
+		close_box()
+		if line then
+			send(line)
+		end
+	end
+end
+
+local function draw()
+	local t = now()
+	local all = {}
+	for _, l in lines do
+		if open or t - l.at < FADE then
+			for _, r in rows(l.pieces, COLUMNS) do
+				table.insert(all, r)
+			end
+		end
+	end
+	if not open and #all == 0 then
+		if shown then
+			ui.hide("left")
+			shown = false
+		end
+		return
+	end
+	local count = if open then ROWS_OPEN else ROWS_CLOSED
+	scroll = math.min(scroll, math.max(0, #all - count))
+	local last = #all - scroll
+	local first = math.max(1, last - count + 1)
+	local out = {}
+	if open then
+		local back = if scroll > 0 then ("  (" .. scroll .. " rows back)") else ""
+		table.insert(out, { band = "title", spans = { { 0, "chat" .. back, "heading" }, { COLUMNS - 18, "/help Enter Esc", "dim" } } })
+	end
+	for i = first, last do
+		table.insert(out, { band = "plain", spans = all[i] })
+	end
+	if open then
+		local room = COLUMNS - 3
+		local shownText = typing
+		local length = utf8.len(typing) or 0
+		if length > room then
+			shownText = typing:sub(utf8.offset(typing, length - room + 1) or 1)
+		end
+		local cursor = if math.floor(t * 2) % 2 == 0 then "_" else " "
+		table.insert(out, { band = "selected", spans = { { 0, "> ", "accent" }, { 2, shownText .. cursor, "heading" } } })
+		-- Commands that fit what is typed after a /.
+		local word = typing:match("^/(%S*)$")
+		if word then
+			local n = 0
+			for _, s in suggestions do
+				if n < 4 and s.name:sub(1, #word) == word:lower() then
+					table.insert(out, { band = "plain", spans = { { 2, "/" .. s.name, "value" }, { 4 + #s.name, s.help, "dim" } } })
+					n += 1
+				end
+			end
+		end
+	end
+	ui.show("left", COLUMNS, out)
+	shown = true
+end
+
+on("tick", function()
+	keys()
+	draw()
+end)
+
+on("resource_stopping", function()
+	if open then
+		close_box()
+	end
+	ui.hide("left")
+end)

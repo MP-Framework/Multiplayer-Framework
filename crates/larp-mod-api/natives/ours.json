@@ -1,0 +1,735 @@
+{
+ "_note": "Natives larp identified itself (headless IDA on the title + live calls). gen.py adds those the community database has no name for; an entry with \"refines\": true instead corrects a native the database names (its parameters, return and comment are ours: the layout this build really takes). Headings in this build are radians (0 north, counter-clockwise; facing (-sin h, cos h)). Model hashes are 64-bit (the title's model store at title+0x76D5CD0: a model's info +153 & 7 is its kind, 5 a vehicle, 6 a ped). Entity handles are 128-bit guids (two slots).",
+ "PED": [
+  {
+   "name": "CREATE_PED",
+   "hash": "0x84fac91ed5fe7b56",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "float",
+     "name": "heading"
+    },
+    {
+     "type": "bool",
+     "name": "is_network"
+    },
+    {
+     "type": "bool",
+     "name": "p5"
+    },
+    {
+     "type": "bool",
+     "name": "p6"
+    },
+    {
+     "type": "Any",
+     "name": "p7"
+    },
+    {
+     "type": "Vector3",
+     "name": "p8"
+    },
+    {
+     "type": "bool",
+     "name": "p9"
+    },
+    {
+     "type": "Vector3",
+     "name": "p10"
+    },
+    {
+     "type": "int",
+     "name": "p11"
+    }
+   ],
+   "comment": "title+0x4BC8CF0. Asynchronous: queues the request (title+0xC4FF40) and gives back a promise box (a GC object of the calling script: +8 its owner script id, +10h the state, 3 pending/made, 5 failed), not the ped; the ped comes a frame or so later, found with GET_CLOSEST_PED by place and model. Refused (state 5) unless the calling script's class may own entities (GetCurrentScriptId title+0x4F61E80 -> the thread's vtable+58h returns true: the story's class, vtable title+0x6308290, not the plain one title+0x655EFE0). Slots: model (u64), pos (2 slots), heading (radians), bool 0, bool 0, bool 1, then 7 zero u64. The ped lands at a ground it finds, sometimes below: put it in place after."
+  },
+  {
+   "name": "_CREATE_PED_2",
+   "hash": "0xc3a8018f37c83a00",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "float",
+     "name": "heading"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "bool",
+     "name": "p4"
+    },
+    {
+     "type": "Any",
+     "name": "p5"
+    },
+    {
+     "type": "Vector3",
+     "name": "p6"
+    },
+    {
+     "type": "bool",
+     "name": "p7"
+    },
+    {
+     "type": "Vector3",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "title+0x4BC8DC0, beside CREATE_PED; same shape with one bool fewer."
+  },
+  {
+   "name": "GET_CLOSEST_PED",
+   "hash": "0x58807e9b3cc54789",
+   "return_type": "bool",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "float",
+     "name": "radius"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "bool",
+     "name": "p4"
+    },
+    {
+     "type": "Guid*",
+     "name": "out_ped"
+    },
+    {
+     "type": "int",
+     "name": "p6"
+    },
+    {
+     "type": "int",
+     "name": "p7"
+    },
+    {
+     "type": "int",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "title+0x4BCA8C0. Whether a ped is within radius of pos; its guid (two slots) written to out_ped. sixm calls it (pos, r, true, true, &out, 0, 0, 0, 0); the player counts."
+  },
+  {
+   "name": "GET_VEHICLE_PED_IS_USING",
+   "hash": "0xe5d157829f6b52fe",
+   "return_type": "Vehicle",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    }
+   ],
+   "comment": "Called (ped, 0): the vehicle's guid while the ped is in one (the database's GET_VEHICLE_PED_IS_IN has no hash in this build)."
+  },
+  {
+   "name": "GET_PED_IN_VEHICLE_SEAT",
+   "hash": "0x8f49ac9944bf22dd",
+   "return_type": "Ped",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "int",
+     "name": "seat"
+    }
+   ],
+   "comment": "Seat -1 is the driver's."
+  },
+  {
+   "name": "GET_PED_BONE_COORDS",
+   "hash": "0xbf1794b1e83f8039",
+   "return_type": "Vector3",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "int",
+     "name": "boneTag"
+    },
+    {
+     "type": "Vector3",
+     "name": "offset"
+    }
+   ],
+   "comment": "title+0x4BCBF70. A bone TAG, looked up safely: an unknown tag gives the entity's own position (no fault). GTA V's head tag 31086 is unknown here; 21030 (RDR2's head) resolves to a bone but moved under 2 cm between crouched and standing, so it is not a crouch signal."
+  },
+  {
+   "name": "GET_PED_BONE_INDEX",
+   "hash": "0x41a551cec0bd72f7",
+   "return_type": "int",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "int",
+     "name": "boneTag"
+    }
+   ],
+   "comment": "title+0x4BCBFF0. -1 for an unknown tag (31086 is unknown)."
+  },
+  {
+   "name": "APPLY_DAMAGE_TO_PED",
+   "hash": "0x29c0e72b968ea831",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "int",
+     "name": "amount"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "Entity",
+     "name": "source"
+    },
+    {
+     "type": "bool",
+     "name": "p4"
+    },
+    {
+     "type": "int",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x4BD88B0. Takes amount off health exactly (20 took 20 off the player's 170); the source entity is credited (HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY sees it)."
+  }
+ ],
+ "VEHICLE": [
+  {
+   "name": "CREATE_VEHICLE",
+   "hash": "0xe964952958def7b3",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "Any",
+     "name": "s0"
+    },
+    {
+     "type": "Any",
+     "name": "s1"
+    },
+    {
+     "type": "Any",
+     "name": "s2"
+    },
+    {
+     "type": "Any",
+     "name": "s3"
+    },
+    {
+     "type": "Any",
+     "name": "s4"
+    },
+    {
+     "type": "Any",
+     "name": "s5"
+    },
+    {
+     "type": "Any",
+     "name": "s6"
+    },
+    {
+     "type": "Any",
+     "name": "s7"
+    },
+    {
+     "type": "Any",
+     "name": "s8"
+    },
+    {
+     "type": "Any",
+     "name": "s9"
+    },
+    {
+     "type": "Any",
+     "name": "s10"
+    },
+    {
+     "type": "Any",
+     "name": "s11"
+    },
+    {
+     "type": "Any",
+     "name": "s12"
+    },
+    {
+     "type": "Any",
+     "name": "s13"
+    }
+   ],
+   "comment": "title+0x4A80260. Takes a 60h-byte creation struct by value in slots 0-11 (+0 model, +8 int flag, +20h position x,y,z, +30h heading in radians, bools from +38h), then slot 12 (u64) and 13 (u32). Checks the model's type is 5 (vehicle). Asynchronous like CREATE_PED (found after with GET_CLOSEST_VEHICLE by place and model), and refused the same way for a script class that may not own entities. sixm builds the struct as: +0 model, +18h 0xffffffff00000000, +20h pos, +30h heading (radians), +38h 0xffffffff00010000."
+  },
+  {
+   "name": "GET_CLOSEST_VEHICLE",
+   "hash": "0xc9bae7e4ad0ba2fc",
+   "return_type": "Vehicle",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "float",
+     "name": "radius"
+    },
+    {
+     "type": "uint64_t",
+     "name": "model"
+    },
+    {
+     "type": "int",
+     "name": "flags"
+    }
+   ],
+   "comment": "The guid of the nearest vehicle of model (0: any) within radius, zero if none; sixm passes flags 70."
+  }
+ ],
+ "OBJECT": [
+  {
+   "name": "CREATE_OBJECT",
+   "hash": "0xb5d931480f975ee7",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "bool",
+     "name": "p4"
+    },
+    {
+     "type": "bool",
+     "name": "p5"
+    },
+    {
+     "type": "int",
+     "name": "p6"
+    },
+    {
+     "type": "Any",
+     "name": "p7"
+    },
+    {
+     "type": "int",
+     "name": "p8"
+    }
+   ],
+   "comment": "title+0x4C129C0 (guess by order in the OBJECT file: before CREATE_OBJECT_NO_OFFSET, after nothing named)."
+  },
+  {
+   "name": "CREATE_OBJECT_NO_OFFSET",
+   "hash": "0x62d7f2a8ec299d67",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "bool",
+     "name": "p4"
+    },
+    {
+     "type": "int",
+     "name": "p5"
+    },
+    {
+     "type": "Any",
+     "name": "p6"
+    },
+    {
+     "type": "int",
+     "name": "p7"
+    }
+   ],
+   "comment": "title+0x4C12A70 (guess by order)."
+  }
+ ],
+ "ENTITY": [
+  {
+   "name": "GET_ENTITY_HEADING",
+   "hash": "0x91d0aaf83dcf226a",
+   "return_type": "float",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    }
+   ],
+   "comment": "Radians in this build (0 north, counter-clockwise), not degrees."
+  },
+  {
+   "name": "SET_ENTITY_HEADING",
+   "hash": "0xba3b9ae430d463f9",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "float",
+     "name": "radians"
+    }
+   ],
+   "comment": "Radians in this build; a value past 2*pi is not taken."
+  },
+  {
+   "name": "GET_ENTITY_VELOCITY",
+   "hash": "0x27306b56b7fa2d4e",
+   "return_type": "Vector3",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    }
+   ],
+   "comment": "Called (entity, 0): metres a second, world axes."
+  },
+  {
+   "name": "GET_ENTITY_ROTATION",
+   "hash": "0x3cd34b701f635079",
+   "return_type": "Vector3",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "int",
+     "name": "rotationOrder"
+    }
+   ],
+   "comment": "title+0x3C0A7B0. RADIANS in this build (x pitch, y roll, z yaw; order 2): a heading of 1.0 set read back 1.0."
+  },
+  {
+   "name": "SET_ENTITY_ROTATION",
+   "hash": "0x0121bbe16337ceb2",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "rotation"
+    },
+    {
+     "type": "int",
+     "name": "rotationOrder"
+    },
+    {
+     "type": "bool",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x3C14D00. Radians, like GET_ENTITY_ROTATION; the vector takes two slots. sixm's world::set_rotation takes degrees and converts."
+  },
+  {
+   "name": "HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY",
+   "hash": "0xeebc537984918413",
+   "return_type": "bool",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "victim"
+    },
+    {
+     "type": "Entity",
+     "name": "by"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    }
+   ],
+   "comment": "title+0x3C0D1A0. Two guids then two bools; cleared by CLEAR_ENTITY_LAST_DAMAGE_ENTITY."
+  },
+  {
+   "name": "SET_ENTITY_MAX_HEALTH",
+   "hash": "0x7a68274ae9918309",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "int",
+     "name": "health"
+    }
+   ],
+   "comment": "A ped's health is capped regardless: max 10000 then SET_ENTITY_HEALTH 10000 read back 200 on a puppet."
+  }
+ ],
+ "TASK": [
+  {
+   "name": "TASK_GO_STRAIGHT_TO_COORD",
+   "hash": "0xb0e190742894a84b",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "struct",
+     "name": "task"
+    }
+   ],
+   "comment": "title+0x44C5BE0. After the ped, one struct over the slots: +0 the target (Vector3), +10h speed (1 walk, 2 run, 3 sprint), +14h time-out ms (-1 none), +1Ch the distance to slide into place, +20h the heading to end on (radians; 40000 any)."
+  },
+  {
+   "name": "TASK_FOLLOW_NAV_MESH_TO_COORD",
+   "hash": "0xb1bb46ecea2c5862",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "Any*",
+     "name": "settings"
+    }
+   ],
+   "comment": "title+0x44C56C0, read by title+0x56DCF50. Walks around obstacles on the navigation mesh. After the ped, a POINTER to settings that start 8 bytes past a 16-byte boundary (+8h and +48h are loaded as aligned vectors; a 16-aligned start faulted at title+0x56DD013): +8h the target (Vector3), +18h speed (1 walk, 2 run, 3 sprint), +1Ch flags, +20h time-out ms (-1 none; 0 refused), +24h how near counts as there, +2Ch the heading to end on (radians; 40000 any), +34h an entity guid, +48h a point, +5Ch a second guid, +70h a pointer (null ok). See mods/sixm/src/world.rs go_to_around."
+  },
+  {
+   "name": "TASK_JUMP",
+   "hash": "0xfb1f984ef51bf79e",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    }
+   ],
+   "comment": "title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s (puppets.rs JUMP_HOLD)."
+  }
+ ],
+ "WEAPON": [
+  {
+   "name": "_GET_DEFAULT_UNARMED_WEAPON_HASH",
+   "hash": "0x12d191def700ef66",
+   "return_type": "Hash",
+   "refines": true,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    }
+   ],
+   "comment": "0x5595784F for the player: weapon hashes are 32-bit here."
+  }
+ ],
+ "NETWORK": [
+  {
+   "name": "NETWORK_RESURRECT_LOCAL_PLAYER",
+   "hash": "0x557c530415dc3b61",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "float",
+     "name": "heading"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "Any",
+     "name": "unused"
+    },
+    {
+     "type": "Vector3",
+     "name": "p4"
+    },
+    {
+     "type": "bool",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x4C15360 -> title+0x4C1DAD0. Works in free roam (no network needed): brings the dead local player back at pos, heading in RADIANS. Slot 4 is not read; p5 picks flags 73 (true) or 77 (false). sixm: world::resurrect."
+  }
+ ],
+ "MISC": [
+  {
+   "name": "SET_WEATHER_TYPE",
+   "hash": "0x01f6a4a5a6e8b0e5",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "weather"
+    },
+    {
+     "type": "bool",
+     "name": "p1"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "float",
+     "name": "transition"
+    },
+    {
+     "type": "bool",
+     "name": "p5"
+    },
+    {
+     "type": "bool",
+     "name": "p6"
+    }
+   ],
+   "comment": "title+0x3E920D0. joaat('rain') = 0x54A69840 (with true,true,true,0.0,false,false and _SET_WEATHER_TYPE_FROZEN(true)) gave rain at once; the game then reports 0x2F55E2BE from _GET_NEXT/_PREV_WEATHER_TYPE_HASH_NAME. Free roam started on 0x93874CE2 -> 0x2ADBAD80 (names unknown; not GTA V's)."
+  }
+ ],
+ "CLOCK": [
+  {
+   "name": "_SET_MILLISECONDS_PER_GAME_MINUTE",
+   "hash": "0xb7253097fb1124c7",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "int",
+     "name": "ms"
+    }
+   ],
+   "comment": "title+0x3CD7780. Real handler, but does not hold in free roam: the clock went on at a game minute a real second. Stop the clock with PAUSE_CLOCK(true, 0) (that holds) and set it with SET_CLOCK_TIME instead."
+  },
+  {
+   "name": "PAUSE_CLOCK",
+   "hash": "0x6d40c881b2e5a6f3",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "bool",
+     "name": "paused"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    }
+   ],
+   "comment": "title+0x3CD53C0. Holds: the minutes read the same 4 s later. sixm stops the clock and sets it to the server's every second."
+  }
+ ]
+}

@@ -1,0 +1,831 @@
+//! sixm-server: the server players join with `connect <ip>`, and `bot`, a
+//! headless client to test with on one machine.
+//!
+//!     sixm-server init                  # server.toml, admins.txt, resources/
+//!     sixm-server                       # serve on 0.0.0.0:30120 (server.toml's settings)
+//!     sixm-server --bind 0.0.0.0:4000 --time 18:30 --weather rain --no-ambient
+//!     sixm-server bot 127.0.0.1 --name bot1 --ping 2 --walk
+//!
+//! A bot keeps its key in `--key` (default `bot-<name>.key` beside the
+//! program's working folder), answers pings, pings everyone every `--ping`
+//! seconds and, with `--walk`, sends a state 20 times a second walking a
+//! circle around `--at x,y,z`. With `--path <csv>` it plays a recorded path
+//! instead, over and over: what `mod sixm record <name>` writes in the
+//! game (lines `ms,x,y,z,heading,speed,flags,vehicle[,pitch,roll,seat]`, ms
+//! since the start). `--seat N` plays a vehicle path from passenger seat N
+//! (a second bot on the same path as a driver gives a car with a
+//! passenger); `--jump-every S` jumps every S seconds and `--crouch-every S`
+//! crouches for S seconds out of every 2S, to test those on one machine.
+//!
+//! The server owns the world: `--time HH:MM` (its clock then runs at
+//! `--minute-ms` real ms a game minute; 0 stops it), `--weather <name|hex>`
+//! (a weather type, hashed as the game hashes names) and `--no-ambient` (no
+//! game people or traffic). Lines typed into a running server change it:
+//! `time HH:MM`, `weather <name|hex|none>`, `ambient on|off`, `players`,
+//! `objects`, `remove <object id>`, `world`.
+//!
+//! Resources make the server's game (chat and the rest): folders in
+//! `--resources` (default `resources/`), started with the server; their
+//! server scripts run here and their client scripts go to every player
+//! ([`resources`]). The console also takes `resources`, `start <name>`,
+//! `stop <name>`, `restart <name>`, `refresh`, and any resource's command
+//! (`say hello`). `--admin <key>` (a player's public key, as `players`
+//! shows the start of; repeatable) lets that player run restricted
+//! commands.
+//!
+//! Settings come from `server.toml` in the working folder (`--config`
+//! another), each as the flag of the same name; a flag given wins
+//! ([`config`]). `admins.txt` beside it holds the admins' keys; the console's
+//! `admin add <player>` / `admin remove <player>` / `admin` change and list
+//! them while the server runs.
+//!
+//! The server list: `--list <site>` puts the server on a sixm list (the
+//! website in `apps/sixm-list`) with `--name`, `--description` and `--tags
+//! a,b`, every 30 s, signed with the server's key (`--key`, default
+//! `sixm-server.key`; its certificate is kept beside it, `sixm-server.cert`,
+//! so its fingerprint stays the same across restarts). It is listed at the address its heartbeats come from
+//! (forward UDP `--bind`'s port to it), or at `--public host[:port]` (a
+//! tunnel's address, such as playit.gg's). `sixm-server links install`
+//! makes the list's Join buttons (`sixm://join/...`) open in larp: the link
+//! is handed to `sixm-server open <link>`, which sends `mod sixm join` to
+//! the running game.
+//!
+//! Phase 3 bot options: `--hit <id> --hit-every S --damage N` hits player
+//! `id` every S seconds; `--die-every S` dies every S seconds (killed by
+//! the `--hit` player, if one is given) and respawns 5 s later; `--own-car`
+//! makes a shared car parked beside where it starts, its own until it leaves.
+
+use std::time::{Duration, Instant};
+
+mod config;
+mod links;
+mod resources;
+
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use larp_net::server::{ServerOptions, start};
+use larp_net::{Client, Event, Identity, ObjectKind, PlayerState, World, flags};
+
+#[derive(Parser)]
+#[command(about = "sixm's server")]
+struct Args {
+    /// The settings file (each setting as the flag of the same name; a flag given wins).
+    #[arg(long, default_value = "server.toml")]
+    config: String,
+    /// Where to listen.
+    #[arg(long, default_value = "0.0.0.0:30120")]
+    bind: String,
+    #[arg(long, default_value_t = 64)]
+    max_players: usize,
+    /// The time of day to start at, HH:MM.
+    #[arg(long, default_value = "12:00")]
+    time: String,
+    /// Real milliseconds a game minute (0: the clock stands still).
+    #[arg(long, default_value_t = 2000)]
+    minute_ms: u32,
+    /// The weather: a weather type's name (hashed as the game does) or hash (hex); none leaves each game's own.
+    #[arg(long)]
+    weather: Option<String>,
+    /// No game people or traffic.
+    #[arg(long)]
+    no_ambient: bool,
+    /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
+    #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
+    list: Option<String>,
+    /// The name it is listed under.
+    #[arg(long, default_value = "a sixm server")]
+    name: String,
+    #[arg(long, default_value = "")]
+    description: String,
+    /// Tags, comma-separated (e.g. `fight,eu`).
+    #[arg(long, default_value = "")]
+    tags: String,
+    /// Where players reach it, `host[:port]`, when not where its heartbeats come from (a tunnel).
+    #[arg(long)]
+    public: Option<String>,
+    /// The server's key file, what the list knows it by (made if missing).
+    #[arg(long, default_value = "sixm-server.key")]
+    key: String,
+    /// The folder of resources (a folder each, with a resource.toml).
+    #[arg(long, default_value = "resources")]
+    resources: String,
+    /// A player's public key (hex) that may run restricted commands; repeatable.
+    #[arg(long)]
+    admin: Vec<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Writes what a new server needs into this folder: server.toml, admins.txt and the default resources (chat). Keeps what is there.
+    Init,
+    /// `install` or `uninstall` this program as the opener of `sixm://` links (the list's Join buttons), for this Windows user.
+    Links { what: String },
+    /// Opens a `sixm://join/<address>?fp=<fingerprint>` link: sends `mod sixm join` to the running game.
+    Open { link: String },
+    /// A headless client, for testing.
+    Bot {
+        /// The server: ip, host, or ip:port.
+        server: String,
+        #[arg(long, default_value = "bot")]
+        name: String,
+        /// The key file (made if missing).
+        #[arg(long)]
+        key: Option<String>,
+        /// Ping every player this often (seconds; 0: never).
+        #[arg(long, default_value_t = 2.0)]
+        ping: f32,
+        /// Send states walking a circle.
+        #[arg(long)]
+        walk: bool,
+        /// Send states standing still at `--at` (a target to punch).
+        #[arg(long)]
+        stand: bool,
+        /// Play a recorded path (csv) in a loop.
+        #[arg(long)]
+        path: Option<String>,
+        /// The ped model to show as (a 64-bit hash, hex; default: the receiver's own).
+        #[arg(long)]
+        model: Option<String>,
+        /// The circle's centre.
+        #[arg(long, default_value = "-1739.3,-4256.4,2.6")]
+        at: String,
+        /// Stop after this many seconds (0: run until stopped).
+        #[arg(long, default_value_t = 0.0)]
+        seconds: f32,
+        /// In a vehicle, sit in this seat (0 and up: a passenger) instead of driving.
+        #[arg(long, allow_hyphen_values = true)]
+        seat: Option<i8>,
+        /// Jump every this many seconds (0: never).
+        #[arg(long, default_value_t = 0.0)]
+        jump_every: f32,
+        /// Crouch this many seconds out of every twice as many (0: never).
+        #[arg(long, default_value_t = 0.0)]
+        crouch_every: f32,
+        /// Say this in chat every `--chat-every` seconds (the chat
+        /// resource's `chat:message`), and answer whispers with what they said.
+        #[arg(long)]
+        chat: Option<String>,
+        #[arg(long, default_value_t = 15.0)]
+        chat_every: f32,
+        /// Hit this player (id) every `--hit-every` seconds.
+        #[arg(long)]
+        hit: Option<u32>,
+        #[arg(long, default_value_t = 3.0)]
+        hit_every: f32,
+        /// Health a hit takes off.
+        #[arg(long, default_value_t = 25)]
+        damage: i32,
+        /// Die every this many seconds and respawn 5 s later (0: never).
+        #[arg(long, default_value_t = 0.0)]
+        die_every: f32,
+        /// Make a shared car parked beside where it starts.
+        #[arg(long)]
+        own_car: bool,
+    },
+}
+
+fn stamp() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let s = t.as_secs() % 86_400;
+    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+fn main() {
+    let given = Args::command().get_matches();
+    let mut args = match Args::from_arg_matches(&given) {
+        Ok(a) => a,
+        Err(e) => e.exit(),
+    };
+    let config_path = std::path::PathBuf::from(&args.config);
+    if args.command.is_none() {
+        match config::read(&config_path, given.value_source("config") == Some(clap::parser::ValueSource::CommandLine)) {
+            Ok(Some(c)) => {
+                println!("{} settings from {}", stamp(), config_path.display());
+                config::apply(&mut args, &given, c);
+            }
+            Ok(None) => println!("{} no {} here: the defaults and flags (`sixm-server init` writes one)", stamp(), config_path.display()),
+            Err(e) => return eprintln!("{e}"),
+        }
+    }
+    match args.command {
+        Some(Command::Init) => match config::init(std::path::Path::new(".")) {
+            Ok(did) => {
+                for d in did {
+                    println!("{d}");
+                }
+                println!("next: look over server.toml, then run sixm-server (HOSTING.md has the rest)");
+            }
+            Err(e) => eprintln!("init: {e}"),
+        },
+        None => {
+            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, ..World::default() };
+            if let Err(e) = set_time(&mut world, &args.time) {
+                return eprintln!("--time: {e}");
+            }
+            if let Some(w) = &args.weather {
+                match weather_hash(w) {
+                    Ok(h) => world.weather = h,
+                    Err(e) => return eprintln!("--weather: {e}"),
+                }
+            }
+            let listed = match &args.list {
+                None => None,
+                Some(site) => match listing_of(&args) {
+                    Ok(l) => Some((site.clone(), l)),
+                    Err(e) => return eprintln!("{e}"),
+                },
+            };
+            let cert = std::path::PathBuf::from(format!("{}.cert", args.key.trim_end_matches(".key")));
+            let admins_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("admins.txt");
+            let mut admins = config::read_admins(&admins_path);
+            admins.extend(args.admin.iter().map(|k| k.trim().to_lowercase()));
+            let dir = std::path::PathBuf::from(&args.resources);
+            if !dir.is_dir() {
+                println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
+            }
+            let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
+            serve(args.bind, args.max_players, world, listed, cert, (dir, admins))
+        }
+        Some(Command::Links { what }) => match links::links(&what) {
+            Ok(said) => println!("{said}"),
+            Err(e) => eprintln!("links: {e}"),
+        },
+        Some(Command::Open { link }) => links::open(&link),
+        Some(Command::Bot {
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, hit, hit_every, damage, die_every, own_car, chat, chat_every,
+        }) => {
+            let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+            let moves = Moves { seat, jump_every, crouch_every };
+            let fight = Fight { hit, hit_every, damage, die_every, own_car };
+            let talk = Talk { line: chat, every: chat_every };
+            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk)
+        }
+    }
+}
+
+/// What a bot says in chat.
+struct Talk {
+    line: Option<String>,
+    every: f32,
+}
+
+/// The game's hash of a name (Jenkins one-at-a-time, lower case).
+fn joaat(name: &str) -> u32 {
+    let mut h: u32 = 0;
+    for b in name.bytes() {
+        h = h.wrapping_add(u32::from(b.to_ascii_lowercase()));
+        h = h.wrapping_add(h << 10);
+        h ^= h >> 6;
+    }
+    h = h.wrapping_add(h << 3);
+    h ^= h >> 11;
+    h.wrapping_add(h << 15)
+}
+
+/// `none`, a hex hash (`0x...`) or a name.
+fn weather_hash(w: &str) -> Result<u32, String> {
+    let w = w.trim();
+    if w.is_empty() {
+        return Err("give a weather".into());
+    }
+    if w.eq_ignore_ascii_case("none") {
+        return Ok(0);
+    }
+    if let Some(hex) = w.strip_prefix("0x") {
+        return u32::from_str_radix(hex, 16).map_err(|e| format!("{w}: {e}"));
+    }
+    Ok(joaat(w))
+}
+
+fn set_time(world: &mut World, t: &str) -> Result<(), String> {
+    let (h, m) = t.split_once(':').ok_or_else(|| format!("`{t}` is not HH:MM"))?;
+    let (h, m): (u8, u8) = (h.trim().parse().map_err(|_| format!("`{t}`: hour"))?, m.trim().parse().map_err(|_| format!("`{t}`: minute"))?);
+    if h > 23 || m > 59 {
+        return Err(format!("`{t}` is no time of day"));
+    }
+    (world.hour, world.minute, world.second) = (h, m, 0);
+    Ok(())
+}
+
+fn show(w: &World) -> String {
+    let weather = if w.weather == 0 { "each game's own".to_owned() } else { format!("{:08x}", w.weather) };
+    let clock = if w.ms_per_minute == 0 { "stopped".to_owned() } else { format!("{} ms a minute", w.ms_per_minute) };
+    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}", w.hour, w.minute, if w.ambient { "on" } else { "off" })
+}
+
+/// The admins, and the file they are kept in.
+struct Admins {
+    keys: resources::Admins,
+    file: std::path::PathBuf,
+}
+
+/// A connected player by `#id`, id, or name (whole, any case).
+fn find_player(server: &larp_net::server::Server, who: &str) -> Option<larp_net::PlayerInfo> {
+    let players = server.players();
+    let id = who.trim_start_matches('#').parse::<u32>().ok();
+    players.iter().find(|p| Some(p.id) == id).or_else(|| players.iter().find(|p| p.name.eq_ignore_ascii_case(who))).cloned()
+}
+
+/// `admin`, `admin add <player>`, `admin remove <player|key>`.
+fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str) -> String {
+    let (what, who) = rest.split_once(' ').map_or((rest, ""), |(a, b)| (a, b.trim()));
+    let mut keys = admins.keys.write().unwrap_or_else(|e| e.into_inner());
+    match what {
+        "" | "list" => {
+            let online: Vec<String> = server.players().into_iter().filter(|p| keys.contains(&p.key)).map(|p| format!("#{} {}", p.id, p.name)).collect();
+            format!("{} admins ({}); in now: {}", keys.len(), admins.file.display(), if online.is_empty() { "none".into() } else { online.join(", ") })
+        }
+        "add" => match find_player(server, who) {
+            None => format!("no player `{who}` in (`players` lists them)"),
+            Some(p) if keys.contains(&p.key) => format!("{} is an admin already", p.name),
+            Some(p) => match config::add_admin(&admins.file, &p.key, &p.name) {
+                Ok(()) => {
+                    keys.insert(p.key.clone());
+                    server.handle().notice(p.id, "you are an admin of this server now");
+                    format!("{} is an admin (saved in {})", p.name, admins.file.display())
+                }
+                Err(e) => format!("not saved: {e}"),
+            },
+        },
+        "remove" => {
+            let key = find_player(server, who).map(|p| p.key).unwrap_or_else(|| who.to_lowercase());
+            if !keys.remove(&key) {
+                return format!("`{who}` is no admin");
+            }
+            match config::remove_admin(&admins.file, &key) {
+                Ok(()) => format!("`{who}` is no admin now"),
+                Err(e) => format!("removed until the server stops, but not from the file: {e}"),
+            }
+        }
+        _ => "admin | admin add <#id|name> | admin remove <#id|name|key>".into(),
+    }
+}
+
+/// A line typed into the server, if it is the server's own (else the
+/// resources').
+fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Option<String> {
+    let (cmd, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(c, r)| (c, r.trim()));
+    Some(match cmd {
+        "" => String::new(),
+        "world" => show(&server.world()),
+        "time" => {
+            let mut bad = None;
+            let w = server.set_world(|w| bad = set_time(w, rest).err());
+            bad.unwrap_or_else(|| show(&w))
+        }
+        "weather" => match weather_hash(rest) {
+            Ok(h) => show(&server.set_world(|w| w.weather = h)),
+            Err(e) => e,
+        },
+        "ambient" => match rest {
+            "on" | "off" => show(&server.set_world(|w| w.ambient = rest == "on")),
+            _ => "ambient on|off".into(),
+        },
+        "players" => {
+            let p = server.players();
+            let names: Vec<String> = p.iter().map(|p| format!("#{} {} ({})", p.id, p.name, p.short_key())).collect();
+            format!("{} players: {}", p.len(), names.join(", "))
+        }
+        "admin" | "admins" => admin_command(server, admins, rest),
+        "objects" => {
+            let o = server.objects();
+            let lines: Vec<String> = o
+                .iter()
+                .map(|o| format!("{} {:?} {:x} owner #{} at ({:.1}, {:.1}, {:.1})", o.id, o.kind, o.model, o.owner, o.pos[0], o.pos[1], o.pos[2]))
+                .collect();
+            format!("{} objects\n{}", o.len(), lines.join("\n"))
+        }
+        "remove" => match rest.parse::<u32>() {
+            Ok(id) if server.remove_object(id) => format!("object {id} removed"),
+            _ => format!("no object `{rest}`"),
+        },
+        "help" => "world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
+admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
+            .into(),
+        _ => return None,
+    })
+}
+
+/// What the list is told, less what changes (players) and what is known
+/// only once serving (the port, the certificate).
+struct ToList {
+    identity: Identity,
+    listing: larp_net::list::Listing,
+}
+
+fn listing_of(args: &Args) -> Result<ToList, String> {
+    let identity = Identity::load_or_create(std::path::Path::new(&args.key)).map_err(|e| format!("--key {}: {e}", args.key))?;
+    let (address, port) = match &args.public {
+        None => (None, 0),
+        Some(p) => match p.rsplit_once(':') {
+            Some((h, port)) if !h.contains(':') => (Some(h.to_owned()), port.parse::<u16>().map_err(|_| format!("--public {p}: the port"))?),
+            _ => (Some(p.clone()), 0),
+        },
+    };
+    let tags = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+    Ok(ToList {
+        identity,
+        listing: larp_net::list::Listing {
+            name: args.name.clone(),
+            description: args.description.clone(),
+            tags,
+            address,
+            port,
+            max_players: args.max_players as u32,
+            version: larp_net::proto::VERSION,
+            ..Default::default()
+        },
+    })
+}
+
+fn serve(
+    bind: String,
+    max_players: usize,
+    world: World,
+    listed: Option<(String, ToList)>,
+    cert: std::path::PathBuf,
+    (resource_dir, admins): (std::path::PathBuf, Admins),
+) {
+    let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
+    rt.block_on(async move {
+        let bind = match larp_net::client::resolve(&bind) {
+            Ok(b) => b,
+            Err(e) => return eprintln!("--bind: {e}"),
+        };
+        let server = match start(ServerOptions { bind, max_players, world, cert: Some(cert), ..ServerOptions::default() }, |line| println!("{} {line}", stamp())).await {
+            Ok(s) => s,
+            Err(e) => return eprintln!("could not start: {e}"),
+        };
+        println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
+        println!("{} world: {}", stamp(), show(&server.world()));
+        let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        // On the list: a heartbeat now and every 30 s (a request of its own,
+        // off the server's threads).
+        let mut listed = listed.map(|(site, mut to)| {
+            if to.listing.port == 0 {
+                to.listing.port = server.addr.port();
+            }
+            to.listing.fingerprint = server.fingerprint.clone();
+            println!("{} listing as \"{}\" on {site} (key {})", stamp(), to.listing.name, &to.identity.public_hex()[..8]);
+            (site, std::sync::Arc::new(to), None::<String>)
+        });
+        let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
+        let mut console = true;
+        // Typed lines, read on a thread of their own (stdin blocks).
+        let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = beats.tick(), if listed.is_some() => {
+                    let (site, to, last) = listed.as_mut().expect("listed");
+                    let mut listing = to.listing.clone();
+                    listing.players = server.players().into_iter().map(|p| p.name).collect();
+                    let (s, t) = (site.clone(), to.clone());
+                    let said = tokio::task::spawn_blocking(move || larp_net::list::heartbeat(&s, &t.identity, &listing))
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.map_err(|e| e.to_string()));
+                    // Said when it changes: listed, or why not.
+                    let now = match said {
+                        Ok(body) => format!("listed: {}", body.trim()),
+                        Err(e) => format!("not listed: {e}"),
+                    };
+                    if last.as_deref() != Some(now.as_str()) {
+                        println!("{} {now}", stamp());
+                        *last = Some(now);
+                    }
+                }
+                line = lines.recv(), if console => match line {
+                    Some(line) => {
+                        let said = admin(&server, &admins, &line).unwrap_or_else(|| resources.console(&line));
+                        if !said.is_empty() {
+                            println!("{} {said}", stamp());
+                        }
+                    }
+                    // No console (stdin closed): serve until stopped.
+                    None => console = false,
+                },
+            }
+        }
+        println!("{} stopping; {} players were in", stamp(), server.players().len());
+        if let Some((site, to, _)) = listed {
+            let gone = tokio::task::spawn_blocking(move || larp_net::list::goodbye(&site, &to.identity)).await;
+            if let Ok(Err(e)) = gone {
+                println!("{} the list was not told: {e}", stamp());
+            }
+        }
+    });
+}
+
+/// A bot's fighting: whom it hits, how often it dies, whether it has a car.
+#[derive(Clone, Copy)]
+struct Fight {
+    hit: Option<u32>,
+    hit_every: f32,
+    damage: i32,
+    die_every: f32,
+    own_car: bool,
+}
+
+/// How long a bot stays dead.
+/// A bot's swing lands this long after it starts (its hit is sent then).
+const SWING_LANDS: Duration = Duration::from_millis(400);
+const DEAD_FOR: f32 = 5.0;
+
+/// What a bot does on top of its path or circle.
+#[derive(Clone, Copy)]
+struct Moves {
+    seat: Option<i8>,
+    jump_every: f32,
+    crouch_every: f32,
+}
+
+impl Moves {
+    /// `s` at `t` seconds in, with the seat, jumps and crouching put in.
+    fn apply(self, mut s: PlayerState, t: f32) -> PlayerState {
+        use flags as f;
+        if let Some(seat) = self.seat
+            && s.flags & f::IN_VEHICLE != 0
+        {
+            s.seat = seat;
+            if seat >= 0 {
+                s.flags &= !f::DRIVER;
+            }
+        }
+        if s.flags & f::IN_VEHICLE == 0 {
+            // A jump lasts about 0.8 s.
+            if self.jump_every > 0.0 && t % self.jump_every < 0.8 {
+                s.flags |= f::JUMPING;
+            }
+            if self.crouch_every > 0.0 && t % (self.crouch_every * 2.0) >= self.crouch_every {
+                s.flags |= f::CROUCHING;
+            }
+        }
+        s
+    }
+}
+
+/// One recorded state: when (ms from the path's start) and what.
+struct PathPoint {
+    ms: u64,
+    state: PlayerState,
+}
+
+/// Reads `ms,x,y,z,heading,speed,flags[,vehicle hex]` lines; `#` comments.
+fn read_path(file: &str) -> Result<Vec<PathPoint>, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let mut points = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        let num = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok()).ok_or_else(|| format!("{file}:{}: field {i}", n + 1));
+        let flags = num(6)? as u16;
+        let opt = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok());
+        let in_vehicle = flags & larp_net::flags::IN_VEHICLE != 0;
+        let state = PlayerState {
+            pos: [num(1)?, num(2)?, num(3)?],
+            heading: num(4)?,
+            speed: num(5)?,
+            flags,
+            vehicle: f.get(7).and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
+            health: 200,
+            pitch: opt(8).unwrap_or(0.0),
+            roll: opt(9).unwrap_or(0.0),
+            // Paths recorded before seats were: in a vehicle, the driver.
+            seat: opt(10).map_or(if in_vehicle { -1 } else { larp_net::NO_SEAT }, |v| v as i8),
+            ..PlayerState::default()
+        };
+        points.push(PathPoint { ms: num(0)? as u64, state });
+    }
+    if points.is_empty() {
+        return Err(format!("{file}: no points"));
+    }
+    Ok(points)
+}
+
+/// The state `at_ms` into the path (looping), between its two points.
+fn path_state(points: &[PathPoint], at_ms: u64) -> PlayerState {
+    let length = points.last().map_or(1, |p| p.ms.max(1));
+    let t = at_ms % length;
+    let i = points.partition_point(|p| p.ms <= t).clamp(1, points.len().max(2) - 1);
+    let (a, b) = (&points[i - 1], &points[i.min(points.len() - 1)]);
+    let k = if b.ms > a.ms { (t.saturating_sub(a.ms)) as f32 / (b.ms - a.ms) as f32 } else { 0.0 };
+    let lerp = |x: f32, y: f32| x + (y - x) * k.clamp(0.0, 1.0);
+    let mut s = a.state;
+    s.pos = [lerp(a.state.pos[0], b.state.pos[0]), lerp(a.state.pos[1], b.state.pos[1]), lerp(a.state.pos[2], b.state.pos[2])];
+    let turn = ((b.state.heading - a.state.heading + 540.0) % 360.0) - 180.0;
+    s.heading = (a.state.heading + turn * k + 360.0) % 360.0;
+    s.speed = lerp(a.state.speed, b.state.speed);
+    // The motion between the two points: a vehicle's velocity, which its
+    // receivers drive the vehicle by.
+    if b.ms > a.ms {
+        let dt = (b.ms - a.ms) as f32 / 1000.0;
+        s.velocity = [(b.state.pos[0] - a.state.pos[0]) / dt, (b.state.pos[1] - a.state.pos[1]) / dt, (b.state.pos[2] - a.state.pos[2]) / dt];
+    }
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bot(
+    server: &str,
+    name: &str,
+    key: Option<String>,
+    ping: f32,
+    walk: bool,
+    stand: bool,
+    path: Option<&str>,
+    model: u64,
+    at: &str,
+    seconds: f32,
+    moves: Moves,
+    fight: Fight,
+    talk: Talk,
+) {
+    let points = match path.map(read_path).transpose() {
+        Ok(p) => p,
+        Err(e) => return eprintln!("{e}"),
+    };
+    if let Some(p) = &points {
+        println!("{} path: {} points, {:.1} s", stamp(), p.len(), p.last().map_or(0, |p| p.ms) as f32 / 1000.0);
+    }
+    let key = key.unwrap_or_else(|| format!("bot-{name}.key"));
+    let identity = match Identity::load_or_create(std::path::Path::new(&key)) {
+        Ok(i) => i,
+        Err(e) => return eprintln!("{key}: {e}"),
+    };
+    let centre: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+    let centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
+    println!("{} bot {name} ({}) connecting to {server}", stamp(), &identity.public_hex()[..8]);
+    let client = match Client::connect(server, name, identity) {
+        Ok(c) => c,
+        Err(e) => return eprintln!("{e}"),
+    };
+    let start = Instant::now();
+    let mut last_ping = Instant::now();
+    let mut last_list = Instant::now();
+    let mut seq = 0u32;
+    let mut last_hit = Instant::now();
+    let mut swing_lands: Option<(Instant, u32)> = None;
+    // Dead since (seconds in), and the next death.
+    let mut dead_at: Option<f32> = None;
+    let mut next_death = fight.die_every;
+    let mut held: Option<PlayerState> = None;
+    let mut car: Option<(u32, PlayerState)> = None;
+    let mut car_asked = false;
+    let mut last_said = Instant::now();
+    loop {
+        let v = client.view();
+        if let Some(line) = &talk.line
+            && v.id.is_some()
+            && last_said.elapsed().as_secs_f32() >= talk.every
+        {
+            last_said = Instant::now();
+            client.emit("chat:message", vec![line.clone().into()]);
+        }
+        for e in client.events() {
+            println!("{} {e}", stamp());
+            match e {
+                Event::Script { name, args } if name == "chat:add" && talk.line.is_some() => {
+                    // The chat resource's line: {kind, author_id, to, text, ...}.
+                    let m = args.first().cloned().unwrap_or_default();
+                    let from = m["author_id"].as_u64().map(|f| f as u32);
+                    if m["kind"] == "whisper" && m["to"].as_u64().map(|t| t as u32) == v.id && from.is_some() && from != v.id {
+                        client.command(&format!("w #{} you said: {}", from.unwrap_or(0), m["text"].as_str().unwrap_or("")));
+                    }
+                }
+                Event::Disconnected(_) | Event::Refused(_) => return,
+                Event::Object(o) if Some(o.owner) == v.id && car.is_none() && car_asked => {
+                    let state = PlayerState { pos: o.pos, heading: o.heading, vehicle: o.model, ..PlayerState::default() };
+                    car = Some((o.id, state));
+                }
+                Event::Object(o) if car.as_ref().is_some_and(|(id, _)| *id == o.id) && Some(o.owner) != v.id => {
+                    println!("{} our car {} went to #{}", stamp(), o.id, o.owner);
+                    car = None;
+                }
+                _ => {}
+            }
+        }
+        let t = start.elapsed().as_secs_f32();
+        if v.id.is_some() {
+            if let Some(target) = fight.hit
+                && dead_at.is_none()
+                && last_hit.elapsed().as_secs_f32() >= fight.hit_every
+            {
+                // As a game does: the swing when it starts, the hit when it
+                // lands (SWING_LANDS later).
+                last_hit = Instant::now();
+                client.melee(Some(target));
+                swing_lands = Some((Instant::now() + SWING_LANDS, target));
+            }
+            if let Some((at, target)) = swing_lands
+                && Instant::now() >= at
+            {
+                swing_lands = None;
+                if dead_at.is_none() {
+                    client.hit(target, fight.damage, 0);
+                }
+            }
+            if fight.die_every > 0.0 {
+                match dead_at {
+                    None if t >= next_death => {
+                        dead_at = Some(t);
+                        client.died(fight.hit, 0);
+                        println!("{} died", stamp());
+                    }
+                    Some(at) if t - at >= DEAD_FOR => {
+                        dead_at = None;
+                        held = None;
+                        next_death = t + fight.die_every;
+                        client.respawned();
+                        println!("{} respawned", stamp());
+                    }
+                    _ => {}
+                }
+            }
+            if fight.own_car && !car_asked {
+                car_asked = true;
+                let p = points.as_ref().map_or(centre, |p| p[0].state.pos);
+                // Beside the start, to its east.
+                client.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [p[0] + 4.0, p[1], p[2]], 0.0);
+            }
+            if let Some((id, s)) = car.as_mut() {
+                seq += 1;
+                s.seq = seq;
+                s.time = start.elapsed().as_millis() as u32;
+                client.send_object_state(*id, *s);
+            }
+        }
+        // While dead, the state stays where it died, flagged dead.
+        let dead = |s: PlayerState, held: &mut Option<PlayerState>| -> PlayerState {
+            let h = *held.get_or_insert(s);
+            PlayerState { seq: s.seq, time: s.time, health: 0, speed: 0.0, velocity: [0.0; 3], flags: flags::DEAD, ..h }
+        };
+        if ping > 0.0 && last_ping.elapsed().as_secs_f32() >= ping && v.id.is_some() {
+            last_ping = Instant::now();
+            for id in v.players.keys() {
+                client.ping(*id);
+            }
+        }
+        if last_list.elapsed() >= Duration::from_secs(10) && v.id.is_some() {
+            last_list = Instant::now();
+            let others: Vec<String> = v
+                .players
+                .values()
+                .map(|p| {
+                    let rtt = v.player_rtt.get(&p.id).map_or("-".into(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
+                    format!("#{} {} ({rtt})", p.id, p.name)
+                })
+                .collect();
+            let server_rtt = v.server_rtt.map_or("-".into(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
+            println!("{} players: [{}]; server {server_rtt}", stamp(), others.join(", "));
+        }
+        if let (Some(points), Some(_)) = (&points, v.id) {
+            seq += 1;
+            let state = path_state(points, start.elapsed().as_millis() as u64);
+            let state = moves.apply(state, start.elapsed().as_secs_f32());
+            let mut state = PlayerState { seq, time: start.elapsed().as_millis() as u32, model, ..state };
+            if dead_at.is_some() {
+                state = dead(state, &mut held);
+            }
+            client.send_state(state);
+        } else if stand && v.id.is_some() {
+            seq += 1;
+            let state = PlayerState { seq, time: start.elapsed().as_millis() as u32, pos: centre, heading: 90.0, health: 200, model, ..PlayerState::default() };
+            let mut state = moves.apply(state, start.elapsed().as_secs_f32());
+            if dead_at.is_some() {
+                state = dead(state, &mut held);
+            }
+            client.send_state(state);
+        } else if walk && v.id.is_some() {
+            seq += 1;
+            // 6 m circle at 0.2 rad/s: 1.2 m/s, a walk. Heading is the
+            // game's (degrees, 0 north, counter-clockwise): along the circle.
+            let t = start.elapsed().as_secs_f32() * 0.2;
+            let pos = [centre[0] + 6.0 * t.cos(), centre[1] + 6.0 * t.sin(), centre[2]];
+            let heading = t.to_degrees() % 360.0;
+            let state = PlayerState { seq, time: start.elapsed().as_millis() as u32, pos, heading, speed: 1.2, health: 200, flags: flags::WALKING, model, ..PlayerState::default() };
+            let mut state = moves.apply(state, start.elapsed().as_secs_f32());
+            if dead_at.is_some() {
+                state = dead(state, &mut held);
+            }
+            client.send_state(state);
+        }
+        if seconds > 0.0 && start.elapsed().as_secs_f32() >= seconds {
+            println!("{} done after {seconds} s", stamp());
+            client.close();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

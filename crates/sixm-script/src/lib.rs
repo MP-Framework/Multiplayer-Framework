@@ -1,0 +1,460 @@
+//! sixm's resource scripts: the code a server runs, and sends its players
+//! to run, to make its game (chat, rules, modes). FiveM's resources, in
+//! sixm's own way.
+//!
+//! A resource's scripts run in a [`Vm`] of their own: Luau (Roblox's Lua,
+//! made to run code no one vetted), sandboxed:
+//! - no files, no network, no processes: Luau has no `io` and no `os` but
+//!   the clock; mlua's `require` (which reads files), `loadstring`,
+//!   `getfenv`/`setfenv`, `collectgarbage` and the `debug` library are
+//!   taken out;
+//! - the built-in libraries are read-only (`luaL_sandbox`); a resource's
+//!   globals are its own table;
+//! - a memory limit ([`Limits::memory`]) and a time limit on every call
+//!   into the scripts ([`Limits::per_call`]): a loop that never ends is
+//!   stopped with an error instead of freezing the game or the server.
+//!
+//! What every resource has, on both sides (the server and the game add
+//! their own, see `docs` in `resources/README.md`):
+//! - `print(...)`, `now()` (seconds since the resource started),
+//!   `resource` (its name);
+//! - `on(name, fn)`: a local event (`player_joined`, `tick`, ...);
+//!   `emit(name, ...)` fires one in this resource;
+//! - `net.on(name, fn)`: an event from the other side (on the server the
+//!   handler gets the sending player's id first); only events a resource
+//!   listens for are taken, as FiveM's `RegisterNetEvent` asks;
+//! - `register_command(name, fn, {help = "...", restricted = false})`:
+//!   `/name` typed in chat or a console runs `fn(source, args, raw)`;
+//! - `set_timeout(ms, fn)`, `set_interval(ms, fn)`, `clear_timer(id)`;
+//! - `json.encode(v)`, `json.decode(s)`.
+//!
+//! Values cross between scripts, sides and the host as JSON
+//! ([`serde_json::Value`]); JSON's null is Lua's nil.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use mlua::{Function, Lua, LuaOptions, LuaSerdeExt, MultiValue, StdLib, Table, Value, Variadic, VmState};
+pub use serde_json::Value as Json;
+
+/// How much a resource may take.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Bytes of memory its scripts may hold.
+    pub memory: usize,
+    /// How long one call into its scripts (loading a file, an event, a
+    /// timer, a command) may run.
+    pub per_call: Duration,
+}
+
+impl Limits {
+    /// For a player's game: a resource must not slow the frame.
+    pub const CLIENT: Limits = Limits { memory: 64 << 20, per_call: Duration::from_millis(100) };
+    /// For the server.
+    pub const SERVER: Limits = Limits { memory: 256 << 20, per_call: Duration::from_millis(500) };
+}
+
+/// A command a resource registered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandInfo {
+    pub name: String,
+    pub help: String,
+    /// Only the server's console and its admins may run it (on the server).
+    pub restricted: bool,
+}
+
+/// One resource's scripts.
+pub struct Vm {
+    name: String,
+    lua: Lua,
+    env: Table,
+    /// Its local events' handlers: name -> list of functions.
+    handlers: Table,
+    /// Its net events' handlers.
+    net_handlers: Table,
+    /// Its commands: name -> { fn, help, restricted }.
+    commands: Table,
+    /// Its timers: id -> { at, every, fn } (at: seconds on its clock).
+    timers: Table,
+    next_timer: Rc<Cell<i64>>,
+    deadline: Rc<Cell<Option<Instant>>>,
+    limits: Limits,
+    start: Instant,
+    log: Rc<dyn Fn(String)>,
+    /// Errors from calls the host did not wait on (timers, `emit` inside
+    /// scripts), until [`Vm::take_errors`].
+    errors: Rc<RefCell<Vec<String>>>,
+}
+
+/// Globals mlua or Luau give that a sandboxed script must not have.
+const TAKEN_OUT: &[&str] = &["require", "loadstring", "getfenv", "setfenv", "collectgarbage", "gcinfo", "debug", "load", "dofile", "loadfile"];
+
+fn err(e: mlua::Error) -> String {
+    // A Lua error's message, without the Rust side's wrapping.
+    match e {
+        mlua::Error::CallbackError { traceback, cause } => format!("{}\n{traceback}", err((*cause).clone())),
+        mlua::Error::RuntimeError(s) | mlua::Error::SyntaxError { message: s, .. } => s,
+        mlua::Error::MemoryError(s) => format!("out of memory ({s})"),
+        other => other.to_string(),
+    }
+}
+
+impl Vm {
+    /// A new, empty resource `name`; `log` gets its `print`s.
+    pub fn new(name: &str, limits: Limits, log: impl Fn(String) + 'static) -> Result<Vm, String> {
+        let libs = StdLib::COROUTINE | StdLib::TABLE | StdLib::OS | StdLib::STRING | StdLib::UTF8 | StdLib::BIT | StdLib::MATH | StdLib::BUFFER;
+        let lua = Lua::new_with(libs, LuaOptions::new()).map_err(err)?;
+        let g = lua.globals();
+        for name in TAKEN_OUT {
+            g.raw_remove(*name).map_err(err)?;
+        }
+        lua.sandbox(true).map_err(err)?;
+        lua.set_memory_limit(limits.memory).map_err(err)?;
+
+        let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let d = deadline.clone();
+        let per_call = limits.per_call;
+        lua.set_interrupt(move |_| {
+            if d.get().is_some_and(|at| Instant::now() > at) {
+                d.set(None);
+                return Err(mlua::Error::runtime(format!("took longer than {} ms: stopped", per_call.as_millis())));
+            }
+            Ok(VmState::Continue)
+        });
+
+        // The resource's own globals, falling back to the (read-only) built-ins.
+        let env = lua.create_table().map_err(err)?;
+        let meta = lua.create_table().map_err(err)?;
+        meta.raw_set("__index", lua.globals()).map_err(err)?;
+        env.set_metatable(Some(meta)).map_err(err)?;
+
+        let log: Rc<dyn Fn(String)> = Rc::new(log);
+        let vm = Vm {
+            name: name.to_owned(),
+            handlers: lua.create_table().map_err(err)?,
+            net_handlers: lua.create_table().map_err(err)?,
+            commands: lua.create_table().map_err(err)?,
+            timers: lua.create_table().map_err(err)?,
+            next_timer: Rc::new(Cell::new(1)),
+            deadline,
+            limits,
+            start: Instant::now(),
+            log,
+            errors: Rc::new(RefCell::new(Vec::new())),
+            env,
+            lua,
+        };
+        vm.builtins().map_err(err)?;
+        Ok(vm)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn lua(&self) -> &Lua {
+        &self.lua
+    }
+
+    /// The resource's global `name`, a table made if missing: where a host
+    /// puts its functions (`net`, `ui`, `input`, ...).
+    pub fn api(&self, name: &str) -> Table {
+        if let Ok(Value::Table(t)) = self.env.raw_get::<Value>(name) {
+            return t;
+        }
+        let t = self.lua.create_table().expect("a table");
+        let _ = self.env.raw_set(name, t.clone());
+        t
+    }
+
+    /// Sets the resource's global `name`.
+    pub fn set(&self, name: &str, value: impl mlua::IntoLua) -> Result<(), String> {
+        self.env.raw_set(name, value).map_err(err)
+    }
+
+    /// Adds a host function as the resource's global `table.name` (or
+    /// `name` if `table` is empty).
+    pub fn function<A, R, F>(&self, table: &str, name: &str, f: F) -> Result<(), String>
+    where
+        A: mlua::FromLuaMulti,
+        R: mlua::IntoLuaMulti,
+        F: Fn(&Lua, A) -> mlua::Result<R> + 'static,
+    {
+        let f = self.lua.create_function(f).map_err(err)?;
+        if table.is_empty() { self.env.raw_set(name, f) } else { self.api(table).raw_set(name, f) }.map_err(err)
+    }
+
+    fn now(start: Instant) -> f64 {
+        start.elapsed().as_secs_f64()
+    }
+
+    fn builtins(&self) -> mlua::Result<()> {
+        let lua = &self.lua;
+        self.env.raw_set("resource", self.name.clone())?;
+        let (log, name) = (self.log.clone(), self.name.clone());
+        self.env.raw_set(
+            "print",
+            lua.create_function(move |_, args: Variadic<Value>| {
+                let parts: Vec<String> = args.iter().map(|v| v.to_string().unwrap_or_else(|_| format!("{v:?}"))).collect();
+                log(format!("[{name}] {}", parts.join(" ")));
+                Ok(())
+            })?,
+        )?;
+        let start = self.start;
+        self.env.raw_set("now", lua.create_function(move |_, ()| Ok(Self::now(start)))?)?;
+
+        let handlers = self.handlers.clone();
+        self.env.raw_set("on", lua.create_function(move |lua, (event, f): (String, Function)| add_handler(lua, &handlers, &event, f))?)?;
+        let net = lua.create_table()?;
+        let net_handlers = self.net_handlers.clone();
+        net.raw_set("on", lua.create_function(move |lua, (event, f): (String, Function)| add_handler(lua, &net_handlers, &event, f))?)?;
+        self.env.raw_set("net", net)?;
+        let (handlers, errors) = (self.handlers.clone(), self.errors.clone());
+        self.env.raw_set(
+            "emit",
+            lua.create_function(move |_, (event, args): (String, MultiValue)| {
+                for e in call_all(&handlers, &event, &args) {
+                    errors.borrow_mut().push(e);
+                }
+                Ok(())
+            })?,
+        )?;
+
+        let commands = self.commands.clone();
+        self.env.raw_set(
+            "register_command",
+            lua.create_function(move |lua, (name, f, opts): (String, Function, Option<Table>)| {
+                let name = name.trim_start_matches('/').to_lowercase();
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    return Err(mlua::Error::runtime("a command's name is one word"));
+                }
+                let c = lua.create_table()?;
+                c.raw_set("fn", f)?;
+                c.raw_set("help", opts.as_ref().and_then(|o| o.raw_get::<Option<String>>("help").ok().flatten()).unwrap_or_default())?;
+                c.raw_set("restricted", opts.as_ref().and_then(|o| o.raw_get::<Option<bool>>("restricted").ok().flatten()).unwrap_or(false))?;
+                commands.raw_set(name, c)
+            })?,
+        )?;
+
+        for (name, repeat) in [("set_timeout", false), ("set_interval", true)] {
+            let (timers, next) = (self.timers.clone(), self.next_timer.clone());
+            self.env.raw_set(
+                name,
+                lua.create_function(move |lua, (ms, f): (f64, Function)| {
+                    let id = next.get();
+                    next.set(id + 1);
+                    let secs = (ms / 1000.0).max(0.0);
+                    let t = lua.create_table()?;
+                    t.raw_set("at", Self::now(start) + secs)?;
+                    t.raw_set("every", if repeat { secs.max(0.001) } else { 0.0 })?;
+                    t.raw_set("fn", f)?;
+                    timers.raw_set(id, t)?;
+                    Ok(id)
+                })?,
+            )?;
+        }
+        let timers = self.timers.clone();
+        self.env.raw_set("clear_timer", lua.create_function(move |_, id: i64| timers.raw_set(id, Value::Nil))?)?;
+
+        let json = lua.create_table()?;
+        json.raw_set(
+            "encode",
+            lua.create_function(|lua, v: Value| {
+                let j: Json = lua.from_value(v)?;
+                serde_json::to_string(&j).map_err(mlua::Error::external)
+            })?,
+        )?;
+        json.raw_set(
+            "decode",
+            lua.create_function(|lua, s: String| {
+                let j: Json = serde_json::from_str(&s).map_err(mlua::Error::external)?;
+                to_lua(lua, &j)
+            })?,
+        )?;
+        self.env.raw_set("json", json)?;
+        Ok(())
+    }
+
+    /// Runs `f` with the time limit armed.
+    fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
+        // Nested calls (an event fired from a script) keep the outer limit.
+        let outer = self.deadline.get();
+        if outer.is_none() {
+            self.deadline.set(Some(Instant::now() + self.limits.per_call));
+        }
+        let r = f();
+        if outer.is_none() {
+            self.deadline.set(None);
+        }
+        r.map_err(err)
+    }
+
+    /// Runs a script file of the resource (`chunk` names it in errors).
+    pub fn load(&self, chunk: &str, source: &str) -> Result<(), String> {
+        self.guarded(|| self.lua.load(source).set_name(format!("@{}/{chunk}", self.name)).set_environment(self.env.clone()).exec())
+    }
+
+    /// Runs `source` and returns its value as JSON (tests, the console).
+    pub fn eval(&self, source: &str) -> Result<Json, String> {
+        self.guarded(|| {
+            let v: Value = self.lua.load(source).set_name(format!("={}", self.name)).set_environment(self.env.clone()).eval()?;
+            self.lua.from_value(v)
+        })
+    }
+
+    fn args(&self, first: Option<Json>, args: &[Json]) -> Result<MultiValue, String> {
+        let mut out = MultiValue::new();
+        for a in first.iter().chain(args) {
+            out.push_back(to_lua(&self.lua, a).map_err(err)?);
+        }
+        Ok(out)
+    }
+
+    /// Fires local event `event` with `args`. Returns the handlers' errors.
+    pub fn fire(&self, event: &str, args: &[Json]) -> Vec<String> {
+        let args = match self.args(None, args) {
+            Ok(a) => a,
+            Err(e) => return vec![e],
+        };
+        self.guarded(|| Ok(call_all(&self.handlers, event, &args))).unwrap_or_else(|e| vec![e])
+    }
+
+    /// Whether the resource listens for net event `event`.
+    pub fn listens(&self, event: &str) -> bool {
+        matches!(self.net_handlers.raw_get::<Value>(event), Ok(Value::Table(_)))
+    }
+
+    /// Fires net event `event` from the other side: `source` (the sending
+    /// player, on the server) comes first.
+    pub fn fire_net(&self, event: &str, source: Option<u32>, args: &[Json]) -> Vec<String> {
+        let args = match self.args(source.map(Json::from), args) {
+            Ok(a) => a,
+            Err(e) => return vec![e],
+        };
+        self.guarded(|| Ok(call_all(&self.net_handlers, event, &args))).unwrap_or_else(|e| vec![e])
+    }
+
+    /// The resource's commands.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        let mut out = Vec::new();
+        for (name, c) in self.commands.clone().pairs::<String, Table>().flatten() {
+            out.push(CommandInfo { name, help: c.raw_get("help").unwrap_or_default(), restricted: c.raw_get("restricted").unwrap_or(false) });
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    pub fn command_info(&self, name: &str) -> Option<CommandInfo> {
+        self.commands().into_iter().find(|c| c.name == name.to_lowercase())
+    }
+
+    /// Runs command `name` for `source` (0: the console or the player
+    /// themself) with `args`; `None` if the resource has no such command.
+    pub fn command(&self, name: &str, source: u32, args: &[String], raw: &str) -> Option<Result<(), String>> {
+        let c: Table = match self.commands.raw_get::<Value>(name.to_lowercase()) {
+            Ok(Value::Table(t)) => t,
+            _ => return None,
+        };
+        Some(self.guarded(|| {
+            let f: Function = c.raw_get("fn")?;
+            let list = self.lua.create_sequence_from(args.iter().cloned())?;
+            f.call::<()>((source, list, raw.to_owned()))
+        }))
+    }
+
+    /// Runs the timers that are due. Returns their errors and those of
+    /// calls the host did not wait on.
+    pub fn tick(&self) -> Vec<String> {
+        let now = Self::now(self.start);
+        let mut due: Vec<(i64, Table)> = Vec::new();
+        for (id, t) in self.timers.clone().pairs::<i64, Table>().flatten() {
+            if t.raw_get::<f64>("at").unwrap_or(f64::MAX) <= now {
+                due.push((id, t));
+            }
+        }
+        due.sort_by_key(|(id, _)| *id);
+        let mut errors = self.take_errors();
+        for (id, t) in due {
+            let every: f64 = t.raw_get("every").unwrap_or(0.0);
+            if every > 0.0 {
+                let _ = t.raw_set("at", now + every);
+            } else {
+                let _ = self.timers.raw_set(id, Value::Nil);
+            }
+            let r = self.guarded(|| t.raw_get::<Function>("fn")?.call::<()>(()));
+            if let Err(e) = r {
+                errors.push(e);
+            }
+        }
+        errors
+    }
+
+    /// Errors from calls the host did not wait on.
+    pub fn take_errors(&self) -> Vec<String> {
+        std::mem::take(&mut *self.errors.borrow_mut())
+    }
+
+    /// Bytes its scripts hold now.
+    pub fn memory(&self) -> usize {
+        self.lua.used_memory()
+    }
+}
+
+fn add_handler(lua: &Lua, handlers: &Table, event: &str, f: Function) -> mlua::Result<()> {
+    let list: Table = match handlers.raw_get::<Value>(event)? {
+        Value::Table(t) => t,
+        _ => {
+            let t = lua.create_table()?;
+            handlers.raw_set(event, t.clone())?;
+            t
+        }
+    };
+    list.raw_push(f)
+}
+
+/// Calls each handler of `event` with `args`; one failing does not stop
+/// the others. Returns their errors.
+fn call_all(handlers: &Table, event: &str, args: &MultiValue) -> Vec<String> {
+    let Ok(Value::Table(list)) = handlers.raw_get::<Value>(event) else { return Vec::new() };
+    let mut errors = Vec::new();
+    for f in list.sequence_values::<Function>().flatten() {
+        if let Err(e) = f.call::<()>(args.clone()) {
+            errors.push(format!("{event}: {}", err(e)));
+        }
+    }
+    errors
+}
+
+/// JSON as a Lua value: null is nil, arrays and objects plain tables.
+pub fn to_lua(lua: &Lua, v: &Json) -> mlua::Result<Value> {
+    Ok(match v {
+        Json::Null => Value::Nil,
+        Json::Bool(b) => Value::Boolean(*b),
+        // Luau's numbers are doubles.
+        Json::Number(n) => Value::Number(n.as_f64().unwrap_or(0.0)),
+        Json::String(s) => Value::String(lua.create_string(s)?),
+        Json::Array(a) => {
+            let t = lua.create_table_with_capacity(a.len(), 0)?;
+            for (i, x) in a.iter().enumerate() {
+                t.raw_set(i + 1, to_lua(lua, x)?)?;
+            }
+            Value::Table(t)
+        }
+        Json::Object(o) => {
+            let t = lua.create_table_with_capacity(0, o.len())?;
+            for (k, x) in o {
+                t.raw_set(k.as_str(), to_lua(lua, x)?)?;
+            }
+            Value::Table(t)
+        }
+    })
+}
+
+/// A script's values (a host function's arguments) as JSON.
+pub fn to_json(lua: &Lua, args: Variadic<Value>) -> mlua::Result<Vec<Json>> {
+    args.into_iter().map(|v| if v.is_nil() { Ok(Json::Null) } else { lua.from_value(v) }).collect()
+}
+
+#[cfg(test)]
+mod tests;

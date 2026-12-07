@@ -1,0 +1,172 @@
+//! Phase 3: shared objects (cars players spawn), on the game's side.
+//!
+//! The server keeps the list and who owns each ([`larp_net::NetObject`]).
+//! Every game has a vehicle for each. The owner's game leaves its vehicle to
+//! the game's physics (and whoever drives it) and sends its state 20 times
+//! a second; every other game pushes its copy along those states the way a
+//! puppet's car is pushed. Sitting in a copy's driver's seat asks the server
+//! for it; the server also hands an object on when its owner leaves or goes
+//! far from it. A new owner's game already has the vehicle, so nothing is
+//! made again: it just starts sending.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use larp_mod_api::{Guid, Mod, Vector3, game};
+use larp_net::{Client, PlayerState, View};
+
+use crate::puppets::{self, Slot};
+use crate::world;
+
+const SEND_EVERY: Duration = Duration::from_millis(50);
+const TAKE_EVERY: Duration = Duration::from_secs(1);
+
+struct Local {
+    slot: Slot,
+    last_sent: Option<Instant>,
+    asked_take: Option<Instant>,
+    /// Whose it was last tick, to log a change of hands.
+    owner: u32,
+    doing: &'static str,
+}
+
+struct Objects {
+    by_id: BTreeMap<u32, Local>,
+    seq: u32,
+    start: Option<Instant>,
+}
+
+static OBJECTS: Mutex<Objects> = Mutex::new(Objects { by_id: BTreeMap::new(), seq: 0, start: None });
+
+fn objects() -> std::sync::MutexGuard<'static, Objects> {
+    OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether `g` is a shared object's vehicle here.
+pub fn is_object(g: Guid) -> bool {
+    objects().by_id.values().any(|l| l.slot.guid() == Some(g))
+}
+
+/// Shared objects' vehicles here with their owners and models, for puppets
+/// to sit in.
+pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64)> {
+    let o = objects();
+    view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.owner, g, n.model))).collect()
+}
+
+/// Deletes every object's vehicle here (disconnected, or the mod going).
+pub fn clear(m: &Mod) {
+    let all: Vec<Local> = std::mem::take(&mut objects().by_id).into_values().collect();
+    for l in all {
+        if let Some(g) = l.slot.guid() {
+            world::delete(m, g, true);
+        }
+    }
+}
+
+/// Asks for a shared car `ahead` m in front of the player.
+pub fn spawn_car(m: &Mod, client: &Client, model: u64, ahead: f32) -> Result<String, String> {
+    let player = game::player_ped(m).ok_or("no player")?;
+    let at = game::coords(m, player).ok_or("no position")?;
+    let heading = world::heading(m, player).unwrap_or(0.0);
+    let r = heading.to_radians();
+    let pos = [at.x - r.sin() * ahead, at.y + r.cos() * ahead, at.z];
+    client.spawn_object(larp_net::ObjectKind::Vehicle, model, pos, heading);
+    Ok(format!("asked the server for a shared car ({model:x}) at ({:.1}, {:.1}, {:.1})", pos[0], pos[1], pos[2]))
+}
+
+/// Every tick while connected: makes, moves and sends the objects.
+pub fn tick(m: &Mod, client: &Client, view: &View) {
+    let Some(me) = view.id else { return };
+    if !world::screen_faded_in(m) {
+        return;
+    }
+    // Gone from the server: gone here.
+    let gone: Vec<Local> = {
+        let mut o = objects();
+        let ids: Vec<u32> = o.by_id.keys().copied().filter(|id| !view.objects.contains_key(id)).collect();
+        ids.iter().filter_map(|id| o.by_id.remove(id)).collect()
+    };
+    for l in gone {
+        if let Some(g) = l.slot.guid() {
+            world::delete(m, g, true);
+        }
+    }
+    let player = game::player_ped(m);
+    let start = *objects().start.get_or_insert_with(Instant::now);
+    for (id, net) in &view.objects {
+        let mut l = objects().by_id.remove(id).unwrap_or(Local { slot: Slot::None, last_sent: None, asked_take: None, owner: net.owner, doing: "new" });
+        if l.owner != net.owner {
+            m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
+            l.owner = net.owner;
+        }
+        // Where it is: the owner's latest state, else where the server last had it.
+        let state = view.object_states.get(id).map(|(s, _)| *s);
+        let (pos, heading) = state.map_or((net.pos, net.heading), |s| (s.pos, s.heading));
+        let at = Vector3::new(pos[0], pos[1], pos[2]);
+        puppets::drive_slot(m, &mut l.slot, true, net.model, at, heading);
+        let Some(veh) = l.slot.guid() else {
+            l.doing = "spawning";
+            objects().by_id.insert(*id, l);
+            continue;
+        };
+        if net.owner == me {
+            l.doing = "ours";
+            if l.last_sent.is_none_or(|t| t.elapsed() >= SEND_EVERY)
+                && let Some(c) = game::coords(m, veh)
+            {
+                let vel = world::velocity(m, veh);
+                let mut s = PlayerState {
+                    time: start.elapsed().as_millis() as u32,
+                    pos: [c.x, c.y, c.z],
+                    heading: world::heading(m, veh).unwrap_or(heading),
+                    speed: world::speed(m, veh),
+                    velocity: [vel.x, vel.y, vel.z],
+                    vehicle: net.model,
+                    ..PlayerState::default()
+                };
+                if let Some(r) = world::rotation(m, veh) {
+                    (s.pitch, s.roll) = (r.x, r.y);
+                }
+                let mut o = objects();
+                o.seq = o.seq.wrapping_add(1);
+                s.seq = o.seq;
+                drop(o);
+                client.send_object_state(*id, s);
+                l.last_sent = Some(Instant::now());
+            }
+        } else {
+            // Someone else's: in its driver's seat, ask for it; else follow
+            // its owner's states.
+            let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
+            if driving {
+                l.doing = "asked for (we drive it)";
+                if l.asked_take.is_none_or(|t| t.elapsed() >= TAKE_EVERY) {
+                    client.take(*id);
+                    l.asked_take = Some(Instant::now());
+                }
+            } else if let Some(s) = state {
+                l.doing = puppets::steer_copy(m, veh, &s);
+            } else {
+                l.doing = "parked (no state yet)";
+            }
+        }
+        objects().by_id.insert(*id, l);
+    }
+}
+
+pub fn report(view: Option<&View>) -> String {
+    let Some(view) = view else { return "not connected".into() };
+    let o = objects();
+    let mut lines = vec![format!("{} shared objects", view.objects.len())];
+    for (id, n) in &view.objects {
+        let here = o.by_id.get(id).map_or("not here yet".to_owned(), |l| {
+            let veh = l.slot.guid().map_or("no vehicle".to_owned(), |g| g.to_string());
+            format!("{veh}, {}", l.doing)
+        });
+        let whose = if view.id == Some(n.owner) { "ours".to_owned() } else { format!("#{}'s", n.owner) };
+        lines.push(format!("{id}: {:?} {:x}, {whose}; {here}", n.kind, n.model));
+    }
+    lines.join("\n")
+}

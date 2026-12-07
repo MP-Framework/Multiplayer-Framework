@@ -1,0 +1,35 @@
+# sixm server settings. A command-line flag of the same name wins over
+# what is here (`sixm-server --help` lists them). HOSTING.md explains it all.
+
+# Where players reach the server: a UDP port. Forward it on your router, or
+# use a tunnel (HOSTING.md).
+bind = "0.0.0.0:30120"
+max_players = 32
+
+# The world, the same for everyone in it.
+time = "12:00"     # the time of day at the start, HH:MM
+minute_ms = 2000   # real milliseconds a game minute; 0 stops the clock
+weather = ""       # "" leaves each player's own; or a weather type, such as "rain"
+ambient = true     # the game's people and traffic
+
+# The folder of resources: what makes this server's game (chat is one).
+resources = "resources"
+
+# This server's identity: the list knows it by this key, and players' games
+# check its certificate (kept beside it). Keep both files; don't share them.
+key = "sixm-server.key"
+
+# Admins (who may run restricted commands, such as /say) are in admins.txt:
+# type `admin add <player>` into the server while they are in.
+
+[list]
+# true: put this server on the public server list, where players find it.
+enabled = false
+name = "my sixm server"
+description = ""
+tags = []          # e.g. ["eu", "chill"]
+# The address players should use, when it isn't the one the server's
+# heartbeats come from: a tunnel's, such as "something.playit.gg:12345".
+# public = ""
+# Another list than the public one.
+# site = "https://sixm-servers.vercel.app"

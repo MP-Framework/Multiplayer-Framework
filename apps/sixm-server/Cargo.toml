@@ -1,0 +1,21 @@
+[package]
+name = "sixm-server"
+description = "sixm's server, and a headless test client (`sixm-server bot`)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+larp-net = { path = "../../crates/larp-net" }
+tokio = { version = "1.47", features = ["rt-multi-thread", "macros", "signal", "time"] }
+clap.workspace = true
+toml = "1.2.3"
+serde_json = "1.0.157"
+serde = { version = "1.0.229", features = ["derive"] }
+mlua = { version = "0.12.3", features = ["luau", "serialize"] }
+sixm-script = { version = "0.1.0", path = "../../crates/sixm-script" }
+
+[lints]
+workspace = true

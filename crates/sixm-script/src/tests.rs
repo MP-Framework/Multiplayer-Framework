@@ -1,0 +1,144 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::*;
+
+fn vm() -> (Vm, Rc<RefCell<Vec<String>>>) {
+    let printed = Rc::new(RefCell::new(Vec::new()));
+    let p = printed.clone();
+    (Vm::new("test", Limits { memory: 16 << 20, per_call: Duration::from_millis(200) }, move |l| p.borrow_mut().push(l)).unwrap(), printed)
+}
+
+#[test]
+fn the_sandbox_has_no_way_out() {
+    let (vm, _) = vm();
+    for gone in ["require", "loadstring", "getfenv", "setfenv", "io", "debug", "collectgarbage", "dofile", "load"] {
+        assert_eq!(vm.eval(&format!("return {gone} == nil")).unwrap(), json!(true), "{gone} is out");
+    }
+    assert_eq!(vm.eval("return os.execute == nil and os.getenv == nil and os.remove == nil").unwrap(), json!(true));
+    // The built-ins can't be changed (each resource's own globals can).
+    assert!(vm.load("t", "string.format = nil").is_err(), "built-ins are read-only");
+    vm.load("t", "mine = 5").unwrap();
+    assert_eq!(vm.eval("return mine").unwrap(), json!(5));
+}
+
+#[test]
+fn a_loop_that_never_ends_is_stopped() {
+    let (vm, _) = vm();
+    let e = vm.load("t", "while true do end").unwrap_err();
+    assert!(e.contains("took longer"), "{e}");
+    // The resource still works after.
+    assert_eq!(vm.eval("return 1 + 1").unwrap(), json!(2));
+    // Also inside an event handler.
+    vm.load("t", "on('spin', function() while true do end end)").unwrap();
+    let errors = vm.fire("spin", &[]);
+    assert!(errors.len() == 1 && errors[0].contains("took longer"), "{errors:?}");
+}
+
+#[test]
+fn memory_is_limited() {
+    let (vm, _) = vm();
+    let e = vm.load("t", "local t = {} for i = 1, 1e8 do t[i] = string.rep('x', 64) .. i end").unwrap_err();
+    assert!(e.contains("memory"), "{e}");
+}
+
+#[test]
+fn events_reach_every_handler() {
+    let (vm, printed) = vm();
+    vm.load(
+        "t",
+        "on('hello', function(a, b) print('one', a, b.x) end)
+         on('hello', function() error('boom') end)
+         on('hello', function(a) print('three', a) end)",
+    )
+    .unwrap();
+    let errors = vm.fire("hello", &[json!("hi"), json!({"x": 3})]);
+    assert_eq!(errors.len(), 1, "one failed: {errors:?}");
+    assert!(errors[0].contains("boom"));
+    assert_eq!(*printed.borrow(), vec!["[test] one hi 3", "[test] three hi"], "the others still ran");
+    assert!(vm.fire("nobody", &[]).is_empty());
+}
+
+#[test]
+fn net_events_carry_their_source_and_must_be_listened_for() {
+    let (vm, printed) = vm();
+    vm.load("t", "net.on('chat:message', function(src, text) print(src, text) end)").unwrap();
+    assert!(vm.listens("chat:message"));
+    assert!(!vm.listens("other"));
+    assert!(vm.fire_net("chat:message", Some(7), &[json!("hey")]).is_empty());
+    assert_eq!(*printed.borrow(), vec!["[test] 7 hey"]);
+}
+
+#[test]
+fn null_is_nil_and_json_round_trips() {
+    let (vm, _) = vm();
+    vm.load("t", "on('n', function(a, b, c) seen = {a == nil, b, c == nil} end)").unwrap();
+    vm.fire("n", &[json!(null), json!(2), json!(null)]);
+    assert_eq!(vm.eval("return seen").unwrap(), json!([true, 2, true]));
+    assert_eq!(vm.eval(r#"return json.decode(json.encode({a = {1, 2}, b = "x"}))"#).unwrap(), json!({"a": [1, 2], "b": "x"}));
+}
+
+#[test]
+fn commands_run_with_their_arguments() {
+    let (vm, printed) = vm();
+    vm.load(
+        "t",
+        "register_command('Kick', function(src, args, raw) print(src, #args, args[1], raw) end, {help = 'kicks', restricted = true})
+         register_command('me', function(src, args, raw) print('me', raw) end)",
+    )
+    .unwrap();
+    assert_eq!(vm.command_info("kick"), Some(CommandInfo { name: "kick".into(), help: "kicks".into(), restricted: true }));
+    assert_eq!(vm.commands().len(), 2);
+    assert_eq!(vm.command("kick", 3, &["4".into(), "bye".into()], "kick 4 bye"), Some(Ok(())));
+    assert_eq!(vm.command("nope", 0, &[], "nope"), None);
+    assert_eq!(*printed.borrow(), vec!["[test] 3 2 4 kick 4 bye"]);
+    assert!(vm.load("t", "register_command('two words', function() end)").is_err());
+}
+
+#[test]
+fn timers_fire_when_due() {
+    let (vm, _) = vm();
+    vm.load(
+        "t",
+        "count = 0 once = 0
+         local id = set_interval(10, function() count = count + 1 end)
+         set_timeout(0, function() once = once + 1 end)
+         set_timeout(30, function() clear_timer(id) end)",
+    )
+    .unwrap();
+    let until = Instant::now() + Duration::from_millis(120);
+    while Instant::now() < until {
+        assert!(vm.tick().is_empty());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let count = vm.eval("return count").unwrap().as_i64().unwrap();
+    assert!((2..=4).contains(&count), "the interval ran until cleared: {count}");
+    assert_eq!(vm.eval("return once").unwrap(), json!(1));
+}
+
+#[test]
+fn hosts_add_functions() {
+    let (vm, _) = vm();
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let g = got.clone();
+    vm.function("net", "emit", move |lua, (name, args): (String, Variadic<Value>)| {
+        g.borrow_mut().push((name, to_json(lua, args)?));
+        Ok(())
+    })
+    .unwrap();
+    vm.load("t", "net.emit('chat:message', 'hi', nil, {1, 2})").unwrap();
+    assert_eq!(*got.borrow(), vec![("chat:message".to_owned(), vec![json!("hi"), json!(null), json!([1, 2])])]);
+    // net.on is still there beside the host's emit.
+    assert_eq!(vm.eval("return type(net.on)").unwrap(), json!("function"));
+}
+
+#[test]
+fn resources_do_not_share_globals() {
+    let (a, _) = vm();
+    let (b, _) = vm();
+    a.load("t", "shared = 1").unwrap();
+    assert_eq!(b.eval("return shared").unwrap(), json!(null));
+}

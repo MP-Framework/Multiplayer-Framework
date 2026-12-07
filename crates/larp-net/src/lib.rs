@@ -1,0 +1,415 @@
+//! sixm's networking.
+//!
+//! - [`server`]: the server (`sixm-server` runs it): it checks who players
+//!   are, keeps the list of who is in, and passes messages along.
+//! - [`client`]: a client with its own threads, for the game's mod and for
+//!   headless test clients (`sixm-server bot`).
+//! - [`proto`]: what they say: reliable JSON messages on one QUIC stream per
+//!   client, and hand-packed datagrams for states.
+//! - [`identity`]: a player is an Ed25519 key made and kept locally, plus a
+//!   name; no accounts anywhere.
+//!
+//! The transport is QUIC (quinn): a server makes itself a certificate at each
+//! start and clients take it as it is ([`tls`]).
+
+pub mod client;
+pub mod identity;
+pub mod list;
+pub mod proto;
+pub mod server;
+pub mod tls;
+
+pub use client::{Client, Event, HISTORY, View};
+pub use identity::Identity;
+pub use proto::{Bundle, NO_SEAT, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Io(String),
+    #[error("tls: {0}")]
+    Tls(String),
+    #[error("key: {0}")]
+    Key(String),
+    #[error("protocol: {0}")]
+    Protocol(String),
+    #[error("refused: {0}")]
+    Refused(String),
+    #[error("message: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn wait_for(c: &Client, what: impl Fn(&View) -> bool) -> View {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let v = c.view();
+            if what(&v) || Instant::now() > until {
+                return v;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Two clients join one server, see each other, ping each other and
+    /// pass a state along.
+    #[test]
+    fn two_clients_see_and_ping_each_other() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        assert!(wait_for(&a, |v| v.id.is_some()).id.is_some(), "a got in");
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let vb = wait_for(&b, |v| v.players.len() == 1);
+        assert_eq!(vb.players.values().next().unwrap().name, "alice");
+        let va = wait_for(&a, |v| v.players.len() == 1);
+        let bob_id = *va.players.keys().next().unwrap();
+        assert_eq!(va.players[&bob_id].name, "bob");
+
+        a.ping(bob_id);
+        let va = wait_for(&a, |v| v.player_rtt.contains_key(&bob_id));
+        assert!(va.player_rtt.contains_key(&bob_id), "a's ping of b came back");
+        assert!(b.events().contains(&Event::PingedBy(va.id.unwrap())));
+
+        b.send_state(PlayerState { seq: 1, pos: [1.0, 2.0, 3.0], ..PlayerState::default() });
+        let va = wait_for(&a, |v| v.states.contains_key(&bob_id));
+        assert_eq!(va.states[&bob_id].0.pos, [1.0, 2.0, 3.0]);
+        assert!(wait_for(&a, |v| v.server_rtt.is_some()).server_rtt.is_some());
+
+        b.close();
+        assert!(wait_for(&a, |v| v.players.is_empty()).players.is_empty(), "a saw b leave");
+        drop(a);
+        drop(server);
+    }
+
+    /// Reliable messages stay whole while datagrams pour in both ways: the
+    /// streams' readers must not be dropped mid-message by `select!` (once
+    /// they were, and a body was read as a length: "a message of 578036347
+    /// bytes").
+    #[test]
+    fn events_survive_a_flood_of_states() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, event_limit: None, ..Default::default() };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let handle = server.handle();
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let text = "a line long enough to span more than one read of the stream ".repeat(20);
+        let mut got = 0;
+        let count = |a: &Client| a.events().iter().filter(|e| matches!(e, Event::Script { name, args } if name == "flood" && args[0] == text.as_str())).count();
+        for i in 0..300u32 {
+            a.send_state(PlayerState { seq: i, ..PlayerState::default() });
+            if i % 3 == 0 {
+                handle.emit(server::Target::Player(ia), "flood", vec![text.clone().into()]);
+            }
+            got += count(&a);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while got < 100 && Instant::now() < until {
+            got += count(&a);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(got, 100, "every event came, whole");
+        drop((a, server));
+    }
+
+    /// The server's scripts as a test sees them: what they were told.
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<String>>);
+
+    impl server::Scripts for Told {
+        fn joined(&self, p: &PlayerInfo) {
+            self.0.lock().unwrap().push(format!("joined {}", p.name));
+        }
+        fn left(&self, p: &PlayerInfo) {
+            self.0.lock().unwrap().push(format!("left {}", p.name));
+        }
+        fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>) {
+            self.0.lock().unwrap().push(format!("event {from} {name} {}", serde_json::Value::Array(args)));
+        }
+        fn command(&self, from: u32, line: String) {
+            self.0.lock().unwrap().push(format!("command {from} {line}"));
+        }
+    }
+
+    /// Resources: a player is told which to run at the welcome, fetches
+    /// the bundle, hears of changes; events and commands reach the
+    /// server's scripts, which hear of joins and leaves; too many events
+    /// are dropped with a notice.
+    #[test]
+    fn resources_and_events_reach_both_sides() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let limit = server::Limit { burst: 5.0, every: Duration::from_secs(10) };
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, event_limit: Some(limit), ..Default::default() };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let told = std::sync::Arc::new(Told::default());
+        server.set_scripts(told.clone());
+        let handle = server.handle();
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("client.luau".to_owned(), "print('hi')".to_owned());
+        let bundle = Bundle::new("chat", vec!["client.luau".into()], files);
+        handle.start_resource(bundle.clone());
+
+        let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let events = |c: &Client, ms: u64| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            let mut out = Vec::new();
+            while Instant::now() < until {
+                out.extend(c.events());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            out
+        };
+        let e = events(&a, 300);
+        assert!(e.contains(&Event::Resources(vec![bundle.reference()])), "{e:?}");
+        a.fetch("chat");
+        a.fetch("nothing");
+        let e = events(&a, 300);
+        assert!(e.contains(&Event::Bundle(bundle.clone())));
+        assert!(e.iter().any(|e| matches!(e, Event::Notice(t) if t.contains("nothing"))));
+
+        a.emit("chat:message", vec!["hello".into()]);
+        a.command("me waves");
+        handle.emit(server::Target::All, "chat:add", vec![serde_json::json!({"text": "hi all"})]);
+        let e = events(&a, 300);
+        assert!(e.contains(&Event::Script { name: "chat:add".into(), args: vec![serde_json::json!({"text": "hi all"})] }));
+        assert_eq!(
+            *told.0.lock().unwrap(),
+            vec!["joined alice".to_owned(), format!(r#"event {ia} chat:message ["hello"]"#), format!("command {ia} me waves")]
+        );
+
+        // Past the limit (5 at once, one more each 10 s): dropped, told.
+        for i in 0..10 {
+            a.emit("spam", vec![i.into()]);
+        }
+        let e = events(&a, 300);
+        assert!(e.iter().any(|e| matches!(e, Event::Notice(t) if t.contains("too much"))), "{e:?}");
+        let spam = told.0.lock().unwrap().iter().filter(|l| l.contains("spam")).count();
+        assert_eq!(spam, 3, "5 at once, 2 used before");
+
+        // A changed resource and a stopped one reach those in.
+        let mut files = bundle.files.clone();
+        files.insert("client.luau".into(), "print('changed')".into());
+        let changed = Bundle::new("chat", bundle.scripts.clone(), files);
+        handle.start_resource(changed.clone());
+        handle.start_resource(changed.clone());
+        handle.stop_resource("chat");
+        let e = events(&a, 300);
+        let started: Vec<&Event> = e.iter().filter(|e| matches!(e, Event::Started(_))).collect();
+        assert_eq!(started, vec![&Event::Started(changed.reference())], "once: the same files again change nothing");
+        assert!(e.contains(&Event::Stopped("chat".into())));
+
+        a.close();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left alice"));
+        drop(server);
+    }
+
+    /// A player whose game crashed or reloaded sixm comes back with the same
+    /// key before the old connection timed out: the new one takes over with
+    /// the same id, and the others never see it leave. Gone and back later,
+    /// the key still gets its id; a new key gets a new one.
+    #[test]
+    fn the_same_key_keeps_its_id() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let addr = server.addr.to_string();
+        let watcher = Client::connect(&addr, "w", Identity::generate().unwrap()).unwrap();
+        let id = Identity::generate().unwrap();
+        let bytes = id_bytes(&id);
+        let a = Client::connect(&addr, "a", id).unwrap();
+        let first = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        wait_for(&watcher, |v| v.players.contains_key(&first));
+        let b = Client::connect(&addr, "a", Identity::from_pkcs8(&bytes).unwrap()).unwrap();
+        let second = wait_for(&b, |v| v.id.is_some()).id.expect("the same key got back in");
+        assert_eq!(first, second, "the same id");
+        let v = wait_for(&a, |v| v.status.starts_with("not connected"));
+        assert!(v.status.starts_with("not connected"), "the old connection was closed: {}", v.status);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!watcher.events().iter().any(|e| matches!(e, Event::Left(_))), "no one left");
+        assert_eq!(watcher.view().players.keys().copied().collect::<Vec<_>>(), vec![first]);
+        // Gone for good, then back: still the same id.
+        b.close();
+        assert_eq!(event(&watcher, |e| matches!(e, Event::Left(_))), Some(Event::Left(first)));
+        let c = Client::connect(&addr, "a", Identity::from_pkcs8(&bytes).unwrap()).unwrap();
+        assert_eq!(wait_for(&c, |v| v.id.is_some()).id, Some(first));
+        let other = Client::connect(&addr, "o", Identity::generate().unwrap()).unwrap();
+        let oid = wait_for(&other, |v| v.id.is_some()).id.unwrap();
+        assert!(oid != first && oid != watcher.view().id.unwrap());
+        drop((a, c, other, watcher, server));
+    }
+
+    /// Joined from the list, a game checks the server's certificate: the
+    /// listed fingerprint gets in, another is refused.
+    #[test]
+    fn a_pinned_join_checks_the_certificate() {
+        let (_rt, server, addr) = serve();
+        let good = Client::connect_pinned(&addr, "a", Identity::generate().unwrap(), Some(&server.fingerprint.to_uppercase())).unwrap();
+        assert!(wait_for(&good, |v| v.id.is_some()).id.is_some(), "the listed certificate got in");
+        let bad = Client::connect_pinned(&addr, "b", Identity::generate().unwrap(), Some(&"00".repeat(32))).unwrap();
+        let v = wait_for(&bad, |v| v.status.starts_with("not connected"));
+        assert!(v.id.is_none() && v.status.starts_with("not connected"), "another certificate was refused: {}", v.status);
+        drop((good, bad, server));
+    }
+
+    /// Away for a moment (sixm reloading), then back with the same key: the
+    /// same id, and no one saw a leave.
+    #[test]
+    fn away_for_a_moment_is_not_a_leave() {
+        let (_rt, server, addr) = serve();
+        let watcher = Client::connect(&addr, "w", Identity::generate().unwrap()).unwrap();
+        let id = Identity::generate().unwrap();
+        let bytes = id_bytes(&id);
+        let a = Client::connect(&addr, "a", id).unwrap();
+        let first = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        wait_for(&watcher, |v| v.players.contains_key(&first));
+        a.close_for_now();
+        std::thread::sleep(Duration::from_millis(1500));
+        let b = Client::connect(&addr, "a", Identity::from_pkcs8(&bytes).unwrap()).unwrap();
+        assert_eq!(wait_for(&b, |v| v.id.is_some()).id, Some(first));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!watcher.events().iter().any(|e| matches!(e, Event::Left(_))), "no one left");
+        assert!(watcher.view().players.contains_key(&first));
+        drop((b, watcher, server));
+    }
+
+    /// Players ping each other on their own: the list has round trips
+    /// without anyone asking.
+    #[test]
+    fn players_are_pinged_on_their_own() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let v = wait_for(&a, |v| !v.player_rtt.is_empty());
+        assert_eq!(v.player_rtt.len(), 1, "a has b's round trip");
+        drop((a, b, server));
+    }
+
+    fn serve() -> (tokio::runtime::Runtime, server::Server, String) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+        (rt, server, addr)
+    }
+
+    /// Events until one matches `what` (or 10 s).
+    fn event(c: &Client, what: impl Fn(&Event) -> bool) -> Option<Event> {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if let Some(e) = c.events().into_iter().find(|e| what(e)) {
+                return Some(e);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    /// A hit goes to its target only, with who did it; a death and a
+    /// respawn go to everyone else.
+    #[test]
+    fn fights_reach_the_right_players() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 2).id.unwrap(), wait_for(&b, |v| v.players.len() == 2).id.unwrap());
+        wait_for(&c, |v| v.players.len() == 2);
+        // A swing reaches every other player (not the swinger); a target
+        // that isn't here is dropped.
+        a.melee(Some(ib));
+        assert_eq!(event(&b, |e| matches!(e, Event::Melee { .. })), Some(Event::Melee { from: ia, target: Some(ib) }));
+        assert_eq!(event(&c, |e| matches!(e, Event::Melee { .. })), Some(Event::Melee { from: ia, target: Some(ib) }));
+        a.melee(Some(999));
+        assert_eq!(event(&b, |e| matches!(e, Event::Melee { .. })), Some(Event::Melee { from: ia, target: None }));
+        a.hit(ib, 40, 7);
+        assert_eq!(event(&b, |e| matches!(e, Event::Hit { .. })), Some(Event::Hit { from: ia, damage: 40, weapon: 7 }));
+        b.died(Some(ia), 7);
+        assert_eq!(event(&c, |e| matches!(e, Event::Died { .. })), Some(Event::Died { id: ib, killer: Some(ia), weapon: 7 }));
+        b.respawned();
+        assert_eq!(event(&a, |e| matches!(e, Event::Respawned(_))), Some(Event::Respawned(ib)));
+        let rest = c.events();
+        assert!(!rest.iter().any(|e| matches!(e, Event::Hit { .. })), "c was not hit");
+        assert!(!a.events().iter().any(|e| matches!(e, Event::Melee { .. })), "a doesn't get its own swings");
+        drop((a, b, c, server));
+    }
+
+    /// Players get the world on joining, with its clock run on, and every
+    /// change after.
+    #[test]
+    fn the_world_is_shared() {
+        let (_rt, server, addr) = serve();
+        server.set_world(|w| {
+            (w.hour, w.minute) = (18, 30);
+            w.weather = 0xdead_beef;
+        });
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let w = wait_for(&a, |v| v.world.is_some()).world_now().unwrap();
+        assert_eq!((w.hour, w.weather), (18, 0xdead_beef));
+        assert!(w.minute >= 30 && w.minute <= 32, "the clock ran on a little: {w:?}");
+        server.set_world(|w| w.ambient = false);
+        let v = wait_for(&a, |v| v.world.is_some_and(|(w, _)| !w.ambient));
+        assert!(!v.world.unwrap().0.ambient);
+        drop((a, server));
+    }
+
+    /// An object is its maker's; only the owner's states pass; when the
+    /// owner leaves it goes to the player nearest it; a player near it can
+    /// take it.
+    #[test]
+    fn objects_change_hands() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 2).id.unwrap();
+        let ib = wait_for(&b, |v| v.players.len() == 2).id.unwrap();
+        let ic = wait_for(&c, |v| v.players.len() == 2).id.unwrap();
+        // b near the car, c far.
+        b.send_state(PlayerState { seq: 1, pos: [10.0, 0.0, 0.0], ..PlayerState::default() });
+        c.send_state(PlayerState { seq: 1, pos: [900.0, 0.0, 0.0], ..PlayerState::default() });
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45, [12.0, 0.0, 0.0], 90.0);
+        let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(_))) else { panic!("b saw the object") };
+        assert_eq!((o.owner, o.model), (ia, 0x3d45));
+        a.send_object_state(o.id, PlayerState { seq: 1, pos: [13.0, 0.0, 0.0], ..PlayerState::default() });
+        assert_eq!(wait_for(&b, |v| v.object_states.contains_key(&o.id)).object_states[&o.id].0.pos, [13.0, 0.0, 0.0]);
+        // Not c's to move.
+        c.send_object_state(o.id, PlayerState { seq: 9, pos: [99.0, 0.0, 0.0], ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(b.view().object_states[&o.id].0.pos, [13.0, 0.0, 0.0], "c's state was dropped");
+        // c is too far to take it.
+        c.take(o.id);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.objects()[0].owner, ia);
+        a.close();
+        let Some(Event::Object(o)) = event(&c, |e| matches!(e, Event::Object(o) if o.owner != ia)) else { panic!("handed on") };
+        assert_eq!(o.owner, ib, "the nearest player got it");
+        c.send_state(PlayerState { seq: 2, pos: [14.0, 0.0, 0.0], ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(200));
+        c.take(o.id);
+        let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(o) if o.owner == ic)) else { panic!("c took it") };
+        assert_eq!(o.owner, ic);
+        c.remove_object(o.id);
+        assert_eq!(event(&b, |e| matches!(e, Event::Removed(_))), Some(Event::Removed(o.id)));
+        drop((b, c, server));
+    }
+
+    fn id_bytes(id: &Identity) -> Vec<u8> {
+        id.pkcs8().to_vec()
+    }
+}

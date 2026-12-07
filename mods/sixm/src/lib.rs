@@ -1,0 +1,489 @@
+//! sixm: multiplayer for larp's free-roam world (see `README.md`).
+//!
+//! - Phase 0 (here): characters and vehicles spawned by command; characters
+//!   do as they're told (no reactions to the world, steered by movement
+//!   tasks), health set, deleted.
+//! - Phase 1 ([`net`], [`resources`], [`console`]): joining a sixm-server,
+//!   players, pings; the server's resources (its chat and the rest, client
+//!   scripts it sends); sixm's console (F8).
+//! - Phase 2 ([`puppets`]): other players shown as puppets.
+//! - Phase 3 ([`combat`], [`objects`]): fights, deaths and respawns, the
+//!   server's time and weather, and shared cars owned by one player at a time.
+//!
+//! Needs `larp_freemode` beside it for a world with no mission running.
+//!
+//! `mod sixm help` lists the commands.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
+
+mod browse;
+mod combat;
+mod console;
+mod net;
+mod objects;
+mod puppets;
+mod resources;
+mod world;
+
+larp_mod!("sixm", main);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Ped,
+    Vehicle,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spawned {
+    id: u32,
+    kind: Kind,
+    guid: Guid,
+    model: u64,
+}
+
+/// A spawn waiting for its model.
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    kind: Kind,
+    model: u64,
+    ahead: f32,
+    /// Where to walk once made, if anywhere.
+    walk_to: Option<Vector3>,
+    asked: Instant,
+}
+
+/// A spawn asked of the title, to be found once it is made.
+#[derive(Clone, Copy, Debug)]
+struct Made {
+    kind: Kind,
+    model: u64,
+    at: Vector3,
+    heading: f32,
+    walk_to: Option<Vector3>,
+    /// What was nearest the spot before (not ours).
+    before: Option<Guid>,
+    asked: Instant,
+}
+
+struct State {
+    next: u32,
+    spawned: Vec<Spawned>,
+    pending: Vec<Pending>,
+    made: Vec<Made>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State { next: 1, spawned: Vec::new(), pending: Vec::new(), made: Vec::new() });
+
+fn state() -> std::sync::MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Whether `g` is one of the entities `spawn`/`car`/`find` keep.
+pub(crate) fn is_ours(g: Guid) -> bool {
+    state().spawned.iter().any(|s| s.guid == g)
+}
+
+const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
+model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
+share [model] [ahead m] (a shared car) | objects | drop <id> | fights | spawnpoint [clear]";
+
+const MODEL_WAIT: Duration = Duration::from_secs(15);
+/// How long a made spawn is looked for.
+const FIND_WAIT: Duration = Duration::from_secs(5);
+/// How far from its spot a spawn may have been put (the title drops it to
+/// a ground it finds, sometimes below).
+const FIND_RADIUS: f32 = 4.0;
+
+fn main(m: Mod) {
+    let ticker = m.clone();
+    m.on_tick(move || {
+        tick(&ticker);
+        net::tick(&ticker);
+        browse::tick(&ticker);
+        // The server's resources (they take the network's events net's
+        // tick queued, and the typed text), then the console (F8).
+        net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view())));
+        console::tick(&ticker);
+    });
+    let replier = m.clone();
+    m.on_command("sixm", move |line| {
+        let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
+        // One reply per line: a control answer shows its replies, a line each.
+        for l in answer.lines() {
+            replier.reply(l);
+        }
+    });
+    let unloader = m.clone();
+    m.on_unload(move || {
+        resources::stop_all(&unloader);
+        console::unload(&unloader);
+        net::away(&unloader);
+        net::disconnect_and_clear(&unloader);
+        let all: Vec<Spawned> = state().spawned.drain(..).collect();
+        for s in all {
+            world::delete(&unloader, s.guid, s.kind == Kind::Vehicle);
+        }
+    });
+    net::rejoin(&m);
+    m.log("on: `mod sixm help`");
+}
+
+/// Asks for the spawns whose models have loaded, and finds those made.
+fn tick(m: &Mod) {
+    // Nothing is asked of the title while the screen is faded out: at the
+    // start of free roam the story's script still has to fade it in, and a
+    // spawn made as that script then (see larp's `creating_id`) leaves it
+    // black for good.
+    if !world::screen_faded_in(m) {
+        return;
+    }
+    let pending: Vec<Pending> = std::mem::take(&mut state().pending);
+    let mut keep = Vec::new();
+    for p in pending {
+        if !world::load_model(m, p.model) {
+            if p.asked.elapsed() < MODEL_WAIT {
+                keep.push(p);
+            } else {
+                m.log(&format!("model {:016x} did not load in {} s", p.model, MODEL_WAIT.as_secs()));
+            }
+            continue;
+        }
+        if let Err(e) = ask(m, p) {
+            m.log(&format!("spawn failed: {e}"));
+        }
+    }
+    state().pending.extend(keep);
+
+    let made: Vec<Made> = std::mem::take(&mut state().made);
+    let mut waiting = Vec::new();
+    for d in made {
+        match found(m, &d) {
+            Some(guid) => m.log(&settle(m, d, guid)),
+            None if d.asked.elapsed() < FIND_WAIT => waiting.push(d),
+            None => m.log(&format!("{:?} of model {:016x} at {}: not made in {} s", d.kind, d.model, d.at, FIND_WAIT.as_secs())),
+        }
+    }
+    state().made.extend(waiting);
+}
+
+/// Asks the title for `p`'s spawn in front of the player.
+fn ask(m: &Mod, p: Pending) -> Result<(), String> {
+    let player = game::player_ped(m).ok_or("no player")?;
+    let (at, heading) = world::ahead_of(m, player, p.ahead).ok_or("no player position")?;
+    let (heading, before) = match p.kind {
+        Kind::Ped => (heading + 180.0, world::closest_ped(m, at, FIND_RADIUS)),
+        Kind::Vehicle => (heading + 90.0, world::closest_vehicle(m, at, FIND_RADIUS, p.model)),
+    };
+    let asked = match p.kind {
+        Kind::Ped => world::request_ped(m, p.model, at, heading),
+        Kind::Vehicle => world::request_vehicle(m, p.model, at, heading),
+    };
+    if !asked {
+        return Err("the create native was not called".into());
+    }
+    state().made.push(Made { kind: p.kind, model: p.model, at, heading, walk_to: p.walk_to, before, asked: Instant::now() });
+    Ok(())
+}
+
+/// The entity `d` made, once it is there: the nearest of its kind and model
+/// to its spot that is not the player, not one of ours and not what was
+/// there before.
+fn found(m: &Mod, d: &Made) -> Option<Guid> {
+    let g = match d.kind {
+        Kind::Ped => world::closest_ped(m, d.at, FIND_RADIUS)?,
+        Kind::Vehicle => world::closest_vehicle(m, d.at, FIND_RADIUS, d.model)?,
+    };
+    let ours = is_ours(g) || puppets::is_puppet(g) || objects::is_object(g);
+    let new = Some(g) != d.before && Some(g) != game::player_ped(m) && !ours;
+    (new && world::model_of(m, g) == Some(d.model)).then_some(g)
+}
+
+/// Puts a found spawn where it was asked for, keeps it and starts its walk.
+fn settle(m: &Mod, d: Made, guid: Guid) -> String {
+    world::set_coords(m, guid, d.at);
+    world::set_heading(m, guid, d.heading);
+    let id = {
+        let mut s = state();
+        let id = s.next;
+        s.next += 1;
+        s.spawned.push(Spawned { id, kind: d.kind, guid, model: d.model });
+        id
+    };
+    let mut said = format!("#{id} {:?} {guid} at {}", d.kind, d.at);
+    if d.kind == Kind::Vehicle {
+        world::on_ground(m, guid);
+    }
+    if d.kind == Kind::Ped {
+        world::make_obedient(m, guid);
+        if let Some(to) = d.walk_to {
+            if world::go_to_around(m, guid, to, 1.0).is_none() {
+                world::go_to(m, guid, to, 1.0);
+            }
+            said.push_str(&format!(", walking to {to}"));
+        }
+    }
+    said
+}
+
+fn find(id: &str) -> Result<Spawned, String> {
+    let id: u32 = id.trim_start_matches('#').parse().map_err(|_| format!("`{id}` is no id"))?;
+    state().spawned.iter().find(|s| s.id == id).copied().ok_or_else(|| format!("no #{id}"))
+}
+
+fn num<T: std::str::FromStr>(w: Option<&str>, what: &str) -> Result<T, String> {
+    let w = w.ok_or_else(|| format!("give {what}"))?;
+    w.parse().map_err(|_| format!("`{w}` is no {what}"))
+}
+
+fn model_arg(m: &Mod, w: Option<&str>, default: u64) -> Result<u64, String> {
+    match w {
+        None => Ok(default),
+        Some("player") => game::player_ped(m).and_then(|p| world::model_of(m, p)).ok_or_else(|| "no player".into()),
+        Some(w) => u64::from_str_radix(w.trim_start_matches("0x"), 16).map_err(|_| format!("`{w}` is no model hash")),
+    }
+}
+
+fn queue(m: &Mod, kind: Kind, model: u64, ahead: f32, walk_to: Option<Vector3>) -> String {
+    if !world::model_valid(m, model) {
+        return format!("model {model:016x} is not valid here");
+    }
+    world::load_model(m, model);
+    state().pending.push(Pending { kind, model, ahead, walk_to, asked: Instant::now() });
+    format!("{kind:?} of model {model:016x} queued; it appears when the model is in (see the log)")
+}
+
+pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
+    let mut w = line.split_whitespace();
+    let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
+    match w.next().unwrap_or("help") {
+        "help" => Ok(HELP.into()),
+        "name" => {
+            let rest: Vec<&str> = w.collect();
+            if rest.is_empty() { Ok(format!("name: {}", net::name(m))) } else { net::set_name(m, &rest.join(" ")) }
+        }
+        "connect" => net::connect(m, w.next().ok_or("connect <ip[:port]>")?),
+        "site" => match w.next() {
+            Some(url) => browse::set_site(m, url),
+            None => Ok(format!("server list: {}", browse::site(m))),
+        },
+        "servers" => Ok(browse::servers(m)),
+        "join" => browse::join(m, &w.collect::<Vec<_>>()),
+        "disconnect" => Ok(if net::disconnect_and_clear(m) { "disconnected".into() } else { "was not connected".into() }),
+        "players" => Ok(net::players()),
+        "puppets" => match w.next() {
+            Some("on") => {
+                puppets::set_on(m, true);
+                Ok("puppets on".into())
+            }
+            Some("off") => {
+                puppets::set_on(m, false);
+                Ok("puppets off (deleted)".into())
+            }
+            _ => Ok(net::view().map_or("not connected".into(), |v| puppets::report(&v))),
+        },
+        "record" => net::record(m, w.next().ok_or("record <name> | record stop")?),
+        "share" => {
+            let model = model_arg(m, w.next(), world::DEFAULT_CAR)?;
+            let ahead = num(w.next(), "ahead").unwrap_or(6.0);
+            net::with_client(|c| objects::spawn_car(m, c, model, ahead)).unwrap_or_else(|| Err("not connected".into()))
+        }
+        "objects" => Ok(objects::report(net::view().as_ref())),
+        "drop" => {
+            let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
+            net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;
+            Ok(format!("asked to remove object {id} (only its owner may)"))
+        }
+        "fights" => Ok(combat::report(net::view().as_ref())),
+        "spawnpoint" => combat::set_spawn_point(m, w.next().unwrap_or("here")),
+        "ping" => net::ping(w.next().unwrap_or("all")),
+        "resources" => Ok(resources::report()),
+        "console" => match w.next() {
+            Some("open") => {
+                console::set_open(true);
+                Ok("console open".into())
+            }
+            Some("close") => {
+                console::set_open(false);
+                Ok("console closed".into())
+            }
+            _ => Ok(console::report()),
+        },
+        "execute" => {
+            let line = w.collect::<Vec<_>>().join(" ");
+            resources::execute_line(&line);
+            Ok(format!("run as typed: /{line}"))
+        }
+        "model" => Ok(format!("the player's model: {:016x}", player_model())),
+        "spawn" => {
+            let model = model_arg(m, w.next(), player_model())?;
+            let ahead = w.next().map_or(Ok(3.0), |a| num(Some(a), "distance"))?;
+            Ok(queue(m, Kind::Ped, model, ahead, None))
+        }
+        "walker" => {
+            let ahead = w.next().map_or(Ok(3.0), |a| num(Some(a), "distance"))?;
+            let player = game::player_ped(m).ok_or("no player")?;
+            let (to, _) = world::ahead_of(m, player, ahead + 15.0).ok_or("no player position")?;
+            Ok(queue(m, Kind::Ped, player_model(), ahead, Some(to)))
+        }
+        "car" => {
+            let model = model_arg(m, w.next(), world::DEFAULT_CAR)?;
+            let ahead = w.next().map_or(Ok(6.0), |a| num(Some(a), "distance"))?;
+            Ok(queue(m, Kind::Vehicle, model, ahead, None))
+        }
+        "walk" => {
+            let s = find(w.next().ok_or("give an id")?)?;
+            let player = game::player_ped(m).ok_or("no player")?;
+            let first = w.next().ok_or("give x y z, here or ahead <m>")?;
+            let (to, speed) = match first {
+                "here" => (game::coords(m, player).ok_or("no player position")?, w.next().map_or(Ok(1.0), |a| num(Some(a), "speed"))?),
+                "ahead" => {
+                    let d: f32 = num(w.next(), "distance")?;
+                    (world::ahead_of(m, player, d).ok_or("no player position")?.0, w.next().map_or(Ok(1.0), |a| num(Some(a), "speed"))?)
+                }
+                x => {
+                    let x: f32 = num(Some(x), "x")?;
+                    let y: f32 = num(w.next(), "y")?;
+                    let z: f32 = num(w.next(), "z")?;
+                    (Vector3::new(x, y, z), w.next().map_or(Ok(1.0), |a| num(Some(a), "speed"))?)
+                }
+            };
+            // Around obstacles on the navigation mesh; straight at it if
+            // that native is unavailable.
+            let how = if world::go_to_around(m, s.guid, to, speed).is_some() {
+                "around obstacles"
+            } else {
+                world::go_to(m, s.guid, to, speed).ok_or("not called")?;
+                "straight"
+            };
+            Ok(format!("#{} walking to {to} at speed {speed} ({how})", s.id))
+        }
+        "stop" => {
+            let s = find(w.next().ok_or("give an id")?)?;
+            world::stop(m, s.guid).ok_or("not called")?;
+            Ok(format!("#{} stopped", s.id))
+        }
+        "find" => {
+            // Takes the nearest ped (not the player, not ours) within
+            // `radius` m of the player as one of ours, as it is.
+            let r = w.next().map_or(Ok(10.0), |a| num(Some(a), "radius"))?;
+            let player = game::player_ped(m).ok_or("no player")?;
+            let at = game::coords(m, player).ok_or("no player position")?;
+            let (_, heading) = world::ahead_of(m, player, 0.0).ok_or("no player position")?;
+            let mut probe_at = at;
+            let mut seen = None;
+            for step in 0..8 {
+                // Look around the player: the player is the nearest to their own spot.
+                let a = (step as f32 * 45.0 + heading).to_radians();
+                probe_at = Vector3::new(at.x - a.sin() * r * 0.5, at.y + a.cos() * r * 0.5, at.z);
+                if let Some(g) = world::closest_ped(m, probe_at, r * 0.5)
+                    && Some(g) != Some(player)
+                    && !state().spawned.iter().any(|s| s.guid == g)
+                {
+                    seen = Some(g);
+                    break;
+                }
+            }
+            let g = seen.ok_or_else(|| format!("no ped within {r} m (last looked at {probe_at})"))?;
+            let model = world::model_of(m, g).unwrap_or(0);
+            let mut s = state();
+            let id = s.next;
+            s.next += 1;
+            s.spawned.push(Spawned { id, kind: Kind::Ped, guid: g, model });
+            Ok(format!("#{id} Ped {g} (model {model:016x}) taken as found"))
+        }
+        "cars" => {
+            // The models of vehicles around the player: real 64-bit model
+            // hashes to give `car`.
+            let r = w.next().map_or(Ok(30.0), |a| num(Some(a), "radius"))?;
+            let player = game::player_ped(m).ok_or("no player")?;
+            let at = game::coords(m, player).ok_or("no player position")?;
+            let mut seen: Vec<(Guid, u64, f32)> = Vec::new();
+            for step in 0..9 {
+                let probe_at = if step == 0 {
+                    at
+                } else {
+                    let a = (step as f32 * 45.0).to_radians();
+                    Vector3::new(at.x - a.sin() * r * 0.5, at.y + a.cos() * r * 0.5, at.z)
+                };
+                if let Some(g) = world::closest_vehicle(m, probe_at, r * 0.5, 0)
+                    && !seen.iter().any(|s| s.0 == g)
+                {
+                    let model = world::model_of(m, g).unwrap_or(0);
+                    let d = game::coords(m, g).map_or(-1.0, |c| ((c.x - at.x).powi(2) + (c.y - at.y).powi(2)).sqrt());
+                    seen.push((g, model, d));
+                }
+            }
+            if seen.is_empty() {
+                return Err(format!("no vehicle within {r} m"));
+            }
+            Ok(seen.iter().map(|(g, model, d)| format!("{g} model {model:016x} {d:.1} m (valid {})", world::model_valid(m, *model))).collect::<Vec<_>>().join("
+"))
+        }
+        "flags" => {
+            // The player's ped config flags that are on (GET_PED_CONFIG_FLAG
+            // 0 to `n`): to find what a state turns on, list them before and during.
+            let n: i32 = w.next().map_or(Ok(800), |a| num(Some(a), "count"))?;
+            let player = game::player_ped(m).ok_or("no player")?;
+            let on: Vec<String> = (0..n).filter(|&f| world::config_flag(m, player, f)).map(|f| f.to_string()).collect();
+            Ok(format!("{} on: {}", on.len(), on.join(" ")))
+        }
+        "obey" => {
+            let s = find(w.next().ok_or("give an id")?)?;
+            world::make_obedient(m, s.guid);
+            Ok(format!("#{} obedient", s.id))
+        }
+        "health" => {
+            let s = find(w.next().ok_or("give an id")?)?;
+            if let Some(hp) = w.next() {
+                let hp: i32 = num(Some(hp), "health")?;
+                world::set_health(m, s.guid, hp).ok_or("not called")?;
+            }
+            Ok(format!("#{} health {:?}", s.id, world::health(m, s.guid)))
+        }
+        "del" | "delete" => {
+            let which = w.next().ok_or("give an id or all")?;
+            let targets: Vec<Spawned> = if which == "all" { state().spawned.clone() } else { vec![find(which)?] };
+            let mut said = Vec::new();
+            for s in targets {
+                let gone = world::delete(m, s.guid, s.kind == Kind::Vehicle);
+                // A vehicle goes at the next frame (the title defers it):
+                // `list` drops it once it no longer exists.
+                if gone {
+                    state().spawned.retain(|x| x.id != s.id);
+                }
+                let what = match (gone, s.kind) {
+                    (true, _) => "deleted",
+                    (false, Kind::Vehicle) => "deleting (a vehicle goes at the next frame)",
+                    (false, Kind::Ped) => "still there",
+                };
+                said.push(format!("#{} {what}", s.id));
+            }
+            Ok(if said.is_empty() { "nothing spawned".into() } else { said.join(", ") })
+        }
+        "list" => {
+            let gone: Vec<u32> = state().spawned.clone().iter().filter(|s| !world::exists(m, s.guid)).map(|s| s.id).collect();
+            state().spawned.retain(|s| !gone.contains(&s.id));
+            let (all, pending) = {
+                let s = state();
+                (s.spawned.clone(), s.pending.len() + s.made.len())
+            };
+            let mut said: Vec<String> = all
+                .iter()
+                .map(|s| {
+                    let at = game::coords(m, s.guid).map_or("?".into(), |v| v.to_string());
+                    format!("#{} {:?} {:016x} {} at {at} health {:?} exists {}", s.id, s.kind, s.model, s.guid, world::health(m, s.guid), world::exists(m, s.guid))
+                })
+                .collect();
+            if !gone.is_empty() {
+                said.push(format!("gone (dropped): {gone:?}"));
+            }
+            said.push(format!("{} spawned, {pending} waiting for models", all.len()));
+            Ok(said.join("\n"))
+        }
+        other => Err(format!("`{other}`? {HELP}")),
+    }
+}

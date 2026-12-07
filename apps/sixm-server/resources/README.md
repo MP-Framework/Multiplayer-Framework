@@ -1,0 +1,121 @@
+# sixm resources
+
+A sixm server's game is made of **resources**, as FiveM's is. A resource is a
+folder here with a `resource.toml`. Its **server scripts** run on the server,
+and its **client scripts** are sent to every player who joins and run in
+their game. The chat is one of them ([`chat/`](chat)): change it, or replace
+it with your own.
+
+```
+resources/
+  chat/
+    resource.toml
+    server.luau     # who hears what, limits, commands
+    client.luau     # the chat box in the game
+```
+
+```toml
+description = "Text chat"
+version = "1.0"
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
+files = []          # more files for the client scripts (files.read)
+autostart = true    # false: only with `start <name>` in the console
+```
+
+Scripts are **Luau** (Roblox's Lua, made to run code no one vetted). Every
+resource runs in its own sandbox:
+- no files, no network, no programs;
+- a memory limit (64 MiB in a game, 256 MiB on the server);
+- a time limit on every call (100 ms in a game, 500 ms on the server): a loop
+  that never ends is stopped with an error.
+
+A player's game keeps the client files by their hash, so a resource is only
+downloaded again when it changes.
+
+## The server's console
+
+| | |
+|---|---|
+| `resources` | what is here and what runs |
+| `start <name>` / `stop <name>` / `restart <name>` | a restart sends players the new client scripts at once |
+| `refresh` | looks for new folders |
+| anything else | a resource's command, as the console (id 0): `say hello` |
+
+`resources` in `server.toml` sets the folder (default `resources`).
+`admin add <player>` makes a player an admin, who may run commands
+registered as `restricted` (kept in `admins.txt`). Hosting a server:
+`HOSTING.md`.
+
+## On both sides
+
+| | |
+|---|---|
+| `print(...)` | to the server's console, or to the game's log and F8 console |
+| `now()` | seconds since the resource started |
+| `resource` | its name |
+| `SERVER` / `CLIENT` | true on that side |
+| `on(name, fn)` / `emit(name, ...)` | local events. On the server, `emit` reaches every resource after the running handler returns |
+| `net.on(name, fn)` | an event from the other side. Only events a resource listens for are taken. On the server the handler gets the player's id first |
+| `register_command(name, fn, {help=, restricted=})` | `/name` runs `fn(source, args, raw)`: `args` are the words after the name, `raw` is the whole line without the `/` |
+| `set_timeout(ms, fn)`, `set_interval(ms, fn)`, `clear_timer(id)` | |
+| `json.encode(v)`, `json.decode(s)` | |
+
+Values crossing between the sides travel as JSON: tables, strings,
+numbers, booleans. JSON's null is nil.
+
+## The server's side
+
+| | |
+|---|---|
+| `net.emit(target, name, ...)` | to player `target`'s client scripts; `-1` sends to everyone |
+| `players()` | `{ {id, name, key, pos = {x, y, z}}, ... }`; `pos` is missing until a player's first state |
+| `player(id)` | one, or nil |
+| `notice(id, text)` | a line to one player from the server |
+| `kick(id, reason)` | |
+| `is_admin(id)` | the console (0) and `--admin` keys |
+| `commands()` | every resource's commands: `{name, help, restricted, resource}` |
+| `execute(line)` | runs a command as the console |
+
+Events: `player_joined(player)`, `player_left(player)`,
+`resource_started(name)` (to the resource itself, when started or
+restarted), `resource_stopping()`.
+
+A command line from a player, typed in chat as `/name args`, runs the
+command `name` of whichever resource has it, with the player as the source.
+If no client script took it first, it goes to the server. A player who
+sends too much (60 events or commands at once, then 20 a second) has the
+rest dropped and is told.
+
+## The game's side
+
+| | |
+|---|---|
+| `net.emit(name, ...)` | to the server's scripts |
+| `execute(line)` | a command line: a client resource's command runs here, anything else goes to the server |
+| `ui.show(surface, columns, rows)` | a panel on `"left"` (a fifth of the way down) or `"hud"` (top right). Rows are `{band = "plain"\|"title"\|"selected"\|"rule"\|"head", spans = { {column, text, color} } }`; a color is `{r, g, b}` or `"text"`, `"heading"`, `"dim"`, `"value"`, `"good"`, `"warn"`, `"accent"`. The font draws ASCII; other characters show as a box |
+| `ui.hide(surface)`, `ui.notify(text, ms)` | |
+| `input.capture(on)` | the game gets no keys while on |
+| `input.text(on)`, `input.typed()` | keys type, in the player's keyboard layout. Gives the text since the last call; `"\r"` is Enter, `"\b"` Backspace, `"\27"` Escape |
+| `input.pressed(key)`, `input.down(key)` | `"t"`, `"5"`, `"enter"`, `"escape"`, `"tab"`, `"space"`, `"backspace"`, `"up"`, `"down"`, `"left"`, `"right"`, `"pageup"`, `"pagedown"`, `"home"`, `"end"`, `"slash"`, `"f1"`..`"f12"` |
+| `me()` | `{id, name}` |
+| `players()`, `player(id)` | `{id, name, pos}` |
+| `files.read(path)` | a file the resource sent (`files` in the manifest) |
+
+Events: `tick` (every frame), `player_joined(p)`, `player_left(p)`,
+`server_notice(text)`, `resource_started(name)`, `resource_stopping()`.
+
+Client scripts can't run sixm's own commands (join, connect, name...), and
+they get no keys while sixm's console (F8) is open. The console is sixm's
+alone.
+
+## The chat's events
+
+`chat` is a resource like any other. Others can use its events:
+- server → game `chat:add` `{kind, author, author_id, color, text, to, to_name}`,
+  where kind is `say`, `near`, `me`, `whisper`, `server` or `system`;
+- server → game `chat:suggestions` `{ {name, help}, ... }`;
+- game → server `chat:message` `(text)`.
+
+For example, a resource on the server can greet a player with:
+`net.emit(p.id, "chat:add", {kind = "system", text = "welcome!"})`.

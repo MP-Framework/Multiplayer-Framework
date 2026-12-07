@@ -1,0 +1,701 @@
+//! The server: holds who is in, checks their keys, passes pings and fights
+//! along reliably and states unreliably. It owns the shared world (the
+//! clock, the weather) and who owns each shared object.
+//!
+//! What a server's game does beyond that (chat, rules, modes) is its
+//! resources': scripts `sixm-server` runs ([`Scripts`]) and client
+//! scripts it sends each player ([`Handle::start_resource`]). Here are only
+//! the pipes: resource bundles, events both ways (limited per player,
+//! [`Limit`]), command lines and notices.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
+
+use crate::identity;
+use crate::proto::{Bundle, ClientMsg, Datagram, NetObject, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::{Error, tls};
+
+/// How a server runs.
+#[derive(Clone, Debug)]
+pub struct ServerOptions {
+    pub bind: SocketAddr,
+    pub max_players: usize,
+    /// The world at the start; its clock runs from there.
+    pub world: World,
+    /// Where the certificate is kept (its fingerprint then stays the same
+    /// across restarts); `None`, a new one each start.
+    pub cert: Option<std::path::PathBuf>,
+    /// Events and commands a player may send at once, and how often one
+    /// more comes back ([`Limit`]); `None`, no limit (tests).
+    pub event_limit: Option<Limit>,
+}
+
+/// How many messages a player may send in a burst, and how often the
+/// allowance grows by one: past it, they are dropped (the player is told).
+#[derive(Clone, Copy, Debug)]
+pub struct Limit {
+    pub burst: f32,
+    pub every: Duration,
+}
+
+impl Default for Limit {
+    /// 60 at once, then 20 a second.
+    fn default() -> Self {
+        Limit { burst: 60.0, every: Duration::from_millis(50) }
+    }
+}
+
+/// What the server's resources are told (`sixm-server` runs them). Called
+/// on the network's tasks: hand the work off, don't block.
+pub trait Scripts: Send + Sync {
+    /// Player `player` is in (after their welcome).
+    fn joined(&self, player: &PlayerInfo);
+    /// Player `player` left for good (not a reload, not a takeover).
+    fn left(&self, player: &PlayerInfo);
+    /// Player `from` sent event `name` (`net.emit` in a client script).
+    fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>);
+    /// Player `from` sent a command line (`name args...`).
+    fn command(&self, from: u32, line: String);
+}
+
+impl Default for ServerOptions {
+    fn default() -> Self {
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()) }
+    }
+}
+
+/// Objects one player may have at once.
+pub const MAX_OBJECTS_EACH: usize = 16;
+/// An owner this far (m) from its object hands it to a player within
+/// [`HANDOVER_NEAR`] of it, if there is one.
+pub const HANDOVER_FAR: f32 = 250.0;
+pub const HANDOVER_NEAR: f32 = 100.0;
+/// A player asking for an object gets it within this distance (m) of it.
+pub const TAKE_WITHIN: f32 = 15.0;
+/// How often the world is sent again, so clocks don't drift apart.
+const WORLD_EVERY: Duration = Duration::from_secs(60);
+/// How long a player who said [`ClientMsg::Away`] keeps their place: the
+/// others see them leave only if no connection with their key comes by then.
+pub const AWAY_HOLD: Duration = Duration::from_secs(15);
+
+struct Peer {
+    info: PlayerInfo,
+    conn: quinn::Connection,
+    tx: mpsc::UnboundedSender<ServerMsg>,
+    /// Where their last state put them.
+    pos: Option<[f32; 3]>,
+}
+
+struct Hub {
+    next_id: u32,
+    /// Each player's id, by key, for as long as the server runs: a player
+    /// who comes back (a game reloaded, crashed or lost its network) gets
+    /// the same id, so the others' puppets, hits and objects stay theirs.
+    ids: std::collections::HashMap<String, u32>,
+    peers: BTreeMap<u32, Peer>,
+    /// The world as set, and when: the clock has run on since.
+    world: World,
+    world_at: Instant,
+    next_object: u32,
+    event_limit: Option<Limit>,
+    /// The resources players run: their client bundles, by name.
+    resources: BTreeMap<String, Bundle>,
+    scripts: Option<Arc<dyn Scripts>>,
+    objects: BTreeMap<u32, NetObject>,
+}
+
+impl Hub {
+    fn world_now(&self) -> World {
+        self.world.advanced(self.world_at.elapsed())
+    }
+
+    /// The player nearest `at` other than `but`: the one with a known place
+    /// nearest, else any.
+    fn nearest(&self, at: [f32; 3], but: u32) -> Option<u32> {
+        let mut best: Option<(u32, f32)> = None;
+        for (id, p) in &self.peers {
+            if *id == but {
+                continue;
+            }
+            let d = p.pos.map_or(f32::MAX, |q| dist(q, at));
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((*id, d));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+type Shared = Arc<Mutex<Hub>>;
+type Log = Arc<dyn Fn(String) + Send + Sync>;
+
+fn hub(s: &Shared) -> std::sync::MutexGuard<'_, Hub> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A started server: where it listens, its certificate's fingerprint, and
+/// the task serving.
+pub struct Server {
+    pub addr: SocketAddr,
+    pub fingerprint: String,
+    pub task: tokio::task::JoinHandle<()>,
+    hub: Shared,
+    log: Log,
+}
+
+impl Server {
+    /// The players in now.
+    pub fn players(&self) -> Vec<PlayerInfo> {
+        hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
+    }
+
+    /// The world now, its clock run on.
+    pub fn world(&self) -> World {
+        hub(&self.hub).world_now()
+    }
+
+    /// Changes the world (from now) and tells everyone.
+    pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
+        let world = {
+            let mut h = hub(&self.hub);
+            let mut w = h.world_now();
+            change(&mut w);
+            h.world = w;
+            h.world_at = Instant::now();
+            w
+        };
+        broadcast(&self.hub, 0, &ServerMsg::World { world });
+        world
+    }
+
+    pub fn objects(&self) -> Vec<NetObject> {
+        hub(&self.hub).objects.values().cloned().collect()
+    }
+
+    /// Takes object `id` away from everyone.
+    pub fn remove_object(&self, id: u32) -> bool {
+        let gone = hub(&self.hub).objects.remove(&id).is_some();
+        if gone {
+            broadcast(&self.hub, 0, &ServerMsg::Removed { object: id });
+            (self.log)(format!("object {id} removed"));
+        }
+        gone
+    }
+}
+
+impl Server {
+    /// A handle for the server's resources: it may outlive this borrow and
+    /// go to another thread.
+    pub fn handle(&self) -> Handle {
+        Handle { hub: self.hub.clone(), log: self.log.clone() }
+    }
+
+    /// Who the server's resources are (once they are loaded).
+    pub fn set_scripts(&self, scripts: Arc<dyn Scripts>) {
+        hub(&self.hub).scripts = Some(scripts);
+    }
+}
+
+/// Whom an event goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    All,
+    Player(u32),
+}
+
+/// What the server's resources may do with the server.
+#[derive(Clone)]
+pub struct Handle {
+    hub: Shared,
+    log: Log,
+}
+
+impl Handle {
+    /// Sends event `name` to the client scripts of `to`.
+    pub fn emit(&self, to: Target, name: &str, args: Vec<serde_json::Value>) {
+        let msg = ServerMsg::Event { name: name.to_owned(), args };
+        match to {
+            Target::All => broadcast(&self.hub, 0, &msg),
+            Target::Player(id) => {
+                send_to(&self.hub, id, msg);
+            }
+        }
+    }
+
+    /// A line to player `id` alone, from the server.
+    pub fn notice(&self, id: u32, text: &str) {
+        send_to(&self.hub, id, ServerMsg::Notice { text: text.to_owned() });
+    }
+
+    pub fn players(&self) -> Vec<PlayerInfo> {
+        hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
+    }
+
+    /// Player `id` and where their last state put them.
+    pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
+        hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
+    }
+
+    /// Closes player `id`'s connection with `reason`.
+    pub fn kick(&self, id: u32, reason: &str) -> bool {
+        let conn = hub(&self.hub).peers.get(&id).map(|p| p.conn.clone());
+        if let Some(c) = &conn {
+            (self.log)(format!("#{id} kicked: {reason}"));
+            c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
+        }
+        conn.is_some()
+    }
+
+    /// Players run `bundle` from now (a new resource, or new files for one
+    /// they run): everyone in is told at once.
+    pub fn start_resource(&self, bundle: Bundle) {
+        let resource = bundle.reference();
+        let same = hub(&self.hub).resources.insert(bundle.name.clone(), bundle).is_some_and(|old| old.hash == resource.hash);
+        if !same {
+            broadcast(&self.hub, 0, &ServerMsg::Started { resource });
+        }
+    }
+
+    /// Players stop resource `name`.
+    pub fn stop_resource(&self, name: &str) {
+        if hub(&self.hub).resources.remove(name).is_some() {
+            broadcast(&self.hub, 0, &ServerMsg::Stopped { name: name.to_owned() });
+        }
+    }
+
+    /// The resources players run.
+    pub fn resources(&self) -> Vec<ResourceRef> {
+        hub(&self.hub).resources.values().map(Bundle::reference).collect()
+    }
+}
+
+/// Starts serving on the current Tokio runtime; `log` gets a line per event.
+pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    let (config, fingerprint) = tls::server_config(options.cert.as_deref())?;
+    let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
+    let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
+    let shared: Shared = Arc::new(Mutex::new(Hub {
+        next_id: 1,
+        ids: std::collections::HashMap::new(),
+        peers: BTreeMap::new(),
+        world: options.world,
+        world_at: Instant::now(),
+        next_object: 1,
+        objects: BTreeMap::new(),
+        event_limit: options.event_limit,
+        resources: BTreeMap::new(),
+        scripts: None,
+    }));
+    let log: Log = Arc::new(log);
+    let hub2 = shared.clone();
+    let log2 = log.clone();
+    let task = tokio::spawn(async move {
+        let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
+        while let Some(incoming) = endpoint.accept().await {
+            let (shared, log, max) = (hub2.clone(), log2.clone(), options.max_players);
+            tokio::spawn(async move {
+                let from = incoming.remote_address();
+                match incoming.await {
+                    Ok(conn) => {
+                        if let Err(e) = serve(conn, shared, log.clone(), max).await {
+                            log(format!("{from}: {e}"));
+                        }
+                    }
+                    Err(e) => log(format!("{from}: handshake failed: {e}")),
+                }
+            });
+        }
+        keeper.abort();
+    });
+    Ok(Server { addr, fingerprint, task, hub: shared, log })
+}
+
+/// Every couple of seconds: objects whose owner went far from them go to a
+/// player near them; every minute: the world again.
+async fn keep(shared: Shared, log: Log) {
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut world_sent = Instant::now();
+    loop {
+        tick.tick().await;
+        let moved: Vec<NetObject> = {
+            let mut h = hub(&shared);
+            let mut moved = Vec::new();
+            let ids: Vec<u32> = h.objects.keys().copied().collect();
+            for id in ids {
+                let o = &h.objects[&id];
+                let owner_far = h.peers.get(&o.owner).and_then(|p| p.pos).is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
+                if !owner_far {
+                    continue;
+                }
+                let at = o.pos;
+                let near = h.nearest(at, o.owner).filter(|n| h.peers[n].pos.is_some_and(|p| dist(p, at) <= HANDOVER_NEAR));
+                if let Some(n) = near {
+                    let o = h.objects.get_mut(&id).expect("object");
+                    o.owner = n;
+                    moved.push(o.clone());
+                }
+            }
+            moved
+        };
+        for o in moved {
+            log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
+            broadcast(&shared, 0, &ServerMsg::Object { object: o });
+        }
+        if world_sent.elapsed() >= WORLD_EVERY {
+            world_sent = Instant::now();
+            let world = hub(&shared).world_now();
+            broadcast(&shared, 0, &ServerMsg::World { world });
+        }
+    }
+}
+
+/// Tells everyone but `except` (0: everyone).
+fn broadcast(shared: &Shared, except: u32, msg: &ServerMsg) {
+    for (id, p) in &hub(shared).peers {
+        if *id != except {
+            let _ = p.tx.send(msg.clone());
+        }
+    }
+}
+
+/// What is left of a player's allowance ([`Limit`]).
+struct Allowance {
+    limit: Option<Limit>,
+    left: f32,
+    at: Instant,
+    /// When the player was last told they are over it.
+    told: Option<Instant>,
+}
+
+impl Allowance {
+    fn new(limit: Option<Limit>) -> Self {
+        Allowance { limit, left: limit.map_or(0.0, |l| l.burst), at: Instant::now(), told: None }
+    }
+
+    /// Takes one message's worth, if there is one.
+    fn take(&mut self) -> bool {
+        let Some(limit) = self.limit else { return true };
+        let now = Instant::now();
+        let grown = now.duration_since(self.at).as_secs_f32() / limit.every.as_secs_f32().max(0.001);
+        self.left = (self.left + grown).min(limit.burst);
+        self.at = now;
+        if self.left >= 1.0 {
+            self.left -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether to tell the player again that they are over (once in 5 s).
+    fn tell(&mut self) -> bool {
+        let tell = self.told.is_none_or(|t| t.elapsed() > Duration::from_secs(5));
+        if tell {
+            self.told = Some(Instant::now());
+        }
+        tell
+    }
+}
+
+fn send_to(shared: &Shared, to: u32, msg: ServerMsg) -> bool {
+    hub(shared).peers.get(&to).is_some_and(|p| p.tx.send(msg).is_ok())
+}
+
+/// Tells the client why it is turned away and waits (a little) for it to
+/// have read that before closing.
+async fn refuse_with(conn: &quinn::Connection, send: &mut quinn::SendStream, reason: String) {
+    let _ = write_msg(send, &ServerMsg::Refused { reason: reason.clone() }).await;
+    let _ = send.finish();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), send.stopped()).await;
+    conn.close(1u32.into(), reason.as_bytes());
+}
+
+/// Player `id` asks for something with a shared object: an answer to log,
+/// and what to tell everyone.
+fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<ServerMsg>) {
+    let mut h = hub(shared);
+    match msg {
+        ClientMsg::Spawn { kind, model, pos, heading } => {
+            if h.objects.values().filter(|o| o.owner == id).count() >= MAX_OBJECTS_EACH {
+                return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
+            }
+            let oid = h.next_object;
+            h.next_object += 1;
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading };
+            h.objects.insert(oid, object.clone());
+            (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
+        }
+        ClientMsg::Take { object } => {
+            let near = h.peers.get(&id).and_then(|p| p.pos);
+            let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
+            if o.owner == id {
+                return (String::new(), None);
+            }
+            if near.is_some_and(|p| dist(p, o.pos) > TAKE_WITHIN) {
+                return (format!("#{id} asked for object {object} from too far"), None);
+            }
+            o.owner = id;
+            (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: o.clone() }))
+        }
+        ClientMsg::Remove { object } => {
+            if h.objects.get(&object).is_some_and(|o| o.owner == id) {
+                h.objects.remove(&object);
+                (format!("#{id} removed object {object}"), Some(ServerMsg::Removed { object }))
+            } else {
+                (format!("#{id} may not remove object {object}"), None)
+            }
+        }
+        _ => (String::new(), None),
+    }
+}
+
+async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
+    let from = conn.remote_address();
+    let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
+    let Some(ClientMsg::Hello { name, key, version }) = read_msg::<ClientMsg>(&mut recv).await? else {
+        return Err(Error::Protocol("no hello".into()));
+    };
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    let problem = if version < VERSION {
+        Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
+    } else if version > VERSION {
+        Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
+    } else if name.is_empty() {
+        Some("no name".into())
+    } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
+        Some("the server is full".into())
+    } else {
+        None
+    };
+    if let Some(reason) = problem {
+        refuse_with(&conn, &mut send, reason.clone()).await;
+        return Err(Error::Refused(reason));
+    }
+    let nonce: [u8; 32] = {
+        let mut n = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut n).map_err(|_| Error::Key("no randomness".into()))?;
+        n
+    };
+    write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce) }).await?;
+    let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
+        return Err(Error::Protocol("no proof".into()));
+    };
+    if !identity::verify(&key, &nonce, &signature) {
+        refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
+        return Err(Error::Refused("bad signature".into()));
+    }
+    // The same key again, proven: the player came back (a game that crashed,
+    // reloaded sixm or lost its network) before its old connection timed
+    // out. The new connection takes over the same id; the old one is closed
+    // and, finding its place taken, goes without a `Left`.
+    let stale: Vec<(u32, quinn::Connection)> =
+        hub(&shared).peers.iter().filter(|(_, p)| p.info.key == key).map(|(id, p)| (*id, p.conn.clone())).collect();
+    for (old, c) in stale {
+        log(format!("{from}: {name} came back as #{old}; the old connection closed"));
+        c.close(2u32.into(), b"the same player connected again");
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let (id, others, world, objects, resources) = {
+        let mut h = hub(&shared);
+        let id = match h.ids.get(&key) {
+            Some(id) => *id,
+            None => {
+                let id = h.next_id;
+                h.next_id += 1;
+                h.ids.insert(key.clone(), id);
+                id
+            }
+        };
+        let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key).map(|p| p.info.clone()).collect();
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None });
+        let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
+        (id, others, h.world_now(), h.objects.values().cloned().collect::<Vec<_>>(), resources)
+    };
+    let me = PlayerInfo { id, name, key };
+    log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
+    write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources }).await?;
+    broadcast(&shared, id, &ServerMsg::Joined { player: me.clone() });
+    let scripts = || hub(&shared).scripts.clone();
+    if let Some(s) = scripts() {
+        s.joined(&me);
+    }
+
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if write_msg(&mut send, &msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut incoming = crate::proto::reader::<ClientMsg>(recv);
+    let mut allowance = Allowance::new(hub(&shared).event_limit);
+    let ended = loop {
+        tokio::select! {
+            msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
+                Ok(Some(msg)) => match msg {
+                    ClientMsg::Ping { to, nonce } => { send_to(&shared, to, ServerMsg::Ping { from: id, nonce }); }
+                    ClientMsg::Pong { to, nonce } => { send_to(&shared, to, ServerMsg::Pong { from: id, nonce }); }
+                    m @ (ClientMsg::Event { .. } | ClientMsg::Command { .. }) => {
+                        if !allowance.take() {
+                            if allowance.tell() {
+                                log(format!("#{id} is sending too much: dropping"));
+                                send_to(&shared, id, ServerMsg::Notice { text: "you are sending too much: wait a moment".into() });
+                            }
+                        } else if let Some(s) = scripts() {
+                            match m {
+                                ClientMsg::Event { name, args } => s.event(id, name, args),
+                                ClientMsg::Command { line } => s.command(id, line),
+                                _ => {}
+                            }
+                        } else if matches!(m, ClientMsg::Command { .. }) {
+                            send_to(&shared, id, ServerMsg::Notice { text: "this server runs no resources".into() });
+                        }
+                    }
+                    ClientMsg::Fetch { name } => {
+                        let bundle = hub(&shared).resources.get(&name).cloned();
+                        match bundle {
+                            Some(bundle) => {
+                                send_to(&shared, id, ServerMsg::Bundle { bundle });
+                            }
+                            None => {
+                                send_to(&shared, id, ServerMsg::Notice { text: format!("no resource `{name}` here") });
+                            }
+                        }
+                    }
+                    ClientMsg::Hit { target, damage, weapon } => {
+                        // The victim's own game takes the damage off: it owns its ped.
+                        let damage = damage.clamp(0, 10_000);
+                        if target != id && damage > 0 && send_to(&shared, target, ServerMsg::Hit { from: id, damage, weapon }) {
+                            log(format!("#{id} hit #{target} for {damage}"));
+                        }
+                    }
+                    ClientMsg::Melee { target } => {
+                        let target = target.filter(|t| *t != id && hub(&shared).peers.contains_key(t));
+                        broadcast(&shared, id, &ServerMsg::Melee { from: id, target });
+                    }
+                    ClientMsg::Died { killer, weapon } => {
+                        let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));
+                        log(match killer { Some(k) => format!("#{id} was killed by #{k}"), None => format!("#{id} died") });
+                        broadcast(&shared, id, &ServerMsg::Died { id, killer, weapon });
+                    }
+                    ClientMsg::Respawned => {
+                        log(format!("#{id} respawned"));
+                        broadcast(&shared, id, &ServerMsg::Respawned { id });
+                    }
+                    m @ (ClientMsg::Spawn { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
+                        let (said, tell) = object_msg(&shared, id, m);
+                        if !said.is_empty() {
+                            log(said);
+                        }
+                        if let Some(tell) = tell {
+                            broadcast(&shared, 0, &tell);
+                        }
+                    }
+                    ClientMsg::Bye => break "said bye".to_owned(),
+                    ClientMsg::Away => break "away for a moment".to_owned(),
+                    other => break format!("out of turn: {other:?}"),
+                },
+                Ok(None) => break "closed its stream".to_owned(),
+                Err(e) => break e.to_string(),
+            },
+            datagram = conn.read_datagram() => match datagram {
+                Ok(bytes) => match Datagram::decode(&bytes) {
+                    Some(Datagram::Echo { .. }) => { let _ = conn.send_datagram(bytes); }
+                    Some(d @ Datagram::State { state, .. }) => {
+                        let out = bytes::Bytes::from(d.from_player(id).encode());
+                        let others: Vec<quinn::Connection> = {
+                            let mut h = hub(&shared);
+                            if let Some(p) = h.peers.get_mut(&id) {
+                                p.pos = Some(state.pos);
+                            }
+                            h.peers.iter().filter(|(pid, _)| **pid != id).map(|(_, p)| p.conn.clone()).collect()
+                        };
+                        for c in others {
+                            let _ = c.send_datagram(out.clone());
+                        }
+                    }
+                    Some(Datagram::Object { id: oid, state }) => {
+                        // Only the owner's word counts.
+                        let others: Option<Vec<quinn::Connection>> = {
+                            let mut h = hub(&shared);
+                            match h.objects.get_mut(&oid) {
+                                Some(o) if o.owner == id => {
+                                    o.pos = state.pos;
+                                    o.heading = state.heading;
+                                    Some(h.peers.iter().filter(|(pid, _)| **pid != id).map(|(_, p)| p.conn.clone()).collect())
+                                }
+                                _ => None,
+                            }
+                        };
+                        for c in others.unwrap_or_default() {
+                            let _ = c.send_datagram(bytes.clone());
+                        }
+                    }
+                    None => {}
+                },
+                Err(e) => break e.to_string(),
+            },
+        }
+    };
+    // Away for a moment: hold the place until the same key comes back.
+    writer.abort();
+    let mine = |h: &Hub| h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id());
+    if ended == "away for a moment" {
+        let until = Instant::now() + AWAY_HOLD;
+        while Instant::now() < until && mine(&hub(&shared)) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    // Taken over by the same player's new connection: the id, its objects
+    // and the others' view of it carry on there.
+    let taken_over = hub(&shared).peers.get(&id).is_some_and(|p| p.conn.stable_id() != conn.stable_id());
+    if taken_over {
+        log(format!("#{id} {} old connection out: {ended}", me.name));
+        conn.close(0u32.into(), b"bye");
+        return Ok(());
+    }
+    // Gone: its objects go to whoever is nearest each, or away if no one is left.
+    let (handed, removed) = {
+        let mut h = hub(&shared);
+        h.peers.remove(&id);
+        let mine: Vec<u32> = h.objects.values().filter(|o| o.owner == id).map(|o| o.id).collect();
+        let (mut handed, mut removed) = (Vec::new(), Vec::new());
+        for oid in mine {
+            let at = h.objects[&oid].pos;
+            match h.nearest(at, id) {
+                Some(n) => {
+                    let o = h.objects.get_mut(&oid).expect("object");
+                    o.owner = n;
+                    handed.push(o.clone());
+                }
+                None => {
+                    h.objects.remove(&oid);
+                    removed.push(oid);
+                }
+            }
+        }
+        (handed, removed)
+    };
+    broadcast(&shared, id, &ServerMsg::Left { id });
+    if let Some(s) = scripts() {
+        s.left(&me);
+    }
+    for o in handed {
+        log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
+        broadcast(&shared, 0, &ServerMsg::Object { object: o });
+    }
+    for oid in removed {
+        log(format!("object {oid} removed (no one left)"));
+    }
+    log(format!("#{id} {} out: {ended}", me.name));
+    conn.close(0u32.into(), b"bye");
+    Ok(())
+}

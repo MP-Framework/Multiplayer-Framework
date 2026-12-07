@@ -1,0 +1,78 @@
+// Checking a heartbeat: the signature, the time, and what a listing may say.
+// The format is larp-net's `list` module: { payload: "<json>", sig: "<hex>" },
+// the payload signed (Ed25519) by the server's key, which it names.
+
+import { createPublicKey, verify } from "node:crypto";
+
+/** How long a server stays listed after its last heartbeat (s). */
+export const KEEP_FOR = 120;
+/** Heartbeats closer together than this are refused (s). */
+export const BEAT_AT_MOST_EVERY = 10;
+/** How far a heartbeat's clock may be from ours (s). */
+export const CLOCK_SLACK = 300;
+
+const HEX = /^[0-9a-f]+$/;
+// SPKI DER header for a raw Ed25519 public key.
+const ED25519_SPKI = Buffer.from("302a300506032b6570032100", "hex");
+
+export function signedBy(keyHex, payload, sigHex) {
+  if (typeof keyHex !== "string" || keyHex.length !== 64 || !HEX.test(keyHex)) return false;
+  if (typeof sigHex !== "string" || sigHex.length !== 128 || !HEX.test(sigHex)) return false;
+  try {
+    const key = createPublicKey({ key: Buffer.concat([ED25519_SPKI, Buffer.from(keyHex, "hex")]), format: "der", type: "spki" });
+    return verify(null, Buffer.from(payload, "utf8"), key, Buffer.from(sigHex, "hex"));
+  } catch {
+    return false;
+  }
+}
+
+const text = (v, most) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, most) : "");
+const int = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+// A host name or an IP (v4 or v6): letters, digits, dots, dashes, colons.
+const HOST = /^[A-Za-z0-9.\-:]{1,253}$/;
+
+/**
+ * The listing a payload describes, or an error string.
+ * `from` is the address the heartbeat came from (for servers that give none).
+ */
+export function listingOf(p, from) {
+  const name = text(p.name, 48);
+  if (!name) return "no name";
+  const port = int(p.port, 1, 65535);
+  if (port === null) return "a port 1-65535";
+  const max_players = int(p.max_players, 1, 1024);
+  if (max_players === null) return "max_players 1-1024";
+  const version = int(p.version, 1, 1_000_000);
+  if (version === null) return "a protocol version";
+  if (typeof p.fingerprint !== "string" || p.fingerprint.length !== 64 || !HEX.test(p.fingerprint.toLowerCase())) {
+    return "a certificate fingerprint (64 hex digits)";
+  }
+  let address = null;
+  if (p.address !== undefined && p.address !== null && p.address !== "") {
+    if (typeof p.address !== "string" || !HOST.test(p.address)) return "an address that is a host name or an ip";
+    address = p.address;
+  }
+  const host = address || from;
+  if (!host) return "no address, and none seen";
+  const tags = Array.isArray(p.tags) ? p.tags.map((t) => text(t, 20).toLowerCase()).filter(Boolean).slice(0, 8) : [];
+  const players = Array.isArray(p.players) ? p.players.map((n) => text(n, 32)).filter(Boolean).slice(0, 256) : [];
+  return {
+    name,
+    description: text(p.description, 300),
+    tags,
+    address,
+    port,
+    players,
+    max_players,
+    fingerprint: p.fingerprint.toLowerCase(),
+    version,
+    join: host.includes(":") ? `[${host}]:${port}` : `${host}:${port}`,
+  };
+}
+
+/** The address a request came from (Vercel's headers, or `dev.js`'s). */
+export function fromAddress(request) {
+  const xff = request.headers.get("x-forwarded-for");
+  const ip = (xff ? xff.split(",")[0] : request.headers.get("x-real-ip") || "").trim();
+  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+}

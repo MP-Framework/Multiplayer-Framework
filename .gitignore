@@ -1,0 +1,9 @@
+﻿/target
+/dist
+node_modules/
+.vercel
+.env*
+*.key
+*.cert
+*.pem
+*.log
