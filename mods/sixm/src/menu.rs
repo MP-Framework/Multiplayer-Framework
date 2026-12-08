@@ -1,7 +1,7 @@
 //! The server browser: a panel on the left listing the servers, with their
 //! names in large text. It opens by itself once the world is up and the game
 //! is in no server, and **F7** (pad: RB + d-pad up) opens or closes it.
-//! **Up/Down** choose, **Enter** (A) joins, **R** (X) reads the list again,
+//! **Up/Down** choose, **Enter** (A) joins, **M** (Y) switches mode when asked, **R** (X) reads the list again,
 //! **Esc** (B) closes it. While it is open the game gets no keys.
 //! `no-browser.txt` in the mod's data folder keeps it from opening by itself.
 
@@ -56,7 +56,7 @@ pub fn is_open() -> bool {
 pub fn command(m: &Mod, arg: Option<&str>) -> String {
     let open = match arg {
         Some("enter") => {
-            let servers = sorted(browse::now().0);
+            let servers = sorted(browse::now().0, story::active(m));
             return match servers.get(with(|s| s.at)) {
                 Some(server) => {
                     choose(m, server);
@@ -107,11 +107,14 @@ fn mode(name: &str) -> (Option<bool>, &str) {
     }
 }
 
-/// Servers that can be joined first, then the fullest.
-fn sorted(mut servers: Vec<Listed>) -> Vec<Listed> {
+/// Servers that can be joined first, those for the mode we are in before
+/// the others (so the one highlighted at first is not a switch), then the
+/// fullest.
+fn sorted(mut servers: Vec<Listed>, story: bool) -> Vec<Listed> {
     servers.sort_by(|a, b| {
         let old = |s: &Listed| s.listing.version != larp_net::proto::VERSION;
-        old(a).cmp(&old(b)).then(b.listing.players.len().cmp(&a.listing.players.len())).then(a.listing.name.cmp(&b.listing.name))
+        let other = |s: &Listed| mode(&s.listing.name).0.is_some_and(|wants| wants != story);
+        old(a).cmp(&old(b)).then(other(a).cmp(&other(b))).then(b.listing.players.len().cmp(&a.listing.players.len())).then(a.listing.name.cmp(&b.listing.name))
     });
     servers
 }
@@ -143,7 +146,7 @@ pub fn tick(m: &Mod) {
     }
 
     let (servers, reading, error) = browse::now();
-    let servers = sorted(servers);
+    let servers = sorted(servers, story::active(m));
     if with(|s| s.read.is_none_or(|at| at.elapsed() >= REFRESH)) {
         browse::refresh(m);
         with(|s| s.read = Some(Instant::now()));
@@ -197,6 +200,14 @@ pub fn tick(m: &Mod) {
     {
         choose(m, server);
     }
+    // Switching mode has a key of its own: pressing join twice (A is also
+    // sprint, and the list opens by itself) changed it unasked.
+    if (m.key_pressed(vk::key('M')) || m.pad_pressed(pad::Y))
+        && let Some(server) = servers.get(with(|s| s.at))
+        && with(|s| s.confirm.as_ref() == Some(&server.key))
+    {
+        switch(m, server);
+    }
     draw(m, &servers, reading, error);
 }
 
@@ -212,18 +223,9 @@ fn choose(m: &Mod, server: &Listed) {
         && wants != story::active(m)
     {
         let to = if wants { "story mode" } else { "free roam" };
-        let asked = with(|s| s.confirm.as_ref() == Some(&server.key));
-        let note = if asked {
-            match story::command(m, Some(if wants { "on" } else { "off" })) {
-                Ok(_) => (format!("Set. Restart the game to play {to}."), Tone::Good),
-                Err(e) => (cut(&e, 50), Tone::RED),
-            }
-        } else {
-            (format!("Needs {to}. Press Enter again to switch."), Tone::Warn)
-        };
         return with(|s| {
-            s.confirm = (!asked).then(|| server.key.clone());
-            s.note = Some(note);
+            s.confirm = Some(server.key.clone());
+            s.note = Some((format!("Needs {to}. Press M (pad Y) to switch."), Tone::Warn));
         });
     }
     match net::connect_pinned(m, &server.join, Some(&l.fingerprint)) {
@@ -233,6 +235,23 @@ fn choose(m: &Mod, server: &Listed) {
         }),
         Err(e) => with(|s| s.note = Some((cut(&e, 50), Tone::RED))),
     }
+}
+
+/// Makes the next start the mode `server`'s entry is for.
+fn switch(m: &Mod, server: &Listed) {
+    let Some(wants) = mode(&server.listing.name).0 else { return };
+    let to = if wants { "story mode" } else { "free roam" };
+    let note = match story::command(m, Some(if wants { "on" } else { "off" })) {
+        Ok(done) => {
+            m.log(&format!("menu: mode set: {done}"));
+            (format!("Set. Restart the game to play {to}."), Tone::Good)
+        }
+        Err(e) => (cut(&e, 50), Tone::RED),
+    };
+    with(|s| {
+        s.confirm = None;
+        s.note = Some(note);
+    });
 }
 
 fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {

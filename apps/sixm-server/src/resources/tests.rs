@@ -277,6 +277,14 @@ fn story_players_get_their_own_zone() {
     story.command("zone 0");
     wait(&free, 500);
     assert_eq!((handle.zone(f), handle.zone(s)), (Some(0), Some(1)));
+    // A cutscene is watched alone; free roam has no such zone.
+    free.emit("sixm:scene", vec![json!(true)]);
+    story.emit("sixm:scene", vec![json!(true)]);
+    wait(&free, 500);
+    assert_eq!((handle.zone(f), handle.zone(s)), (Some(0), Some(1000 + s)));
+    story.emit("sixm:scene", vec![json!(false)]);
+    wait(&free, 500);
+    assert_eq!(handle.zone(s), Some(1));
     // Story off: back to free roam.
     story.emit("sixm:mode", vec![json!(false)]);
     wait(&free, 500);

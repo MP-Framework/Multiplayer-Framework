@@ -243,6 +243,21 @@ net.on("sixm:mode", function(src: number, on: any)
 	end
 end)
 
+-- A story player watching a cutscene is alone, in a zone of their own.
+local SCENE_ZONE = 1000
+
+net.on("sixm:scene", function(src: number, on: any)
+	local me = player(src)
+	if not me or not story[src] then
+		return
+	end
+	if on == true and me.zone == STORY_ZONE then
+		set_zone(src, SCENE_ZONE + src)
+	elseif on ~= true and me.zone == SCENE_ZONE + src then
+		set_zone(src, STORY_ZONE)
+	end
+end)
+
 register_command("zone", function(src, args)
 	if src == 0 then
 		return print("/zone is for players")

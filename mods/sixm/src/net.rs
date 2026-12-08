@@ -250,10 +250,12 @@ pub fn tick(m: &Mod) {
     if let Some(client) = n.client.as_ref() {
         let events = client.events();
         let view_now = client.view();
+        crate::scene::tick(m, client);
         for e in events {
             if matches!(e, Event::Connected { .. }) {
                 combat::reset();
                 crate::outfit::reset();
+                crate::scene::reset();
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
             }

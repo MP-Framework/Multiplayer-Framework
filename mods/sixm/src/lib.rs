@@ -30,6 +30,7 @@ mod objects;
 mod outfit;
 mod parked;
 mod puppets;
+mod scene;
 mod story;
 mod resources;
 mod tp;
