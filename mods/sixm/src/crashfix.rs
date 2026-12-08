@@ -35,6 +35,19 @@ const SEAT_DONE: usize = 0x4AA_D5FE;
 const PART_AT: usize = 0x506_E0A0;
 const PART_EXPECT: [u8; 18] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x60, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50];
 
+/// Another that reads through the same pointer at +1180h without looking
+/// (`push r15; push r14; push rsi; push rdi; push rbp; push rbx; sub
+/// rsp,0D8h`): a read of 0 at title+0x5CAEB72 (2026-12-09, many clones).
+const PLACE_AT: usize = 0x5CA_E950;
+const PLACE_EXPECT: [u8; 15] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD8, 0x00, 0x00, 0x00];
+
+/// A getter (`mov rax,[rcx+68h]; vmovss xmm0,[rax+40h]; ret`, then padding)
+/// called with no object in a ped's update: a read of 0x68 at
+/// title+0x4E3FA80, the commonest fault with other players' people about
+/// (2026-12-09).
+const GET_AT: usize = 0x4E3_FA80;
+const GET_EXPECT: [u8; 16] = [0x48, 0x8B, 0x41, 0x68, 0xC5, 0xFA, 0x10, 0x40, 0x40, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC];
+
 const EXECUTE_READWRITE: u32 = 0x40;
 const COMMIT_RESERVE: u32 = 0x3000;
 
@@ -76,15 +89,35 @@ pub fn apply(m: &Mod) {
     // skipped: sixm checks the seats itself.
     patch(m, "vehicle search", base + SEAT_AT, &SEAT_EXPECT, SEAT_EXPECT.len(), &jump(base + SEAT_DONE));
 
-    let mut part = vec![
+    patch(m, "part update", base + PART_AT, &PART_EXPECT, PART_EXPECT.len(), &guard_part(base + PART_AT, &PART_EXPECT));
+    let get = [
+        0x48, 0x85, 0xC9, // test rcx, rcx
+        0x74, 0x13, // jz none
+        0x48, 0x8B, 0x41, 0x68, // mov rax, [rcx+68h]
+        0x48, 0x85, 0xC0, // test rax, rax
+        0x74, 0x0A, // jz none
+        0xC5, 0xFA, 0x10, 0x40, 0x40, // vmovss xmm0, [rax+40h]
+        0xC3, // ret
+        0x90, 0x90, 0x90, 0x90, // (none is at +24)
+        0xC5, 0xF8, 0x57, 0xC0, // vxorps xmm0, xmm0, xmm0
+        0xC3, // ret
+    ];
+    patch(m, "empty getter", base + GET_AT, &GET_EXPECT, GET_EXPECT.len(), &get);
+    patch(m, "part place", base + PLACE_AT, &PLACE_EXPECT, PLACE_EXPECT.len(), &guard_part(base + PLACE_AT, &PLACE_EXPECT));
+}
+
+/// A stub for a function at `at` that returns 0 when its part has no pointer
+/// at +1180h, and else runs its first instructions (`head`) and goes on.
+fn guard_part(at: usize, head: &[u8]) -> Vec<u8> {
+    let mut stub = vec![
         0x48, 0x83, 0xB9, 0x80, 0x11, 0x00, 0x00, 0x00, // cmp qword [rcx+1180h], 0
         0x75, 0x03, // jnz on
         0x31, 0xC0, // xor eax, eax
         0xC3, // ret
     ];
-    part.extend_from_slice(&PART_EXPECT);
-    part.extend_from_slice(&jump(base + PART_AT + PART_EXPECT.len()));
-    patch(m, "part update", base + PART_AT, &PART_EXPECT, PART_EXPECT.len(), &part);
+    stub.extend_from_slice(head);
+    stub.extend_from_slice(&jump(at + head.len()));
+    stub
 }
 
 /// Puts a jump to `stub` over the `len` bytes at `at`, which start `expect`.

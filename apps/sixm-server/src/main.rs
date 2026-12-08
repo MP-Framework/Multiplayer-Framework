@@ -885,7 +885,7 @@ fn bot(
                 car_asked = true;
                 let p = points.as_ref().map_or(centre, |p| p[0].state.pos);
                 // Beside the start, to its east.
-                client.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [p[0] + 4.0, p[1], p[2]], 0.0);
+                client.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [p[0] + if points.is_some() { 0.0 } else { 4.0 }, p[1], p[2]], 0.0);
             }
             if people > 0 {
                 let mine: Vec<u32> = v.objects.values().filter(|o| o.kind == ObjectKind::Ped && Some(o.owner) == v.id).map(|o| o.id).collect();
@@ -930,6 +930,10 @@ fn bot(
                 }
             }
             if let Some((id, s)) = car.as_mut() {
+                // With a path, the shared car is the one driven along it.
+                if let Some(points) = &points {
+                    *s = path_state(points, start.elapsed().as_millis() as u64);
+                }
                 seq += 1;
                 s.seq = seq;
                 s.time = start.elapsed().as_millis() as u32;

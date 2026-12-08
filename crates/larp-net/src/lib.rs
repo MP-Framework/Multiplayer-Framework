@@ -91,6 +91,39 @@ mod tests {
         drop(server);
     }
 
+    /// A voice reaches the players within range, not the far ones nor the
+    /// talker, and a flood is cut off.
+    #[test]
+    fn voice_reaches_those_near() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+        let join = |name: &str, x: f32| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{name} got in");
+            c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+            c
+        };
+        let (a, near, far) = (join("a", 0.0), join("near", 10.0), join("far", 100.0));
+        // Their places reach the server.
+        wait_for(&a, |v| v.states.len() == 2);
+        a.send_voice(1, vec![1, 2, 3]);
+        let heard = wait_for(&near, |v| !v.voice.is_empty());
+        assert_eq!(heard.voice.len(), 1);
+        assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (a.view().id.unwrap(), 1, &[1u8, 2, 3][..]));
+        assert_eq!(near.take_voice().len(), 1);
+        std::thread::sleep(Duration::from_millis(1100));
+        for seq in 2..202 {
+            a.send_voice(seq, vec![0; 70]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let got = near.take_voice().len();
+        assert!(got > 0 && got <= 120, "{got} of a flood got through");
+        assert!(far.take_voice().is_empty() && a.take_voice().is_empty());
+        drop(server);
+    }
+
     /// Reliable messages stay whole while datagrams pour in both ways: the
     /// streams' readers must not be dropped mid-message by `select!` (once
     /// they were, and a body was read as a length: "a message of 578036347

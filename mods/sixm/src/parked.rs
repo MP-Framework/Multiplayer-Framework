@@ -98,7 +98,7 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
             continue;
         }
         if !ours_at(c) || crate::npcs::taken(&theirs, c) {
-            if cleared < CLEAR_MOST {
+            if cleared < CLEAR_MOST && crate::npcs::clearing() {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
             }
@@ -109,7 +109,7 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         }
         if have >= MOST {
             // What the others cannot be shown we do not keep either.
-            if cleared < CLEAR_MOST {
+            if cleared < CLEAR_MOST && crate::npcs::clearing() {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
             }

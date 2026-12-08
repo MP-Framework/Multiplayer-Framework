@@ -72,6 +72,19 @@ fn watched(view: &View, at: Vector3) -> bool {
 /// Whether the server wants traffic shared.
 static TRAFFIC: AtomicBool = AtomicBool::new(true);
 
+/// Whether our own people and cars are removed where another game is in
+/// charge (`mod sixm clearing off`), to tell its faults apart.
+static CLEARING: AtomicBool = AtomicBool::new(true);
+
+pub fn set_clearing(on: bool) -> String {
+    CLEARING.store(on, Ordering::Relaxed);
+    format!("clearing our own people and cars: {on}")
+}
+
+pub fn clearing() -> bool {
+    CLEARING.load(Ordering::Relaxed)
+}
+
 pub fn set_traffic(on: bool) {
     TRAFFIC.store(on, Ordering::Relaxed);
 }
@@ -382,7 +395,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if !ours_at(c) {
             // Another's spot: theirs stand in for ours. A few at a time:
             // all at once is a lot for a game still loading a place.
-            if cleared < CLEAR_MOST {
+            if cleared < CLEAR_MOST && clearing() {
                 delete_ambient(m, g);
                 with(|s| s.cleared += 1);
                 cleared += 1;
@@ -396,7 +409,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         if full {
             // What the others cannot be shown we do not keep either.
-            if cleared < CLEAR_MOST {
+            if cleared < CLEAR_MOST && clearing() {
                 delete_ambient(m, g);
                 with(|s| s.cleared += 1);
                 cleared += 1;

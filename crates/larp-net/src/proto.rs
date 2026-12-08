@@ -458,6 +458,29 @@ pub fn decode_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
     Some((u32_at(1)?, u32_at(5)?, &b[9..]))
 }
 
+/// A 20 ms frame of a player's voice, as a datagram of its own, laid out as a
+/// pose is: tag, who (0 from a client), a count, then the codec's bytes
+/// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
+const VOICE: u8 = 5;
+pub const MAX_VOICE: usize = 400;
+
+pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
+    let mut b = vec![VOICE];
+    b.extend_from_slice(&from.to_le_bytes());
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.extend_from_slice(frame);
+    b
+}
+
+/// `(from, seq, frame)` of a voice datagram.
+pub fn decode_voice(b: &[u8]) -> Option<(u32, u32, &[u8])> {
+    if *b.first()? != VOICE || b.len() > 9 + MAX_VOICE {
+        return None;
+    }
+    let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    Some((u32_at(1)?, u32_at(5)?, &b[9..]))
+}
+
 const STATE: u8 = 1;
 const ECHO: u8 = 2;
 const OBJECT: u8 = 3;

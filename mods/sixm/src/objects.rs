@@ -200,12 +200,13 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
 
 pub fn report(view: Option<&View>) -> String {
     let Some(view) = view else { return "not connected".into() };
-    let o = objects();
-    let mut lines = vec![format!("{} shared objects", view.objects.len())];
-    for (id, n) in view.objects.iter().filter(|(_, n)| n.kind == larp_net::ObjectKind::Vehicle) {
-        let here = o.by_id.get(id).map_or("not here yet".to_owned(), |l| {
+    let mut o = objects();
+    let ours = view.objects.values().filter(|n| view.id == Some(n.owner)).count();
+    let mut lines = vec![format!("{} shared objects, {ours} ours", view.objects.len())];
+    for (id, n) in view.objects.iter().filter(|(_, n)| n.kind == larp_net::ObjectKind::Vehicle && view.id != Some(n.owner)) {
+        let here = o.by_id.get_mut(id).map_or("not here yet".to_owned(), |l| {
             let veh = l.slot.guid().map_or("no vehicle".to_owned(), |g| g.to_string());
-            format!("{veh}, {}", l.doing)
+            format!("{veh}, {}; {}", l.doing, l.copied.report())
         });
         let whose = if view.id == Some(n.owner) { "ours".to_owned() } else { format!("#{}'s", n.owner) };
         lines.push(format!("{id}: {:?} {:x}, {whose}; {here}", n.kind, n.model));

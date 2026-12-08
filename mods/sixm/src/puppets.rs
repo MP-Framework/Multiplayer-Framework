@@ -68,6 +68,8 @@ const RETASK_TURN: f32 = 20.0;
 /// get in, and how far it may drift once in (or when it is theirs).
 const RIDE_NEAR: f32 = 8.0;
 const RIDE_KEPT: f32 = 40.0;
+/// How long a puppet's ped that died here lies before a new one stands in.
+const REMADE_AFTER: Duration = Duration::from_secs(3);
 /// How long a passenger is given to get in by the door.
 const BOARD_FOR: Duration = Duration::from_secs(8);
 /// An aiming puppet is given its task again when the point aimed at has
@@ -223,6 +225,8 @@ struct Puppet {
     aiming: Option<(Instant, Vector3, f32)>,
     /// When its last shot was shown, and its last crouch task given.
     shot_at: Option<Instant>,
+    /// Since when its ped has lain dead while its player lives.
+    died_at: Option<Instant>,
     ducked_at: Option<Instant>,
     /// The vehicle it rides in as a passenger: another puppet's.
     riding: Option<Guid>,
@@ -281,7 +285,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -310,6 +314,19 @@ pub(crate) struct Copied(Puppet);
 impl Default for Copied {
     fn default() -> Self {
         Self(Puppet::new())
+    }
+}
+
+impl Copied {
+    /// How it has followed since the last asking, in words.
+    pub(crate) fn report(&mut self) -> String {
+        let p = &mut self.0;
+        let n = std::mem::take(&mut p.ticks);
+        let mean = std::mem::take(&mut p.error_sum) / n.max(1) as f32;
+        let (_, flat, up, k) = std::mem::replace(&mut p.shake, (None, 0.0, 0.0, 0));
+        let k = k.max(1) as f32;
+        let max = std::mem::take(&mut p.error_max);
+        format!("{n} ticks, off {mean:.2} max {max:.2} m, shake {:.2}/{:.2}, {} put in place", flat / k, up / k, std::mem::take(&mut p.snaps))
     }
 }
 
@@ -400,7 +417,14 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
 }
 
 /// Whether `g` is a puppet's ped or vehicle (an NPC clone's too).
+fn retired(g: Guid) -> bool {
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _)| *r == g)
+}
+
 pub fn is_puppet(g: Guid) -> bool {
+    if retired(g) {
+        return true;
+    }
     let p = puppets();
     p.by_player.values().chain(p.by_object.values()).any(|p| p.ped.guid() == Some(g) || p.vehicle.guid() == Some(g))
 }
@@ -429,14 +453,47 @@ pub fn clear(m: &Mod) {
     for p in all {
         remove(m, &p);
     }
+    // The mod may be going: nothing is left waiting.
+    bury(m, true);
 }
 
 fn remove(m: &Mod, p: &Puppet) {
     if let Some(g) = p.ped.guid() {
-        world::delete(m, g, false);
+        retire(m, g);
     }
     if let Some(g) = p.vehicle.guid() {
         world::delete(m, g, true);
+    }
+}
+
+/// Peds on their way out, and since when.
+static RETIRED: Mutex<Vec<(Guid, Instant)>> = Mutex::new(Vec::new());
+const RETIRE_FOR: Duration = Duration::from_secs(2);
+
+/// Takes a puppet's ped away: its tasks ended and it is hidden now, deleted a
+/// little later. Deleted at once while walking, the game went on reading what
+/// it had and faulted (shared people coming and going, 2026-12-09).
+fn retire(m: &Mod, ped: Guid) {
+    use larp_mod_api::{Args, natives as n};
+    world::stop(m, ped);
+    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
+    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Instant::now()));
+}
+
+/// Deletes the retired peds whose time has come (`all`: every one).
+fn bury(m: &Mod, all: bool) {
+    let due: Vec<Guid> = {
+        let mut r = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut *r).into_iter().partition(|(_, at)| all || at.elapsed() >= RETIRE_FOR);
+        *r = wait;
+        due.into_iter().map(|(g, _)| g).collect()
+    };
+    for ped in due {
+        if world::exists(m, ped) {
+            world::delete(m, ped, false);
+        }
     }
 }
 
@@ -639,6 +696,7 @@ pub fn vehicles() -> Vec<Guid> {
 /// [`ObjectKind::Ped`] objects not ours. Gives back the impacts the player
 /// gave them, for their owners.
 pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
+    bury(m, false);
     let mut hits = Vec::new();
     if !puppets().on || !world::screen_faded_in(m) {
         return hits;
@@ -647,7 +705,11 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     let theirs = |id: &u32| view.objects.get(id).is_some_and(|o| o.kind == ObjectKind::Ped && Some(o.owner) != me);
     let gone: Vec<Puppet> = {
         let mut p = puppets();
-        let ids: Vec<u32> = p.by_object.keys().copied().filter(|id| !theirs(id)).collect();
+        // One handed to us is left for `crate::npcs` to take over later this
+        // tick: removed here, the person vanished at every change of hands
+        // and was shared anew, over and over.
+        let handed = |id: &u32| view.objects.get(id).is_some_and(|o| o.kind == ObjectKind::Ped && Some(o.owner) == me);
+        let ids: Vec<u32> = p.by_object.keys().copied().filter(|id| !theirs(id) && !handed(id)).collect();
         ids.iter().filter_map(|id| p.by_object.remove(id)).collect()
     };
     for p in &gone {
@@ -694,7 +756,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     if p.dead {
         // Respawned: a new ped, where the player is now.
         m.log("puppet: its player respawned; a new ped");
-        world::delete(m, ped, false);
+        retire(m, ped);
         p.ped = Slot::None;
         p.dead = false;
         p.base = None;
@@ -704,12 +766,19 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     }
     if world::is_dead(m, ped) {
         // Killed here while its player lives (a blow bigger than its
-        // health): count it, and a new ped stands in.
+        // health): count it, and a new ped stands in. Not at once: one that
+        // dies again and again (traffic, a fire) was deleted and made many
+        // times a second, and the game faulted on the churn.
+        let died = *p.died_at.get_or_insert_with(Instant::now);
         if p.base.is_some() && game::player_ped(m).is_some_and(|me| world::damaged_by(m, ped, me)) {
-            p.hurt += p.base.unwrap_or(0);
+            p.hurt += p.base.take().unwrap_or(0);
         }
+        if died.elapsed() < REMADE_AFTER {
+            return false;
+        }
+        p.died_at = None;
         m.log("puppet: died here, its player did not; a new ped");
-        world::delete(m, ped, false);
+        retire(m, ped);
         p.ped = Slot::None;
         p.base = None;
         p.tasked = None;
@@ -780,7 +849,11 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
         Slot::Have { guid, model: had } => {
             if had != model || !world::exists(m, guid) {
                 if world::exists(m, guid) {
-                    world::delete(m, guid, vehicle);
+                    if vehicle {
+                        world::delete(m, guid, true);
+                    } else {
+                        retire(m, guid);
+                    }
                 }
                 *slot = Slot::None;
             }
@@ -814,6 +887,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                 Some(*g) != before
                     && Some(*g) != player
                     && !is_puppet(*g)
+                    && !retired(*g)
                     && !crate::objects::is_object(*g)
                     && !crate::is_ours(*g)
                     && world::model_of(m, *g) == Some(asked_model)
@@ -857,6 +931,10 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.doing = "spawning";
         return;
     };
+    if matches!(entity, EntityRef::Object(_)) && NPC_BARE.load(std::sync::atomic::Ordering::Relaxed) {
+        p.doing = "bare";
+        return;
+    }
     if !p.look.is_empty() {
         crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, &p.look));
     }
@@ -990,7 +1068,33 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         return;
     }
     p.ducked_at = None;
+    if matches!(entity, EntityRef::Object(_)) && !NPC_TASKS.load(std::sync::atomic::Ordering::Relaxed) {
+        // Put along its path with no tasks of its own (it slides).
+        if game::coords(m, ped).is_some_and(|c| c.distance(target) > 0.15) {
+            world::set_coords(m, ped, target);
+            world::set_heading(m, ped, s.heading);
+        }
+        p.doing = "placed";
+        return;
+    }
     steer_on_foot(m, p, ped, s);
+}
+
+/// Whether other games' people walk by go-to tasks (`mod sixm npctasks off`
+/// places them instead), to tell the tasks' faults apart.
+static NPC_TASKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Other games' people are only made, nothing else (`mod sixm npcbare`).
+static NPC_BARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_npc_bare(on: bool) -> String {
+    NPC_BARE.store(on, std::sync::atomic::Ordering::Relaxed);
+    format!("NPC clones only made: {on}")
+}
+
+pub fn set_npc_tasks(on: bool) -> String {
+    NPC_TASKS.store(on, std::sync::atomic::Ordering::Relaxed);
+    format!("NPC clones walk by tasks: {on}")
 }
 
 fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
@@ -1190,6 +1294,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     p.doors = s.doors;
     // A moving car runs, whatever the sender says.
     let engine = s.flags & flags::ENGINE != 0 || s.speed > 1.0;
+    if p.engine.is_none() {
+        world::keep_whole(m, veh);
+    }
     if p.engine != Some(engine) {
         world::set_engine(m, veh, engine);
         p.engine = Some(engine);

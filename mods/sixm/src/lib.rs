@@ -342,7 +342,14 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "riders" => Ok(npcs::riders(m)),
-        "poses" => Ok(pose::report(m, net::view().as_ref())),
+        "poses" => Ok(match w.next() {
+            Some("off") => pose::set_on(false),
+            Some("on") => pose::set_on(true),
+            _ => pose::report(m, net::view().as_ref()),
+        }),
+        "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
+        "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
+        "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),
         "vehicles" => Ok(parked::report(m)),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;

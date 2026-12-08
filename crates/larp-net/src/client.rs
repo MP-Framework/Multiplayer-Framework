@@ -99,6 +99,9 @@ pub struct View {
     /// Each player's last [`HISTORY`] states in the order sent, each with
     /// when it came: what a receiver plays back a little behind.
     pub history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
+    /// Voice frames heard and not yet taken ([`Client::take_voice`]), oldest
+    /// first: who, their count, the codec's bytes, when it came.
+    pub voice: std::collections::VecDeque<(u32, u32, std::sync::Arc<[u8]>, Instant)>,
     /// Each player's latest body pose: its count, its bytes, when it came.
     pub poses: HashMap<u32, (u32, std::sync::Arc<[u8]>, Instant)>,
     /// What each player wears (clothing items' hashes).
@@ -132,6 +135,7 @@ enum Cmd {
     Ping(u32),
     State(PlayerState),
     Pose(u32, Vec<u8>),
+    Voice(u32, Vec<u8>),
     Msg(ClientMsg),
     Object(u32, PlayerState),
     Close,
@@ -204,6 +208,16 @@ impl Client {
 
     pub fn ping(&self, player: u32) {
         let _ = self.cmd.send(Cmd::Ping(player));
+    }
+
+    /// A frame of our voice, counted by `seq`.
+    pub fn send_voice(&self, seq: u32, frame: Vec<u8>) {
+        let _ = self.cmd.send(Cmd::Voice(seq, frame));
+    }
+
+    /// The voice frames that came since the last call.
+    pub fn take_voice(&self) -> Vec<(u32, u32, std::sync::Arc<[u8]>, Instant)> {
+        lock(&self.view).voice.drain(..).collect()
     }
 
     /// Our ped's body pose, counted by `seq`.
@@ -389,6 +403,9 @@ async fn run(
                 Some(Cmd::State(s)) => {
                     let _ = conn.send_datagram(Datagram::State { from: 0, state: s }.encode().into());
                 }
+                Some(Cmd::Voice(seq, frame)) => {
+                    let _ = conn.send_datagram(crate::proto::encode_voice(0, seq, &frame).into());
+                }
                 Some(Cmd::Pose(seq, pose)) => {
                     let _ = conn.send_datagram(crate::proto::encode_pose(0, seq, &pose).into());
                 }
@@ -480,6 +497,16 @@ async fn run(
                 None => break "the server closed the stream".to_owned(),
             },
             d = conn.read_datagram() => match d {
+                Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
+                    if let Some((from, seq, frame)) = crate::proto::decode_voice(&bytes) {
+                        let mut v = lock(&view);
+                        v.voice.push_back((from, seq, frame.into(), Instant::now()));
+                        // Nobody taking them: the oldest go.
+                        while v.voice.len() > 512 {
+                            v.voice.pop_front();
+                        }
+                    }
+                }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((from, seq, pose)) = crate::proto::decode_pose(&bytes) {
                         let mut v = lock(&view);

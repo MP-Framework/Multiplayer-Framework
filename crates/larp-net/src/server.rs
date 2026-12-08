@@ -153,7 +153,18 @@ struct Peer {
     look: Option<Vec<u32>>,
     /// The copy of the world they are in.
     zone: u32,
+    /// Voice frames taken from them in the second that began then.
+    voice_sent: Option<(Instant, u32)>,
+    /// Whom they hear talking: who, when last, how far.
+    voice_heard: Vec<(u32, Instant, f32)>,
 }
+
+/// How far (m) a voice carries.
+pub const VOICE_RANGE: f32 = 30.0;
+/// The most voice frames a player may send in a second (20 ms each is 50).
+const VOICE_PER_SECOND: u32 = 60;
+/// The most talkers a player is sent at once: the nearest.
+const VOICE_TALKERS: usize = 8;
 
 struct Hub {
     /// Every player runs their own people: no one is told to show another's.
@@ -283,6 +294,41 @@ impl Hub {
             .filter(|(id, p)| **id != but && p.zone == zone && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
             .map(|(_, p)| p.conn.clone())
             .collect()
+    }
+
+    /// Who gets a voice frame of player `id`: those in its zone within
+    /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
+    /// None for one who sends too fast or has not said where they are.
+    fn listeners(&mut self, id: u32, now: Instant) -> Vec<quinn::Connection> {
+        let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
+        let (since, count) = match talker.voice_sent {
+            Some((since, count)) if now.duration_since(since).as_secs() < 1 => (since, count + 1),
+            _ => (now, 1),
+        };
+        talker.voice_sent = Some((since, count));
+        let (Some(at), zone) = (talker.pos, talker.zone) else { return Vec::new() };
+        if count > VOICE_PER_SECOND {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (other, p) in self.peers.iter_mut() {
+            let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
+            if *other == id || p.zone != zone || far > VOICE_RANGE {
+                continue;
+            }
+            let heard = &mut p.voice_heard;
+            heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
+            if heard.len() >= VOICE_TALKERS {
+                let Some(farthest) = (0..heard.len()).max_by(|&a, &b| heard[a].2.total_cmp(&heard[b].2)) else { continue };
+                if heard[farthest].2 <= far {
+                    continue;
+                }
+                heard.remove(farthest);
+            }
+            heard.push((id, now, far));
+            out.push(p.conn.clone());
+        }
+        out
     }
 
     /// Who gets player `id`'s state: those [`Self::near`], and once in
@@ -900,7 +946,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         };
         let zone = h.zones.get(&key).copied().unwrap_or(0);
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone });
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
         (id, others, h.world_now(), objects, resources)
@@ -1032,6 +1078,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 Err(e) => break e.to_string(),
             },
             datagram = conn.read_datagram() => match datagram {
+                Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
+                    if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
+                        let out = bytes::Bytes::from(crate::proto::encode_voice(id, seq, frame));
+                        let others = hub(&shared).listeners(id, Instant::now());
+                        for c in others {
+                            let _ = c.send_datagram(out.clone());
+                        }
+                    }
+                }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
                         let out = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));

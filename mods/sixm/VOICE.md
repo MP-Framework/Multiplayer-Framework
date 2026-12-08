@@ -1,4 +1,4 @@
-# Proximity voice: design (not built yet)
+# Proximity voice: design (step 1 of 5 built: the relay)
 
 Players hear the players near them, louder the closer they are, from the
 side they stand on. A resource can change who hears whom (radios, phone
@@ -89,7 +89,8 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
   voice server. The F8 console says so when voice is turned on.
 
 ## Order of work
-1. `Datagram::Voice` in larp-net, relayed by range in the server; headless
+1. **Done** (a datagram of its own, `encode_voice`; 30 m, 8 talkers, 60 frames/s).
+   `Datagram::Voice` in larp-net, relayed by range in the server; headless
    tests with Opus frames between clients (who hears whom, limits).
 2. A `sixm-server bot --voice <wav>` that talks from a file: a speaker to test
    with, alone.

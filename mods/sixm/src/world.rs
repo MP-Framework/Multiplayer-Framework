@@ -147,6 +147,15 @@ pub fn set_engine(m: &Mod, vehicle: Guid, on: bool) {
     m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(!on));
 }
 
+/// Keeps a copy of someone's car in one piece: what breaks off it is its
+/// owner's game's to say (damage is not shared), and pieces broken off here
+/// only differ from theirs. Parts torn off copies also faulted the game.
+pub fn keep_whole(m: &Mod, vehicle: Guid) {
+    m.call(n::SET_VEHICLE_CAN_BREAK, &Args::new().guid(vehicle).bool(false));
+    m.call(n::SET_VEHICLE_STRONG, &Args::new().guid(vehicle).bool(true));
+    m.call(n::SET_VEHICLE_WHEELS_CAN_BREAK, &Args::new().guid(vehicle).bool(false));
+}
+
 pub fn set_door(m: &Mod, vehicle: Guid, door: u8, open: bool) {
     let args = Args::new().guid(vehicle).int(door.into()).bool(false);
     if open {
@@ -364,6 +373,11 @@ pub fn health(m: &Mod, entity: Guid) -> Option<i32> {
 pub fn delete(m: &Mod, entity: Guid, vehicle: bool) -> bool {
     if vehicle {
         empty_vehicle(m, entity);
+    } else if vehicle_of(m, entity).is_some()
+        && let Some(at) = game::coords(m, entity)
+    {
+        // And a ped is got out of its seat first, for the same reason.
+        game::teleport(m, entity, Vector3::new(at.x + 2.5, at.y, at.z + 0.5));
     }
     let mut var = entity;
     let native = if vehicle { n::DELETE_VEHICLE } else { n::DELETE_PED };

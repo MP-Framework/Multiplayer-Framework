@@ -294,6 +294,17 @@ pub fn unhook() {
     }
 }
 
+/// Pose sharing turned off (`mod sixm poses off`), to tell its faults apart.
+static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_on(on: bool) -> String {
+    OFF.store(!on, Ordering::Release);
+    if !on {
+        unhook();
+    }
+    format!("pose sharing {}", if on { "on" } else { "off" })
+}
+
 /// Our ped's pose, as it is sent.
 fn sample(me: Guid) -> Option<Vec<u8>> {
     pool::with_skeleton(me, |skeleton| {
@@ -332,6 +343,9 @@ static SENDING: std::sync::Mutex<Sending> = std::sync::Mutex::new(Sending { last
 
 /// Every tick while connected: our pose out, others' onto their puppets.
 pub fn tick(me: Guid, client: &Client, view: &View) {
+    if OFF.load(Ordering::Acquire) {
+        return;
+    }
     {
         let mut s = SENDING.lock().unwrap_or_else(|e| e.into_inner());
         if !view.players.is_empty() && s.last.is_none_or(|at| at.elapsed().as_millis() >= EVERY_MS)
