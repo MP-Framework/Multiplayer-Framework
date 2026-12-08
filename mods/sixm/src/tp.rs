@@ -1,7 +1,10 @@
 //! `/tp <player>`: puts you beside another player.
 //!
-//! The ground far away is not loaded when you arrive, so you are held in the
-//! air for a moment while it streams in, then set down.
+//! Arriving somewhere far at once makes the game load it all while still
+//! holding where you were, which often crashed it. So the trip is in stages,
+//! held still: high above where you are (the ground there is let go), then
+//! high above where you are going (it loads from far, a little at a time),
+//! then down. Others' puppets, cars and people are not made meanwhile.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -10,12 +13,30 @@ use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 
 use crate::{net, world};
 
-/// How long you are held while the ground loads.
-const HOLD: Duration = Duration::from_millis(2500);
+/// How high above the ground the trip goes (m).
+const HIGH: f32 = 600.0;
+/// How long above where we were, above where we go, and set down there
+/// before we are let go.
+const LEAVE: Duration = Duration::from_secs(3);
+const APPROACH: Duration = Duration::from_secs(5);
+const LAND: Duration = Duration::from_millis(2500);
+/// After landing, how long before others' things are made again.
+const SETTLE: Duration = Duration::from_secs(6);
+/// A trip shorter than this (m) goes straight there.
+const NEAR: f32 = 150.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Leaving,
+    Above,
+    Landing,
+    Settling,
+}
 
 struct Held {
     entity: Guid,
     to: Vector3,
+    stage: Stage,
     since: Instant,
 }
 
@@ -27,6 +48,25 @@ fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
 
 fn freeze(m: &Mod, entity: Guid, on: bool) {
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(entity).bool(on));
+}
+
+/// Whether a teleport is under way.
+pub fn busy() -> bool {
+    held().is_some()
+}
+
+/// Lets go at once (the mod is going).
+pub fn stop(m: &Mod) {
+    if let Some(h) = held().take()
+        && h.stage != Stage::Settling
+    {
+        world::set_coords(m, h.entity, h.to);
+        freeze(m, h.entity, false);
+    }
+}
+
+fn high(at: Vector3) -> Vector3 {
+    Vector3::new(at.x, at.y, at.z + HIGH)
 }
 
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
@@ -49,6 +89,9 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
         }
     };
     let (s, _) = v.states.get(&player.id).ok_or("no position from them yet")?;
+    if busy() {
+        return Err("still teleporting".into());
+    }
     let me = game::player_ped(m).ok_or("no player")?;
     // A driver takes the car along; a passenger gets out of it.
     let entity = match world::vehicle_of(m, me) {
@@ -56,15 +99,17 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
         _ => me,
     };
     let to = Vector3::new(s.pos[0] + 2.0, s.pos[1], s.pos[2] + 0.5);
-    m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(to));
-    world::set_coords(m, entity, to).ok_or("the teleport failed")?;
+    let from = game::coords(m, entity).ok_or("no position")?;
+    let (stage, first) = if from.distance(to) < NEAR { (Stage::Landing, to) } else { (Stage::Leaving, high(from)) };
+    world::set_coords(m, entity, first).ok_or("the teleport failed")?;
     freeze(m, entity, true);
-    if let Some(old) = held().replace(Held { entity, to, since: Instant::now() })
-        && old.entity != entity
-    {
-        freeze(m, old.entity, false);
+    // Puppets go before the ground under them does; they are made again after.
+    if stage == Stage::Leaving {
+        crate::puppets::clear(m);
     }
-    Ok(format!("teleported to {} (#{})", player.name, player.id))
+    *held() = Some(Held { entity, to, stage, since: Instant::now() });
+    m.log(&format!("tp: to #{} at {to}, {:.0} m away", player.id, from.distance(to)));
+    Ok(format!("teleporting to {} (#{})", player.name, player.id))
 }
 
 /// A `/tp` typed in chat, kept for [`tick`].
@@ -76,7 +121,7 @@ pub fn ask(who: &str) {
     *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some(who.to_owned());
 }
 
-/// Does an asked teleport, and lets go once the ground has had time to load.
+/// Does an asked teleport, and moves one under way on.
 pub fn tick(m: &Mod) {
     let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(who) = asked {
@@ -86,11 +131,35 @@ pub fn tick(m: &Mod) {
         }
     }
     let mut held = held();
-    let Some(h) = held.as_ref() else { return };
-    m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(h.to));
-    if h.since.elapsed() >= HOLD {
-        world::set_coords(m, h.entity, h.to);
-        freeze(m, h.entity, false);
-        *held = None;
+    let Some(h) = held.as_mut() else { return };
+    if matches!(h.stage, Stage::Above | Stage::Landing) {
+        m.call(n::REQUEST_COLLISION_AT_COORD, &Args::new().vector(h.to));
+    }
+    let wait = match h.stage {
+        Stage::Leaving => LEAVE,
+        Stage::Above => APPROACH,
+        Stage::Landing => LAND,
+        Stage::Settling => SETTLE,
+    };
+    if h.since.elapsed() < wait {
+        return;
+    }
+    h.since = Instant::now();
+    match h.stage {
+        Stage::Leaving => {
+            world::set_coords(m, h.entity, high(h.to));
+            h.stage = Stage::Above;
+        }
+        Stage::Above => {
+            world::set_coords(m, h.entity, h.to);
+            h.stage = Stage::Landing;
+        }
+        Stage::Landing => {
+            world::set_coords(m, h.entity, h.to);
+            freeze(m, h.entity, false);
+            h.stage = Stage::Settling;
+            m.log("tp: there");
+        }
+        Stage::Settling => *held = None,
     }
 }

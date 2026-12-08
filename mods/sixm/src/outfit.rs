@@ -37,25 +37,22 @@ const AGAIN: Duration = Duration::from_secs(3);
 
 unsafe extern "system" {
     fn VirtualQuery(at: *const u8, info: *mut [usize; 6], size: usize) -> usize;
+    fn ReadProcessMemory(process: isize, at: *const u8, to: *mut u8, size: usize, got: *mut usize) -> i32;
 }
 
-/// Whether `len` bytes at `at` are committed and readable.
-fn readable(at: usize, len: usize) -> bool {
-    if at < 0x10000 {
-        return false;
-    }
-    let mut info = [0usize; 6];
-    // SAFETY: asks about an address; fills the structure.
-    if unsafe { VirtualQuery(at as *const u8, &mut info, size_of_val(&info)) } == 0 {
-        return false;
-    }
-    let (base, region, state, protect) = (info[0], info[3], info[4] as u32, (info[4] >> 32) as u32);
-    state == 0x1000 && protect & 0x101 == 0 && at + len <= base + region
-}
-
+/// The value at `at`, if it can be read. `ReadProcessMemory` on ourselves
+/// fails on a bad address. (Asking `VirtualQuery` first cost most of a
+/// second per look at an inventory in the title's address space.)
 fn read<T: Copy>(at: usize) -> Option<T> {
-    // SAFETY: checked readable.
-    readable(at, size_of::<T>()).then(|| unsafe { (at as *const T).read_unaligned() })
+    if at < 0x10000 {
+        return None;
+    }
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    let mut got = 0usize;
+    // SAFETY: copies into a buffer of T's size; -1 is this process.
+    let ok = unsafe { ReadProcessMemory(-1, at as *const u8, value.as_mut_ptr().cast(), size_of::<T>(), &mut got) };
+    // SAFETY: all of it was written; T is plain data here.
+    (ok != 0 && got == size_of::<T>()).then(|| unsafe { value.assume_init() })
 }
 
 /// The title's image, found by its headers.
@@ -100,7 +97,7 @@ fn ped_object(base: usize, ped: Guid) -> Option<usize> {
     let guid = ped;
     // SAFETY: the title's lookup of a ped by its guid (16 bytes).
     let object = unsafe { call(base, PED_OBJECT, [(&raw const guid) as u64, 0, 0, 0, 0, 0]) } as usize;
-    readable(object, 160).then_some(object)
+    read::<[u8; 160]>(object).map(|_| object)
 }
 
 fn wearing(m: &Mod, ped: Guid, item: u32) -> bool {

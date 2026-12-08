@@ -27,6 +27,8 @@ use crate::{puppets, world};
 /// How often the leader looks for people to share, and a follower for its
 /// own people to clear.
 const SCAN_EVERY: Duration = Duration::from_secs(1);
+/// The most of our own people a follower clears in one look.
+const CLEAR_MOST: usize = 6;
 /// How often an NPC's state goes out.
 const SEND_EVERY: Duration = Duration::from_millis(100);
 /// People within this (m) of our player are shared.
@@ -238,11 +240,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let people = nearby_peds(m, player);
     if follower {
         // Our own people near us go: the leader's clones stand in.
-        for g in people {
-            if ambient(m, g, player) {
-                delete_ambient(m, g);
-                with(|s| s.cleared += 1);
-            }
+        // A few at a time: all of them at once, just after arriving
+        // somewhere, is a lot for a game still loading it.
+        for g in people.into_iter().filter(|&g| ambient(m, g, player)).take(CLEAR_MOST) {
+            delete_ambient(m, g);
+            with(|s| s.cleared += 1);
         }
         return;
     }

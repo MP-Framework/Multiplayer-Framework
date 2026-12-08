@@ -103,18 +103,35 @@ const FIND_WAIT: Duration = Duration::from_secs(5);
 /// a ground it finds, sometimes below).
 const FIND_RADIUS: f32 = 4.0;
 
+/// Runs one part of the tick, and says when it held the game up (at most
+/// once a second for all parts): a stutter's cause is then in the log.
+pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
+    static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+    let began = Instant::now();
+    let r = f();
+    let took = began.elapsed();
+    if took >= Duration::from_millis(25) {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            *said = Some(Instant::now());
+            m.log(&format!("slow: {what} took {} ms", took.as_millis()));
+        }
+    }
+    r
+}
+
 fn main(m: Mod) {
     let ticker = m.clone();
     m.on_tick(move || {
-        tick(&ticker);
-        net::tick(&ticker);
-        tp::tick(&ticker);
-        browse::tick(&ticker);
-        update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some()));
+        timed(&ticker, "spawns", || tick(&ticker));
+        timed(&ticker, "net", || net::tick(&ticker));
+        timed(&ticker, "tp", || tp::tick(&ticker));
+        timed(&ticker, "browse", || browse::tick(&ticker));
+        timed(&ticker, "update", || update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some())));
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
-        net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view())));
-        console::tick(&ticker);
+        timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
+        timed(&ticker, "console", || console::tick(&ticker));
     });
     update::start(&m);
     m.on_unload(update::stop);
@@ -128,6 +145,7 @@ fn main(m: Mod) {
     });
     let unloader = m.clone();
     m.on_unload(move || {
+        tp::stop(&unloader);
         resources::stop_all(&unloader);
         console::unload(&unloader);
         net::away(&unloader);

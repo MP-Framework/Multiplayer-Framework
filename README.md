@@ -41,7 +41,7 @@ this off. The loader, the free roam mod and the server don't update themselves.
 
 **F8** opens sixm's console: `servers` lists servers, `join 1` joins one,
 `name <name>` sets your name, `outfit` lists what you wear, `help` shows the
-rest. **T** opens the chat: `/tp <name or #id>` takes you beside a player,
+rest. **T** opens the chat: `/players` lists everyone with their ids, `/tp <name or #id>` takes you beside a player (a far one takes about 15 seconds: up, across, then down, so the game is not overloaded),
 `/car` puts a car in front of you
 (`/dv` removes it), and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help`
 work too.

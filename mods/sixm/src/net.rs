@@ -327,7 +327,7 @@ pub fn tick(m: &Mod) {
         }
     }
     if connected
-        && let Some(items) = crate::outfit::changed(m)
+        && let Some(items) = crate::timed(m, "our clothes", || crate::outfit::changed(m))
         && let Some(c) = n.client.as_ref()
     {
         m.log(&format!("net: sending our clothes: {} items", items.len()));
@@ -390,6 +390,10 @@ pub fn tick(m: &Mod) {
         }
     }
     let Some(client) = n.client.as_ref() else { return };
+    // Mid-teleport the game has enough to load: nothing of others' is made.
+    if crate::tp::busy() {
+        return;
+    }
     let view = client.view();
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);

@@ -696,7 +696,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         return;
     };
     if !p.look.is_empty() {
-        crate::outfit::dress(m, &mut p.dressed, ped, &p.look);
+        crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, &p.look));
     }
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
