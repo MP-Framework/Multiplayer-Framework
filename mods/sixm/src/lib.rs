@@ -27,6 +27,7 @@ mod npcs;
 mod objects;
 mod puppets;
 mod resources;
+mod tp;
 mod world;
 
 larp_mod!("sixm", main);
@@ -87,7 +88,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | tp <name or #id> (also /tp in chat) | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
@@ -104,6 +105,7 @@ fn main(m: Mod) {
     m.on_tick(move || {
         tick(&ticker);
         net::tick(&ticker);
+        tp::tick(&ticker);
         browse::tick(&ticker);
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
@@ -275,6 +277,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "join" => browse::join(m, &w.collect::<Vec<_>>()),
         "disconnect" => Ok(if net::disconnect_and_clear(m) { "disconnected".into() } else { "was not connected".into() }),
         "players" => Ok(net::players()),
+        "tp" => tp::go(m, &w.collect::<Vec<_>>().join(" ")),
         "puppets" => match w.next() {
             Some("on") => {
                 puppets::set_on(m, true);

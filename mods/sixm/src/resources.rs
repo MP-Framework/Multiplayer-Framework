@@ -509,6 +509,12 @@ impl Runtime {
         let mut words = line.split_whitespace();
         let Some(name) = words.next() else { return };
         let args: Vec<String> = words.map(str::to_owned).collect();
+        // sixm's own: client scripts cannot move the player.
+        if name.eq_ignore_ascii_case("tp") {
+            // Not now: the connection is locked while resources run.
+            crate::tp::ask(&args.join(" "));
+            return;
+        }
         let me = self.shared.borrow().me.as_ref().map_or(0, |(id, _)| *id);
         for (rname, r) in &self.running {
             match r.vm.command(name, me, &args, line) {
