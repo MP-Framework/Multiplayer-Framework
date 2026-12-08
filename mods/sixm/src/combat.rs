@@ -223,7 +223,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             client.respawned();
             m.log("combat: back (the game's own respawn)");
         }
-        (Some(since), true) if since.elapsed() >= RESPAWN_AFTER => {
+        // In story mode the game handles our death.
+        (Some(since), true) if since.elapsed() >= RESPAWN_AFTER && !crate::story::active(m) => {
             let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
             drop(c);
             let ok = world::resurrect(m, at, heading);
@@ -271,6 +272,18 @@ fn apply_world(m: &Mod, view: &View) {
     // waits, as puppets and objects do). Deaths are still watched: a death
     // may fade the screen out.
     if !world::screen_faded_in(m) {
+        return;
+    }
+    // The story has its own AI, police, clock and weather.
+    if crate::story::active(m) {
+        let mut c = combat();
+        if c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
+            c.ai_damage_off_at = Some(Instant::now());
+            drop(c);
+            if let Some(player) = game::player_ped(m) {
+                world::puppets_can_hurt(m, player, false);
+            }
+        }
         return;
     }
     // Only players' hits do damage while connected (see the module's doc).

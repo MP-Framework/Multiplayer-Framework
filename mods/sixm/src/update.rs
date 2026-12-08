@@ -14,7 +14,7 @@ use larp_mod_api::Mod;
 use larp_net::update::{FROM, fetch};
 
 /// This build. Raised for every release: only a higher one replaces it.
-pub const BUILD: u32 = 1;
+pub const BUILD: u32 = 2;
 /// The release key's public half.
 const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 

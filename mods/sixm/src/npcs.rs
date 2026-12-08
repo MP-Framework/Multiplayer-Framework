@@ -163,6 +163,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
     let follower = view.population_leader.is_some();
+    // The story's people stay: another game's are not put in their place.
+    if follower && crate::story::active(m) {
+        return;
+    }
     let now = Instant::now();
     if follower {
         // Someone else's game runs the people here: ours are off.

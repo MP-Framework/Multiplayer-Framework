@@ -395,7 +395,9 @@ pub fn tick(m: &Mod) {
     let shared = objects::vehicles(&view);
     let mut hits = puppets::tick(m, &view, local, &shared);
     if view.id.is_some() {
-        hits.extend(puppets::tick_npcs(m, &view));
+        if !crate::story::active(m) {
+            hits.extend(puppets::tick_npcs(m, &view));
+        }
         combat::hits_given(client, &hits);
         combat::tick(m, client, &view);
         objects::tick(m, client, &view);

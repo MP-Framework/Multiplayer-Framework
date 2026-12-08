@@ -46,6 +46,15 @@ rest. **T** opens the chat: `/tp <name or #id>` takes you beside a player,
 (`/dv` removes it), and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help`
 work too.
 
+## Story mode
+
+Free roam is the default. To keep your own story going while you play, type
+`story on` in the F8 console and restart the game (`story off` and a restart
+go back). It needs the free roam mod from the same release or newer. In a
+server your game then keeps its own time, weather, police and pedestrians,
+and handles your death itself; missions aren't shared, and other players
+aren't hidden in cutscenes.
+
 ## What is shared
 
 The game has no netcode of its own here, so sixm carries each thing across
