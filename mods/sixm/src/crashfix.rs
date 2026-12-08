@@ -1,4 +1,4 @@
-//! Guards for two faults in the title itself. The first: a per-frame walk of a list of
+//! Guards for faults in the title itself. The first: a per-frame walk of a list of
 //! entries re-reads an entry's pointer at +10h after acting on it and reads
 //! through it even when it is gone (read of 0x28 at title+0x1EC8C3D; seen
 //! twice in play with other players, 2026-12-08). The guard takes an entry
@@ -28,6 +28,12 @@ const NEXT: usize = 0x1EC_8D53;
 const SEAT_AT: usize = 0x4AA_D563;
 const SEAT_EXPECT: [u8; 17] = [0x49, 0x8B, 0x4E, 0x08, 0xE8, 0x14, 0x8D, 0x30, 0x00, 0x39, 0xC3, 0x0F, 0x83, 0x8A, 0x00, 0x00, 0x00];
 const SEAT_DONE: usize = 0x4AA_D5FE;
+
+/// A per-part update (`push rsi; push rdi; sub rsp,78h`, two register
+/// saves) that reads through the part's pointer at +1180h without looking:
+/// a read of 0x64 at title+0x506E177 (2026-12-09, with another player).
+const PART_AT: usize = 0x506_E0A0;
+const PART_EXPECT: [u8; 18] = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x60, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50];
 
 const EXECUTE_READWRITE: u32 = 0x40;
 const COMMIT_RESERVE: u32 = 0x3000;
@@ -69,6 +75,16 @@ pub fn apply(m: &Mod) {
     // faults on some (no seat list, or a seat it can't read). The look is
     // skipped: sixm checks the seats itself.
     patch(m, "vehicle search", base + SEAT_AT, &SEAT_EXPECT, SEAT_EXPECT.len(), &jump(base + SEAT_DONE));
+
+    let mut part = vec![
+        0x48, 0x83, 0xB9, 0x80, 0x11, 0x00, 0x00, 0x00, // cmp qword [rcx+1180h], 0
+        0x75, 0x03, // jnz on
+        0x31, 0xC0, // xor eax, eax
+        0xC3, // ret
+    ];
+    part.extend_from_slice(&PART_EXPECT);
+    part.extend_from_slice(&jump(base + PART_AT + PART_EXPECT.len()));
+    patch(m, "part update", base + PART_AT, &PART_EXPECT, PART_EXPECT.len(), &part);
 }
 
 /// Puts a jump to `stub` over the `len` bytes at `at`, which start `expect`.
