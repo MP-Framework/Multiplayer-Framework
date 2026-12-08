@@ -32,6 +32,8 @@ struct Local {
     /// A parked car (`crate::parked`): ours stays when the object goes.
     parked: bool,
     steered: Option<Instant>,
+    /// For steering another's (see [`puppets::steer_copy`]).
+    copied: puppets::Copied,
 }
 
 struct Objects {
@@ -109,17 +111,24 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         let kept = objects().by_id.remove(id);
+        // An empty car we shared and no longer know (answered too late): taken
+        // off the list. Making it would put a second one on top of the first.
+        if kept.is_none() && net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && !crate::parked::awaits(net.tag) {
+            client.remove_object(*id);
+            continue;
+        }
         let mut l = kept.unwrap_or_else(|| {
             // One we shared ourselves is already here.
             let own = (net.owner == me).then(|| crate::parked::claim(net.tag)).flatten();
             let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
-            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None }
+            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default() }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
         if l.owner != net.owner {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             l.owner = net.owner;
+            l.copied = Default::default();
         }
         // Where it is: the owner's latest state, else where the server last had it.
         let state = view.object_states.get(id).map(|(s, _)| *s);
@@ -175,8 +184,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 }
             } else if let Some(s) = state {
                 if !l.parked || s.speed >= 0.3 || l.steered.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
-                    l.doing = puppets::steer_copy(m, veh, &s);
-                    l.steered = Some(Instant::now());
+                    let rtt = view.player_rtt.get(&net.owner).copied();
+                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, h, rtt, &mut l.copied)) {
+                        l.doing = doing;
+                        l.steered = Some(Instant::now());
+                    }
                 }
             } else {
                 l.doing = "parked (no state yet)";

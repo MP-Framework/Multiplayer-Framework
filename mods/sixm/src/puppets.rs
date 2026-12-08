@@ -64,6 +64,10 @@ const SNAP_IN_VEHICLE: f32 = 12.0;
 const RETASK: Duration = Duration::from_millis(1000);
 /// A turn (degrees) that gives a moving puppet a new go-to at once.
 const RETASK_TURN: f32 = 20.0;
+/// How near (m) a vehicle must be to the player's place for their puppet to
+/// get in, and how far it may drift once in (or when it is theirs).
+const RIDE_NEAR: f32 = 8.0;
+const RIDE_KEPT: f32 = 40.0;
 /// How long a passenger is given to get in by the door.
 const BOARD_FOR: Duration = Duration::from_secs(8);
 /// An aiming puppet is given its task again when the point aimed at has
@@ -102,6 +106,49 @@ const SHOT_EVERY: Duration = Duration::from_millis(150);
 const ARM_EVERY: Duration = Duration::from_secs(1);
 /// How long one crouch task lasts; given again while its player stays down.
 const DUCK_FOR: Duration = Duration::from_millis(2000);
+
+/// How far (m) from where it was asked a new car may turn up.
+const MADE_WITHIN: f32 = 8.0;
+
+/// A car asked for and not found yet: where, which, since when, and every
+/// vehicle there was before.
+struct Awaited {
+    model: u64,
+    at: Vector3,
+    since: Instant,
+    before: std::collections::HashSet<(u64, u64)>,
+}
+
+static AWAITED: std::sync::Mutex<Vec<Awaited>> = std::sync::Mutex::new(Vec::new());
+
+fn awaited() -> std::sync::MutexGuard<'static, Vec<Awaited>> {
+    let mut a = AWAITED.lock().unwrap_or_else(|e| e.into_inner());
+    a.retain(|w| w.since.elapsed() < SPAWN_WAIT * 2);
+    a
+}
+
+/// Whether a car of `model` at `at` may be one we asked for and have yet to
+/// find: not the game's own to share or clear.
+pub fn on_its_way(model: u64, at: Vector3) -> bool {
+    awaited().iter().any(|w| w.model == model && w.at.distance(at) < MADE_WITHIN)
+}
+
+/// The car made for the request at `at`: of every vehicle there is (the
+/// game's search by place leaves many out), a new one of the model, nearest.
+fn made_car(m: &Mod, model: u64, at: Vector3) -> Option<Guid> {
+    let all = crate::pool::vehicles()?;
+    let new: Vec<Guid> = {
+        let waits = awaited();
+        let w = waits.iter().find(|w| w.model == model && w.at.distance(at) < 0.1)?;
+        all.into_iter().filter(|g| !w.before.contains(&(g.low, g.high))).collect()
+    };
+    new.into_iter()
+        .filter(|&g| !is_puppet(g) && !crate::objects::is_object(g) && !crate::is_ours(g) && world::model_of(m, g) == Some(model))
+        .filter_map(|g| game::coords(m, g).map(|c| (c.distance(at), g)))
+        .filter(|(far, _)| *far < MADE_WITHIN)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, g)| g)
+}
 
 /// An entity of a puppet's, from asked to there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -256,12 +303,42 @@ pub fn ped_of(player: u32) -> Option<Guid> {
     puppets().by_player.get(&player).and_then(|p| p.ped.guid())
 }
 
-/// Pushes a copy of someone's vehicle (a shared object's) along `s` the way
-/// a puppet's is pushed; what it did, in words.
-pub(crate) fn steer_copy(m: &Mod, veh: Guid, s: &PlayerState) -> &'static str {
-    let mut p = Puppet::new();
-    steer_vehicle(m, &mut p, veh, s);
-    p.doing
+/// What is kept from tick to tick for a copy of someone's vehicle (a shared
+/// object's): its owner's clock, its wheels, doors and engine.
+pub(crate) struct Copied(Puppet);
+
+impl Default for Copied {
+    fn default() -> Self {
+        Self(Puppet::new())
+    }
+}
+
+/// Pushes a copy of someone's vehicle along its owner's states the way a
+/// puppet's is pushed: played back on the owner's clock and carried on over
+/// the network's delay (`rtt` to the owner). What it did, in words.
+pub(crate) fn steer_copy(m: &Mod, veh: Guid, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied) -> Option<&'static str> {
+    let now = Instant::now();
+    let history = one_sender(history);
+    let trim = steady(&mut kept.0.clock, &history, now);
+    let s = sample_at(&history, now, lead(rtt, true), trim)?;
+    steer_vehicle(m, &mut kept.0, veh, &s);
+    Some(kept.0.doing)
+}
+
+/// The newest run of states on one clock: after a vehicle changes hands the
+/// older ones are on the last owner's, which says nothing about this one's.
+fn one_sender(history: &VecDeque<(PlayerState, Instant)>) -> VecDeque<(PlayerState, Instant)> {
+    let clock = |(s, at): &(PlayerState, Instant), newest: Instant| f64::from(s.time) / 1000.0 + newest.saturating_duration_since(*at).as_secs_f64();
+    let Some(last) = history.back() else { return VecDeque::new() };
+    let mut from = history.len() - 1;
+    while from > 0 {
+        let (a, b) = (&history[from - 1], &history[from]);
+        if a.0.time >= b.0.time || (clock(a, last.1) - clock(last, last.1)).abs() > 2.0 {
+            break;
+        }
+        from -= 1;
+    }
+    history.iter().skip(from).copied().collect()
 }
 
 /// The player whose puppet `ped` is.
@@ -582,7 +659,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             continue;
         }
         // Not made before its first state (where it is now, how it stands).
-        let Some(s) = view.object_history.get(id).and_then(|h| sample(h, now, Duration::ZERO)) else { continue };
+        let Some(s) = view.object_history.get(id).and_then(|h| sample(h, now, lead(view.player_rtt.get(&o.owner).copied(), h.back().is_some_and(|(s, _)| s.vehicle != 0)))) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id));
@@ -718,13 +795,22 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                 return;
             }
             let before = closest(m, at);
+            if vehicle {
+                // One request for a spot at a time: two could not be told apart.
+                if on_its_way(model, at) {
+                    return;
+                }
+                let there = crate::pool::vehicles().unwrap_or_default().into_iter().map(|g| (g.low, g.high)).collect();
+                awaited().push(Awaited { model, at, since: Instant::now(), before: there });
+            }
             m.log(&format!("puppet: asking for a {} of model {model:016x} at {at}", if vehicle { "vehicle" } else { "ped" }));
             let asked = if vehicle { world::request_vehicle(m, model, at, heading) } else { world::request_ped(m, model, at, heading) };
             *slot = if asked { Slot::Asked { model, at, before, since: Instant::now() } } else { Slot::Failed { since: Instant::now() } };
         }
         Slot::Asked { model: asked_model, at: asked_at, before, since } => {
             let player = game::player_ped(m);
-            let found = closest(m, asked_at).filter(|g| {
+            let by_list = if vehicle { made_car(m, asked_model, asked_at) } else { None };
+            let found = by_list.or_else(|| closest(m, asked_at)).filter(|g| {
                 Some(*g) != before
                     && Some(*g) != player
                     && !is_puppet(*g)
@@ -740,6 +826,10 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                     if !vehicle {
                         m.log("puppet: obedient");
                         world::make_obedient(m, guid);
+                    }
+                    if vehicle {
+                        m.call(larp_mod_api::natives::SET_ENTITY_AS_MISSION_ENTITY, &larp_mod_api::Args::new().guid(guid).bool(true).bool(true));
+                        awaited().retain(|w| !(w.model == asked_model && w.at.distance(asked_at) < 0.1));
                     }
                     m.log("puppet: settled");
                     *slot = Slot::Have { guid, model: asked_model };
@@ -794,12 +884,25 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.liked = in_vehicle;
     }
     // A passenger rides in any puppet's or shared vehicle of its model
-    // nearby; a driver only in a shared object it owns (it steers that).
+    // nearby, a driver in a shared object (the game's objects steer that).
+    // At a high ping the car here and the player's place drift apart, and the
+    // car changes hands a round trip after they get in: a copy of their own
+    // made then lands on top of the car and throws everyone about. So the car
+    // they are in is kept, and a driver takes one with a free wheel before it
+    // is theirs.
     let passenger = in_vehicle && s.seat >= 0;
     let ride = |h: &&Host| {
-        h.model == s.vehicle && (passenger || (h.shared && h.player == player)) && game::coords(m, h.vehicle).is_some_and(|c| c.distance(target) < 8.0)
+        if h.model != s.vehicle || !(passenger || h.shared) {
+            return false;
+        }
+        let theirs = h.player == player;
+        let kept = p.riding == Some(h.vehicle);
+        let reach = if kept || (h.shared && theirs) { RIDE_KEPT } else { RIDE_NEAR };
+        game::coords(m, h.vehicle).is_some_and(|c| c.distance(target) < reach)
+            && (passenger || theirs || kept || world::ped_in_seat(m, h.vehicle, -1).is_none_or(|at| at == ped))
     };
-    if in_vehicle && let Some(host) = hosts.iter().find(ride) {
+    let found = hosts.iter().find(|h| p.riding == Some(h.vehicle) && ride(h)).or_else(|| hosts.iter().find(ride));
+    if in_vehicle && let Some(host) = found {
         // A passenger rides in the driver's puppet vehicle; its own copy
         // (if it had one before the driver's came) goes.
         if let Some(own) = p.vehicle.guid() {
@@ -1110,10 +1213,12 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     // and is not put in place onto someone.
     // The driver's velocity, plus what closes the gap in about half a second.
     let gain = 2.0;
-    // Height is left to the car's own wheels and weight while it is near the
-    // sender's and the sender is not flying: forcing it each tick fought the
-    // suspension and shook the car.
-    let grounded = (target.z - at.z).abs() < 0.6 && s.velocity[2].abs() < 2.5;
+    // Height is left to the car's own wheels and weight unless the sender is
+    // flying or it is well off theirs: forced, the car floats. A fast car on
+    // a hill climbs several metres a second with its wheels down, and the
+    // place carried on over a long delay is a little above or below the road.
+    let climb = 2.5 + 0.2 * s.velocity[0].hypot(s.velocity[1]);
+    let grounded = (target.z - at.z).abs() < 2.0 && s.velocity[2].abs() < climb;
     let v = Vector3::new(
         s.velocity[0] + (target.x - at.x) * gain,
         s.velocity[1] + (target.y - at.y) * gain,
@@ -1166,7 +1271,15 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
                 // Small steps often: a 2 degree dead band with half-way
                 // jumps showed as twitching in every bend.
                 if turn.abs() > if parked { 2.0 } else { 0.4 } {
-                    world::set_heading(m, veh, (h + turn * 0.25 + 360.0) % 360.0);
+                    // Turned with its pitch and roll kept, so it stays as it
+                    // lies on the road.
+                    let next = (h + turn * 0.25 + 360.0) % 360.0;
+                    match world::rotation(m, veh) {
+                        Some(r) => world::set_rotation(m, veh, Vector3::new(r.x, r.y, next)),
+                        None => {
+                            world::set_heading(m, veh, next);
+                        }
+                    }
                 }
             }
         }

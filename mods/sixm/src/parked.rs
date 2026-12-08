@@ -40,6 +40,11 @@ pub fn claim(tag: u32) -> Option<Guid> {
     with(|s| s.pending.remove(&tag)).map(|(g, _)| g)
 }
 
+/// Whether `tag` is a share of ours still to be claimed.
+pub fn awaits(tag: u32) -> bool {
+    with(|s| s.pending.contains_key(&tag))
+}
+
 /// Every tick: remembers what our player sits in.
 pub fn note_used(m: &Mod, player: Guid) {
     if let Some(v) = world::vehicle_of(m, player) {
@@ -89,7 +94,7 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     let theirs = crate::npcs::others_cars(view);
     for (far, g, c) in all {
-        if !empty_car(m, g) {
+        if !empty_car(m, g) || world::model_of(m, g).is_some_and(|model| puppets::on_its_way(model, c)) {
             continue;
         }
         if !ours_at(c) || crate::npcs::taken(&theirs, c) {
