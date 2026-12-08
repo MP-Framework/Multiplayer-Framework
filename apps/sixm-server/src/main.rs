@@ -212,6 +212,9 @@ enum Command {
         /// Replace one of them every this many seconds (0: never).
         #[arg(long, default_value_t = 3.0)]
         people_churn: f32,
+        /// Those people drive cars in circles instead: shared traffic.
+        #[arg(long)]
+        cars: bool,
     },
 }
 
@@ -283,13 +286,13 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn,
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
-            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn))
+            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
     }
 }
@@ -747,7 +750,7 @@ fn bot(
     moves: Moves,
     fight: Fight,
     talk: Talk,
-    (people, churn): (usize, f32),
+    (people, churn, cars): (usize, f32, bool),
 ) {
     // Ped models seen shared by real games.
     const PEOPLE: [u64; 1] = [0x1eb9_238f_686a_8ffc];
@@ -899,7 +902,7 @@ fn bot(
                         let a = t * 0.2 + id as f32;
                         let r = 4.0 + (id % 20) as f32;
                         seq += 1;
-                        let state = PlayerState {
+                        let mut state = PlayerState {
                             seq,
                             time: start.elapsed().as_millis() as u32,
                             pos: [centre[0] + r * a.cos(), centre[1] + r * a.sin(), centre[2]],
@@ -910,6 +913,14 @@ fn bot(
                             model: if model != 0 { model } else { PEOPLE[0] },
                             ..PlayerState::default()
                         };
+                        if cars {
+                            // Round the same circle, facing along it.
+                            state.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE;
+                            state.vehicle = 0x3d45_e1e6_9ec0_9232;
+                            state.seat = -1;
+                            state.speed = r * 0.2;
+                            state.velocity = [-r * 0.2 * a.sin(), r * 0.2 * a.cos(), 0.0];
+                        }
                         client.send_object_state(id, state);
                     }
                 }

@@ -513,6 +513,25 @@ mod tests {
     }
 
     #[test]
+    fn people_left_behind_go_to_whoever_is_by_them() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 1).id.unwrap();
+        let ib = wait_for(&b, |v| v.players.len() == 1).id.unwrap();
+        a.send_state(PlayerState { seq: 1, ..PlayerState::default() });
+        b.send_state(PlayerState { seq: 1, pos: [150.0, 0.0, 0.0], ..PlayerState::default() });
+        a.share(ObjectKind::Ped, 7, [10.0, 0.0, 0.0], 0.0, 1);
+        wait_for(&b, |v| v.objects.len() == 1);
+        assert_eq!(b.view().objects.values().next().unwrap().owner, ia);
+        // a drives off; b is still by them.
+        a.send_state(PlayerState { seq: 2, pos: [600.0, 0.0, 0.0], ..PlayerState::default() });
+        let v = wait_for(&b, |v| v.objects.values().any(|o| o.owner == ib));
+        assert!(v.objects.values().any(|o| o.owner == ib), "{v:?}");
+        drop(server);
+    }
+
+    #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

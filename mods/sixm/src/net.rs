@@ -259,10 +259,18 @@ pub fn tick(m: &Mod) {
                 combat::reset();
                 crate::outfit::reset();
                 crate::scene::reset();
+                crate::npcs::set_traffic(false);
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
             }
             combat::event(m, client, &view_now, &e);
+            if let Event::Script { name, args } = &e
+                && name == "sixm:traffic"
+            {
+                let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
+                crate::npcs::set_traffic(on);
+                m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
+            }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
             // Script events are the resources' (their contents may be private).

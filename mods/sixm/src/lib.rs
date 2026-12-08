@@ -29,6 +29,7 @@ mod npcs;
 mod objects;
 mod outfit;
 mod parked;
+mod pool;
 mod puppets;
 mod keys;
 mod ride;
@@ -338,6 +339,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
+        "riders" => Ok(npcs::riders(m)),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
             net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;

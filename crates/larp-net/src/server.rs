@@ -107,7 +107,7 @@ impl Default for ServerOptions {
 /// Objects one player may have at once.
 pub const MAX_OBJECTS_EACH: usize = 16;
 /// NPCs one player's game may share at once.
-pub const MAX_PEDS_EACH: usize = 48;
+pub const MAX_PEDS_EACH: usize = 96;
 /// Parked cars one player's game may share at once.
 pub const MAX_PARKED_EACH: usize = 32;
 
@@ -120,8 +120,11 @@ fn ambient(o: &NetObject) -> bool {
 /// than [`POPULATION_LEAVE`] from its leader runs its own again.
 pub const POPULATION_JOIN: f32 = 120.0;
 pub const POPULATION_LEAVE: f32 = 180.0;
-/// An NPC this far (m) from its owner is gone (the owner's game lets it go).
-pub const PED_FAR: f32 = 200.0;
+/// An NPC or parked car this far (m) from its owner leaves that owner.
+pub const PED_FAR: f32 = 280.0;
+/// An NPC goes on in a player's game within this (m) of it, when its owner
+/// leaves it behind or leaves.
+pub const PED_HANDOVER: f32 = 200.0;
 /// An owner this far (m) from its object hands it to a player within
 /// [`HANDOVER_NEAR`] of it, if there is one.
 pub const HANDOVER_FAR: f32 = 250.0;
@@ -208,7 +211,11 @@ impl Hub {
         let (mut handed, mut removed) = (Vec::new(), Vec::new());
         for oid in mine {
             let at = self.objects[&oid].pos;
-            let reach = if ambient(&self.objects[&oid]) { HANDOVER_NEAR } else { f32::INFINITY };
+            let reach = match &self.objects[&oid] {
+                o if o.kind == ObjectKind::Ped => PED_HANDOVER,
+                o if ambient(o) => HANDOVER_NEAR,
+                _ => f32::INFINITY,
+            };
             match self.nearest(at, id, zone).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = self.objects.get_mut(&oid).expect("object");
@@ -608,9 +615,20 @@ async fn keep(shared: Shared, log: Log) {
                 let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
                 if ambient(o) {
                     if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
-                        let owner = o.owner;
-                        h.objects.remove(&id);
-                        gone_peds.push((owner, id));
+                        let (owner, at, ped) = (o.owner, o.pos, o.kind == ObjectKind::Ped);
+                        // A person goes on in the game of whoever is still by them.
+                        let near = h.nearest(at, owner, h.zone_of(owner)).filter(|n| ped && h.peers[n].pos.is_some_and(|p| dist(p, at) <= PED_HANDOVER));
+                        match near {
+                            Some(n) => {
+                                let o = h.objects.get_mut(&id).expect("object");
+                                o.owner = n;
+                                moved.push(o.clone());
+                            }
+                            None => {
+                                h.objects.remove(&id);
+                                gone_peds.push((owner, id));
+                            }
+                        }
                     }
                     continue;
                 }
@@ -629,7 +647,10 @@ async fn keep(shared: Shared, log: Log) {
             moved
         };
         for o in moved {
-            log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
+            // People change hands by the dozen: not logged.
+            if o.kind != ObjectKind::Ped {
+                log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
+            }
             let h = hub(&shared);
             h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Object { object: o });
         }
