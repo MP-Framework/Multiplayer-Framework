@@ -81,6 +81,9 @@ pub trait Scripts: Send + Sync {
 pub const IMPACT_WAIT: Duration = Duration::from_millis(25);
 /// A player gets the states of entities this near (m) them, and of no others.
 pub const RELEVANT: f32 = 400.0;
+/// Players farther than that get a player's state this often all the same,
+/// so their games know where everyone is (`/tp`).
+pub const FAR_EVERY: Duration = Duration::from_secs(1);
 /// Impacts a player may send at once, and how fast more come back (30 a second).
 pub const IMPACT_LIMIT: Limit = Limit { burst: 30.0, every: Duration::from_millis(33) };
 
@@ -137,6 +140,8 @@ struct Peer {
     tx: mpsc::UnboundedSender<ServerMsg>,
     /// Where their last state put them.
     pos: Option<[f32; 3]>,
+    /// When their state last went to everyone, however far.
+    far_sent: Option<Instant>,
     /// And which way it faced them (degrees).
     heading: f32,
     /// The population they were last told of: leader, followers.
@@ -271,6 +276,23 @@ impl Hub {
             .filter(|(id, p)| **id != but && p.zone == zone && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
             .map(|(_, p)| p.conn.clone())
             .collect()
+    }
+
+    /// Who gets player `id`'s state: those [`Self::near`], and once in
+    /// [`FAR_EVERY`] everyone in the zone.
+    fn hearing(&mut self, at: [f32; 3], id: u32) -> Vec<quinn::Connection> {
+        let all = self.peers.get_mut(&id).is_some_and(|p| {
+            let due = p.far_sent.is_none_or(|t| t.elapsed() >= FAR_EVERY);
+            if due {
+                p.far_sent = Some(Instant::now());
+            }
+            due
+        });
+        if !all {
+            return self.near(at, id);
+        }
+        let zone = self.zone_of(id);
+        self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone).map(|(_, p)| p.conn.clone()).collect()
     }
 
     /// The player in `zone` nearest `at` other than `but`: the one with a
@@ -857,7 +879,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         };
         let zone = h.zones.get(&key).copied().unwrap_or(0);
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, heading: 0.0, population: None, look: None, zone });
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
         (id, others, h.world_now(), objects, resources)
@@ -999,7 +1021,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 p.pos = Some(state.pos);
                                 p.heading = state.heading;
                             }
-                            h.near(state.pos, id)
+                            h.hearing(state.pos, id)
                         };
                         for c in others {
                             let _ = c.send_datagram(out.clone());

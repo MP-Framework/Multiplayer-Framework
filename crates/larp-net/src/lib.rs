@@ -421,7 +421,8 @@ mod tests {
         assert_eq!(*seen.0.lock().unwrap(), vec![(ia, 500), (ia, 25)]);
     }
 
-    /// States go to the players near the entity only.
+    /// States go to the players near the entity as they come, and to those
+    /// far off once a second.
     #[test]
     fn states_go_to_players_near() {
         let (_rt, _server, addr) = serve();
@@ -440,7 +441,7 @@ mod tests {
         }
         assert!(wait_for(&near, |v| v.states.contains_key(&ia)).states.contains_key(&ia), "near gets a's states");
         std::thread::sleep(Duration::from_millis(300));
-        assert!(!far.view().states.contains_key(&ia), "far doesn't");
+        assert_eq!(far.view().states.get(&ia).map(|(s, _)| s.seq), Some(1), "far only gets one a second");
     }
 
     /// Players get the world on joining, with its clock run on, and every

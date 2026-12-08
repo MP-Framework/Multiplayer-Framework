@@ -49,6 +49,8 @@ const EXTRAPOLATE: f64 = 0.4;
 /// A player not heard from this long is not shown: the server sends only the
 /// players nearby, and the last place heard is not where they are.
 const STALE: Duration = Duration::from_secs(3);
+/// Nor one farther off than this (m): the game has nothing loaded there.
+const SHOWN: f32 = 450.0;
 /// The most network delay made up for by showing a player ahead of what has
 /// arrived: past this, guessing errs more than lagging does.
 const LEAD_MOST: Duration = Duration::from_millis(300);
@@ -450,14 +452,16 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
     for p in &gone {
         remove(m, p);
     }
+    let here = game::player_ped(m).and_then(|me| game::coords(m, me));
     for (id, history) in &view.history {
         if !view.players.contains_key(id) {
             continue;
         }
-        if history.back().is_some_and(|(_, at)| now.saturating_duration_since(*at) > STALE) {
+        let far = history.back().zip(here).is_some_and(|((s, _), here)| v3(s.pos).distance(here) > SHOWN);
+        if far || history.back().is_some_and(|(_, at)| now.saturating_duration_since(*at) > STALE) {
             let old = puppets().by_player.remove(id);
             if let Some(p) = old {
-                m.log(&format!("puppet: #{id} not heard from, taken away until they are"));
+                m.log(&format!("puppet: #{id} {}, taken away until they are", if far { "far off" } else { "not heard from" }));
                 remove(m, &p);
             }
             continue;
