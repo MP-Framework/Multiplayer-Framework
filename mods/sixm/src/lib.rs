@@ -22,6 +22,7 @@ use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
 mod browse;
 mod combat;
 mod console;
+mod menu;
 mod net;
 mod npcs;
 mod objects;
@@ -91,7 +92,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | tp <name or #id> (also /tp in chat) | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | tp <name or #id> (also /tp in chat) | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (keep your story going; from the next start) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
@@ -127,6 +128,7 @@ fn main(m: Mod) {
         timed(&ticker, "net", || net::tick(&ticker));
         timed(&ticker, "tp", || tp::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
+        timed(&ticker, "menu", || menu::tick(&ticker));
         timed(&ticker, "update", || update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some())));
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
@@ -148,6 +150,7 @@ fn main(m: Mod) {
         tp::stop(&unloader);
         resources::stop_all(&unloader);
         console::unload(&unloader);
+        menu::hide(&unloader);
         net::away(&unloader);
         net::disconnect_and_clear(&unloader);
         let all: Vec<Spawned> = state().spawned.drain(..).collect();
@@ -321,6 +324,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "outfit" => Ok(outfit::report(m)),
         "story" => story::command(m, w.next()),
+        "menu" => Ok(menu::command(m, w.next())),
         "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),

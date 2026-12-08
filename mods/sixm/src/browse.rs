@@ -20,11 +20,15 @@ struct Browse {
     /// The last list read, and when.
     servers: Vec<Listed>,
     at: Option<Instant>,
+    /// Why the last read failed.
+    error: Option<String>,
+    /// The read in flight was asked for by the browser: no notice.
+    quiet: bool,
     /// A read in flight: its answer arrives here.
     answer: Option<std::sync::mpsc::Receiver<Result<Vec<Listed>, String>>>,
 }
 
-static BROWSE: Mutex<Browse> = Mutex::new(Browse { servers: Vec::new(), at: None, answer: None });
+static BROWSE: Mutex<Browse> = Mutex::new(Browse { servers: Vec::new(), at: None, error: None, quiet: false, answer: None });
 
 fn browse() -> std::sync::MutexGuard<'static, Browse> {
     BROWSE.lock().unwrap_or_else(|e| e.into_inner())
@@ -52,18 +56,41 @@ pub fn set_site(m: &Mod, url: &str) -> Result<String, String> {
     Ok(format!("server list: {url}"))
 }
 
-/// `servers`: the list as last read if that was recent, and a new read.
-pub fn servers(m: &Mod) -> String {
-    let site = site(m);
-    let mut b = browse();
+/// Starts a read of `site`, unless one is in flight.
+fn read(b: &mut Browse, site: &str) {
     if b.answer.is_none() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let from = site.clone();
+        let from = site.to_owned();
         std::thread::spawn(move || {
             let _ = tx.send(list::fetch(&from).map_err(|e| e.to_string()));
         });
         b.answer = Some(rx);
     }
+}
+
+/// For the browser: reads the list again, quietly.
+pub fn refresh(m: &Mod) {
+    let site = site(m);
+    let mut b = browse();
+    if b.answer.is_none() {
+        b.quiet = true;
+        read(&mut b, &site);
+    }
+}
+
+/// The list as last read, whether a read is under way, and why the last
+/// one failed.
+pub fn now() -> (Vec<Listed>, bool, Option<String>) {
+    let b = browse();
+    (b.servers.clone(), b.answer.is_some(), b.error.clone())
+}
+
+/// `servers`: the list as last read if that was recent, and a new read.
+pub fn servers(m: &Mod) -> String {
+    let site = site(m);
+    let mut b = browse();
+    b.quiet = false;
+    read(&mut b, &site);
     match b.at {
         Some(at) if at.elapsed() < FRESH => format!("{}\n(reading {site} again)", show(&b.servers)),
         _ => format!("reading the server list at {site}..."),
@@ -101,7 +128,14 @@ pub fn tick(m: &Mod) {
             }
         }
     };
+    let quiet = std::mem::take(&mut browse().quiet);
     match got {
+        Ok(servers) if quiet => {
+            let mut b = browse();
+            b.servers = servers;
+            b.error = None;
+            b.at = Some(Instant::now());
+        }
         Ok(servers) => {
             let text = show(&servers);
             for line in text.lines() {
@@ -110,11 +144,15 @@ pub fn tick(m: &Mod) {
             m.notify(&format!("sixm: {}", text.lines().take(6).collect::<Vec<_>>().join("\n")), 8000);
             let mut b = browse();
             b.servers = servers;
+            b.error = None;
             b.at = Some(Instant::now());
         }
         Err(e) => {
             m.log(&format!("list: not read: {e}"));
-            m.notify(&format!("sixm: the server list: {e}"), 5000);
+            browse().error = Some(e.clone());
+            if !quiet {
+                m.notify(&format!("sixm: the server list: {e}"), 5000);
+            }
         }
     }
 }

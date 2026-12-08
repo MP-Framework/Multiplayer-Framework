@@ -39,6 +39,11 @@ this off. The loader, the free roam mod and the server don't update themselves.
 
 ## In the game
 
+**The server browser** opens when you get into the game and are in no server:
+**Up/Down** choose, **Enter** joins, **R** refreshes, **Esc** closes, and **F7**
+brings it back (controller: d-pad, A, X, B, and RB + d-pad up). A file
+`no-browser.txt` in `%LOCALAPPDATA%\larp\mods-data\sixm` stops it opening by itself.
+
 **F8** opens sixm's console: `servers` lists servers, `join 1` joins one,
 `name <name>` sets your name, `outfit` lists what you wear, `help` shows the
 rest. **T** opens the chat: `/players` lists everyone with their ids, `/tp <name or #id>` takes you beside a player (a far one takes about 15 seconds: up, across, then down, so the game is not overloaded),

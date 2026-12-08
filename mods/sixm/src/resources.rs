@@ -448,9 +448,11 @@ impl Runtime {
     /// resources; hands the typed text out.
     fn input(&mut self, m: &Mod) {
         let console_open = console::is_open();
+        let menu_open = crate::menu::is_open();
         let (capture, text) = {
             let s = self.shared.borrow();
-            (console_open || !s.capture.is_empty(), console_open || !s.text.is_empty())
+            // The server browser takes the keys and no typing.
+            (console_open || menu_open || !s.capture.is_empty(), console_open || (!menu_open && !s.text.is_empty()))
         };
         // The hold ends only once every key is up: the Enter or Esc that
         // closed a box is still down that frame, and the title would take
@@ -599,12 +601,12 @@ impl Runtime {
         let mm = m.clone();
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && mm.key_pressed(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && mm.key_pressed(vk))
         })?;
         let mm = m.clone();
         vm.function("input", "down", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && mm.key_down(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && mm.key_down(vk))
         })?;
 
         let shared = self.shared.clone();
