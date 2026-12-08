@@ -29,6 +29,7 @@ mod outfit;
 mod puppets;
 mod resources;
 mod tp;
+mod update;
 mod world;
 
 larp_mod!("sixm", main);
@@ -92,7 +93,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
 const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | tp <name or #id> (also /tp in chat) | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
+update [now] (this build; load a newer one) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
 
 const MODEL_WAIT: Duration = Duration::from_secs(15);
 /// How long a made spawn is looked for.
@@ -108,11 +109,14 @@ fn main(m: Mod) {
         net::tick(&ticker);
         tp::tick(&ticker);
         browse::tick(&ticker);
+        update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some()));
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
         net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view())));
         console::tick(&ticker);
     });
+    update::start(&m);
+    m.on_unload(update::stop);
     let replier = m.clone();
     m.on_command("sixm", move |line| {
         let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
@@ -297,6 +301,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             net::with_client(|c| objects::spawn_car(m, c, model, ahead)).unwrap_or_else(|| Err("not connected".into()))
         }
         "outfit" => Ok(outfit::report(m)),
+        "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "drop" => {

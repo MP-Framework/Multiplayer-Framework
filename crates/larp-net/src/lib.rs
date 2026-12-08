@@ -17,6 +17,7 @@ pub mod identity;
 pub mod list;
 pub mod proto;
 pub mod server;
+pub mod update;
 pub mod tls;
 
 pub use client::{Client, Event, HISTORY, View};

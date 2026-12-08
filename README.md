@@ -28,6 +28,15 @@ From [Releases](../../releases):
 sixm needs larp to run. larp, the free roam mod and the standalone loader's
 source aren't part of this repository.
 
+## Updates
+
+The mod updates itself: when it loads, and every ten minutes after, it asks
+the latest release for a newer `sixm.dll`. Only a build signed with the
+release key, and newer than yours, is taken. If you're in a server it waits:
+type `update now` in the F8 console (or leave), and it reloads without a
+restart. A file `no-update.txt` in `%LOCALAPPDATA%\larp\mods-data\sixm` turns
+this off. The loader, the free roam mod and the server don't update themselves.
+
 ## In the game
 
 **F8** opens sixm's console: `servers` lists servers, `join 1` joins one,
