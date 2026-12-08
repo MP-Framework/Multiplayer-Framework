@@ -32,6 +32,7 @@ mod parked;
 mod puppets;
 mod keys;
 mod ride;
+mod stats;
 mod scene;
 mod story;
 mod resources;

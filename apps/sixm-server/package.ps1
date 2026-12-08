@@ -28,6 +28,8 @@ Push-Location $stage
 try { & .\sixm-server.exe init | Out-Null; if ($LASTEXITCODE) { throw "init failed ($LASTEXITCODE)" } }
 finally { Pop-Location }
 Copy-Item (Join-Path $PSScriptRoot 'HOSTING.md') $stage
+# The stutter reports' resource, which `init` does not write.
+Copy-Item (Join-Path $PSScriptRoot 'resources\stats') (Join-Path $stage 'resources') -Recurse
 Set-Content -Path (Join-Path $stage 'start.bat') -Encoding ascii -Value @'
 @echo off
 rem Starts the sixm server with server.toml's settings. Close the window (or Ctrl+C) to stop it.

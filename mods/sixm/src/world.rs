@@ -405,6 +405,11 @@ pub fn ped_in_seat(m: &Mod, vehicle: Guid, seat: i32) -> Option<Guid> {
     g.is_some().then_some(g)
 }
 
+/// `SET_VEHICLE_STEER_BIAS(vehicle, angle)`: the front wheels, radians.
+pub fn steer(m: &Mod, vehicle: Guid, angle: f32) {
+    m.call(n::SET_VEHICLE_STEER_BIAS, &Args::new().guid(vehicle).float(angle));
+}
+
 /// How many passengers `vehicle` takes.
 pub fn passenger_seats(m: &Mod, vehicle: Guid) -> i32 {
     m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(3, |r| r.int()).clamp(0, 15)

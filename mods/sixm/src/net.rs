@@ -251,6 +251,9 @@ pub fn tick(m: &Mod) {
         let events = client.events();
         let view_now = client.view();
         crate::scene::tick(m, client);
+        for line in crate::stats::take() {
+            client.emit("sixm:stats", vec![line.into()]);
+        }
         for e in events {
             if matches!(e, Event::Connected { .. }) {
                 combat::reset();

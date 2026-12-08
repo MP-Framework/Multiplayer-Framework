@@ -127,6 +127,14 @@ impl Slot {
 #[derive(Debug)]
 struct Puppet {
     ped: Slot,
+    window: crate::stats::Window,
+    /// For its car's front wheels (see [`wheel_angle`]).
+    steering: Option<(f32, Instant, f32)>,
+    /// Its player's clock against ours, steadied (see [`steady`]).
+    clock: Option<f64>,
+    /// How much its car shakes: its velocity last tick, and the changes in it
+    /// since the last report, flat and vertical (sum, sum, count).
+    shake: (Option<Vector3>, f32, f32, u32),
     /// In the relationship group the player likes (it is in a vehicle).
     liked: bool,
     /// The car it is getting into by the door, and since when.
@@ -226,7 +234,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -365,12 +373,41 @@ fn lead(rtt: Option<Duration>, driving: bool) -> Duration {
 /// The state `player` should show now: [`DELAY`] behind the newest on its
 /// clock, less `lead` for what the network held it back.
 pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration) -> Option<PlayerState> {
-    let newest = history.back()?;
-    // The sender's clock against ours: the least delayed state tells it best.
-    let offset = history
+    sample_at(history, now, lead, 0.0)
+}
+
+/// The sender's clock against ours: the least delayed state tells it best.
+fn offset_of(history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> f64 {
+    history
         .iter()
         .map(|(s, at)| -(now.saturating_duration_since(*at).as_secs_f64()) - f64::from(s.time) / 1000.0)
-        .fold(f64::INFINITY, f64::min);
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// How far the steadied clock is from what the states say now. The least
+/// delayed state changes as states come and go, and following it at once made
+/// a driven car jump by the network's jitter times its speed: `kept` moves to
+/// it at most [`SLEW`] a tick instead.
+fn steady(kept: &mut Option<f64>, history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> f64 {
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    let start = *START;
+    let said = offset_of(history, now) + now.saturating_duration_since(start).as_secs_f64();
+    if !said.is_finite() {
+        return 0.0;
+    }
+    let next = match *kept {
+        Some(k) if (said - k).abs() < 0.25 => k + (said - k).clamp(-SLEW, SLEW),
+        _ => said,
+    };
+    *kept = Some(next);
+    next - said
+}
+
+const SLEW: f64 = 0.001;
+
+fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
+    let newest = history.back()?;
+    let offset = offset_of(history, now) + trim;
     let t = lead.as_secs_f64() - DELAY.as_secs_f64() - offset; // the sender's time to show
     let time = |s: &PlayerState| f64::from(s.time) / 1000.0;
     if history.len() == 1 || t <= time(&history[0].0) {
@@ -482,7 +519,8 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
             continue;
         }
         let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
-        let Some(s) = sample(history, now, lead(view.player_rtt.get(id).copied(), driving)) else { continue };
+        let trim = puppets().by_player.get_mut(id).map_or(0.0, |p| steady(&mut p.clock, history, now));
+        let Some(s) = sample_at(history, now, lead(view.player_rtt.get(id).copied(), driving), trim) else { continue };
         // Other puppets' vehicles: a passenger's puppet rides in its driver's.
         let mut hosts: Vec<Host> = puppets()
             .by_player
@@ -502,6 +540,8 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        let rtt = view.player_rtt.get(id).copied();
+        p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
         p.look = view.looks.get(id).cloned().unwrap_or_default();
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id));
@@ -1014,6 +1054,30 @@ fn someone_ahead(m: &Mod, v: Vector3, at: Vector3, driver: Option<Guid>) -> bool
     })
 }
 
+/// The front wheels' angle (radians, left positive) for the turn `s` is
+/// making: from how fast its heading changes at its speed, eased. `kept` is
+/// the heading, when, and the angle last time.
+fn wheel_angle(kept: &mut Option<(f32, Instant, f32)>, s: &PlayerState, now: Instant) -> f32 {
+    /// Between the axles (m), an ordinary car's.
+    const WHEELBASE: f32 = 2.9;
+    let Some((heading, at, angle)) = *kept else {
+        *kept = Some((s.heading, now, 0.0));
+        return 0.0;
+    };
+    let dt = now.saturating_duration_since(at).as_secs_f32();
+    // Measured over a little while: one frame's change is mostly noise.
+    if dt < 0.05 {
+        return angle;
+    }
+    let turn = ((s.heading - heading + 540.0) % 360.0) - 180.0;
+    let (sin, cos) = s.heading.to_radians().sin_cos();
+    let forward = -sin * s.velocity[0] + cos * s.velocity[1];
+    let want = if forward.abs() > 1.0 { (WHEELBASE * turn.to_radians() / dt / forward).atan().clamp(-0.6, 0.6) } else { 0.0 };
+    let angle = angle + (want - angle) * 0.5;
+    *kept = Some((s.heading, now, angle));
+    angle
+}
+
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     for door in 0..world::DOORS {
         if (p.doors ^ s.doors) & 1 << door != 0 {
@@ -1032,15 +1096,28 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     let error = at.distance(target);
     p.note(error);
     let driver = p.ped.guid();
+    let moving = world::velocity(m, veh);
+    if let Some(last) = p.shake.0 {
+        let (flat, up) = ((moving.x - last.x).hypot(moving.y - last.y), (moving.z - last.z).abs());
+        p.shake.1 += flat;
+        p.shake.2 += up;
+        p.shake.3 += 1;
+        p.window.drove(error, flat, up);
+    }
+    p.shake.0 = Some(moving);
     // A puppet car is pushed along the sender's path whatever is in it: it
     // stops for anyone on foot in its way (the player, a spawn, anyone),
     // and is not put in place onto someone.
     // The driver's velocity, plus what closes the gap in about half a second.
     let gain = 2.0;
+    // Height is left to the car's own wheels and weight while it is near the
+    // sender's and the sender is not flying: forcing it each tick fought the
+    // suspension and shook the car.
+    let grounded = (target.z - at.z).abs() < 0.6 && s.velocity[2].abs() < 2.5;
     let v = Vector3::new(
         s.velocity[0] + (target.x - at.x) * gain,
         s.velocity[1] + (target.y - at.y) * gain,
-        s.velocity[2] + (target.z - at.z) * gain,
+        if grounded { moving.z } else { s.velocity[2] + (target.z - at.z) * gain },
     );
     let why = if someone_ahead(m, v, at, driver) {
         Some("stopped for someone ahead")
@@ -1060,13 +1137,22 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     }
     if error > SNAP_IN_VEHICLE {
         p.snaps += 1;
+        p.window.snapped();
         world::set_coords(m, veh, target);
         world::set_heading(m, veh, s.heading);
         p.doing = "vehicle put in place";
         return;
     }
-    world::set_velocity(m, veh, v);
-    // Heading eased halfway each tick. Pitch and roll are left to the
+    // The front wheels as the path turns: pushed along, nothing else moves
+    // them, and they stayed at whatever angle they had.
+    let angle = wheel_angle(&mut p.steering, s, Instant::now());
+    world::steer(m, veh, angle);
+    // A parked car that is where it should be is left alone.
+    let parked = s.speed < 0.3 && grounded && (target.x - at.x).hypot(target.y - at.y) < 0.35;
+    if !parked {
+        world::set_velocity(m, veh, v);
+    }
+    // Heading eased a quarter of the way each tick. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the
     // sender's (a jump, a roll-over): the whole rotation is put then.
     let wrap = |d: f32| ((d + 540.0) % 360.0) - 180.0;
@@ -1077,8 +1163,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         _ => {
             if let Some(h) = world::heading(m, veh) {
                 let turn = wrap(s.heading - h);
-                if turn.abs() > 2.0 {
-                    world::set_heading(m, veh, (h + turn * 0.5 + 360.0) % 360.0);
+                // Small steps often: a 2 degree dead band with half-way
+                // jumps showed as twitching in every bend.
+                if turn.abs() > if parked { 2.0 } else { 0.4 } {
+                    world::set_heading(m, veh, (h + turn * 0.25 + 360.0) % 360.0);
                 }
             }
         }
@@ -1100,6 +1188,10 @@ pub fn report(view: &View) -> String {
         let ped = q.ped.guid().map_or(format!("{:?}", q.ped).chars().take(40).collect(), |g| g.to_string());
         let veh = q.vehicle.guid().map(|g| format!(" vehicle {g}")).unwrap_or_default();
         let mean = if q.ticks > 0 { q.error_sum / q.ticks as f32 } else { 0.0 };
+        let (_, flat, up, n) = std::mem::replace(&mut q.shake, (None, 0.0, 0.0, 0));
+        if n > 0 {
+            lines.push(format!("#{id} car shake a tick: flat {:.3} up {:.3} m/s over {n}", flat / n as f32, up / n as f32));
+        }
         lines.push(format!(
             "#{id} {name}: ped {ped}{veh}; {} {:.2} m off; since the last report {} ticks, error mean {mean:.2} max {:.2} m, {} put in place, {} stopped for someone, {} jumps, {} held back, {} swings ({} on a later try, {} given up), {} fights of its own stopped; {} impacts given",
             q.doing, q.error, q.ticks, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.swing_retried, q.swing_dropped, q.fights_stopped, q.impacts
