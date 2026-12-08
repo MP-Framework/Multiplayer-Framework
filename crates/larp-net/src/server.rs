@@ -141,6 +141,8 @@ struct Peer {
 }
 
 struct Hub {
+    /// Every player runs their own people: no one is told to show another's.
+    own_peds: bool,
     next_id: u32,
     /// Each player's id, by key, for as long as the server runs: a player
     /// who comes back (a game reloaded, crashed or lost its network) gets
@@ -313,6 +315,11 @@ impl Server {
         hub(&self.hub).peers.get(&id).map(|p| p.zone)
     }
 
+    /// `true`: no shared people; each game keeps its own.
+    pub fn set_own_peds(&self, own: bool) {
+        hub(&self.hub).own_peds = own;
+    }
+
     /// The world now, its clock run on.
     pub fn world(&self) -> World {
         hub(&self.hub).world_now()
@@ -482,6 +489,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
+        own_peds: false,
         next_id: 1,
         ids: std::collections::HashMap::new(),
         zones: std::collections::HashMap::new(),
@@ -534,6 +542,8 @@ async fn keep(shared: Shared, log: Log) {
             let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
             let mut now = BTreeMap::new();
             let zones: std::collections::BTreeSet<u32> = h.peers.values().map(|p| p.zone).collect();
+            // No groups: every leader None, no followers.
+            let zones = if h.own_peds { Default::default() } else { zones };
             for zone in zones {
                 let there: Vec<(u32, [f32; 3])> = at.iter().copied().filter(|(id, _)| h.zone_of(*id) == zone).collect();
                 now.extend(populations(&there, &before));

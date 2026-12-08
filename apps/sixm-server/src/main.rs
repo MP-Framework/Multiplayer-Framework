@@ -88,6 +88,9 @@ struct Args {
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
+    /// Players near each other each keep their own people instead of sharing one set.
+    #[arg(long)]
+    own_peds: bool,
     /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
     #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
     list: Option<String>,
@@ -198,6 +201,13 @@ enum Command {
         /// Make a shared car parked beside where it starts.
         #[arg(long)]
         own_car: bool,
+        /// Supply this many pedestrians walking about it, as a game that
+        /// runs its group's population does (connect it first).
+        #[arg(long, default_value_t = 0)]
+        people: usize,
+        /// Replace one of them every this many seconds (0: never).
+        #[arg(long, default_value_t = 3.0)]
+        people_churn: f32,
     },
 }
 
@@ -261,7 +271,7 @@ fn main() {
                 println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins))
+            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -269,13 +279,13 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every,
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, doors_every, weapon };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
-            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk)
+            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn))
         }
     }
 }
@@ -491,6 +501,7 @@ fn serve(
     listed: Option<(String, ToList)>,
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
+    own_peds: bool,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -502,6 +513,7 @@ fn serve(
             Ok(s) => s,
             Err(e) => return eprintln!("could not start: {e}"),
         };
+        server.set_own_peds(own_peds);
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} world: {}", stamp(), show(&server.world()));
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
@@ -725,7 +737,11 @@ fn bot(
     moves: Moves,
     fight: Fight,
     talk: Talk,
+    (people, churn): (usize, f32),
 ) {
+    // Ped models seen shared by real games.
+    const PEOPLE: [u64; 1] = [0x1eb9_238f_686a_8ffc];
+    let (mut asked, mut asked_at, mut churned, mut people_sent) = (0u32, Instant::now(), Instant::now(), Instant::now());
     let points = match path.map(read_path).transpose() {
         Ok(p) => p,
         Err(e) => return eprintln!("{e}"),
@@ -853,6 +869,40 @@ fn bot(
                 let p = points.as_ref().map_or(centre, |p| p[0].state.pos);
                 // Beside the start, to its east.
                 client.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [p[0] + 4.0, p[1], p[2]], 0.0);
+            }
+            if people > 0 {
+                let mine: Vec<u32> = v.objects.values().filter(|o| o.kind == ObjectKind::Ped && Some(o.owner) == v.id).map(|o| o.id).collect();
+                // A few at a time, as a game finds them.
+                if mine.len() < people && asked_at.elapsed() >= Duration::from_millis(150) {
+                    asked_at = Instant::now();
+                    asked = asked.wrapping_add(1);
+                    let pos = [centre[0] + 3.0 + (asked % 12) as f32, centre[1] + (asked % 7) as f32, centre[2]];
+                    client.share(ObjectKind::Ped, if model != 0 { model } else { PEOPLE[0] }, pos, 0.0, asked);
+                }
+                if churn > 0.0 && churned.elapsed().as_secs_f32() >= churn && mine.len() >= people {
+                    churned = Instant::now();
+                    client.remove_object(mine[asked as usize % mine.len()]);
+                }
+                if people_sent.elapsed() >= Duration::from_millis(100) {
+                    people_sent = Instant::now();
+                    for id in mine {
+                        let a = t * 0.2 + id as f32;
+                        let r = 4.0 + (id % 20) as f32;
+                        seq += 1;
+                        let state = PlayerState {
+                            seq,
+                            time: start.elapsed().as_millis() as u32,
+                            pos: [centre[0] + r * a.cos(), centre[1] + r * a.sin(), centre[2]],
+                            heading: a.to_degrees() % 360.0,
+                            speed: 1.2,
+                            health: 200,
+                            flags: flags::WALKING,
+                            model: if model != 0 { model } else { PEOPLE[0] },
+                            ..PlayerState::default()
+                        };
+                        client.send_object_state(id, state);
+                    }
+                }
             }
             if let Some((id, s)) = car.as_mut() {
                 seq += 1;

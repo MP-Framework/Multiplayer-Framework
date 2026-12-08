@@ -1,0 +1,88 @@
+//! A guard for a crash in the title itself: a per-frame walk of a list of
+//! entries re-reads an entry's pointer at +10h after acting on it and reads
+//! through it even when it is gone (read of 0x28 at title+0x1EC8C3D; seen
+//! twice in play with other players, 2026-12-08). The guard takes an entry
+//! without one down the path the walk already has for a finished entry, which
+//! checks every pointer.
+//!
+//! The patch jumps to a stub in memory of its own, so it stays good after the
+//! mod is reloaded; it is made only over the exact bytes it expects.
+
+use std::ffi::c_void;
+
+use larp_mod_api::Mod;
+
+/// The title's image: the same name for every copy of this build.
+const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
+/// `mov rax,[rdi+10h]; mov r12,0FFFFFFFF00000000h; cmp byte [rax+28h],0; js`
+const AT: usize = 0x1EC_8C2F;
+const EXPECT: [u8; 20] = [0x48, 0x8B, 0x47, 0x10, 0x49, 0xBC, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0x80, 0x78, 0x28, 0x00, 0x0F, 0x88];
+/// The bytes replaced: those four instructions.
+const LEN: usize = 24;
+/// Where the walk lets an entry go, and where it moves to the next one.
+const FINISHED: usize = 0x1EC_8C47;
+const NEXT: usize = 0x1EC_8D53;
+
+const EXECUTE_READWRITE: u32 = 0x40;
+const COMMIT_RESERVE: u32 = 0x3000;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetModuleHandleA(name: *const u8) -> usize;
+    fn VirtualAlloc(at: *const c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    fn VirtualProtect(at: *const u8, len: usize, protect: u32, old: *mut u32) -> i32;
+    fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
+}
+
+/// `jmp [rip]` to `to`.
+fn jump(to: usize) -> [u8; 14] {
+    let mut j = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    j[6..].copy_from_slice(&(to as u64).to_le_bytes());
+    j
+}
+
+pub fn apply(m: &Mod) {
+    // SAFETY: a lookup of a loaded module by a NUL-terminated name.
+    let base = unsafe { GetModuleHandleA(IMAGE.as_ptr()) };
+    if base == 0 {
+        return m.log("crashfix: another build of the title; no guard");
+    }
+    let at = (base + AT) as *mut u8;
+    // SAFETY: inside the title's code, which is mapped and readable.
+    let now = unsafe { std::slice::from_raw_parts(at, LEN) };
+    if now[..2] == [0xFF, 0x25] {
+        return m.log("crashfix: the guard is already in");
+    }
+    if now[..EXPECT.len()] != EXPECT {
+        return m.log("crashfix: the code is not as expected; no guard");
+    }
+    let mut stub = vec![
+        0x49, 0xBC, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, // mov r12, 0FFFFFFFF00000000h
+        0x48, 0x8B, 0x47, 0x10, // mov rax, [rdi+10h]
+        0x48, 0x85, 0xC0, // test rax, rax
+        0x74, 0x06, // jz finished
+        0x80, 0x78, 0x28, 0x00, // cmp byte [rax+28h], 0
+        0x78, 0x0E, // js next
+    ];
+    stub.extend_from_slice(&jump(base + FINISHED));
+    stub.extend_from_slice(&jump(base + NEXT));
+    // SAFETY: new memory of our own, large enough for the stub; then 24 bytes
+    // of the title's code, checked above, made writable and put back.
+    unsafe {
+        let mem = VirtualAlloc(std::ptr::null(), stub.len(), COMMIT_RESERVE, EXECUTE_READWRITE);
+        if mem.is_null() {
+            return m.log("crashfix: no memory for the guard");
+        }
+        std::ptr::copy_nonoverlapping(stub.as_ptr(), mem, stub.len());
+        let mut patch = [0x90u8; LEN];
+        patch[..14].copy_from_slice(&jump(mem as usize));
+        let mut old = 0;
+        if VirtualProtect(at, LEN, EXECUTE_READWRITE, &mut old) == 0 {
+            return m.log("crashfix: the code can't be written; no guard");
+        }
+        std::ptr::copy_nonoverlapping(patch.as_ptr(), at, LEN);
+        VirtualProtect(at, LEN, old, &mut old);
+        FlushInstructionCache(-1, at, LEN);
+    }
+    m.log("crashfix: the guard is in");
+}

@@ -21,6 +21,7 @@ use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
 
 mod browse;
 mod combat;
+mod crashfix;
 mod console;
 mod menu;
 mod net;
@@ -122,6 +123,7 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
 }
 
 fn main(m: Mod) {
+    crashfix::apply(&m);
     let ticker = m.clone();
     m.on_tick(move || {
         timed(&ticker, "spawns", || tick(&ticker));

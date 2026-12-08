@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
-use larp_mod_api::{Args, Guid, Mod, game};
+use larp_mod_api::{Args, Guid, Mod, Vector3, game};
 use larp_net::{Client, EntityRef, Impact, ObjectKind, PlayerState, View, flags};
 
 use crate::{puppets, world};
@@ -81,32 +81,30 @@ pub fn clear() {
     with(|s| *s = Npcs::default());
 }
 
-/// The people near `ped`, as the game keeps them for it
-/// (`GET_PED_NEARBY_PEDS`). The native makes a script array and puts it in
-/// the slot we give: +8 the count, +10h each entry's size, entries from +28h,
-/// each a 16-byte entity id (title+0x4BEAD50, IDA 2026-12-07). The last
-/// argument is a ped type to leave out; -1 leaves none out.
-pub fn nearby_peds(m: &Mod, ped: Guid) -> Vec<Guid> {
-    let mut array: u64 = 0;
-    if m.call(n::GET_PED_NEARBY_PEDS, &Args::new().guid(ped).ptr(&raw mut array).int(-1)).is_none() || array < 0x10000 || array % 8 != 0 {
-        return Vec::new();
-    }
-    // SAFETY: the array the native just made (a live script-heap object).
-    unsafe {
-        let base = array as *const u8;
-        let count = (base.add(8) as *const u32).read();
-        let size = (base.add(16) as *const u32).read();
-        if count > 512 || size != 16 {
-            return Vec::new();
+/// People around `here`: the closest to each of a set of spots in rings
+/// around it, turned a little each look so none is missed for long.
+///
+/// Not `GET_PED_NEARBY_PEDS`: the script array it makes corrupted the
+/// title's script memory, crashing games in its sweep (title+0x558F1EA,
+/// 2026-12-08: within 15 s of following a crowd; without it, none).
+fn people_around(m: &Mod, here: Vector3, turn: f32) -> Vec<Guid> {
+    /// (ring's distance, spots on it, how far each spot looks), metres.
+    const RINGS: [(f32, u8, f32); 6] = [(4.0, 4, 5.0), (11.0, 8, 6.0), (21.0, 10, 8.0), (34.0, 12, 10.0), (52.0, 14, 12.0), (75.0, 16, 16.0)];
+    let mut found: Vec<Guid> = Vec::new();
+    for (distance, spots, reach) in RINGS {
+        for i in 0..spots {
+            let angle = (f32::from(i) + turn) / f32::from(spots) * std::f32::consts::TAU;
+            let mut at = here;
+            at.x += distance * angle.cos();
+            at.y += distance * angle.sin();
+            if let Some(g) = world::closest_ped(m, at, reach)
+                && !found.contains(&g)
+            {
+                found.push(g);
+            }
         }
-        (0..count as usize)
-            .map(|i| {
-                let at = base.add(40 + i * 16) as *const u64;
-                Guid { low: at.read(), high: at.add(1).read() }
-            })
-            .filter(|g| g.is_some())
-            .collect()
     }
+    found
 }
 
 fn is(m: &Mod, native: u64, g: Guid) -> bool {
@@ -237,7 +235,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         return;
     }
     with(|s| s.scanned = Some(now));
-    let people = nearby_peds(m, player);
+    // A third of the way between spots further each look.
+    let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
+    let people = people_around(m, here, turn);
     if follower {
         // Our own people near us go: the leader's clones stand in.
         // A few at a time: all of them at once, just after arriving
