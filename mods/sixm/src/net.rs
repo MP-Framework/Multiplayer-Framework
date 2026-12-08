@@ -421,6 +421,9 @@ pub fn tick(m: &Mod) {
         combat::tick(m, client, &view);
         objects::tick(m, client, &view);
         npcs::tick(m, client, &view);
+        if let Some(me) = game::player_ped(m) {
+            crate::pose::tick(me, client, &view);
+        }
     }
 }
 

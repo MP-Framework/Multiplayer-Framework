@@ -53,7 +53,7 @@ fn holds(at: usize, code: &[u8; 8]) -> bool {
 }
 
 /// Where the title is mapped, if it is the build these addresses are for.
-fn title() -> Option<usize> {
+pub(crate) fn title() -> Option<usize> {
     static BASE: OnceLock<Option<usize>> = OnceLock::new();
     *BASE.get_or_init(|| {
         let mut at = 0x1_0000;
@@ -69,6 +69,103 @@ fn title() -> Option<usize> {
         }
         None
     })
+}
+
+/// A ped's skeleton (its vtable+A8h).
+const SKELETON: (usize, [u8; 8]) = (0x4E2_58A0, [0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE]);
+
+/// Runs `f` on the skeleton of `ped`, under the lock natives take.
+pub fn with_skeleton<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
+    let base = title()?;
+    if !holds(base + SKELETON.0, &SKELETON.1) {
+        return None;
+    }
+    // SAFETY: the code at the functions is this build's; the pool is walked
+    // under the lock natives take, and bounded.
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        let skeleton: extern "system" fn(usize) -> usize = std::mem::transmute(base + SKELETON.0);
+        lock(base + NATIVE_LOCK);
+        let mut found = None;
+        let pool = *((base + POOLS + PEDS * 8) as *const usize);
+        if pool != 0 {
+            let items = *(pool as *const usize);
+            let size = *((pool + 8) as *const u32) as usize;
+            let capacity = (*((pool + 12) as *const u32) as usize).min(MOST);
+            let flags = *((pool + 40) as *const *const u32);
+            let mask = *((pool + 48) as *const u32);
+            for i in 0..capacity {
+                if *flags.add(i) & mask != mask {
+                    continue;
+                }
+                let mut guid = [0u64; 2];
+                guid_of(items + i * size, guid.as_mut_ptr(), 2);
+                if guid[0] == ped.low && guid[1] == ped.high {
+                    let s = skeleton(items + i * size);
+                    if s != 0 {
+                        found = Some(s);
+                    }
+                    break;
+                }
+            }
+        }
+        let out = found.map(f);
+        unlock(base + NATIVE_LOCK);
+        out
+    }
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    pub(crate) fn VirtualAlloc(at: *const std::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    fn VirtualProtect(at: *const u8, len: usize, protect: u32, old: *mut u32) -> i32;
+    fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> isize;
+    fn Thread32First(snap: isize, e: *mut [u32; 7]) -> i32;
+    fn Thread32Next(snap: isize, e: *mut [u32; 7]) -> i32;
+    fn OpenThread(access: u32, inherit: i32, id: u32) -> isize;
+    fn SuspendThread(t: isize) -> u32;
+    fn ResumeThread(t: isize) -> u32;
+    fn CloseHandle(h: isize) -> i32;
+    fn GetCurrentThreadId() -> u32;
+    fn GetCurrentProcessId() -> u32;
+}
+
+/// Writes the title's code at `at` with every other thread stopped.
+pub(crate) fn patch(at: usize, code: &[u8]) {
+    let mut held = Vec::with_capacity(512);
+    // SAFETY: every thread suspended here is resumed below; nothing between
+    // allocates or locks. `at` is code of the title's the caller compared.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(4, 0);
+        let mut e = [0u32; 7];
+        e[0] = size_of_val(&e) as u32;
+        let mut more = Thread32First(snap, &mut e);
+        while more != 0 && held.len() < 512 {
+            // THREADENTRY32: the thread's id at +8, its process's at +12.
+            if e[3] == GetCurrentProcessId() && e[2] != GetCurrentThreadId() {
+                let t = OpenThread(2, 0, e[2]);
+                if t != 0 {
+                    SuspendThread(t);
+                    held.push(t);
+                }
+            }
+            more = Thread32Next(snap, &mut e);
+        }
+        CloseHandle(snap);
+        let mut old = 0;
+        if VirtualProtect(at as *const u8, code.len(), 0x40, &mut old) != 0 {
+            std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+            VirtualProtect(at as *const u8, code.len(), old, &mut old);
+            FlushInstructionCache(-1, at as *const u8, code.len());
+        }
+        for t in held {
+            ResumeThread(t);
+            CloseHandle(t);
+        }
+    }
 }
 
 /// Every ped there is; `None` on a build this does not know.

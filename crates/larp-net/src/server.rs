@@ -1032,6 +1032,20 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 Err(e) => break e.to_string(),
             },
             datagram = conn.read_datagram() => match datagram {
+                Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
+                    if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
+                        let out = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
+                        // To those who hear this player's state.
+                        let others: Vec<quinn::Connection> = {
+                            let mut h = hub(&shared);
+                            let at = h.peers.get(&id).and_then(|p| p.pos);
+                            at.map(|at| h.hearing(at, id)).unwrap_or_default()
+                        };
+                        for c in others {
+                            let _ = c.send_datagram(out.clone());
+                        }
+                    }
+                }
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::Echo { .. }) => { let _ = conn.send_datagram(bytes); }
                     Some(d @ Datagram::State { state, .. }) => {

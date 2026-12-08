@@ -823,6 +823,10 @@ fn bot(
             }
         }
         let t = start.elapsed().as_secs_f32();
+        // BOT_MIRROR=1: do what the first player heard does.
+        if std::env::var_os("BOT_MIRROR").is_some() && let Some((seq, pose, _)) = v.poses.values().next() {
+            client.send_pose(*seq, pose.to_vec());
+        }
         if v.id.is_some() {
             if let Some(target) = fight.hit
                 && dead_at.is_none()

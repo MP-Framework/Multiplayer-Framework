@@ -99,6 +99,8 @@ pub struct View {
     /// Each player's last [`HISTORY`] states in the order sent, each with
     /// when it came: what a receiver plays back a little behind.
     pub history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
+    /// Each player's latest body pose: its count, its bytes, when it came.
+    pub poses: HashMap<u32, (u32, std::sync::Arc<[u8]>, Instant)>,
     /// What each player wears (clothing items' hashes).
     pub looks: HashMap<u32, Vec<u32>>,
     /// The server's world as last sent, and when it came ([`View::world_now`]).
@@ -129,6 +131,7 @@ pub const HISTORY: usize = 20;
 enum Cmd {
     Ping(u32),
     State(PlayerState),
+    Pose(u32, Vec<u8>),
     Msg(ClientMsg),
     Object(u32, PlayerState),
     Close,
@@ -201,6 +204,11 @@ impl Client {
 
     pub fn ping(&self, player: u32) {
         let _ = self.cmd.send(Cmd::Ping(player));
+    }
+
+    /// Our ped's body pose, counted by `seq`.
+    pub fn send_pose(&self, seq: u32, pose: Vec<u8>) {
+        let _ = self.cmd.send(Cmd::Pose(seq, pose));
     }
 
     pub fn send_state(&self, state: PlayerState) {
@@ -381,6 +389,9 @@ async fn run(
                 Some(Cmd::State(s)) => {
                     let _ = conn.send_datagram(Datagram::State { from: 0, state: s }.encode().into());
                 }
+                Some(Cmd::Pose(seq, pose)) => {
+                    let _ = conn.send_datagram(crate::proto::encode_pose(0, seq, &pose).into());
+                }
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
                     let _ = conn.send_datagram(Datagram::Object { id, state: s }.encode().into());
@@ -469,6 +480,15 @@ async fn run(
                 None => break "the server closed the stream".to_owned(),
             },
             d = conn.read_datagram() => match d {
+                Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
+                    if let Some((from, seq, pose)) = crate::proto::decode_pose(&bytes) {
+                        let mut v = lock(&view);
+                        let newer = v.poses.get(&from).is_none_or(|p| seq > p.0 || p.0.wrapping_sub(seq) > u32::MAX / 2);
+                        if newer {
+                            v.poses.insert(from, (seq, pose.into(), Instant::now()));
+                        }
+                    }
+                }
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::State { from, state }) => {
                         let mut v = lock(&view);

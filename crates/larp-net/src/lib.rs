@@ -22,7 +22,7 @@ pub mod tls;
 
 pub use client::{Client, Event, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
+pub use proto::{Bundle, MAX_POSE, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

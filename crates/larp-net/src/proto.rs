@@ -434,6 +434,30 @@ pub enum Datagram {
     Object { id: u32, state: PlayerState },
 }
 
+/// A player's body pose, as a datagram of its own: its tag, who (0 from a
+/// client; the server puts the sender in), a count, then bytes only the
+/// games read. Peers that do not know the tag drop it.
+const POSE: u8 = 4;
+/// The most pose bytes: with the header, inside one datagram.
+pub const MAX_POSE: usize = 1100;
+
+pub fn encode_pose(from: u32, seq: u32, pose: &[u8]) -> Vec<u8> {
+    let mut b = vec![POSE];
+    b.extend_from_slice(&from.to_le_bytes());
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.extend_from_slice(pose);
+    b
+}
+
+/// `(from, seq, pose)` of a pose datagram.
+pub fn decode_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
+    if *b.first()? != POSE || b.len() > 9 + MAX_POSE {
+        return None;
+    }
+    let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    Some((u32_at(1)?, u32_at(5)?, &b[9..]))
+}
+
 const STATE: u8 = 1;
 const ECHO: u8 = 2;
 const OBJECT: u8 = 3;
