@@ -98,7 +98,15 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
             }
             continue;
         }
-        if have >= MOST || far > SHARE || !seen(c) {
+        if far > SHARE || !seen(c) {
+            continue;
+        }
+        if have >= MOST {
+            // What the others cannot be shown we do not keep either.
+            if cleared < CLEAR_MOST {
+                crate::npcs::delete_car(m, g);
+                cleared += 1;
+            }
             continue;
         }
         let Some(model) = world::model_of(m, g) else { continue };

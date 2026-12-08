@@ -367,7 +367,16 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         let most = if traffic() { MAX_ALL - MAX_TRAFFIC } else { MAX_SHARED };
         let full = with(|s| s.mine.values().filter(|x| !x.driving).count() + s.pending.len()) >= most;
-        if full || !seen_by_others(c) || c.distance(here) > share_radius() || world::is_dead(m, g) {
+        if !seen_by_others(c) || c.distance(here) > share_radius() || world::is_dead(m, g) {
+            continue;
+        }
+        if full {
+            // What the others cannot be shown we do not keep either.
+            if cleared < CLEAR_MOST {
+                delete_ambient(m, g);
+                with(|s| s.cleared += 1);
+                cleared += 1;
+            }
             continue;
         }
         let Some(model) = world::model_of(m, g) else { continue };
@@ -395,7 +404,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         let (driving, all) = with(|s| (s.mine.values().filter(|x| x.driving).count(), s.mine.len() + s.pending.len()));
-        if driving >= MAX_TRAFFIC || all >= MAX_ALL || far > share_radius() || !seen_by_others(c) || world::is_dead(m, driver) {
+        if far > share_radius() || !seen_by_others(c) || world::is_dead(m, driver) {
+            continue;
+        }
+        if driving >= MAX_TRAFFIC || all >= MAX_ALL {
+            let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
+            if !ridden && cleared < CLEAR_CARS_MOST {
+                delete_ambient(m, driver);
+                delete_car(m, car);
+                with(|s| s.cleared += 1);
+                cleared += 1;
+            }
             continue;
         }
         let Some(model) = world::model_of(m, driver) else { continue };
