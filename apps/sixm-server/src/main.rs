@@ -721,7 +721,10 @@ fn bot(
             && last_said.elapsed().as_secs_f32() >= talk.every
         {
             last_said = Instant::now();
-            client.emit("chat:message", vec![line.clone().into()]);
+            match line.strip_prefix('/') {
+                Some(command) => client.command(command),
+                None => client.emit("chat:message", vec![line.clone().into()]),
+            }
         }
         for e in client.events() {
             println!("{} {e}", stamp());

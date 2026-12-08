@@ -16,6 +16,8 @@ pub const TEMPLATE: &str = include_str!("../server.toml");
 
 /// The resources every server starts with (`init` writes them).
 const DEFAULT_RESOURCES: &[(&str, &str)] = &[
+    ("car/resource.toml", include_str!("../resources/car/resource.toml")),
+    ("car/server.luau", include_str!("../resources/car/server.luau")),
     ("chat/resource.toml", include_str!("../resources/chat/resource.toml")),
     ("chat/server.luau", include_str!("../resources/chat/server.luau")),
     ("chat/client.luau", include_str!("../resources/chat/client.luau")),

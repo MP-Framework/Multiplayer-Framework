@@ -125,6 +125,8 @@ struct Peer {
     tx: mpsc::UnboundedSender<ServerMsg>,
     /// Where their last state put them.
     pos: Option<[f32; 3]>,
+    /// And which way it faced them (degrees).
+    heading: f32,
     /// The population they were last told of: leader, followers.
     population: Option<(Option<u32>, u32)>,
     /// What they wear; `None` until they say (a game too old to).
@@ -301,6 +303,33 @@ impl Handle {
     /// Player `id` and where their last state put them.
     pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
+    }
+
+    /// A shared car `ahead` metres in front of player `owner`, theirs to
+    /// run. None without their place, a model, or room for another.
+    pub fn spawn_car(&self, owner: u32, model: u64, ahead: f32) -> Option<u32> {
+        let (pos, heading) = {
+            let h = hub(&self.hub);
+            let p = h.peers.get(&owner)?;
+            let (at, r) = (p.pos?, p.heading.to_radians());
+            ([at[0] - r.sin() * ahead, at[1] + r.cos() * ahead, at[2]], p.heading)
+        };
+        let (said, msg) = object_msg(&self.hub, owner, ClientMsg::Spawn { kind: ObjectKind::Vehicle, model, pos, heading });
+        (self.log)(said);
+        let msg = msg?;
+        let ServerMsg::Object { object } = &msg else { return None };
+        let id = object.id;
+        broadcast(&self.hub, 0, &msg);
+        Some(id)
+    }
+
+    /// Removes a shared object, whoever's it is.
+    pub fn remove_object(&self, object: u32) -> bool {
+        let there = hub(&self.hub).objects.remove(&object).is_some();
+        if there {
+            broadcast(&self.hub, 0, &ServerMsg::Removed { object });
+        }
+        there
     }
 
     /// Closes player `id`'s connection with `reason`.
@@ -676,7 +705,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         };
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, population: None, look: None });
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, heading: 0.0, population: None, look: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         (id, others, h.world_now(), h.objects.values().cloned().collect::<Vec<_>>(), resources)
     };
@@ -807,6 +836,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let mut h = hub(&shared);
                             if let Some(p) = h.peers.get_mut(&id) {
                                 p.pos = Some(state.pos);
+                                p.heading = state.heading;
                             }
                             h.near(state.pos, id)
                         };
@@ -879,12 +909,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         (handed, removed)
     };
     broadcast(&shared, id, &ServerMsg::Left { id });
-    if let Some(s) = scripts() {
-        s.left(&me);
-    }
     for o in handed {
         log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
         broadcast(&shared, 0, &ServerMsg::Object { object: o });
+    }
+    // After the hand-overs: a script removing one now stays the last word.
+    if let Some(s) = scripts() {
+        s.left(&me);
     }
     for oid in removed {
         log(format!("object {oid} removed (no one left)"));

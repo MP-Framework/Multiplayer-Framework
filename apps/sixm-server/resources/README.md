@@ -76,6 +76,8 @@ numbers, booleans. JSON's null is nil.
 | `is_admin(id)` | the console (0) and `--admin` keys |
 | `commands()` | every resource's commands: `{name, help, restricted, resource}` |
 | `execute(line)` | runs a command as the console |
+| `spawn_car(id, model)` | a shared car in front of player `id`, theirs to drive: `model` is the hash as a hex string. Gives the object's id, or nil |
+| `remove_object(object)` | removes a shared object |
 
 Events: `player_joined(player)`, `player_left(player)`,
 `resource_started(name)` (to the resource itself, when started or

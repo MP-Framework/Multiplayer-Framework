@@ -1,0 +1,4 @@
+# /car: a shared car beside you, which everyone sees. /dv takes it away.
+description = "Spawn a car: /car [model hash], /dv removes it"
+version = "1.0"
+server_scripts = ["server.luau"]

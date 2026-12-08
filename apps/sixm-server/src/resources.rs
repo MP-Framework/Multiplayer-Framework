@@ -514,6 +514,13 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("", "kick", move |_, (id, reason): (u32, Option<String>)| Ok(h.kick(id, reason.as_deref().unwrap_or("kicked"))))?;
+        let h = self.handle.clone();
+        // The model is a string: a Lua number can't hold 64 bits.
+        vm.function("", "spawn_car", move |_, (id, model): (u32, String)| {
+            Ok(u64::from_str_radix(&model, 16).ok().and_then(|model| h.spawn_car(id, model, 5.0)))
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "remove_object", move |_, object: u32| Ok(h.remove_object(object)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
         vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
         let commands = self.commands.clone();

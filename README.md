@@ -33,7 +33,9 @@ source aren't part of this repository.
 **F8** opens sixm's console: `servers` lists servers, `join 1` joins one,
 `name <name>` sets your name, `outfit` lists what you wear, `help` shows the
 rest. **T** opens the chat: `/tp <name or #id>` takes you beside a player,
-and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help` work too.
+`/car` puts a car in front of you
+(`/dv` removes it), and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help`
+work too.
 
 ## What is shared
 
