@@ -52,6 +52,9 @@ work too.
 server: you see only the players, cars and people there. `/zone 0` goes back.
 Server scripts can move players with `set_zone(id, n)`.
 
+With the default `chat` resource, players in story mode are put in zone 1 when
+they connect and stay there; free roam players cannot go into it.
+
 ## Story mode
 
 Free roam is the default. To keep your own story going while you play, type

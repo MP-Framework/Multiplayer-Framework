@@ -254,6 +254,8 @@ pub fn tick(m: &Mod) {
             if matches!(e, Event::Connected { .. }) {
                 combat::reset();
                 crate::outfit::reset();
+                // The server may keep story players and free roam apart.
+                client.emit("sixm:mode", vec![crate::story::active(m).into()]);
             }
             combat::event(m, client, &view_now, &e);
             resources::queue(&e);

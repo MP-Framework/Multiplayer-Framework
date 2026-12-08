@@ -223,6 +223,26 @@ register_command("players", function(src)
 	system(src, #names .. " in: " .. table.concat(names, ", "))
 end, { help = "who is in" })
 
+-- Story players and free roam are kept apart: a game says which it is when
+-- it connects, story players go to STORY_ZONE and only they are in it.
+local STORY_ZONE = 1
+local story: { [number]: boolean } = {}
+
+net.on("sixm:mode", function(src: number, on: any)
+	local me = player(src)
+	if not me then
+		return
+	end
+	story[src] = on == true
+	if story[src] and me.zone ~= STORY_ZONE then
+		set_zone(src, STORY_ZONE)
+		system(src, "story mode: you are with the other story players (zone " .. STORY_ZONE .. ")")
+	elseif not story[src] and me.zone == STORY_ZONE then
+		set_zone(src, 0)
+		system(src, "you are back in free roam")
+	end
+end)
+
 register_command("zone", function(src, args)
 	if src == 0 then
 		return print("/zone is for players")
@@ -237,6 +257,12 @@ register_command("zone", function(src, args)
 	local n = tonumber(args[1])
 	if not n or n % 1 ~= 0 or n < 0 or n > 999 then
 		return system(src, "zones are 0 to 999")
+	end
+	if story[src] and n ~= STORY_ZONE then
+		return system(src, "story mode stays in zone " .. STORY_ZONE .. ": `story off` in F8 and restart for free roam")
+	end
+	if not story[src] and n == STORY_ZONE then
+		return system(src, "zone " .. STORY_ZONE .. " is for story mode: `story on` in F8 and restart")
 	end
 	if not allowed(src) then
 		return system(src, "wait a moment before changing zone again")
@@ -263,6 +289,7 @@ end)
 
 on("player_left", function(p)
 	allowance[p.id] = nil
+	story[p.id] = nil
 	last_whisper[p.id] = nil
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)

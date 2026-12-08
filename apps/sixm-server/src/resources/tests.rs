@@ -255,3 +255,30 @@ fn the_chat_box_types_sends_and_shows() {
     tick(&vm, &g, &[], "");
     assert!(g.borrow().hidden, "nothing left to show");
 }
+
+#[test]
+fn story_players_get_their_own_zone() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _resources = Resources::start(&server, shipped(), Admins::default(), |_| {});
+    let handle = server.handle();
+    let addr = server.addr.to_string();
+    let free = Client::connect(&addr, "free", Identity::generate().unwrap()).unwrap();
+    let story = Client::connect(&addr, "story", Identity::generate().unwrap()).unwrap();
+    wait(&free, 500);
+    let (f, s) = (free.view().id.unwrap(), story.view().id.unwrap());
+    free.emit("sixm:mode", vec![json!(false)]);
+    story.emit("sixm:mode", vec![json!(true)]);
+    wait(&free, 500);
+    assert_eq!((handle.zone(f), handle.zone(s)), (Some(0), Some(1)));
+    // Neither crosses over.
+    free.command("zone 1");
+    story.command("zone 0");
+    wait(&free, 500);
+    assert_eq!((handle.zone(f), handle.zone(s)), (Some(0), Some(1)));
+    // Story off: back to free roam.
+    story.emit("sixm:mode", vec![json!(false)]);
+    wait(&free, 500);
+    assert_eq!(handle.zone(s), Some(0));
+}
