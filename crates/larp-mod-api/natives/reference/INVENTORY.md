@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | C1A5C0029BF076F3 | _INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER | int _INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER(int p0, Any p1, Any p2) | db | title+0x3e89d00 |
 | 9BD7612F1564857B |  | slots `i` -> `q` |  | title+0x3e89d60 |
-| 7AD89F2F8CBCEE1D | _INVENTORY_EQUIP_ITEM_WITH_GUID | int _INVENTORY_EQUIP_ITEM_WITH_GUID(int inventory, Any guid, bool equip, int p3) | untested | Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer. |
+| 7AD89F2F8CBCEE1D | _INVENTORY_EQUIP_ITEM_WITH_GUID | int _INVENTORY_EQUIP_ITEM_WITH_GUID(int inventory, Any guid, bool equip, int p3) | untested | IDA 2026-12-08 (worker title+0x3EABAB0): args are inventory id, item guid pointer, equip (bool), int reason. It only equips or unequips an item the inventory already holds, and does nothing if the item is already in that state. Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer. |
 | 1CBF7518D855D957 |  | slots `i i q` -> `q` |  | title+0x3e89e30 |
 | AAD84E6D43647EEB |  | slots `i i` -> `v` |  | title+0x3e89e90 |
 | 8494376A48A2BF5C |  | slots `i i` -> `q` |  | title+0x3e89f00 |

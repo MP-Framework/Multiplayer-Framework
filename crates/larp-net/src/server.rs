@@ -127,6 +127,8 @@ struct Peer {
     pos: Option<[f32; 3]>,
     /// The population they were last told of: leader, followers.
     population: Option<(Option<u32>, u32)>,
+    /// What they wear; `None` until they say (a game too old to).
+    look: Option<Vec<u32>>,
 }
 
 struct Hub {
@@ -674,7 +676,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         };
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, population: None });
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, population: None, look: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         (id, others, h.world_now(), h.objects.values().cloned().collect::<Vec<_>>(), resources)
     };
@@ -758,6 +760,18 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     ClientMsg::Melee { target } => {
                         let target = target.filter(|t| *t != id && hub(&shared).peers.contains_key(t));
                         broadcast(&shared, id, &ServerMsg::Melee { from: id, target });
+                    }
+                    ClientMsg::Look { mut items } => {
+                        items.truncate(64);
+                        let mut h = hub(&shared);
+                        let Some(first) = h.peers.get_mut(&id).map(|p| p.look.replace(items.clone()).is_none()) else { continue };
+                        for (other, p) in h.peers.iter().filter(|(other, _)| **other != id) {
+                            let Some(theirs) = &p.look else { continue };
+                            let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone() });
+                            if first && let Some(me) = h.peers.get(&id) {
+                                let _ = me.tx.send(ServerMsg::Look { from: *other, items: theirs.clone() });
+                            }
+                        }
                     }
                     ClientMsg::Died { killer, weapon } => {
                         let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));

@@ -115,6 +115,8 @@
 | EDE645B8F66C2A6D |  | slots `i i` -> `-` |  | title+0x3cd8cb0 |
 | 323021395B59566A |  | slots `q i` -> `-` |  | title+0x3cd8d00 |
 | 9226B32EC3F94787 | GET_PED_DEFENSIVE_AREA_POSITION | Vector3 GET_PED_DEFENSIVE_AREA_POSITION(Ped p0, int p1) | db | title+0x3cda120 |
+| B9548C32BD16DC09 | _IS_PED_WEARING_CLOTHING_ITEM | bool _IS_PED_WEARING_CLOTHING_ITEM(Ped ped, Hash item) | ours | Checked live 2026-12-08 with the item hashes of the ped's inventory. title+0x3E8BF70. Made-up name. |
+| D91AA37E72B91618 | _REMOVE_CLOTHING_ITEM_FROM_PED | void _REMOVE_CLOTHING_ITEM_FROM_PED(Ped ped, Hash item) | ours | Checked live 2026-12-08: takes the item off and redraws the ped. title+0x3E8F1D0. Made-up name. |
 | 1A24ECD6B3C636A5 | _ADD_SCENARIO_BLOCKING_VOLUME | int _ADD_SCENARIO_BLOCKING_VOLUME(int p0, Any p1, int p2) | db | title+0x445ca30 |
 | 24F432657ED52B5A |  | slots `q q` -> `-` |  | title+0x445ca90 |
 | C2195EB4C8D8B319 |  | slots `i q` -> `-` |  | title+0x445cae0 |

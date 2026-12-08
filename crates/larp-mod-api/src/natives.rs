@@ -1299,9 +1299,11 @@ pub mod inventory {
     pub const _INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER: u64 = 0xc1a5c0029bf076f3;
     /// `int _INVENTORY_EQUIP_ITEM_WITH_GUID(int inventory, Any guid, bool equip, int p3)`
     ///
-    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i
-    /// i. The likeliest native to put a player's look on a ped: the item's guid (from
-    /// INVENTORY_GET_GUID_FROM_ITEMID) by pointer.
+    /// IDA 2026-12-08 (worker title+0x3EABAB0): args are inventory id, item guid pointer, equip (bool), int
+    /// reason. It only equips or unequips an item the inventory already holds, and does nothing if the item
+    /// is already in that state. Not live-tested: IDA only (argument slots from tools/natives/sigs.py).
+    /// title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's
+    /// guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer.
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const _INVENTORY_EQUIP_ITEM_WITH_GUID: u64 = 0x7ad89f2f8cbcee1d;
@@ -2797,6 +2799,14 @@ pub mod ped {
     /// of the player with the same look, where they stand. Asynchronous like CREATE_PED (it returns a
     /// request object, not the ped): find it with GET_CLOSEST_PED.
     pub const CLONE_PED: u64 = 0xf6bf758c39719d5a;
+    /// `void _REMOVE_CLOTHING_ITEM_FROM_PED(Ped ped, Hash item)`
+    ///
+    /// Checked live 2026-12-08: takes the item off and redraws the ped. title+0x3E8F1D0. Made-up name.
+    pub const _REMOVE_CLOTHING_ITEM_FROM_PED: u64 = 0xd91aa37e72b91618;
+    /// `bool _IS_PED_WEARING_CLOTHING_ITEM(Ped ped, Hash item)`
+    ///
+    /// Checked live 2026-12-08 with the item hashes of the ped's inventory. title+0x3E8BF70. Made-up name.
+    pub const _IS_PED_WEARING_CLOTHING_ITEM: u64 = 0xb9548c32bd16dc09;
 }
 
 /// The `PERSCHAR` namespace.
@@ -5803,6 +5813,7 @@ pub use task::_IS_PED_LOOKING_AT_COORD;
 pub use aitransport::_IS_PED_ON_TRANSPORT_ENTITY;
 pub use ped::_IS_PED_USING_ACTION_MODE_2;
 pub use ped::_IS_PED_VISIBILITY_TRACKED;
+pub use ped::_IS_PED_WEARING_CLOTHING_ITEM;
 pub use perschar::_IS_PERSISTENT_CHARACTER_DEAD;
 pub use perschar::_IS_PERSISTENT_CHARACTER_VALID;
 pub use player::_IS_PLAYER_FREE_FOCUSING;
@@ -5902,6 +5913,7 @@ pub use ped::_REGISTER_HATED_TARGETS_IN_AREA;
 pub use volume::_RELEASE_LOCK_VOLUME;
 pub use weapon::_REMOVE_ALL_PED_AMMO;
 pub use population::_REMOVE_AMBIENT_AVOIDANCE_RESTRICTION;
+pub use ped::_REMOVE_CLOTHING_ITEM_FROM_PED;
 pub use graphics::_REMOVE_ENTITY_FROM_ENTITY_MASK;
 pub use ped::_REMOVE_MOTION_TYPE_ASSET;
 pub use path::_REMOVE_NAVMESH_BLOCKING_VOLUME;
@@ -7313,6 +7325,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("PED", "CREATE_PED", 0x84fac91ed5fe7b56),
     ("PED", "_CREATE_PED_2", 0xc3a8018f37c83a00),
     ("PED", "CLONE_PED", 0xf6bf758c39719d5a),
+    ("PED", "_REMOVE_CLOTHING_ITEM_FROM_PED", 0xd91aa37e72b91618),
+    ("PED", "_IS_PED_WEARING_CLOTHING_ITEM", 0xb9548c32bd16dc09),
     ("PERSCHAR", "_CREATE_PERSISTENT_CHARACTER", 0x9a7c26aeb0891c98),
     ("PERSCHAR", "_DELETE_PERSCHAR", 0xb2a0083f03883a4b),
     ("PERSCHAR", "_FORCE_DESPAWN_PERSCHAR", 0x093c2d7884dfb077),

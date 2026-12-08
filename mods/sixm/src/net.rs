@@ -253,6 +253,7 @@ pub fn tick(m: &Mod) {
         for e in events {
             if matches!(e, Event::Connected { .. }) {
                 combat::reset();
+                crate::outfit::reset();
             }
             combat::event(m, client, &view_now, &e);
             resources::queue(&e);
@@ -325,13 +326,39 @@ pub fn tick(m: &Mod) {
             m.log(&format!("net: our shot ({n} seen)"));
         }
     }
+    if connected
+        && let Some(items) = crate::outfit::changed(m)
+        && let Some(c) = n.client.as_ref()
+    {
+        m.log(&format!("net: sending our clothes: {} items", items.len()));
+        c.look(items);
+    }
     let due = n.last_state.is_none_or(|at| at.elapsed() >= SEND_EVERY);
+    // Said every few seconds while we have nothing to send: the others see
+    // "no state yet", and only this log can say why.
+    static UNREAD: Mutex<Option<Instant>> = Mutex::new(None);
+    if due && connected && player_state(m, 0).is_none() {
+        let mut said = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
+        if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(5)) {
+            *said = Some(Instant::now());
+            let ped = game::player_ped(m);
+            m.log(&format!(
+                "net: our position cannot be read: ped {}, coords {}, heading {}",
+                ped.is_some(),
+                ped.and_then(|p| game::coords(m, p)).is_some(),
+                ped.and_then(|p| world::heading(m, p)).is_some()
+            ));
+        }
+    }
     if due && (connected || n.record.is_some()) {
         let start = *n.start.get_or_insert_with(Instant::now);
         if let Some(mut state) = player_state(m, start.elapsed().as_millis() as u32) {
             n.seq = n.seq.wrapping_add(1);
             state.seq = n.seq;
             if connected && let Some(c) = n.client.as_ref() {
+                if n.seq == 1 || n.seq % 600 == 0 {
+                    m.log(&format!("net: sending our position, number {}: ({:.1}, {:.1}, {:.1})", n.seq, state.pos[0], state.pos[1], state.pos[2]));
+                }
                 c.send_state(state);
             }
             if let Some((file, began, points, _)) = n.record.as_mut() {

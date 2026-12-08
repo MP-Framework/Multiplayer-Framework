@@ -45,7 +45,10 @@ use crate::world;
 /// How far behind the newest state puppets play.
 pub const DELAY: Duration = Duration::from_millis(100);
 /// How far past the newest state a puppet goes on (when states stop coming).
-const EXTRAPOLATE: f64 = 0.25;
+const EXTRAPOLATE: f64 = 0.4;
+/// The most network delay made up for by showing a player ahead of what has
+/// arrived: past this, guessing errs more than lagging does.
+const LEAD_MOST: Duration = Duration::from_millis(300);
 /// Farther off than this (m) a puppet on foot is put in place.
 const SNAP_ON_FOOT: f32 = 6.0;
 const SNAP_IN_VEHICLE: f32 = 12.0;
@@ -110,6 +113,9 @@ impl Slot {
 #[derive(Debug)]
 struct Puppet {
     ped: Slot,
+    /// What its player wears, and what it was dressed in.
+    look: Vec<u32>,
+    dressed: crate::outfit::Dressed,
     vehicle: Slot,
     /// When the last go-to was given, at what pace, along what heading.
     tasked: Option<(Instant, f32, f32)>,
@@ -200,7 +206,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
     }
 }
 
@@ -329,15 +335,23 @@ fn remove(m: &Mod, p: &Puppet) {
     }
 }
 
-/// The state `player` should show now: [`DELAY`] behind, on its clock.
-pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> Option<PlayerState> {
+/// How far ahead to show a player whose ping round trip is `rtt`: the one
+/// way, all of it in a vehicle (its path is steady) and half on foot.
+fn lead(rtt: Option<Duration>, driving: bool) -> Duration {
+    let one_way = rtt.map_or(Duration::ZERO, |r| r / 2).min(LEAD_MOST);
+    if driving { one_way } else { one_way / 2 }
+}
+
+/// The state `player` should show now: [`DELAY`] behind the newest on its
+/// clock, less `lead` for what the network held it back.
+pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration) -> Option<PlayerState> {
     let newest = history.back()?;
     // The sender's clock against ours: the least delayed state tells it best.
     let offset = history
         .iter()
         .map(|(s, at)| -(now.saturating_duration_since(*at).as_secs_f64()) - f64::from(s.time) / 1000.0)
         .fold(f64::INFINITY, f64::min);
-    let t = -DELAY.as_secs_f64() - offset; // the sender's time to show
+    let t = lead.as_secs_f64() - DELAY.as_secs_f64() - offset; // the sender's time to show
     let time = |s: &PlayerState| f64::from(s.time) / 1000.0;
     if history.len() == 1 || t <= time(&history[0].0) {
         return Some(history[0].0);
@@ -365,6 +379,14 @@ pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> Optio
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
     s.speed = lerp(a.speed, b.speed);
     s.velocity = [lerp(a.velocity[0], b.velocity[0]), lerp(a.velocity[1], b.velocity[1]), lerp(a.velocity[2], b.velocity[2])];
+    // A vehicle past its newest state goes on at the velocity it sent, which
+    // turns and brakes sooner than the line through its last two places.
+    let past = (t - time(&newest.0)).min(EXTRAPOLATE) as f32;
+    if past > 0.0 && newest.0.vehicle != 0 {
+        let n = &newest.0;
+        s.pos = [n.pos[0] + n.velocity[0] * past, n.pos[1] + n.velocity[1] * past, n.pos[2] + n.velocity[2] * past];
+        s.velocity = n.velocity;
+    }
     Some(s)
 }
 
@@ -395,7 +417,8 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         if !view.players.contains_key(id) {
             continue;
         }
-        let Some(s) = sample(history, now) else { continue };
+        let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
+        let Some(s) = sample(history, now, lead(view.player_rtt.get(id).copied(), driving)) else { continue };
         // Other puppets' vehicles: a passenger's puppet rides in its driver's.
         let mut hosts: Vec<Host> = puppets()
             .by_player
@@ -409,6 +432,7 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         hosts.extend(shared.iter().map(|&(player, vehicle, model)| Host { player, vehicle, model, shared: true }));
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
+        p.look = view.looks.get(id).cloned().unwrap_or_default();
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id));
         if let Some(i) = p.impact.take() {
             hits.push(i);
@@ -442,7 +466,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             continue;
         }
         // Not made before its first state (where it is now, how it stands).
-        let Some(s) = view.object_history.get(id).and_then(|h| sample(h, now)) else { continue };
+        let Some(s) = view.object_history.get(id).and_then(|h| sample(h, now, Duration::ZERO)) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id));
@@ -626,6 +650,9 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.doing = "spawning";
         return;
     };
+    if !p.look.is_empty() {
+        crate::outfit::dress(m, &mut p.dressed, ped, &p.look);
+    }
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
     p.health = s.health;
@@ -828,9 +855,9 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     }
 }
 
-/// Someone on foot (not `driver`) within `radius` of `at`: the player, by
-/// their own position (GET_CLOSEST_PED leaves the player out), or any
-/// other ped.
+/// Our player, on foot (not `driver`), within `radius` of `at`. Passers-by
+/// do not count: each game has its own, and a puppet car braking for one the
+/// driver never saw falls far behind.
 fn someone_at(m: &Mod, at: Vector3, radius: f32, driver: Option<Guid>) -> bool {
     let on_foot = |g: Guid| Some(g) != driver && !game::in_any_vehicle(m, g).unwrap_or(false);
     let player = game::player_ped(m).filter(|p| on_foot(*p)).and_then(|p| game::coords(m, p));
@@ -838,7 +865,7 @@ fn someone_at(m: &Mod, at: Vector3, radius: f32, driver: Option<Guid>) -> bool {
         let (dx, dy, dz) = (c.x - at.x, c.y - at.y, c.z - at.z);
         dx * dx + dy * dy <= radius * radius && dz.abs() < 3.0
     };
-    player.is_some_and(near) || world::closest_ped(m, at, radius).is_some_and(on_foot)
+    player.is_some_and(near)
 }
 
 /// Whether someone on foot stands in the way of a vehicle at `at` about to

@@ -850,6 +850,10 @@ fn bot(
         } else if stand && v.id.is_some() {
             seq += 1;
             let state = PlayerState { seq, time: start.elapsed().as_millis() as u32, pos: centre, heading: 90.0, health: 200, model, ..PlayerState::default() };
+            // BOT_LOOK=<hex,...>: the clothes the bot says it wears.
+            if seq == 1 && let Ok(look) = std::env::var("BOT_LOOK") {
+                client.look(look.split(',').filter_map(|h| u32::from_str_radix(h.trim(), 16).ok()).collect());
+            }
             let mut state = moves.apply(state, start.elapsed().as_secs_f32());
             if dead_at.is_some() {
                 state = dead(state, &mut held);

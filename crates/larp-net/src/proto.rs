@@ -257,6 +257,9 @@ pub enum ClientMsg {
     /// (their ped, or their puppet here): every other game has our puppet
     /// swing the same way. The damage comes as an [`ClientMsg::Impact`].
     Melee { target: Option<u32> },
+    /// What our player wears now (clothing items' hashes), sent on joining
+    /// and when it changes. Only a game that sent this is told the others'.
+    Look { items: Vec<u32> },
     /// We died, killed by player `killer` if one was.
     Died { killer: Option<u32>, weapon: u64 },
     Respawned,
@@ -314,6 +317,8 @@ pub enum ServerMsg {
     Impact { from: u32, impact: Impact },
     /// Player `from` started a melee attack, at player `target` if one.
     Melee { from: u32, target: Option<u32> },
+    /// What player `from` wears.
+    Look { from: u32, items: Vec<u32> },
     /// Player `id` died, killed by `killer` if a player did it.
     Died { id: u32, killer: Option<u32>, weapon: u64 },
     Respawned { id: u32 },

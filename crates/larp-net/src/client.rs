@@ -99,6 +99,8 @@ pub struct View {
     /// Each player's last [`HISTORY`] states in the order sent, each with
     /// when it came: what a receiver plays back a little behind.
     pub history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
+    /// What each player wears (clothing items' hashes).
+    pub looks: HashMap<u32, Vec<u32>>,
     /// The server's world as last sent, and when it came ([`View::world_now`]).
     pub world: Option<(World, Instant)>,
     /// The shared objects, by id.
@@ -229,6 +231,11 @@ impl Client {
     /// Our player started a melee attack (at player `target`).
     pub fn melee(&self, target: Option<u32>) {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Melee { target }));
+    }
+
+    /// What our player wears.
+    pub fn look(&self, items: Vec<u32>) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Look { items }));
     }
 
     /// We died (killed by player `killer`, if one).
@@ -395,7 +402,16 @@ async fn run(
             },
             msg = incoming.recv() => match msg.unwrap_or(Ok(None))? {
                 Some(ServerMsg::Joined { player }) => {
-                    lock(&view).players.insert(player.id, player.clone());
+                    {
+                        // A player who came back over a connection not yet
+                        // timed out keeps their id with no `Left`, and counts
+                        // from zero again: what we kept would refuse it all.
+                        let mut v = lock(&view);
+                        v.states.remove(&player.id);
+                        v.history.remove(&player.id);
+                        v.looks.remove(&player.id);
+                        v.players.insert(player.id, player.clone());
+                    }
                     let _ = events.send(Event::Joined(player));
                 }
                 Some(ServerMsg::Left { id }) => {
@@ -403,6 +419,7 @@ async fn run(
                     v.players.remove(&id);
                     v.states.remove(&id);
                     v.history.remove(&id);
+                    v.looks.remove(&id);
                     v.player_rtt.remove(&id);
                     drop(v);
                     let _ = events.send(Event::Left(id));
@@ -428,6 +445,7 @@ async fn run(
                     let _ = events.send(Event::World(world));
                 }
                 Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
+                Some(ServerMsg::Look { from, items }) => { lock(&view).looks.insert(from, items); }
                 Some(ServerMsg::Melee { from, target }) => { let _ = events.send(Event::Melee { from, target }); }
                 Some(ServerMsg::Died { id, killer, weapon }) => { let _ = events.send(Event::Died { id, killer, weapon }); }
                 Some(ServerMsg::Respawned { id }) => { let _ = events.send(Event::Respawned(id)); }

@@ -316,6 +316,38 @@
     }
    ],
    "comment": "title+0x4BC89C0, worker +0x4BEDF60. Live 2026-12-08: (player, false, true, true, 0, 0) makes a copy of the player with the same look, where they stand. Asynchronous like CREATE_PED (it returns a request object, not the ped): find it with GET_CLOSEST_PED."
+  },
+  {
+   "name": "_REMOVE_CLOTHING_ITEM_FROM_PED",
+   "hash": "0xd91aa37e72b91618",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "Hash",
+     "name": "item"
+    }
+   ],
+   "comment": "Checked live 2026-12-08: takes the item off and redraws the ped. title+0x3E8F1D0. Made-up name."
+  },
+  {
+   "name": "_IS_PED_WEARING_CLOTHING_ITEM",
+   "hash": "0xb9548c32bd16dc09",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "Hash",
+     "name": "item"
+    }
+   ],
+   "comment": "Checked live 2026-12-08 with the item hashes of the ped's inventory. title+0x3E8BF70. Made-up name."
   }
  ],
  "VEHICLE": [
@@ -1647,7 +1679,7 @@
      "name": "p3"
     }
    ],
-   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer."
+   "comment": "IDA 2026-12-08 (worker title+0x3EABAB0): args are inventory id, item guid pointer, equip (bool), int reason. It only equips or unequips an item the inventory already holds, and does nothing if the item is already in that state. Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer."
   }
  ],
  "ITEMDATABASE": [

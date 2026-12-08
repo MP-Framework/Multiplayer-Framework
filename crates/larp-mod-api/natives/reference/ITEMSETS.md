@@ -21,7 +21,6 @@
 | DF23DD34C99FFEF8 |  | slots `q q` -> `q` |  | title+0x3e861f0 |
 | AC10A3892CF89A2E | IS_ITEMSET_VALID | bool IS_ITEMSET_VALID(int p0) | db | title+0x3e8beb0 |
 | F56CB563EE229030 |  | slots `i` -> `q` |  | title+0x3e8bf10 |
-| B9548C32BD16DC09 |  | slots `v i` -> `q` |  | title+0x3e8bf70 |
 | 9C41AE345C272F36 |  | slots `q i` -> `q` |  | title+0x3e8bfd0 |
 | 7A98585A5E66D0D9 |  | slots `-` -> `q` |  | title+0x3e8c040 |
 | CC532654BF7AE433 |  | slots `q q` -> `q` |  | title+0x3e8c080 |
@@ -34,7 +33,6 @@
 | 015459341C6A1F83 |  | slots `i i` -> `q` |  | title+0x3e8f0b0 |
 | E9714D059B583460 |  | slots `i i i` -> `q` |  | title+0x3e8f110 |
 | E046A2B252AF148F |  | slots `i i` -> `q` |  | title+0x3e8f170 |
-| D91AA37E72B91618 |  | slots `v i` -> `-` |  | title+0x3e8f1d0 |
 | E5F19E66941F1B31 |  | slots `i i` -> `-` |  | title+0x3e8f230 |
 | 115D54F1C14FDA93 |  | slots `v` -> `q` |  | title+0x3e8f280 |
 | 1ACBD22F4F52F0C1 |  | slots `i i` -> `-` |  | title+0x3e8f2e0 |

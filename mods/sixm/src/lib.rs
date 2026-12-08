@@ -25,6 +25,7 @@ mod console;
 mod net;
 mod npcs;
 mod objects;
+mod outfit;
 mod puppets;
 mod resources;
 mod tp;
@@ -295,6 +296,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             let ahead = num(w.next(), "ahead").unwrap_or(6.0);
             net::with_client(|c| objects::spawn_car(m, c, model, ahead)).unwrap_or_else(|| Err("not connected".into()))
         }
+        "outfit" => Ok(outfit::report(m)),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "drop" => {
