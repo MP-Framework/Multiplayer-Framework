@@ -46,6 +46,8 @@ use std::path::PathBuf;
 
 pub mod game;
 pub mod menu;
+pub mod catalog;
+pub mod decor;
 pub mod natives;
 pub mod panel;
 pub mod script;

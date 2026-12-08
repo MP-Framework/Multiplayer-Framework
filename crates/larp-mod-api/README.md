@@ -121,6 +121,16 @@ with its name.
 To update the database, replace `natives/natives.json` and run `python natives/gen.py`. That regenerates
 `src/natives.rs` and `src/script.rs`; don't edit those by hand.
 
+### The full library
+
+- **Reference:** [`natives/reference/`](natives/reference/README.md) lists every native this build registers
+  (6,817), per namespace: hash, name, signature, and whether it is ours, untested, a stub, or unnamed.
+- **Any native, named or not:** `catalog::info(hash)` gives its handler, the argument slots it reads and whether
+  it is a stub; `Mod::call(hash, &args)` calls it. Check `stub` before building on a network native.
+- **Helpers over checked natives:** `decor` (named values on entities), `game` (player, places, world).
+- **Adding a finding:** put it in `natives/ours.json` (`"tested": false` until checked in the game) and run
+  `python natives/gen.py`. `natives/catalog.tsv` is the IDA survey behind the catalog.
+
 ## C and C++
 
 `include/larp_mod.h` is the same ABI. Export `void larp_mod_main(const LarpModApi* api)`, check `api->version >= 2`

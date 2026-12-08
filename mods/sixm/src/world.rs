@@ -103,6 +103,12 @@ pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bo
     m.call(n::CREATE_PED, &args).is_some()
 }
 
+/// `CLONE_PED(ped, register, p2, p3, 0, 0)`: a copy of `ped` (look and all)
+/// where it stands, asynchronously like CREATE_PED. Checked live.
+pub fn request_clone(m: &Mod, ped: Guid) -> bool {
+    m.call(n::CLONE_PED, &Args::new().guid(ped).int(0).int(1).int(1).u64(0).int(0)).is_some()
+}
+
 /// `GET_CLOSEST_PED(pos, radius, p3, p4, &out, p6, p7, p8, p9)`: whether a
 /// ped is within `radius` of `at`, and which (its guid written to `out`).
 pub fn closest_ped(m: &Mod, at: Vector3, radius: f32) -> Option<Guid> {
@@ -111,6 +117,35 @@ pub fn closest_ped(m: &Mod, at: Vector3, radius: f32) -> Option<Guid> {
         .call(n::GET_CLOSEST_PED, &Args::new().vector(at).float(radius).bool(true).bool(true).ptr(&raw mut out).int(0).int(0).int(0).int(0))?
         .bool();
     (found && out.is_some()).then_some(out)
+}
+
+/// The doors a vehicle can have here.
+pub const DOORS: u8 = 6;
+
+/// Which of `vehicle`'s doors are open, a bit each. Checked live.
+pub fn open_doors(m: &Mod, vehicle: Guid) -> u8 {
+    (0..DOORS).fold(0, |mask, door| {
+        let ratio = m.call(n::_GET_VEHICLE_DOOR_ANGLE_RATIO, &Args::new().guid(vehicle).int(door.into())).map_or(0.0, |r| r.float());
+        if ratio > 0.1 { mask | 1 << door } else { mask }
+    })
+}
+
+pub fn engine_running(m: &Mod, vehicle: Guid) -> bool {
+    m.call(n::_GET_IS_VEHICLE_ENGINE_RUNNING, &Args::new().guid(vehicle)).is_some_and(|r| r.bool())
+}
+
+pub fn set_engine(m: &Mod, vehicle: Guid, on: bool) {
+    // The last argument stops a seated driver starting it again.
+    m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(!on));
+}
+
+pub fn set_door(m: &Mod, vehicle: Guid, door: u8, open: bool) {
+    let args = Args::new().guid(vehicle).int(door.into()).bool(false);
+    if open {
+        m.call(n::SET_VEHICLE_DOOR_OPEN, &args.bool(false));
+    } else {
+        m.call(n::SET_VEHICLE_DOOR_SHUT, &args);
+    }
 }
 
 /// `GET_CLOSEST_VEHICLE(pos, radius, model, flags)`.
@@ -376,12 +411,86 @@ pub fn weapon(m: &Mod, ped: Guid) -> u64 {
     m.call(n::_GET_PED_CURRENT_HELD_WEAPON, &Args::new().guid(ped)).map_or(0, |r| u64::from(r.uint()))
 }
 
-/// Makes `weapon` the one in hand, if `ped` has it.
-pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) {
+/// Puts `weapon` in `ped`'s hand; false while the ped does not have it yet,
+/// having asked for it (it arrives some frames later: call again). Checked live.
+pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
     let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());
     if has {
         m.call(n::SET_CURRENT_PED_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(1).int(0).int(0).int(0).int(0));
+    } else if weapon != 0 && weapon != UNARMED {
+        give_weapon(m, ped, weapon as u32);
     }
+    has
+}
+
+/// Gives `ped` a weapon with no ammo (a puppet's shots are not from its own
+/// magazine). The title takes a 48-byte descriptor in six slots: the weapon at
+/// slot 2's low half, the rest zero; then a pointer and an int, both zero.
+/// Checked live: 119 of the 168 weapons arrive this way; asking for ammo
+/// refuses those that take none.
+pub fn give_weapon(m: &Mod, ped: Guid, weapon: u32) {
+    let args = Args::new().guid(ped).u64(0).u64(0).u64(weapon.into()).u64(0).u64(0).u64(0).u64(0).int(0);
+    m.call(n::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &args);
+}
+
+/// How far along the camera's view the aim point is taken to be (m).
+const AIM_REACH: f32 = 60.0;
+
+/// The player's weapon bits (aiming, shooting, reloading) and, while aiming
+/// or shooting, the point aimed at: along the rendered camera's view.
+pub fn aim_state(m: &Mod, ped: Guid, shot: bool) -> (u16, [f32; 3]) {
+    use larp_net::flags as f;
+    let mut bits = 0;
+    if m.call(n::IS_PLAYER_FREE_AIMING, &Args::new().int(0)).is_some_and(|r| r.bool()) {
+        bits |= f::AIMING;
+    }
+    if shot || shooting(m, ped) {
+        bits |= f::SHOOTING;
+    }
+    if m.call(n::IS_PED_RELOADING, &Args::new().guid(ped)).is_some_and(|r| r.bool()) {
+        bits |= f::RELOADING;
+    }
+    if bits & (f::AIMING | f::SHOOTING) == 0 {
+        return (bits, [0.0; 3]);
+    }
+    let (Some(from), Some(rot)) = (
+        m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector()),
+        m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector()),
+    ) else {
+        return (bits, [0.0; 3]);
+    };
+    // Rotations are radians in this build (x pitch, z heading).
+    let (pitch, heading) = (rot.x, rot.z);
+    let reach = AIM_REACH * pitch.cos();
+    (bits, [from.x - heading.sin() * reach, from.y + heading.cos() * reach, from.z + AIM_REACH * pitch.sin()])
+}
+
+/// Whether `ped` fires this frame (true only on the frames a shot leaves).
+pub fn shooting(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_SHOOTING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// Bare hands, and the pistol shown when a shooter's weapon is not known
+/// (weapon hashes from the title's weapon table, `tools/natives/weapons.txt`).
+const UNARMED: u64 = 0x5595_784f;
+const PISTOL: u64 = 0x362c_337e;
+
+/// A shot that is only seen and heard: from `ped`'s chest to `at`, with no
+/// damage (the shooter's game decides what it hit).
+pub fn shoot(m: &Mod, ped: Guid, at: Vector3, weapon: u64) {
+    let Some(p) = game::coords(m, ped) else { return };
+    let (dx, dy) = (at.x - p.x, at.y - p.y);
+    let flat = dx.hypot(dy).max(0.001);
+    let from = Vector3::new(p.x + dx / flat * 0.7, p.y + dy / flat * 0.7, p.z + 0.45);
+    m.call(
+        n::SHOOT_SINGLE_BULLET_BETWEEN_COORDS,
+        &Args::new().vector(from).vector(at).int(0).bool(true).int(if weapon == 0 || weapon == UNARMED { PISTOL } else { weapon } as i32).guid(ped).bool(true).float(-1.0).bool(false),
+    );
+}
+
+/// Crouches `ped` for `ms`.
+pub fn duck(m: &Mod, ped: Guid, ms: i32) {
+    m.call(n::TASK_DUCK, &Args::new().guid(ped).int(ms));
 }
 
 /// larp-net's movement bits for `ped`.

@@ -162,6 +162,15 @@ enum Command {
         /// Crouch this many seconds out of every twice as many (0: never).
         #[arg(long, default_value_t = 0.0)]
         crouch_every: f32,
+        /// Fire for one second out of every this many (0: never), aiming 20 m ahead.
+        #[arg(long, default_value_t = 0.0)]
+        shoot_every: f32,
+        /// A path's driver opens two doors for S of every 2S seconds.
+        #[arg(long, default_value_t = 0.0)]
+        doors_every: f32,
+        /// The weapon the bot carries (a hash in hex).
+        #[arg(long, default_value = "0", value_parser = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16))]
+        weapon: u64,
         /// Say this in chat every `--chat-every` seconds (the chat
         /// resource's `chat:message`), and answer whispers with what they said.
         #[arg(long)]
@@ -173,6 +182,10 @@ enum Command {
         hit: Option<u32>,
         #[arg(long, default_value_t = 3.0)]
         hit_every: f32,
+        /// Shoot the nearest shared NPC every `--hit-every` seconds (an
+        /// impact on its object, for the game that runs it).
+        #[arg(long)]
+        shoot_npcs: bool,
         /// Health a hit takes off.
         #[arg(long, default_value_t = 25)]
         damage: i32,
@@ -253,11 +266,11 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, hit, hit_every, damage, die_every, own_car, chat, chat_every,
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
-            let moves = Moves { seat, jump_every, crouch_every };
-            let fight = Fight { hit, hit_every, damage, die_every, own_car };
+            let moves = Moves { seat, jump_every, crouch_every, shoot_every, doors_every, weapon };
+            let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
             bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk)
         }
@@ -530,6 +543,7 @@ fn serve(
 struct Fight {
     hit: Option<u32>,
     hit_every: f32,
+    shoot_npcs: bool,
     damage: i32,
     die_every: f32,
     own_car: bool,
@@ -546,12 +560,22 @@ struct Moves {
     seat: Option<i8>,
     jump_every: f32,
     crouch_every: f32,
+    shoot_every: f32,
+    weapon: u64,
+    doors_every: f32,
 }
 
 impl Moves {
     /// `s` at `t` seconds in, with the seat, jumps and crouching put in.
     fn apply(self, mut s: PlayerState, t: f32) -> PlayerState {
         use flags as f;
+        if self.weapon != 0 {
+            s.weapon = self.weapon;
+        }
+        // Doors 0 and 1 open for S of every 2S seconds.
+        if self.doors_every > 0.0 && s.flags & f::DRIVER != 0 && t % (self.doors_every * 2.0) >= self.doors_every {
+            s.doors = 3;
+        }
         if let Some(seat) = self.seat
             && s.flags & f::IN_VEHICLE != 0
         {
@@ -567,6 +591,12 @@ impl Moves {
             }
             if self.crouch_every > 0.0 && t % (self.crouch_every * 2.0) >= self.crouch_every {
                 s.flags |= f::CROUCHING;
+            }
+            if self.shoot_every > 0.0 && t % self.shoot_every < 1.0 {
+                s.flags |= f::AIMING | f::SHOOTING;
+                // Headings are degrees, 0 north, counter-clockwise.
+                let h = s.heading.to_radians();
+                s.aim = [s.pos[0] - h.sin() * 20.0, s.pos[1] + h.cos() * 20.0, s.pos[2] + 0.5];
             }
         }
         s
@@ -727,6 +757,24 @@ fn bot(
                 last_hit = Instant::now();
                 client.melee(Some(target));
                 swing_lands = Some((Instant::now() + SWING_LANDS, target));
+            }
+            if fight.shoot_npcs && dead_at.is_none() && last_hit.elapsed().as_secs_f32() >= fight.hit_every {
+                last_hit = Instant::now();
+                let nearest = v
+                    .objects
+                    .values()
+                    .filter(|o| o.kind == larp_net::ObjectKind::Ped)
+                    .map(|o| (o.id, v.object_states.get(&o.id).map_or(o.pos, |(s, _)| s.pos)))
+                    .min_by(|a, b| {
+                        let d = |p: [f32; 3]| (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2);
+                        d(a.1).total_cmp(&d(b.1))
+                    });
+                if let Some((id, pos)) = nearest {
+                    let mut i = Impact::hit(0, ImpactKind::Bullet, fight.damage, 0, pos);
+                    i.target = larp_net::EntityRef::Object(id);
+                    client.impact(i);
+                    println!("{} shot NPC object {id} at ({:.1}, {:.1}, {:.1})", stamp(), pos[0], pos[1], pos[2]);
+                }
             }
             if let Some((at, target)) = swing_lands
                 && Instant::now() >= at

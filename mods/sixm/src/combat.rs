@@ -139,7 +139,11 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
     };
     match *e {
         Event::Impact { from, ref impact } => {
-            // Impacts on our cars come with phase B; ours here is our ped.
+            // On one of our NPCs: its owner's job is ours.
+            if crate::npcs::apply(m, impact, puppets::ped_of(from)) {
+                return;
+            }
+            // Impacts on our cars come later; ours here is our ped.
             if !matches!(impact.target, EntityRef::Player(id) if view.id == Some(id)) {
                 return;
             }

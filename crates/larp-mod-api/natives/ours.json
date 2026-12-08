@@ -1,5 +1,5 @@
 {
- "_note": "Natives larp identified itself (headless IDA on the title + live calls). gen.py adds those the community database has no name for; an entry with \"refines\": true instead corrects a native the database names (its parameters, return and comment are ours: the layout this build really takes). Headings in this build are radians (0 north, counter-clockwise; facing (-sin h, cos h)). Model hashes are 64-bit (the title's model store at title+0x76D5CD0: a model's info +153 & 7 is its kind, 5 a vehicle, 6 a ped). Entity handles are 128-bit guids (two slots).",
+ "_note": "Natives larp identified itself (headless IDA on the title + live calls). gen.py adds those the community database has no name for; an entry with \"refines\": true instead corrects a native the database names (its parameters, return and comment are ours: the layout this build really takes). Headings in this build are radians (0 north, counter-clockwise; facing (-sin h, cos h)). Model hashes are 64-bit (the title's model store at title+0x76D5CD0: a model's info +153 & 7 is its kind, 5 a vehicle, 6 a ped). Entity handles are 128-bit guids (two slots). Entries with \"tested\": false are named and laid out from IDA alone (their doc says so): check them with mod call before relying on them.",
  "PED": [
   {
    "name": "CREATE_PED",
@@ -250,6 +250,72 @@
     }
    ],
    "comment": "title+0x4BD88B0. Takes amount off health exactly (20 took 20 off the player's 170); the source entity is credited (HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY sees it)."
+  },
+  {
+   "name": "GET_PED_NEARBY_PEDS",
+   "hash": "0x8173b594dc070a03",
+   "refines": true,
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "uint64_t*",
+     "name": "out_array"
+    },
+    {
+     "type": "int",
+     "name": "ignore_type"
+    }
+   ],
+   "comment": "title+0x4BCB640, worker title+0x4BEAD50. Live: sixm's npcs.rs uses it. Writes a script array's address to out_array: +8 the count (u32), +10h each entry's size (16), entries from +28h, each a ped's 16-byte guid. ignore_type is a ped type to leave out; -1 leaves none out."
+  },
+  {
+   "name": "IS_PED_SHOOTING",
+   "hash": "0x32f80e5ecb9e97d7",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "p0"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: true only on the frame of the shot: latch it every tick."
+  },
+  {
+   "name": "CLONE_PED",
+   "hash": "0xf6bf758c39719d5a",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "BOOL",
+     "name": "p1"
+    },
+    {
+     "type": "BOOL",
+     "name": "p2"
+    },
+    {
+     "type": "BOOL",
+     "name": "p3"
+    },
+    {
+     "type": "Any*",
+     "name": "p4"
+    },
+    {
+     "type": "int",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x4BC89C0, worker +0x4BEDF60. Live 2026-12-08: (player, false, true, true, 0, 0) makes a copy of the player with the same look, where they stand. Asynchronous like CREATE_PED (it returns a request object, not the ped): find it with GET_CLOSEST_PED."
   }
  ],
  "VEHICLE": [
@@ -341,6 +407,59 @@
     }
    ],
    "comment": "The guid of the nearest vehicle of model (0: any) within radius, zero if none; sixm passes flags 70."
+  },
+  {
+   "name": "_GET_VEHICLE_DOOR_ANGLE_RATIO",
+   "hash": "0x098a5d55219febd4",
+   "return_type": "float",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "int",
+     "name": "door"
+    }
+   ],
+   "comment": "title+0x4A86410, worker +0x4AAC040: reads the vehicle's door by index and returns its value clamped to 0..1. Sits where GET_VEHICLE_DOOR_ANGLE_RATIO would in the alphabetical block. Live 2026-12-08: 0 shut, 1 after SET_VEHICLE_DOOR_OPEN(veh, door, false, false)."
+  },
+  {
+   "name": "_GET_IS_VEHICLE_ENGINE_RUNNING",
+   "hash": "0xd33613cfe552cf8a",
+   "return_type": "BOOL",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    }
+   ],
+   "comment": "title+0x4A839C0. Live 2026-12-08: follows SET_VEHICLE_ENGINE_ON off and on."
+  },
+  {
+   "name": "SET_VEHICLE_ENGINE_ON",
+   "hash": "0x3465d18749b305eb",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "p0"
+    },
+    {
+     "type": "bool",
+     "name": "p1"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    }
+   ],
+   "refines": true,
+   "comment": "(vehicle, on, instantly, disableAutoStart). Live 2026-12-08: turning off needs disableAutoStart true, or a seated driver starts it again."
   }
  ],
  "OBJECT": [
@@ -609,6 +728,40 @@
     }
    ],
    "comment": "title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s (puppets.rs JUMP_HOLD)."
+  },
+  {
+   "name": "GET_IS_TASK_ACTIVE",
+   "hash": "0x3855beaa4f89fcce",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: works: a standing player has tasks 14, 16, 19, 267."
+  },
+  {
+   "name": "TASK_DUCK",
+   "hash": "0x679453dc5eb4a040",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: works: an NPC kneels for the given ms."
   }
  ],
  "WEAPON": [
@@ -624,6 +777,166 @@
     }
    ],
    "comment": "0x5595784F for the player: weapon hashes are 32-bit here."
+  },
+  {
+   "name": "_GIVE_WEAPON_TO_PED",
+   "hash": "0xcac8b3fe410db19e",
+   "tested": false,
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "uint32_t",
+     "name": "weapon"
+    },
+    {
+     "type": "int",
+     "name": "ammo"
+    },
+    {
+     "type": "Any",
+     "name": "p3"
+    },
+    {
+     "type": "int",
+     "name": "p4"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots: ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int. Live 2026-12-08: with GTA V's pistol hash (0x1B06D571) it returned 0x2837B0008 but HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead."
+  },
+  {
+   "name": "GET_CURRENT_PED_WEAPON",
+   "hash": "0x465fe2abc5781bb4",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: faults when the out pointer is null: pass a real one."
+  },
+  {
+   "name": "HAS_PED_GOT_WEAPON",
+   "hash": "0x770bd74372134fd0",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: works with (guid, hash, 0, false)."
+  },
+  {
+   "name": "SET_CURRENT_PED_WEAPON",
+   "hash": "0xab6883f352096d4d",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "p0"
+    },
+    {
+     "type": "int",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    },
+    {
+     "type": "int",
+     "name": "p4"
+    },
+    {
+     "type": "int",
+     "name": "p5"
+    },
+    {
+     "type": "int",
+     "name": "p6"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: works with (guid, hash, 1, 0, 0, 0, 0) for a weapon the ped carries."
+  },
+  {
+   "name": "_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR",
+   "hash": "0xf6b90b9a3b4f8493",
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "uint64_t",
+     "name": "d0"
+    },
+    {
+     "type": "uint64_t",
+     "name": "d1"
+    },
+    {
+     "type": "uint64_t",
+     "name": "weapon"
+    },
+    {
+     "type": "uint64_t",
+     "name": "ammoModeAndAmmo"
+    },
+    {
+     "type": "uint64_t",
+     "name": "d4"
+    },
+    {
+     "type": "uint64_t",
+     "name": "equipModeAndD11"
+    },
+    {
+     "type": "uint64_t",
+     "name": "p7"
+    },
+    {
+     "type": "int",
+     "name": "p8"
+    }
+   ],
+   "comment": "title+0x4A87F20, descriptor reader +0x192DA80. THE WORKING WAY TO ARM A PED. Live 2026-12-08: an NPC given the pistol had it (HAS_PED_GOT_WEAPON) and held it after SET_CURRENT_PED_WEAPON. The 48-byte descriptor as 32-bit fields: [4] weapon hash, [5] a collection hash instead, [6] ammo mode (1: [7] is the count), [7] ammo, [10] equip mode. Asynchronous. All fields but the weapon zero gives 119 of the 168 table weapons; asking for ammo fails for weapons that take none."
   }
  ],
  "NETWORK": [
@@ -659,6 +972,84 @@
     }
    ],
    "comment": "title+0x4C15360 -> title+0x4C1DAD0. Works in free roam (no network needed): brings the dead local player back at pos, heading in RADIANS. Slot 4 is not read; p5 picks flags 73 (true) or 77 (false). sixm: world::resurrect."
+  },
+  {
+   "name": "NETWORK_GET_ENTITY_IS_NETWORKED",
+   "hash": "0xb8623387387d86a6",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns false. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_HAS_CONTROL_OF_NETWORK_ID",
+   "hash": "0x1fdeae79b2c9f8f0",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns true. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_IS_HOST_OF_THIS_SCRIPT",
+   "hash": "0x19f9e54a7c32665e",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns true. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_REQUEST_CONTROL_OF_NETWORK_ID",
+   "hash": "0xd050042f598f4c99",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_UNREGISTER_NETWORKED_ENTITY",
+   "hash": "0x446fc7298c97197c",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES",
+   "hash": "0x77059c371fa17e57",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "_NETWORK_GET_PLAYER_OWNER_OF_NETWORK_ID",
+   "hash": "0xbc36a7c1593f878b",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_GET_PLAYER_FROM_GAMER_HANDLE",
+   "hash": "0xa5f5b6231a09763",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_GET_THIS_SCRIPT_IS_NETWORK_SCRIPT",
+   "hash": "0x9616aca1d6ef9966",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns false. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_CAN_BAIL",
+   "hash": "0x7b86339ea7f31bbc",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns false. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_CHECK_ACCESS_AND_ALERT_IF_FAIL",
+   "hash": "0x8b21e109d57eed56",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): returns false. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "NETWORK_HANDLE_FROM_FRIEND",
+   "hash": "0x281e882d2ba347e8",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
+  },
+  {
+   "name": "REMOVE_ALL_STICKY_BOMBS_FROM_ENTITY",
+   "hash": "0x47d536f28eaeca0b",
+   "refines": true,
+   "comment": "STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm replicates on its own (crates/larp-net)."
   }
  ],
  "MISC": [
@@ -698,6 +1089,51 @@
     }
    ],
    "comment": "title+0x3E920D0. joaat('rain') = 0x54A69840 (with true,true,true,0.0,false,false and _SET_WEATHER_TYPE_FROZEN(true)) gave rain at once; the game then reports 0x2F55E2BE from _GET_NEXT/_PREV_WEATHER_TYPE_HASH_NAME. Free roam started on 0x93874CE2 -> 0x2ADBAD80 (names unknown; not GTA V's)."
+  },
+  {
+   "name": "SHOOT_SINGLE_BULLET_BETWEEN_COORDS",
+   "hash": "0x389f90d37989ab34",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vector3",
+     "name": "p0"
+    },
+    {
+     "type": "Vector3",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "int",
+     "name": "p4"
+    },
+    {
+     "type": "Vector3",
+     "name": "p5"
+    },
+    {
+     "type": "int",
+     "name": "p6"
+    },
+    {
+     "type": "float",
+     "name": "p7"
+    },
+    {
+     "type": "int",
+     "name": "p8"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: WORKS once a ped holds the weapon (given with _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR): damage 30 took an NPC from 130 to 109, and a tracer shows. With no such ped about, the weapon is not loaded and nothing happens."
   }
  ],
  "CLOCK": [
@@ -730,6 +1166,833 @@
     }
    ],
    "comment": "title+0x3CD53C0. Holds: the minutes read the same 4 s later. sixm stops the clock and sets it to the server's every second."
+  }
+ ],
+ "GRAPHICS": [
+  {
+   "name": "_START_PARTICLE_FX_LOOPED_AT_COORD",
+   "hash": "0x98df1d7ac33cd18c",
+   "tested": false,
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16E50. Unnamed in the database; found through USE_PARTICLE_FX_ASSET's state (tools/natives/users.py). Starts a looped particle effect at a place and returns its handle. Slots: fx hash (i), pos (v), rot (v), scale (f), flip x/y/z (i i i), one unread slot, int. Call USE_PARTICLE_FX_ASSET first."
+  },
+  {
+   "name": "_START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE",
+   "hash": "0x4f8d9bfb6f7973b3",
+   "tested": false,
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "int",
+     "name": "bone"
+    },
+    {
+     "type": "Vector3",
+     "name": "offset"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16F00. Like the at-a-place looped starter, on an entity with a bone or index (i) after the entity. The entity is a guid (two slots)."
+  },
+  {
+   "name": "_START_PARTICLE_FX_LOOPED_ON_ENTITY",
+   "hash": "0x5841bd5608ddae5f",
+   "tested": false,
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "offset"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16FD0. Like the at-a-place looped starter, on an entity. The entity is a guid (two slots)."
+  },
+  {
+   "name": "_START_PARTICLE_FX_NON_LOOPED_AT_COORD",
+   "hash": "0xaef262dad70a4ba1",
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Vector3",
+     "name": "pos"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C178A0. Unnamed in the database; found through USE_PARTICLE_FX_ASSET's state (tools/natives/users.py). Starts a one-shot particle effect at a place (returns 0). Slots: fx hash (i), pos (v), rot (v), scale (f), flip x/y/z (i i i), one unread slot, int. Call USE_PARTICLE_FX_ASSET first."
+  },
+  {
+   "name": "_START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE",
+   "hash": "0x57ce79c1e5d77da6",
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "int",
+     "name": "bone"
+    },
+    {
+     "type": "Vector3",
+     "name": "offset"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C17950. Like the at-a-place one-shot starter, on an entity with a bone or index (i) after the entity. The entity is a guid (two slots)."
+  },
+  {
+   "name": "_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY",
+   "hash": "0xeccbf9dea3198df7",
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "fx_name"
+    },
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "offset"
+    },
+    {
+     "type": "Vector3",
+     "name": "rot"
+    },
+    {
+     "type": "float",
+     "name": "scale"
+    },
+    {
+     "type": "bool",
+     "name": "flip_x"
+    },
+    {
+     "type": "bool",
+     "name": "flip_y"
+    },
+    {
+     "type": "bool",
+     "name": "flip_z"
+    },
+    {
+     "type": "Any",
+     "name": "p8"
+    },
+    {
+     "type": "int",
+     "name": "p9"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C17A30. Like the at-a-place one-shot starter, on an entity. The entity is a guid (two slots)."
+  }
+ ],
+ "PERSCHAR": [
+  {
+   "name": "_CREATE_PERSISTENT_CHARACTER",
+   "hash": "0x9a7c26aeb0891c98",
+   "refines": true,
+   "tested": false,
+   "return_type": "Entity",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "character"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BC9120. Takes a 32-bit character id and returns a 16-byte persistent-character handle (two slots), not a ped: spawn it with _FORCE_SPAWN_PERSCHAR. Maybe how the story makes the other protagonist."
+  },
+  {
+   "name": "_FORCE_SPAWN_PERSCHAR",
+   "hash": "0x88668b8df3523c56",
+   "refines": true,
+   "tested": false,
+   "return_type": "Ped",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "perschar"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BCA310. Takes the 16-byte handle from _CREATE_PERSISTENT_CHARACTER (not a vector, as the database has it) and returns the character's ped (guid)."
+  },
+  {
+   "name": "_GET_PERSCHAR_OUTFIT",
+   "hash": "0x8213fcac2369aa2b",
+   "refines": true,
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "character"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BCDFE0. The character's outfit (a preset of its model)."
+  },
+  {
+   "name": "_SET_PERSCHAR_OUTFIT",
+   "hash": "0x12e2f421d207632d",
+   "refines": true,
+   "tested": false,
+   "return_type": "void",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "character"
+    },
+    {
+     "type": "int",
+     "name": "outfit"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BDAE40. Outfits are per-model presets: title+0xDDDF80(ped, outfit) checks that one exists for the ped's model."
+  }
+ ],
+ "INVENTORY": [
+  {
+   "name": "_INVENTORY_GET_INVENTORY_ID_FROM_PED",
+   "hash": "0x5c09919cec2dcb5d",
+   "refines": true,
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A2D0. The ped's inventory id, used by the other INVENTORY natives. In memory a look is this inventory: title+0x50AB0D0(ped handle) gives the inventory object, its item set for the character is *(inv + 112 + 8*slot) (slot = BYTE4 of *(title+0xA945280), 4 for the save's player); set +8 the item pointers, +16 u16 count; item +64 u32 category hash, +56 -> +8 u32 item hash, +68 bit 0 equipped. That read path was checked live (63 items, 9 equipped); tools/natives/probe_items.py reads it. Live 2026-12-08: 0xC0000003 for the save's player."
+  },
+  {
+   "name": "INVENTORY_GET_INVENTORY_ITEM",
+   "hash": "0x3b546f7668ff1710",
+   "refines": true,
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "int",
+     "name": "inventory"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "Any",
+     "name": "p2"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A4B0. Slots i q q (the database lists a fourth that is not read). Called by the scripts at load."
+  },
+  {
+   "name": "_INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT",
+   "hash": "0x4da0a53541feda8e",
+   "refines": true,
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "int",
+     "name": "inventory"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "slot"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    },
+    {
+     "type": "Any",
+     "name": "out"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A130. Slots i q i i q; the slot is likely a clothing category hash (as the item's +64)."
+  },
+  {
+   "name": "INVENTORY_GET_GUID_FROM_ITEMID",
+   "hash": "0xe7a37576779202c1",
+   "refines": true,
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "int",
+     "name": "inventory"
+    },
+    {
+     "type": "Any",
+     "name": "p1"
+    },
+    {
+     "type": "int",
+     "name": "item"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    },
+    {
+     "type": "Any",
+     "name": "out"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A200. Slots i q i i q: an item hash to the item's guid."
+  },
+  {
+   "name": "_INVENTORY_EQUIP_ITEM_WITH_GUID",
+   "hash": "0x7ad89f2f8cbcee1d",
+   "refines": true,
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "int",
+     "name": "inventory"
+    },
+    {
+     "type": "Any",
+     "name": "guid"
+    },
+    {
+     "type": "bool",
+     "name": "equip"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i i. The likeliest native to put a player's look on a ped: the item's guid (from INVENTORY_GET_GUID_FROM_ITEMID) by pointer."
+  }
+ ],
+ "ITEMDATABASE": [
+  {
+   "name": "_ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY",
+   "hash": "0xa88bd51a7a9006d3",
+   "refines": true,
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "int",
+     "name": "p0"
+    },
+    {
+     "type": "int",
+     "name": "item"
+    },
+    {
+     "type": "int",
+     "name": "category"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    }
+   ],
+   "comment": "Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8C930. Slots i i i i: whether an item goes in a clothing category (1472235420 is the whole-outfit slot)."
+  }
+ ],
+ "DECORATOR": [
+  {
+   "name": "DECOR_REGISTER",
+   "refines": true,
+   "return_type": "void",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "int",
+     "name": "type"
+    }
+   ],
+   "comment": "title+0x3CDA690 -> title+0x3CDA920: _DECOR_REGISTER_NETWORKED(name, type, true), so every decorator is registered as networked (the flag is kept but this build has no network to act on it). The name is a 32-bit hash (joaat), not a string. Types 2 bool and 3 int checked; 1 to 7 all register. Does nothing while the registry is locked (the story locks it): call _DECOR_UNLOCK_REGISTRATION first. Live 2026-12-08 on the player.",
+   "hash": "0xb1c3c94cf4dac29b"
+  },
+  {
+   "name": "_DECOR_REGISTER_NETWORKED",
+   "refines": true,
+   "return_type": "void",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "int",
+     "name": "type"
+    },
+    {
+     "type": "bool",
+     "name": "networked"
+    }
+   ],
+   "comment": "title+0x3CDA630 -> title+0x3CDA930 -> title+0x267EFD0 on the registry at *(title+0x92DF768), unless the lock byte title+0x92DF760 is set. The third argument is the networked (replicated) flag; DECOR_REGISTER passes true.",
+   "hash": "0x7748093dba78c8b0"
+  },
+  {
+   "name": "DECOR_IS_REGISTERED_AS_TYPE",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "int",
+     "name": "type"
+    }
+   ],
+   "comment": "title+0x3CDA590. True once DECOR_REGISTER took (false while the registry was locked). Live 2026-12-08 on the player.",
+   "hash": "0x3f960d8d8dcaad87"
+  },
+  {
+   "name": "DECOR_SET_INT",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "int",
+     "name": "value"
+    }
+   ],
+   "comment": "title+0x3CDA220. The decorator data is an extension on the entity (looked up by type id *(title+0x9DC6254) under the entity's lock). 4242 set on the player read back with DECOR_GET_INT. Live 2026-12-08 on the player.",
+   "hash": "0xad59f6f01770b280"
+  },
+  {
+   "name": "DECOR_GET_INT",
+   "refines": true,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA430. Live 2026-12-08 on the player.",
+   "hash": "0x889d0264bb249d8d"
+  },
+  {
+   "name": "DECOR_SET_BOOL",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "bool",
+     "name": "value"
+    }
+   ],
+   "comment": "title+0x3CDA1B0. Round trip with DECOR_GET_BOOL on a type-2 decorator. Live 2026-12-08 on the player.",
+   "hash": "0x64e3c88d01d91b9f"
+  },
+  {
+   "name": "DECOR_GET_BOOL",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA3D0. Live 2026-12-08 on the player.",
+   "hash": "0x8e544e68210c0e4f"
+  },
+  {
+   "name": "DECOR_EXIST_ON",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA370. True after a set, false after DECOR_REMOVE. Live 2026-12-08 on the player.",
+   "hash": "0xcb9b2320262e3240"
+  },
+  {
+   "name": "DECOR_REMOVE",
+   "refines": true,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA720. Live 2026-12-08 on the player.",
+   "hash": "0x85f775e2d4580a78"
+  },
+  {
+   "name": "DECOR_SET_STRING",
+   "refines": true,
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "uint32_t",
+     "name": "value_hash"
+    }
+   ],
+   "comment": "title+0x3CDA300. Takes a 32-bit value (a string's hash, as GTA V stores string decorators), not a string. Returned true on a type-2 name but _DECOR_GET_STRING read 0: the right type number is not known yet.",
+   "hash": "0x850203f98e3e5c"
+  },
+  {
+   "name": "_DECOR_LOCK_REGISTRATION",
+   "hash": "0x973e4d2e393ff19e",
+   "return_type": "void",
+   "params": [],
+   "comment": "title+0x3CDA5F0 -> title+0x3CDA950: sets the registry lock byte title+0x92DF760. After it DECOR_REGISTER does nothing. Live 2026-12-08 on the player."
+  },
+  {
+   "name": "_DECOR_UNLOCK_REGISTRATION",
+   "hash": "0xb6d82eb7fc834996",
+   "return_type": "void",
+   "params": [],
+   "comment": "title+0x3CDA6E0 -> title+0x3CDA910: clears the registry lock. The story leaves the registry locked in free roam: a mod must call this before DECOR_REGISTER, then may lock it again. Live 2026-12-08 on the player."
+  },
+  {
+   "name": "_DECOR_SET_UINT64",
+   "hash": "0xc7e1919b2766ae15",
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "uint64_t",
+     "name": "value"
+    }
+   ],
+   "comment": "title+0x3CDA290 -> title+0x3CDAD00, between DECOR_SET_INT and DECOR_SET_STRING. Slots v i q: a 64-bit value. Live: returns true and DECOR_EXIST_ON becomes true for any registered type, but _DECOR_GET_UINT64 read 0 (type number unknown)."
+  },
+  {
+   "name": "_DECOR_GET_UINT64",
+   "hash": "0x6b9d823f6721fbb8",
+   "tested": false,
+   "return_type": "Any",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA490 -> title+0x3CDAA40 (reads with title+0x5CBFD30 into a 64-bit value), after DECOR_GET_INT."
+  },
+  {
+   "name": "_DECOR_GET_STRING",
+   "hash": "0x3b4dc664b99d2889",
+   "tested": false,
+   "return_type": "int",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    }
+   ],
+   "comment": "title+0x3CDA4F0 -> title+0x3CDA9C0 (reads a 32-bit value with title+0x267EA20): the value DECOR_SET_STRING stores, likely."
+  },
+  {
+   "name": "_DECOR_IS_STRING_EQUAL",
+   "hash": "0xd7b73299bfa908e6",
+   "tested": false,
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "uint32_t",
+     "name": "name"
+    },
+    {
+     "type": "uint32_t",
+     "name": "value_hash"
+    }
+   ],
+   "comment": "title+0x3CDA7D0 -> title+0x3CDA840: reads like _DECOR_GET_STRING and compares with the third argument."
+  }
+ ],
+ "CAMERA": [
+  {
+   "name": "GET_FINAL_RENDERED_CAM_COORD",
+   "hash": "0x13d4be90acad1fda",
+   "return_type": "Vector3",
+   "params": [],
+   "refines": true,
+   "comment": "Live 2026-12-08: works."
+  },
+  {
+   "name": "GET_FINAL_RENDERED_CAM_ROT",
+   "hash": "0x7a22d9359fd97a42",
+   "return_type": "Vector3",
+   "params": [
+    {
+     "type": "int",
+     "name": "p0"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: rotation is in radians (x pitch, z heading; forward = (-sin z, cos z))."
+  }
+ ],
+ "PLAYER": [
+  {
+   "name": "IS_PLAYER_FREE_AIMING",
+   "hash": "0xb41e31626c906982",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "bool",
+     "name": "p0"
+    }
+   ],
+   "refines": true,
+   "comment": "Live 2026-12-08: works: true while the aim trigger is held."
   }
  ]
 }

@@ -100,7 +100,25 @@ reaction, stagger, knockdown). The result reaches everyone in our state.
   owner through the game's damage event; no steering while a reaction or a
   ragdoll plays. Checked in the game against bots. Shoves without damage and
   cars against cars come after, from the game's own collision events.
-- **C, the world**: NPCs and props as entities. The server gives each area's
-  population to one player (the first there), whose game spawns and runs it
-  as usual; everyone else's game has its own population off there and shows
-  clones of the owner's. Ownership moves with players.
+- **C, the world** (protocol 9, `npcs.rs`): NPCs as entities.
+  - **Who runs the people:** players within 120 m of each other form a
+    group; its earliest player (lowest id) leads. One who walks more than
+    180 m from their leader leads their own again
+    (`server::populations`, `ServerMsg::Population`).
+  - **The leader** shares the people near it (within 90 m, at most 40, not
+    in a vehicle, not a mission's): each becomes an `ObjectKind::Ped` object
+    with a tag (`ClientMsg::Share`; the leader's game already has the ped, so
+    it makes none). Their state goes out ten times a second. An NPC that dies
+    (shared for 20 s more), gets into a vehicle or ends up 150 m off is let go.
+  - **A follower** turns its own population off (density 0 every frame, its
+    own people near the player deleted) and shows clones of the leader's.
+    They are puppets by object id: steered along the states, fought like
+    anyone, their hits sent as impacts on the object.
+  - **The leader's game** applies those impacts to the real NPC through
+    `APPLY_DAMAGE_TO_PED`, the attacker's puppet as the source, so the NPC
+    reacts as it would to anyone (flees, fights back, falls), and everyone
+    sees that.
+  - **Ownership:** an NPC whose owner leaves goes to a player within 100 m.
+    That player's clone becomes the real ped (events unblocked, set to
+    wander). An NPC 200 m from its owner is removed.
+  - **Not yet:** traffic (cars with drivers), and people in vehicles.

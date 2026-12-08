@@ -23,6 +23,7 @@ mod browse;
 mod combat;
 mod console;
 mod net;
+mod npcs;
 mod objects;
 mod puppets;
 mod resources;
@@ -89,7 +90,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
 const HELP: &str = "sixm: connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-share [model] [ahead m] (a shared car) | objects | drop <id> | fights | spawnpoint [clear]";
+share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
 
 const MODEL_WAIT: Duration = Duration::from_secs(15);
 /// How long a made spawn is looked for.
@@ -197,7 +198,7 @@ fn found(m: &Mod, d: &Made) -> Option<Guid> {
         Kind::Ped => world::closest_ped(m, d.at, FIND_RADIUS)?,
         Kind::Vehicle => world::closest_vehicle(m, d.at, FIND_RADIUS, d.model)?,
     };
-    let ours = is_ours(g) || puppets::is_puppet(g) || objects::is_object(g);
+    let ours = is_ours(g) || puppets::is_puppet(g) || objects::is_object(g) || npcs::is_shared(g);
     let new = Some(g) != d.before && Some(g) != game::player_ped(m) && !ours;
     (new && world::model_of(m, g) == Some(d.model)).then_some(g)
 }
@@ -292,6 +293,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             net::with_client(|c| objects::spawn_car(m, c, model, ahead)).unwrap_or_else(|| Err("not connected".into()))
         }
         "objects" => Ok(objects::report(net::view().as_ref())),
+        "npcs" => Ok(npcs::report(net::view().as_ref())),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
             net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;
@@ -322,6 +324,16 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             let model = model_arg(m, w.next(), player_model())?;
             let ahead = w.next().map_or(Ok(3.0), |a| num(Some(a), "distance"))?;
             Ok(queue(m, Kind::Ped, model, ahead, None))
+        }
+        "clone" => {
+            let player = game::player_ped(m).ok_or("no player")?;
+            let (at, heading) = world::ahead_of(m, player, 0.0).ok_or("no player position")?;
+            let before = world::closest_ped(m, at, FIND_RADIUS);
+            if !world::request_clone(m, player) {
+                return Err("the clone native was not called".into());
+            }
+            state().made.push(Made { kind: Kind::Ped, model: player_model(), at, heading, walk_to: None, before, asked: Instant::now() });
+            Ok("cloning the player".into())
         }
         "walker" => {
             let ahead = w.next().map_or(Ok(3.0), |a| num(Some(a), "distance"))?;

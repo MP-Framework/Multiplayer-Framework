@@ -505,4 +505,29 @@ mod tests {
     fn id_bytes(id: &Identity) -> Vec<u8> {
         id.pkcs8().to_vec()
     }
+
+    /// Who runs whose population: the earliest player of a group near each
+    /// other; one who walks off far enough runs their own; a leader is kept
+    /// within the wider leave range.
+    #[test]
+    fn populations_group_and_split() {
+        use std::collections::BTreeMap;
+        use server::populations;
+        let none = BTreeMap::new();
+        let p = populations(&[(1, [0.0, 0.0, 0.0]), (2, [50.0, 0.0, 0.0]), (3, [1000.0, 0.0, 0.0])], &none);
+        assert_eq!(p[&1], None);
+        assert_eq!(p[&2], Some(1));
+        assert_eq!(p[&3], None);
+        // 150 m: too far to join, near enough to stay.
+        let fresh = populations(&[(1, [0.0, 0.0, 0.0]), (2, [150.0, 0.0, 0.0])], &none);
+        assert_eq!(fresh[&2], None);
+        let kept = populations(&[(1, [0.0, 0.0, 0.0]), (2, [150.0, 0.0, 0.0])], &p);
+        assert_eq!(kept[&2], Some(1));
+        let left = populations(&[(1, [0.0, 0.0, 0.0]), (2, [200.0, 0.0, 0.0])], &p);
+        assert_eq!(left[&2], None);
+        // The leader gone: the next earliest leads.
+        let after = populations(&[(2, [50.0, 0.0, 0.0]), (4, [60.0, 0.0, 0.0])], &p);
+        assert_eq!(after[&2], None);
+        assert_eq!(after[&4], Some(2));
+    }
 }

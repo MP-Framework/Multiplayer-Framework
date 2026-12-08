@@ -27,13 +27,18 @@
 //! own reaction). The puppet's local reaction plays for [`IMPACT_HOLD`] (not
 //! steered); it is not steered either while its player's state says
 //! [`flags::RAGDOLL`].
+//!
+//! Phase C: clones of shared NPCs ([`larp_net::ObjectKind::Ped`] objects of
+//! another game's, see [`crate::npcs`]) are puppets too, by object id
+//! ([`tick_npcs`]): steered along their owner's states, fought as anyone,
+//! their hits passed on as impacts on the object.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod, Vector3, game};
-use larp_net::{Impact, ImpactKind, PlayerState, View, flags};
+use larp_net::{EntityRef, Impact, ImpactKind, ObjectKind, PlayerState, View, flags};
 
 use crate::world;
 
@@ -74,6 +79,12 @@ const IMPACT_HOLD: Duration = Duration::from_millis(1200);
 const REACT_RANGE: f32 = 8.0;
 /// Farther than this (m) from a puppet, damage we did it was a shot.
 const MELEE_RANGE: f32 = 6.0;
+/// The least time between two shots shown for a puppet that is firing.
+const SHOT_EVERY: Duration = Duration::from_millis(150);
+/// The least time between two tries at giving a puppet its weapon.
+const ARM_EVERY: Duration = Duration::from_secs(1);
+/// How long one crouch task lasts; given again while its player stays down.
+const DUCK_FOR: Duration = Duration::from_millis(2000);
 
 /// An entity of a puppet's, from asked to there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -104,7 +115,13 @@ struct Puppet {
     tasked: Option<(Instant, f32, f32)>,
     health: i16,
     weapon: u64,
+    /// When its weapon was last asked for.
+    armed_at: Option<Instant>,
     seated_check: Option<Instant>,
+    /// The doors last set on its vehicle.
+    doors: u8,
+    /// The engine state last set on its vehicle.
+    engine: Option<bool>,
     /// What the last steer did, for `mod sixm puppets`.
     doing: &'static str,
     /// The error (m) between the puppet and where it should be, last tick.
@@ -123,6 +140,9 @@ struct Puppet {
     jumped_at: Option<Instant>,
     /// Jumps since the last report.
     jumps: u32,
+    /// When its last shot was shown, and its last crouch task given.
+    shot_at: Option<Instant>,
+    ducked_at: Option<Instant>,
     /// The vehicle it rides in as a passenger: another puppet's.
     riding: Option<Guid>,
     /// Whether its health was raised to the buffer; whether it was killed
@@ -180,16 +200,18 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, vehicle: Slot::None, tasked: None, health: 0, weapon: 0, seated_check: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
+        Puppet { ped: Slot::None, vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
     }
 }
 
 struct Puppets {
     on: bool,
     by_player: BTreeMap<u32, Puppet>,
+    /// Clones of other games' NPCs, by object id.
+    by_object: BTreeMap<u32, Puppet>,
 }
 
-static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { on: true, by_player: BTreeMap::new() });
+static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
 
 fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
     PUPPETS.lock().unwrap_or_else(|e| e.into_inner())
@@ -266,9 +288,16 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
     }
 }
 
-/// Whether `g` is a puppet's ped or vehicle.
+/// Whether `g` is a puppet's ped or vehicle (an NPC clone's too).
 pub fn is_puppet(g: Guid) -> bool {
-    puppets().by_player.values().any(|p| p.ped.guid() == Some(g) || p.vehicle.guid() == Some(g))
+    let p = puppets();
+    p.by_player.values().chain(p.by_object.values()).any(|p| p.ped.guid() == Some(g) || p.vehicle.guid() == Some(g))
+}
+
+/// NPC object `id`'s clone here, taken out of the puppets and left standing:
+/// the object became ours, so its clone is now the real one.
+pub fn take_npc(id: u32) -> Option<Guid> {
+    puppets().by_object.remove(&id).and_then(|p| p.ped.guid())
 }
 
 pub fn set_on(m: &Mod, on: bool) {
@@ -280,7 +309,12 @@ pub fn set_on(m: &Mod, on: bool) {
 
 /// Deletes every puppet.
 pub fn clear(m: &Mod) {
-    let all: Vec<Puppet> = std::mem::take(&mut puppets().by_player).into_values().collect();
+    let all: Vec<Puppet> = {
+        let mut p = puppets();
+        let mut all: Vec<Puppet> = std::mem::take(&mut p.by_player).into_values().collect();
+        all.extend(std::mem::take(&mut p.by_object).into_values());
+        all
+    };
     for p in all {
         remove(m, &p);
     }
@@ -375,11 +409,47 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         hosts.extend(shared.iter().map(|&(player, vehicle, model)| Host { player, vehicle, model, shared: true }));
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
-        step(m, &mut p, &s, model, &hosts, *id);
+        step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id));
         if let Some(i) = p.impact.take() {
             hits.push(i);
         }
         puppets().by_player.insert(*id, p);
+    }
+    hits
+}
+
+/// Clones of other games' NPCs: made, steered and removed to match `view`'s
+/// [`ObjectKind::Ped`] objects not ours. Gives back the impacts the player
+/// gave them, for their owners.
+pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
+    let mut hits = Vec::new();
+    if !puppets().on || !world::screen_faded_in(m) {
+        return hits;
+    }
+    let me = view.id;
+    let theirs = |id: &u32| view.objects.get(id).is_some_and(|o| o.kind == ObjectKind::Ped && Some(o.owner) != me);
+    let gone: Vec<Puppet> = {
+        let mut p = puppets();
+        let ids: Vec<u32> = p.by_object.keys().copied().filter(|id| !theirs(id)).collect();
+        ids.iter().filter_map(|id| p.by_object.remove(id)).collect()
+    };
+    for p in &gone {
+        remove(m, p);
+    }
+    let now = Instant::now();
+    for (id, o) in &view.objects {
+        if !theirs(id) {
+            continue;
+        }
+        // Not made before its first state (where it is now, how it stands).
+        let Some(s) = view.object_history.get(id).and_then(|h| sample(h, now)) else { continue };
+        let model = if world::model_valid(m, o.model) { o.model } else { continue };
+        let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id));
+        if let Some(i) = p.impact.take() {
+            hits.push(i);
+        }
+        puppets().by_object.insert(*id, p);
     }
     hits
 }
@@ -393,7 +463,7 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
 /// hurt: staggers, knock-downs, takedowns. What we take off it goes to its
 /// player as an impact, and the puppet is put back to its player's health,
 /// which the player's state then lowers.
-fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
+fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool {
     let want = i32::from(s.health).max(1);
     if s.flags & flags::DEAD != 0 {
         if !p.dead {
@@ -453,7 +523,9 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
     }
     let Some(base) = p.base else {
         world::make_fightable(m, ped);
-        let max = game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(want);
+        // A player's puppet has our player's max (the same kind of
+        // character); an NPC its own health, as its owner's game has it.
+        let max = if npc { want } else { game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(want) };
         world::set_max_health(m, ped, max);
         world::set_health(m, ped, want);
         world::clear_damage(m, ped);
@@ -484,7 +556,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) -> bool {
 }
 
 /// Moves `slot` on toward having an entity of `model` near `at`.
-pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at: Vector3, heading: f32) {
+pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at: Vector3, heading: f32, driver: Option<Guid>) {
     let closest = |m: &Mod, at: Vector3| if vehicle { world::closest_vehicle(m, at, FIND_RADIUS, model) } else { world::closest_ped(m, at, FIND_RADIUS) };
     match *slot {
         Slot::Have { guid, model: had } => {
@@ -501,7 +573,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
             }
             // A vehicle is not made on top of someone: it waits until the
             // spot is clear.
-            if vehicle && someone_at(m, at, 3.0, None) {
+            if vehicle && someone_at(m, at, 3.0, driver) {
                 return;
             }
             let before = closest(m, at);
@@ -543,10 +615,13 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
     }
 }
 
-fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], player: u32) {
+fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], player: u32, entity: EntityRef) {
     let target = v3(s.pos);
     let in_vehicle = s.flags & flags::IN_VEHICLE != 0 && s.vehicle != 0;
-    drive_slot(m, &mut p.ped, false, model, target, s.heading);
+    if p.ped.guid().is_none() {
+        p.weapon = 0;
+    }
+    drive_slot(m, &mut p.ped, false, model, target, s.heading, None);
     let Some(ped) = p.ped.guid() else {
         p.doing = "spawning";
         return;
@@ -554,14 +629,16 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
     p.health = s.health;
-    if !fight(m, p, ped, s) {
+    if !fight(m, p, ped, s, matches!(entity, EntityRef::Object(_))) {
         return;
     }
-    if s.weapon != p.weapon {
-        world::set_weapon(m, ped, s.weapon);
-        p.weapon = s.weapon;
+    if s.weapon != p.weapon && p.armed_at.is_none_or(|at| at.elapsed() >= ARM_EVERY) {
+        p.armed_at = Some(Instant::now());
+        if world::set_weapon(m, ped, s.weapon) {
+            p.weapon = s.weapon;
+        }
     }
-    struck(m, p, ped, player);
+    struck(m, p, ped, entity);
     // A passenger rides in any puppet's or shared vehicle of its model
     // nearby; a driver only in a shared object it owns (it steers that).
     let passenger = in_vehicle && s.seat >= 0;
@@ -591,7 +668,11 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     if in_vehicle {
         // The driver, or a passenger whose driver has no puppet vehicle
         // here: it drives a copy of its own.
-        drive_slot(m, &mut p.vehicle, true, s.vehicle, target, s.heading);
+        if p.vehicle.guid().is_none() {
+            p.doors = 0;
+            p.engine = None;
+        }
+        drive_slot(m, &mut p.vehicle, true, s.vehicle, target, s.heading, Some(ped));
         let Some(veh) = p.vehicle.guid() else {
             p.doing = "vehicle spawning";
             return;
@@ -624,6 +705,22 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.vehicle = Slot::None;
         p.tasked = None;
     }
+    if s.flags & flags::SHOOTING != 0 && s.aim != [0.0; 3] && p.shot_at.is_none_or(|at| at.elapsed() >= SHOT_EVERY) {
+        p.shot_at = Some(Instant::now());
+        world::shoot(m, ped, v3(s.aim), s.weapon);
+    }
+    // Crouching only while standing: a crouch task would end a walk.
+    let still = s.flags & (flags::WALKING | flags::RUNNING | flags::SPRINTING) == 0;
+    if s.flags & flags::CROUCHING != 0 && still {
+        if p.ducked_at.is_none_or(|at| at.elapsed() >= DUCK_FOR) {
+            p.ducked_at = Some(Instant::now());
+            world::duck(m, ped, DUCK_FOR.as_millis() as i32 + 250);
+        }
+        p.doing = "crouched";
+        p.tasked = None;
+        return;
+    }
+    p.ducked_at = None;
     steer_on_foot(m, p, ped, s);
 }
 
@@ -765,6 +862,18 @@ fn someone_ahead(m: &Mod, v: Vector3, at: Vector3, driver: Option<Guid>) -> bool
 }
 
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
+    for door in 0..world::DOORS {
+        if (p.doors ^ s.doors) & 1 << door != 0 {
+            world::set_door(m, veh, door, s.doors & 1 << door != 0);
+        }
+    }
+    p.doors = s.doors;
+    // A moving car runs, whatever the sender says.
+    let engine = s.flags & flags::ENGINE != 0 || s.speed > 1.0;
+    if p.engine != Some(engine) {
+        world::set_engine(m, veh, engine);
+        p.engine = Some(engine);
+    }
     let Some(at) = game::coords(m, veh) else { return };
     let target = v3(s.pos);
     let error = at.distance(target);
@@ -827,7 +936,12 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
 /// One line per puppet, for `mod sixm puppets`.
 pub fn report(view: &View) -> String {
     let mut p = puppets();
-    let mut lines = vec![format!("puppets {} ({} players with a state)", if p.on { "on" } else { "off" }, view.history.len())];
+    let mut lines = vec![format!(
+        "puppets {} ({} players with a state); {} NPC clones",
+        if p.on { "on" } else { "off" },
+        view.history.len(),
+        p.by_object.len()
+    )];
     for (id, q) in p.by_player.iter_mut() {
         let name = view.players.get(id).map_or("?", |i| i.name.as_str());
         let ped = q.ped.guid().map_or(format!("{:?}", q.ped).chars().take(40).collect(), |g| g.to_string());
@@ -846,7 +960,7 @@ pub fn report(view: &View) -> String {
 /// The hit the game gave puppet `ped` (of player `player`) this tick, as
 /// [`fight`] counted it: an impact for its player, with our weapon and the
 /// bone the game says it hit.
-fn struck(m: &Mod, p: &mut Puppet, ped: Guid, player: u32) {
+fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
     let damage = std::mem::take(&mut p.hurt);
     let by_vehicle = std::mem::take(&mut p.hurt_by_vehicle);
     if damage <= 0 {
@@ -861,7 +975,8 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, player: u32) {
     } else {
         ImpactKind::Melee
     };
-    let mut impact = Impact::hit(player, kind, damage, if by_vehicle { 0 } else { world::weapon(m, me) }, [at.x, at.y, at.z]);
+    let mut impact = Impact::hit(0, kind, damage, if by_vehicle { 0 } else { world::weapon(m, me) }, [at.x, at.y, at.z]);
+    impact.target = target;
     impact.bone = world::last_damage_bone(m, ped).unwrap_or(-1);
     p.impact = Some(impact);
     p.struck_at = Some(Instant::now());

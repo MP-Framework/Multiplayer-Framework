@@ -16,6 +16,7 @@
 //! the same connection: fights and the world ([`crate::combat`]) and shared
 //! objects ([`crate::objects`]).
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -24,7 +25,7 @@ use std::io::Write;
 use larp_mod_api::{Mod, game};
 use larp_net::{Client, Event, Identity, PlayerState, flags};
 
-use crate::{combat, console, objects, puppets, resources, world};
+use crate::{combat, console, npcs, objects, puppets, resources, world};
 
 struct Net {
     client: Option<Client>,
@@ -50,6 +51,11 @@ fn net() -> std::sync::MutexGuard<'static, Net> {
 }
 
 const SEND_EVERY: Duration = Duration::from_millis(50);
+/// A shot seen on some tick since the last state went: states go less often
+/// than ticks, and the game says "shooting" only on the shot's own frame.
+static SHOT: AtomicBool = AtomicBool::new(false);
+/// Shots seen, for the log.
+static SHOTS: AtomicU32 = AtomicU32::new(0);
 /// Waits between tries after a dropped connection: doubling from the first
 /// to the last.
 const RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -143,6 +149,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     puppets::clear(m);
     objects::clear(m);
+    npcs::clear();
     combat::reset();
     combat::disconnected(m);
     was
@@ -197,6 +204,10 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             s.seat = world::seat_of(m, player, v).unwrap_or(-1);
             if s.seat == -1 {
                 s.flags |= flags::DRIVER;
+                s.doors = world::open_doors(m, v);
+                if world::engine_running(m, v) {
+                    s.flags |= flags::ENGINE;
+                }
             }
             if let Some(r) = world::rotation(m, v) {
                 (s.pitch, s.roll) = (r.x, r.y);
@@ -211,6 +222,9 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             if world::is_jumping(m, player) {
                 s.flags |= flags::JUMPING;
             }
+            let (weapon_bits, aim) = world::aim_state(m, player, SHOT.swap(false, Ordering::Relaxed));
+            s.flags |= weapon_bits;
+            s.aim = aim;
             if world::is_crouching(m, player) {
                 s.flags |= flags::CROUCHING;
             }
@@ -304,6 +318,13 @@ pub fn tick(m: &Mod) {
         n.retry = None;
     }
     let connected = n.client.as_ref().is_some_and(|c| c.view().id.is_some());
+    if connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p)) {
+        SHOT.store(true, Ordering::Relaxed);
+        let n = SHOTS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 10 || n % 50 == 0 {
+            m.log(&format!("net: our shot ({n} seen)"));
+        }
+    }
     let due = n.last_state.is_none_or(|at| at.elapsed() >= SEND_EVERY);
     if due && (connected || n.record.is_some()) {
         let start = *n.start.get_or_insert_with(Instant::now);
@@ -345,11 +366,13 @@ pub fn tick(m: &Mod) {
     let view = client.view();
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
-    let hits = puppets::tick(m, &view, local, &shared);
+    let mut hits = puppets::tick(m, &view, local, &shared);
     if view.id.is_some() {
+        hits.extend(puppets::tick_npcs(m, &view));
         combat::hits_given(client, &hits);
         combat::tick(m, client, &view);
         objects::tick(m, client, &view);
+        npcs::tick(m, client, &view);
     }
 }
 

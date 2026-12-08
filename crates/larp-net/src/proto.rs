@@ -8,10 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The protocol's version; a server refuses clients of another.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 11;
 /// This version's ALPN; the handshake offers the older ones too (`tls`), so
 /// a mismatch is refused with a reason, not a failed handshake.
-pub const ALPN: &[u8] = b"sixm/8";
+pub const ALPN: &[u8] = b"sixm/9";
 /// The port a server takes unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30_120;
 /// The longest reliable message accepted (a resource's bundle is the
@@ -138,6 +138,9 @@ impl World {
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Vehicle,
+    /// A person or animal of the world (an NPC): one game runs it, the
+    /// others show a clone (`REPLICATION.md`, phase C).
+    Ped,
 }
 
 /// An entity of someone's (see `mods/sixm/REPLICATION.md`): a player's ped
@@ -222,6 +225,10 @@ pub struct NetObject {
     pub pos: [f32; 3],
     /// Degrees.
     pub heading: f32,
+    /// Not 0: the owner's game had the entity already ([`ClientMsg::Share`]
+    /// with this tag), so it makes none; the others make a clone.
+    #[serde(default)]
+    pub tag: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -255,6 +262,10 @@ pub enum ClientMsg {
     Respawned,
     /// Make a shared object here, ours.
     Spawn { kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32 },
+    /// Share an entity our game has already (an NPC of ours): it becomes a
+    /// shared object, ours, whose [`NetObject::tag`] is `tag` (ours to
+    /// pick, to know it when it comes back).
+    Share { kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32, tag: u32 },
     /// Hand object `object` to us (we are at it, say in its driver's seat).
     Take { object: u32 },
     /// Our object goes, for everyone.
@@ -309,6 +320,10 @@ pub enum ServerMsg {
     /// An object, new or with a new owner.
     Object { object: NetObject },
     Removed { object: u32 },
+    /// Whose game runs the people around you: `leader` (you hide your own
+    /// and show clones of theirs), or yours when `None`, with `followers`
+    /// players near you showing clones of yours. Sent when it changes.
+    Population { leader: Option<u32>, followers: u32 },
 }
 
 /// A player's state as sent 20 times a second.
@@ -342,6 +357,11 @@ pub struct PlayerState {
     pub roll: f32,
     /// The seat in the vehicle: -1 the driver's, 0 and up passengers'; [`NO_SEAT`] on foot.
     pub seat: i8,
+    /// Where the player aims, in the world, while [`flags::AIMING`] or
+    /// [`flags::SHOOTING`] is on; else zero.
+    pub aim: [f32; 3],
+    /// The vehicle's open doors, a bit each (door 0 is bit 0); the driver's to send.
+    pub doors: u8,
 }
 
 /// [`PlayerState::seat`] on foot.
@@ -364,6 +384,8 @@ impl Default for PlayerState {
             pitch: 0.0,
             roll: 0.0,
             seat: NO_SEAT,
+            aim: [0.0; 3],
+            doors: 0,
         }
     }
 }
@@ -384,6 +406,14 @@ pub mod flags {
     pub const DEAD: u16 = 128;
     /// Ragdolled (knocked over, falling, thrown): clones are left to physics.
     pub const RAGDOLL: u16 = 256;
+    /// Aiming a weapon at [`super::PlayerState::aim`].
+    pub const AIMING: u16 = 512;
+    /// Firing (at [`super::PlayerState::aim`]).
+    pub const SHOOTING: u16 = 1024;
+    /// Reloading (a receiver starts a reload when this turns on).
+    pub const RELOADING: u16 = 2048;
+    /// The vehicle's engine runs; the driver's to send.
+    pub const ENGINE: u16 = 4096;
 }
 
 /// An unreliable message.
@@ -402,7 +432,7 @@ pub enum Datagram {
 const STATE: u8 = 1;
 const ECHO: u8 = 2;
 const OBJECT: u8 = 3;
-const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4 + 4 + 1;
+const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4 + 4 + 1 + 12 + 1;
 
 impl Datagram {
     pub fn encode(&self) -> Vec<u8> {
@@ -429,6 +459,10 @@ impl Datagram {
                 b.extend_from_slice(&s.pitch.to_le_bytes());
                 b.extend_from_slice(&s.roll.to_le_bytes());
                 b.push(s.seat as u8);
+                for v in s.aim {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.push(s.doors);
             }
             Datagram::Echo { nonce, sent_micros } => {
                 b.push(ECHO);
@@ -462,6 +496,8 @@ impl Datagram {
                     pitch: f32_at(73)?,
                     roll: f32_at(77)?,
                     seat: *b.get(81)? as i8,
+                    aim: [f32_at(82)?, f32_at(86)?, f32_at(90)?],
+                    doors: *b.get(94)?,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -550,6 +586,8 @@ mod tests {
                 pitch: -4.5,
                 roll: 12.0,
                 seat: 2,
+                aim: [4.0, 5.5, -6.0],
+                doors: 5,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));

@@ -204,10 +204,14 @@ pub mod camera {
     /// `Vector3 GET_CAM_ROT(int p0, int p1)`
     pub const GET_CAM_ROT: u64 = 0xdab18776640694a8;
     /// `Vector3 GET_FINAL_RENDERED_CAM_COORD()`
+    ///
+    /// Live 2026-12-08: works.
     pub const GET_FINAL_RENDERED_CAM_COORD: u64 = 0x13d4be90acad1fda;
     /// `float GET_FINAL_RENDERED_CAM_FOV()`
     pub const GET_FINAL_RENDERED_CAM_FOV: u64 = 0xe1af7095fb508868;
     /// `Vector3 GET_FINAL_RENDERED_CAM_ROT(int p0)`
+    ///
+    /// Live 2026-12-08: rotation is in radians (x pitch, z heading; forward = (-sin z, cos z)).
     pub const GET_FINAL_RENDERED_CAM_ROT: u64 = 0x7a22d9359fd97a42;
     /// `Vector3 GET_GAMEPLAY_CAM_COORD()`
     pub const GET_GAMEPLAY_CAM_COORD: u64 = 0xf467a691a6acdfdf;
@@ -410,26 +414,100 @@ pub mod datafile {
 
 /// The `DECORATOR` namespace.
 pub mod decorator {
-    /// `bool DECOR_EXIST_ON(Entity p0, int p1)`
+    /// `bool DECOR_EXIST_ON(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA370. True after a set, false after DECOR_REMOVE. Live 2026-12-08 on the player.
     pub const DECOR_EXIST_ON: u64 = 0xcb9b2320262e3240;
-    /// `bool DECOR_GET_BOOL(Entity p0, int p1)`
+    /// `bool DECOR_GET_BOOL(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA3D0. Live 2026-12-08 on the player.
     pub const DECOR_GET_BOOL: u64 = 0x8e544e68210c0e4f;
-    /// `int DECOR_GET_INT(Entity p0, int p1)`
+    /// `int DECOR_GET_INT(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA430. Live 2026-12-08 on the player.
     pub const DECOR_GET_INT: u64 = 0x889d0264bb249d8d;
-    /// `bool DECOR_IS_REGISTERED_AS_TYPE(int p0, int p1)`
+    /// `bool DECOR_IS_REGISTERED_AS_TYPE(uint32_t name, int type)`
+    ///
+    /// title+0x3CDA590. True once DECOR_REGISTER took (false while the registry was locked). Live
+    /// 2026-12-08 on the player.
     pub const DECOR_IS_REGISTERED_AS_TYPE: u64 = 0x3f960d8d8dcaad87;
-    /// `void DECOR_REGISTER(int p0, int p1)`
+    /// `void DECOR_REGISTER(uint32_t name, int type)`
+    ///
+    /// title+0x3CDA690 -> title+0x3CDA920: _DECOR_REGISTER_NETWORKED(name, type, true), so every decorator
+    /// is registered as networked (the flag is kept but this build has no network to act on it). The name
+    /// is a 32-bit hash (joaat), not a string. Types 2 bool and 3 int checked; 1 to 7 all register. Does
+    /// nothing while the registry is locked (the story locks it): call _DECOR_UNLOCK_REGISTRATION first.
+    /// Live 2026-12-08 on the player.
     pub const DECOR_REGISTER: u64 = 0xb1c3c94cf4dac29b;
-    /// `bool DECOR_REMOVE(Entity p0, int p1)`
+    /// `bool DECOR_REMOVE(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA720. Live 2026-12-08 on the player.
     pub const DECOR_REMOVE: u64 = 0x85f775e2d4580a78;
-    /// `bool DECOR_SET_BOOL(Entity p0, int p1, bool p2)`
+    /// `bool DECOR_SET_BOOL(Entity entity, uint32_t name, bool value)`
+    ///
+    /// title+0x3CDA1B0. Round trip with DECOR_GET_BOOL on a type-2 decorator. Live 2026-12-08 on the
+    /// player.
     pub const DECOR_SET_BOOL: u64 = 0x64e3c88d01d91b9f;
-    /// `bool DECOR_SET_INT(Entity p0, int p1, int p2)`
+    /// `bool DECOR_SET_INT(Entity entity, uint32_t name, int value)`
+    ///
+    /// title+0x3CDA220. The decorator data is an extension on the entity (looked up by type id
+    /// *(title+0x9DC6254) under the entity's lock). 4242 set on the player read back with DECOR_GET_INT.
+    /// Live 2026-12-08 on the player.
     pub const DECOR_SET_INT: u64 = 0xad59f6f01770b280;
-    /// `bool DECOR_SET_STRING(Entity p0, int p1, int p2)`
+    /// `bool DECOR_SET_STRING(Entity entity, uint32_t name, uint32_t value_hash)`
+    ///
+    /// title+0x3CDA300. Takes a 32-bit value (a string's hash, as GTA V stores string decorators), not a
+    /// string. Returned true on a type-2 name but _DECOR_GET_STRING read 0: the right type number is not
+    /// known yet.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const DECOR_SET_STRING: u64 = 0x00850203f98e3e5c;
-    /// `void _DECOR_REGISTER_NETWORKED(int p0, int p1, bool p2)`
+    /// `void _DECOR_REGISTER_NETWORKED(uint32_t name, int type, bool networked)`
+    ///
+    /// title+0x3CDA630 -> title+0x3CDA930 -> title+0x267EFD0 on the registry at *(title+0x92DF768), unless
+    /// the lock byte title+0x92DF760 is set. The third argument is the networked (replicated) flag;
+    /// DECOR_REGISTER passes true.
     pub const _DECOR_REGISTER_NETWORKED: u64 = 0x7748093dba78c8b0;
+    /// `void _DECOR_LOCK_REGISTRATION()`
+    ///
+    /// title+0x3CDA5F0 -> title+0x3CDA950: sets the registry lock byte title+0x92DF760. After it
+    /// DECOR_REGISTER does nothing. Live 2026-12-08 on the player.
+    pub const _DECOR_LOCK_REGISTRATION: u64 = 0x973e4d2e393ff19e;
+    /// `void _DECOR_UNLOCK_REGISTRATION()`
+    ///
+    /// title+0x3CDA6E0 -> title+0x3CDA910: clears the registry lock. The story leaves the registry locked
+    /// in free roam: a mod must call this before DECOR_REGISTER, then may lock it again. Live 2026-12-08 on
+    /// the player.
+    pub const _DECOR_UNLOCK_REGISTRATION: u64 = 0xb6d82eb7fc834996;
+    /// `bool _DECOR_SET_UINT64(Entity entity, uint32_t name, uint64_t value)`
+    ///
+    /// title+0x3CDA290 -> title+0x3CDAD00, between DECOR_SET_INT and DECOR_SET_STRING. Slots v i q: a
+    /// 64-bit value. Live: returns true and DECOR_EXIST_ON becomes true for any registered type, but
+    /// _DECOR_GET_UINT64 read 0 (type number unknown).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _DECOR_SET_UINT64: u64 = 0xc7e1919b2766ae15;
+    /// `Any _DECOR_GET_UINT64(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA490 -> title+0x3CDAA40 (reads with title+0x5CBFD30 into a 64-bit value), after
+    /// DECOR_GET_INT.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _DECOR_GET_UINT64: u64 = 0x6b9d823f6721fbb8;
+    /// `int _DECOR_GET_STRING(Entity entity, uint32_t name)`
+    ///
+    /// title+0x3CDA4F0 -> title+0x3CDA9C0 (reads a 32-bit value with title+0x267EA20): the value
+    /// DECOR_SET_STRING stores, likely.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _DECOR_GET_STRING: u64 = 0x3b4dc664b99d2889;
+    /// `bool _DECOR_IS_STRING_EQUAL(Entity entity, uint32_t name, uint32_t value_hash)`
+    ///
+    /// title+0x3CDA7D0 -> title+0x3CDA840: reads like _DECOR_GET_STRING and compares with the third
+    /// argument.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _DECOR_IS_STRING_EQUAL: u64 = 0xd7b73299bfa908e6;
 }
 
 /// The `DLC` namespace.
@@ -997,6 +1075,54 @@ pub mod graphics {
     pub const _SET_LIGHTS_COLOR_FOR_ENTITY: u64 = 0x9dd690b6913d5986;
     /// `void _SET_LIGHTS_INTENSITY_FOR_ENTITY(Entity p0, float p1)`
     pub const _SET_LIGHTS_INTENSITY_FOR_ENTITY: u64 = 0x53a80d1bf83f0785;
+    /// `Any _START_PARTICLE_FX_LOOPED_AT_COORD(uint32_t fx_name, Vector3 pos, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16E50. Unnamed in
+    /// the database; found through USE_PARTICLE_FX_ASSET's state (tools/natives/users.py). Starts a looped
+    /// particle effect at a place and returns its handle. Slots: fx hash (i), pos (v), rot (v), scale (f),
+    /// flip x/y/z (i i i), one unread slot, int. Call USE_PARTICLE_FX_ASSET first.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_LOOPED_AT_COORD: u64 = 0x98df1d7ac33cd18c;
+    /// `Any _START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE(uint32_t fx_name, Entity entity, int bone, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16F00. Like the
+    /// at-a-place looped starter, on an entity with a bone or index (i) after the entity. The entity is a
+    /// guid (two slots).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE: u64 = 0x4f8d9bfb6f7973b3;
+    /// `Any _START_PARTICLE_FX_LOOPED_ON_ENTITY(uint32_t fx_name, Entity entity, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C16FD0. Like the
+    /// at-a-place looped starter, on an entity. The entity is a guid (two slots).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_LOOPED_ON_ENTITY: u64 = 0x5841bd5608ddae5f;
+    /// `int _START_PARTICLE_FX_NON_LOOPED_AT_COORD(uint32_t fx_name, Vector3 pos, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C178A0. Unnamed in
+    /// the database; found through USE_PARTICLE_FX_ASSET's state (tools/natives/users.py). Starts a
+    /// one-shot particle effect at a place (returns 0). Slots: fx hash (i), pos (v), rot (v), scale (f),
+    /// flip x/y/z (i i i), one unread slot, int. Call USE_PARTICLE_FX_ASSET first.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_NON_LOOPED_AT_COORD: u64 = 0xaef262dad70a4ba1;
+    /// `int _START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE(uint32_t fx_name, Entity entity, int bone, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C17950. Like the
+    /// at-a-place one-shot starter, on an entity with a bone or index (i) after the entity. The entity is a
+    /// guid (two slots).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE: u64 = 0x57ce79c1e5d77da6;
+    /// `int _START_PARTICLE_FX_NON_LOOPED_ON_ENTITY(uint32_t fx_name, Entity entity, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3C17A30. Like the
+    /// at-a-place one-shot starter, on an entity. The entity is a guid (two slots).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _START_PARTICLE_FX_NON_LOOPED_ON_ENTITY: u64 = 0xeccbf9dea3198df7;
 }
 
 /// The `HUD` namespace.
@@ -1149,9 +1275,19 @@ pub mod interior {
 pub mod inventory {
     /// `int INVENTORY_GET_CHILDREN_IN_SLOT_COUNT(int p0, Any p1, int p2)`
     pub const INVENTORY_GET_CHILDREN_IN_SLOT_COUNT: u64 = 0x60c53abafcc11b47;
-    /// `bool INVENTORY_GET_GUID_FROM_ITEMID(int p0, Any p1, int p2, int p3, Any p4)`
+    /// `bool INVENTORY_GET_GUID_FROM_ITEMID(int inventory, Any p1, int item, int p3, Any out)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A200. Slots i q i
+    /// i q: an item hash to the item's guid.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const INVENTORY_GET_GUID_FROM_ITEMID: u64 = 0xe7a37576779202c1;
-    /// `bool INVENTORY_GET_INVENTORY_ITEM(int p0, Any p1, Any p2, Any p3)`
+    /// `bool INVENTORY_GET_INVENTORY_ITEM(int inventory, Any p1, Any p2)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A4B0. Slots i q q
+    /// (the database lists a fourth that is not read). Called by the scripts at load.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const INVENTORY_GET_INVENTORY_ITEM: u64 = 0x3b546f7668ff1710;
     /// `int _GET_DEFAULT_ITEM_SLOT_INFO(int p0, int p1, int p2)`
     pub const _GET_DEFAULT_ITEM_SLOT_INFO: u64 = 0xa827e8bd9bad4e2c;
@@ -1161,11 +1297,27 @@ pub mod inventory {
     pub const _GET_ITEM_SLOT_MAX_COUNT: u64 = 0x1d895ab517f1af41;
     /// `int _INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER(int p0, Any p1, Any p2)`
     pub const _INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER: u64 = 0xc1a5c0029bf076f3;
-    /// `int _INVENTORY_EQUIP_ITEM_WITH_GUID(int p0, Any p1, bool p2, int p3)`
+    /// `int _INVENTORY_EQUIP_ITEM_WITH_GUID(int inventory, Any guid, bool equip, int p3)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E89DC0. Slots i q i
+    /// i. The likeliest native to put a player's look on a ped: the item's guid (from
+    /// INVENTORY_GET_GUID_FROM_ITEMID) by pointer.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _INVENTORY_EQUIP_ITEM_WITH_GUID: u64 = 0x7ad89f2f8cbcee1d;
     /// `Any _INVENTORY_GET_FULL_INVENTORY_ITEM_DATA(int p0, Any p1)`
     pub const _INVENTORY_GET_FULL_INVENTORY_ITEM_DATA: u64 = 0x4fc0409efda5e4e0;
-    /// `int _INVENTORY_GET_INVENTORY_ID_FROM_PED(Entity p0)`
+    /// `int _INVENTORY_GET_INVENTORY_ID_FROM_PED(Ped ped)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A2D0. The ped's
+    /// inventory id, used by the other INVENTORY natives. In memory a look is this inventory:
+    /// title+0x50AB0D0(ped handle) gives the inventory object, its item set for the character is *(inv +
+    /// 112 + 8*slot) (slot = BYTE4 of *(title+0xA945280), 4 for the save's player); set +8 the item
+    /// pointers, +16 u16 count; item +64 u32 category hash, +56 -> +8 u32 item hash, +68 bit 0 equipped.
+    /// That read path was checked live (63 items, 9 equipped); tools/natives/probe_items.py reads it. Live
+    /// 2026-12-08: 0xC0000003 for the save's player.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _INVENTORY_GET_INVENTORY_ID_FROM_PED: u64 = 0x5c09919cec2dcb5d;
     /// `bool _INVENTORY_GET_INVENTORY_ITEM_CHILD(int p0, Any p1, int p2, Any p3)`
     pub const _INVENTORY_GET_INVENTORY_ITEM_CHILD: u64 = 0xd4c7c4bb3265b7a0;
@@ -1175,7 +1327,12 @@ pub mod inventory {
     pub const _INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_GUID: u64 = 0xfdc7ddee3681f2dc;
     /// `Any _INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID(int p0, int p1, bool p2)`
     pub const _INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID: u64 = 0x0368842118780fa2;
-    /// `bool _INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT(int p0, Any p1, int p2, int p3, Any p4)`
+    /// `bool _INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT(int inventory, Any p1, int slot, int p3, Any out)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8A130. Slots i q i
+    /// i q; the slot is likely a clothing category hash (as the item's +64).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT: u64 = 0x4da0a53541feda8e;
     /// `bool _INVENTORY_GET_INVENTORY_ITEM_FIT_SLOT(int p0, Any p1, int p2)`
     pub const _INVENTORY_GET_INVENTORY_ITEM_FIT_SLOT: u64 = 0x90507b02466e01e9;
@@ -1201,7 +1358,12 @@ pub mod itemdatabase {
     pub const ITEMDATABASE_FILLOUT_ITEM_INFO: u64 = 0x4023ec4d016f5443;
     /// `bool ITEMDATABASE_IS_BUYABLE_AWARD_VALID(int p0, int p1)`
     pub const ITEMDATABASE_IS_BUYABLE_AWARD_VALID: u64 = 0xc05bddebb318acdf;
-    /// `bool _ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY(int p0, int p1, int p2, int p3)`
+    /// `bool _ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY(int p0, int item, int category, int p3)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x3E8C930. Slots i i i
+    /// i: whether an item goes in a clothing category (1472235420 is the whole-outfit slot).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY: u64 = 0xa88bd51a7a9006d3;
     /// `int _ITEMDATABASE_CREATE_ITEM_COLLECTION(Any p0, Any p1, Any p2, Any p3, Any p4, Any p5, Any p6, bool p7, Any p8, int p9, int p10)`
     pub const _ITEMDATABASE_CREATE_ITEM_COLLECTION: u64 = 0x65186bf78e105866;
@@ -1497,6 +1659,10 @@ pub mod misc {
     /// `void SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY(Vector3 p0, Vector3 p1, int p2, bool p3, int p4, Vector3 p5, int p6, float p7, int p8, Vector3 p9, Vector3 p10)`
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS_IGNORE_ENTITY: u64 = 0xf485d0741c588bd1;
     /// `void SHOOT_SINGLE_BULLET_BETWEEN_COORDS(Vector3 p0, Vector3 p1, int p2, bool p3, int p4, Vector3 p5, int p6, float p7, int p8)`
+    ///
+    /// Live 2026-12-08: WORKS once a ped holds the weapon (given with _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR):
+    /// damage 30 took an NPC from 130 to 109, and a tracer shows. With no such ped about, the weapon is not
+    /// loaded and nothing happens.
     pub const SHOOT_SINGLE_BULLET_BETWEEN_COORDS: u64 = 0x389f90d37989ab34;
     /// `int _ADD_DISPATCH_SPAWN_BLOCKING_AREA(int p0)`
     pub const _ADD_DISPATCH_SPAWN_BLOCKING_AREA: u64 = 0xf7bdebd95d2a5d9d;
@@ -1555,20 +1721,44 @@ pub mod network {
     /// `bool NETWORK_ARE_HANDLES_THE_SAME(Any p0, Any p1)`
     pub const NETWORK_ARE_HANDLES_THE_SAME: u64 = 0x1eef0de8a8245fb6;
     /// `Any NETWORK_CAN_BAIL()`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_CAN_BAIL: u64 = 0x7b86339ea7f31bbc;
     /// `Any NETWORK_CHECK_ACCESS_AND_ALERT_IF_FAIL()`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_CHECK_ACCESS_AND_ALERT_IF_FAIL: u64 = 0x8b21e109d57eed56;
     /// `Any NETWORK_GET_ENTITY_IS_NETWORKED(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_GET_ENTITY_IS_NETWORKED: u64 = 0xb8623387387d86a6;
     /// `void NETWORK_GET_LOCAL_HANDLE(Any p0)`
     pub const NETWORK_GET_LOCAL_HANDLE: u64 = 0x94993271179fae87;
     /// `Any NETWORK_GET_PLAYER_FROM_GAMER_HANDLE(Any p0)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build
+    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_GET_PLAYER_FROM_GAMER_HANDLE: u64 = 0x0a5f5b6231a09763;
     /// `bool NETWORK_GET_PLAYER_INDEX_FROM_PED(Entity p0)`
     pub const NETWORK_GET_PLAYER_INDEX_FROM_PED: u64 = 0xda9efd8793f1d1fe;
     /// `Any NETWORK_GET_THIS_SCRIPT_IS_NETWORK_SCRIPT()`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns false. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_GET_THIS_SCRIPT_IS_NETWORK_SCRIPT: u64 = 0x9616aca1d6ef9966;
     /// `void NETWORK_HANDLE_FROM_FRIEND(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_HANDLE_FROM_FRIEND: u64 = 0x281e882d2ba347e8;
     /// `void NETWORK_HANDLE_FROM_MEMBER_ID(Any p0, Any p1)`
     pub const NETWORK_HANDLE_FROM_MEMBER_ID: u64 = 0x29e1a3b35f02de41;
@@ -1581,10 +1771,18 @@ pub mod network {
     /// `bool NETWORK_HAS_AGE_RESTRICTIONS()`
     pub const NETWORK_HAS_AGE_RESTRICTIONS: u64 = 0x766b9df8ecac0781;
     /// `Any NETWORK_HAS_CONTROL_OF_NETWORK_ID(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns true. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_HAS_CONTROL_OF_NETWORK_ID: u64 = 0x1fdeae79b2c9f8f0;
     /// `bool NETWORK_IS_HANDLE_VALID(Any p0)`
     pub const NETWORK_IS_HANDLE_VALID: u64 = 0xf571becc908646c4;
     /// `Any NETWORK_IS_HOST_OF_THIS_SCRIPT()`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns true. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_IS_HOST_OF_THIS_SCRIPT: u64 = 0x19f9e54a7c32665e;
     /// `bool NETWORK_IS_PLAYER_ACTIVE(bool p0)`
     pub const NETWORK_IS_PLAYER_ACTIVE: u64 = 0x968c1eca47202cf2;
@@ -1593,6 +1791,10 @@ pub mod network {
     /// `bool NETWORK_IS_PLAYER_INDEX_VALID(bool p0)`
     pub const NETWORK_IS_PLAYER_INDEX_VALID: u64 = 0xa1256e98daa5a109;
     /// `void NETWORK_REQUEST_CONTROL_OF_NETWORK_ID(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_REQUEST_CONTROL_OF_NETWORK_ID: u64 = 0xd050042f598f4c99;
     /// `void NETWORK_RESURRECT_LOCAL_PLAYER(Vector3 pos, float heading, int p2, Any unused, Vector3 p4, bool p5)`
     ///
@@ -1613,12 +1815,28 @@ pub mod network {
     /// `int NETWORK_TRY_ACCESS_TUNABLE_INT_HASH(int p0, int p1, int p2)`
     pub const NETWORK_TRY_ACCESS_TUNABLE_INT_HASH: u64 = 0xc98e688b5da1ff94;
     /// `void NETWORK_UNREGISTER_NETWORKED_ENTITY(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const NETWORK_UNREGISTER_NETWORKED_ENTITY: u64 = 0x446fc7298c97197c;
     /// `void REMOVE_ALL_STICKY_BOMBS_FROM_ENTITY(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const REMOVE_ALL_STICKY_BOMBS_FROM_ENTITY: u64 = 0x47d536f28eaeca0b;
     /// `void SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES(Any p0, Any p1, Any p2)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): does nothing. The console build has no
+    /// net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const SET_NETWORK_ID_EXISTS_ON_ALL_MACHINES: u64 = 0x77059c371fa17e57;
     /// `Any _NETWORK_GET_PLAYER_OWNER_OF_NETWORK_ID(Any p0, Any p1)`
+    ///
+    /// STUB in this build (IDA: the handler calls no worker): returns 255 (no player). The console build
+    /// has no net-object layer: entity replication, ownership and migration natives are all stubs, so sixm
+    /// replicates on its own (crates/larp-net).
     pub const _NETWORK_GET_PLAYER_OWNER_OF_NETWORK_ID: u64 = 0xbc36a7c1593f878b;
     /// `void _NETWORK_RESURRECT_LOCAL_PLAYER_2(Any p0, Any p1, Any p2, Any p3, Any p4, Any p5, Any p6, Any p7, Any p8, Any p9, Any p10, Any p11)`
     pub const _NETWORK_RESURRECT_LOCAL_PLAYER_2: u64 = 0x38a1a230beab4827;
@@ -1953,7 +2171,11 @@ pub mod ped {
     pub const GET_PED_MAX_HEALTH: u64 = 0x17cdb10cb8ff5be9;
     /// `Any GET_PED_MONEY(Ped p0)`
     pub const GET_PED_MONEY: u64 = 0x45784518c096eba4;
-    /// `void GET_PED_NEARBY_PEDS(Ped p0, Any p1, int p2)`
+    /// `void GET_PED_NEARBY_PEDS(Ped ped, uint64_t* out_array, int ignore_type)`
+    ///
+    /// title+0x4BCB640, worker title+0x4BEAD50. Live: sixm's npcs.rs uses it. Writes a script array's
+    /// address to out_array: +8 the count (u32), +10h each entry's size (16), entries from +28h, each a
+    /// ped's 16-byte guid. ignore_type is a ped type to leave out; -1 leaves none out.
     pub const GET_PED_NEARBY_PEDS: u64 = 0x8173b594dc070a03;
     /// `void GET_PED_NEARBY_VEHICLES(Ped p0, Any p1)`
     pub const GET_PED_NEARBY_VEHICLES: u64 = 0x05def27d30079634;
@@ -2077,6 +2299,8 @@ pub mod ped {
     /// `bool IS_PED_RUNNING_MOBILE_PHONE_TASK(Ped p0, int p1)`
     pub const IS_PED_RUNNING_MOBILE_PHONE_TASK: u64 = 0x7d0da88ad501ad08;
     /// `bool IS_PED_SHOOTING(Ped p0)`
+    ///
+    /// Live 2026-12-08: true only on the frame of the shot: latch it every tick.
     pub const IS_PED_SHOOTING: u64 = 0x32f80e5ecb9e97d7;
     /// `bool IS_PED_SITTING_IN_ANY_VEHICLE(Ped p0)`
     pub const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x124601077d955a79;
@@ -2567,23 +2791,46 @@ pub mod ped {
     ///
     /// title+0x4BC8DC0, beside CREATE_PED; same shape with one bool fewer.
     pub const _CREATE_PED_2: u64 = 0xc3a8018f37c83a00;
+    /// `Any CLONE_PED(Ped ped, BOOL p1, BOOL p2, BOOL p3, Any* p4, int p5)`
+    ///
+    /// title+0x4BC89C0, worker +0x4BEDF60. Live 2026-12-08: (player, false, true, true, 0, 0) makes a copy
+    /// of the player with the same look, where they stand. Asynchronous like CREATE_PED (it returns a
+    /// request object, not the ped): find it with GET_CLOSEST_PED.
+    pub const CLONE_PED: u64 = 0xf6bf758c39719d5a;
 }
 
 /// The `PERSCHAR` namespace.
 pub mod perschar {
-    /// `Entity _CREATE_PERSISTENT_CHARACTER(int p0)`
+    /// `Entity _CREATE_PERSISTENT_CHARACTER(uint32_t character)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BC9120. Takes a
+    /// 32-bit character id and returns a 16-byte persistent-character handle (two slots), not a ped: spawn
+    /// it with _FORCE_SPAWN_PERSCHAR. Maybe how the story makes the other protagonist.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _CREATE_PERSISTENT_CHARACTER: u64 = 0x9a7c26aeb0891c98;
     /// `void _DELETE_PERSCHAR(Entity p0)`
     pub const _DELETE_PERSCHAR: u64 = 0xb2a0083f03883a4b;
     /// `void _FORCE_DESPAWN_PERSCHAR(Vector3 p0)`
     pub const _FORCE_DESPAWN_PERSCHAR: u64 = 0x093c2d7884dfb077;
-    /// `Entity _FORCE_SPAWN_PERSCHAR(Vector3 p0)`
+    /// `Ped _FORCE_SPAWN_PERSCHAR(Entity perschar)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BCA310. Takes the
+    /// 16-byte handle from _CREATE_PERSISTENT_CHARACTER (not a vector, as the database has it) and returns
+    /// the character's ped (guid).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _FORCE_SPAWN_PERSCHAR: u64 = 0x88668b8df3523c56;
     /// `Ped _GET_PERSCHAR_INDEX_FROM_PED_INDEX(Entity p0)`
     pub const _GET_PERSCHAR_INDEX_FROM_PED_INDEX: u64 = 0xc2afef69cd5e1c47;
     /// `Any _GET_PERSCHAR_MODEL_NAME(int p0)`
     pub const _GET_PERSCHAR_MODEL_NAME: u64 = 0x39fe8c2e5ff208f9;
-    /// `int _GET_PERSCHAR_OUTFIT(int p0)`
+    /// `int _GET_PERSCHAR_OUTFIT(uint32_t character)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BCDFE0. The
+    /// character's outfit (a preset of its model).
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _GET_PERSCHAR_OUTFIT: u64 = 0x8213fcac2369aa2b;
     /// `Ped _GET_PERSCHAR_PED_INDEX(Entity p0)`
     pub const _GET_PERSCHAR_PED_INDEX: u64 = 0x9351e011ce38f58e;
@@ -2597,7 +2844,12 @@ pub mod perschar {
     pub const _RETASK_PERSISTENT_CHARACTER: u64 = 0x8023fce99ce32d28;
     /// `bool _REVIVE_PERSCHAR(Entity p0)`
     pub const _REVIVE_PERSCHAR: u64 = 0x687eadeab6573d32;
-    /// `void _SET_PERSCHAR_OUTFIT(int p0, int p1)`
+    /// `void _SET_PERSCHAR_OUTFIT(uint32_t character, int outfit)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4BDAE40. Outfits are
+    /// per-model presets: title+0xDDDF80(ped, outfit) checks that one exists for the ped's model.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _SET_PERSCHAR_OUTFIT: u64 = 0x12e2f421d207632d;
     /// `void _SET_PERSCHAR_SCHEDULE(int p0, int p1)`
     pub const _SET_PERSCHAR_SCHEDULE: u64 = 0x513a2986e7829a0c;
@@ -2650,6 +2902,8 @@ pub mod player {
     /// `bool IS_PLAYER_FREE_AIMING_AT_ENTITY(bool p0, Entity p1)`
     pub const IS_PLAYER_FREE_AIMING_AT_ENTITY: u64 = 0x978ec2da73983ee3;
     /// `bool IS_PLAYER_FREE_AIMING(bool p0)`
+    ///
+    /// Live 2026-12-08: works: true while the aim trigger is held.
     pub const IS_PLAYER_FREE_AIMING: u64 = 0xb41e31626c906982;
     /// `bool IS_PLAYER_PLAYING(bool p0)`
     pub const IS_PLAYER_PLAYING: u64 = 0x93551a734004ca67;
@@ -2956,6 +3210,8 @@ pub mod task {
     /// `bool GET_IS_CARRIABLE_ENTITY(Entity p0)`
     pub const GET_IS_CARRIABLE_ENTITY: u64 = 0xbc363069f33018d4;
     /// `bool GET_IS_TASK_ACTIVE(Entity p0, int p1)`
+    ///
+    /// Live 2026-12-08: works: a standing player has tasks 14, 16, 19, 267.
     pub const GET_IS_TASK_ACTIVE: u64 = 0x3855beaa4f89fcce;
     /// `bool GET_IS_WAYPOINT_RECORDING_LOADED(int p0)`
     pub const GET_IS_WAYPOINT_RECORDING_LOADED: u64 = 0x5ff9c3a234b17417;
@@ -3088,6 +3344,8 @@ pub mod task {
     /// `void TASK_DRIVE_BY(Entity p0, Entity p1, Entity p2, Entity p3, float p4, int p5, int p6, int p7)`
     pub const TASK_DRIVE_BY: u64 = 0xd88c5e8ed0750f17;
     /// `void TASK_DUCK(Entity p0, int p1)`
+    ///
+    /// Live 2026-12-08: works: an NPC kneels for the given ms.
     pub const TASK_DUCK: u64 = 0x679453dc5eb4a040;
     /// `Any TASK_ENTER_ANIM_SCENE(Entity p0, Any p1)`
     pub const TASK_ENTER_ANIM_SCENE: u64 = 0xf9bd99bb3dcd64fd;
@@ -3647,6 +3905,9 @@ pub mod vehicle {
     /// `void SET_VEHICLE_ENGINE_HEALTH(Vehicle p0, float p1)`
     pub const SET_VEHICLE_ENGINE_HEALTH: u64 = 0x74b9ab107423a466;
     /// `void SET_VEHICLE_ENGINE_ON(Vehicle p0, bool p1, bool p2, bool p3)`
+    ///
+    /// (vehicle, on, instantly, disableAutoStart). Live 2026-12-08: turning off needs disableAutoStart
+    /// true, or a seated driver starts it again.
     pub const SET_VEHICLE_ENGINE_ON: u64 = 0x3465d18749b305eb;
     /// `void SET_VEHICLE_EXCLUSIVE_DRIVER(Vehicle p0, Entity p1, int p2)`
     pub const SET_VEHICLE_EXCLUSIVE_DRIVER: u64 = 0xc46b9c49394640ed;
@@ -3751,6 +4012,16 @@ pub mod vehicle {
     /// own entities. sixm builds the struct as: +0 model, +18h 0xffffffff00000000, +20h pos, +30h heading
     /// (radians), +38h 0xffffffff00010000.
     pub const CREATE_VEHICLE: u64 = 0xe964952958def7b3;
+    /// `float _GET_VEHICLE_DOOR_ANGLE_RATIO(Vehicle vehicle, int door)`
+    ///
+    /// title+0x4A86410, worker +0x4AAC040: reads the vehicle's door by index and returns its value clamped
+    /// to 0..1. Sits where GET_VEHICLE_DOOR_ANGLE_RATIO would in the alphabetical block. Live 2026-12-08: 0
+    /// shut, 1 after SET_VEHICLE_DOOR_OPEN(veh, door, false, false).
+    pub const _GET_VEHICLE_DOOR_ANGLE_RATIO: u64 = 0x098a5d55219febd4;
+    /// `BOOL _GET_IS_VEHICLE_ENGINE_RUNNING(Vehicle vehicle)`
+    ///
+    /// title+0x4A839C0. Live 2026-12-08: follows SET_VEHICLE_ENGINE_ON off and on.
+    pub const _GET_IS_VEHICLE_ENGINE_RUNNING: u64 = 0xd33613cfe552cf8a;
 }
 
 /// The `VOLUME` namespace.
@@ -3816,6 +4087,8 @@ pub mod weapon {
     /// `Entity GET_CURRENT_PED_WEAPON_ENTITY_INDEX(Entity p0, int p1)`
     pub const GET_CURRENT_PED_WEAPON_ENTITY_INDEX: u64 = 0x650f4a03c4c6f56c;
     /// `bool GET_CURRENT_PED_WEAPON(Entity p0, Any p1, int p2, bool p3)`
+    ///
+    /// Live 2026-12-08: faults when the out pointer is null: pass a real one.
     pub const GET_CURRENT_PED_WEAPON: u64 = 0x465fe2abc5781bb4;
     /// `int GET_MAX_AMMO_IN_CLIP(Entity p0, int p1)`
     pub const GET_MAX_AMMO_IN_CLIP: u64 = 0x15769d055c723003;
@@ -3830,6 +4103,8 @@ pub mod weapon {
     /// `int GET_WEAPONTYPE_GROUP(int p0)`
     pub const GET_WEAPONTYPE_GROUP: u64 = 0xae6600da1235eb35;
     /// `bool HAS_PED_GOT_WEAPON(Entity p0, int p1, int p2, bool p3)`
+    ///
+    /// Live 2026-12-08: works with (guid, hash, 0, false).
     pub const HAS_PED_GOT_WEAPON: u64 = 0x770bd74372134fd0;
     /// `bool IS_PED_ARMED(Entity p0, int p1)`
     pub const IS_PED_ARMED: u64 = 0xf5c1568e3496f097;
@@ -3862,6 +4137,8 @@ pub mod weapon {
     /// `void SET_CURRENT_PED_WEAPON_BY_GUID(Entity p0, Any p1, int p2, int p3, int p4, int p5, int p6)`
     pub const SET_CURRENT_PED_WEAPON_BY_GUID: u64 = 0xc2a86dc7ed046a01;
     /// `void SET_CURRENT_PED_WEAPON(Entity p0, int p1, int p2, int p3, int p4, int p5, int p6)`
+    ///
+    /// Live 2026-12-08: works with (guid, hash, 1, 0, 0, 0, 0) for a weapon the ped carries.
     pub const SET_CURRENT_PED_WEAPON: u64 = 0xab6883f352096d4d;
     /// `void SET_PED_AMMO_BY_TYPE(Entity p0, int p1, int p2, int p3)`
     pub const SET_PED_AMMO_BY_TYPE: u64 = 0xee189281a02e1e0f;
@@ -3933,6 +4210,26 @@ pub mod weapon {
     pub const _SET_PED_INFINITE_AMMO_CLIP: u64 = 0x494358be0455e1f9;
     /// `void _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY(Entity p0, int p1, int p2)`
     pub const _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY: u64 = 0xa3f368f3981de533;
+    /// `Any _GIVE_WEAPON_TO_PED(Ped ped, uint32_t weapon, int ammo, Any p3, int p4)`
+    ///
+    /// Not live-tested: IDA only (argument slots from tools/natives/sigs.py). title+0x4A87E00. Unnamed in
+    /// the database. Reaches the same core as the weapon-collection native and returns the weapon. Slots:
+    /// ped guid (q q), weapon hash (i, 32-bit, see _GET_DEFAULT_UNARMED_WEAPON_HASH), ammo (i), u64, int.
+    /// Live 2026-12-08: with GTA V's pistol hash (0x1B06D571) it returned 0x2837B0008 but
+    /// HAS_PED_GOT_WEAPON stayed false (that hash may not be a weapon here; HAS_PED_GOT_WEAPON is true for
+    /// the unarmed hash 0x5595784F). Later the same night: also fails with real weapon hashes from the
+    /// weapon table, on an NPC and on the player. Use _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR instead.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _GIVE_WEAPON_TO_PED: u64 = 0xcac8b3fe410db19e;
+    /// `Any _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR(Ped ped, uint64_t d0, uint64_t d1, uint64_t weapon, uint64_t ammoModeAndAmmo, uint64_t d4, uint64_t equipModeAndD11, uint64_t p7, int p8)`
+    ///
+    /// title+0x4A87F20, descriptor reader +0x192DA80. THE WORKING WAY TO ARM A PED. Live 2026-12-08: an NPC
+    /// given the pistol had it (HAS_PED_GOT_WEAPON) and held it after SET_CURRENT_PED_WEAPON. The 48-byte
+    /// descriptor as 32-bit fields: [4] weapon hash, [5] a collection hash instead, [6] ammo mode (1: [7]
+    /// is the count), [7] ammo, [10] equip mode. Asynchronous. All fields but the weapon zero gives 119 of
+    /// the 168 table weapons; asking for ammo fails for weapons that take none.
+    pub const _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR: u64 = 0xf6b90b9a3b4f8493;
 }
 
 /// The `DRAW` namespace.
@@ -4044,6 +4341,7 @@ pub use interior::CLEAR_ROOM_FOR_ENTITY;
 pub use task::CLEAR_SEQUENCE_TASK;
 pub use graphics::CLEAR_TIMECYCLE_MODIFIER;
 pub use misc::CLEAR_WEATHER_TYPE_PERSIST;
+pub use ped::CLONE_PED;
 pub use task::CLOSE_SEQUENCE_TASK;
 pub use ped::COUNT_PEDS_IN_COMBAT_WITH_TARGET;
 pub use ped::COUNT_PEDS_IN_COMBAT_WITH_TARGET_WITHIN_RADIUS;
@@ -5308,7 +5606,13 @@ pub use databinding::_DATABINDING_REMOVE_DATA_ENTRY;
 pub use databinding::_DATABINDING_WRITE_DATA_BOOL;
 pub use databinding::_DATABINDING_WRITE_DATA_FLOAT;
 pub use databinding::_DATABINDING_WRITE_DATA_INT;
+pub use decorator::_DECOR_GET_STRING;
+pub use decorator::_DECOR_GET_UINT64;
+pub use decorator::_DECOR_IS_STRING_EQUAL;
+pub use decorator::_DECOR_LOCK_REGISTRATION;
 pub use decorator::_DECOR_REGISTER_NETWORKED;
+pub use decorator::_DECOR_SET_UINT64;
+pub use decorator::_DECOR_UNLOCK_REGISTRATION;
 pub use entity::_DELETE_CARRIABLE;
 pub use perschar::_DELETE_PERSCHAR;
 pub use propset::_DELETE_PROP_SET;
@@ -5371,6 +5675,7 @@ pub use entity::_GET_HEADING_OF_ENTITY_BONE;
 pub use task::_GET_HOLD_TO_REEL_SETTING_ENABLED;
 pub use entity::_GET_IS_BIRD;
 pub use ped::_GET_IS_PED_IN_DISPUTE_WITH_PED;
+pub use vehicle::_GET_IS_VEHICLE_ENGINE_RUNNING;
 pub use task::_GET_ITEM_INTERACTION_ENTITY_FROM_PED;
 pub use inventory::_GET_ITEM_ROLE_MAX_LEVEL_COUNT;
 pub use inventory::_GET_ITEM_SLOT_MAX_COUNT;
@@ -5432,12 +5737,15 @@ pub use ped::_GET_TOTAL_PED_DAMAGE_FROM_AI;
 pub use vehicle::_GET_TRAIN_CAR;
 pub use vehicle::_GET_TRAIN_CARRIAGE_TRAILER_NUMBER;
 pub use vehicle::_GET_TRAIN_MODEL_FROM_TRAIN_CONFIG_BY_CAR_INDEX;
+pub use vehicle::_GET_VEHICLE_DOOR_ANGLE_RATIO;
 pub use misc::_GET_VEHICLE_FROM_INDEXED_ITEM;
 pub use propset::_GET_VEHICLE_PROP_SET;
 pub use volume::_GET_VOLUME_BOUNDS;
 pub use map::_GET_WAYPOINT_COORDS;
 pub use weapon::_GET_WEAPON_OBJECT_FROM_PED;
 pub use weapon::_GIVE_WEAPON_COLLECTION_TO_PED;
+pub use weapon::_GIVE_WEAPON_TO_PED;
+pub use weapon::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR;
 pub use ped::_HAS_PED_BEEN_SHOVED_RECENTLY;
 pub use ped::_HAS_PED_EMOTIONAL_PRESET_LOADED;
 pub use ped::_HAS_PED_SHOT_RECENTLY;
@@ -5732,6 +6040,12 @@ pub use path::_SIMULATED_ROUTE_DELETE;
 pub use path::_SIMULATED_ROUTE_EXISTS;
 pub use player::_SPECIAL_ABILITY_SET_ACTIVATE;
 pub use player::_SPECIAL_ABILITY_SET_DISABLED;
+pub use graphics::_START_PARTICLE_FX_LOOPED_AT_COORD;
+pub use graphics::_START_PARTICLE_FX_LOOPED_ON_ENTITY;
+pub use graphics::_START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE;
+pub use graphics::_START_PARTICLE_FX_NON_LOOPED_AT_COORD;
+pub use graphics::_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY;
+pub use graphics::_START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE;
 pub use stats::_STAT_ID_INCREMENT_FLOAT;
 pub use stats::_STAT_ID_INCREMENT_INT;
 pub use audio::_STOP_ALL_SCRIPTED_CONVERSIONS;
@@ -5988,6 +6302,12 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("DECORATOR", "DECOR_SET_INT", 0xad59f6f01770b280),
     ("DECORATOR", "DECOR_SET_STRING", 0x00850203f98e3e5c),
     ("DECORATOR", "_DECOR_REGISTER_NETWORKED", 0x7748093dba78c8b0),
+    ("DECORATOR", "_DECOR_LOCK_REGISTRATION", 0x973e4d2e393ff19e),
+    ("DECORATOR", "_DECOR_UNLOCK_REGISTRATION", 0xb6d82eb7fc834996),
+    ("DECORATOR", "_DECOR_SET_UINT64", 0xc7e1919b2766ae15),
+    ("DECORATOR", "_DECOR_GET_UINT64", 0x6b9d823f6721fbb8),
+    ("DECORATOR", "_DECOR_GET_STRING", 0x3b4dc664b99d2889),
+    ("DECORATOR", "_DECOR_IS_STRING_EQUAL", 0xd7b73299bfa908e6),
     ("DLC", "GET_IS_LOADING_SCREEN_ACTIVE", 0x6f9a64f38e2b40a7),
     ("ENTITY", "APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS", 0xaccb24c8ce258313),
     ("ENTITY", "APPLY_FORCE_TO_ENTITY", 0xccc0f63b0ea170a2),
@@ -6251,6 +6571,12 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("GRAPHICS", "_REMOVE_ENTITY_FROM_ENTITY_MASK", 0x800acb87a9587917),
     ("GRAPHICS", "_SET_LIGHTS_COLOR_FOR_ENTITY", 0x9dd690b6913d5986),
     ("GRAPHICS", "_SET_LIGHTS_INTENSITY_FOR_ENTITY", 0x53a80d1bf83f0785),
+    ("GRAPHICS", "_START_PARTICLE_FX_LOOPED_AT_COORD", 0x98df1d7ac33cd18c),
+    ("GRAPHICS", "_START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE", 0x4f8d9bfb6f7973b3),
+    ("GRAPHICS", "_START_PARTICLE_FX_LOOPED_ON_ENTITY", 0x5841bd5608ddae5f),
+    ("GRAPHICS", "_START_PARTICLE_FX_NON_LOOPED_AT_COORD", 0xaef262dad70a4ba1),
+    ("GRAPHICS", "_START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE", 0x57ce79c1e5d77da6),
+    ("GRAPHICS", "_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY", 0xeccbf9dea3198df7),
     ("HUD", "BUSYSPINNER_IS_ON", 0x209ec5de7dc4084e),
     ("HUD", "BUSYSPINNER_OFF", 0xf157b2f9a70bbe46),
     ("HUD", "GET_HUD_SCREEN_POSITION_FROM_WORLD_POSITION", 0x710ef4bd4c637e9d),
@@ -6986,6 +7312,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("PED", "_WARP_PED_OUT_OF_VEHICLE", 0x44c88ed01f49e127),
     ("PED", "CREATE_PED", 0x84fac91ed5fe7b56),
     ("PED", "_CREATE_PED_2", 0xc3a8018f37c83a00),
+    ("PED", "CLONE_PED", 0xf6bf758c39719d5a),
     ("PERSCHAR", "_CREATE_PERSISTENT_CHARACTER", 0x9a7c26aeb0891c98),
     ("PERSCHAR", "_DELETE_PERSCHAR", 0xb2a0083f03883a4b),
     ("PERSCHAR", "_FORCE_DESPAWN_PERSCHAR", 0x093c2d7884dfb077),
@@ -7533,6 +7860,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "_SET_VEHICLE_WET_LEVEL", 0x9042e078a5544f60),
     ("VEHICLE", "_TRIGGER_TRAIN_WHISTLE", 0x9ca33d4d301edd13),
     ("VEHICLE", "CREATE_VEHICLE", 0xe964952958def7b3),
+    ("VEHICLE", "_GET_VEHICLE_DOOR_ANGLE_RATIO", 0x098a5d55219febd4),
+    ("VEHICLE", "_GET_IS_VEHICLE_ENGINE_RUNNING", 0xd33613cfe552cf8a),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),
@@ -7617,6 +7946,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("WEAPON", "_SET_AMMO_TYPE_FOR_PED_WEAPON", 0xadc7cc1d3363bc6c),
     ("WEAPON", "_SET_PED_INFINITE_AMMO_CLIP", 0x494358be0455e1f9),
     ("WEAPON", "_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY", 0xa3f368f3981de533),
+    ("WEAPON", "_GIVE_WEAPON_TO_PED", 0xcac8b3fe410db19e),
+    ("WEAPON", "_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR", 0xf6b90b9a3b4f8493),
     ("DRAW", "DRAW_RECT_RT", 0xc55c0c33d58cec75),
     ("DRAW", "DRAW_SPRITE_UV", 0x9f47b86cd5a28148),
     ("DRAW", "DRAW_SPRITE_HASH64_UV", 0x8d4db9b0a2ce7065),

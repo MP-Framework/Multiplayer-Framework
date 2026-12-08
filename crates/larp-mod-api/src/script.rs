@@ -768,45 +768,79 @@ pub mod datafile {
 /// The `DECORATOR` namespace.
 pub mod decorator {
     use crate::{Args, Guid, Mod, Vector3};
-    /// `bool DECOR_EXIST_ON(Entity p0, int p1)`
-    pub fn decor_exist_on(m: &Mod, p0: Guid, p1: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_EXIST_ON, &Args::new().guid(p0).int(p1)).map(|r| r.bool())
+    /// `bool DECOR_EXIST_ON(Entity entity, uint32_t name)`
+    pub fn decor_exist_on(m: &Mod, entity: Guid, name: u32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_EXIST_ON, &Args::new().guid(entity).uint(name)).map(|r| r.bool())
     }
-    /// `bool DECOR_GET_BOOL(Entity p0, int p1)`
-    pub fn decor_get_bool(m: &Mod, p0: Guid, p1: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_GET_BOOL, &Args::new().guid(p0).int(p1)).map(|r| r.bool())
+    /// `bool DECOR_GET_BOOL(Entity entity, uint32_t name)`
+    pub fn decor_get_bool(m: &Mod, entity: Guid, name: u32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_GET_BOOL, &Args::new().guid(entity).uint(name)).map(|r| r.bool())
     }
-    /// `int DECOR_GET_INT(Entity p0, int p1)`
-    pub fn decor_get_int(m: &Mod, p0: Guid, p1: i32) -> Option<i32> {
-        m.call(crate::natives::decorator::DECOR_GET_INT, &Args::new().guid(p0).int(p1)).map(|r| r.int())
+    /// `int DECOR_GET_INT(Entity entity, uint32_t name)`
+    pub fn decor_get_int(m: &Mod, entity: Guid, name: u32) -> Option<i32> {
+        m.call(crate::natives::decorator::DECOR_GET_INT, &Args::new().guid(entity).uint(name)).map(|r| r.int())
     }
-    /// `bool DECOR_IS_REGISTERED_AS_TYPE(int p0, int p1)`
-    pub fn decor_is_registered_as_type(m: &Mod, p0: i32, p1: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_IS_REGISTERED_AS_TYPE, &Args::new().int(p0).int(p1)).map(|r| r.bool())
+    /// `bool DECOR_IS_REGISTERED_AS_TYPE(uint32_t name, int type)`
+    pub fn decor_is_registered_as_type(m: &Mod, name: u32, type_: i32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_IS_REGISTERED_AS_TYPE, &Args::new().uint(name).int(type_)).map(|r| r.bool())
     }
-    /// `void DECOR_REGISTER(int p0, int p1)`
-    pub fn decor_register(m: &Mod, p0: i32, p1: i32) -> Option<()> {
-        m.call(crate::natives::decorator::DECOR_REGISTER, &Args::new().int(p0).int(p1)).map(|_| ())
+    /// `void DECOR_REGISTER(uint32_t name, int type)`
+    pub fn decor_register(m: &Mod, name: u32, type_: i32) -> Option<()> {
+        m.call(crate::natives::decorator::DECOR_REGISTER, &Args::new().uint(name).int(type_)).map(|_| ())
     }
-    /// `bool DECOR_REMOVE(Entity p0, int p1)`
-    pub fn decor_remove(m: &Mod, p0: Guid, p1: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_REMOVE, &Args::new().guid(p0).int(p1)).map(|r| r.bool())
+    /// `bool DECOR_REMOVE(Entity entity, uint32_t name)`
+    pub fn decor_remove(m: &Mod, entity: Guid, name: u32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_REMOVE, &Args::new().guid(entity).uint(name)).map(|r| r.bool())
     }
-    /// `bool DECOR_SET_BOOL(Entity p0, int p1, bool p2)`
-    pub fn decor_set_bool(m: &Mod, p0: Guid, p1: i32, p2: bool) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_SET_BOOL, &Args::new().guid(p0).int(p1).bool(p2)).map(|r| r.bool())
+    /// `bool DECOR_SET_BOOL(Entity entity, uint32_t name, bool value)`
+    pub fn decor_set_bool(m: &Mod, entity: Guid, name: u32, value: bool) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_SET_BOOL, &Args::new().guid(entity).uint(name).bool(value)).map(|r| r.bool())
     }
-    /// `bool DECOR_SET_INT(Entity p0, int p1, int p2)`
-    pub fn decor_set_int(m: &Mod, p0: Guid, p1: i32, p2: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_SET_INT, &Args::new().guid(p0).int(p1).int(p2)).map(|r| r.bool())
+    /// `bool DECOR_SET_INT(Entity entity, uint32_t name, int value)`
+    pub fn decor_set_int(m: &Mod, entity: Guid, name: u32, value: i32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_SET_INT, &Args::new().guid(entity).uint(name).int(value)).map(|r| r.bool())
     }
-    /// `bool DECOR_SET_STRING(Entity p0, int p1, int p2)`
-    pub fn decor_set_string(m: &Mod, p0: Guid, p1: i32, p2: i32) -> Option<bool> {
-        m.call(crate::natives::decorator::DECOR_SET_STRING, &Args::new().guid(p0).int(p1).int(p2)).map(|r| r.bool())
+    /// `bool DECOR_SET_STRING(Entity entity, uint32_t name, uint32_t value_hash)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn decor_set_string(m: &Mod, entity: Guid, name: u32, value_hash: u32) -> Option<bool> {
+        m.call(crate::natives::decorator::DECOR_SET_STRING, &Args::new().guid(entity).uint(name).uint(value_hash)).map(|r| r.bool())
     }
-    /// `void _DECOR_REGISTER_NETWORKED(int p0, int p1, bool p2)`
-    pub fn decor_register_networked(m: &Mod, p0: i32, p1: i32, p2: bool) -> Option<()> {
-        m.call(crate::natives::decorator::_DECOR_REGISTER_NETWORKED, &Args::new().int(p0).int(p1).bool(p2)).map(|_| ())
+    /// `void _DECOR_REGISTER_NETWORKED(uint32_t name, int type, bool networked)`
+    pub fn decor_register_networked(m: &Mod, name: u32, type_: i32, networked: bool) -> Option<()> {
+        m.call(crate::natives::decorator::_DECOR_REGISTER_NETWORKED, &Args::new().uint(name).int(type_).bool(networked)).map(|_| ())
+    }
+    /// `void _DECOR_LOCK_REGISTRATION()`
+    pub fn decor_lock_registration(m: &Mod) -> Option<()> {
+        m.call(crate::natives::decorator::_DECOR_LOCK_REGISTRATION, &Args::new()).map(|_| ())
+    }
+    /// `void _DECOR_UNLOCK_REGISTRATION()`
+    pub fn decor_unlock_registration(m: &Mod) -> Option<()> {
+        m.call(crate::natives::decorator::_DECOR_UNLOCK_REGISTRATION, &Args::new()).map(|_| ())
+    }
+    /// `bool _DECOR_SET_UINT64(Entity entity, uint32_t name, uint64_t value)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn decor_set_uint64(m: &Mod, entity: Guid, name: u32, value: u64) -> Option<bool> {
+        m.call(crate::natives::decorator::_DECOR_SET_UINT64, &Args::new().guid(entity).uint(name).u64(value)).map(|r| r.bool())
+    }
+    /// `Any _DECOR_GET_UINT64(Entity entity, uint32_t name)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn decor_get_uint64(m: &Mod, entity: Guid, name: u32) -> Option<u64> {
+        m.call(crate::natives::decorator::_DECOR_GET_UINT64, &Args::new().guid(entity).uint(name)).map(|r| r.0[0])
+    }
+    /// `int _DECOR_GET_STRING(Entity entity, uint32_t name)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn decor_get_string(m: &Mod, entity: Guid, name: u32) -> Option<i32> {
+        m.call(crate::natives::decorator::_DECOR_GET_STRING, &Args::new().guid(entity).uint(name)).map(|r| r.int())
+    }
+    /// `bool _DECOR_IS_STRING_EQUAL(Entity entity, uint32_t name, uint32_t value_hash)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn decor_is_string_equal(m: &Mod, entity: Guid, name: u32, value_hash: u32) -> Option<bool> {
+        m.call(crate::natives::decorator::_DECOR_IS_STRING_EQUAL, &Args::new().guid(entity).uint(name).uint(value_hash)).map(|r| r.bool())
     }
 }
 
@@ -1890,6 +1924,42 @@ pub mod graphics {
     pub fn set_lights_intensity_for_entity(m: &Mod, p0: Guid, p1: f32) -> Option<()> {
         m.call(crate::natives::graphics::_SET_LIGHTS_INTENSITY_FOR_ENTITY, &Args::new().guid(p0).float(p1)).map(|_| ())
     }
+    /// `Any _START_PARTICLE_FX_LOOPED_AT_COORD(uint32_t fx_name, Vector3 pos, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_looped_at_coord(m: &Mod, fx_name: u32, pos: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<u64> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_LOOPED_AT_COORD, &Args::new().uint(fx_name).vector(pos).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.0[0])
+    }
+    /// `Any _START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE(uint32_t fx_name, Entity entity, int bone, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_looped_on_entity_bone(m: &Mod, fx_name: u32, entity: Guid, bone: i32, offset: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<u64> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_LOOPED_ON_ENTITY_BONE, &Args::new().uint(fx_name).guid(entity).int(bone).vector(offset).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.0[0])
+    }
+    /// `Any _START_PARTICLE_FX_LOOPED_ON_ENTITY(uint32_t fx_name, Entity entity, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_looped_on_entity(m: &Mod, fx_name: u32, entity: Guid, offset: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<u64> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_LOOPED_ON_ENTITY, &Args::new().uint(fx_name).guid(entity).vector(offset).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.0[0])
+    }
+    /// `int _START_PARTICLE_FX_NON_LOOPED_AT_COORD(uint32_t fx_name, Vector3 pos, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_non_looped_at_coord(m: &Mod, fx_name: u32, pos: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<i32> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_NON_LOOPED_AT_COORD, &Args::new().uint(fx_name).vector(pos).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.int())
+    }
+    /// `int _START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE(uint32_t fx_name, Entity entity, int bone, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_non_looped_on_ped_bone(m: &Mod, fx_name: u32, entity: Guid, bone: i32, offset: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<i32> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_NON_LOOPED_ON_PED_BONE, &Args::new().uint(fx_name).guid(entity).int(bone).vector(offset).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.int())
+    }
+    /// `int _START_PARTICLE_FX_NON_LOOPED_ON_ENTITY(uint32_t fx_name, Entity entity, Vector3 offset, Vector3 rot, float scale, bool flip_x, bool flip_y, bool flip_z, Any p8, int p9)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn start_particle_fx_non_looped_on_entity(m: &Mod, fx_name: u32, entity: Guid, offset: Vector3, rot: Vector3, scale: f32, flip_x: bool, flip_y: bool, flip_z: bool, p8: u64, p9: i32) -> Option<i32> {
+        m.call(crate::natives::graphics::_START_PARTICLE_FX_NON_LOOPED_ON_ENTITY, &Args::new().uint(fx_name).guid(entity).vector(offset).vector(rot).float(scale).bool(flip_x).bool(flip_y).bool(flip_z).u64(p8).int(p9)).map(|r| r.int())
+    }
 }
 
 /// The `HUD` namespace.
@@ -2182,13 +2252,17 @@ pub mod inventory {
     pub fn inventory_get_children_in_slot_count(m: &Mod, p0: i32, p1: u64, p2: i32) -> Option<i32> {
         m.call(crate::natives::inventory::INVENTORY_GET_CHILDREN_IN_SLOT_COUNT, &Args::new().int(p0).u64(p1).int(p2)).map(|r| r.int())
     }
-    /// `bool INVENTORY_GET_GUID_FROM_ITEMID(int p0, Any p1, int p2, int p3, Any p4)`
-    pub fn inventory_get_guid_from_itemid(m: &Mod, p0: i32, p1: u64, p2: i32, p3: i32, p4: u64) -> Option<bool> {
-        m.call(crate::natives::inventory::INVENTORY_GET_GUID_FROM_ITEMID, &Args::new().int(p0).u64(p1).int(p2).int(p3).u64(p4)).map(|r| r.bool())
+    /// `bool INVENTORY_GET_GUID_FROM_ITEMID(int inventory, Any p1, int item, int p3, Any out)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn inventory_get_guid_from_itemid(m: &Mod, inventory: i32, p1: u64, item: i32, p3: i32, out: u64) -> Option<bool> {
+        m.call(crate::natives::inventory::INVENTORY_GET_GUID_FROM_ITEMID, &Args::new().int(inventory).u64(p1).int(item).int(p3).u64(out)).map(|r| r.bool())
     }
-    /// `bool INVENTORY_GET_INVENTORY_ITEM(int p0, Any p1, Any p2, Any p3)`
-    pub fn inventory_get_inventory_item(m: &Mod, p0: i32, p1: u64, p2: u64, p3: u64) -> Option<bool> {
-        m.call(crate::natives::inventory::INVENTORY_GET_INVENTORY_ITEM, &Args::new().int(p0).u64(p1).u64(p2).u64(p3)).map(|r| r.bool())
+    /// `bool INVENTORY_GET_INVENTORY_ITEM(int inventory, Any p1, Any p2)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn inventory_get_inventory_item(m: &Mod, inventory: i32, p1: u64, p2: u64) -> Option<bool> {
+        m.call(crate::natives::inventory::INVENTORY_GET_INVENTORY_ITEM, &Args::new().int(inventory).u64(p1).u64(p2)).map(|r| r.bool())
     }
     /// `int _GET_DEFAULT_ITEM_SLOT_INFO(int p0, int p1, int p2)`
     pub fn get_default_item_slot_info(m: &Mod, p0: i32, p1: i32, p2: i32) -> Option<i32> {
@@ -2206,17 +2280,21 @@ pub mod inventory {
     pub fn inventory_create_item_collection_with_filter(m: &Mod, p0: i32, p1: u64, p2: u64) -> Option<i32> {
         m.call(crate::natives::inventory::_INVENTORY_CREATE_ITEM_COLLECTION_WITH_FILTER, &Args::new().int(p0).u64(p1).u64(p2)).map(|r| r.int())
     }
-    /// `int _INVENTORY_EQUIP_ITEM_WITH_GUID(int p0, Any p1, bool p2, int p3)`
-    pub fn inventory_equip_item_with_guid(m: &Mod, p0: i32, p1: u64, p2: bool, p3: i32) -> Option<i32> {
-        m.call(crate::natives::inventory::_INVENTORY_EQUIP_ITEM_WITH_GUID, &Args::new().int(p0).u64(p1).bool(p2).int(p3)).map(|r| r.int())
+    /// `int _INVENTORY_EQUIP_ITEM_WITH_GUID(int inventory, Any guid, bool equip, int p3)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn inventory_equip_item_with_guid(m: &Mod, inventory: i32, guid: u64, equip: bool, p3: i32) -> Option<i32> {
+        m.call(crate::natives::inventory::_INVENTORY_EQUIP_ITEM_WITH_GUID, &Args::new().int(inventory).u64(guid).bool(equip).int(p3)).map(|r| r.int())
     }
     /// `Any _INVENTORY_GET_FULL_INVENTORY_ITEM_DATA(int p0, Any p1)`
     pub fn inventory_get_full_inventory_item_data(m: &Mod, p0: i32, p1: u64) -> Option<u64> {
         m.call(crate::natives::inventory::_INVENTORY_GET_FULL_INVENTORY_ITEM_DATA, &Args::new().int(p0).u64(p1)).map(|r| r.0[0])
     }
-    /// `int _INVENTORY_GET_INVENTORY_ID_FROM_PED(Entity p0)`
-    pub fn inventory_get_inventory_id_from_ped(m: &Mod, p0: Guid) -> Option<i32> {
-        m.call(crate::natives::inventory::_INVENTORY_GET_INVENTORY_ID_FROM_PED, &Args::new().guid(p0)).map(|r| r.int())
+    /// `int _INVENTORY_GET_INVENTORY_ID_FROM_PED(Ped ped)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn inventory_get_inventory_id_from_ped(m: &Mod, ped: Guid) -> Option<i32> {
+        m.call(crate::natives::inventory::_INVENTORY_GET_INVENTORY_ID_FROM_PED, &Args::new().guid(ped)).map(|r| r.int())
     }
     /// `bool _INVENTORY_GET_INVENTORY_ITEM_CHILD(int p0, Any p1, int p2, Any p3)`
     pub fn inventory_get_inventory_item_child(m: &Mod, p0: i32, p1: u64, p2: i32, p3: u64) -> Option<bool> {
@@ -2234,9 +2312,11 @@ pub mod inventory {
     pub fn inventory_get_inventory_item_count_with_itemid(m: &Mod, p0: i32, p1: i32, p2: bool) -> Option<u64> {
         m.call(crate::natives::inventory::_INVENTORY_GET_INVENTORY_ITEM_COUNT_WITH_ITEMID, &Args::new().int(p0).int(p1).bool(p2)).map(|r| r.0[0])
     }
-    /// `bool _INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT(int p0, Any p1, int p2, int p3, Any p4)`
-    pub fn inventory_get_inventory_item_equipped_in_slot(m: &Mod, p0: i32, p1: u64, p2: i32, p3: i32, p4: u64) -> Option<bool> {
-        m.call(crate::natives::inventory::_INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT, &Args::new().int(p0).u64(p1).int(p2).int(p3).u64(p4)).map(|r| r.bool())
+    /// `bool _INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT(int inventory, Any p1, int slot, int p3, Any out)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn inventory_get_inventory_item_equipped_in_slot(m: &Mod, inventory: i32, p1: u64, slot: i32, p3: i32, out: u64) -> Option<bool> {
+        m.call(crate::natives::inventory::_INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT, &Args::new().int(inventory).u64(p1).int(slot).int(p3).u64(out)).map(|r| r.bool())
     }
     /// `bool _INVENTORY_GET_INVENTORY_ITEM_FIT_SLOT(int p0, Any p1, int p2)`
     pub fn inventory_get_inventory_item_fit_slot(m: &Mod, p0: i32, p1: u64, p2: i32) -> Option<bool> {
@@ -2283,9 +2363,11 @@ pub mod itemdatabase {
     pub fn itemdatabase_is_buyable_award_valid(m: &Mod, p0: i32, p1: i32) -> Option<bool> {
         m.call(crate::natives::itemdatabase::ITEMDATABASE_IS_BUYABLE_AWARD_VALID, &Args::new().int(p0).int(p1)).map(|r| r.bool())
     }
-    /// `bool _ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY(int p0, int p1, int p2, int p3)`
-    pub fn itemdatabase_can_equip_item_on_category(m: &Mod, p0: i32, p1: i32, p2: i32, p3: i32) -> Option<bool> {
-        m.call(crate::natives::itemdatabase::_ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY, &Args::new().int(p0).int(p1).int(p2).int(p3)).map(|r| r.bool())
+    /// `bool _ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY(int p0, int item, int category, int p3)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn itemdatabase_can_equip_item_on_category(m: &Mod, p0: i32, item: i32, category: i32, p3: i32) -> Option<bool> {
+        m.call(crate::natives::itemdatabase::_ITEMDATABASE_CAN_EQUIP_ITEM_ON_CATEGORY, &Args::new().int(p0).int(item).int(category).int(p3)).map(|r| r.bool())
     }
     /// `int _ITEMDATABASE_CREATE_ITEM_COLLECTION(Any p0, Any p1, Any p2, Any p3, Any p4, Any p5, Any p6, bool p7, Any p8, int p9, int p10)`
     pub fn itemdatabase_create_item_collection(m: &Mod, p0: u64, p1: u64, p2: u64, p3: u64, p4: u64, p5: u64, p6: u64, p7: bool, p8: u64, p9: i32, p10: i32) -> Option<i32> {
@@ -3701,9 +3783,12 @@ pub mod ped {
     pub fn get_ped_money(m: &Mod, p0: Guid) -> Option<u64> {
         m.call(crate::natives::ped::GET_PED_MONEY, &Args::new().guid(p0)).map(|r| r.0[0])
     }
-    /// `void GET_PED_NEARBY_PEDS(Ped p0, Any p1, int p2)`
-    pub fn get_ped_nearby_peds(m: &Mod, p0: Guid, p1: u64, p2: i32) -> Option<()> {
-        m.call(crate::natives::ped::GET_PED_NEARBY_PEDS, &Args::new().guid(p0).u64(p1).int(p2)).map(|_| ())
+    /// `void GET_PED_NEARBY_PEDS(Ped ped, uint64_t* out_array, int ignore_type)`
+    ///
+    /// # Safety
+    /// The pointers must be valid for the native to write through.
+    pub unsafe fn get_ped_nearby_peds(m: &Mod, ped: Guid, out_array: *mut u64, ignore_type: i32) -> Option<()> {
+        m.call(crate::natives::ped::GET_PED_NEARBY_PEDS, &Args::new().guid(ped).ptr(out_array).int(ignore_type)).map(|_| ())
     }
     /// `void GET_PED_NEARBY_VEHICLES(Ped p0, Any p1)`
     pub fn get_ped_nearby_vehicles(m: &Mod, p0: Guid, p1: u64) -> Option<()> {
@@ -4906,9 +4991,11 @@ pub mod ped {
 /// The `PERSCHAR` namespace.
 pub mod perschar {
     use crate::{Args, Guid, Mod, Vector3};
-    /// `Entity _CREATE_PERSISTENT_CHARACTER(int p0)`
-    pub fn create_persistent_character(m: &Mod, p0: i32) -> Option<Guid> {
-        m.call(crate::natives::perschar::_CREATE_PERSISTENT_CHARACTER, &Args::new().int(p0)).map(|r| r.guid())
+    /// `Entity _CREATE_PERSISTENT_CHARACTER(uint32_t character)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn create_persistent_character(m: &Mod, character: u32) -> Option<Guid> {
+        m.call(crate::natives::perschar::_CREATE_PERSISTENT_CHARACTER, &Args::new().uint(character)).map(|r| r.guid())
     }
     /// `void _DELETE_PERSCHAR(Entity p0)`
     pub fn delete_perschar(m: &Mod, p0: Guid) -> Option<()> {
@@ -4918,9 +5005,11 @@ pub mod perschar {
     pub fn force_despawn_perschar(m: &Mod, p0: Vector3) -> Option<()> {
         m.call(crate::natives::perschar::_FORCE_DESPAWN_PERSCHAR, &Args::new().vector(p0)).map(|_| ())
     }
-    /// `Entity _FORCE_SPAWN_PERSCHAR(Vector3 p0)`
-    pub fn force_spawn_perschar(m: &Mod, p0: Vector3) -> Option<Guid> {
-        m.call(crate::natives::perschar::_FORCE_SPAWN_PERSCHAR, &Args::new().vector(p0)).map(|r| r.guid())
+    /// `Ped _FORCE_SPAWN_PERSCHAR(Entity perschar)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn force_spawn_perschar(m: &Mod, perschar: Guid) -> Option<Guid> {
+        m.call(crate::natives::perschar::_FORCE_SPAWN_PERSCHAR, &Args::new().guid(perschar)).map(|r| r.guid())
     }
     /// `Ped _GET_PERSCHAR_INDEX_FROM_PED_INDEX(Entity p0)`
     pub fn get_perschar_index_from_ped_index(m: &Mod, p0: Guid) -> Option<Guid> {
@@ -4930,9 +5019,11 @@ pub mod perschar {
     pub fn get_perschar_model_name(m: &Mod, p0: i32) -> Option<u64> {
         m.call(crate::natives::perschar::_GET_PERSCHAR_MODEL_NAME, &Args::new().int(p0)).map(|r| r.0[0])
     }
-    /// `int _GET_PERSCHAR_OUTFIT(int p0)`
-    pub fn get_perschar_outfit(m: &Mod, p0: i32) -> Option<i32> {
-        m.call(crate::natives::perschar::_GET_PERSCHAR_OUTFIT, &Args::new().int(p0)).map(|r| r.int())
+    /// `int _GET_PERSCHAR_OUTFIT(uint32_t character)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_perschar_outfit(m: &Mod, character: u32) -> Option<i32> {
+        m.call(crate::natives::perschar::_GET_PERSCHAR_OUTFIT, &Args::new().uint(character)).map(|r| r.int())
     }
     /// `Ped _GET_PERSCHAR_PED_INDEX(Entity p0)`
     pub fn get_perschar_ped_index(m: &Mod, p0: Guid) -> Option<Guid> {
@@ -4958,9 +5049,11 @@ pub mod perschar {
     pub fn revive_perschar(m: &Mod, p0: Guid) -> Option<bool> {
         m.call(crate::natives::perschar::_REVIVE_PERSCHAR, &Args::new().guid(p0)).map(|r| r.bool())
     }
-    /// `void _SET_PERSCHAR_OUTFIT(int p0, int p1)`
-    pub fn set_perschar_outfit(m: &Mod, p0: i32, p1: i32) -> Option<()> {
-        m.call(crate::natives::perschar::_SET_PERSCHAR_OUTFIT, &Args::new().int(p0).int(p1)).map(|_| ())
+    /// `void _SET_PERSCHAR_OUTFIT(uint32_t character, int outfit)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_perschar_outfit(m: &Mod, character: u32, outfit: i32) -> Option<()> {
+        m.call(crate::natives::perschar::_SET_PERSCHAR_OUTFIT, &Args::new().uint(character).int(outfit)).map(|_| ())
     }
     /// `void _SET_PERSCHAR_SCHEDULE(int p0, int p1)`
     pub fn set_perschar_schedule(m: &Mod, p0: i32, p1: i32) -> Option<()> {
@@ -7161,6 +7254,10 @@ pub mod vehicle {
     pub fn create_vehicle(m: &Mod, s0: u64, s1: u64, s2: u64, s3: u64, s4: u64, s5: u64, s6: u64, s7: u64, s8: u64, s9: u64, s10: u64, s11: u64, s12: u64, s13: u64) -> Option<u64> {
         m.call(crate::natives::vehicle::CREATE_VEHICLE, &Args::new().u64(s0).u64(s1).u64(s2).u64(s3).u64(s4).u64(s5).u64(s6).u64(s7).u64(s8).u64(s9).u64(s10).u64(s11).u64(s12).u64(s13)).map(|r| r.0[0])
     }
+    /// `float _GET_VEHICLE_DOOR_ANGLE_RATIO(Vehicle vehicle, int door)`
+    pub fn get_vehicle_door_angle_ratio(m: &Mod, vehicle: Guid, door: i32) -> Option<f32> {
+        m.call(crate::natives::vehicle::_GET_VEHICLE_DOOR_ANGLE_RATIO, &Args::new().guid(vehicle).int(door)).map(|r| r.float())
+    }
 }
 
 /// The `VOLUME` namespace.
@@ -7507,6 +7604,16 @@ pub mod weapon {
     /// `void _SET_PED_WEAPON_ATTACH_POINT_VISIBILITY(Entity p0, int p1, int p2)`
     pub fn set_ped_weapon_attach_point_visibility(m: &Mod, p0: Guid, p1: i32, p2: i32) -> Option<()> {
         m.call(crate::natives::weapon::_SET_PED_WEAPON_ATTACH_POINT_VISIBILITY, &Args::new().guid(p0).int(p1).int(p2)).map(|_| ())
+    }
+    /// `Any _GIVE_WEAPON_TO_PED(Ped ped, uint32_t weapon, int ammo, Any p3, int p4)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn give_weapon_to_ped(m: &Mod, ped: Guid, weapon: u32, ammo: i32, p3: u64, p4: i32) -> Option<u64> {
+        m.call(crate::natives::weapon::_GIVE_WEAPON_TO_PED, &Args::new().guid(ped).uint(weapon).int(ammo).u64(p3).int(p4)).map(|r| r.0[0])
+    }
+    /// `Any _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR(Ped ped, uint64_t d0, uint64_t d1, uint64_t weapon, uint64_t ammoModeAndAmmo, uint64_t d4, uint64_t equipModeAndD11, uint64_t p7, int p8)`
+    pub fn give_weapon_to_ped_by_descriptor(m: &Mod, ped: Guid, d0: u64, d1: u64, weapon: u64, ammomodeandammo: u64, d4: u64, equipmodeandd11: u64, p7: u64, p8: i32) -> Option<u64> {
+        m.call(crate::natives::weapon::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &Args::new().guid(ped).u64(d0).u64(d1).u64(weapon).u64(ammomodeandammo).u64(d4).u64(equipmodeandd11).u64(p7).int(p8)).map(|r| r.0[0])
     }
 }
 

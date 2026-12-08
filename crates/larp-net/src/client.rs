@@ -105,6 +105,13 @@ pub struct View {
     pub objects: BTreeMap<u32, NetObject>,
     /// Each object's latest state from its owner, and when it came.
     pub object_states: HashMap<u32, (PlayerState, Instant)>,
+    /// Each object's last [`HISTORY`] states, as [`View::history`] (NPC
+    /// clones play them back the way puppets do).
+    pub object_history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
+    /// Whose game runs the people around us: `Some(leader)`, or ours.
+    pub population_leader: Option<u32>,
+    /// While ours: how many players near us show clones of our people.
+    pub population_followers: u32,
 }
 
 impl View {
@@ -236,6 +243,12 @@ impl Client {
     /// Asks for a shared object here; it comes back as [`Event::Object`], ours.
     pub fn spawn_object(&self, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32) {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Spawn { kind, model, pos, heading }));
+    }
+
+    /// Shares an entity our game has (an NPC): it comes back as
+    /// [`Event::Object`], ours, with this `tag`.
+    pub fn share(&self, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32, tag: u32) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Share { kind, model, pos, heading, tag }));
     }
 
     /// Asks for object `object` to be ours.
@@ -426,8 +439,13 @@ async fn run(
                     let mut v = lock(&view);
                     v.objects.remove(&object);
                     v.object_states.remove(&object);
+                    v.object_history.remove(&object);
                     drop(v);
                     let _ = events.send(Event::Removed(object));
+                }
+                Some(ServerMsg::Population { leader, followers }) => {
+                    let mut v = lock(&view);
+                    (v.population_leader, v.population_followers) = (leader, followers);
                 }
                 Some(other) => break format!("out of turn: {other:?}"),
                 None => break "the server closed the stream".to_owned(),
@@ -451,7 +469,13 @@ async fn run(
                         let mut v = lock(&view);
                         let newer = v.object_states.get(&id).is_none_or(|(s, _)| state.seq > s.seq || s.seq.wrapping_sub(state.seq) > u32::MAX / 2);
                         if newer {
-                            v.object_states.insert(id, (state, Instant::now()));
+                            let now = Instant::now();
+                            v.object_states.insert(id, (state, now));
+                            let h = v.object_history.entry(id).or_default();
+                            h.push_back((state, now));
+                            while h.len() > HISTORY {
+                                h.pop_front();
+                            }
                         }
                     }
                     Some(Datagram::Echo { sent_micros, .. }) => {

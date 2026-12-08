@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::identity;
-use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
 /// How a server runs.
@@ -98,6 +98,15 @@ impl Default for ServerOptions {
 
 /// Objects one player may have at once.
 pub const MAX_OBJECTS_EACH: usize = 16;
+/// NPCs one player's game may share at once.
+pub const MAX_PEDS_EACH: usize = 48;
+/// Players this close (m) share one population: the earliest of them (the
+/// lowest id) runs it, the others show clones of its people. One farther
+/// than [`POPULATION_LEAVE`] from its leader runs its own again.
+pub const POPULATION_JOIN: f32 = 120.0;
+pub const POPULATION_LEAVE: f32 = 180.0;
+/// An NPC this far (m) from its owner is gone (the owner's game lets it go).
+pub const PED_FAR: f32 = 200.0;
 /// An owner this far (m) from its object hands it to a player within
 /// [`HANDOVER_NEAR`] of it, if there is one.
 pub const HANDOVER_FAR: f32 = 250.0;
@@ -116,6 +125,8 @@ struct Peer {
     tx: mpsc::UnboundedSender<ServerMsg>,
     /// Where their last state put them.
     pos: Option<[f32; 3]>,
+    /// The population they were last told of: leader, followers.
+    population: Option<(Option<u32>, u32)>,
 }
 
 struct Hub {
@@ -364,20 +375,58 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     Ok(Server { addr, fingerprint, task, hub: shared, log })
 }
 
-/// Every couple of seconds: objects whose owner went far from them go to a
-/// player near them; every minute: the world again.
+/// Every second: who runs each group's population; every couple of
+/// seconds: objects whose owner went far from them go to a player near them
+/// (NPCs go away); every minute: the world again.
 async fn keep(shared: Shared, log: Log) {
-    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut world_sent = Instant::now();
+    let mut odd = false;
     loop {
         tick.tick().await;
+        // Populations.
+        let told: Vec<(u32, Option<u32>, u32)> = {
+            let mut h = hub(&shared);
+            let at: Vec<(u32, [f32; 3])> = h.peers.iter().filter_map(|(id, p)| p.pos.map(|q| (*id, q))).collect();
+            let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
+            let now = populations(&at, &before);
+            let mut told = Vec::new();
+            for (id, p) in h.peers.iter_mut() {
+                let leader = now.get(id).copied().flatten();
+                let followers = now.values().filter(|l| **l == Some(*id)).count() as u32;
+                if p.population != Some((leader, followers)) {
+                    p.population = Some((leader, followers));
+                    told.push((*id, leader, followers));
+                }
+            }
+            told
+        };
+        for (id, leader, followers) in told {
+            if let Some(l) = leader {
+                log(format!("#{id} shows #{l}'s population"));
+            }
+            send_to(&shared, id, ServerMsg::Population { leader, followers });
+        }
+        odd = !odd;
+        if odd {
+            continue;
+        }
+        let mut gone_peds = Vec::new();
         let moved: Vec<NetObject> = {
             let mut h = hub(&shared);
             let mut moved = Vec::new();
             let ids: Vec<u32> = h.objects.keys().copied().collect();
             for id in ids {
                 let o = &h.objects[&id];
-                let owner_far = h.peers.get(&o.owner).and_then(|p| p.pos).is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
+                let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
+                if o.kind == ObjectKind::Ped {
+                    if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
+                        h.objects.remove(&id);
+                        gone_peds.push(id);
+                    }
+                    continue;
+                }
+                let owner_far = owner_at.is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
                 if !owner_far {
                     continue;
                 }
@@ -395,12 +444,40 @@ async fn keep(shared: Shared, log: Log) {
             log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
             broadcast(&shared, 0, &ServerMsg::Object { object: o });
         }
+        for object in gone_peds {
+            broadcast(&shared, 0, &ServerMsg::Removed { object });
+        }
         if world_sent.elapsed() >= WORLD_EVERY {
             world_sent = Instant::now();
             let world = hub(&shared).world_now();
             broadcast(&shared, 0, &ServerMsg::World { world });
         }
     }
+}
+
+/// Who runs each player's population: `Some(leader)` for a player who shows
+/// another's, `None` for one who runs their own. Players at `at` (id, place),
+/// in id order the earliest first; `before` the last answer, kept while the
+/// leader stays within [`POPULATION_LEAVE`] and still leads.
+pub fn populations(at: &[(u32, [f32; 3])], before: &BTreeMap<u32, Option<u32>>) -> BTreeMap<u32, Option<u32>> {
+    let mut sorted = at.to_vec();
+    sorted.sort_by_key(|(id, _)| *id);
+    let mut leaders: Vec<(u32, [f32; 3])> = Vec::new();
+    let mut out = BTreeMap::new();
+    for (id, pos) in sorted {
+        let kept = before.get(&id).copied().flatten().and_then(|l| leaders.iter().find(|(lid, _)| *lid == l)).filter(|(_, lp)| dist(*lp, pos) <= POPULATION_LEAVE);
+        let joined = kept.or_else(|| leaders.iter().find(|(_, lp)| dist(*lp, pos) <= POPULATION_JOIN));
+        match joined {
+            Some((l, _)) => {
+                out.insert(id, Some(*l));
+            }
+            None => {
+                leaders.push((id, pos));
+                out.insert(id, None);
+            }
+        }
+    }
+    out
 }
 
 /// Tells everyone but `except` (0: everyone).
@@ -470,14 +547,27 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
     let mut h = hub(shared);
     match msg {
         ClientMsg::Spawn { kind, model, pos, heading } => {
-            if h.objects.values().filter(|o| o.owner == id).count() >= MAX_OBJECTS_EACH {
+            if h.objects.values().filter(|o| o.owner == id && o.kind != ObjectKind::Ped).count() >= MAX_OBJECTS_EACH {
                 return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0 };
             h.objects.insert(oid, object.clone());
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
+        }
+        ClientMsg::Share { kind, model, pos, heading, tag } => {
+            let have = h.objects.values().filter(|o| o.owner == id && o.kind == kind).count();
+            let most = if kind == ObjectKind::Ped { MAX_PEDS_EACH } else { MAX_OBJECTS_EACH };
+            if have >= most || tag == 0 || !pos.iter().all(|v| v.is_finite()) {
+                return (String::new(), None);
+            }
+            let oid = h.next_object;
+            h.next_object += 1;
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag };
+            h.objects.insert(oid, object.clone());
+            // Shared NPCs come and go by the dozen: not logged.
+            (String::new(), Some(ServerMsg::Object { object }))
         }
         ClientMsg::Take { object } => {
             let near = h.peers.get(&id).and_then(|p| p.pos);
@@ -493,8 +583,9 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
         }
         ClientMsg::Remove { object } => {
             if h.objects.get(&object).is_some_and(|o| o.owner == id) {
-                h.objects.remove(&object);
-                (format!("#{id} removed object {object}"), Some(ServerMsg::Removed { object }))
+                let o = h.objects.remove(&object).expect("object");
+                let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
+                (said, Some(ServerMsg::Removed { object }))
             } else {
                 (format!("#{id} may not remove object {object}"), None)
             }
@@ -583,7 +674,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         };
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None });
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, population: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         (id, others, h.world_now(), h.objects.values().cloned().collect::<Vec<_>>(), resources)
     };
@@ -677,7 +768,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         log(format!("#{id} respawned"));
                         broadcast(&shared, id, &ServerMsg::Respawned { id });
                     }
-                    m @ (ClientMsg::Spawn { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
+                    m @ (ClientMsg::Spawn { .. } | ClientMsg::Share { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
                         let (said, tell) = object_msg(&shared, id, m);
                         if !said.is_empty() {
                             log(said);
@@ -757,7 +848,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let (mut handed, mut removed) = (Vec::new(), Vec::new());
         for oid in mine {
             let at = h.objects[&oid].pos;
-            match h.nearest(at, id) {
+            // An NPC goes on in a game near it (whose clone becomes the real one), else away.
+            let reach = if h.objects[&oid].kind == ObjectKind::Ped { HANDOVER_NEAR } else { f32::INFINITY };
+            match h.nearest(at, id).filter(|n| h.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = h.objects.get_mut(&oid).expect("object");
                     o.owner = n;

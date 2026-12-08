@@ -96,6 +96,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let player = game::player_ped(m);
     let start = *objects().start.get_or_insert_with(Instant::now);
     for (id, net) in &view.objects {
+        // NPCs are crate::npcs' and the puppets'.
+        if net.kind != larp_net::ObjectKind::Vehicle {
+            continue;
+        }
         let mut l = objects().by_id.remove(id).unwrap_or(Local { slot: Slot::None, last_sent: None, asked_take: None, owner: net.owner, doing: "new" });
         if l.owner != net.owner {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
@@ -105,7 +109,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let state = view.object_states.get(id).map(|(s, _)| *s);
         let (pos, heading) = state.map_or((net.pos, net.heading), |s| (s.pos, s.heading));
         let at = Vector3::new(pos[0], pos[1], pos[2]);
-        puppets::drive_slot(m, &mut l.slot, true, net.model, at, heading);
+        puppets::drive_slot(m, &mut l.slot, true, net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
             l.doing = "spawning";
             objects().by_id.insert(*id, l);
@@ -160,7 +164,7 @@ pub fn report(view: Option<&View>) -> String {
     let Some(view) = view else { return "not connected".into() };
     let o = objects();
     let mut lines = vec![format!("{} shared objects", view.objects.len())];
-    for (id, n) in &view.objects {
+    for (id, n) in view.objects.iter().filter(|(_, n)| n.kind == larp_net::ObjectKind::Vehicle) {
         let here = o.by_id.get(id).map_or("not here yet".to_owned(), |l| {
             let veh = l.slot.guid().map_or("no vehicle".to_owned(), |g| g.to_string());
             format!("{veh}, {}", l.doing)

@@ -49,6 +49,7 @@ In the game, with `sixm.dll` in `%LOCALAPPDATA%\larp\mods`:
 | `mod sixm walk <id> ...` / `stop` / `obey` / `health` / `del <id>\|all` / `list` | steer (along the navigation mesh, around obstacles), change or remove what was spawned |
 | `mod sixm find [r]` / `cars [r]` / `model` | adopt a nearby ped; vehicle models near the player; the player's model |
 | `mod sixm share [model] [ahead]` / `objects` / `drop <id>` | a shared car every player sees; the shared objects and who owns each; remove one of ours |
+| `mod sixm npcs` | the shared population: whose game runs the people here, NPCs we share, clones of others' |
 | `mod sixm fights` / `spawnpoint [clear]` | hits given and taken, deaths, kills and the server's world; respawn here instead of where we die |
 
 **Hosting.** `apps/sixm-server/HOSTING.md` is the guide for hosts; `apps/sixm-server/package.ps1` makes their zip (`dist/sixm-server-p<protocol>.zip`). `sixm-server init` writes `server.toml`, `admins.txt` and the default resources. **Hosting on the list.** `sixm-server --list https://<site> --name "..." --description "..." --tags a,b` lists the server (forward UDP to its port, or give a tunnel's address with `--public host:port`). `sixm-server links install` makes the website's Join buttons open in the game. See `apps/sixm-list/README.md`.
@@ -60,7 +61,7 @@ holds the id 15 s) and joins again at load. Dying never disconnects: the player 
 
 ## Phase 2: how other players show
 
-- **State.** Each client sends its state 20 times a second (larp-net `PlayerState`, protocol 8):
+- **State.** Each client sends its state 20 times a second (larp-net `PlayerState`, protocol 11):
   - position, heading in degrees, speed, and velocity in a vehicle;
   - health, and the weapon (a 32-bit hash);
   - flag bits: walking, running, sprinting, in a vehicle, driver, jumping, crouching, ragdolled;
@@ -95,12 +96,18 @@ holds the id 15 s) and joins again at load. Dying never disconnects: the player 
 
 ### Not there yet
 
-- **Crouching.** The player crouches with the left stick (`pad ls`), but nothing reads it yet: no config
-  flag 0 to 2000 changes, the action-mode and stealth natives are false or absent, and the known head
-  bone tags don't work here. `world::is_crouching` stays false (`CROUCH_FLAG` is `None`), so CROUCHING is
-  sent by bots only, and puppets don't crouch (no stance native found).
-- **Weapons on puppets.** The weapon hash is sent, but this build has no GIVE_WEAPON_TO_PED (weapons go
-  through an inventory system), so puppets stay unarmed.
+- **Crouching.** Puppets kneel with `TASK_DUCK` when their player is flagged CROUCHING and is not
+  moving. Nothing reads the local player's own crouch (in free roam `pad ls` did not crouch them), so
+  `world::is_crouching` stays false and only bots send the flag.
+- **Aiming and shooting** (protocol 10). The state carries an aim point and the AIMING, SHOOTING and
+  RELOADING flags (`IS_PLAYER_FREE_AIMING`, `IS_PED_SHOOTING` latched per tick, the camera ray).
+  Puppets fire real bullets with no damage (`SHOOT_SINGLE_BULLET_BETWEEN_COORDS`, which works once the
+  weapon is loaded).
+- **Vehicle doors** (protocol 11) are synced from the driver. Checked live with a passenger door; the
+  driver's door stayed shut on a puppet car with its driver seated. The engine is synced too. Lights, horn and siren are
+  not synced: no getter for them is known yet.
+- **Weapons on puppets** are given with `_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR` and put in hand. Checked
+  live: 119 of the 168 weapons can be given.
 - **Armour.** This build has one health bar and no armour natives: nothing to sync.
 - **Tilt** was only checked with level recordings; a recorded roll-over hasn't been replayed yet.
 
@@ -115,6 +122,7 @@ soak of about 3 minutes had no other snaps and no native faults:
 
 ## Phase 3: fights and a shared world
 
+- **People** (protocol 9, `REPLICATION.md` phase C). Players near each other share one population: the earliest of them runs it and shares its NPCs, the others turn theirs off and show clones. Hitting a clone reaches the real NPC in its owner's game, which reacts as the game makes it; everyone sees the result.
 - **Hits** (protocol 8, `REPLICATION.md`). Each game owns its own player's ped; the game's own hit
   detection decides every hit, and sixm carries that decision to the victim's game.
   - A puppet has its player's real health, so the game fights it as anyone: staggers, knock-downs.
@@ -184,7 +192,8 @@ Open:
 - Real punches on a puppet in `CRIMINAL` landed and reached the bot (30, 30, 19, then 200 for the knockout).
   The swing replay (`Melee`, `TASK_MELEE`), the AI damage switch and the gentle fight clear are built and
   covered by the larp-net test, not yet checked live.
-- No weapons yet: no weapon names are in the binary, and the player's inventory is empty.
+- The 168 weapon hashes are known (`tools/natives/weapons.txt`) and the player
+  can equip one they carry (`SET_CURRENT_PED_WEAPON`), and `_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR` gives one to any ped.
 - TASK_GO_STRAIGHT_TO_COORD faulted again (title+0x13B42CF) 16 s after a respawned puppet started walking.
   Puppets fall back to being placed every tick for the rest of the run.
 - A bot that is handed a car doesn't drive it (bots only replay paths).
