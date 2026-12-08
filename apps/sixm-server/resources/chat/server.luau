@@ -168,7 +168,7 @@ local function near(src, args, raw)
 	local heard = 0
 	for _, p in players() do
 		local close = p.id == src
-		if not close and me and me.pos and p.pos then
+		if not close and me and me.pos and p.pos and p.zone == me.zone then
 			local dx, dy, dz = p.pos.x - me.pos.x, p.pos.y - me.pos.y, p.pos.z - me.pos.z
 			close = math.sqrt(dx * dx + dy * dy + dz * dz) <= NEAR
 		end
@@ -218,10 +218,32 @@ end, { help = "the server speaks: /say <text>", restricted = true })
 register_command("players", function(src)
 	local names = {}
 	for _, p in players() do
-		table.insert(names, "#" .. p.id .. " " .. p.name)
+		table.insert(names, "#" .. p.id .. " " .. p.name .. (p.zone ~= 0 and (" (zone " .. p.zone .. ")") or ""))
 	end
 	system(src, #names .. " in: " .. table.concat(names, ", "))
 end, { help = "who is in" })
+
+register_command("zone", function(src, args)
+	if src == 0 then
+		return print("/zone is for players")
+	end
+	local me = player(src)
+	if not me then
+		return
+	end
+	if not args[1] then
+		return system(src, "you are in zone " .. me.zone .. ": /zone <number> to change, /zone 0 for the main one")
+	end
+	local n = tonumber(args[1])
+	if not n or n % 1 ~= 0 or n < 0 or n > 999 then
+		return system(src, "zones are 0 to 999")
+	end
+	if not allowed(src) then
+		return system(src, "wait a moment before changing zone again")
+	end
+	set_zone(src, n)
+	system(src, "you are in zone " .. n)
+end, { help = "a separate copy of the world: /zone <0-999>" })
 
 -- The commands players may type, for the chat box's suggestions.
 local function suggestions(): { { name: string, help: string } }

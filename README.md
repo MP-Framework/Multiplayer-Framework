@@ -46,6 +46,12 @@ rest. **T** opens the chat: `/players` lists everyone with their ids, `/tp <name
 (`/dv` removes it), and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help`
 work too.
 
+## Zones
+
+`/zone 2` in chat moves you to zone 2, a separate copy of the world on the same
+server: you see only the players, cars and people there. `/zone 0` goes back.
+Server scripts can move players with `set_zone(id, n)`.
+
 ## Story mode
 
 Free roam is the default. To keep your own story going while you play, type

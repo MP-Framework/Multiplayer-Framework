@@ -23,6 +23,8 @@
 //!   scripts (-1: everyone's);
 //! - `players()`, `player(id)` (`{id, name, key, pos}`), `notice(id, text)`,
 //!   `kick(id, reason)`, `is_admin(id)` (the console, id 0, is);
+//! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
+//!   world (players and cars are seen only within one); `player(id).zone`;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
 //!   resource}`), for suggestions;
 //! - `execute(line)`: runs a command as the console;
@@ -249,11 +251,11 @@ impl Host {
     fn take(&mut self, i: In) {
         match i {
             In::Joined(p) => {
-                let player = player_json(&p, None);
+                let player = player_json(&p, None, self.handle.zone(p.id));
                 self.fire_all("player_joined", &[player]);
             }
             In::Left(p) => {
-                let player = player_json(&p, None);
+                let player = player_json(&p, None, self.handle.zone(p.id));
                 self.fire_all("player_left", &[player]);
             }
             In::Event { from, name, args } => {
@@ -499,12 +501,12 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("", "players", move |lua, ()| {
-            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos))).collect();
+            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id))).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
         })?;
         let h = self.handle.clone();
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
-            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos)),
+            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id))),
             None => Ok(Value::Nil),
         })?;
         let h = self.handle.clone();
@@ -521,6 +523,8 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("", "remove_object", move |_, object: u32| Ok(h.remove_object(object)))?;
+        let h = self.handle.clone();
+        vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
         vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
         let commands = self.commands.clone();
@@ -548,8 +552,8 @@ impl Host {
 }
 
 /// A player as scripts see them.
-fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>) -> Json {
-    let mut j = serde_json::json!({"id": p.id, "name": p.name, "key": p.key});
+fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>) -> Json {
+    let mut j = serde_json::json!({"id": p.id, "name": p.name, "key": p.key, "zone": zone.unwrap_or(0)});
     if let Some([x, y, z]) = pos {
         j["pos"] = serde_json::json!({"x": x, "y": y, "z": z});
     }

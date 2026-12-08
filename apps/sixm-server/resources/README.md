@@ -78,6 +78,7 @@ numbers, booleans. JSON's null is nil.
 | `execute(line)` | runs a command as the console |
 | `spawn_car(id, model)` | a shared car in front of player `id`, theirs to drive: `model` is the hash as a hex string. Gives the object's id, or nil |
 | `remove_object(object)` | removes a shared object |
+| `set_zone(id, n)` | moves a player to zone `n`, a separate copy of the world; `player(id).zone` is theirs |
 
 Events: `player_joined(player)`, `player_left(player)`,
 `resource_started(name)` (to the resource itself, when started or

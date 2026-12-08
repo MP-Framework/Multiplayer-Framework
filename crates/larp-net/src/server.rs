@@ -6,6 +6,11 @@
 //! entity's owner alone; states go only to players near the entity
 //! ([`RELEVANT`]). `mods/sixm/REPLICATION.md` has the model.
 //!
+//! Players are in **zones** (0 at first): separate copies of the world on
+//! one server. Players, shared objects and what happens to them are only
+//! seen within a zone; an object is always in its owner's. Moving between
+//! zones ([`Handle::set_zone`]) looks to the games like leaving and joining.
+//!
 //! What a server's game does beyond that (chat, rules, modes) is its
 //! resources': scripts `sixm-server` runs ([`Scripts`]) and client
 //! scripts it sends each player ([`Handle::start_resource`]). Here are only
@@ -131,6 +136,8 @@ struct Peer {
     population: Option<(Option<u32>, u32)>,
     /// What they wear; `None` until they say (a game too old to).
     look: Option<Vec<u32>>,
+    /// The copy of the world they are in.
+    zone: u32,
 }
 
 struct Hub {
@@ -139,6 +146,8 @@ struct Hub {
     /// who comes back (a game reloaded, crashed or lost its network) gets
     /// the same id, so the others' puppets, hits and objects stay theirs.
     ids: std::collections::HashMap<String, u32>,
+    /// Each player's zone, by key, kept as their id is.
+    zones: std::collections::HashMap<String, u32>,
     peers: BTreeMap<u32, Peer>,
     /// The world as set, and when: the clock has run on since.
     world: World,
@@ -164,22 +173,103 @@ impl Hub {
         }
     }
 
-    /// The connections of the players other than `but` within [`RELEVANT`]
-    /// of `at` (and of those whose place isn't known yet).
+    fn zone_of(&self, id: u32) -> u32 {
+        self.peers.get(&id).map_or(0, |p| p.zone)
+    }
+
+    /// Tells everyone in `zone` but `except` (0: all of them).
+    fn tell_zone(&self, zone: u32, except: u32, msg: &ServerMsg) {
+        for (id, p) in &self.peers {
+            if p.zone == zone && *id != except {
+                let _ = p.tx.send(msg.clone());
+            }
+        }
+    }
+
+    /// `id` is going from `zone`: each of its objects goes to the player
+    /// there nearest it, or away. An NPC goes on only in a game near it
+    /// (whose clone becomes the real one).
+    fn give_up(&mut self, id: u32, zone: u32) -> (Vec<NetObject>, Vec<u32>) {
+        let mine: Vec<u32> = self.objects.values().filter(|o| o.owner == id).map(|o| o.id).collect();
+        let (mut handed, mut removed) = (Vec::new(), Vec::new());
+        for oid in mine {
+            let at = self.objects[&oid].pos;
+            let reach = if self.objects[&oid].kind == ObjectKind::Ped { HANDOVER_NEAR } else { f32::INFINITY };
+            match self.nearest(at, id, zone).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
+                Some(n) => {
+                    let o = self.objects.get_mut(&oid).expect("object");
+                    o.owner = n;
+                    handed.push(o.clone());
+                }
+                None => {
+                    self.objects.remove(&oid);
+                    removed.push(oid);
+                }
+            }
+        }
+        (handed, removed)
+    }
+
+    /// Moves player `id` to `zone`; false if they are not in.
+    fn set_zone(&mut self, id: u32, zone: u32) -> bool {
+        let Some(me) = self.peers.get(&id) else { return false };
+        let (old, info, tx, look) = (me.zone, me.info.clone(), me.tx.clone(), me.look.clone());
+        if old == zone {
+            return true;
+        }
+        self.zones.insert(info.key.clone(), zone);
+        // What was seen there goes from their game, and they from the others'.
+        let seen: Vec<u32> = self.objects.values().filter(|o| self.zone_of(o.owner) == old).map(|o| o.id).collect();
+        let (handed, removed) = self.give_up(id, old);
+        for object in seen {
+            let _ = tx.send(ServerMsg::Removed { object });
+        }
+        for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == old) {
+            let _ = p.tx.send(ServerMsg::Left { id });
+            let _ = tx.send(ServerMsg::Left { id: *other });
+        }
+        for object in handed {
+            self.tell_zone(old, id, &ServerMsg::Object { object });
+        }
+        for object in removed {
+            self.tell_zone(old, id, &ServerMsg::Removed { object });
+        }
+        if let Some(p) = self.peers.get_mut(&id) {
+            p.zone = zone;
+            p.population = None;
+        }
+        for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
+            let _ = p.tx.send(ServerMsg::Joined { player: info.clone() });
+            let _ = tx.send(ServerMsg::Joined { player: p.info.clone() });
+            // Only games that told theirs know of looks.
+            if let (Some(mine), Some(theirs)) = (&look, &p.look) {
+                let _ = p.tx.send(ServerMsg::Look { from: id, items: mine.clone() });
+                let _ = tx.send(ServerMsg::Look { from: *other, items: theirs.clone() });
+            }
+        }
+        for o in self.objects.values().filter(|o| o.owner != id && self.zone_of(o.owner) == zone) {
+            let _ = tx.send(ServerMsg::Object { object: o.clone() });
+        }
+        true
+    }
+
+    /// The connections of the players other than `but` in its zone and within
+    /// [`RELEVANT`] of `at` (and of those whose place isn't known yet).
     fn near(&self, at: [f32; 3], but: u32) -> Vec<quinn::Connection> {
+        let zone = self.zone_of(but);
         self.peers
             .iter()
-            .filter(|(id, p)| **id != but && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
+            .filter(|(id, p)| **id != but && p.zone == zone && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
             .map(|(_, p)| p.conn.clone())
             .collect()
     }
 
-    /// The player nearest `at` other than `but`: the one with a known place
-    /// nearest, else any.
-    fn nearest(&self, at: [f32; 3], but: u32) -> Option<u32> {
+    /// The player in `zone` nearest `at` other than `but`: the one with a
+    /// known place nearest, else any.
+    fn nearest(&self, at: [f32; 3], but: u32, zone: u32) -> Option<u32> {
         let mut best: Option<(u32, f32)> = None;
         for (id, p) in &self.peers {
-            if *id == but {
+            if *id == but || p.zone != zone {
                 continue;
             }
             let d = p.pos.map_or(f32::MAX, |q| dist(q, at));
@@ -243,9 +333,8 @@ impl Server {
 
     /// Takes object `id` away from everyone.
     pub fn remove_object(&self, id: u32) -> bool {
-        let gone = hub(&self.hub).objects.remove(&id).is_some();
+        let gone = self.handle().remove_object(id);
         if gone {
-            broadcast(&self.hub, 0, &ServerMsg::Removed { object: id });
             (self.log)(format!("object {id} removed"));
         }
         gone
@@ -305,6 +394,23 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
     }
 
+    /// The zone player `id` is in.
+    pub fn zone(&self, id: u32) -> Option<u32> {
+        hub(&self.hub).peers.get(&id).map(|p| p.zone)
+    }
+
+    /// Moves player `id` to `zone`. Their shared cars stay behind.
+    pub fn set_zone(&self, id: u32, zone: u32) -> bool {
+        let (before, moved) = {
+            let mut h = hub(&self.hub);
+            (h.zone_of(id), h.set_zone(id, zone))
+        };
+        if moved && before != zone {
+            (self.log)(format!("#{id} is in zone {zone}"));
+        }
+        moved
+    }
+
     /// A shared car `ahead` metres in front of player `owner`, theirs to
     /// run. None without their place, a model, or room for another.
     pub fn spawn_car(&self, owner: u32, model: u64, ahead: f32) -> Option<u32> {
@@ -319,17 +425,17 @@ impl Handle {
         let msg = msg?;
         let ServerMsg::Object { object } = &msg else { return None };
         let id = object.id;
-        broadcast(&self.hub, 0, &msg);
+        let h = hub(&self.hub);
+        h.tell_zone(h.zone_of(owner), 0, &msg);
         Some(id)
     }
 
     /// Removes a shared object, whoever's it is.
     pub fn remove_object(&self, object: u32) -> bool {
-        let there = hub(&self.hub).objects.remove(&object).is_some();
-        if there {
-            broadcast(&self.hub, 0, &ServerMsg::Removed { object });
-        }
-        there
+        let mut h = hub(&self.hub);
+        let Some(o) = h.objects.remove(&object) else { return false };
+        h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Removed { object });
+        true
     }
 
     /// Closes player `id`'s connection with `reason`.
@@ -373,6 +479,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let shared: Shared = Arc::new(Mutex::new(Hub {
         next_id: 1,
         ids: std::collections::HashMap::new(),
+        zones: std::collections::HashMap::new(),
         peers: BTreeMap::new(),
         world: options.world,
         world_at: Instant::now(),
@@ -420,7 +527,12 @@ async fn keep(shared: Shared, log: Log) {
             let mut h = hub(&shared);
             let at: Vec<(u32, [f32; 3])> = h.peers.iter().filter_map(|(id, p)| p.pos.map(|q| (*id, q))).collect();
             let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
-            let now = populations(&at, &before);
+            let mut now = BTreeMap::new();
+            let zones: std::collections::BTreeSet<u32> = h.peers.values().map(|p| p.zone).collect();
+            for zone in zones {
+                let there: Vec<(u32, [f32; 3])> = at.iter().copied().filter(|(id, _)| h.zone_of(*id) == zone).collect();
+                now.extend(populations(&there, &before));
+            }
             let mut told = Vec::new();
             for (id, p) in h.peers.iter_mut() {
                 let leader = now.get(id).copied().flatten();
@@ -452,8 +564,9 @@ async fn keep(shared: Shared, log: Log) {
                 let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
                 if o.kind == ObjectKind::Ped {
                     if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
+                        let owner = o.owner;
                         h.objects.remove(&id);
-                        gone_peds.push(id);
+                        gone_peds.push((owner, id));
                     }
                     continue;
                 }
@@ -462,7 +575,7 @@ async fn keep(shared: Shared, log: Log) {
                     continue;
                 }
                 let at = o.pos;
-                let near = h.nearest(at, o.owner).filter(|n| h.peers[n].pos.is_some_and(|p| dist(p, at) <= HANDOVER_NEAR));
+                let near = h.nearest(at, o.owner, h.zone_of(o.owner)).filter(|n| h.peers[n].pos.is_some_and(|p| dist(p, at) <= HANDOVER_NEAR));
                 if let Some(n) = near {
                     let o = h.objects.get_mut(&id).expect("object");
                     o.owner = n;
@@ -473,10 +586,12 @@ async fn keep(shared: Shared, log: Log) {
         };
         for o in moved {
             log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
-            broadcast(&shared, 0, &ServerMsg::Object { object: o });
+            let h = hub(&shared);
+            h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Object { object: o });
         }
-        for object in gone_peds {
-            broadcast(&shared, 0, &ServerMsg::Removed { object });
+        for (owner, object) in gone_peds {
+            let h = hub(&shared);
+            h.tell_zone(h.zone_of(owner), 0, &ServerMsg::Removed { object });
         }
         if world_sent.elapsed() >= WORLD_EVERY {
             world_sent = Instant::now();
@@ -601,6 +716,10 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             (String::new(), Some(ServerMsg::Object { object }))
         }
         ClientMsg::Take { object } => {
+            let zone = h.zone_of(id);
+            if h.objects.get(&object).is_some_and(|o| h.zone_of(o.owner) != zone) {
+                return (String::new(), None);
+            }
             let near = h.peers.get(&id).and_then(|p| p.pos);
             let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
             if o.owner == id {
@@ -632,6 +751,9 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
         return (0, Some(format!("no {}", impact.target)));
     };
     if owner == from {
+        return (owner, Some(String::new()));
+    }
+    if h.zone_of(owner) != h.zone_of(from) {
         return (owner, Some(String::new()));
     }
     let finite = |v: [f32; 3]| v.iter().all(|x| x.is_finite());
@@ -704,15 +826,20 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 id
             }
         };
-        let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, heading: 0.0, population: None, look: None });
+        let zone = h.zones.get(&key).copied().unwrap_or(0);
+        let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
+        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, heading: 0.0, population: None, look: None, zone });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
-        (id, others, h.world_now(), h.objects.values().cloned().collect::<Vec<_>>(), resources)
+        let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
+        (id, others, h.world_now(), objects, resources)
     };
     let me = PlayerInfo { id, name, key };
     log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
     write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources }).await?;
-    broadcast(&shared, id, &ServerMsg::Joined { player: me.clone() });
+    {
+        let h = hub(&shared);
+        h.tell_zone(h.zone_of(id), id, &ServerMsg::Joined { player: me.clone() });
+    }
     let scripts = || hub(&shared).scripts.clone();
     if let Some(s) = scripts() {
         s.joined(&me);
@@ -788,13 +915,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                     ClientMsg::Melee { target } => {
                         let target = target.filter(|t| *t != id && hub(&shared).peers.contains_key(t));
-                        broadcast(&shared, id, &ServerMsg::Melee { from: id, target });
+                        let h = hub(&shared);
+                        h.tell_zone(h.zone_of(id), id, &ServerMsg::Melee { from: id, target });
                     }
                     ClientMsg::Look { mut items } => {
                         items.truncate(64);
                         let mut h = hub(&shared);
                         let Some(first) = h.peers.get_mut(&id).map(|p| p.look.replace(items.clone()).is_none()) else { continue };
-                        for (other, p) in h.peers.iter().filter(|(other, _)| **other != id) {
+                        let zone = h.zone_of(id);
+                        for (other, p) in h.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
                             let Some(theirs) = &p.look else { continue };
                             let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone() });
                             if first && let Some(me) = h.peers.get(&id) {
@@ -805,11 +934,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     ClientMsg::Died { killer, weapon } => {
                         let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));
                         log(match killer { Some(k) => format!("#{id} was killed by #{k}"), None => format!("#{id} died") });
-                        broadcast(&shared, id, &ServerMsg::Died { id, killer, weapon });
+                        let h = hub(&shared);
+                        h.tell_zone(h.zone_of(id), id, &ServerMsg::Died { id, killer, weapon });
                     }
                     ClientMsg::Respawned => {
                         log(format!("#{id} respawned"));
-                        broadcast(&shared, id, &ServerMsg::Respawned { id });
+                        let h = hub(&shared);
+                        h.tell_zone(h.zone_of(id), id, &ServerMsg::Respawned { id });
                     }
                     m @ (ClientMsg::Spawn { .. } | ClientMsg::Share { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
                         let (said, tell) = object_msg(&shared, id, m);
@@ -817,7 +948,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             log(said);
                         }
                         if let Some(tell) = tell {
-                            broadcast(&shared, 0, &tell);
+                            let h = hub(&shared);
+                            h.tell_zone(h.zone_of(id), 0, &tell);
                         }
                     }
                     ClientMsg::Bye => break "said bye".to_owned(),
@@ -885,33 +1017,24 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         return Ok(());
     }
     // Gone: its objects go to whoever is nearest each, or away if no one is left.
-    let (handed, removed) = {
+    let (zone, handed, removed) = {
         let mut h = hub(&shared);
+        let zone = h.zone_of(id);
         h.peers.remove(&id);
-        let mine: Vec<u32> = h.objects.values().filter(|o| o.owner == id).map(|o| o.id).collect();
-        let (mut handed, mut removed) = (Vec::new(), Vec::new());
-        for oid in mine {
-            let at = h.objects[&oid].pos;
-            // An NPC goes on in a game near it (whose clone becomes the real one), else away.
-            let reach = if h.objects[&oid].kind == ObjectKind::Ped { HANDOVER_NEAR } else { f32::INFINITY };
-            match h.nearest(at, id).filter(|n| h.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
-                Some(n) => {
-                    let o = h.objects.get_mut(&oid).expect("object");
-                    o.owner = n;
-                    handed.push(o.clone());
-                }
-                None => {
-                    h.objects.remove(&oid);
-                    removed.push(oid);
-                }
-            }
-        }
-        (handed, removed)
+        let (handed, removed) = h.give_up(id, zone);
+        (zone, handed, removed)
     };
-    broadcast(&shared, id, &ServerMsg::Left { id });
-    for o in handed {
-        log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
-        broadcast(&shared, 0, &ServerMsg::Object { object: o });
+    {
+        let h = hub(&shared);
+        h.tell_zone(zone, id, &ServerMsg::Left { id });
+        for o in handed {
+            log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
+            h.tell_zone(zone, 0, &ServerMsg::Object { object: o });
+        }
+        // Removed ones too: before, the others never heard of those.
+        for &object in &removed {
+            h.tell_zone(zone, 0, &ServerMsg::Removed { object });
+        }
     }
     // After the hand-overs: a script removing one now stays the last word.
     if let Some(s) = scripts() {

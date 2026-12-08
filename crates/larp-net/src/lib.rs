@@ -465,6 +465,52 @@ mod tests {
     /// An object is its maker's; only the owner's states pass; when the
     /// owner leaves it goes to the player nearest it; a player near it can
     /// take it.
+    /// A zone is its own copy of the world: moving there looks like leaving
+    /// and joining, cars stay in theirs, and nothing crosses.
+    #[test]
+    fn zones_keep_players_apart() {
+        let (rt, server, addr) = serve();
+        let handle = server.handle();
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let key = Identity::generate().unwrap();
+        let b = Client::connect(&addr, "bob", key).unwrap();
+        let ib = wait_for(&b, |v| v.id.is_some()).id.unwrap();
+        wait_for(&a, |v| v.players.len() == 1);
+        a.spawn_object(ObjectKind::Vehicle, 7, [0.0; 3], 0.0);
+        b.spawn_object(ObjectKind::Vehicle, 8, [0.0; 3], 0.0);
+        wait_for(&a, |v| v.objects.len() == 2);
+        wait_for(&b, |v| v.objects.len() == 2);
+
+        assert!(handle.set_zone(ib, 3));
+        let vb = wait_for(&b, |v| v.players.is_empty() && v.objects.is_empty());
+        assert!(vb.players.is_empty() && vb.objects.is_empty(), "b sees no one: {vb:?}");
+        // b's car stays behind and is a's now.
+        let va = wait_for(&a, |v| v.players.is_empty() && v.objects.len() == 2 && v.objects.values().all(|o| o.owner == ia));
+        assert!(va.players.is_empty() && va.objects.values().all(|o| o.owner == ia), "{va:?}");
+
+        // States don't cross; what is made there is only seen there.
+        b.send_state(PlayerState { seq: 1, ..PlayerState::default() });
+        b.spawn_object(ObjectKind::Vehicle, 9, [0.0; 3], 0.0);
+        wait_for(&b, |v| v.objects.len() == 1);
+        std::thread::sleep(Duration::from_millis(300));
+        let va = a.view();
+        assert!(!va.states.contains_key(&ib) && va.objects.len() == 2, "{va:?}");
+
+        // A newcomer is in zone 0.
+        let c = Client::connect(&addr, "cara", Identity::generate().unwrap()).unwrap();
+        let vc = wait_for(&c, |v| v.id.is_some() && v.players.len() == 1);
+        assert_eq!((vc.players.keys().copied().collect::<Vec<_>>(), vc.objects.len()), (vec![ia], 2));
+
+        // Back: seen again, with the cars there.
+        assert!(handle.set_zone(ib, 0));
+        let vb = wait_for(&b, |v| v.players.len() == 2 && v.objects.len() == 2);
+        assert_eq!((vb.players.len(), vb.objects.len()), (2, 2), "{vb:?}");
+        assert!(wait_for(&a, |v| v.players.contains_key(&ib)).players.contains_key(&ib));
+        assert!(!handle.set_zone(999, 1), "no such player");
+        drop((rt, server));
+    }
+
     #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
