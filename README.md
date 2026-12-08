@@ -17,24 +17,46 @@ a server and make their own game modes.
 ## Download
 
 From [Releases](../../releases):
+- `sixm-standalone-p<N>.zip`: for players on an unmodified LarpCity
+  (experimental). Copy its `mods` folder into your Larp folder.
+- `sixm-mod-p<N>.zip` and `larp-freemode-p<N>.zip`: for players whose larp
+  loads mods. Both DLLs go in larp's mods folder.
 - `sixm-server-p<N>.zip`: everything to host a server. Read `HOSTING.md` inside.
-- `sixm-mod-p<N>.zip`: `sixm.dll` for players, which goes in larp's mods folder.
 
 `p<N>` is the protocol: a game and a server must have the same one.
 
-sixm needs larp to run; larp isn't part of this repository.
+sixm needs larp to run. larp, the free roam mod and the standalone loader's
+source aren't part of this repository.
+
+## In the game
+
+**F8** opens sixm's console: `servers` lists servers, `join 1` joins one,
+`name <name>` sets your name, `outfit` lists what you wear, `help` shows the
+rest. **T** opens the chat: `/tp <name or #id>` takes you beside a player,
+and `/me`, `/l` (near), `/w` (whisper), `/r` and `/help` work too.
 
 ## What is shared
 
 The game has no netcode of its own here, so sixm carries each thing across
-itself. Shared now: players moving, jumping and driving (cars are pushed
-along, so their wheels don't steer); fist fights, shooting and running people
-over (the game's own hit detection, applied in the victim's game); deaths and
-respawns; the time and weather; cars spawned as shared objects; chat and
-server resources.
+itself. Shared now:
 
-Not shared yet: traffic, pedestrians and police (each game has its own), car
-damage, shoves and cars ramming cars, loose objects, explosions and fires.
+- **Players:** walking, running, sprinting, jumping, health, character model
+  and clothes.
+- **Vehicles:** driving and passengers, the driver's doors and engine, and
+  cars spawned as shared objects. Other players' cars are pushed along, so
+  their wheels don't steer.
+- **Fighting:** fists, held weapons and gunfire, running people over (the
+  game's own hit detection, applied in the victim's game), deaths and respawns.
+- **World:** time, weather, and pedestrians on foot (players near each other
+  see the same ones).
+- **Server:** chat and resources.
+
+A player whose updates stop (usually because they are over 400 m away) is not
+shown until they resume.
+
+Not shared yet: traffic and police (each game has its own), car damage, shoves
+and cars ramming cars, loose objects, explosions and fires, clothing colours,
+horn, siren and lights, and your own crouch.
 
 ## Host a server
 
