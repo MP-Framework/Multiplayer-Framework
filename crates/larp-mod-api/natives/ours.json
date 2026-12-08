@@ -762,6 +762,24 @@
    "comment": "title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s (puppets.rs JUMP_HOLD)."
   },
   {
+   "name": "TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD",
+   "hash": "0xc7a4753feecea54c",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {"type": "Ped", "name": "ped"},
+    {"type": "Vector3", "name": "to"},
+    {"type": "Vector3", "name": "aim"},
+    {"type": "float", "name": "speed"},
+    {"type": "float", "name": "near"},
+    {"type": "int", "name": "raise"},
+    {"type": "int", "name": "flags"},
+    {"type": "int", "name": "firingPattern"},
+    {"type": "Entity", "name": "toEntity"}
+   ],
+   "comment": "title+0x44C5F80. Tested live: raise 1 with flags 16 gives a raised two-handed pistol aim without firing (other values tried hold the gun low). The task ends on arriving and the weapon drops: to aim standing still, give a destination 5 m above the ped with near 0 (arrival is measured flat). toEntity 0."
+  },
+  {
    "name": "GET_IS_TASK_ACTIVE",
    "hash": "0x3855beaa4f89fcce",
    "return_type": "bool",

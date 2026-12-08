@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 use larp_mod_api::{Band, Mod, Panel, Surface, Tone, vk};
 
+use crate::keys;
+
 /// The console's width in characters.
 const COLUMNS: u16 = 70;
 /// Lines kept to scroll back through.
@@ -103,7 +105,7 @@ pub fn typed(_m: &Mod, text: &str) {
 pub fn tick(m: &Mod) {
     let run = {
         let mut c = console();
-        if m.key_pressed(vk::F8) {
+        if m.key_pressed(keys::of(m, keys::Action::Console)) {
             c.open = !c.open;
             c.scroll = 0;
         } else if c.open {
@@ -179,7 +181,7 @@ fn draw(m: &Mod) {
     let start = end.saturating_sub(ROWS);
     let mut panel = Panel::new(COLUMNS);
     let more = if scroll > 0 { format!("  ({scroll} rows back)") } else { String::new() };
-    panel.row(Band::Title, [(0, format!("sixm console{more}"), Tone::Heading), (COLUMNS - 22, "help  Enter  F8/Esc".into(), Tone::Dim)]);
+    panel.row(Band::Title, [(0, format!("sixm console{more}"), Tone::Heading), (COLUMNS - 22, format!("help  Enter  {}/Esc", keys::name(m, keys::Action::Console)), Tone::Dim)]);
     for r in &all[start..end] {
         panel.row(Band::Plain, r.clone());
     }

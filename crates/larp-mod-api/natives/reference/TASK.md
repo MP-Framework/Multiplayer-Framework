@@ -287,7 +287,7 @@
 | ACE584FD471329E0 |  | slots `v v f v ? i f f f i f f q` -> `-` |  | title+0x44c5d00 |
 | 3024E436E22BA061 | TASK_GO_TO_COORD_ANY_MEANS_EXTRA_PARAMS | void TASK_GO_TO_COORD_ANY_MEANS_EXTRA_PARAMS(Entity p0, Vector3 p1, float p2, Vector3 p3, Any p4, int p5, float p6, float p7, float p8, int p9, float p10) | db | title+0x44c5e10 |
 | 8705C177A43BB734 | TASK_GO_TO_COORD_ANY_MEANS | void TASK_GO_TO_COORD_ANY_MEANS(Entity p0, Vector3 p1, float p2, Vector3 p3, Any p4, int p5, float p6) | db | title+0x44c5ef0 |
-| C7A4753FEECEA54C | TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD | void TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(Entity p0, Vector3 p1, Vector3 p2, float p3, float p4, int p5, int p6, int p7, Vector3 p8) | db | title+0x44c5f80 |
+| C7A4753FEECEA54C | TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD | void TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(Ped ped, Vector3 to, Vector3 aim, float speed, float near, int raise, int flags, int firingPattern, Entity toEntity) | ours | title+0x44C5F80. Tested live: raise 1 with flags 16 gives a raised two-handed pistol aim without firing (other values tried hold the gun low). The task ends on arriving and the weapon drops: to aim standing still, give a destination 5 m above the ped with near 0 (arrival is measured flat). toEntity 0. |
 | 152651B84D5E9BBB |  | slots `v v q q f f i i i v` -> `-` |  | title+0x44c6040 |
 | 2532048ECA2A8720 |  | slots `v q q v f f i i i` -> `-` |  | title+0x44c6160 |
 | 48C6231AFB8FE7CD | TASK_GO_TO_ENTITY_WHILE_AIMING_AT_COORD | void TASK_GO_TO_ENTITY_WHILE_AIMING_AT_COORD(Entity p0, Vector3 p1, Vector3 p2, float p3, float p4, int p5, int p6, int p7) | db | title+0x44c6250 |

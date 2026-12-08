@@ -218,6 +218,16 @@ pub fn in_combat(m: &Mod, ped: Guid) -> bool {
     melee || m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).is_some_and(|r| r.bool())
 }
 
+/// The group a ped made here starts in, which the player likes.
+const LIKED: u32 = 0xA448_EF1C;
+
+/// Back in the group the player likes: the game's own enter button then takes
+/// a passenger seat in the car `ped` drives, instead of dragging it out
+/// (2026-12-08: in `CRIMINAL` it pulled the driver out).
+pub fn make_liked(m: &Mod, ped: Guid) {
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(LIKED));
+}
+
 pub fn make_fightable(m: &Mod, ped: Guid) {
     m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL));
 }
@@ -395,6 +405,17 @@ pub fn ped_in_seat(m: &Mod, vehicle: Guid, seat: i32) -> Option<Guid> {
     g.is_some().then_some(g)
 }
 
+/// How many passengers `vehicle` takes.
+pub fn passenger_seats(m: &Mod, vehicle: Guid) -> i32 {
+    m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(3, |r| r.int()).clamp(0, 15)
+}
+
+/// `TASK_ENTER_VEHICLE(ped, vehicle, no time limit, seat, walking pace, 1)`:
+/// walks to that seat's door, opens it and sits.
+pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
+    m.call(n::TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
+}
+
 /// `SET_PED_INTO_VEHICLE(ped, vehicle, seat)`: at once, no animation.
 pub fn put_in(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
     m.call(n::SET_PED_INTO_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(seat));
@@ -488,6 +509,23 @@ pub fn shoot(m: &Mod, ped: Guid, at: Vector3, weapon: u64) {
     );
 }
 
+/// `TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD` (title+0x44C5F80): the ped
+/// goes to `to` with its weapon raised at `aim`, without firing. Slots: ped,
+/// destination, aim point, speed, how close is there, then 1 and flag 16
+/// (found by trying: without both the weapon is only held low), one left off,
+/// and no entity to go to.
+///
+/// The task ends on arriving, and the weapon drops with it: to aim standing
+/// still, the destination is one the ped cannot reach ([`STAND`] above it,
+/// with `near` 0: how close counts is measured flat, so any more is there).
+pub fn go_aiming(m: &Mod, ped: Guid, to: Vector3, aim: Vector3, speed: f32, near: f32) -> Option<()> {
+    let args = Args::new().guid(ped).vector(to).vector(aim).float(speed).float(near).int(1).int(16).int(0).u64(0).u64(0);
+    m.call(n::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD, &args).map(|_| ())
+}
+
+/// How far above a standing ped its unreachable destination is (m).
+pub const STAND: f32 = 5.0;
+
 /// Crouches `ped` for `ms`.
 pub fn duck(m: &Mod, ped: Guid, ms: i32) {
     m.call(n::TASK_DUCK, &Args::new().guid(ped).int(ms));
@@ -546,7 +584,7 @@ pub fn set_rotation(m: &Mod, entity: Guid, degrees: Vector3) {
 
 /// The seat `ped` sits in in `vehicle` (-1 the driver's), if any.
 pub fn seat_of(m: &Mod, ped: Guid, vehicle: Guid) -> Option<i8> {
-    let passengers = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(3, |r| r.int()).clamp(0, 15);
+    let passengers = passenger_seats(m, vehicle);
     (-1..passengers).find(|&seat| ped_in_seat(m, vehicle, seat) == Some(ped)).map(|s| s as i8)
 }
 

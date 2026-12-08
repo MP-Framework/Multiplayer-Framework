@@ -44,6 +44,13 @@ use sixm_script::{Json, Limits, Vm, to_json, to_lua};
 
 use crate::console;
 
+/// Whether a box, a menu or a script has the keys or the typing now.
+static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn holding_input() -> bool {
+    HOLDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What a resource's functions share with the runtime (not the VMs).
 #[derive(Default)]
 struct Shared {
@@ -468,6 +475,12 @@ impl Runtime {
         } else {
             self.releasing = 0;
         }
+        // The standalone loader cannot keep the keys from the title, so the
+        // game itself is told to ignore its controls, every frame.
+        if capture || self.capturing {
+            m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS, &larp_mod_api::Args::new().int(0));
+        }
+        HOLDING.store(capture || text, std::sync::atomic::Ordering::Relaxed);
         if text != self.texting {
             m.want_text(text);
             self.texting = text;

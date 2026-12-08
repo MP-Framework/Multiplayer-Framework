@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use larp_mod_api::{Band, Mod, Panel, Surface, Tone, pad, vk};
 use larp_net::list::Listed;
 
-use crate::{browse, console, net, story, world};
+use crate::{browse, console, keys, net, story, world};
 
 const COLUMNS: u16 = 52;
 /// Servers on a page.
@@ -135,7 +135,7 @@ pub fn tick(m: &Mod) {
         }
     }
     let chord = m.pad_down(pad::RIGHT_SHOULDER) && m.pad_pressed(pad::UP);
-    if (m.key_pressed(vk::F7) || chord) && !console::is_open() {
+    if (m.key_pressed(keys::of(m, keys::Action::Menu)) || chord) && !console::is_open() {
         set_open(m, !is_open());
     }
     if !is_open() {
@@ -156,7 +156,7 @@ pub fn tick(m: &Mod) {
     if let Some((name, since)) = with(|s| s.joining.clone()) {
         if net::view().is_some_and(|v| v.id.is_some()) {
             with(|s| s.joining = None);
-            m.notify(&format!("sixm: you are in {name}  (F7: servers)"), 5000);
+            m.notify(&format!("sixm: you are in {name}  ({}: servers)", keys::name(m, keys::Action::Menu)), 5000);
             return set_open(m, false);
         }
         if since.elapsed() >= JOIN_WAIT {
@@ -310,7 +310,7 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
     }
     p.rule();
     p.row(Band::Plain, [(1, "UP/DOWN choose   ENTER join".into(), Tone::Dim), (32, "R refresh  ESC close".into(), Tone::Dim)]);
-    p.row(Band::Plain, [(1, format!("F7 opens this again    You are in {}", if story::active(m) { "story mode" } else { "free roam" }), Tone::Dim)]);
+    p.row(Band::Plain, [(1, format!("{} opens this again    You are in {}", keys::name(m, keys::Action::Menu), if story::active(m) { "story mode" } else { "free roam" }), Tone::Dim)]);
     if m.show_panel(Surface::Menu, &p) {
         with(|s| s.shown = true);
     }

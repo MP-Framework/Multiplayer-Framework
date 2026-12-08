@@ -171,6 +171,10 @@ enum Command {
         /// Fire for one second out of every this many (0: never), aiming 20 m ahead.
         #[arg(long, default_value_t = 0.0)]
         shoot_every: f32,
+        /// Aim 20 m ahead, without firing, this many seconds out of every
+        /// twice as many (0: never).
+        #[arg(long, default_value_t = 0.0)]
+        aim_every: f32,
         /// A path's driver opens two doors for S of every 2S seconds.
         #[arg(long, default_value_t = 0.0)]
         doors_every: f32,
@@ -279,10 +283,10 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn,
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
-            let moves = Moves { seat, jump_every, crouch_every, shoot_every, doors_every, weapon };
+            let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
             bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn))
@@ -617,6 +621,7 @@ struct Moves {
     jump_every: f32,
     crouch_every: f32,
     shoot_every: f32,
+    aim_every: f32,
     weapon: u64,
     doors_every: f32,
 }
@@ -647,6 +652,11 @@ impl Moves {
             }
             if self.crouch_every > 0.0 && t % (self.crouch_every * 2.0) >= self.crouch_every {
                 s.flags |= f::CROUCHING;
+            }
+            if self.aim_every > 0.0 && t % (self.aim_every * 2.0) < self.aim_every {
+                s.flags |= f::AIMING;
+                let h = s.heading.to_radians();
+                s.aim = [s.pos[0] - h.sin() * 20.0, s.pos[1] + h.cos() * 20.0, s.pos[2] + 0.5];
             }
             if self.shoot_every > 0.0 && t % self.shoot_every < 1.0 {
                 s.flags |= f::AIMING | f::SHOOTING;

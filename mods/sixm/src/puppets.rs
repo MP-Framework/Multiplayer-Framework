@@ -64,6 +64,15 @@ const SNAP_IN_VEHICLE: f32 = 12.0;
 const RETASK: Duration = Duration::from_millis(1000);
 /// A turn (degrees) that gives a moving puppet a new go-to at once.
 const RETASK_TURN: f32 = 20.0;
+/// How long a passenger is given to get in by the door.
+const BOARD_FOR: Duration = Duration::from_secs(8);
+/// An aiming puppet is given its task again when the point aimed at has
+/// moved this far (m), no sooner than [`AIM_EVERY`] after the last.
+const AIM_MOVED: f32 = 1.5;
+const AIM_EVERY: Duration = Duration::from_millis(250);
+/// And again after this long regardless: one given before the weapon was in
+/// its hand raises nothing.
+const AIM_AGAIN: Duration = Duration::from_secs(2);
 /// How long a jumping puppet is left to its jump before it is steered again.
 const JUMP_HOLD: Duration = Duration::from_millis(1100);
 /// How long a swing its player threw is left to play before the steering
@@ -118,6 +127,10 @@ impl Slot {
 #[derive(Debug)]
 struct Puppet {
     ped: Slot,
+    /// In the relationship group the player likes (it is in a vehicle).
+    liked: bool,
+    /// The car it is getting into by the door, and since when.
+    boarding: Option<(Guid, Instant)>,
     /// What its player wears, and what it was dressed in.
     look: Vec<u32>,
     dressed: crate::outfit::Dressed,
@@ -151,6 +164,8 @@ struct Puppet {
     jumped_at: Option<Instant>,
     /// Jumps since the last report.
     jumps: u32,
+    /// The aiming task it has: when it was given, at what point, what pace.
+    aiming: Option<(Instant, Vector3, f32)>,
     /// When its last shot was shown, and its last crouch task given.
     shot_at: Option<Instant>,
     ducked_at: Option<Instant>,
@@ -211,7 +226,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false }
     }
 }
 
@@ -479,6 +494,13 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
             })
             .collect();
         hosts.extend(shared.iter().map(|&(player, vehicle, model)| Host { player, vehicle, model, shared: true }));
+        // The car our player is in: someone riding with us sits in it.
+        if let Some(car) = game::player_ped(m).and_then(|me| world::vehicle_of(m, me))
+            && !hosts.iter().any(|h| h.vehicle == car)
+            && let Some(model) = world::model_of(m, car)
+        {
+            hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
+        }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
         p.look = view.looks.get(id).cloned().unwrap_or_default();
@@ -489,6 +511,11 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         puppets().by_player.insert(*id, p);
     }
     hits
+}
+
+/// The vehicles of other players' puppets here.
+pub fn vehicles() -> Vec<Guid> {
+    puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()
 }
 
 /// Clones of other games' NPCs: made, steered and removed to match `view`'s
@@ -596,6 +623,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     }
     let Some(base) = p.base else {
         world::make_fightable(m, ped);
+        p.liked = false;
         // A player's puppet has our player's max (the same kind of
         // character); an NPC its own health, as its owner's game has it.
         let max = if npc { want } else { game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(want) };
@@ -715,6 +743,16 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         }
     }
     struck(m, p, ped, entity);
+    // A player in a vehicle is liked, so that others get in beside them; on
+    // foot they can be fought.
+    if !matches!(entity, EntityRef::Object(_)) && p.liked != in_vehicle {
+        if in_vehicle {
+            world::make_liked(m, ped);
+        } else {
+            world::make_fightable(m, ped);
+        }
+        p.liked = in_vehicle;
+    }
     // A passenger rides in any puppet's or shared vehicle of its model
     // nearby; a driver only in a shared object it owns (it steers that).
     let passenger = in_vehicle && s.seat >= 0;
@@ -731,8 +769,19 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle);
         if check_due {
             p.seated_check = Some(Instant::now());
-            if world::seat_of(m, ped, host.vehicle) != Some(s.seat) {
-                world::put_in(m, ped, host.vehicle, i32::from(s.seat));
+            if world::seat_of(m, ped, host.vehicle) == Some(s.seat) {
+                p.boarding = None;
+            } else {
+                // In by the door while the car stands; put in the seat if it
+                // moves off or the way in does not get there.
+                match p.boarding {
+                    Some((car, since)) if car == host.vehicle && since.elapsed() < BOARD_FOR && s.speed < 1.0 => {}
+                    None if s.speed < 1.0 => {
+                        world::board(m, ped, host.vehicle, i32::from(s.seat));
+                        p.boarding = Some((host.vehicle, Instant::now()));
+                    }
+                    _ => world::put_in(m, ped, host.vehicle, i32::from(s.seat)),
+                }
             }
         }
         p.riding = Some(host.vehicle);
@@ -741,6 +790,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         return;
     }
     p.riding = None;
+    p.boarding = None;
     if in_vehicle {
         // The driver, or a passenger whose driver has no puppet vehicle
         // here: it drives a copy of its own.
@@ -787,7 +837,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     }
     // Crouching only while standing: a crouch task would end a walk.
     let still = s.flags & (flags::WALKING | flags::RUNNING | flags::SPRINTING) == 0;
-    if s.flags & flags::CROUCHING != 0 && still {
+    if s.flags & flags::CROUCHING != 0 && s.flags & flags::AIMING == 0 && still {
         if p.ducked_at.is_none_or(|at| at.elapsed() >= DUCK_FOR) {
             p.ducked_at = Some(Instant::now());
             world::duck(m, ped, DUCK_FOR.as_millis() as i32 + 250);
@@ -859,6 +909,33 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     } else {
         0.0
     };
+    if s.flags & flags::AIMING != 0 && s.aim != [0.0; 3] {
+        let aim = v3(s.aim);
+        let r = s.heading.to_radians();
+        let lead = if pace > 0.0 { (s.speed * 0.75).max(1.5) } else { 0.0 };
+        let up = if pace > 0.0 { 0.0 } else { world::STAND };
+        let to = Vector3::new(target.x - r.sin() * lead, target.y + r.cos() * lead, target.z + up);
+        let due = p.aiming.is_none_or(|(at, was, was_pace)| {
+            let moved = was.distance(aim) > AIM_MOVED || was_pace != pace || (pace > 0.0 && at.elapsed() >= RETASK);
+            moved && at.elapsed() >= AIM_EVERY || at.elapsed() >= AIM_AGAIN || error > 1.5 && at.elapsed() >= RETASK / 2
+        });
+        if due {
+            if world::go_aiming(m, ped, to, aim, pace.max(1.0), if pace > 0.0 { 0.25 } else { 0.0 }).is_some() {
+                p.aiming = Some((Instant::now(), aim, pace));
+                p.tasked = None;
+                p.doing = "aiming";
+                return;
+            }
+            // The native is gone for this run: walk as before.
+        } else {
+            p.doing = "aiming";
+            return;
+        }
+    } else if p.aiming.take().is_some() {
+        // The weapon comes down; the go-to below starts again.
+        world::end_tasks(m, ped);
+        p.tasked = None;
+    }
     let due = |p: &Puppet, pace: f32, heading: f32| {
         p.tasked.is_none_or(|(at, was, along)| {
             let turn = (((heading - along) + 540.0) % 360.0 - 180.0).abs();

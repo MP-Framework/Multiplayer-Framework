@@ -6084,9 +6084,9 @@ pub mod task {
     pub fn task_go_to_coord_any_means(m: &Mod, p0: Guid, p1: Vector3, p2: f32, p3: Vector3, p4: u64, p5: i32, p6: f32) -> Option<()> {
         m.call(crate::natives::task::TASK_GO_TO_COORD_ANY_MEANS, &Args::new().guid(p0).vector(p1).float(p2).vector(p3).u64(p4).int(p5).float(p6)).map(|_| ())
     }
-    /// `void TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(Entity p0, Vector3 p1, Vector3 p2, float p3, float p4, int p5, int p6, int p7, Vector3 p8)`
-    pub fn task_go_to_coord_while_aiming_at_coord(m: &Mod, p0: Guid, p1: Vector3, p2: Vector3, p3: f32, p4: f32, p5: i32, p6: i32, p7: i32, p8: Vector3) -> Option<()> {
-        m.call(crate::natives::task::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD, &Args::new().guid(p0).vector(p1).vector(p2).float(p3).float(p4).int(p5).int(p6).int(p7).vector(p8)).map(|_| ())
+    /// `void TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(Ped ped, Vector3 to, Vector3 aim, float speed, float near, int raise, int flags, int firingPattern, Entity toEntity)`
+    pub fn task_go_to_coord_while_aiming_at_coord(m: &Mod, ped: Guid, to: Vector3, aim: Vector3, speed: f32, near: f32, raise: i32, flags: i32, firingpattern: i32, toentity: Guid) -> Option<()> {
+        m.call(crate::natives::task::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD, &Args::new().guid(ped).vector(to).vector(aim).float(speed).float(near).int(raise).int(flags).int(firingpattern).guid(toentity)).map(|_| ())
     }
     /// `void TASK_GO_TO_ENTITY_WHILE_AIMING_AT_COORD(Entity p0, Vector3 p1, Vector3 p2, float p3, float p4, int p5, int p6, int p7)`
     pub fn task_go_to_entity_while_aiming_at_coord(m: &Mod, p0: Guid, p1: Vector3, p2: Vector3, p3: f32, p4: f32, p5: i32, p6: i32, p7: i32) -> Option<()> {

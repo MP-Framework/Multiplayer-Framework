@@ -50,7 +50,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [SHAPETEST](SHAPETEST.md) | 41 | 6 | 0 | 0 |
 | [STATS](STATS.md) | 211 | 10 | 0 | 2 |
 | [STREAMING](STREAMING.md) | 101 | 36 | 0 | 1 |
-| [TASK](TASK.md) | 566 | 238 | 5 | 2 |
+| [TASK](TASK.md) | 566 | 238 | 6 | 2 |
 | [UIAPPS](UIAPPS.md) | 3 | 1 | 0 | 0 |
 | [UIEVENTS](UIEVENTS.md) | 19 | 3 | 0 | 0 |
 | [UILOG](UILOG.md) | 6 | 2 | 0 | 0 |
