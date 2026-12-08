@@ -76,6 +76,14 @@ pub fn model_of(m: &Mod, entity: Guid) -> Option<u64> {
     m.call(n::GET_ENTITY_MODEL, &Args::new().guid(entity)).map(|r| r.0[0])
 }
 
+/// The type of the box a create native's new entity id is written into when
+/// the entity is made: a script passes it as a hidden argument. This is the
+/// title's built-in type 4, 16 bytes like an entity id. Left 0 it names some
+/// type of the story's program, the id overruns the box, and the title's next
+/// sweep of script memory faults on it (title+0x558F1EA / 0x558F29B): with
+/// many clones, within seconds (2026-12-09).
+const ID_BOX: u64 = 0x8000_0004;
+
 /// `CREATE_PED(model, pos, heading, is_network, p5, p6, ...)`: 14 slots,
 /// as the probe made a ped with (network off, p6 on).
 ///
@@ -99,7 +107,7 @@ pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bo
         .u64(0)
         .u64(0)
         .u64(0)
-        .u64(0);
+        .u64(ID_BOX);
     m.call(n::CREATE_PED, &args).is_some()
 }
 
@@ -180,6 +188,7 @@ pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -
         .vector(0x20, at)
         .f32(0x30, heading_degrees.to_radians())
         .u64(0x38, 0xffff_ffff_0001_0000);
+    s.u64(0x68, ID_BOX);
     m.call(n::CREATE_VEHICLE, &s.onto(Args::new())).is_some()
 }
 
