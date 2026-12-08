@@ -55,6 +55,8 @@ struct ListConfig {
     description: Option<String>,
     tags: Option<Vec<String>>,
     public: Option<String>,
+    /// Listed twice: free roam and story mode.
+    story: Option<bool>,
 }
 
 /// Reads `path`. A missing file is no settings, unless it was asked for
@@ -113,6 +115,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("tags")
     {
         args.tags = v.join(",");
+    }
+    if let Some(v) = l.story
+        && !flag("list_story")
+    {
+        args.list_story = v;
     }
     if let Some(v) = l.public.filter(|p| !p.trim().is_empty())
         && !flag("public")

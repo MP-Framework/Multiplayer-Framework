@@ -308,6 +308,11 @@ impl Server {
         hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
     }
 
+    /// Player `id`'s zone.
+    pub fn zone(&self, id: u32) -> Option<u32> {
+        hub(&self.hub).peers.get(&id).map(|p| p.zone)
+    }
+
     /// The world now, its clock run on.
     pub fn world(&self) -> World {
         hub(&self.hub).world_now()

@@ -55,6 +55,11 @@ Server scripts can move players with `set_zone(id, n)`.
 With the default `chat` resource, players in story mode are put in zone 1 when
 they connect and stay there; free roam players cannot go into it.
 
+A listed server can show both: `story = true` under `[list]` in `server.toml`
+(or `--list-story`) lists it twice, "(free roam)" and "(story mode)", each with
+its own player count. Joining the story entry does not switch your game: turn
+story mode on first (below).
+
 ## Story mode
 
 Free roam is the default. To keep your own story going while you play, type

@@ -91,6 +91,9 @@ struct Args {
     /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
     #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
     list: Option<String>,
+    /// List it twice: free roam and story mode, each with its own players.
+    #[arg(long)]
+    list_story: bool,
     /// The name it is listed under.
     #[arg(long, default_value = "a sixm server")]
     name: String,
@@ -425,6 +428,25 @@ admin [add|remove <player>] | resources | start <name> | stop <name> | restart <
 struct ToList {
     identity: Identity,
     listing: larp_net::list::Listing,
+    /// The story mode entry's key, when the server is listed twice.
+    story: Option<Identity>,
+}
+
+/// The chat resource's zone for story players.
+const STORY_ZONE: u32 = 1;
+
+/// One server as two entries: free roam, and the story players' zone.
+fn split(to: ToList) -> Vec<(ToList, Option<bool>)> {
+    let ToList { identity, listing, story } = to;
+    let Some(key) = story else { return vec![(ToList { identity, listing, story: None }, None)] };
+    let entry = |identity, suffix: &str, tag: &str| {
+        let mut l = listing.clone();
+        // The list keeps 48 characters of a name, and 8 tags.
+        l.name = format!("{} ({suffix})", l.name.chars().take(48 - suffix.len() - 3).collect::<String>());
+        l.tags.insert(0, tag.to_owned());
+        ToList { identity, listing: l, story: None }
+    };
+    vec![(entry(identity, "free roam", "freeroam"), Some(false)), (entry(key, "story mode", "story"), Some(true))]
 }
 
 fn listing_of(args: &Args) -> Result<ToList, String> {
@@ -436,8 +458,18 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
             _ => (Some(p.clone()), 0),
         },
     };
-    let tags = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+    let mut tags: Vec<String> = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+    let story = if args.list_story {
+        // Each entry says its own mode.
+        tags.retain(|t| t != "freeroam" && t != "story");
+        // Ends in .key, as what is never copied or published does.
+        let file = std::path::Path::new(&args.key).with_extension("story.key");
+        Some(Identity::load_or_create(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+    } else {
+        None
+    };
     Ok(ToList {
+        story,
         identity,
         listing: larp_net::list::Listing {
             name: args.name.clone(),
@@ -475,14 +507,20 @@ fn serve(
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
         // On the list: a heartbeat now and every 30 s (a request of its own,
         // off the server's threads).
-        let mut listed = listed.map(|(site, mut to)| {
+        let listed: Vec<_> = listed.map_or_else(Vec::new, |(site, mut to)| {
             if to.listing.port == 0 {
                 to.listing.port = server.addr.port();
             }
             to.listing.fingerprint = server.fingerprint.clone();
-            println!("{} listing as \"{}\" on {site} (key {})", stamp(), to.listing.name, &to.identity.public_hex()[..8]);
-            (site, std::sync::Arc::new(to), None::<String>)
+            split(to)
+                .into_iter()
+                .map(|(to, mode)| {
+                    println!("{} listing as \"{}\" on {site} (key {})", stamp(), to.listing.name, &to.identity.public_hex()[..8]);
+                    (site.clone(), std::sync::Arc::new(to), None::<String>, mode)
+                })
+                .collect()
         });
+        let mut listed = listed;
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
         let mut console = true;
         // Typed lines, read on a thread of their own (stdin blocks).
@@ -497,23 +535,29 @@ fn serve(
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
-                _ = beats.tick(), if listed.is_some() => {
-                    let (site, to, last) = listed.as_mut().expect("listed");
-                    let mut listing = to.listing.clone();
-                    listing.players = server.players().into_iter().map(|p| p.name).collect();
-                    let (s, t) = (site.clone(), to.clone());
-                    let said = tokio::task::spawn_blocking(move || larp_net::list::heartbeat(&s, &t.identity, &listing))
-                        .await
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.map_err(|e| e.to_string()));
-                    // Said when it changes: listed, or why not.
-                    let now = match said {
-                        Ok(body) => format!("listed: {}", body.trim()),
-                        Err(e) => format!("not listed: {e}"),
-                    };
-                    if last.as_deref() != Some(now.as_str()) {
-                        println!("{} {now}", stamp());
-                        *last = Some(now);
+                _ = beats.tick(), if !listed.is_empty() => {
+                    for (site, to, last, mode) in &mut listed {
+                        let mut listing = to.listing.clone();
+                        listing.players = server
+                            .players()
+                            .into_iter()
+                            .filter(|p| mode.is_none_or(|story| (server.zone(p.id) == Some(STORY_ZONE)) == story))
+                            .map(|p| p.name)
+                            .collect();
+                        let (s, t) = (site.clone(), to.clone());
+                        let said = tokio::task::spawn_blocking(move || larp_net::list::heartbeat(&s, &t.identity, &listing))
+                            .await
+                            .map_err(|e| e.to_string())
+                            .and_then(|r| r.map_err(|e| e.to_string()));
+                        // Said when it changes: listed, or why not.
+                        let now = match said {
+                            Ok(body) => format!("listed: {}", body.trim()),
+                            Err(e) => format!("not listed: {e}"),
+                        };
+                        if last.as_deref() != Some(now.as_str()) {
+                            println!("{} {now}", stamp());
+                            *last = Some(now);
+                        }
                     }
                 }
                 line = lines.recv(), if console => match line {
@@ -529,7 +573,7 @@ fn serve(
             }
         }
         println!("{} stopping; {} players were in", stamp(), server.players().len());
-        if let Some((site, to, _)) = listed {
+        for (site, to, ..) in listed {
             let gone = tokio::task::spawn_blocking(move || larp_net::list::goodbye(&site, &to.identity)).await;
             if let Ok(Err(e)) = gone {
                 println!("{} the list was not told: {e}", stamp());

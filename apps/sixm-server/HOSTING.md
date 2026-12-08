@@ -74,6 +74,7 @@ enabled = true
 name = "Beach Hangout"
 description = "Chill free roam, EU"
 tags = ["eu", "chill"]
+story = true      # listed twice: "(free roam)" and "(story mode)"
 # public = "something.at.ply.gg:12345"   # with a tunnel
 ```
 
