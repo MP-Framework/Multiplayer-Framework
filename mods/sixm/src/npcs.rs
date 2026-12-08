@@ -244,6 +244,30 @@ pub fn authority(players: &[(u32, [f32; 3])], at: [f32; 3]) -> Option<u32> {
         .or_else(|| players.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1))).map(|(id, _)| *id))
 }
 
+/// A car of ours this close (m) to another game's is the same spot taken
+/// twice: the shared one stays.
+const SAME_SPOT: f32 = 3.5;
+
+/// Where the cars other games show us are: their empty ones and their
+/// drivers'.
+pub fn others_cars(view: &View) -> Vec<[f32; 3]> {
+    view.objects
+        .values()
+        .filter(|o| Some(o.owner) != view.id)
+        .filter_map(|o| {
+            let state = view.object_states.get(&o.id).map(|s| s.0);
+            match o.kind {
+                ObjectKind::Vehicle => Some(state.map_or(o.pos, |s| s.pos)),
+                ObjectKind::Ped => state.filter(|s| s.flags & flags::IN_VEHICLE != 0).map(|s| s.pos),
+            }
+        })
+        .collect()
+}
+
+pub fn taken(cars: &[[f32; 3]], at: Vector3) -> bool {
+    cars.iter().any(|p| Vector3::new(p[0], p[1], p[2]).distance(at) < SAME_SPOT)
+}
+
 /// Every tick while connected.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(me) = view.id else { return };
@@ -390,9 +414,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // Nearest first: what the caps leave out is the farthest.
     cars.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut cleared = 0;
+    let theirs = others_cars(view);
     for (far, car, c) in cars {
         let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
-        if !ours_at(c) {
+        if !ours_at(c) || taken(&theirs, c) {
             // Not one with our player or a puppet riding in it.
             let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
             if !ridden && cleared < CLEAR_CARS_MOST {

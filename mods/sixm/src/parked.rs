@@ -87,11 +87,12 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
     let here = game::player_ped(m).and_then(|p| game::coords(m, p)).unwrap_or_default();
     let mut all: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|g| game::coords(m, g).map(|c| (c.distance(here), g, c))).collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let theirs = crate::npcs::others_cars(view);
     for (far, g, c) in all {
         if !empty_car(m, g) {
             continue;
         }
-        if !ours_at(c) {
+        if !ours_at(c) || crate::npcs::taken(&theirs, c) {
             if cleared < CLEAR_MOST {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
