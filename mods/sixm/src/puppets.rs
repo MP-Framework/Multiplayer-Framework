@@ -46,6 +46,9 @@ use crate::world;
 pub const DELAY: Duration = Duration::from_millis(100);
 /// How far past the newest state a puppet goes on (when states stop coming).
 const EXTRAPOLATE: f64 = 0.4;
+/// A player not heard from this long is not shown: the server sends only the
+/// players nearby, and the last place heard is not where they are.
+const STALE: Duration = Duration::from_secs(3);
 /// The most network delay made up for by showing a player ahead of what has
 /// arrived: past this, guessing errs more than lagging does.
 const LEAD_MOST: Duration = Duration::from_millis(300);
@@ -379,15 +382,49 @@ pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Du
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
     s.speed = lerp(a.speed, b.speed);
     s.velocity = [lerp(a.velocity[0], b.velocity[0]), lerp(a.velocity[1], b.velocity[1]), lerp(a.velocity[2], b.velocity[2])];
-    // A vehicle past its newest state goes on at the velocity it sent, which
-    // turns and brakes sooner than the line through its last two places.
+    // A vehicle past its newest state is carried on from it.
     let past = (t - time(&newest.0)).min(EXTRAPOLATE) as f32;
     if past > 0.0 && newest.0.vehicle != 0 {
-        let n = &newest.0;
-        s.pos = [n.pos[0] + n.velocity[0] * past, n.pos[1] + n.velocity[1] * past, n.pos[2] + n.velocity[2] * past];
-        s.velocity = n.velocity;
+        carry(&mut s, history, past);
     }
     Some(s)
+}
+
+/// How long a stretch the turning is measured over (s): shorter is noisy,
+/// longer is late.
+const TREND: f64 = 0.2;
+
+/// Moves `s` on `past` seconds from the newest state of a vehicle, going on
+/// turning as it was. Its speed is held: carrying braking and speeding up
+/// on as well erred more on recorded drives.
+fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: f32) {
+    let Some((n, _)) = history.back() else { return };
+    let level = |s: &PlayerState| s.velocity[0].hypot(s.velocity[1]);
+    let along = |s: &PlayerState| s.velocity[1].atan2(s.velocity[0]);
+    let (speed, start) = (level(n), along(n));
+    let mut turn = 0.0;
+    let older = history.iter().rev().find(|(o, _)| f64::from(n.time.saturating_sub(o.time)) / 1000.0 >= TREND);
+    if let Some((o, _)) = older.filter(|(o, _)| o.vehicle == n.vehicle) {
+        let dt = n.time.saturating_sub(o.time) as f32 / 1000.0;
+        // Hardly moving, the velocity's direction means nothing.
+        if speed > 2.0 && level(o) > 2.0 {
+            let by = (along(n) - along(o) + 3.0 * std::f32::consts::PI) % std::f32::consts::TAU - std::f32::consts::PI;
+            turn = (by / dt).clamp(-1.5, 1.5);
+        }
+    }
+    let steps = (past / 0.02).ceil().max(1.0);
+    let step = past / steps;
+    let mut pos = [n.pos[0], n.pos[1], n.pos[2] + n.velocity[2] * past];
+    for i in 0..steps as u32 {
+        let at = (i as f32 + 0.5) * step;
+        let a = start + turn * at;
+        pos[0] += speed * a.cos() * step;
+        pos[1] += speed * a.sin() * step;
+    }
+    let a = start + turn * past;
+    s.pos = pos;
+    s.velocity = [speed * a.cos(), speed * a.sin(), n.velocity[2]];
+    s.heading = (n.heading + (turn * past).to_degrees() + 360.0) % 360.0;
 }
 
 fn v3(p: [f32; 3]) -> Vector3 {
@@ -415,6 +452,14 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
     }
     for (id, history) in &view.history {
         if !view.players.contains_key(id) {
+            continue;
+        }
+        if history.back().is_some_and(|(_, at)| now.saturating_duration_since(*at) > STALE) {
+            let old = puppets().by_player.remove(id);
+            if let Some(p) = old {
+                m.log(&format!("puppet: #{id} not heard from, taken away until they are"));
+                remove(m, &p);
+            }
             continue;
         }
         let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
@@ -1008,4 +1053,77 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
     p.impact = Some(impact);
     p.struck_at = Some(Instant::now());
     p.impacts += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far off (m) the shown place is, for a car on `path` (seconds to
+    /// x, y) whose states take `delay` to arrive: carried straight on, and
+    /// carried on turning. Mean and worst of each.
+    fn errors(path: impl Fn(f32) -> [f32; 2], seconds: f32, delay: f32) -> [(f32, f32); 2] {
+        let state = |ms: u32| {
+            let t = ms as f32 / 1000.0;
+            let (a, b, p) = (path((t - 0.025).max(0.0)), path(t + 0.025), path(t));
+            let dt = t + 0.025 - (t - 0.025).max(0.0);
+            PlayerState { time: ms, pos: [p[0], p[1], 0.0], velocity: [(b[0] - a[0]) / dt, (b[1] - a[1]) / dt, 0.0], vehicle: 1, ..PlayerState::default() }
+        };
+        let mut sums = [(0.0f32, 0.0f32); 2];
+        let mut count = 0.0;
+        let base = Instant::now();
+        let mut ms = 1000;
+        while (ms as f32) < seconds * 1000.0 {
+            let now = base + Duration::from_millis(u64::from(ms)) + Duration::from_secs_f32(delay);
+            let history: VecDeque<_> = (0..10u32).rev().map(|i| ms / 50 * 50 - i * 50).map(|at| (state(at), base + Duration::from_millis(u64::from(at)) + Duration::from_secs_f32(delay))).collect();
+            let lead = lead(Some(Duration::from_secs_f32(delay * 2.0)), true);
+            let shown = ms as f32 / 1000.0 + (lead.as_secs_f32() - DELAY.as_secs_f32());
+            let n = history.back().unwrap().0;
+            let past = shown - n.time as f32 / 1000.0;
+            if past > 0.0 {
+                let truth = path(shown);
+                let straight = [n.pos[0] + n.velocity[0] * past, n.pos[1] + n.velocity[1] * past];
+                let curved = sample(&history, now, lead).unwrap().pos;
+                for (sum, p) in sums.iter_mut().zip([straight, [curved[0], curved[1]]]) {
+                    let e = (p[0] - truth[0]).hypot(p[1] - truth[1]);
+                    *sum = (sum.0 + e, sum.1.max(e));
+                }
+                count += 1.0;
+            }
+            ms += 17;
+        }
+        sums.map(|(total, worst)| (total / count, worst))
+    }
+
+    #[test]
+    fn carries_a_car_round_a_bend() {
+        let [straight, curved] = errors(|t| [20.0 * (t * 0.75).cos(), 20.0 * (t * 0.75).sin()], 8.0, 0.225);
+        println!("bend: straight {straight:?}, curved {curved:?}");
+        assert!(curved.0 < straight.0 * 0.4);
+    }
+
+    /// `SIXM_PATH=<a recorded drive's csv>`.
+    #[test]
+    fn carries_a_recorded_drive() {
+        let Ok(file) = std::env::var("SIXM_PATH") else { return };
+        let points: Vec<[f32; 3]> = std::fs::read_to_string(file)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<f32> = l.split(',').take(3).map(|v| v.parse().unwrap()).collect();
+                [f[0] / 1000.0, f[1], f[2]]
+            })
+            .collect();
+        let path = |t: f32| {
+            let i = points.partition_point(|p| p[0] <= t).clamp(1, points.len() - 1);
+            let (a, b) = (points[i - 1], points[i]);
+            let k = ((t - a[0]) / (b[0] - a[0]).max(0.001)).clamp(0.0, 1.0);
+            [a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]
+        };
+        for delay in [0.1, 0.225] {
+            let [straight, curved] = errors(path, points.last().unwrap()[0] - 0.5, delay);
+            println!("drive, {delay} s one way: straight {straight:?}, curved {curved:?}");
+        }
+    }
 }
