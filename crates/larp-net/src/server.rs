@@ -109,7 +109,7 @@ pub const MAX_OBJECTS_EACH: usize = 16;
 /// NPCs one player's game may share at once.
 pub const MAX_PEDS_EACH: usize = 96;
 /// Parked cars one player's game may share at once.
-pub const MAX_PARKED_EACH: usize = 32;
+pub const MAX_PARKED_EACH: usize = 96;
 
 /// Part of one game's world (an NPC or a parked car), not a thing to keep.
 fn ambient(o: &NetObject) -> bool {
@@ -118,8 +118,8 @@ fn ambient(o: &NetObject) -> bool {
 /// Players this close (m) share one population: the earliest of them (the
 /// lowest id) runs it, the others show clones of its people. One farther
 /// than [`POPULATION_LEAVE`] from its leader runs its own again.
-pub const POPULATION_JOIN: f32 = 120.0;
-pub const POPULATION_LEAVE: f32 = 180.0;
+pub const POPULATION_JOIN: f32 = 400.0;
+pub const POPULATION_LEAVE: f32 = 500.0;
 /// An NPC or parked car this far (m) from its owner leaves that owner.
 pub const PED_FAR: f32 = 280.0;
 /// An NPC goes on in a player's game within this (m) of it, when its owner

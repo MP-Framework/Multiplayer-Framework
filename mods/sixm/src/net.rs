@@ -259,7 +259,7 @@ pub fn tick(m: &Mod) {
                 combat::reset();
                 crate::outfit::reset();
                 crate::scene::reset();
-                crate::npcs::set_traffic(false);
+                crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
             }

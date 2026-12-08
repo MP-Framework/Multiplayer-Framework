@@ -585,12 +585,12 @@ mod tests {
         assert_eq!(p[&1], None);
         assert_eq!(p[&2], Some(1));
         assert_eq!(p[&3], None);
-        // 150 m: too far to join, near enough to stay.
-        let fresh = populations(&[(1, [0.0, 0.0, 0.0]), (2, [150.0, 0.0, 0.0])], &none);
+        // 450 m: too far to join, near enough to stay.
+        let fresh = populations(&[(1, [0.0, 0.0, 0.0]), (2, [450.0, 0.0, 0.0])], &none);
         assert_eq!(fresh[&2], None);
-        let kept = populations(&[(1, [0.0, 0.0, 0.0]), (2, [150.0, 0.0, 0.0])], &p);
+        let kept = populations(&[(1, [0.0, 0.0, 0.0]), (2, [450.0, 0.0, 0.0])], &p);
         assert_eq!(kept[&2], Some(1));
-        let left = populations(&[(1, [0.0, 0.0, 0.0]), (2, [200.0, 0.0, 0.0])], &p);
+        let left = populations(&[(1, [0.0, 0.0, 0.0]), (2, [600.0, 0.0, 0.0])], &p);
         assert_eq!(left[&2], None);
         // The leader gone: the next earliest leads.
         let after = populations(&[(2, [50.0, 0.0, 0.0]), (4, [60.0, 0.0, 0.0])], &p);

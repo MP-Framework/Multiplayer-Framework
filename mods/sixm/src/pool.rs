@@ -19,6 +19,7 @@ const NATIVE_LOCK: usize = 0xAAD_44E0;
 /// Entity pools by the pool bits of a handle; 3 holds the peds.
 const POOLS: usize = 0xABB_E7C0;
 const PEDS: usize = 3;
+const VEHICLES: usize = 2;
 const MOST: usize = 4096;
 
 #[repr(C)]
@@ -170,6 +171,15 @@ pub(crate) fn patch(at: usize, code: &[u8]) {
 
 /// Every ped there is; `None` on a build this does not know.
 pub fn peds() -> Option<Vec<Guid>> {
+    all(PEDS)
+}
+
+/// Every vehicle there is, likewise.
+pub fn vehicles() -> Option<Vec<Guid>> {
+    all(VEHICLES)
+}
+
+fn all(which: usize) -> Option<Vec<Guid>> {
     let base = title()?;
     let mut found = Vec::new();
     // SAFETY: the code at the three functions is this build's; the pool's
@@ -179,7 +189,7 @@ pub fn peds() -> Option<Vec<Guid>> {
         let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
         let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
         lock(base + NATIVE_LOCK);
-        let pool = *((base + POOLS + PEDS * 8) as *const usize);
+        let pool = *((base + POOLS + which * 8) as *const usize);
         if pool != 0 {
             let items = *(pool as *const usize);
             let size = *((pool + 8) as *const u32) as usize;

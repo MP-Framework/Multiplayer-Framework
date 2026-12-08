@@ -125,6 +125,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let state = view.object_states.get(id).map(|(s, _)| *s);
         let (pos, heading) = state.map_or((net.pos, net.heading), |s| (s.pos, s.heading));
         let at = Vector3::new(pos[0], pos[1], pos[2]);
+        // Ours that the game itself took away is gone, not to be made again.
+        if net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && l.slot.guid().is_some_and(|g| !world::exists(m, g)) {
+            client.remove_object(*id);
+            continue;
+        }
         puppets::drive_slot(m, &mut l.slot, true, net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
             l.doing = "spawning";

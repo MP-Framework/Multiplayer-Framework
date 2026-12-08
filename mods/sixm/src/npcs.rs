@@ -1,24 +1,14 @@
-//! Phase C: the world's people, shared (`REPLICATION.md`).
+//! The world's people and cars, one version for everyone (`REPLICATION.md`).
 //!
-//! Players near each other share one population: the server names a leader
-//! for each group ([`View::population_leader`]), the earliest of them. The
-//! leader's game runs its people as always and shares those near it: each
-//! becomes an [`ObjectKind::Ped`] object, ours, whose state we send ten times
-//! a second. Every other game in the group turns its own population off
-//! (density 0 each frame, and its own people near the player deleted) and
-//! shows clones of the leader's ([`crate::puppets::tick_npcs`]). A hit on a
-//! clone is an impact for the leader's game, which applies it to the real
-//! one through the game's own damage path, so the NPC reacts (flees,
-//! fights back, falls) as it would to anyone, and everyone sees that.
-//!
-//! Traffic goes the same way, where the server asks for it (`sixm:traffic`,
-//! the `traffic` resource): the leader shares the drivers of moving cars
-//! out to a wider radius,
-//! their state saying what they drive and where it is, and a follower's own
-//! traffic is cleared for the clones.
-//!
-//! An NPC whose owner leaves goes to a player near it: that game's clone
-//! becomes the real one (let loose to wander), and it sends from then on.
+//! No server can simulate the title's world, so as in OneSync a game does:
+//! every spot has exactly one player in charge of it ([`authority`]), the
+//! earliest player near it, else the nearest. A game shares what it made in
+//! its own spots (each person, and each car with or without a driver) and
+//! removes everything else of its own, from the title's full entity lists,
+//! showing the others' in their place ([`crate::puppets::tick_npcs`]). What
+//! is shared stays its sharer's until they go far. A hit on a clone is an
+//! impact for its owner's game, which applies it through the game's own
+//! damage path, so everyone sees the reaction.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -33,9 +23,14 @@ use crate::{puppets, world};
 
 /// How often the leader looks for people to share, and a follower for its
 /// own people to clear.
-const SCAN_EVERY: Duration = Duration::from_secs(1);
-/// The most of our own people a follower clears in one look.
-const CLEAR_MOST: usize = 6;
+const SCAN_EVERY: Duration = Duration::from_millis(500);
+/// The most of our own people and cars removed in one look.
+const CLEAR_MOST: usize = 16;
+const CLEAR_CARS_MOST: usize = 10;
+/// The earliest player within this (m) of a spot is in charge of it.
+const CHARGE: f32 = 150.0;
+/// Our things are shared while another player is within this (m) of them.
+const SEEN: f32 = 450.0;
 /// How often an NPC's state goes out.
 const SEND_EVERY: Duration = Duration::from_millis(100);
 /// People within this (m) of our player are shared.
@@ -75,7 +70,7 @@ fn watched(view: &View, at: Vector3) -> bool {
 }
 
 /// Whether the server wants traffic shared.
-static TRAFFIC: AtomicBool = AtomicBool::new(false);
+static TRAFFIC: AtomicBool = AtomicBool::new(true);
 
 pub fn set_traffic(on: bool) {
     TRAFFIC.store(on, Ordering::Relaxed);
@@ -86,8 +81,6 @@ fn traffic() -> bool {
 }
 
 struct Mine {
-    /// Handed to us by the server: ours to run whether we lead or follow.
-    handed: bool,
     /// It was driving when last sent.
     driving: bool,
     guid: Guid,
@@ -239,6 +232,18 @@ fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {
     Some(s)
 }
 
+/// Who is in charge of the spot `at`: of the players `(id, place)`, the
+/// earliest within [`CHARGE`] of it, else the nearest.
+pub fn authority(players: &[(u32, [f32; 3])], at: [f32; 3]) -> Option<u32> {
+    let far = |p: &[f32; 3]| (p[0] - at[0]).hypot(p[1] - at[1]);
+    players
+        .iter()
+        .filter(|(_, p)| far(p) <= CHARGE)
+        .map(|(id, _)| *id)
+        .min()
+        .or_else(|| players.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1))).map(|(id, _)| *id))
+}
+
 /// Every tick while connected.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(me) = view.id else { return };
@@ -248,14 +253,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
     crate::parked::note_used(m, player);
-    let follower = view.population_leader.is_some();
-    // The story's people stay: another game's are not put in their place.
-    if follower && crate::story::active(m) {
-        return;
-    }
+    // The server groups players near enough to see each other's world; alone
+    // (or where it keeps worlds apart) ours is left as it is.
+    let together = view.population_leader.is_some() || view.population_followers > 0;
+    let mut players: Vec<(u32, [f32; 3])> = view.states.iter().filter(|(id, _)| **id != me).map(|(id, (s, _))| (*id, s.pos)).collect();
+    players.push((me, [here.x, here.y, here.z]));
     let now = Instant::now();
-    if follower {
-        // Someone else's game runs the people here: ours are off.
+    if together && authority(&players, [here.x, here.y, here.z]) != Some(me) {
+        // Someone else's game makes the people here: ours makes none.
         world::no_ambient_this_frame(m);
     }
 
@@ -266,7 +271,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         if let Some((guid, _)) = with(|s| s.pending.remove(tag)) {
-            with(|s| s.mine.insert(*id, Mine { handed: false, driving: false, guid, last_sent: None, dead_since: None }));
+            with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None }));
             continue;
         }
         // Handed to us (its owner left): our clone is the real one now.
@@ -281,7 +286,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     }
                 }
                 with(|s| {
-                    s.mine.insert(*id, Mine { handed: true, driving: false, guid, last_sent: None, dead_since: None });
+                    s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None });
                     s.taken += 1;
                 });
                 m.log(&format!("npcs: object {id} handed to us; its clone runs on its own now"));
@@ -293,16 +298,13 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     with(|s| s.mine.retain(|id, _| ours.iter().any(|(o, _)| o == id)));
     with(|s| s.pending.retain(|_, (_, at)| at.elapsed() < PENDING_WAIT));
 
-    // Shares only matter while someone shows them: a follower, or a leader
-    // with no one following, lets its own go.
-    let sharing = !follower && view.population_followers > 0;
     let start = with(|s| *s.start.get_or_insert(now));
     let mine: Vec<(u32, Guid, Option<Instant>, Option<Instant>)> = with(|s| s.mine.iter().map(|(id, x)| (*id, x.guid, x.last_sent, x.dead_since)).collect());
     for (id, g, last_sent, dead_since) in mine {
         let at = game::coords(m, g);
         let far = at.is_none_or(|c| c.distance(here) > keep_radius());
-        let handed = with(|s| s.mine.get(&id).is_some_and(|x| x.handed));
-        let wanted = sharing || (handed && !view.players.is_empty());
+        // Shared only while someone is near enough to show it.
+        let wanted = at.is_some_and(|c| players.iter().any(|(p, q)| *p != me && (q[0] - c.x).hypot(q[1] - c.y) < SEEN));
         let dead = world::is_dead(m, g);
         let stale = dead && dead_since.is_some_and(|t| t.elapsed() > DEAD_KEEP);
         let car = world::vehicle_of(m, g);
@@ -340,56 +342,85 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     with(|s| s.scanned = Some(now));
     // A third of the way between spots further each look.
     let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
-    let people = people_around(m, here, turn);
-    crate::parked::scan(m, client, view, here, turn, follower, sharing);
-    if traffic() {
-        // Traffic is whatever the people around are sitting in.
-        let mut cars: Vec<Guid> = Vec::new();
-        for car in people.iter().filter_map(|&p| world::vehicle_of(m, p)) {
-            if !cars.contains(&car) {
-                cars.push(car);
-            }
-        }
-        if follower {
-            clear_traffic(m, player, cars);
-        } else if sharing {
-            share_traffic(m, client, here, player, cars, now);
-        }
-    }
-    if follower {
-        // Our own people near us go: the leader's clones stand in.
-        // A few at a time: all of them at once, just after arriving
-        // somewhere, is a lot for a game still loading it.
-        for g in people.into_iter().filter(|&g| ambient(m, g, player)).take(CLEAR_MOST) {
-            delete_ambient(m, g);
-            with(|s| s.cleared += 1);
-        }
+    let ours_at = |c: Vector3| authority(&players, [c.x, c.y, c.z]) == Some(me);
+    let seen_by_others = |c: Vector3| players.iter().any(|(p, q)| *p != me && (q[0] - c.x).hypot(q[1] - c.y) < SEEN);
+    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others);
+    if !together {
         return;
     }
-    if !sharing {
-        return;
-    }
-    for g in people {
-        let most = if traffic() { MAX_ALL - MAX_TRAFFIC } else { MAX_SHARED };
-        if with(|s| s.mine.values().filter(|x| !x.driving).count() + s.pending.len()) >= most {
-            break;
-        }
-        if !ambient(m, g, player) || world::is_dead(m, g) {
+    // People on foot.
+    let mut cleared = 0;
+    for g in people_around(m, here, turn) {
+        if !ambient(m, g, player) {
             continue;
         }
         let Some(c) = game::coords(m, g) else { continue };
-        if c.distance(here) > share_radius() {
+        if !ours_at(c) {
+            // Another's spot: theirs stand in for ours. A few at a time:
+            // all at once is a lot for a game still loading a place.
+            if cleared < CLEAR_MOST {
+                delete_ambient(m, g);
+                with(|s| s.cleared += 1);
+                cleared += 1;
+            }
+            continue;
+        }
+        let most = if traffic() { MAX_ALL - MAX_TRAFFIC } else { MAX_SHARED };
+        let full = with(|s| s.mine.values().filter(|x| !x.driving).count() + s.pending.len()) >= most;
+        if full || !seen_by_others(c) || c.distance(here) > share_radius() || world::is_dead(m, g) {
             continue;
         }
         let Some(model) = world::model_of(m, g) else { continue };
-        let tag = with(|s| {
-            s.next_tag = s.next_tag.wrapping_add(1).max(1);
-            s.pending.insert(s.next_tag, (g, now));
-            s.shared += 1;
-            s.next_tag
-        });
-        client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], world::heading(m, g).unwrap_or(0.0), tag);
+        share(client, g, model, c, world::heading(m, g).unwrap_or(0.0), now);
     }
+    if !traffic() {
+        return;
+    }
+    // Cars with a driver (empty ones are `parked`'s).
+    let mut cars: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|car| game::coords(m, car).map(|c| (c.distance(here), car, c))).collect();
+    // Nearest first: what the caps leave out is the farthest.
+    cars.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cleared = 0;
+    for (far, car, c) in cars {
+        let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
+        if !ours_at(c) {
+            // Not one with our player or a puppet riding in it.
+            let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
+            if !ridden && cleared < CLEAR_CARS_MOST {
+                delete_ambient(m, driver);
+                delete_car(m, car);
+                with(|s| s.cleared += 1);
+                cleared += 1;
+            }
+            continue;
+        }
+        let (driving, all) = with(|s| (s.mine.values().filter(|x| x.driving).count(), s.mine.len() + s.pending.len()));
+        if driving >= MAX_TRAFFIC || all >= MAX_ALL || far > share_radius() || !seen_by_others(c) || world::is_dead(m, driver) {
+            continue;
+        }
+        let Some(model) = world::model_of(m, driver) else { continue };
+        share(client, driver, model, c, world::heading(m, car).unwrap_or(0.0), now);
+    }
+}
+
+fn share(client: &Client, g: Guid, model: u64, c: Vector3, heading: f32, now: Instant) {
+    let tag = with(|s| {
+        s.next_tag = s.next_tag.wrapping_add(1).max(1);
+        s.pending.insert(s.next_tag, (g, now));
+        s.shared += 1;
+        s.next_tag
+    });
+    client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], heading, tag);
+}
+
+/// Removes one of the game's own cars. Some of its background traffic stays
+/// after the delete (seen live), so it is hidden and made untouchable first.
+pub fn delete_car(m: &Mod, car: Guid) {
+    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(false).bool(false));
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(false).bool(false));
+    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true));
+    m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
+    world::delete(m, car, true);
 }
 
 /// The game's own driver of `car`, if it is traffic nothing of ours claims
@@ -406,48 +437,6 @@ fn traffic_driver(m: &Mod, car: Guid, player: Guid) -> Option<Guid> {
         || is(m, n::IS_ENTITY_A_MISSION_ENTITY, driver);
     (!claimed).then_some(driver)
 }
-
-fn share_traffic(m: &Mod, client: &Client, here: Vector3, player: Guid, cars: Vec<Guid>, now: Instant) {
-    // Nearest first: what the caps leave out is the farthest.
-    let mut cars: Vec<(f32, Guid)> = cars.into_iter().filter_map(|car| game::coords(m, car).map(|c| (c.distance(here), car))).collect();
-    cars.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, car) in cars {
-        let (driving, all) = with(|s| (s.mine.values().filter(|x| x.driving).count(), s.mine.len() + s.pending.len()));
-        if driving >= MAX_TRAFFIC || all >= MAX_ALL {
-            break;
-        }
-        let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d) && !world::is_dead(m, d)) else { continue };
-        let Some(c) = game::coords(m, car) else { continue };
-        if c.distance(here) > share_radius() {
-            continue;
-        }
-        let Some(model) = world::model_of(m, driver) else { continue };
-        let tag = with(|s| {
-            s.next_tag = s.next_tag.wrapping_add(1).max(1);
-            s.pending.insert(s.next_tag, (driver, now));
-            s.shared += 1;
-            s.next_tag
-        });
-        client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], world::heading(m, car).unwrap_or(0.0), tag);
-    }
-}
-
-/// A follower's own moving cars near it, a few at a time: driver and car.
-fn clear_traffic(m: &Mod, player: Guid, cars: Vec<Guid>) {
-    let ours = cars.into_iter().filter_map(|car| traffic_driver(m, car, player).filter(|&d| !is_shared(d)).map(|d| (car, d)));
-    for (car, driver) in ours.take(CLEAR_TRAFFIC_MOST) {
-        // Not one with a passenger of ours or a puppet in it.
-        if (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p)) {
-            continue;
-        }
-        delete_ambient(m, driver);
-        m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
-        world::delete(m, car, true);
-        with(|s| s.cleared += 1);
-    }
-}
-
-const CLEAR_TRAFFIC_MOST: usize = 8;
 
 /// Lets a driver handed to us carry on down the road.
 fn drive_on(m: &Mod, driver: Guid, car: Guid) {
@@ -473,12 +462,16 @@ pub fn report(view: Option<&View>) -> String {
     let Some(view) = view else { return "not connected".into() };
     let theirs = view.objects.values().filter(|o| o.kind == ObjectKind::Ped && Some(o.owner) != view.id).count();
     let who = match view.population_leader {
-        Some(l) => format!("following #{l}'s population (ours off)"),
-        None => format!("running our own population, {} following", view.population_followers),
+        Some(l) => format!("one world with #{l} and those near"),
+        None if view.population_followers > 0 => format!("one world with {} near", view.population_followers),
+        None => "nobody near: our world as it is".into(),
     };
     with(|s| {
+        let pools = (crate::pool::peds().map_or(0, |v| v.len()), crate::pool::vehicles().map_or(0, |v| v.len()));
         let line = format!(
-            "{who}; {} NPCs shared ({} driving, {} asked), {theirs} of others' here; since the start {} shares, {} of ours cleared, {} taken over",
+            "{who}; in the game {} peds, {} vehicles; {} NPCs shared ({} driving, {} asked), {theirs} of others' here; since the start {} shares, {} of ours cleared, {} taken over",
+            pools.0,
+            pools.1,
             s.mine.len(),
             s.mine.values().filter(|x| x.driving).count(),
             s.pending.len(),
@@ -489,4 +482,21 @@ pub fn report(view: Option<&View>) -> String {
         let near: Vec<String> = s.mine.iter().take(8).map(|(id, x)| format!("{id}: {}", x.guid)).collect();
         if near.is_empty() { line } else { format!("{line}\n{}", near.join("\n")) }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_spot_has_one_player_in_charge() {
+        let two = [(1, [0.0, 0.0, 0.0]), (2, [100.0, 0.0, 0.0])];
+        // Near both: the earliest.
+        assert_eq!(authority(&two, [90.0, 0.0, 0.0]), Some(1));
+        // Beyond the first's reach: the other.
+        assert_eq!(authority(&two, [200.0, 0.0, 0.0]), Some(2));
+        // Near nobody: the nearest.
+        assert_eq!(authority(&two, [900.0, 0.0, 0.0]), Some(2));
+        assert_eq!(authority(&two, [-900.0, 0.0, 0.0]), Some(1));
+    }
 }
