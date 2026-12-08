@@ -162,6 +162,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     }
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
+    crate::parked::note_used(m, player);
     let follower = view.population_leader.is_some();
     // The story's people stay: another game's are not put in their place.
     if follower && crate::story::active(m) {
@@ -238,6 +239,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // A third of the way between spots further each look.
     let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
     let people = people_around(m, here, turn);
+    crate::parked::scan(m, client, view, here, turn, follower, sharing);
     if follower {
         // Our own people near us go: the leader's clones stand in.
         // A few at a time: all of them at once, just after arriving

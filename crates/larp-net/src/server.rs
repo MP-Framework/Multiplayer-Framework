@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::identity;
-use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
 /// How a server runs.
@@ -105,6 +105,13 @@ impl Default for ServerOptions {
 pub const MAX_OBJECTS_EACH: usize = 16;
 /// NPCs one player's game may share at once.
 pub const MAX_PEDS_EACH: usize = 48;
+/// Parked cars one player's game may share at once.
+pub const MAX_PARKED_EACH: usize = 32;
+
+/// Part of one game's world (an NPC or a parked car), not a thing to keep.
+fn ambient(o: &NetObject) -> bool {
+    o.kind == ObjectKind::Ped || o.tag & PARKED_TAG != 0
+}
 /// Players this close (m) share one population: the earliest of them (the
 /// lowest id) runs it, the others show clones of its people. One farther
 /// than [`POPULATION_LEAVE`] from its leader runs its own again.
@@ -196,7 +203,7 @@ impl Hub {
         let (mut handed, mut removed) = (Vec::new(), Vec::new());
         for oid in mine {
             let at = self.objects[&oid].pos;
-            let reach = if self.objects[&oid].kind == ObjectKind::Ped { HANDOVER_NEAR } else { f32::INFINITY };
+            let reach = if ambient(&self.objects[&oid]) { HANDOVER_NEAR } else { f32::INFINITY };
             match self.nearest(at, id, zone).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = self.objects.get_mut(&oid).expect("object");
@@ -577,7 +584,7 @@ async fn keep(shared: Shared, log: Log) {
             for id in ids {
                 let o = &h.objects[&id];
                 let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
-                if o.kind == ObjectKind::Ped {
+                if ambient(o) {
                     if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
                         let owner = o.owner;
                         h.objects.remove(&id);
@@ -708,7 +715,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
     let mut h = hub(shared);
     match msg {
         ClientMsg::Spawn { kind, model, pos, heading } => {
-            if h.objects.values().filter(|o| o.owner == id && o.kind != ObjectKind::Ped).count() >= MAX_OBJECTS_EACH {
+            if h.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
                 return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
             }
             let oid = h.next_object;
@@ -718,8 +725,13 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
         }
         ClientMsg::Share { kind, model, pos, heading, tag } => {
-            let have = h.objects.values().filter(|o| o.owner == id && o.kind == kind).count();
-            let most = if kind == ObjectKind::Ped { MAX_PEDS_EACH } else { MAX_OBJECTS_EACH };
+            let parked = kind == ObjectKind::Vehicle && tag & PARKED_TAG != 0;
+            let have = h.objects.values().filter(|o| o.owner == id && o.kind == kind && (kind == ObjectKind::Ped || ambient(o) == parked)).count();
+            let most = match kind {
+                ObjectKind::Ped => MAX_PEDS_EACH,
+                _ if parked => MAX_PARKED_EACH,
+                _ => MAX_OBJECTS_EACH,
+            };
             if have >= most || tag == 0 || !pos.iter().all(|v| v.is_finite()) {
                 return (String::new(), None);
             }
@@ -744,6 +756,8 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                 return (format!("#{id} asked for object {object} from too far"), None);
             }
             o.owner = id;
+            // A driver's now: kept like any car.
+            o.tag &= !PARKED_TAG;
             (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: o.clone() }))
         }
         ClientMsg::Remove { object } => {

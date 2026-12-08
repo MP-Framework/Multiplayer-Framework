@@ -29,6 +29,9 @@ struct Local {
     /// Whose it was last tick, to log a change of hands.
     owner: u32,
     doing: &'static str,
+    /// A parked car (`crate::parked`): ours stays when the object goes.
+    parked: bool,
+    steered: Option<Instant>,
 }
 
 struct Objects {
@@ -59,7 +62,10 @@ pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64)> {
 pub fn clear(m: &Mod) {
     let all: Vec<Local> = std::mem::take(&mut objects().by_id).into_values().collect();
     for l in all {
-        if let Some(g) = l.slot.guid() {
+        // A parked car we run is the game's own: it stays.
+        if let Some(g) = l.slot.guid()
+            && !(l.parked && l.doing == "ours")
+        {
             world::delete(m, g, true);
         }
     }
@@ -89,7 +95,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         ids.iter().filter_map(|id| o.by_id.remove(id)).collect()
     };
     for l in gone {
-        if let Some(g) = l.slot.guid() {
+        if let Some(g) = l.slot.guid()
+            && !(l.parked && l.owner == me)
+        {
             world::delete(m, g, true);
         }
     }
@@ -100,7 +108,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if net.kind != larp_net::ObjectKind::Vehicle {
             continue;
         }
-        let mut l = objects().by_id.remove(id).unwrap_or(Local { slot: Slot::None, last_sent: None, asked_take: None, owner: net.owner, doing: "new" });
+        let kept = objects().by_id.remove(id);
+        let mut l = kept.unwrap_or_else(|| {
+            // One we shared ourselves is already here.
+            let own = (net.owner == me).then(|| crate::parked::claim(net.tag)).flatten();
+            let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
+            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None }
+        });
+        // Taken by a driver, it is parked no more.
+        l.parked = net.tag & larp_net::PARKED_TAG != 0;
         if l.owner != net.owner {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             l.owner = net.owner;
@@ -117,7 +133,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         };
         if net.owner == me {
             l.doing = "ours";
-            if l.last_sent.is_none_or(|t| t.elapsed() >= SEND_EVERY)
+            // A parked car standing still says so once a second.
+            let every = if l.parked && world::speed(m, veh) < 0.3 { Duration::from_secs(1) } else { SEND_EVERY };
+            if l.last_sent.is_none_or(|t| t.elapsed() >= every)
                 && let Some(c) = game::coords(m, veh)
             {
                 let vel = world::velocity(m, veh);
@@ -151,7 +169,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     l.asked_take = Some(Instant::now());
                 }
             } else if let Some(s) = state {
-                l.doing = puppets::steer_copy(m, veh, &s);
+                if !l.parked || s.speed >= 0.3 || l.steered.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                    l.doing = puppets::steer_copy(m, veh, &s);
+                    l.steered = Some(Instant::now());
+                }
             } else {
                 l.doing = "parked (no state yet)";
             }

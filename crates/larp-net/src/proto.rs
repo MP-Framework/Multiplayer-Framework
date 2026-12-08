@@ -638,3 +638,7 @@ mod tests {
         assert_eq!(still.day_seconds(), w.day_seconds());
     }
 }
+
+/// In a shared vehicle's tag: a parked car of its owner's world. It goes as
+/// an NPC does (not kept far from everyone) until a driver takes it.
+pub const PARKED_TAG: u32 = 1 << 31;

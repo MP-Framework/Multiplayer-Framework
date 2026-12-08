@@ -1,4 +1,4 @@
-//! A guard for a crash in the title itself: a per-frame walk of a list of
+//! Guards for two faults in the title itself. The first: a per-frame walk of a list of
 //! entries re-reads an entry's pointer at +10h after acting on it and reads
 //! through it even when it is gone (read of 0x28 at title+0x1EC8C3D; seen
 //! twice in play with other players, 2026-12-08). The guard takes an entry
@@ -23,6 +23,12 @@ const LEN: usize = 24;
 const FINISHED: usize = 0x1EC_8C47;
 const NEXT: usize = 0x1EC_8D53;
 
+/// The head of the filter's walk over the seats (`mov rcx,[r14+8]; call;
+/// cmp ebx,eax; jnb`), and what follows the walk.
+const SEAT_AT: usize = 0x4AA_D563;
+const SEAT_EXPECT: [u8; 17] = [0x49, 0x8B, 0x4E, 0x08, 0xE8, 0x14, 0x8D, 0x30, 0x00, 0x39, 0xC3, 0x0F, 0x83, 0x8A, 0x00, 0x00, 0x00];
+const SEAT_DONE: usize = 0x4AA_D5FE;
+
 const EXECUTE_READWRITE: u32 = 0x40;
 const COMMIT_RESERVE: u32 = 0x3000;
 
@@ -45,18 +51,9 @@ pub fn apply(m: &Mod) {
     // SAFETY: a lookup of a loaded module by a NUL-terminated name.
     let base = unsafe { GetModuleHandleA(IMAGE.as_ptr()) };
     if base == 0 {
-        return m.log("crashfix: another build of the title; no guard");
+        return m.log("crashfix: another build of the title; no guards");
     }
-    let at = (base + AT) as *mut u8;
-    // SAFETY: inside the title's code, which is mapped and readable.
-    let now = unsafe { std::slice::from_raw_parts(at, LEN) };
-    if now[..2] == [0xFF, 0x25] {
-        return m.log("crashfix: the guard is already in");
-    }
-    if now[..EXPECT.len()] != EXPECT {
-        return m.log("crashfix: the code is not as expected; no guard");
-    }
-    let mut stub = vec![
+    let mut entry = vec![
         0x49, 0xBC, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, // mov r12, 0FFFFFFFF00000000h
         0x48, 0x8B, 0x47, 0x10, // mov rax, [rdi+10h]
         0x48, 0x85, 0xC0, // test rax, rax
@@ -64,25 +61,44 @@ pub fn apply(m: &Mod) {
         0x80, 0x78, 0x28, 0x00, // cmp byte [rax+28h], 0
         0x78, 0x0E, // js next
     ];
-    stub.extend_from_slice(&jump(base + FINISHED));
-    stub.extend_from_slice(&jump(base + NEXT));
-    // SAFETY: new memory of our own, large enough for the stub; then 24 bytes
-    // of the title's code, checked above, made writable and put back.
+    entry.extend_from_slice(&jump(base + FINISHED));
+    entry.extend_from_slice(&jump(base + NEXT));
+    patch(m, "list walk", base + AT, &EXPECT, LEN, &entry);
+
+    // GET_CLOSEST_VEHICLE's filter looks at who is in each vehicle, and
+    // faults on some (no seat list, or a seat it can't read). The look is
+    // skipped: sixm checks the seats itself.
+    patch(m, "vehicle search", base + SEAT_AT, &SEAT_EXPECT, SEAT_EXPECT.len(), &jump(base + SEAT_DONE));
+}
+
+/// Puts a jump to `stub` over the `len` bytes at `at`, which start `expect`.
+fn patch(m: &Mod, what: &str, at: usize, expect: &[u8], len: usize, stub: &[u8]) {
+    let at = at as *mut u8;
+    // SAFETY: inside the title's code, which is mapped and readable.
+    let now = unsafe { std::slice::from_raw_parts(at, len) };
+    if now[..2] == [0xFF, 0x25] {
+        return m.log(&format!("crashfix: {what}: the guard is already in"));
+    }
+    if now[..expect.len()] != *expect {
+        return m.log(&format!("crashfix: {what}: the code is not as expected; no guard"));
+    }
+    // SAFETY: new memory of our own, large enough for the stub; then `len`
+    // bytes of the title's code, checked above, made writable and put back.
     unsafe {
         let mem = VirtualAlloc(std::ptr::null(), stub.len(), COMMIT_RESERVE, EXECUTE_READWRITE);
         if mem.is_null() {
-            return m.log("crashfix: no memory for the guard");
+            return m.log(&format!("crashfix: {what}: no memory for the guard"));
         }
         std::ptr::copy_nonoverlapping(stub.as_ptr(), mem, stub.len());
-        let mut patch = [0x90u8; LEN];
-        patch[..14].copy_from_slice(&jump(mem as usize));
+        let mut over = vec![0x90u8; len];
+        over[..14].copy_from_slice(&jump(mem as usize));
         let mut old = 0;
-        if VirtualProtect(at, LEN, EXECUTE_READWRITE, &mut old) == 0 {
-            return m.log("crashfix: the code can't be written; no guard");
+        if VirtualProtect(at, len, EXECUTE_READWRITE, &mut old) == 0 {
+            return m.log(&format!("crashfix: {what}: the code can't be written; no guard"));
         }
-        std::ptr::copy_nonoverlapping(patch.as_ptr(), at, LEN);
-        VirtualProtect(at, LEN, old, &mut old);
-        FlushInstructionCache(-1, at, LEN);
+        std::ptr::copy_nonoverlapping(over.as_ptr(), at, len);
+        VirtualProtect(at, len, old, &mut old);
+        FlushInstructionCache(-1, at, len);
     }
-    m.log("crashfix: the guard is in");
+    m.log(&format!("crashfix: {what}: the guard is in"));
 }

@@ -28,6 +28,7 @@ mod net;
 mod npcs;
 mod objects;
 mod outfit;
+mod parked;
 mod puppets;
 mod story;
 mod resources;
