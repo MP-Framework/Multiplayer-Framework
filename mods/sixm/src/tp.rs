@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 
 use crate::{net, world};
+#[path = "tp_target.rs"]
+mod target;
 
 /// How high above the ground the trip goes (m).
 const HIGH: f32 = 600.0;
@@ -71,28 +73,13 @@ fn high(at: Vector3) -> Vector3 {
 
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
-    if who.is_empty() {
-        return Err("tp <player name or #id>".into());
-    }
     let v = net::view().ok_or("not connected")?;
-    let want = who.to_lowercase();
-    let by_id = who.trim_start_matches('#').parse::<u32>().ok().and_then(|id| v.players.get(&id));
-    let mut named = v.players.values().filter(|p| p.name.to_lowercase().starts_with(&want));
-    let player = match by_id {
-        Some(p) => p,
-        None => {
-            let first = named.next().ok_or_else(|| format!("no player `{who}`"))?;
-            if named.next().is_some() {
-                return Err(format!("more than one player starts with `{who}`: use their #id"));
-            }
-            first
-        }
-    };
-    let (s, _) = v.states.get(&player.id).ok_or("no position from them yet")?;
-    if busy() {
-        return Err("still teleporting".into());
-    }
-    let to = Vector3::new(s.pos[0] + 2.0, s.pos[1], s.pos[2] + 0.5);
+    let id = target::resolve(who,v.id,v.players.values().map(|p|(p.id,p.name.as_str())))?;
+    let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
+    let (s, received) = v.states.get(&id).ok_or("Player is visible, but no position has arrived yet.")?;
+    if busy() { return Err("still teleporting".into()); }
+    let [x,y,z]=target::destination(s.pos,received.elapsed())?;
+    let to=Vector3::new(x,y,z);
     start(m, to, &format!("#{}", player.id))?;
     Ok(format!("teleporting to {} (#{})", player.name, player.id))
 }
