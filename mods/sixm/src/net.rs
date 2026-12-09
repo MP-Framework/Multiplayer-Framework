@@ -585,15 +585,17 @@ pub fn tick(m: &Mod) {
             });
         }
     }
-    let Some(client) = n.client.as_ref() else { return };
+    let Some(client) = n.client.as_ref() else { crate::nameplates::clear(); return };
     // Mid-teleport the game has enough to load: nothing of others' is made.
     if crate::tp::busy() {
+        crate::nameplates::clear();
         return;
     }
     let view = loopback(m, client.view());
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     let mut hits = puppets::tick(m, &view, local, &shared);
+    crate::nameplates::draw(m, &view);
     crate::recorder::sample(m, &view);
     if view.id.is_some() {
         if !crate::story::active(m) {

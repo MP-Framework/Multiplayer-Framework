@@ -876,6 +876,14 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
     hits
 }
 
+/// Snapshot only real player replicas, never shared NPCs/objects. No native
+/// queries while the puppets lock is held.
+pub(crate) fn plate_guids() -> Vec<(u32, Guid)> {
+    let p = puppets();
+    if !p.on { return Vec::new(); }
+    p.by_player.iter().filter_map(|(&id, actor)| actor.ped.guid().map(|guid| (id, guid))).collect()
+}
+
 /// The vehicles of other players' puppets here.
 pub fn vehicles() -> Vec<Guid> {
     puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()

@@ -53,6 +53,7 @@ mod tp;
 mod update;
 mod spawn_trace;
 mod world;
+mod nameplates;
 mod unload_release;
 
 #[unsafe(no_mangle)]
@@ -171,6 +172,7 @@ fn main(m: Mod) {
         timed(&ticker, "console", || console::tick(&ticker));
     });
     update::start(&m);
+    m.on_unload(nameplates::stop);
     m.on_unload(update::stop);
     m.on_unload(pose::unhook);
     let replier = m.clone();
