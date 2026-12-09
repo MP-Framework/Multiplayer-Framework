@@ -24,6 +24,22 @@ From [Releases](../../releases):
 
 sixm needs larp to run; larp isn't part of this repository.
 
+## Optional fatal crash metadata
+
+Fatal reporting is off by default. While connected to the server you want to report to, enter
+`mod sixm reports fatal on` in the console. This allows future qualifying terminal errors only.
+On a later join to that same configured server, the client can send a bounded metadata record:
+a per-consent report identifier, UTC time and its basis, an exception code, a recognized module
+and its relative offset (if available), and the reporting client's build. The server does not
+receive the raw log, register dump, absolute address, player identity from the fault, or
+preceding gameplay. The reporting connection does not prove which server was involved in the fault.
+
+Use `mod sixm reports fatal off` to revoke this opt-in. `mod sixm reports off` also disables it;
+turning ordinary reports back on does not opt you in again. Hosts must install the matching
+`resources/crash` resource to receive and acknowledge fatal metadata. Older p11 servers remain
+playable but do not acknowledge the new report. The updated resource drops legacy free-text
+submissions rather than writing them into the server log.
+
 ## What is shared
 
 The game has no netcode of its own here, so sixm carries each thing across

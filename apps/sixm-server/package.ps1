@@ -30,7 +30,12 @@ finally { Pop-Location }
 Copy-Item (Join-Path $PSScriptRoot 'HOSTING.md') $stage
 # The stutter reports' resource, which `init` does not write.
 Copy-Item (Join-Path $PSScriptRoot 'resources\stats') (Join-Path $stage 'resources') -Recurse
-Copy-Item (Join-Path $PSScriptRoot 'resources\crash') (Join-Path $stage 'resources') -Recurse
+# Package runtime resources only; never ship synthetic test harnesses or fixtures.
+$crashStage = Join-Path $stage 'resources\crash'
+New-Item -ItemType Directory -Force $crashStage | Out-Null
+foreach ($part in 'resource.toml', 'server.luau') {
+    Copy-Item (Join-Path (Join-Path $PSScriptRoot 'resources\crash') $part) $crashStage
+}
 Copy-Item (Join-Path $PSScriptRoot 'resources\flight') (Join-Path $stage 'resources') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'resources\peds') (Join-Path $stage 'resources') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'resources\save') (Join-Path $stage 'resources') -Recurse
