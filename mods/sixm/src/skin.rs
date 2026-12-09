@@ -189,6 +189,7 @@ pub fn tick(m: &Mod) {
                 }
                 state().model = p.model;
                 state().last = Some(Instant::now());
+                crate::stats::event("ev=skin_changed".into());
                 let first = state().own.is_none();
                 if first {
                     state().own = Some(player);

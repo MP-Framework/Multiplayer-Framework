@@ -45,9 +45,11 @@ struct State {
     due: Option<(Instant, &'static str)>,
     last_auto: Option<Instant>,
     moved: bool,
+    /// When the last call came: a long gap is a frozen game.
+    called: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { ring: VecDeque::new(), sampled: None, written: None, due: None, last_auto: None, moved: false });
+static STATE: Mutex<State> = Mutex::new(State { ring: VecDeque::new(), sampled: None, written: None, due: None, last_auto: None, moved: false, called: None });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -92,6 +94,12 @@ pub fn sample(m: &Mod, view: &View) {
             if let Some(d) = dir() {
                 let _ = std::fs::rename(d.join("sixm-flight.txt"), d.join("sixm-flight-prev.txt"));
             }
+        }
+        if let Some(at) = s.called.replace(Instant::now())
+            && at.elapsed() > Duration::from_millis(1500)
+        {
+            let gap = at.elapsed().as_millis();
+            push(&mut s, format!("E ev=stall gap_ms={gap}"));
         }
         if s.sampled.is_some_and(|at| at.elapsed() < EVERY) {
             return;

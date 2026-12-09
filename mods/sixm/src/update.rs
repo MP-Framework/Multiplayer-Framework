@@ -14,7 +14,7 @@ use larp_mod_api::Mod;
 use larp_net::update::{FROM, fetch};
 
 /// This build. Raised for every release: only a higher one replaces it.
-pub const BUILD: u32 = 29;
+pub const BUILD: u32 = 30;
 /// The release key's public half.
 const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 
@@ -72,6 +72,7 @@ fn ask(s: &mut State) {
 
 /// Asks for a newer build.
 pub fn start(m: &Mod) {
+    std::sync::LazyLock::force(&LOADED);
     if off(m) {
         return say(m, "updates are off (no-update.txt)".into());
     }
@@ -96,8 +97,13 @@ pub fn tick(m: &Mod, playing: bool) {
     };
     match done {
         Some(Ok(Some((build, dll)))) => {
-            if at_load || !playing {
+            if (at_load || !playing) && quiet(m) {
                 return apply(m, build, &dll);
+            }
+            if at_load || !playing {
+                // Loading or starting up: the swap waits (see `quiet`).
+                state().waiting = Some((build, dll));
+                return;
             }
             let new = state().waiting.as_ref().is_none_or(|(had, _)| *had != build);
             state().waiting = Some((build, dll));
@@ -109,9 +115,21 @@ pub fn tick(m: &Mod, playing: bool) {
         Some(Ok(None)) => say(m, format!("build {BUILD} is the newest")),
         Some(Err(e)) => say(m, format!("not checked: {e}")),
         // Left the server with one waiting.
-        None if !playing => now(m),
+        None if !playing && state().waiting.is_some() && quiet(m) => now(m),
         None => {}
     }
+}
+
+/// When this mod loaded (set by [`start`]).
+static LOADED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// Whether the game is settled enough to swap this DLL: the world is up, and a
+/// while since this mod loaded. A swap unloads the old DLL and puts back what it
+/// patched in the title; during start-up and loading the title's threads are
+/// busy in that code (a game that crashed at launch with the mod in, and ran
+/// without it, was the report; the cause is not proved).
+fn quiet(m: &Mod) -> bool {
+    crate::world::screen_faded_in(m) && LOADED.elapsed() > Duration::from_secs(60)
 }
 
 fn apply(m: &Mod, build: u32, dll: &[u8]) {
