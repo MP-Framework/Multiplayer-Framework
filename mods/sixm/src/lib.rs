@@ -22,6 +22,7 @@ use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
 mod browse;
 mod combat;
 mod crash;
+mod crash_receipt;
 mod recorder;
 mod crashfix;
 mod damage;

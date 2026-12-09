@@ -1,6 +1,4 @@
-# A game that crashed last time sends a short scrubbed summary of it when it
-# joins (no names, paths or addresses): printed to the log as CRASH lines for
-# tools/sixm-triage.py to group.
+# Structured receipt (v2); older clients may still submit legacy scrubbed lines.
 description = "Crash summaries from players' games, into the log"
-version = "1.0"
+version = "1.1"
 server_scripts = ["server.luau"]

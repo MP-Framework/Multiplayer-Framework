@@ -50,6 +50,8 @@ fn net() -> std::sync::MutexGuard<'static, Net> {
     NET.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+static DELIVERY: std::sync::LazyLock<Mutex<crate::crash_receipt::Delivery>> = std::sync::LazyLock::new(Default::default);
+
 const SEND_EVERY: Duration = Duration::from_millis(50);
 /// A shot seen on some tick since the last state went: states go less often
 /// than ticks, and the game says "shooting" only on the shot's own frame.
@@ -98,6 +100,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let name = name(m);
     let pin = net().pin.clone();
     let client = Client::connect_pinned(addr, &name, identity, pin.as_deref()).map_err(|e| e.to_string())?;
+    DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     net().client = Some(client);
     let checked = if pin.is_some() { ", checking its certificate" } else { "" };
     Ok(format!("connecting to {addr} as {name} ({}){checked}", &key[..8]))
@@ -393,15 +396,17 @@ pub fn tick(m: &Mod) {
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
                 crate::stats::event(format!("ev=join build={}", crate::update::BUILD));
-                // A crash of the last run, once, scrubbed.
-                if let Some((lines, name)) = crate::crash::pending() {
-                    let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
-                    for (i, l) in lines.iter().enumerate() {
-                        client.emit("sixm:crash", vec![id.clone().into(), i.to_string().into(), l.clone().into()]);
-                    }
-                    crate::crash::mark_sent(&name);
-                    send_flight(m, client, "crash", crate::recorder::previous(), "crash");
-                    m.log(&format!("crash: the last run's crash report ({} lines) sent to the server; `mod sixm reports off` stops that", lines.len()));
+                DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(crate::crash::pending());
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:crashack2" && args.len() == 2
+                && let (Some(id), Some(code)) = (args[0].as_str(), args[1].as_str())
+                && let Some(r) = DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).accept(id, code)
+            {
+                if crate::crash::mark_sent(&r.name) {
+                    m.log("crash: server acknowledged the crash summary");
+                } else {
+                    m.log("crash: server acknowledged the summary but its local receipt could not be saved");
                 }
             }
             combat::event(m, client, &view_now, &e);
@@ -436,6 +441,16 @@ pub fn tick(m: &Mod) {
                     dropped = Some(why.clone());
                 }
                 _ => {}
+            }
+        }
+        if view_now.id.is_some() && dropped.is_none() {
+            let mut delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(r) = delivery.due(Instant::now()) {
+                if crate::crash::enabled() {
+                    client.emit("sixm:crash2", vec![r.id.clone().into(), r.code.clone().into()]);
+                } else {
+                    delivery.start(None);
+                }
             }
         }
     }

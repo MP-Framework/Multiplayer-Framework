@@ -1,17 +1,7 @@
-//! A crash of the last run, sent to the server once, scrubbed.
-//!
-//! larp writes `crash-<time>.txt` beside its run logs when the game goes down.
-//! The next time this game joins a server, the newest one not yet sent goes to
-//! the server's `crash` resource as a few short lines: the headline, the first
-//! errors and the last of this mod's own log lines. Home folder, user name,
-//! paths, addresses and anything with an `@` are cut out before anything is
-//! sent. `mod sixm reports off` turns it off (kept in a file beside the logs).
-
-use std::path::PathBuf;
-
-/// Lines sent for one crash, at most; and the longest one.
-const LINES: usize = 70;
-const WIDTH: usize = 300;
+//! A next-join receipt for the newest locally generated crash summary (three days).
+//! Sends only the numeric run stamp and terminal exception code, or "unknown".
+//! Raw run logs, flight files and free text are not part of a receipt.
+use std::path::{Path, PathBuf};
 
 fn logs() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("logs"))
@@ -31,12 +21,18 @@ pub fn enabled() -> bool {
 
 pub fn set_enabled(on: bool) -> String {
     let Some(f) = off_file() else { return "no logs folder".into() };
-    if on {
-        let _ = std::fs::remove_file(f);
-        "crash reports on: after a crash, the next join sends a scrubbed summary of it to the server".into()
+    let changed = if on {
+        match std::fs::remove_file(f) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     } else {
-        let _ = std::fs::write(f, b"off");
-        "crash reports off".into()
+        std::fs::write(f, b"off")
+    };
+    match changed {
+        Err(_) => "could not save crash reporting preference".into(),
+        Ok(()) if on => "crash reports on: the next join can send the newest crash summary's numeric run stamp and exception code".into(),
+        Ok(()) => "crash reports off".into(),
     }
 }
 
@@ -91,19 +87,16 @@ pub fn scrub(text: &str) -> String {
         .collect()
 }
 
-fn clip(s: &str) -> String {
-    let s = scrub(s);
-    s.chars().take(WIDTH).collect()
-}
-
-/// The newest crash report not yet sent, as lines to send, and a marker to
-/// record once sent. Only one from the last three days.
-pub fn pending() -> Option<(Vec<String>, String)> {
+/// Prepare metadata only; do not read any run log referenced by this summary.
+pub fn pending() -> Option<crate::crash_receipt::Report> {
     if !enabled() {
         return None;
     }
-    let dir = logs()?;
-    let mut crashes: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(&dir)
+    pending_in(&logs()?)
+}
+
+fn pending_in(dir: &Path) -> Option<crate::crash_receipt::Report> {
+    let mut crashes: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
@@ -118,52 +111,42 @@ pub fn pending() -> Option<(Vec<String>, String)> {
     if when.elapsed().ok()? > std::time::Duration::from_secs(3 * 86400) {
         return None;
     }
-    if sent_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == name) {
+    if std::fs::read_to_string(dir.join(".sixm-crash-sent")).ok().is_some_and(|s| s.trim() == name) {
         return None;
     }
-    let body = std::fs::read(dir.join(&name)).ok()?;
-    let body = String::from_utf8_lossy(&body[..body.len().min(300_000)]).into_owned();
-    let mut lines = vec![format!("file {}", name.trim_start_matches("crash-").trim_end_matches(".txt"))];
-    let mut run_log = None;
-    for l in body.lines() {
-        if let Some(p) = l.strip_prefix("log: ") {
-            run_log = Some(PathBuf::from(p.trim()));
-        }
-    }
-    for l in body.lines().filter(|l| l.starts_with("== ") || l.starts_with("crash ")).take(8) {
-        lines.push(clip(l));
-    }
-    let errors: Vec<&str> = body.lines().filter(|l| l.contains(" ERROR ")).collect();
-    lines.push(format!("errors in report: {}", errors.len()));
-    for l in errors.iter().take(20) {
-        lines.push(clip(l));
-    }
-    // This mod's last words in that run.
-    if let Some(log) = run_log.filter(|p| p.starts_with(&dir)) {
-        if let Ok(bytes) = std::fs::read(&log) {
-            let tail = &bytes[bytes.len().saturating_sub(400_000)..];
-            let text = String::from_utf8_lossy(tail);
-            let ours: Vec<&str> = text.lines().filter(|l| l.contains("[sixm]") || l.contains(" WARN ")).collect();
-            lines.push(format!("sixm lines at the end of that run: {}", ours.len().min(25)));
-            for l in &ours[ours.len().saturating_sub(25)..] {
-                lines.push(clip(l));
-            }
-        }
-    }
-    lines.truncate(LINES);
-    Some((lines, name))
+    use std::io::Read;
+    let file = std::fs::File::open(dir.join(&name)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(300_000).read_to_end(&mut bytes).ok()?;
+    crate::crash_receipt::Report::from_summary(name, &String::from_utf8_lossy(&bytes))
 }
 
 /// Records that the crash named `name` was sent.
-pub fn mark_sent(name: &str) {
-    if let Some(f) = sent_file() {
-        let _ = std::fs::write(f, name);
-    }
+pub fn mark_sent(name: &str) -> bool {
+    sent_file().is_some_and(|f| std::fs::write(f, name).is_ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_tracks_only_summary_and_ack_marker() -> std::io::Result<()> {
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sixm-test-{}-{unique}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let run = dir.join("run-20261208-120000.log");
+        let name = "crash-20261208-120000.txt";
+        std::fs::write(&run,"larp: unhandled exception 0xc0000005 at private text")?;
+        assert!(pending_in(&dir).is_none());
+        std::fs::write(dir.join(name),"larp: unhandled exception 0xc0000005 at hidden")?;
+        assert_eq!(pending_in(&dir).unwrap().code, "c0000005");
+        assert!(!dir.join(".sixm-crash-sent").exists());
+        std::fs::write(dir.join(".sixm-crash-sent"),name)?;
+        assert!(pending_in(&dir).is_none());
+        for file in [run,dir.join(name),dir.join(".sixm-crash-sent")] { std::fs::remove_file(file)?; }
+        std::fs::remove_dir(dir)
+    }
 
     #[test]
     fn scrub_cuts_paths_addresses_and_emails() {

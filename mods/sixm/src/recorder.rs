@@ -5,7 +5,7 @@
 //! one line a player says what their puppet was doing, what it was told, and
 //! how far apart the two were. Events (`ev=` lines) go in as they happen. It is
 //! sent
-//! - after a crash, with the crash report (the file of the run before);
+//! - after a crash the previous flight stays local; receipt metadata is sent separately;
 //! - when a player reports a bug (`/bug`, `mod sixm report`);
 //! - by itself, a few seconds after something went wrong (a passenger left
 //!   outside its car, a car freed, many put-backs), at most every 5 minutes.
@@ -151,13 +151,6 @@ pub fn current() -> Vec<String> {
     let s = state();
     let skip = s.ring.len().saturating_sub(SEND_LINES);
     s.ring.iter().skip(skip).map(|(_, l)| clip(l)).collect()
-}
-
-/// The lines of the run before this one (what a crash cut off).
-pub fn previous() -> Vec<String> {
-    let Some(text) = dir().and_then(|d| std::fs::read_to_string(d.join("sixm-flight-prev.txt")).ok()) else { return Vec::new() };
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(SEND_LINES)..].iter().map(|l| clip(l)).collect()
 }
 
 /// One line, with only what the server's `flight` resource accepts.
