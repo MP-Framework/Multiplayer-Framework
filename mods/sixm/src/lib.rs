@@ -122,7 +122,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | players | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | rules | players | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (keep your story going; from the next start) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
@@ -343,6 +343,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
+        "rules" => Ok(menu::basic_rules()),
         "name" => {
             let rest: Vec<&str> = w.collect();
             if rest.is_empty() { Ok(format!("name: {}", net::name(m))) } else { net::set_name(m, &rest.join(" ")) }

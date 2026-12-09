@@ -1,4 +1,4 @@
-﻿/target
+/target
 /dist
 node_modules/
 .vercel
@@ -8,3 +8,7 @@ node_modules/
 *.pem
 *.log
 /smoke/
+
+# Local server character-name registry (identity mapping)
+*.character-names.json
+*.character-names.tmp-*

@@ -21,6 +21,56 @@ const NAME: usize = 26;
 const REFRESH: Duration = Duration::from_secs(15);
 /// How long a join may take before it is given up.
 const JOIN_WAIT: Duration = Duration::from_secs(15);
+const SETUP_TAG: &str = "first-join-v1";
+const SETUP_DONE: &str = "first-join-v1.txt";
+const NAME_HINT: &str = "3-16: letters, digits, spaces, _ or -.";
+const NAME_INVALID: &str = "Start/end with a letter or digit; no double spaces.";
+const RULES: [&str; 3] = [
+    "Treat other players with respect.",
+    "No harassment or deliberate disruption.",
+    "No cheats or exploits.",
+];
+
+pub fn basic_rules() -> String {
+    format!("SixM basic rules; also follow your server's rules.\n{}", RULES.join("\n"))
+}
+
+fn named_join(server: &Listed) -> bool {
+    server.listing.tags.iter().any(|tag| tag == SETUP_TAG)
+}
+
+fn valid_name(name: &str) -> bool {
+    let s = name.as_bytes();
+    (3..=16).contains(&s.len())
+        && s.first().is_some_and(u8::is_ascii_alphanumeric)
+        && s.last().is_some_and(u8::is_ascii_alphanumeric)
+        && s.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
+        && !s.windows(2).any(|w| w == b"  ")
+        && !["player", "unnamed"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+fn name_refusal(reason: &str) -> Option<&'static str> {
+    if reason.starts_with("Character name taken:") {
+        Some("Name already taken. Try a different name.")
+    } else if reason.starts_with("Character name required:") {
+        Some("Choose a valid, non-default character name.")
+    } else {
+        None
+    }
+}
+
+#[derive(Clone)]
+struct Join {
+    server: Listed,
+    since: Instant,
+}
+
+struct Setup {
+    server: Listed,
+    input: String,
+    cursor: usize,
+    note: Option<&'static str>,
+}
 
 const PINK: Tone = Tone::Rgb(255, 105, 180);
 const STORY: Tone = Tone::Rgb(190, 140, 255);
@@ -34,7 +84,9 @@ struct State {
     chosen: Option<String>,
     at: usize,
     read: Option<Instant>,
-    joining: Option<(String, Instant)>,
+    joining: Option<Join>,
+    setup: Option<Setup>,
+    refusal: Option<String>,
     /// A line about the last thing done.
     note: Option<(String, Tone)>,
     /// A mode switch asked for once: the server's key.
@@ -50,6 +102,76 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 pub fn is_open() -> bool {
     with(|s| s.open)
+}
+
+pub fn wants_text() -> bool {
+    with(|s| s.open && s.setup.is_some())
+}
+
+pub fn typed(text: &str) {
+    with(|s| {
+        if s.open && let Some(setup) = s.setup.as_mut() {
+            setup.type_in(text);
+        }
+    });
+}
+
+impl Setup {
+    fn type_in(&mut self, text: &str) {
+        for ch in text.chars() {
+            match ch {
+                '\u{8}' if self.cursor > 0 => {
+                    self.cursor -= 1;
+                    self.input.remove(self.cursor);
+                }
+                ch if (ch.is_ascii_alphanumeric() || matches!(ch, ' ' | '_' | '-'))
+                    && self.input.len() < 16 =>
+                {
+                    self.input.insert(self.cursor, ch);
+                    self.cursor += 1;
+                }
+                _ => continue,
+            }
+            self.note = None;
+        }
+    }
+}
+
+impl State {
+    fn take_refusal(&mut self) -> Option<(Listed, String)> {
+        let reason = self.refusal.take()?;
+        Some((self.joining.take()?.server, reason))
+    }
+
+    fn join_result(&mut self, connected: bool, now: Instant) -> Option<(Join, bool)> {
+        let at = self.joining.as_ref()?.since;
+        if connected || now.saturating_duration_since(at) >= JOIN_WAIT {
+            self.joining.take().map(|join| (join, connected))
+        } else {
+            None
+        }
+    }
+}
+
+// Called on the network tick: never acquire the net mutex from here.
+pub fn refused(reason: &str) {
+    with(|s| {
+        if s.joining.is_some() {
+            s.refusal = Some(reason.to_owned());
+        }
+    });
+}
+
+pub fn join_from_console(m: &Mod, server: &Listed) -> Option<String> {
+    if !named_join(server) {
+        return None;
+    }
+    if !is_open() {
+        set_open(m, true);
+    }
+    with(|s| s.chosen = Some(server.key.clone()));
+    choose(m, server);
+    Some(format!("{}: close the console to continue in the server browser.", server.listing.name))
 }
 
 /// `menu [open|close|enter]` (`enter`: as Enter in the browser).
@@ -79,6 +201,9 @@ fn set_open(m: &Mod, open: bool) {
         s.open = open;
         s.offered = true;
         s.confirm = None;
+        if !open {
+            s.setup = None;
+        }
         if open {
             s.read = None;
             s.note = None;
@@ -141,8 +266,39 @@ pub fn tick(m: &Mod) {
     if !is_open() {
         return;
     }
+    // Process a join while the console is open too; it may have started there.
+    let refused = with(State::take_refusal);
+    if let Some((server, reason)) = refused {
+        net::disconnect_and_clear(m);
+        if let Some(hint) = name_refusal(&reason) {
+            set_setup(m, &server, Some(hint));
+        } else {
+            with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
+        }
+    }
+    let connected = net::view().is_some_and(|v| v.id.is_some());
+    if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
+        let (_, name) = mode(&join.server.listing.name);
+        if accepted {
+            if named_join(&join.server)
+                && let Err(e) = std::fs::write(m.data_dir().join(SETUP_DONE), b"ok\n")
+            {
+                m.log(&format!("menu: could not save first-join completion: {e}"));
+            }
+            m.notify(&format!("sixm: you are in {name}  ({}: servers)", keys::name(m, keys::Action::Menu)), 5000);
+            return set_open(m, false);
+        }
+        net::disconnect_and_clear(m);
+        with(|s| s.note = Some((format!("Could not reach {}", cut(name, 30)), Tone::RED)));
+        if named_join(&join.server) {
+            set_setup(m, &join.server, Some("Could not reach the server. Try again."));
+        }
+    }
     if console::is_open() {
         return hide(m);
+    }
+    if wants_text() {
+        return setup_tick(m);
     }
 
     let (servers, reading, error) = browse::now();
@@ -150,22 +306,6 @@ pub fn tick(m: &Mod) {
     if with(|s| s.read.is_none_or(|at| at.elapsed() >= REFRESH)) {
         browse::refresh(m);
         with(|s| s.read = Some(Instant::now()));
-    }
-
-    // A join under way: closed once in, given up after a while.
-    if let Some((name, since)) = with(|s| s.joining.clone()) {
-        if net::view().is_some_and(|v| v.id.is_some()) {
-            with(|s| s.joining = None);
-            m.notify(&format!("sixm: you are in {name}  ({}: servers)", keys::name(m, keys::Action::Menu)), 5000);
-            return set_open(m, false);
-        }
-        if since.elapsed() >= JOIN_WAIT {
-            net::disconnect_and_clear(m);
-            with(|s| {
-                s.joining = None;
-                s.note = Some((format!("Could not reach {}", cut(&name, 30)), Tone::RED));
-            });
-        }
     }
 
     // The keys.
@@ -213,7 +353,10 @@ pub fn tick(m: &Mod) {
 
 fn choose(m: &Mod, server: &Listed) {
     let l = &server.listing;
-    let (wants, name) = mode(&l.name);
+    let (wants, _) = mode(&l.name);
+    if with(|s| s.joining.is_some()) {
+        return;
+    }
     if l.version != larp_net::proto::VERSION {
         return with(|s| s.note = Some(("That server runs another version of sixm".into(), Tone::Warn)));
     }
@@ -228,12 +371,99 @@ fn choose(m: &Mod, server: &Listed) {
             s.note = Some((format!("Needs {to}. Press M (pad Y) to switch."), Tone::Warn));
         });
     }
-    match net::connect_pinned(m, &server.join, Some(&l.fingerprint)) {
+    if named_join(server)
+        && (!m.data_dir().join(SETUP_DONE).exists() || !valid_name(&net::name(m)))
+    {
+        set_setup(m, server, None);
+    } else {
+        begin_join(m, server);
+    }
+}
+
+fn begin_join(m: &Mod, server: &Listed) {
+    match net::connect_pinned(m, &server.join, Some(&server.listing.fingerprint)) {
         Ok(_) => with(|s| {
-            s.joining = Some((name.to_owned(), Instant::now()));
+            s.joining = Some(Join { server: server.clone(), since: Instant::now() });
+            s.refusal = None;
+            s.setup = None;
             s.note = None;
         }),
-        Err(e) => with(|s| s.note = Some((cut(&e, 50), Tone::RED))),
+        Err(e) => {
+            with(|s| s.note = Some((cut(&e, 50), Tone::RED)));
+            if named_join(server) {
+                set_setup(m, server, Some("Could not start the join. Try again."));
+            }
+        }
+    }
+}
+
+fn set_setup(m: &Mod, server: &Listed, note: Option<&'static str>) {
+    let saved = net::name(m);
+    let input = if valid_name(&saved) { saved } else { String::new() };
+    with(|s| {
+        s.note = None;
+        s.setup = Some(Setup { server: server.clone(), cursor: input.len(), input, note });
+    });
+}
+
+fn setup_tick(m: &Mod) {
+    if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
+        with(|s| s.setup = None);
+        return;
+    }
+    if m.key_pressed(vk::LEFT) || m.key_pressed(vk::RIGHT) {
+        with(|s| {
+            if let Some(setup) = s.setup.as_mut() {
+                if m.key_pressed(vk::LEFT) {
+                    setup.cursor = setup.cursor.saturating_sub(1);
+                } else {
+                    setup.cursor = (setup.cursor + 1).min(setup.input.len());
+                }
+            }
+        });
+    }
+    if m.key_pressed(vk::ENTER) || m.pad_pressed(pad::A) {
+        if let Some((server, input)) = with(|s| s.setup.as_ref().map(|e| (e.server.clone(), e.input.trim().to_owned()))) {
+            let note = if !valid_name(&input) {
+                Some("Enter a valid name (not Player or Unnamed).")
+            } else if let Err(e) = net::set_name(m, &input) {
+                m.log(&format!("menu: could not save character name: {e}"));
+                Some("Could not save that name on this PC.")
+            } else {
+                begin_join(m, &server);
+                return;
+            };
+            with(|s| {
+                if let Some(e) = s.setup.as_mut() {
+                    e.note = note;
+                }
+            });
+        }
+    }
+    let Some((entry, input, cursor, note)) = with(|s| s.setup.as_ref().map(|e| (e.server.listing.name.clone(), e.input.clone(), e.cursor, e.note))) else { return };
+    let mut p = Panel::new(COLUMNS);
+    p.row(Band::Title, [(1, "SIXM  FIRST JOIN".into(), Tone::Heading)]);
+    p.text(&cut(&entry, 50), Tone::Value);
+    p.rule();
+    p.text("Choose your character name", Tone::Heading);
+    p.text(&format!("{}|{}", &input[..cursor], &input[cursor..]), Tone::Value);
+    p.text(NAME_HINT, Tone::Dim);
+    p.text(NAME_INVALID, Tone::Dim);
+    if let Some(note) = note {
+        p.text(note, Tone::Warn);
+    }
+    p.rule();
+    p.text("Basic rules (follow this server's rules too)", Tone::Heading);
+    for r in RULES {
+        p.text(r, Tone::Text);
+    }
+    p.rule();
+    p.text(&format!("{} console: help / players / name", keys::name(m, keys::Action::Console)), Tone::Text);
+    p.text("tp <name or #id> / disconnect / servers / rules", Tone::Text);
+    p.text("Keyboard to type. ENTER/A checks name and joins.", Tone::Good);
+    p.text("ESC/B goes back.", Tone::Dim);
+    if m.show_panel(Surface::Menu, &p) {
+        with(|s| s.shown = true);
     }
 }
 
@@ -302,9 +532,10 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         let who = if l.players.is_empty() { "Nobody is in. Be the first.".to_owned() } else { format!("In now: {}", l.players.join(", ")) };
         p.row(Band::Plain, [(1, cut(&who, 50), Tone::Dim)]);
     }
-    if let Some((name, _)) = &joining {
+    if let Some(join) = &joining {
+        let (_, name) = mode(&join.server.listing.name);
         let dots = ".".repeat(1 + (m.seconds() * 3.0) as usize % 3);
-        p.row(Band::Plain, [(1, format!("Joining {}{dots}", cut(name, 36)), Tone::Good)]);
+        p.row(Band::Plain, [(1, format!("Checking/joining {}{dots}", cut(name, 32)), Tone::Good)]);
     } else if let Some((text, tone)) = note {
         p.row(Band::Plain, [(1, text, tone)]);
     }
@@ -313,5 +544,79 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
     p.row(Band::Plain, [(1, format!("{} opens this again    You are in {}", keys::name(m, keys::Action::Menu), if story::active(m) { "story mode" } else { "free roam" }), Tone::Dim)]);
     if m.show_panel(Surface::Menu, &p) {
         with(|s| s.shown = true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(mode: &str) -> Listed {
+        Listed {
+            listing: larp_net::list::Listing {
+                name: format!("Test ({mode})"),
+                tags: vec![SETUP_TAG.to_owned()],
+                ..Default::default()
+            },
+            key: mode.to_owned(),
+            join: "localhost:30120".to_owned(),
+            seen: 0,
+        }
+    }
+
+    #[test]
+    fn typing_edits_setup_field_without_accepting_controls_or_unicode() {
+        let mut field = Setup { server: listed("story mode"), input: String::new(), cursor: 0, note: None };
+        field.type_in("trod");
+        field.cursor = 3;
+        field.type_in("i\r🌞");
+        assert_eq!(field.input, "troid");
+        field.type_in("\u{8}");
+        assert_eq!(field.input, "trod");
+        field.type_in("abcdefghijklmnopq");
+        assert_eq!(field.input.len(), 16);
+        assert!(field.input.is_ascii());
+    }
+
+    #[test]
+    fn join_refusal_retains_exact_mode_for_explicit_retry_and_acceptance() {
+        let story = listed("story mode");
+        let roam = listed("free roam");
+        assert_eq!(mode(&story.listing.name), (Some(true), "Test"));
+        assert_eq!(mode(&roam.listing.name), (Some(false), "Test"));
+        let now = Instant::now();
+        let mut state = State {
+            joining: Some(Join { server: story.clone(), since: now }),
+            refusal: Some("Character name taken: try another name".into()),
+            ..State::default()
+        };
+        let (retry, reason) = state.take_refusal().unwrap();
+        assert_eq!(retry.key, story.key);
+        assert!(name_refusal(&reason).is_some());
+        assert!(state.join_result(false, now).is_none());
+        state.joining = Some(Join { server: retry, since: now });
+        assert!(state.join_result(false, now).is_none());
+        let (accepted, ok) = state.join_result(true, now).unwrap();
+        assert_eq!(accepted.server.key, story.key);
+        assert!(ok);
+        assert!(state.joining.is_none());
+    }
+
+    #[test]
+    fn onboarding_name_policy() {
+        for name in ["troid", "Rae Dawn", "A_b-C", "123", "abcdefghijklmnop"] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in ["", "ab", "abcdefghijklmnopq", "player", "PLAYER", "Unnamed", "A__",
+                     " ab", "ab ", "A  B", "foo.bar", "sun🌞", "A\tB"] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn name_refusals_are_retryable_without_parsing_server_text() {
+        assert!(name_refusal("Character name taken: select another name").is_some());
+        assert!(name_refusal("Character name required: use a valid name").is_some());
+        assert!(name_refusal("the server is full").is_none());
     }
 }

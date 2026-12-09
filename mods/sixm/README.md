@@ -24,6 +24,25 @@ data folder) plus a name. The server checks the key by challenge and signature. 
 again (a game that crashed and came back before its old connection timed out) takes over: the old
 connection is closed and leaves as usual.
 
+## First join on servers with onboarding enabled
+
+1. Open the server browser (**F7**, or **RB + D-pad Up**) and choose **Free Roam** or **Story Mode**. If it asks you to change mode, use **M** (pad **Y**) and restart the game.
+2. Read the welcome card. Type a character name with the keyboard, then press **Enter** or pad **A**. **Esc** or pad **B** goes back. Names are 3–16 ASCII characters: letters, digits, single internal spaces, underscores or hyphens. Start and end with a letter or digit. \`player\` and \`unnamed\` are reserved.
+3. The server checks availability when you join. Capitalisation does not make a second name available. If the name is taken, choose another. Use the same installation to keep the same identity.
+
+### Quick commands
+
+| Where | Command | What it does |
+|---|---|---|
+| F7 | Server browser | Pick a server and mode. |
+| F8 | \`help\`, \`rules\`, \`players\` | See client commands, the starter rules, or who's in the session. |
+| F8 | \`name <name>\` | Set the name for your next connection. |
+| F8 | \`disconnect\` | Leave your session. |
+| Chat (T) | \`/help\`, \`/me <action>\` | See the server's chat commands or describe an action. |
+| Chat (T) | \`/w <player> <message>\` | Whisper to another player on servers with the default chat resource. |
+
+Starter rules: respect other players; no harassment, cheats, or deliberate disruption. Follow any additional rules from the server host. Chat commands depend on the server's resources.
+
 ## Run it
 
 ```powershell

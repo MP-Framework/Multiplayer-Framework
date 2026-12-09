@@ -39,6 +39,7 @@ pub struct Config {
     minute_ms: Option<u32>,
     weather: Option<String>,
     ambient: Option<bool>,
+    first_join: Option<bool>,
     resources: Option<String>,
     key: Option<String>,
     #[serde(default)]
@@ -86,6 +87,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     take!(time);
     take!(minute_ms);
     take!(resources);
+    take!(first_join);
     take!(key);
     if let Some(w) = c.weather
         && !flag("weather")

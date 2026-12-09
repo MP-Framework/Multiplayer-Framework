@@ -91,6 +91,9 @@ struct Args {
     /// Players near each other each keep their own people instead of sharing one set.
     #[arg(long)]
     own_peds: bool,
+    /// Require a unique character name before joining either mode.
+    #[arg(long)]
+    first_join: bool,
     /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
     #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
     list: Option<String>,
@@ -278,7 +281,8 @@ fn main() {
                 println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds)
+            let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
+            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -476,6 +480,10 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
         },
     };
     let mut tags: Vec<String> = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
+    tags.retain(|t| t != "first-join-v1");
+    if args.first_join {
+        tags.push("first-join-v1".into());
+    }
     let story = if args.list_story {
         // Each entry says its own mode.
         tags.retain(|t| t != "freeroam" && t != "story");
@@ -509,6 +517,7 @@ fn serve(
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
+    character_names: Option<std::path::PathBuf>,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -516,7 +525,7 @@ fn serve(
             Ok(b) => b,
             Err(e) => return eprintln!("--bind: {e}"),
         };
-        let server = match start(ServerOptions { bind, max_players, world, cert: Some(cert), ..ServerOptions::default() }, |line| println!("{} {line}", stamp())).await {
+        let server = match start(ServerOptions { bind, max_players, world, cert: Some(cert), character_names, ..ServerOptions::default() }, |line| println!("{} {line}", stamp())).await {
             Ok(s) => s,
             Err(e) => return eprintln!("could not start: {e}"),
         };

@@ -5,6 +5,9 @@
 # use a tunnel (HOSTING.md).
 bind = "0.0.0.0:30120"
 max_players = 32
+# Opt in to unique, saved character names across Free Roam and Story.
+# Back up the .character-names.json registry beside the server key.
+first_join = false
 
 # The world, the same for everyone in it.
 time = "12:00"     # the time of day at the start, HH:MM

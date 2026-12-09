@@ -28,6 +28,10 @@ use crate::identity;
 use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
+#[path = "character_names.rs"]
+mod character_names;
+use character_names::Claims;
+
 /// How a server runs.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
@@ -41,6 +45,8 @@ pub struct ServerOptions {
     /// Events and commands a player may send at once, and how often one
     /// more comes back ([`Limit`]); `None`, no limit (tests).
     pub event_limit: Option<Limit>,
+    /// Persistent character-name registry. None preserves legacy admission.
+    pub character_names: Option<std::path::PathBuf>,
 }
 
 /// How many messages a player may send in a burst, and how often the
@@ -100,7 +106,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()) }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None }
     }
 }
 
@@ -212,6 +218,7 @@ struct Hub {
     world_at: Instant,
     next_object: u32,
     event_limit: Option<Limit>,
+    character_names: Option<Claims>,
     /// The resources players run: their client bundles, by name.
     resources: BTreeMap<String, Bundle>,
     scripts: Option<Arc<dyn Scripts>>,
@@ -603,6 +610,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let (config, fingerprint) = tls::server_config(options.cert.as_deref())?;
     let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
+    let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
         object_window: ObjectWindow::default(),
         own_peds: false,
@@ -615,6 +623,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         next_object: 1,
         objects: BTreeMap::new(),
         event_limit: options.event_limit,
+        character_names,
         resources: BTreeMap::new(),
         scripts: None,
     }));
@@ -954,12 +963,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let Some(ClientMsg::Hello { name, key, version }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
-    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    let key = key.to_ascii_lowercase();
+    let supplied_name = name;
+    let name: String = supplied_name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
+    let gated = hub(&shared).character_names.is_some();
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
     } else if version > VERSION {
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
-    } else if name.is_empty() {
+    } else if name.is_empty() && !gated {
         Some("no name".into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
@@ -987,15 +999,18 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
     // and, finding its place taken, goes without a `Left`.
-    let stale: Vec<(u32, quinn::Connection)> =
-        hub(&shared).peers.iter().filter(|(_, p)| p.info.key == key).map(|(id, p)| (*id, p.conn.clone())).collect();
-    for (old, c) in stale {
-        log(format!("{from}: {name} came back as #{old}; the old connection closed"));
-        c.close(2u32.into(), b"the same player connected again");
-    }
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let (id, others, world, objects, resources) = {
+    let admitted = (|| -> Result<_, String> {
         let mut h = hub(&shared);
+        // The pre-proof check is only a fast rejection. Reserve under this
+        // lock together with admission, after proving the player's identity.
+        if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
+            return Err("the server is full".into());
+        }
+        let name = match &mut h.character_names {
+            Some(claims) => claims.claim(&key, &supplied_name)?,
+            None => name,
+        };
         let id = match h.ids.get(&key) {
             Some(id) => *id,
             None => {
@@ -1007,11 +1022,22 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         };
         let zone = h.zones.get(&key).copied().unwrap_or(0);
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
-        h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
-        (id, others, h.world_now(), objects, resources)
+        Ok((id, name, others, h.world_now(), objects, resources, stale))
+    })();
+    let (id, name, others, world, objects, resources, stale) = match admitted {
+        Ok(join) => join,
+        Err(reason) => {
+            refuse_with(&conn, &mut send, reason.clone()).await;
+            return Err(Error::Refused(reason));
+        }
     };
+    if let Some(old) = stale {
+        log(format!("{from}: {name} came back as #{id}; the old connection closed"));
+        old.conn.close(2u32.into(), b"the same player connected again");
+    }
     let me = PlayerInfo { id, name, key };
     log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
     write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources }).await?;

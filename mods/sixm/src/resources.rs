@@ -463,10 +463,11 @@ impl Runtime {
     fn input(&mut self, m: &Mod) {
         let console_open = console::is_open();
         let menu_open = crate::menu::is_open();
+        let menu_text = crate::menu::wants_text();
         let (capture, text) = {
             let s = self.shared.borrow();
-            // The server browser takes the keys and no typing.
-            (console_open || menu_open || !s.capture.is_empty(), console_open || (!menu_open && !s.text.is_empty()))
+            // The browser accepts typing only in its first-join name field.
+            (console_open || menu_open || !s.capture.is_empty(), console_open || menu_text || (!menu_open && !s.text.is_empty()))
         };
         // The hold ends only once every key is up: the Enter or Esc that
         // closed a box is still down that frame, and the title would take
@@ -495,6 +496,9 @@ impl Runtime {
         let typed: String = if text { m.typed().into_iter().collect() } else { String::new() };
         if console_open {
             console::typed(m, &typed);
+            self.shared.borrow_mut().typed.clear();
+        } else if menu_text {
+            crate::menu::typed(&typed);
             self.shared.borrow_mut().typed.clear();
         } else {
             self.shared.borrow_mut().typed.push_str(&typed);

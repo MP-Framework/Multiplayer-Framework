@@ -91,6 +91,96 @@ mod tests {
         drop(server);
     }
 
+    #[test]
+    fn character_names_are_required_unique_and_persistent_when_enabled() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "sixm-first-join-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TestDir(dir);
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            character_names: Some(dir.0.join("names.json")),
+            ..Default::default()
+        };
+        let start = || rt.block_on(server::start(options.clone(), |_| {})).unwrap();
+        let server = start();
+        let addr = server.addr.to_string();
+        let owner_key = Identity::generate().unwrap();
+        let copy = || Identity::from_pkcs8(owner_key.pkcs8()).unwrap();
+        let other = || Identity::generate().unwrap();
+        let refused = |c: &Client, prefix| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(reason) = c.events().into_iter().find_map(|e| {
+                    if let Event::Refused(reason) = e { Some(reason) } else { None }
+                }) {
+                    assert!(reason.starts_with(prefix), "{reason}");
+                    assert!(c.view().id.is_none());
+                    break;
+                }
+                assert!(Instant::now() < until, "expected refusal {prefix}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+
+        let invalid = Client::connect(&addr, "player", other()).unwrap();
+        refused(&invalid, "Character name required:");
+        let owner = Client::connect(&addr, "Alex Stone", copy()).unwrap();
+        let owner_id = wait_for(&owner, |v| v.id.is_some()).id.unwrap();
+        assert!(server.handle().set_zone(owner_id, 1));
+        let duplicate = Client::connect(&addr, "alex stone", other()).unwrap();
+        refused(&duplicate, "Character name taken:");
+        let different = Client::connect(&addr, "Jill-J", other()).unwrap();
+        assert!(wait_for(&different, |v| v.id.is_some()).id.is_some());
+
+        // A refused rename must not close the original live session.
+        let bad_rename = Client::connect(&addr, "JILL-J", copy()).unwrap();
+        refused(&bad_rename, "Character name taken:");
+        assert_eq!(owner.view().id, Some(owner_id));
+        assert!(server.players().iter().any(|p| p.id == owner_id && p.name == "Alex Stone"));
+
+        let back = Client::connect(&addr, "Alex Stone", copy()).unwrap();
+        assert_eq!(wait_for(&back, |v| v.id.is_some()).id, Some(owner_id));
+        drop(back);
+        drop(owner);
+        drop(different);
+        drop(invalid);
+        drop(duplicate);
+        drop(bad_rename);
+        drop(server);
+
+        let restarted = start();
+        let addr = restarted.addr.to_string();
+        let duplicate = Client::connect(&addr, "ALEX STONE", other()).unwrap();
+        refused(&duplicate, "Character name taken:");
+        let rename = Client::connect(&addr, "Alex Moon", copy()).unwrap();
+        assert!(wait_for(&rename, |v| v.id.is_some()).id.is_some());
+        let next = Client::connect(&addr, "Alex Stone", other()).unwrap();
+        assert!(wait_for(&next, |v| v.id.is_some()).id.is_some());
+    }
+
+    #[test]
+    fn character_name_gate_is_disabled_by_default() {
+        let (_rt, _server, addr) = serve();
+        let one = Client::connect(&addr, "player", Identity::generate().unwrap()).unwrap();
+        let two = Client::connect(&addr, "player", Identity::generate().unwrap()).unwrap();
+        assert!(wait_for(&one, |v| v.id.is_some()).id.is_some());
+        assert!(wait_for(&two, |v| v.id.is_some()).id.is_some());
+    }
+
     /// A voice reaches the players within range, not the far ones nor the
     /// talker, and a flood is cut off.
     #[test]

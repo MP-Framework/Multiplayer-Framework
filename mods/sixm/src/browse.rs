@@ -169,6 +169,9 @@ pub fn join(m: &Mod, args: &[&str]) -> Result<String, String> {
             if s.listing.version != larp_net::proto::VERSION {
                 return Err(format!("{} speaks protocol {}, this game {}", s.listing.name, s.listing.version, larp_net::proto::VERSION));
             }
+            if let Some(prompt) = crate::menu::join_from_console(m, &s) {
+                return Ok(prompt);
+            }
             let said = net::connect_pinned(m, &s.join, Some(&s.listing.fingerprint))?;
             Ok(format!("joining {}: {said}", s.listing.name))
         }

@@ -441,7 +441,12 @@ pub fn tick(m: &Mod) {
                 m.log(&format!("net: {e}"));
             }
             match &e {
-                Event::Connected { .. } | Event::Refused(_) => {
+                Event::Refused(reason) => {
+                    crate::menu::refused(reason);
+                    m.notify(&format!("sixm: {e}"), 5000);
+                    console::line(m, &format!("{e}"), larp_mod_api::Tone::Warn);
+                }
+                Event::Connected { .. } => {
                     m.notify(&format!("sixm: {e}"), 3000);
                     console::line(m, &format!("{e}"), larp_mod_api::Tone::Good);
                 }

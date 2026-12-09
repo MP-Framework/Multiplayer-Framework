@@ -92,6 +92,29 @@ In the game, with sixm loaded, from the F8 console:
 From the website: the **Join** button opens the game, once a player has run
 `sixm-server links install` once.
 
+### Optional first-join setup
+
+Use a server and client that support first-join onboarding. Set
+\`first_join = true\` at the top level of \`server.toml\` (before \`[list]\`), or
+pass \`--first-join\` to the server. It is off by default. Listed servers
+advertise the setup in both Free Roam and Story Mode. Updated clients show
+the welcome card and starter commands in the F7 browser. Players who join
+directly can set a name with \`name <name>\` in F8 and reconnect if refused.
+
+Names are checked on the server, case-insensitively across both modes.
+A name stays claimed by the player's verified installation identity after
+they leave. Successfully joining with a different valid, available name
+releases their old name. Players still using a default name must pick one
+before joining, so announce that change before enabling this on a public
+server.
+
+Back up the registry next to the server identity files (normally
+\`sixm-server.character-names.json\`). It's server-only data; don't publish
+or share it. A missing registry starts empty. An unreadable or corrupt
+existing registry stops startup, and failed writes refuse the join rather
+than silently losing a claim. Test with a separate local server folder
+before enabling this on your live server.
+
 ## 6. Admins
 
 An admin may run the restricted commands (such as `/say`, or any your
