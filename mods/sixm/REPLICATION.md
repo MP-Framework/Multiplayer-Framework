@@ -122,3 +122,14 @@ reaction, stagger, knockdown). The result reaches everyone in our state.
     That player's clone becomes the real ped (events unblocked, set to
     wander). An NPC 200 m from its owner is removed.
   - **Not yet:** traffic (cars with drivers), and people in vehicles.
+
+
+### Vehicle instance binding (p11 client)
+
+A model hash identifies a type, not a physical vehicle. A passenger without a matching host waits; it does not create a second car and become its driver. A driver also waits when its server-owned, same-model vehicle nearby has not streamed in. p11 has no exact occupant-to-vehicle ID: this latter check can delay a legitimate personal car and cannot identify every handoff.
+
+Vehicle creation requires a complete build-validated vehicle-pool snapshot. Discovery compares both halves of each handle against the snapshot, checks the model and range, and accepts a single eligible new handle only. No nearest-ambient fallback. Discovery is limited to one scan per 40 ms globally and once per 200 ms per request; the separate pre-create snapshot is still limited by the existing 400 ms creation gate. Overlapping same-model search areas wait. An unreadable pre-create snapshot is retried without invoking creation. An ambiguous, failed-call or timed-out **issued** request stays held rather than issuing another for the same live identity/model. Missing replicas are preferable to moving an unrelated car. A unique new same-model ambient spawn can still be indistinguishable without an engine-issued creation token.
+
+Local diagnostic lines (no addresses, coordinates or names) are rate-limited by reason. `vehicle_bind kind=1|2|3 id=N reason=R` refers to player driver / network NPC driver / network shared vehicle. Reasons: 0 unavailable baseline, 1 overlap/limit, 2 ambiguous new handles, 3 discovery timeout, 4 create call unconfirmed, 5 requested model superseded, 6 bound, 7 no authoritative driver/host, 8 ambiguous hosts, 9 declared shared host streaming. `vehicle_window` summarizes a ten-second window: create requests, actual discovery scans, ambiguous matches, timeouts, pre-create deferrals, peak active requests at scan time. These are client observations, not proof of a crash cause.
+
+No vehicle-paint getter/setter (indexed or custom RGB, primary or secondary) is verified in this build's vehicle catalog. p11 does not transport paint. These guards do not claim to synchronize the finish of correctly bound independent replicas.

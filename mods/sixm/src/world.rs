@@ -208,7 +208,12 @@ pub fn on_ground(m: &Mod, vehicle: Guid) -> bool {
 }
 
 pub fn exists(m: &Mod, entity: Guid) -> bool {
-    m.call(n::DOES_ENTITY_EXIST, &Args::new().guid(entity)).is_some_and(|r| r.bool())
+    existence(m, entity) == Some(true)
+}
+
+/// A failed native read is not proof that a bound vehicle disappeared.
+pub fn existence(m: &Mod, entity: Guid) -> Option<bool> {
+    m.call(n::DOES_ENTITY_EXIST,&Args::new().guid(entity)).map(|r|r.bool())
 }
 
 /// Keeps `ped` to its tasks: no reactions to the world (shots, threats,
@@ -292,7 +297,7 @@ pub fn go_to_around(m: &Mod, ped: Guid, to: Vector3, speed: f32) -> Option<()> {
     m.call(n::TASK_FOLLOW_NAV_MESH_TO_COORD, &Args::new().guid(ped).ptr(settings)).map(|_| ())
 }
 
-/// `TASK_MELEE(&settings)`'s settings (title+0x44E1560 → sub_1437C0880
+/// `TASK_MELEE(&settings)`'s settings (title+0x44E1560 â†’ sub_1437C0880
 /// reads them through the pointer): +0 the attacker's guid, +10h the
 /// target's guid, +20h..+22h flags (zero: an attack the task picks), +24h a
 /// melee move hash (zero: none), +40h more flags. Task type 122.

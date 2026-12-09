@@ -60,6 +60,20 @@ pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64)> {
     view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.owner, g, n.model))).collect()
 }
 
+/// One lookup per snapshot, not one sweep of all shared cars per puppet. p11
+/// has no exact player->vehicle ID: use this only to defer a redundant create,
+/// never to attach a ped or transfer authority. Parked cars are not evidence.
+pub fn unbound_cars(view: &View) -> BTreeMap<u32, Vec<(u64, Vector3)>> {
+    let local=objects();
+    let mut out=BTreeMap::<u32,Vec<(u64,Vector3)>>::new();
+    for n in view.objects.values().filter(|n| n.kind==larp_net::ObjectKind::Vehicle && n.tag & larp_net::PARKED_TAG==0) {
+        if local.by_id.get(&n.id).and_then(|l|l.slot.guid()).is_some(){continue}
+        let pos=view.object_states.get(&n.id).map_or(n.pos,|(s,_)|s.pos);
+        out.entry(n.owner).or_default().push((n.model,Vector3::new(pos[0],pos[1],pos[2])));
+    }
+    out
+}
+
 /// Deletes every object's vehicle here (disconnected, or the mod going).
 pub fn clear(m: &Mod) {
     let all: Vec<Local> = std::mem::take(&mut objects().by_id).into_values().collect();
@@ -135,11 +149,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let (pos, heading) = state.map_or((net.pos, net.heading), |s| (s.pos, s.heading));
         let at = Vector3::new(pos[0], pos[1], pos[2]);
         // Ours that the game itself took away is gone, not to be made again.
-        if net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && l.slot.guid().is_some_and(|g| !world::exists(m, g)) {
+        if net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && l.slot.guid().is_some_and(|g| world::existence(m, g)==Some(false)) {
             client.remove_object(*id);
             continue;
         }
-        puppets::drive_slot(m, &mut l.slot, true, net.model, at, heading, None);
+        puppets::drive_slot(m, &mut l.slot, Some(puppets::VehicleKey::Shared(*id)), net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
             l.doing = "spawning";
             objects().by_id.insert(*id, l);

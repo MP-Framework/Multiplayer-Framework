@@ -171,17 +171,22 @@ pub(crate) fn patch(at: usize, code: &[u8]) {
 
 /// Every ped there is; `None` on a build this does not know.
 pub fn peds() -> Option<Vec<Guid>> {
-    all(PEDS)
+    all(PEDS,false)
 }
 
 /// Every vehicle there is, likewise.
 pub fn vehicles() -> Option<Vec<Guid>> {
-    all(VEHICLES)
+    all(VEHICLES,false)
 }
 
-fn all(which: usize) -> Option<Vec<Guid>> {
+/// Unlike the best-effort traffic list, a binding snapshot must never silently
+/// turn an unavailable/truncated pool or unreadable handle into a missing car.
+pub fn vehicle_snapshot() -> Option<Vec<Guid>> { all(VEHICLES,true) }
+
+fn all(which: usize, strict: bool) -> Option<Vec<Guid>> {
     let base = title()?;
     let mut found = Vec::new();
+    let mut complete=false;
     // SAFETY: the code at the three functions is this build's; the pool's
     // layout is read under the lock natives take, and bounded.
     unsafe {
@@ -193,10 +198,13 @@ fn all(which: usize) -> Option<Vec<Guid>> {
         if pool != 0 {
             let items = *(pool as *const usize);
             let size = *((pool + 8) as *const u32) as usize;
-            let capacity = (*((pool + 12) as *const u32) as usize).min(MOST);
+            let raw_capacity = *((pool + 12) as *const u32) as usize;
+            let capacity = raw_capacity.min(MOST);
             let flags = *((pool + 40) as *const *const u32);
             let mask = *((pool + 48) as *const u32);
-            for i in 0..capacity {
+            complete=raw_capacity<=MOST && size>0 && items!=0 && !flags.is_null() && mask!=0;
+            let scan = if strict && !complete { 0 } else { capacity };
+            for i in 0..scan {
                 if *flags.add(i) & mask != mask {
                     continue;
                 }
@@ -205,10 +213,10 @@ fn all(which: usize) -> Option<Vec<Guid>> {
                 let g = Guid { low: guid[0], high: guid[1] };
                 if g.is_some() {
                     found.push(g);
-                }
+                } else { complete=false; }
             }
         }
         unlock(base + NATIVE_LOCK);
     }
-    Some(found)
+    (!strict || complete).then_some(found)
 }
