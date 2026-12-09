@@ -119,6 +119,17 @@ pub fn apply(m: &Mod) {
         &guards::array(base + guards::ARRAY_AT + guards::ARRAY_BYTES.len(), base + 0x153_74E7));
     patch(m, "update array scan", base + guards::ARRAY_SCAN_AT, &guards::ARRAY_SCAN_BYTES, guards::ARRAY_SCAN_BYTES.len(),
         &guards::array_scan(base + guards::ARRAY_SCAN_AT + guards::ARRAY_SCAN_BYTES.len(), base + 0x153_74E7));
+    // The early exit also depends on the original completed stack prologue,
+    // not just the displaced call instructions. Refuse a modified frame.
+    let boundary_frame=unsafe {std::slice::from_raw_parts((base+guards::BOUNDARY_PROLOGUE_AT) as *const u8,guards::BOUNDARY_PROLOGUE.len())};
+    if boundary_frame==guards::BOUNDARY_PROLOGUE {
+        patch(m, "vehicle update boundary", base + guards::BOUNDARY_AT, &guards::BOUNDARY_BYTES, guards::BOUNDARY_BYTES.len(),
+            &guards::boundary(base + guards::BOUNDARY_AT + guards::BOUNDARY_BYTES.len(), base + 0x4DA_0DF0, base + 0x4FC_FF50, base + 0x4E4_F2E0));
+    } else {
+        m.log("crashfix: vehicle update boundary: prologue changed; no guard");
+    }
+    patch(m, "vehicle later consumer", base + guards::SECOND_VEHICLE_AT, &guards::SECOND_VEHICLE_BYTES, guards::SECOND_VEHICLE_BYTES.len(),
+        &guards::second_vehicle(base + guards::SECOND_VEHICLE_AT + guards::SECOND_VEHICLE_BYTES.len(), base + 0x388_9FCE, base + 0x4DA_0DF0));
 }
 
 /// A stub for a function at `at` that returns 0 when its part has no pointer

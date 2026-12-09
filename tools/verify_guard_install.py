@@ -65,6 +65,8 @@ with tempfile.TemporaryDirectory(prefix='sixm-guard-host-') as temp:
         'vehicle update lookup': 0x35F43BA, 'update allocation': 0x1537542,
         'update record': 0x1537562, 'update array': 0x15373FA,
         'update array scan': 0x153744C,
+        'vehicle update boundary': 0x3D012A9,
+        'vehicle later consumer': 0x3889977,
     }
     for label, offset in expected.items():
         assert f'crashfix: {label}: the guard is in' in lines, label
@@ -73,5 +75,5 @@ with tempfile.TemporaryDirectory(prefix='sixm-guard-host-') as temp:
         stub = int.from_bytes(raw[6:], 'little')
         assert stub and ctypes.string_at(stub, 3), label
         print('Verified mapped title guard', label, hex(offset))
-print('PASS: release DLL installed all five guards into the actual prepared title image.')
+print('PASS: release DLL installed all expected guards into the actual prepared title image.')
 # Process exit releases the DLLs. Never invoke game code or unload callbacks.

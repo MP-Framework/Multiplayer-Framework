@@ -2,6 +2,20 @@
 //! targets belong to the original functions, including their cleanup/unwind.
 
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
+pub(super) const BOUNDARY_AT: usize = 0x3D0_12A9;
+pub(super) const BOUNDARY_PROLOGUE_AT: usize = 0x3D0_1280;
+pub(super) const BOUNDARY_PROLOGUE: [u8; 41] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88,
+    0, 0, 0, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x70, 0x8B, 0xB1, 0x9C, 0, 0, 0, 0x48, 0x89, 0xCB, 0xC5,
+    0xF8, 0x28, 0xF2, 0x49, 0x89, 0xD6,
+];
+pub(super) const BOUNDARY_BYTES: [u8; 17] = [
+    0x89, 0xF1, 0xE8, 0xA0, 0xEC, 0x2C, 1, 0x89, 0xF1, 0x49, 0x89, 0xC5, 0xE8, 0x26, 0xE0, 0x14, 1,
+];
+pub(super) const SECOND_VEHICLE_AT: usize = 0x388_9977;
+pub(super) const SECOND_VEHICLE_BYTES: [u8; 18] = [
+    0x89, 0xD9, 0xE8, 0x72, 0x74, 0x51, 1, 0x8B, 0x40, 0x28, 0xA8, 4, 0x0F, 0x84, 0x45, 6, 0, 0,
+];
 pub(super) const VEHICLE_BYTES: [u8; 16] = [
     0xF6, 0x40, 0x28, 4, 0x0F, 0x84, 0x4A, 0x21, 0, 0, 0x8A, 0x46, 0x31, 0x8A, 0x4E, 0x36,
 ];
@@ -28,6 +42,57 @@ pub(super) fn jump(to: usize) -> [u8; 14] {
     bytes[..2].copy_from_slice(&[0xFF, 0x25]);
     bytes[6..].copy_from_slice(&(to as u64).to_le_bytes());
     bytes
+}
+
+/// Indirect CALL with an embedded target and a jump over its data on return.
+/// This preserves the title's existing 32-byte call shadow space.
+fn call(to: usize) -> [u8; 16] {
+    let mut bytes = [0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+    bytes[8..].copy_from_slice(&(to as u64).to_le_bytes());
+    bytes
+}
+
+// Exact inverse of the shared caller's completed prologue. Used only before
+// any original component getter, lock or job submission has run.
+const BOUNDARY_EPILOGUE: [u8; 26] = [
+    0xC5, 0xF8, 0x28, 0x74, 0x24, 0x70, 0x48, 0x81, 0xC4, 0x88, 0, 0, 0, 0x5B, 0x5D, 0x5F, 0x5E,
+    0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+];
+
+/// Reject incomplete pool-2 vehicle updates before dispatching any component
+/// updates. Other pool types must retain their original behavior: the vehicle
+/// lookup intentionally returns null for those types, including player peds.
+pub(super) fn boundary(resume: usize, lookup: usize, first: usize, second: usize) -> Vec<u8> {
+    let mut code = vec![
+        0x89, 0xF0, // mov eax,esi (the entity handle)
+        0x25, 0, 0, 0x3E, 0, // and eax,3E0000h
+        0x3D, 0, 0, 4, 0, // cmp eax,40000h (pool 2 only)
+        0x75, 0, // jne original
+        0x89, 0xF1, // mov ecx,esi
+    ];
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0, 0x75, 0]); // non-null => original
+    code.extend_from_slice(&[0x31, 0xC0]);
+    code.extend_from_slice(&BOUNDARY_EPILOGUE);
+    let original = code.len();
+    code[13] = (original - 14) as u8;
+    code[36] = (original - 37) as u8;
+    code.extend_from_slice(&[0x89, 0xF1]);
+    code.extend_from_slice(&call(first));
+    code.extend_from_slice(&[0x89, 0xF1, 0x49, 0x89, 0xC5]); // original ECX and R13
+    code.extend_from_slice(&call(second));
+    code.extend_from_slice(&jump(resume));
+    code
+}
+
+/// Revalidate at the later consumer as well. A boundary check alone cannot
+/// guarantee that a component remains present after intervening callbacks.
+pub(super) fn second_vehicle(resume: usize, failure: usize, lookup: usize) -> Vec<u8> {
+    let mut code = vec![0x89, 0xD9]; // original mov ecx,ebx
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0, 0x74, 0]);
+    code.extend_from_slice(&[0x8B, 0x40, 0x28, 0xA8, 4, 0x74, 0]);
+    finish(code, &[22, 29], resume, failure)
 }
 
 /// A short conditional branch to the absolute failure jump appended last.
@@ -92,6 +157,32 @@ pub(super) fn array_scan(resume: usize, failure: usize) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static GATE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    static FIRST: AtomicUsize = AtomicUsize::new(0);
+    static SECOND: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn gate_lookup(handle: u32) -> usize {
+        GATE_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+        usize::from(handle & 1 != 0)
+    }
+    extern "system" fn first_getter(handle: u32) -> usize {
+        FIRST.store(handle as usize, Ordering::SeqCst);
+        11
+    }
+    extern "system" fn second_getter(handle: u32) -> usize {
+        SECOND.store(handle as usize, Ordering::SeqCst);
+        22
+    }
+    static ENABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4];
+    static DISABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8];
+    extern "system" fn later_lookup(handle: u32) -> usize {
+        match handle {
+            0 => 0,
+            1 => DISABLED.as_ptr() as usize,
+            _ => ENABLED.as_ptr() as usize,
+        }
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -137,6 +228,68 @@ mod tests {
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
+        }
+    }
+
+    #[test]
+    fn common_boundary_skips_invalid_vehicle_but_preserves_peds_and_valid_dispatch() {
+        // The actual shared caller's completed prologue, so the native test
+        // exercises the failure stack unwind and preserved XMM6/GPRs too.
+        let head = [
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81,
+            0xEC, 0x88, 0, 0, 0, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x70, 0x8B, 0xB1, 0x9C, 0, 0, 0,
+            0x48, 0x89, 0xCB, 0xC5, 0xF8, 0x28, 0xF2, 0x49, 0x89, 0xD6,
+        ];
+        let mut valid = vec![0x4C, 0x01, 0xE8]; // add rax,r13: both getters' outputs
+        valid.extend_from_slice(&BOUNDARY_EPILOGUE);
+        let h = Harness::new(&head, &valid, &[0xC3], |resume, _| {
+            boundary(
+                resume,
+                gate_lookup as *const () as usize,
+                first_getter as *const () as usize,
+                second_getter as *const () as usize,
+            )
+        });
+        let mut entity = [0u32; 40];
+        unsafe {
+            for handle in [0x40000u32, 0x40001, 0x60000, 0x20000, 0] {
+                entity[0x9C / 4] = handle;
+                GATE_LOOKUPS.store(0, Ordering::SeqCst);
+                FIRST.store(0, Ordering::SeqCst);
+                SECOND.store(0, Ordering::SeqCst);
+                let result = h.call(entity.as_ptr() as usize, 0xABC);
+                if handle == 0x40000 {
+                    assert_eq!(result, 0);
+                    assert_eq!(FIRST.load(Ordering::SeqCst), 0);
+                    assert_eq!(SECOND.load(Ordering::SeqCst), 0);
+                } else {
+                    assert_eq!(result, 33);
+                    assert_eq!(FIRST.load(Ordering::SeqCst), handle as usize);
+                    assert_eq!(SECOND.load(Ordering::SeqCst), handle as usize);
+                }
+                assert_eq!(
+                    GATE_LOOKUPS.load(Ordering::SeqCst),
+                    usize::from(handle & 0x3E0000 == 0x40000)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn later_consumer_rechecks_lookup_and_preserves_original_flag_branch() {
+        // A disappearing component must not be trusted just because the
+        // common boundary previously admitted this entity.
+        let wrapper = [0x53, 0x89, 0xCB, 0x48, 0x83, 0xEC, 0x20];
+        let end = [0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3];
+        let mut valid = vec![0x0D, 0, 0, 1, 0];
+        valid.extend_from_slice(&end);
+        let h = Harness::new(&wrapper, &valid, &end, |resume, fail| {
+            second_vehicle(resume, fail, later_lookup as *const () as usize)
+        });
+        unsafe {
+            assert_eq!(h.call(0, 0), 0);
+            assert_eq!(h.call(1, 0), 8);
+            assert_eq!(h.call(2, 0), 0x10004);
         }
     }
 
