@@ -82,6 +82,9 @@ const RIDE_KEPT: f32 = 40.0;
 const REMADE_AFTER: Duration = Duration::from_secs(3);
 /// How long a passenger is given to get in by the door.
 const BOARD_FOR: Duration = Duration::from_secs(8);
+#[path = "visual_aim.rs"]
+mod visual_aim;
+
 /// An aiming puppet is given its task again when the point aimed at has
 /// moved this far (m), no sooner than [`AIM_EVERY`] after the last.
 const AIM_MOVED: f32 = 1.5;
@@ -735,6 +738,15 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     s.pos = [lerp(a.pos[0], b.pos[0]), lerp(a.pos[1], b.pos[1]), lerp(a.pos[2], b.pos[2])];
     let turn = ((b.heading - a.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
+    // Aim is a world point on foot but unrelated vehicle payload in a car.
+    // Never blend through the origin on a reversal or predict unseen turns.
+    if s.flags & flags::SHOOTING == 0 && a.vehicle == 0 && b.vehicle == 0
+        && (a.flags & b.flags & flags::AIMING) != 0 && a.model == b.model
+    {
+        if let Some(point) = visual_aim::between(a.pos, a.aim, b.pos, b.aim, k) {
+            s.aim = point;
+        }
+    }
     s.speed = lerp(a.speed, b.speed);
     s.velocity = [lerp(a.velocity[0], b.velocity[0]), lerp(a.velocity[1], b.velocity[1]), lerp(a.velocity[2], b.velocity[2])];
     // A vehicle past its newest state is carried on from it.
@@ -1471,7 +1483,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
         let to = Vector3::new(target.x + dx, target.y + dy, target.z + up);
         let due = p.aiming.is_none_or(|(at, was, was_pace)| {
             let moved = was.distance(aim) > AIM_MOVED || was_pace != pace || (pace > 0.0 && at.elapsed() >= RETASK);
-            moved && at.elapsed() >= AIM_EVERY || at.elapsed() >= AIM_AGAIN || error > 1.5 && at.elapsed() >= RETASK / 2
+            moved && (at.elapsed() >= AIM_EVERY || (was.distance(aim) > 30.0 && at.elapsed() >= AIM_EVERY / 2)) || at.elapsed() >= AIM_AGAIN || error > 1.5 && at.elapsed() >= RETASK / 2
         });
         if due {
             if world::go_aiming(m, ped, to, aim, pace.max(1.0), if pace > 0.0 { 0.25 } else { 0.0 }).is_some() {
