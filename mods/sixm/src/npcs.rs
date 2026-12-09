@@ -489,12 +489,8 @@ fn share(client: &Client, g: Guid, model: u64, c: Vector3, heading: f32, now: In
     client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], heading, tag);
 }
 
-/// Removes one of the game's own cars. Some of its background traffic stays
-/// after the delete (seen live), so it is hidden and made untouchable first.
+/// Retires traffic through the occupancy check before hiding or freezing it.
 pub fn delete_car(m: &Mod, car: Guid) {
-    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(false).bool(false));
-    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(false).bool(false));
-    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true));
     puppets::retire_car(m, car);
 }
 

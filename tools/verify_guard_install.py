@@ -67,6 +67,8 @@ with tempfile.TemporaryDirectory(prefix='sixm-guard-host-') as temp:
         'update array scan': 0x153744C,
         'vehicle update boundary': 0x3D012A9,
         'vehicle later consumer': 0x3889977,
+        'vehicle motion boundary': 0x3CFED30,
+        'vehicle motion consumer': 0x3D03745,
     }
     for label, offset in expected.items():
         assert f'crashfix: {label}: the guard is in' in lines, label

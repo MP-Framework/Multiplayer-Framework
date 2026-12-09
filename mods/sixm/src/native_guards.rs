@@ -2,6 +2,17 @@
 //! targets belong to the original functions, including their cleanup/unwind.
 
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
+pub(super) const MOTION_ENTRY_AT: usize = 0x3CF_ED30;
+// Only pushes and a stack adjustment: no relative operands to relocate.
+pub(super) const MOTION_ENTRY_BYTES: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+    0x48, 0x81, 0xEC, 0x28, 8, 0, 0,
+];
+pub(super) const MOTION_AT: usize = 0x3D0_3745;
+pub(super) const MOTION_BYTES: [u8; 17] = [
+    0x89, 0xD9, 0xE8, 0xA4, 0xD6, 9, 1, 0xF6, 0x40, 0x28, 4,
+    0x0F, 0x85, 0x10, 2, 0, 0,
+];
 pub(super) const BOUNDARY_AT: usize = 0x3D0_12A9;
 pub(super) const BOUNDARY_PROLOGUE_AT: usize = 0x3D0_1280;
 pub(super) const BOUNDARY_PROLOGUE: [u8; 41] = [
@@ -50,6 +61,56 @@ fn call(to: usize) -> [u8; 16] {
     let mut bytes = [0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8, 0, 0, 0, 0, 0, 0, 0, 0];
     bytes[8..].copy_from_slice(&(to as u64).to_le_bytes());
     bytes
+}
+
+/// The second physics phase has a separate entry, not reached through the
+/// earlier 3D01280 dispatcher. Check before its first getter or side effect.
+/// Preserve every volatile GPR and XMM argument register around our extra call.
+pub(super) fn motion_entry(resume: usize, lookup: usize) -> Vec<u8> {
+    let mut code = vec![
+        0x50, // preserve RAX even on the bypass path
+        0x8B, 0x81, 0x9C, 0, 0, 0, // mov eax,[rcx+9Ch]
+        0x25, 0, 0, 0x3E, 0, 0x3D, 0, 0, 4, 0,
+        0x58, // pop rax; leaves the comparison flags intact
+        0x0F, 0x85, 0, 0, 0, 0, // non-vehicle => original
+        0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
+        // Seven pushes align RSP for CALL. Shadow space plus six XMM saves.
+        0x48, 0x81, 0xEC, 0x80, 0, 0, 0,
+    ];
+    for reg in 0..6u8 {
+        code.extend_from_slice(&[0xF3, 0x0F, 0x7F, 0x44 + 8 * reg, 0x24, 0x20 + 16 * reg]);
+    }
+    code.extend_from_slice(&[0x8B, 0x89, 0x9C, 0, 0, 0]);
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+    for reg in 0..6u8 {
+        code.extend_from_slice(&[0xF3, 0x0F, 0x6F, 0x44 + 8 * reg, 0x24, 0x20 + 16 * reg]);
+    }
+    // LEA and POP preserve the lookup's zero flag until the conditional jump.
+    code.extend_from_slice(&[
+        0x48, 0x8D, 0xA4, 0x24, 0x80, 0, 0, 0,
+        0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58,
+        0x0F, 0x84, 0, 0, 0, 0,
+    ]);
+    let fail_branch = code.len() - 4;
+    let original = code.len();
+    code[20..24].copy_from_slice(&((original - 24) as i32).to_le_bytes());
+    code.extend_from_slice(&MOTION_ENTRY_BYTES);
+    code.extend_from_slice(&jump(resume));
+    let failure = code.len();
+    code[fail_branch..fail_branch + 4].copy_from_slice(&((failure - fail_branch - 4) as i32).to_le_bytes());
+    code.extend_from_slice(&[0x31, 0xC0, 0xC3]);
+    code
+}
+
+/// The observed crash: unlike the earlier consumer, bit 4 SET takes the exit.
+/// Recheck immediately after the original lookup, without caching its result.
+pub(super) fn motion(resume: usize, failure: usize, lookup: usize) -> Vec<u8> {
+    let mut code = vec![0x89, 0xD9];
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0, 0x74, 0]);
+    code.extend_from_slice(&[0xF6, 0x40, 0x28, 4, 0x75, 0]);
+    finish(code, &[22, 28], resume, failure)
 }
 
 // Exact inverse of the shared caller's completed prologue. Used only before
@@ -176,6 +237,20 @@ mod tests {
     }
     static ENABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4];
     static DISABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8];
+    static MOTION_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn motion_lookup(handle: u32) -> usize {
+        MOTION_LOOKUPS.fetch_add(1, Ordering::SeqCst);
+        // A real call may overwrite every volatile argument register.
+        unsafe { std::arch::asm!(
+            "pxor xmm0,xmm0", "pxor xmm1,xmm1", "pxor xmm2,xmm2",
+            "pxor xmm3,xmm3", "pxor xmm4,xmm4", "pxor xmm5,xmm5",
+            "xor r8d,r8d", "xor r9d,r9d", "xor edx,edx",
+            out("xmm0") _, out("xmm1") _, out("xmm2") _,
+            out("xmm3") _, out("xmm4") _, out("xmm5") _,
+            out("r8") _, out("r9") _, out("rdx") _, options(nostack)
+        ); }
+        usize::from(handle & 1 != 0)
+    }
     extern "system" fn later_lookup(handle: u32) -> usize {
         match handle {
             0 => 0,
@@ -228,6 +303,49 @@ mod tests {
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
+        }
+    }
+
+    #[test]
+    fn motion_boundary_preserves_arguments_and_bypasses_non_vehicle_pools() {
+        // The guard replays the actual prologue. Resume computes a checksum
+        // from RCX, R8, R9 and XMM1 and then unwinds that original stack frame.
+        let valid = [
+            0x66, 0x0F, 0x7E, 0xC8, // movd eax,xmm1
+            0x4C, 0x01, 0xC0, 0x4C, 0x01, 0xC8,
+            0x8B, 0x91, 0x9C, 0, 0, 0, 0x48, 0x01, 0xD0,
+            0x48, 0x81, 0xC4, 0x28, 8, 0, 0,
+            0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+        ];
+        let h = Harness::new(&[], &valid, &[0xC3], |resume, _| {
+            motion_entry(resume, motion_lookup as *const () as usize)
+        });
+        let mut entity = [0u32; 40];
+        let f: extern "system" fn(usize, f32, usize, usize) -> u64 = unsafe { std::mem::transmute(h.0) };
+        for handle in [0x40000, 0x40001, 0x60000, 0x20000, 0] {
+            entity[0x9C / 4] = handle;
+            MOTION_LOOKUPS.store(0, Ordering::SeqCst);
+            let result = f(entity.as_ptr() as usize, 1.25, 0x123, 0x456);
+            assert_eq!(result, if handle == 0x40000 { 0 } else { u64::from(1.25f32.to_bits()) + 0x579 + u64::from(handle) });
+            assert_eq!(MOTION_LOOKUPS.load(Ordering::SeqCst), usize::from(handle & 0x3E0000 == 0x40000));
+        }
+    }
+
+    #[test]
+    fn motion_consumer_exits_on_null_or_set_bit_but_runs_when_bit_clear() {
+        let wrapper = [0x53, 0x89, 0xCB, 0x48, 0x83, 0xEC, 0x20];
+        let end = [0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3];
+        let mut valid = vec![0xB8, 0x55, 0, 0, 0];
+        valid.extend_from_slice(&end);
+        let mut failure = vec![0x31, 0xC0];
+        failure.extend_from_slice(&end);
+        let h = Harness::new(&wrapper, &valid, &failure, |resume, fail| {
+            motion(resume, fail, later_lookup as *const () as usize)
+        });
+        unsafe {
+            assert_eq!(h.call(0, 0), 0);
+            assert_eq!(h.call(1, 0), 0x55); // bit 4 clear
+            assert_eq!(h.call(2, 0), 0); // bit 4 set: opposite earlier consumer
         }
     }
 
