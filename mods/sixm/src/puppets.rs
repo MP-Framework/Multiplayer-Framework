@@ -222,6 +222,9 @@ struct Puppet {
     last_at: Option<Vector3>,
     /// When the car's place last read differently.
     fresh_time: Option<Instant>,
+    /// On foot: the target's last height, and since when the ped has sat below it.
+    prev_target_z: Option<f32>,
+    sunk_since: Option<Instant>,
     /// The last round trip to this player, for what is reported.
     last_rtt_ms: f32,
     still_since: Option<Instant>,
@@ -299,7 +302,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -524,12 +527,21 @@ pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Du
     sample_at(history, now, lead, 0.0)
 }
 
-/// The sender's clock against ours: the least delayed state tells it best.
+/// The sender's clock against ours: the median of the recent states'. The least
+/// delayed one followed the network's luckiest state and showed a car ahead
+/// of where it was by the jitter times its speed; on a recorded drive with
+/// +-60 ms jitter and some loss the median kept the mean error at 0.08 m where the
+/// least delayed gave 0.41 m (`carries_a_recorded_drive`).
 fn offset_of(history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> f64 {
-    history
+    let mut offsets: Vec<f64> = history
         .iter()
         .map(|(s, at)| -(now.saturating_duration_since(*at).as_secs_f64()) - f64::from(s.time) / 1000.0)
-        .fold(f64::INFINITY, f64::min)
+        .collect();
+    if offsets.is_empty() {
+        return f64::INFINITY;
+    }
+    offsets.sort_by(f64::total_cmp);
+    offsets[offsets.len() / 2]
 }
 
 /// How far the steadied clock is from what the states say now. The least
@@ -1128,28 +1140,48 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     let target = v3(s.pos);
     let error = at.distance(target);
     p.note(error);
+    // How far off is too far grows with the speed: a runner's state is farther
+    // off without anything wrong (MTA's warp distance does the same).
+    let snap = SNAP_ON_FOOT + s.speed;
+    // A ped that sits lower than its player with the player not climbing is
+    // sunk into the ground (MTA's under-floor fix): put up to their height
+    // once that has lasted a third of a second.
+    let sunk = target.z - at.z;
+    let climbing = p.prev_target_z.is_some_and(|z| (z - target.z).abs() > 0.01);
+    p.prev_target_z = Some(target.z);
+    if sunk > 0.4 && sunk < 10.0 && !climbing && s.flags & flags::RAGDOLL == 0 {
+        let since = *p.sunk_since.get_or_insert_with(Instant::now);
+        if since.elapsed() > Duration::from_millis(350) {
+            world::set_coords(m, ped, Vector3::new(at.x, at.y, target.z));
+            p.sunk_since = None;
+            p.tasked = None;
+            return;
+        }
+    } else {
+        p.sunk_since = None;
+    }
     let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
     let down = s.flags & flags::RAGDOLL != 0;
-    if (reacting || down) && error <= SNAP_ON_FOOT * if down { 2.0 } else { 1.0 } {
+    if (reacting || down) && error <= snap * if down { 2.0 } else { 1.0 } {
         // Its own reaction to what we did plays (or its player is down):
         // steering now would stand it up mid-fall.
         p.doing = if down { "ragdolled" } else { "reacting" };
         p.tasked = None;
         return;
     }
-    if (p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD)) && error <= SNAP_ON_FOOT {
+    if (p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD)) && error <= snap {
         // Its player's swing is playing: a go-to now would cut it short.
         p.doing = "swinging";
         p.tasked = None;
         return;
     }
-    if p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD) && error <= SNAP_ON_FOOT {
+    if p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD) && error <= snap {
         // In the air: a go-to now would cut the jump short. Re-task on landing.
         p.doing = "jumping";
         p.tasked = None;
         return;
     }
-    if error > SNAP_ON_FOOT {
+    if error > snap {
         p.snaps += 1;
         world::set_coords(m, ped, target);
         world::set_heading(m, ped, s.heading);
@@ -1570,6 +1602,12 @@ mod tests {
     /// x, y) whose states take `delay` to arrive: carried straight on, and
     /// carried on turning. Mean and worst of each.
     fn errors(path: impl Fn(f32) -> [f32; 2], seconds: f32, delay: f32) -> [(f32, f32); 2] {
+        errors_jittery(path, seconds, delay, 0)
+    }
+
+    /// As [`errors`], the network's delay varying by up to `jitter` ms either way
+    /// from state to state, and one state in twenty lost when `jitter` is set.
+    fn errors_jittery(path: impl Fn(f32) -> [f32; 2], seconds: f32, delay: f32, jitter: u32) -> [(f32, f32); 2] {
         let state = |ms: u32| {
             let t = ms as f32 / 1000.0;
             let (a, b, p) = (path((t - 0.025).max(0.0)), path(t + 0.025), path(t));
@@ -1580,9 +1618,26 @@ mod tests {
         let mut count = 0.0;
         let base = Instant::now();
         let mut ms = 1000;
+        let mut kept = None;
         while (ms as f32) < seconds * 1000.0 {
             let now = base + Duration::from_millis(u64::from(ms)) + Duration::from_secs_f32(delay);
-            let history: VecDeque<_> = (0..10u32).rev().map(|i| ms / 50 * 50 - i * 50).map(|at| (state(at), base + Duration::from_millis(u64::from(at)) + Duration::from_secs_f32(delay))).collect();
+            let late = |at: u32| -> i64 {
+                if jitter == 0 { return 0 }
+                (i64::from(at / 50).wrapping_mul(2654435761) % (2 * i64::from(jitter) + 1)).abs() - i64::from(jitter)
+            };
+            let lost = |at: u32| jitter > 0 && (at / 50) % 20 == 7;
+            let history: VecDeque<_> = (0..40u32)
+                .rev()
+                .map(|i| (ms / 50 * 50u32).saturating_sub(i * 50))
+                .filter(|&at| !lost(at))
+                .map(|at| (state(at), base + Duration::from_millis((i64::from(at) + late(at)).max(0) as u64) + Duration::from_secs_f32(delay)))
+                .filter(|(_, arrived)| *arrived <= now)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .take(20)
+                .rev()
+                .collect();
             let lead = lead(Some(Duration::from_secs_f32(delay * 2.0)), true);
             let shown = ms as f32 / 1000.0 + (lead.as_secs_f32() - DELAY.as_secs_f32());
             let n = history.back().unwrap().0;
@@ -1590,7 +1645,8 @@ mod tests {
             if past > 0.0 {
                 let truth = path(shown);
                 let straight = [n.pos[0] + n.velocity[0] * past, n.pos[1] + n.velocity[1] * past];
-                let curved = sample(&history, now, lead).unwrap().pos;
+                let trim = steady(&mut kept, &history, now);
+                let curved = sample_at(&history, now, lead, trim).unwrap().pos;
                 for (sum, p) in sums.iter_mut().zip([straight, [curved[0], curved[1]]]) {
                     let e = (p[0] - truth[0]).hypot(p[1] - truth[1]);
                     *sum = (sum.0 + e, sum.1.max(e));
@@ -1631,6 +1687,10 @@ mod tests {
         for delay in [0.1, 0.225] {
             let [straight, curved] = errors(path, points.last().unwrap()[0] - 0.5, delay);
             println!("drive, {delay} s one way: straight {straight:?}, curved {curved:?}");
+            for jitter in [20, 60] {
+                let [straight, curved] = errors_jittery(path, points.last().unwrap()[0] - 0.5, delay, jitter);
+                println!("drive, {delay} s one way, +-{jitter} ms and loss: straight {straight:?}, curved {curved:?}");
+            }
         }
     }
 }
