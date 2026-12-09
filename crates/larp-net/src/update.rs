@@ -29,29 +29,152 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The manifest, if `key` signed it and it is newer than `have`.
-pub fn newer(manifest: &[u8], signature: &str, key: &str, have: u32) -> Result<Option<Manifest>, String> {
+pub fn newer(
+    manifest: &[u8],
+    signature: &str,
+    key: &str,
+    have: u32,
+) -> Result<Option<Manifest>, String> {
     if !verify(key, manifest, signature.trim()) {
         return Err("the update is not signed with the release key".into());
     }
-    let m: Manifest = serde_json::from_slice(manifest).map_err(|e| format!("the update's manifest: {e}"))?;
+    let m: Manifest =
+        serde_json::from_slice(manifest).map_err(|e| format!("the update's manifest: {e}"))?;
     Ok((m.build > have).then_some(m))
 }
 
-/// The newer `sixm.dll` at `from` and its build, or None if there is none.
-pub fn fetch(from: &str, key: &str, have: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().into();
-    let get = |name: &str, most: u64| -> Result<Vec<u8>, String> {
-        let mut response = agent.get(format!("{from}/{name}")).call().map_err(|e| format!("{name}: {e}"))?;
-        response.body_mut().with_config().limit(most).read_to_vec().map_err(|e| format!("{name}: {e}"))
+/// An ETag is a performance hint only. Never trust it for an installation.
+#[derive(Clone, Debug)]
+pub struct Validator {
+    from: String,
+    build: u32,
+    tag: String,
+}
+pub struct Checked {
+    pub asset: Option<(u32, Vec<u8>)>,
+    pub validator: Option<Validator>,
+}
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    pub retry: Duration,
+}
+fn error(message: impl Into<String>) -> Failure {
+    Failure {
+        message: message.into(),
+        retry: Duration::ZERO,
+    }
+}
+fn http_error(name: &str, response: &ureq::http::Response<ureq::Body>) -> Failure {
+    let status = response.status().as_u16();
+    let get = |field: &str| response.headers().get(field).and_then(|v| v.to_str().ok());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let wait = get("Retry-After")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let rate = status == 429 || status == 403;
+    let reset = if rate {
+        get("x-ratelimit-reset")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            .saturating_sub(now)
+    } else {
+        0
     };
-    let manifest = get("update.json", MOST_TEXT)?;
-    let signature = String::from_utf8(get("update.sig", MOST_TEXT)?).map_err(|_| "update.sig is not text".to_owned())?;
-    let Some(m) = newer(&manifest, &signature, key, have)? else { return Ok(None) };
+    Failure {
+        message: format!("{name}: HTTP {status}"),
+        retry: Duration::from_secs(wait.max(reset).max(if rate { 900 } else { 0 })),
+    }
+}
+pub fn check(
+    from: &str,
+    key: &str,
+    have: u32,
+    prior: Option<&Validator>,
+) -> Result<Checked, Failure> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let prior = prior.filter(|v| v.from == from && v.build <= have);
+    let mut req = agent
+        .get(format!("{from}/update.json"))
+        .header("Cache-Control", "no-cache");
+    if let Some(v) = prior {
+        req = req.header("If-None-Match", v.tag.as_str());
+    }
+    let mut res = req.call().map_err(|e| error(format!("update.json: {e}")))?;
+    if res.status().as_u16() == 304 && prior.is_some() {
+        return Ok(Checked {
+            asset: None,
+            validator: prior.cloned(),
+        });
+    }
+    if res.status().as_u16() != 200 {
+        return Err(http_error("update.json", &res));
+    }
+    let tag = res
+        .headers()
+        .get("etag")
+        .and_then(|s| s.to_str().ok())
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+        .map(str::to_owned);
+    let manifest = res
+        .body_mut()
+        .with_config()
+        .limit(MOST_TEXT)
+        .read_to_vec()
+        .map_err(|e| error(e.to_string()))?;
+    // Unauthenticated metadata can only *skip* work, never authorize a build.
+    let hint: Manifest =
+        serde_json::from_slice(&manifest).map_err(|e| error(format!("update manifest: {e}")))?;
+    let validator = tag.map(|tag| Validator {
+        from: from.to_owned(),
+        build: hint.build,
+        tag,
+    });
+    if hint.build <= have {
+        return Ok(Checked {
+            asset: None,
+            validator,
+        });
+    }
+    let get = |name: &str, most: u64| -> Result<Vec<u8>, Failure> {
+        let mut res = agent
+            .get(format!("{from}/{name}"))
+            .call()
+            .map_err(|e| error(format!("{name}: {e}")))?;
+        if res.status().as_u16() != 200 {
+            return Err(http_error(name, &res));
+        }
+        res.body_mut()
+            .with_config()
+            .limit(most)
+            .read_to_vec()
+            .map_err(|e| error(e.to_string()))
+    };
+    let sig = String::from_utf8(get("update.sig", MOST_TEXT)?)
+        .map_err(|_| error("invalid signature encoding"))?;
+    let m = newer(&manifest, &sig, key, have)
+        .map_err(error)?
+        .ok_or_else(|| error("not a newer signed build"))?;
     let dll = get("sixm.dll", MOST_DLL)?;
     if sha256_hex(&dll) != m.sha256 {
-        return Err("the downloaded sixm.dll is not the one signed".into());
+        return Err(error("the downloaded sixm.dll is not the one signed"));
     }
-    Ok(Some((m.build, dll)))
+    Ok(Checked {
+        asset: Some((m.build, dll)),
+        validator,
+    })
+}
+pub fn fetch(from: &str, key: &str, have: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
+    check(from, key, have, None)
+        .map(|r| r.asset)
+        .map_err(|e| e.message)
 }
 
 #[cfg(test)]
@@ -71,10 +194,21 @@ mod tests {
                 let mut asked = [0u8; 2048];
                 let n = stream.read(&mut asked).unwrap();
                 let asked = String::from_utf8_lossy(&asked[..n]).into_owned();
-                let body = files.iter().find(|(name, _)| asked.starts_with(&format!("GET /{name} "))).map(|(_, b)| b.clone());
-                let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+                let body = files
+                    .iter()
+                    .find(|(name, _)| asked.starts_with(&format!("GET /{name} ")))
+                    .map(|(_, b)| b.clone());
+                let status = if body.is_some() {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
                 let body = body.unwrap_or_default();
-                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
                 let _ = stream.write_all(&body);
             }
         });
@@ -82,9 +216,17 @@ mod tests {
     }
 
     fn release(key: &Identity, build: u32, signed_dll: &[u8], served_dll: &[u8]) -> String {
-        let manifest = serde_json::to_vec(&Manifest { build, sha256: sha256_hex(signed_dll) }).unwrap();
+        let manifest = serde_json::to_vec(&Manifest {
+            build,
+            sha256: sha256_hex(signed_dll),
+        })
+        .unwrap();
         let signature = key.sign_hex(&manifest).into_bytes();
-        serve(vec![("update.json", manifest), ("update.sig", signature), ("sixm.dll", served_dll.to_vec())])
+        serve(vec![
+            ("update.json", manifest),
+            ("update.sig", signature),
+            ("sixm.dll", served_dll.to_vec()),
+        ])
     }
 
     #[test]
@@ -92,12 +234,80 @@ mod tests {
         let key = Identity::generate().unwrap();
         let public = key.public_hex();
         let good = release(&key, 5, b"new", b"new");
-        assert_eq!(fetch(&good, &public, 4).unwrap(), Some((5, b"new".to_vec())));
+        assert_eq!(
+            fetch(&good, &public, 4).unwrap(),
+            Some((5, b"new".to_vec()))
+        );
         assert_eq!(fetch(&good, &public, 5).unwrap(), None, "not newer");
         assert_eq!(fetch(&good, &public, 6).unwrap(), None, "no going back");
         let other = Identity::generate().unwrap();
-        assert!(fetch(&release(&other, 5, b"new", b"new"), &public, 4).unwrap_err().contains("not signed"));
-        assert!(fetch(&release(&key, 5, b"new", b"swapped"), &public, 4).unwrap_err().contains("not the one signed"));
-        assert!(fetch(&serve(Vec::new()), &public, 4).is_err(), "no update files");
+        assert!(
+            fetch(&release(&other, 5, b"new", b"new"), &public, 4)
+                .unwrap_err()
+                .contains("not signed")
+        );
+        assert!(
+            fetch(&release(&key, 5, b"new", b"swapped"), &public, 4)
+                .unwrap_err()
+                .contains("not the one signed")
+        );
+        assert!(
+            fetch(&serve(Vec::new()), &public, 4).is_err(),
+            "no update files"
+        );
+    }
+
+    #[test]
+    fn unchanged_uses_only_manifest_and_conditional_request() {
+        use std::io::{BufRead, BufReader};
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let waiter = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for i in 0..2 {
+                let (mut stream, _) = socket.accept().unwrap();
+                let mut buf = BufReader::new(&stream);
+                let mut all = String::new();
+                loop {
+                    let mut line = String::new();
+                    if buf.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    all.push_str(&line);
+                }
+                requests.push(all.to_ascii_lowercase());
+                let body = if i == 0 {
+                    r#"{"build":5,"sha256":"irrelevant-no-install"}"#
+                } else {
+                    ""
+                };
+                let status = if i == 0 { "200 OK" } else { "304 Not Modified" };
+                write!(stream,"HTTP/1.1 {status}\r\nETag: \"v5\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+            requests
+        });
+        let first = check(&url, "not needed", 5, None).unwrap();
+        assert!(first.asset.is_none());
+        let second = check(&url, "not needed", 5, first.validator.as_ref()).unwrap();
+        assert!(second.asset.is_none());
+        let requests = waiter.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| r.starts_with("get /update.json ")));
+        assert!(!requests[0].contains("if-none-match"));
+        assert!(requests[1].contains("if-none-match: \"v5\""));
+    }
+    #[test]
+    fn rate_limit_respects_server_minimum() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let waiter = std::thread::spawn(move || {
+            let (mut s, _) = socket.accept().unwrap();
+            let mut b = [0; 2048];
+            let _ = s.read(&mut b);
+            s.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7200\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let e = check(&url, "none", 5, None).err().unwrap();
+        assert!(e.retry >= Duration::from_secs(7200));
+        waiter.join().unwrap();
     }
 }
