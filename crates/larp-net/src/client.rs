@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::identity::Identity;
 use crate::proto::{Bundle, ClientMsg, Impact, ResourceRef, DEFAULT_PORT, Datagram, NetObject, ObjectKind, PlayerInfo, PlayerState, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
+#[path="ped_tag.rs"] mod ped_tag;
 
 /// What happened, for the caller to show or act on.
 #[derive(Clone, Debug, PartialEq)]
@@ -489,8 +490,12 @@ async fn run(
                 Some(ServerMsg::Melee { from, target }) => { let _ = events.send(Event::Melee { from, target }); }
                 Some(ServerMsg::Died { id, killer, weapon }) => { let _ = events.send(Event::Died { id, killer, weapon }); }
                 Some(ServerMsg::Respawned { id }) => { let _ = events.send(Event::Respawned(id)); }
-                Some(ServerMsg::Object { object }) => {
-                    lock(&view).objects.insert(object.id, object.clone());
+                Some(ServerMsg::Object { mut object }) => {
+                    let mut v=lock(&view);
+                    let old=v.objects.get(&object.id).map(|o|(o.owner,o.tag));
+                    object.tag=ped_tag::observed_tag(object.kind==ObjectKind::Ped,old,object.owner,object.tag);
+                    v.objects.insert(object.id,object.clone());
+                    drop(v);
                     let _ = events.send(Event::Object(object));
                 }
                 Some(ServerMsg::Removed { object }) => {

@@ -395,6 +395,7 @@ pub fn tick(m: &Mod) {
         }
         for e in events {
             if matches!(e, Event::Connected { .. }) {
+                puppets::ped_admission::reset();
                 combat::reset();
                 crate::outfit::reset();
                 crate::scene::reset();
@@ -453,6 +454,7 @@ pub fn tick(m: &Mod) {
             }
         }
         if view_now.id.is_some() && dropped.is_none() {
+            if let Some(line)=puppets::ped_admission::report(crate::crash::enabled) { client.emit("sixm:stats",vec![line.into()]); }
             let mut delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = delivery.due(Instant::now()) {
                 if let Some(f) = &r.fatal {

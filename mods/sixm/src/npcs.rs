@@ -105,7 +105,7 @@ struct Mine {
 struct Npcs {
     next_tag: u32,
     /// Shares asked for, by tag: the ped and when.
-    pending: HashMap<u32, (Guid, Instant)>,
+    pending: HashMap<u32, (Guid, Instant, u64, [f32;3])>,
     /// Our shared NPCs, by object id.
     mine: BTreeMap<u32, Mine>,
     scanned: Option<Instant>,
@@ -126,7 +126,7 @@ fn with<R>(f: impl FnOnce(&mut Npcs) -> R) -> R {
 
 /// Whether `g` is one of our shared NPCs (or asked to be).
 pub fn is_shared(g: Guid) -> bool {
-    with(|s| s.mine.values().any(|m| m.guid == g) || s.pending.values().any(|(p, _)| *p == g))
+    with(|s| s.mine.values().any(|m| m.guid == g) || s.pending.values().any(|(p, ..)| *p == g))
 }
 
 /// Forgets every share (disconnected). The people stay: they are the game's.
@@ -317,7 +317,16 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if with(|s| s.mine.contains_key(id)) {
             continue;
         }
-        if let Some((guid, _)) = with(|s| s.pending.remove(tag)) {
+        let object=&view.objects[id];
+        let known=puppets::known_npc(*id);
+        let pending=with(|s|s.pending.get(tag).copied());
+        let candidate=pending.filter(|(_,_,model,pos)|puppets::ped_identity::original_share(*tag,known,*model,*pos,object.model,object.pos));
+        if let Some((guid,_,_,_))=candidate {
+            // Object id + source appearance, not a reused tag or recycled local handle.
+            let Some(actual)=world::model_of(m,guid) else {continue};
+            if actual==0 {continue}
+            if actual!=object.model { client.remove_object(*id); continue; }
+            with(|s|s.pending.remove(tag));
             with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None }));
             continue;
         }
@@ -343,7 +352,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     }
     // Ours no more (the server took it away): forget it.
     with(|s| s.mine.retain(|id, _| ours.iter().any(|(o, _)| o == id)));
-    with(|s| s.pending.retain(|_, (_, at)| at.elapsed() < PENDING_WAIT));
+    with(|s| s.pending.retain(|_, (_, at, ..)| at.elapsed() < PENDING_WAIT));
 
     let start = with(|s| *s.start.get_or_insert(now));
     let mine: Vec<(u32, Guid, Option<Instant>, Option<Instant>)> = with(|s| s.mine.iter().map(|(id, x)| (*id, x.guid, x.last_sent, x.dead_since)).collect());
@@ -473,7 +482,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
 fn share(client: &Client, g: Guid, model: u64, c: Vector3, heading: f32, now: Instant) {
     let tag = with(|s| {
         s.next_tag = s.next_tag.wrapping_add(1).max(1);
-        s.pending.insert(s.next_tag, (g, now));
+        s.pending.insert(s.next_tag, (g, now, model, [c.x,c.y,c.z]));
         s.shared += 1;
         s.next_tag
     });

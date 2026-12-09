@@ -37,6 +37,8 @@ use std::collections::{BTreeMap, VecDeque};
 #[path = "spawn_trace.rs"]
 mod spawn_trace;
 use std::sync::Mutex;
+#[path="ped_identity.rs"] pub(crate) mod ped_identity;
+#[path="ped_admission.rs"] pub(crate) mod ped_admission;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod, Vector3, game};
@@ -453,6 +455,8 @@ pub fn is_puppet(g: Guid) -> bool {
 
 /// NPC object `id`'s clone here, taken out of the puppets and left standing:
 /// the object became ours, so its clone is now the real one.
+pub(crate) fn known_npc(id:u32)->bool { puppets().by_object.contains_key(&id) }
+
 pub fn take_npc(id: u32) -> Option<Guid> {
     puppets().by_object.remove(&id).and_then(|p| p.ped.guid())
 }
@@ -736,7 +740,7 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// Spawns, steers and removes puppets to match `view`; `shared` are the
 /// shared objects' vehicles here (owner, vehicle, model). Gives back the
 /// impacts the player gave puppets, for their players.
-pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
+pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
     let mut hits = Vec::new();
     // As for spawns: nothing is made while the screen is faded out.
     if !puppets().on || !world::screen_faded_in(m) {
@@ -791,7 +795,12 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         let rtt = view.player_rtt.get(id).copied();
         p.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32() * 1000.0);
         p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
-        let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
+        let known=match p.ped { Slot::Have {model,..}|Slot::Asked {model,..} => Some(model), _=>None };
+        let Some(model)=ped_identity::avatar(s.model,known,|m0|world::model_valid(m,m0)) else {
+            p.doing="waiting for remote ped model";
+            puppets().by_player.insert(*id,p);
+            continue;
+        };
         p.look = view.looks.get(id).cloned().unwrap_or_default();
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id));
         if let Some(i) = p.impact.take() {
@@ -988,6 +997,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                 && game::coords(m, local).is_none_or(|here| here.distance(at) <= MADE_WITHIN) {
                 return;
             }
+            if !vehicle && !ped_admission::admit() {return;}
             let before = closest(m, at);
             if vehicle {
                 // One request for a spot at a time: two could not be told apart.
@@ -1015,8 +1025,9 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                     spawn_trace::Phase::Returned { call_ok, ms } => m.log(&format!("spawn_call return req={id} call_ok={} ms={ms}", u8::from(call_ok))),
                 })
             } else {
-                m.log(&format!("puppet: asking for a ped of model {model:016x} at {at}"));
-                world::request_ped(m, model, at, heading)
+                let result=world::request_ped(m, model, at, heading);
+                ped_admission::returned(result);
+                result
             };
             *slot = if asked { Slot::Asked { model, at, before, since: Instant::now() } } else { Slot::Failed { since: Instant::now() } };
         }
@@ -1048,7 +1059,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                     m.log("puppet: settled");
                     *slot = Slot::Have { guid, model: asked_model };
                 }
-                None if since.elapsed() > SPAWN_WAIT => *slot = Slot::Failed { since: Instant::now() },
+                None if since.elapsed() > SPAWN_WAIT => { if !vehicle {ped_admission::timeout();} *slot = Slot::Failed { since: Instant::now() }; }
                 None => {}
             }
         }
@@ -1067,10 +1078,11 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.weapon = 0;
     }
     drive_slot(m, &mut p.ped, false, model, target, s.heading, None);
-    let Some(ped) = p.ped.guid() else {
+    let Slot::Have {guid:ped, model:bound}=p.ped else {
         p.doing = "spawning";
         return;
     };
+    if bound != model { p.doing="waiting for changed ped model"; return; }
     if matches!(entity, EntityRef::Object(_)) && NPC_BARE.load(std::sync::atomic::Ordering::Relaxed) {
         p.doing = "bare";
         return;
