@@ -579,10 +579,10 @@ mod tests {
         a.spawn_object(ObjectKind::Vehicle, 0x3d45, [12.0, 0.0, 0.0], 90.0);
         let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(_))) else { panic!("b saw the object") };
         assert_eq!((o.owner, o.model), (ia, 0x3d45));
-        a.send_object_state(o.id, PlayerState { seq: 1, pos: [13.0, 0.0, 0.0], ..PlayerState::default() });
+        a.send_object_state(o.id, o.generation, PlayerState { seq: 1, pos: [13.0, 0.0, 0.0], ..PlayerState::default() });
         assert_eq!(wait_for(&b, |v| v.object_states.contains_key(&o.id)).object_states[&o.id].0.pos, [13.0, 0.0, 0.0]);
         // Not c's to move.
-        c.send_object_state(o.id, PlayerState { seq: 9, pos: [99.0, 0.0, 0.0], ..PlayerState::default() });
+        c.send_object_state(o.id, o.generation, PlayerState { seq: 9, pos: [99.0, 0.0, 0.0], ..PlayerState::default() });
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(b.view().object_states[&o.id].0.pos, [13.0, 0.0, 0.0], "c's state was dropped");
         // c is too far to take it.
@@ -597,6 +597,12 @@ mod tests {
         c.take(o.id);
         let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(o) if o.owner == ic)) else { panic!("c took it") };
         assert_eq!(o.owner, ic);
+        let switched = b.view();
+        assert!(!switched.object_states.contains_key(&o.id));
+        assert!(!switched.object_history.contains_key(&o.id));
+        c.send_object_state(o.id, o.generation, PlayerState { seq: 0, time: 1, pos: [15., 0., 0.], ..Default::default() });
+        let resumed = wait_for(&b, |v| v.object_states.get(&o.id).is_some_and(|(s, _)| s.pos[0] == 15.));
+        assert_eq!(resumed.object_history[&o.id].len(), 1, "no previous clock in the interpolation window");
         c.remove_object(o.id);
         assert_eq!(event(&b, |e| matches!(e, Event::Removed(_))), Some(Event::Removed(o.id)));
         drop((b, c, server));

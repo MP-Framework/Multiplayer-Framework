@@ -8,10 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 /// The protocol's version; a server refuses clients of another.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 /// This version's ALPN; the handshake offers the older ones too (`tls`), so
 /// a mismatch is refused with a reason, not a failed handshake.
-pub const ALPN: &[u8] = b"sixm/9";
+pub const ALPN: &[u8] = b"sixm/12";
 /// The port a server takes unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30_120;
 /// The longest reliable message accepted (a resource's bundle is the
@@ -219,6 +219,10 @@ impl Impact {
 pub struct NetObject {
     pub id: u32,
     pub owner: u32,
+    /// Authority epoch, incremented by the server before every transfer.
+    pub generation: u64,
+    #[serde(skip)]
+    pub(crate) last_seq: Option<u32>,
     pub kind: ObjectKind,
     pub model: u64,
     /// Where it was last known to be.
@@ -354,6 +358,8 @@ pub struct PlayerState {
     pub weapon: u64,
     /// The vehicle's model if in one, else 0.
     pub vehicle: u64,
+    /// Server object ID of the occupied vehicle, or zero when unknown.
+    pub vehicle_shared_id: u32,
     /// The ped's own model (0: the receiver picks).
     pub model: u64,
     /// The vehicle's pitch and roll in degrees when in one (its heading is
@@ -385,6 +391,7 @@ impl Default for PlayerState {
             flags: 0,
             weapon: 0,
             vehicle: 0,
+            vehicle_shared_id: 0,
             model: 0,
             pitch: 0.0,
             roll: 0.0,
@@ -431,7 +438,7 @@ pub enum Datagram {
     Echo { nonce: u64, sent_micros: u64 },
     /// A shared object's state from its owner (the server passes on only
     /// the owner's): place, heading, velocity, pitch and roll.
-    Object { id: u32, state: PlayerState },
+    Object { id: u32, generation: u64, state: PlayerState },
 }
 
 /// A player's body pose, as a datagram of its own: its tag, who (0 from a
@@ -484,13 +491,17 @@ pub fn decode_voice(b: &[u8]) -> Option<(u32, u32, &[u8])> {
 const STATE: u8 = 1;
 const ECHO: u8 = 2;
 const OBJECT: u8 = 3;
-const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4 + 4 + 1 + 12 + 1;
+const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4 + 4 + 1 + 12 + 1 + 4;
+
+pub(crate) fn seq_after(next: u32, previous: u32) -> bool {
+    matches!(next.wrapping_sub(previous), 1..=0x7fff_ffff)
+}
 
 impl Datagram {
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(STATE_LEN);
         match *self {
-            Datagram::State { from: who, state: s } | Datagram::Object { id: who, state: s } => {
+            Datagram::State { from: who, state: s } | Datagram::Object { id: who, state: s, .. } => {
                 b.push(if matches!(self, Datagram::Object { .. }) { OBJECT } else { STATE });
                 b.extend_from_slice(&who.to_le_bytes());
                 b.extend_from_slice(&s.seq.to_le_bytes());
@@ -515,6 +526,8 @@ impl Datagram {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
                 b.push(s.doors);
+                b.extend_from_slice(&s.vehicle_shared_id.to_le_bytes());
+                if let Self::Object { generation, .. } = self { b.extend_from_slice(&generation.to_le_bytes()); }
             }
             Datagram::Echo { nonce, sent_micros } => {
                 b.push(ECHO);
@@ -550,9 +563,10 @@ impl Datagram {
                     seat: *b.get(81)? as i8,
                     aim: [f32_at(82)?, f32_at(86)?, f32_at(90)?],
                     doors: *b.get(94)?,
+                    vehicle_shared_id: u32_at(95)?,
                 };
                 let who = u32_at(1)?;
-                Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
+                Some(if tag == OBJECT { Datagram::Object { id: who, generation: u64_at(STATE_LEN)?, state } } else { Datagram::State { from: who, state } })
             }
             ECHO => Some(Datagram::Echo { nonce: u64_at(1)?, sent_micros: u64_at(9)? }),
             _ => None,
@@ -640,11 +654,12 @@ mod tests {
                 seat: 2,
                 aim: [4.0, 5.5, -6.0],
                 doors: 5,
+                vehicle_shared_id: 73,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));
         if let Datagram::State { state, .. } = s {
-            let o = Datagram::Object { id: 5, state };
+            let o = Datagram::Object { id: 5, generation: 4, state };
             assert_eq!(Datagram::decode(&o.encode()), Some(o));
         }
         let e = Datagram::Echo { nonce: 42, sent_micros: 1234 };

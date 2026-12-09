@@ -24,6 +24,15 @@ From [Releases](../../releases):
 
 sixm needs larp to run; larp isn't part of this repository.
 
+### Protocol 12 vehicle replication preview
+
+For an isolated test server, install the matching `sixm-server-p12.zip` and
+`sixm-mod-p12.zip` together. Protocol 11 clients and servers cannot join a
+protocol 12 session. Leave production on protocol 11 until everyone can upgrade.
+The preview does not poll the stable DLL updater: replace it manually. To roll
+back, stop the test client/server and reinstall the matching protocol 11 pair.
+This preview does not include the standalone game.
+
 ## What is shared
 
 The game has no netcode of its own here, so sixm carries each thing across

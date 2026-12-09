@@ -230,7 +230,7 @@ impl Hub {
             match self.nearest(at, id, zone).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = self.objects.get_mut(&oid).expect("object");
-                    o.owner = n;
+                    transfer_authority(o, n);
                     handed.push(o.clone());
                 }
                 None => {
@@ -667,7 +667,7 @@ async fn keep(shared: Shared, log: Log) {
                         match near {
                             Some(n) => {
                                 let o = h.objects.get_mut(&id).expect("object");
-                                o.owner = n;
+                                transfer_authority(o, n);
                                 moved.push(o.clone());
                             }
                             None => {
@@ -686,7 +686,7 @@ async fn keep(shared: Shared, log: Log) {
                 let near = h.nearest(at, o.owner, h.zone_of(o.owner)).filter(|n| h.peers[n].pos.is_some_and(|p| dist(p, at) <= HANDOVER_NEAR));
                 if let Some(n) = near {
                     let o = h.objects.get_mut(&id).expect("object");
-                    o.owner = n;
+                    transfer_authority(o, n);
                     moved.push(o.clone());
                 }
             }
@@ -695,7 +695,7 @@ async fn keep(shared: Shared, log: Log) {
         for o in moved {
             // People change hands by the dozen: not logged.
             if o.kind != ObjectKind::Ped {
-                log(format!("object {} handed to #{} (its owner went far)", o.id, o.owner));
+                log(authority_log(&o, "owner_far"));
             }
             let h = hub(&shared);
             h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Object { object: o });
@@ -800,6 +800,31 @@ async fn refuse_with(conn: &quinn::Connection, send: &mut quinn::SendStream, rea
 
 /// Player `id` asks for something with a shared object: an answer to log,
 /// and what to tell everyone.
+fn utc_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()
+}
+
+fn authority_log(o: &NetObject, reason: &str) -> String {
+    format!("object_authority utc_ms={} id={} owner={} generation={} seq=none reason={reason}", utc_ms(), o.id, o.owner, o.generation)
+}
+
+fn transfer_authority(o: &mut NetObject, owner: u32) {
+    o.owner = owner;
+    o.generation = o.generation.checked_add(1).expect("authority generation exhausted");
+    o.last_seq = None;
+}
+
+fn accept_snapshot(o: &mut NetObject, owner: u32, generation: u64, s: &crate::proto::PlayerState) -> Result<(), &'static str> {
+    if owner != o.owner { return Err("not_owner"); }
+    if generation != o.generation { return Err("wrong_generation"); }
+    if o.last_seq.is_some_and(|last| !crate::proto::seq_after(s.seq, last)) { return Err("old_sequence"); }
+    if !s.pos.iter().chain(s.velocity.iter()).chain([&s.heading, &s.speed, &s.pitch, &s.roll]).all(|n| n.is_finite()) { return Err("invalid_pose"); }
+    o.pos = s.pos;
+    o.heading = s.heading;
+    o.last_seq = Some(s.seq);
+    Ok(())
+}
+
 fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<ServerMsg>) {
     let mut h = hub(shared);
     match msg {
@@ -809,7 +834,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0 };
+            let object = NetObject { id: oid, owner: id, generation: 1, last_seq: None, kind, model, pos, heading, tag: 0 };
             h.objects.insert(oid, object.clone());
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
         }
@@ -826,7 +851,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag };
+            let object = NetObject { id: oid, owner: id, generation: 1, last_seq: None, kind, model, pos, heading, tag };
             h.objects.insert(oid, object.clone());
             // Shared NPCs come and go by the dozen: not logged.
             (String::new(), Some(ServerMsg::Object { object }))
@@ -844,10 +869,10 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if near.is_some_and(|p| dist(p, o.pos) > TAKE_WITHIN) {
                 return (format!("#{id} asked for object {object} from too far"), None);
             }
-            o.owner = id;
+            transfer_authority(o, id);
             // A driver's now: kept like any car.
             o.tag &= !PARKED_TAG;
-            (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: o.clone() }))
+            (authority_log(o, "take"), Some(ServerMsg::Object { object: o.clone() }))
         }
         ClientMsg::Remove { object } => {
             if h.objects.get(&object).is_some_and(|o| o.owner == id) {
@@ -947,6 +972,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let zone = h.zones.get(&key).copied().unwrap_or(0);
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
         h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone, voice_sent: None, voice_heard: Vec::new() });
+        // A replacement producer starts a fresh sequence and clock even when its player ID is unchanged.
+        let renewed: Vec<_> = h.objects.values_mut().filter(|o| o.owner == id).map(|o| {
+            transfer_authority(o, id);
+            o.clone()
+        }).collect();
+        for o in renewed {
+            if o.kind == ObjectKind::Vehicle { log(authority_log(&o, "owner_reconnected")); }
+            h.tell_zone(zone, id, &ServerMsg::Object { object: o });
+        }
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
         (id, others, h.world_now(), objects, resources)
@@ -973,6 +1007,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
+    let mut last_reject = None::<Instant>;
+    let mut suppressed = 0u64;
     let ended = loop {
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
@@ -1117,21 +1153,26 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let _ = c.send_datagram(out.clone());
                         }
                     }
-                    Some(Datagram::Object { id: oid, state }) => {
-                        // Only the owner's word counts.
-                        let others: Option<Vec<quinn::Connection>> = {
+                    Some(Datagram::Object { id: oid, generation, state }) => {
+                        let result = {
                             let mut h = hub(&shared);
-                            match h.objects.get_mut(&oid) {
-                                Some(o) if o.owner == id => {
-                                    o.pos = state.pos;
-                                    o.heading = state.heading;
-                                    Some(h.near(state.pos, id))
-                                }
-                                _ => None,
+                            let current = h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id());
+                            if !current { Err("superseded_connection") } else {
+                                h.objects.get_mut(&oid).ok_or("unknown_object")
+                                    .and_then(|o| accept_snapshot(o, id, generation, &state))
+                                    .map(|()| h.near(state.pos, id))
                             }
                         };
-                        for c in others.unwrap_or_default() {
-                            let _ = c.send_datagram(bytes.clone());
+                        match result {
+                            Ok(others) => for c in others { let _ = c.send_datagram(bytes.clone()); },
+                            Err(reason) => {
+                                if last_reject.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                                    let ms = utc_ms();
+                                    log(format!("object_snapshot reject utc_ms={ms} id={oid} peer={id} generation={generation} seq={} reason={reason} suppressed={suppressed}", state.seq));
+                                    last_reject = Some(Instant::now());
+                                    suppressed = 0;
+                                } else { suppressed = suppressed.saturating_add(1); }
+                            }
                         }
                     }
                     None => {}
@@ -1169,7 +1210,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let h = hub(&shared);
         h.tell_zone(zone, id, &ServerMsg::Left { id });
         for o in handed {
-            log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
+            log(authority_log(&o, "owner_left"));
             h.tell_zone(zone, 0, &ServerMsg::Object { object: o });
         }
         // Removed ones too: before, the others never heard of those.
@@ -1187,4 +1228,29 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     log(format!("#{id} {} out: {ended}", me.name));
     conn.close(0u32.into(), b"bye");
     Ok(())
+}
+
+#[cfg(test)]
+mod authority_tests {
+    use super::*;
+    use crate::proto::PlayerState;
+
+    #[test]
+    fn reorder_wrap_and_owner_round_trip_do_not_rewind_pose() {
+        let mut o = NetObject { id: 9, owner: 1, generation: 1, last_seq: None, kind: ObjectKind::Vehicle,
+            model: 2, pos: [0.; 3], heading: 0., tag: 0 };
+        let state = |seq, x| PlayerState { seq, pos: [x, 0., 0.], heading: x, ..Default::default() };
+        accept_snapshot(&mut o, 1, 1, &state(u32::MAX, 2.)).unwrap();
+        accept_snapshot(&mut o, 1, 1, &state(0, 3.)).unwrap();
+        assert_eq!(accept_snapshot(&mut o, 1, 1, &state(u32::MAX, 22.)), Err("old_sequence"));
+        assert_eq!(accept_snapshot(&mut o, 1, 1, &state(0, 23.)), Err("old_sequence"));
+        assert_eq!(accept_snapshot(&mut o, 1, 1, &state(1 << 31, 24.)), Err("old_sequence"));
+        assert_eq!((o.pos[0], o.heading), (3., 3.));
+        transfer_authority(&mut o, 2);
+        accept_snapshot(&mut o, 2, 2, &state(0, 4.)).unwrap();
+        transfer_authority(&mut o, 1);
+        assert_eq!(accept_snapshot(&mut o, 1, 1, &state(99, 88.)), Err("wrong_generation"));
+        assert_eq!((o.last_seq, o.pos[0]), (None, 4.));
+        accept_snapshot(&mut o, 1, 3, &state(0, 5.)).unwrap();
+    }
 }

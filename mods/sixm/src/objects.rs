@@ -28,6 +28,11 @@ struct Local {
     asked_take: Option<Instant>,
     /// Whose it was last tick, to log a change of hands.
     owner: u32,
+    generation: u64,
+    seq: u32,
+    last_trace: Option<Instant>,
+    peak_gap_ms: u32,
+    published: u32,
     doing: &'static str,
     /// A parked car (`crate::parked`): ours stays when the object goes.
     parked: bool,
@@ -38,11 +43,10 @@ struct Local {
 
 struct Objects {
     by_id: BTreeMap<u32, Local>,
-    seq: u32,
     start: Option<Instant>,
 }
 
-static OBJECTS: Mutex<Objects> = Mutex::new(Objects { by_id: BTreeMap::new(), seq: 0, start: None });
+static OBJECTS: Mutex<Objects> = Mutex::new(Objects { by_id: BTreeMap::new(), start: None });
 
 fn objects() -> std::sync::MutexGuard<'static, Objects> {
     OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -50,14 +54,19 @@ fn objects() -> std::sync::MutexGuard<'static, Objects> {
 
 /// Whether `g` is a shared object's vehicle here.
 pub fn is_object(g: Guid) -> bool {
-    objects().by_id.values().any(|l| l.slot.guid() == Some(g))
+    shared_id(g).is_some()
+}
+
+/// Resolve only the exact local handle; same-model neighbours are not interchangeable.
+pub fn shared_id(g: Guid) -> Option<u32> {
+    objects().by_id.iter().find_map(|(&id, l)| (l.slot.guid() == Some(g)).then_some(id))
 }
 
 /// Shared objects' vehicles here with their owners and models, for puppets
 /// to sit in.
-pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64)> {
+pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64, u32)> {
     let o = objects();
-    view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.owner, g, n.model))).collect()
+    view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.owner, g, n.model, n.id))).collect()
 }
 
 /// Deletes every object's vehicle here (disconnected, or the mod going).
@@ -121,13 +130,21 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // One we shared ourselves is already here.
             let own = (net.owner == me).then(|| crate::parked::claim(net.tag)).flatten();
             let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
-            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default() }
+            Local { slot, last_sent: None, asked_take: None, owner: net.owner, generation: net.generation, seq: 0, last_trace: None, peak_gap_ms: 0, published: 0, doing: "new", parked: false, steered: None, copied: Default::default() }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
-        if l.owner != net.owner {
+        if l.owner != net.owner || l.generation != net.generation {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             l.owner = net.owner;
+            l.generation = net.generation;
+            l.seq = 0;
+            l.asked_take = None;
+            l.steered = None;
+            l.last_sent = None;
+            l.last_trace = None;
+            l.peak_gap_ms = 0;
+            l.published = 0;
             l.copied = Default::default();
         }
         // Where it is: the owner's latest state, else where the server last had it.
@@ -169,12 +186,24 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 if player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)) {
                     s.aim[1] = crate::drive::read(m);
                 }
-                let mut o = objects();
-                o.seq = o.seq.wrapping_add(1);
-                s.seq = o.seq;
-                drop(o);
-                client.send_object_state(*id, s);
-                l.last_sent = Some(Instant::now());
+                l.seq = l.seq.wrapping_add(1);
+                s.seq = l.seq;
+                let now = Instant::now();
+                let gap = l.last_sent.map_or(0, |t| now.duration_since(t).as_millis().min(u32::MAX as u128) as u32);
+                l.peak_gap_ms = l.peak_gap_ms.max(gap);
+                l.published = l.published.saturating_add(1);
+                if (!l.parked || s.speed >= 0.3) && l.last_trace.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(10)) {
+                    let seat = player.filter(|&p| world::vehicle_of(m, p) == Some(veh)).and_then(|p| world::seat_of(m, p, veh));
+                    crate::stats::vehicle_event(format!(
+                        "ev=vehpub id={id} gen={} owner={me} seq={} time_ms={} n={} gap_ms={} max_gap_ms={} speed={:.2} vx={:.2} vy={:.2} vz={:.2} seat={} parked={}",
+                        net.generation, s.seq, s.time, l.published, gap, l.peak_gap_ms, s.speed, vel.x, vel.y, vel.z, seat.unwrap_or(-2), u8::from(l.parked)
+                    ));
+                    l.last_trace = Some(now);
+                    l.peak_gap_ms = 0;
+                    l.published = 0;
+                }
+                client.send_object_state(*id, net.generation, s);
+                l.last_sent = Some(now);
             }
         } else {
             if let Some(s) = &state {
@@ -199,7 +228,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             } else if let Some(s) = state {
                 if !l.parked || s.speed >= 0.3 || l.steered.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
                     let rtt = view.player_rtt.get(&net.owner).copied();
-                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, h, rtt, &mut l.copied)) {
+                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, h, rtt, &mut l.copied, *id, net.generation, net.owner)) {
                         l.doing = doing;
                         l.steered = Some(Instant::now());
                     }

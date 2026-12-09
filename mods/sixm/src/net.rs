@@ -201,6 +201,7 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             s.speed = world::speed(m, v);
             s.velocity = [vel.x, vel.y, vel.z];
             s.vehicle = world::model_of(m, v).unwrap_or(0);
+            s.vehicle_shared_id = objects::shared_id(v).unwrap_or(0);
             s.flags = flags::IN_VEHICLE;
             s.seat = world::seat_of(m, player, v).unwrap_or(-1);
             if s.seat == -1 {

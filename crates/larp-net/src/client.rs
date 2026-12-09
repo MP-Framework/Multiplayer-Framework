@@ -137,7 +137,7 @@ enum Cmd {
     Pose(u32, Vec<u8>),
     Voice(u32, Vec<u8>),
     Msg(ClientMsg),
-    Object(u32, PlayerState),
+    Object(u32, u64, PlayerState),
     Close,
     Away,
 }
@@ -303,8 +303,8 @@ impl Client {
     }
 
     /// Our object `object`'s state, for everyone else's copy.
-    pub fn send_object_state(&self, object: u32, state: PlayerState) {
-        let _ = self.cmd.send(Cmd::Object(object, state));
+    pub fn send_object_state(&self, object: u32, generation: u64, state: PlayerState) {
+        let _ = self.cmd.send(Cmd::Object(object, generation, state));
     }
 
     /// Says bye and stops the client's threads (waits up to a second).
@@ -422,8 +422,8 @@ async fn run(
                     let _ = conn.send_datagram(crate::proto::encode_pose(0, seq, &pose).into());
                 }
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
-                Some(Cmd::Object(id, s)) => {
-                    let _ = conn.send_datagram(Datagram::Object { id, state: s }.encode().into());
+                Some(Cmd::Object(id, generation, s)) => {
+                    let _ = conn.send_datagram(Datagram::Object { id, generation, state: s }.encode().into());
                 }
                 Some(Cmd::Away) => {
                     let _ = write_msg(&mut send, &ClientMsg::Away).await;
@@ -490,7 +490,14 @@ async fn run(
                 Some(ServerMsg::Died { id, killer, weapon }) => { let _ = events.send(Event::Died { id, killer, weapon }); }
                 Some(ServerMsg::Respawned { id }) => { let _ = events.send(Event::Respawned(id)); }
                 Some(ServerMsg::Object { object }) => {
-                    lock(&view).objects.insert(object.id, object.clone());
+                    let mut v = lock(&view);
+                    if v.objects.get(&object.id).is_some_and(|o| o.generation > object.generation) { continue; }
+                    if !v.objects.get(&object.id).is_some_and(|o| o.generation == object.generation) {
+                        v.object_states.remove(&object.id);
+                        v.object_history.remove(&object.id);
+                    }
+                    v.objects.insert(object.id, object.clone());
+                    drop(v);
                     let _ = events.send(Event::Object(object));
                 }
                 Some(ServerMsg::Removed { object }) => {
@@ -522,7 +529,7 @@ async fn run(
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((from, seq, pose)) = crate::proto::decode_pose(&bytes) {
                         let mut v = lock(&view);
-                        let newer = v.poses.get(&from).is_none_or(|p| seq > p.0 || p.0.wrapping_sub(seq) > u32::MAX / 2);
+                        let newer = v.poses.get(&from).is_none_or(|p| crate::proto::seq_after(seq, p.0));
                         if newer {
                             v.poses.insert(from, (seq, pose.into(), Instant::now()));
                         }
@@ -531,7 +538,7 @@ async fn run(
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::State { from, state }) => {
                         let mut v = lock(&view);
-                        let newer = v.states.get(&from).is_none_or(|(s, _)| state.seq > s.seq || s.seq.wrapping_sub(state.seq) > u32::MAX / 2);
+                        let newer = v.states.get(&from).is_none_or(|(s, _)| crate::proto::seq_after(state.seq, s.seq));
                         if newer {
                             let now = Instant::now();
                             v.states.insert(from, (state, now));
@@ -542,9 +549,10 @@ async fn run(
                             }
                         }
                     }
-                    Some(Datagram::Object { id, state }) => {
+                    Some(Datagram::Object { id, generation, state }) => {
                         let mut v = lock(&view);
-                        let newer = v.object_states.get(&id).is_none_or(|(s, _)| state.seq > s.seq || s.seq.wrapping_sub(state.seq) > u32::MAX / 2);
+                        if !v.objects.get(&id).is_some_and(|o| o.generation == generation) { continue; }
+                        let newer = v.object_states.get(&id).is_none_or(|(s, _)| crate::proto::seq_after(state.seq, s.seq));
                         if newer {
                             let now = Instant::now();
                             v.object_states.insert(id, (state, now));

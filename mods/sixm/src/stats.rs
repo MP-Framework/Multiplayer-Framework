@@ -61,6 +61,11 @@ pub fn event(line: String) {
             None => last.push((kind, Instant::now(), 0)),
         }
     }
+    vehicle_event(line);
+}
+
+/// Caller has already coalesced this event per vehicle/window.
+pub fn vehicle_event(line: String) {
     crate::recorder::note(format!("E {line}"));
     let mut out = OUT.lock().unwrap_or_else(PoisonError::into_inner);
     if out.len() < 48 {

@@ -183,6 +183,9 @@ struct Puppet {
     window: crate::stats::Window,
     /// For its car's front wheels (see [`wheel_angle`]).
     steering: Option<(f32, Instant, f32)>,
+    physics_tick: Option<Instant>,
+    last_write: Option<(Vector3,Vector3)>,
+    snapshot_age: Duration,
     /// Its player's clock against ours, steadied (see [`steady`]).
     clock: Option<f64>,
     /// How much its car shakes: its velocity last tick, and the changes in it
@@ -294,6 +297,7 @@ struct Host {
     model: u64,
     /// A shared object's vehicle (its owner drives it), not a puppet's.
     shared: bool,
+    id: u32,
 }
 
 impl Puppet {
@@ -305,7 +309,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, physics_tick: None, last_write: None, snapshot_age: Duration::ZERO, window: Default::default() }
     }
 }
 
@@ -329,11 +333,16 @@ pub fn ped_of(player: u32) -> Option<Guid> {
 
 /// What is kept from tick to tick for a copy of someone's vehicle (a shared
 /// object's): its owner's clock, its wheels, doors and engine.
-pub(crate) struct Copied(Puppet);
+pub(crate) struct Copied(Puppet, CopyWindow);
+#[derive(Default)]
+struct CopyWindow {
+    since: Option<Instant>, frames: u32, snaps: u32, frees: u32, stale: u32, predicted: u32, capped: u32,
+    max_error: f32, last_write: Option<(Vector3, Vector3)>,
+}
 
 impl Default for Copied {
     fn default() -> Self {
-        Self(Puppet::new())
+        Self(Puppet::new(), CopyWindow::default())
     }
 }
 
@@ -353,13 +362,43 @@ impl Copied {
 /// Pushes a copy of someone's vehicle along its owner's states the way a
 /// puppet's is pushed: played back on the owner's clock and carried on over
 /// the network's delay (`rtt` to the owner). What it did, in words.
-pub(crate) fn steer_copy(m: &Mod, veh: Guid, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied) -> Option<&'static str> {
+pub(crate) fn steer_copy(m: &Mod, veh: Guid, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied, id: u32, generation: u64, owner: u32) -> Option<&'static str> {
     let now = Instant::now();
+    kept.0.snapshot_age = now.saturating_duration_since(history.back()?.1);
     let history = one_sender(history);
     let trim = steady(&mut kept.0.clock, &history, now);
-    let s = sample_at(&history, now, lead(rtt, true), trim)?;
+    let offset = offset_of(&history, now) + trim;
+    let t = lead(rtt, true).as_secs_f64() - DELAY.as_secs_f64() - offset;
+    let s = sample_on_clock(&history, t)?;
+    kept.0.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32()*1000.0);
+    let since = *kept.1.since.get_or_insert(now);
+    kept.0.last_write = None;
     steer_vehicle(m, &mut kept.0, veh, &s);
-    Some(kept.0.doing)
+    let p = &kept.0;
+    let w = &mut kept.1;
+    if let Some(pair) = p.last_write { w.last_write = Some(pair); }
+    w.frames += 1;
+    w.snaps += u32::from(p.doing == "vehicle put in place");
+    w.frees += u32::from(p.doing == "vehicle freed");
+    w.stale += u32::from(p.doing == "stale: local physics");
+    w.max_error = w.max_error.max(p.error);
+    // sample_at forecasts on the sender clock, not from raw arrival age.
+    let (last,_) = history.back()?;
+    let past = t-f64::from(last.time)/1000.0;
+    w.predicted += u32::from(past>0.0);
+    w.capped += u32::from(past>EXTRAPOLATE);
+    if now.duration_since(since).as_secs() >= 10 {
+        if s.speed >= 0.3 || w.snaps+w.frees+w.stale > 0 || w.max_error >= 1.0 {
+            let zero = Vector3::new(0.0,0.0,0.0);
+            let (a,b) = w.last_write.unwrap_or((zero,zero));
+            crate::stats::vehicle_event(format!(
+                "ev=vehwin id={id} gen={generation} owner={owner} seq={} age_ms={} src_ms={} frames={} snap={} free={} stale={} pred={} cap={} err_m={:.1} contact=unknown write={} vx={:.1} vy={:.1} vz={:.1} cmdx={:.1} cmdy={:.1} cmdz={:.1}",
+                last.seq,p.snapshot_age.as_millis(),last.time,w.frames,w.snaps,w.frees,w.stale,w.predicted,w.capped,w.max_error,
+                u8::from(w.last_write.is_some()),a.x,a.y,a.z,b.x,b.y,b.z));
+        }
+        *w = CopyWindow { since: Some(now), ..Default::default() };
+    }
+    Some(p.doing)
 }
 
 /// The newest run of states on one clock: after a vehicle changes hands the
@@ -595,9 +634,12 @@ fn steady(kept: &mut Option<f64>, history: &VecDeque<(PlayerState, Instant)>, no
 const SLEW: f64 = 0.001;
 
 fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
-    let newest = history.back()?;
     let offset = offset_of(history, now) + trim;
-    let t = lead.as_secs_f64() - DELAY.as_secs_f64() - offset; // the sender's time to show
+    sample_on_clock(history, lead.as_secs_f64() - DELAY.as_secs_f64() - offset)
+}
+
+fn sample_on_clock(history: &VecDeque<(PlayerState, Instant)>, t: f64) -> Option<PlayerState> {
+    let newest = history.back()?;
     let time = |s: &PlayerState| f64::from(s.time) / 1000.0;
     if history.len() == 1 || t <= time(&history[0].0) {
         return Some(history[0].0);
@@ -620,6 +662,11 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     let k = k as f32;
     let lerp = |x: f32, y: f32| x + (y - x) * k;
     let mut s = if k < 0.5 { *a } else { *b };
+    if a.vehicle_shared_id != b.vehicle_shared_id {
+        // Boarding or switching physical vehicles is a discontinuity. Do not
+        // blend the positions of two cars or carry the old car into the new seat.
+        return Some(if t < time(b) { *a } else { *b });
+    }
     s.pos = [lerp(a.pos[0], b.pos[0]), lerp(a.pos[1], b.pos[1]), lerp(a.pos[2], b.pos[2])];
     let turn = ((b.heading - a.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
@@ -667,6 +714,8 @@ fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: 
     let a = start + turn * past;
     s.pos = pos;
     s.velocity = [speed * a.cos(), speed * a.sin(), n.velocity[2]];
+    // Speed is a magnitude; extrapolating the scalar separately can make it negative.
+    s.speed = speed.hypot(n.velocity[2]);
     s.heading = (n.heading + (turn * past).to_degrees() + 360.0) % 360.0;
 }
 
@@ -677,7 +726,7 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// Spawns, steers and removes puppets to match `view`; `shared` are the
 /// shared objects' vehicles here (owner, vehicle, model). Gives back the
 /// impacts the player gave puppets, for their players.
-pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
+pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64, u32)]) -> Vec<Impact> {
     let mut hits = Vec::new();
     // As for spawns: nothing is made while the screen is faded out.
     if !puppets().on || !world::screen_faded_in(m) {
@@ -716,20 +765,21 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
             .iter()
             .filter(|(other, _)| *other != id)
             .filter_map(|(other, q)| match q.vehicle {
-                Slot::Have { guid, model } => Some(Host { player: *other, vehicle: guid, model, shared: false }),
+                Slot::Have { guid, model } => Some(Host { player: *other, vehicle: guid, model, shared: false, id: 0 }),
                 _ => None,
             })
             .collect();
-        hosts.extend(shared.iter().map(|&(player, vehicle, model)| Host { player, vehicle, model, shared: true }));
+        hosts.extend(shared.iter().map(|&(player, vehicle, model, id)| Host { player, vehicle, model, shared: true, id }));
         // The car our player is in: someone riding with us sits in it.
         if let Some(car) = game::player_ped(m).and_then(|me| world::vehicle_of(m, me))
             && !hosts.iter().any(|h| h.vehicle == car)
             && let Some(model) = world::model_of(m, car)
         {
-            hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
+            hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false, id: 0 });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let rtt = view.player_rtt.get(id).copied();
+        p.snapshot_age = history.back().map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(*at));
         p.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32() * 1000.0);
         p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
@@ -1037,6 +1087,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     // is theirs.
     let passenger = in_vehicle && s.seat >= 0;
     let ride = |h: &&Host| {
+        if s.vehicle_shared_id != 0 { return h.id == s.vehicle_shared_id && h.model == s.vehicle; }
         if h.model != s.vehicle || !(passenger || h.shared) {
             return false;
         }
@@ -1051,7 +1102,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         // A passenger rides in the driver's puppet vehicle; its own copy
         // (if it had one before the driver's came) goes.
         if let Some(own) = p.vehicle.guid() {
-            world::delete(m, own, true);
+            if !game::player_ped(m).is_some_and(|me| world::vehicle_of(m, me) == Some(own)) { retire_car(m, own); }
             p.vehicle = Slot::None;
         }
         let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle);
@@ -1090,14 +1141,21 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     }
     p.riding = None;
     p.boarding = None;
-    if in_vehicle && passenger {
+    if in_vehicle && (passenger || s.vehicle_shared_id != 0) {
         let since = *p.seat_miss.get_or_insert_with(Instant::now);
         if since.elapsed() > Duration::from_secs(3) && p.seat_said.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
             p.seat_said = Some(Instant::now());
-            crate::stats::event(format!("ev=no_host_car seat={} hosts={} speed={:.0} secs={:.0}", s.seat, hosts.len(), s.speed, since.elapsed().as_secs_f32()));
+            crate::stats::event(format!("ev=no_host_car id={} seat={} hosts={} speed={:.0} secs={:.0}", s.vehicle_shared_id, s.seat, hosts.len(), s.speed, since.elapsed().as_secs_f32()));
         }
     } else {
         p.seat_miss = None;
+    }
+    if in_vehicle && s.vehicle_shared_id != 0 {
+        // Known identity: never manufacture a clone while the corresponding object streams in.
+        if let Some(g) = p.vehicle.guid() && !game::player_ped(m).is_some_and(|me| world::vehicle_of(m, me) == Some(g)) { retire_car(m, g); }
+        p.vehicle = Slot::None;
+        p.doing = "waiting for identified vehicle";
+        return;
     }
     if in_vehicle {
         // The driver, or a passenger whose driver has no puppet vehicle
@@ -1397,7 +1455,37 @@ pub static CARDEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 pub static CARGAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x40000000); // 2.0
 
+fn yaw_fraction(dt: f32) -> f32 {
+    1.0 - 0.75_f32.powf(30.0 * dt)
+}
+
+fn freshness(age: Duration, speed: f32) -> f32 {
+    // A stationary registered car only sends a heartbeat each second.
+    let grace = if speed < 0.3 { 1.25 } else { 0.20 };
+    (1.0 - (age.as_secs_f32() - grace).max(0.0) / 0.20).clamp(0.0, 1.0)
+}
+
+// Limit the entire vector, not each axis independently. A lateral impulse
+// from the local contact solver is recovered over time, not erased in one tick.
+fn bounded_velocity(current: Vector3, goal: Vector3, budget: f32) -> Vector3 {
+    let (x,y,z) = (goal.x-current.x, goal.y-current.y, goal.z-current.z);
+    let k = (budget / x.hypot(y).hypot(z).max(0.0001)).clamp(0.0,1.0);
+    Vector3::new(current.x+k*x, current.y+k*y, current.z+k*z)
+}
+
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
+    if game::player_ped(m).is_some_and(|me| world::ped_in_seat(m, veh, -1) == Some(me)) {
+        p.physics_tick = None;
+        p.doing = "local driver";
+        return;
+    }
+    let now = Instant::now();
+    let dt = p.physics_tick.replace(now).map_or(1.0/30.0, |prev| now.saturating_duration_since(prev).as_secs_f32().min(0.10));
+    let weight = freshness(p.snapshot_age, s.speed);
+    if weight == 0.0 {
+        p.doing = "stale: local physics";
+        return;
+    }
     crate::damage::follow(m, veh, s);
     for door in 0..world::DOORS {
         if (p.doors ^ s.doors) & 1 << door != 0 {
@@ -1505,7 +1593,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = why;
         return;
     }
-    if error > snap_at {
+    if error > snap_at && weight >= 0.99 {
         p.snaps += 1;
         p.window.snapped();
         crate::stats::event(format!(
@@ -1520,7 +1608,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = "vehicle put in place";
         return;
     }
-    if stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+    if stuck && weight >= 0.99 && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
         p.freed_at = Some(Instant::now());
         p.still_since = None;
         crate::stats::event(format!(
@@ -1557,7 +1645,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     // A parked car that is where it should be is left alone.
     let parked = s.speed < 0.3 && grounded && (target.x - at.x).hypot(target.y - at.y) < 0.35;
     if !parked {
-        world::set_velocity(m, veh, v);
+        let cmd = bounded_velocity(moving, v, 28.0 * dt * weight);
+        p.last_write = Some((moving,cmd));
+        world::set_velocity(m, veh, cmd);
     }
     // Heading eased a quarter of the way each tick. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the
@@ -1575,7 +1665,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
                 if turn.abs() > if parked { 2.0 } else if moving_fast { HEADING_DEAD_BAND } else { 0.4 } {
                     // Turned with its pitch and roll kept, so it stays as it
                     // lies on the road.
-                    let next = (h + turn * 0.25 + 360.0) % 360.0;
+                    let next = (h + turn * yaw_fraction(dt) * weight + 360.0) % 360.0;
                     match world::rotation(m, veh) {
                         Some(r) => world::set_rotation(m, veh, Vector3::new(r.x, r.y, next)),
                         None => {
@@ -1684,6 +1774,34 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replica_response_is_time_based_and_contact_bounded() {
+        let remain = |fps: u32| (1.0 - yaw_fraction(1.0 / fps as f32)).powi(fps as i32);
+        assert!((remain(30)-remain(120)).abs()<1e-5);
+        let v = bounded_velocity(Vector3::new(4.0,3.0,-2.0),Vector3::new(0.0,0.0,-2.0),1.0);
+        assert!((v.x-3.2).abs()<0.001 && (v.y-2.4).abs()<0.001 && v.z == -2.0);
+        assert_eq!(freshness(Duration::from_millis(1000),0.0),1.0);
+        assert_eq!(freshness(Duration::from_millis(600),20.0),0.0);
+    }
+
+    #[test]
+    fn changing_registered_vehicles_is_not_a_position_blend() {
+        let now=Instant::now();
+        let state=|time, id, x| PlayerState {time, vehicle: 9, vehicle_shared_id: id, pos: [x,0.0,0.0], ..Default::default()};
+        let history=VecDeque::from([(state(1000,21,0.0),now),(state(1100,22,100.0),now)]);
+        assert_eq!(sample_on_clock(&history,1.075).unwrap().pos[0],0.0);
+        assert_eq!(sample_on_clock(&history,1.1).unwrap().vehicle_shared_id,22);
+    }
+
+    #[test]
+    fn extrapolated_braking_cannot_create_negative_speed() {
+        let now=Instant::now();
+        let state=|time, speed| PlayerState {time, speed, vehicle: 1, velocity: [speed,0.0,0.0], ..Default::default()};
+        let history=VecDeque::from([(state(0,12.0),now-Duration::from_millis(50)),(state(50,1.0),now)]);
+        let s=sample(&history, now+Duration::from_millis(300),Duration::ZERO).unwrap();
+        assert!((s.speed-1.0).abs()<0.001);
+    }
 
     /// How far off (m) the shown place is, for a car on `path` (seconds to
     /// x, y) whose states take `delay` to arrive: carried straight on, and

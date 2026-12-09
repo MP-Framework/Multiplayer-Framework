@@ -925,7 +925,7 @@ fn bot(
                             state.speed = r * 0.2;
                             state.velocity = [-r * 0.2 * a.sin(), r * 0.2 * a.cos(), 0.0];
                         }
-                        client.send_object_state(id, state);
+                        client.send_object_state(id, v.objects[&id].generation, state);
                     }
                 }
             }
@@ -950,7 +950,7 @@ fn bot(
                     let steer = (steer.clamp(-1.0, 1.0) * 127.0).round() as i32 + 128;
                     s.aim = [1.0, (1 | steer << 1) as f32, 65536.0];
                 }
-                client.send_object_state(*id, *s);
+                if let Some(o) = v.objects.get(id).filter(|o| Some(o.owner) == v.id) { client.send_object_state(*id, o.generation, *s); }
             }
         }
         // While dead, the state stays where it died, flagged dead.

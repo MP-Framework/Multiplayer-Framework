@@ -377,7 +377,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 s.seq
             });
             if let Some(state) = state_of(m, g, seq, start.elapsed().as_millis() as u32) {
-                client.send_object_state(id, state);
+                if let Some(object) = view.objects.get(&id) {
+                    client.send_object_state(id, object.generation, state);
+                }
             }
             with(|s| s.mine.get_mut(&id).map(|x| x.last_sent = Some(now)));
         }
