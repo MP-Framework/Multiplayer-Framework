@@ -68,7 +68,7 @@ pub fn clear(m: &Mod) {
         if let Some(g) = l.slot.guid()
             && !(l.parked && l.doing == "ours")
         {
-            world::delete(m, g, true);
+            crate::puppets::retire_car(m, g);
         }
     }
 }
@@ -100,7 +100,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if let Some(g) = l.slot.guid()
             && !(l.parked && l.owner == me)
         {
-            world::delete(m, g, true);
+            crate::puppets::retire_car(m, g);
         }
     }
     let player = game::player_ped(m);

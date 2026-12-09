@@ -438,7 +438,7 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
 
 /// Whether `g` is a puppet's ped or vehicle (an NPC clone's too).
 fn retired(g: Guid) -> bool {
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _)| *r == g)
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _, _)| *r == g)
 }
 
 pub fn is_puppet(g: Guid) -> bool {
@@ -482,12 +482,12 @@ fn remove(m: &Mod, p: &Puppet) {
         retire(m, g);
     }
     if let Some(g) = p.vehicle.guid() {
-        world::delete(m, g, true);
+        retire_car(m, g);
     }
 }
 
 /// Peds on their way out, and since when.
-static RETIRED: Mutex<Vec<(Guid, Instant)>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<Vec<(Guid, Instant, bool)>> = Mutex::new(Vec::new());
 const RETIRE_FOR: Duration = Duration::from_secs(2);
 
 /// Takes a puppet's ped away: its tasks ended and it is hidden now, deleted a
@@ -499,20 +499,46 @@ fn retire(m: &Mod, ped: Guid) {
     m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Instant::now()));
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Instant::now(), false));
 }
 
-/// Deletes the retired peds whose time has come (`all`: every one).
+/// Takes a car away the same way: hidden and frozen now, deleted a little
+/// later, a few at a time. Deleted at once among a burst of others the game's
+/// worker threads read a freed car and faulted (2026-12-09, in a city drive).
+pub(crate) fn retire_car(m: &Mod, car: Guid) {
+    use larp_mod_api::{Args, natives as n};
+    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(false).bool(false));
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(false).bool(false));
+    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true));
+    m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
+    let mut r = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    if !r.iter().any(|(g, _, _)| *g == car) {
+        r.push((car, Instant::now(), true));
+    }
+}
+
+/// Most retired things deleted in one tick: not a burst.
+const BURY_MOST: usize = 3;
+
+/// Deletes the retired whose time has come (`all`: every one), a few a tick.
 fn bury(m: &Mod, all: bool) {
-    let due: Vec<Guid> = {
+    let due: Vec<(Guid, bool)> = {
         let mut r = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut *r).into_iter().partition(|(_, at)| all || at.elapsed() >= RETIRE_FOR);
+        let mut due = Vec::new();
+        let mut wait = Vec::new();
+        for x in std::mem::take(&mut *r) {
+            if all || (x.1.elapsed() >= RETIRE_FOR && due.len() < BURY_MOST) {
+                due.push((x.0, x.2));
+            } else {
+                wait.push(x);
+            }
+        }
         *r = wait;
-        due.into_iter().map(|(g, _)| g).collect()
+        due
     };
-    for ped in due {
-        if world::exists(m, ped) {
-            world::delete(m, ped, false);
+    for (g, car) in due {
+        if world::exists(m, g) {
+            world::delete(m, g, car);
         }
     }
 }
@@ -880,7 +906,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
             if had != model || !world::exists(m, guid) {
                 if world::exists(m, guid) {
                     if vehicle {
-                        world::delete(m, guid, true);
+                        retire_car(m, guid);
                     } else {
                         retire(m, guid);
                     }
@@ -1109,7 +1135,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     if let Some(veh) = p.vehicle.guid() {
         // Out of the vehicle: the puppet steps out where the player is.
         world::set_coords(m, ped, target);
-        world::delete(m, veh, true);
+        retire_car(m, veh);
         p.vehicle = Slot::None;
         p.tasked = None;
     }

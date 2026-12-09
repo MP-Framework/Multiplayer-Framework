@@ -486,8 +486,7 @@ pub fn delete_car(m: &Mod, car: Guid) {
     m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(false).bool(false));
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(false).bool(false));
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true));
-    m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
-    world::delete(m, car, true);
+    puppets::retire_car(m, car);
 }
 
 /// The game's own driver of `car`, if it is traffic nothing of ours claims
