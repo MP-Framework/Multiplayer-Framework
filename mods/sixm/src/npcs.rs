@@ -196,6 +196,14 @@ fn ambient(m: &Mod, g: Guid, player: Guid) -> bool {
         && world::exists(m, g)
         && !is(m, n::IS_ENTITY_A_MISSION_ENTITY, g)
         && !game::in_any_vehicle(m, g).unwrap_or(true)
+        && !made_by_a_script(m, g)
+}
+
+/// A ped a script made (a mod menu's, to switch its player into) before that
+/// script has claimed it: removed then, the switch failed. The game's crowd
+/// reads 4 or 6 here, the player 7, a script's ped 8 (checked live).
+fn made_by_a_script(m: &Mod, g: Guid) -> bool {
+    m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).is_some_and(|r| r.int() >= 7)
 }
 
 /// Deletes one of the game's own people (it must be made the script's first).
