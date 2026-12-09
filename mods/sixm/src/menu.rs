@@ -1,4 +1,4 @@
-//! The server browser: a panel on the left listing the servers, with their
+//! The first-launch welcome and server browser: a panel listing servers, with their
 //! names in large text. It opens by itself once the world is up and the game
 //! is in no server, and **F7** (pad: RB + d-pad up) opens or closes it.
 //! **Up/Down** choose, **Enter** (A) joins, **M** (Y) switches mode when asked, **R** (X) reads the list again,
@@ -22,7 +22,6 @@ const REFRESH: Duration = Duration::from_secs(15);
 /// How long a join may take before it is given up.
 const JOIN_WAIT: Duration = Duration::from_secs(15);
 const SETUP_TAG: &str = "first-join-v1";
-const SETUP_DONE: &str = "first-join-v1.txt";
 const NAME_HINT: &str = "3-16: letters, digits, spaces, _ or -.";
 const NAME_INVALID: &str = "Start/end with a letter or digit; no double spaces.";
 const RULES: [&str; 3] = [
@@ -39,6 +38,11 @@ fn named_join(server: &Listed) -> bool {
     server.listing.tags.iter().any(|tag| tag == SETUP_TAG)
 }
 
+fn unset_name(name: &str) -> bool {
+    let name = name.trim();
+    name.is_empty() || ["player", "unnamed"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
 fn valid_name(name: &str) -> bool {
     let s = name.as_bytes();
     (3..=16).contains(&s.len())
@@ -46,7 +50,7 @@ fn valid_name(name: &str) -> bool {
         && s.last().is_some_and(u8::is_ascii_alphanumeric)
         && s.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
         && !s.windows(2).any(|w| w == b"  ")
-        && !["player", "unnamed"].iter().any(|n| name.eq_ignore_ascii_case(n))
+        && !unset_name(name)
 }
 
 fn name_refusal(reason: &str) -> Option<&'static str> {
@@ -66,7 +70,8 @@ struct Join {
 }
 
 struct Setup {
-    server: Listed,
+    /// A specific server after a refusal, or none for startup setup.
+    server: Option<Listed>,
     input: String,
     cursor: usize,
     note: Option<&'static str>,
@@ -257,6 +262,9 @@ pub fn tick(m: &Mod) {
             with(|s| s.offered = true);
         } else if m.seconds() > 5.0 && world::screen_faded_in(m) && larp_mod_api::game::player_ped(m).is_some() {
             set_open(m, true);
+            if unset_name(&net::name(m)) {
+                set_setup(m, None, None);
+            }
         }
     }
     let chord = m.pad_down(pad::RIGHT_SHOULDER) && m.pad_pressed(pad::UP);
@@ -271,7 +279,7 @@ pub fn tick(m: &Mod) {
     if let Some((server, reason)) = refused {
         net::disconnect_and_clear(m);
         if let Some(hint) = name_refusal(&reason) {
-            set_setup(m, &server, Some(hint));
+            set_setup(m, Some(&server), Some(hint));
         } else {
             with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
         }
@@ -280,18 +288,13 @@ pub fn tick(m: &Mod) {
     if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
         let (_, name) = mode(&join.server.listing.name);
         if accepted {
-            if named_join(&join.server)
-                && let Err(e) = std::fs::write(m.data_dir().join(SETUP_DONE), b"ok\n")
-            {
-                m.log(&format!("menu: could not save first-join completion: {e}"));
-            }
             m.notify(&format!("sixm: you are in {name}  ({}: servers)", keys::name(m, keys::Action::Menu)), 5000);
             return set_open(m, false);
         }
         net::disconnect_and_clear(m);
         with(|s| s.note = Some((format!("Could not reach {}", cut(name, 30)), Tone::RED)));
         if named_join(&join.server) {
-            set_setup(m, &join.server, Some("Could not reach the server. Try again."));
+            set_setup(m, Some(&join.server), Some("Could not reach the server. Try again."));
         }
     }
     if console::is_open() {
@@ -371,10 +374,8 @@ fn choose(m: &Mod, server: &Listed) {
             s.note = Some((format!("Needs {to}. Press M (pad Y) to switch."), Tone::Warn));
         });
     }
-    if named_join(server)
-        && (!m.data_dir().join(SETUP_DONE).exists() || !valid_name(&net::name(m)))
-    {
-        set_setup(m, server, None);
+    if named_join(server) && !valid_name(&net::name(m)) {
+        set_setup(m, Some(server), None);
     } else {
         begin_join(m, server);
     }
@@ -391,24 +392,27 @@ fn begin_join(m: &Mod, server: &Listed) {
         Err(e) => {
             with(|s| s.note = Some((cut(&e, 50), Tone::RED)));
             if named_join(server) {
-                set_setup(m, server, Some("Could not start the join. Try again."));
+                set_setup(m, Some(server), Some("Could not start the join. Try again."));
             }
         }
     }
 }
 
-fn set_setup(m: &Mod, server: &Listed, note: Option<&'static str>) {
+fn set_setup(m: &Mod, server: Option<&Listed>, note: Option<&'static str>) {
     let saved = net::name(m);
     let input = if valid_name(&saved) { saved } else { String::new() };
     with(|s| {
         s.note = None;
-        s.setup = Some(Setup { server: server.clone(), cursor: input.len(), input, note });
+        s.setup = Some(Setup { server: server.cloned(), cursor: input.len(), input, note });
     });
 }
 
 fn setup_tick(m: &Mod) {
     if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
-        with(|s| s.setup = None);
+        let was_startup = with(|s| s.setup.take().is_some_and(|v| v.server.is_none()));
+        if was_startup {
+            set_open(m, false);
+        }
         return;
     }
     if m.key_pressed(vk::LEFT) || m.key_pressed(vk::RIGHT) {
@@ -430,7 +434,14 @@ fn setup_tick(m: &Mod) {
                 m.log(&format!("menu: could not save character name: {e}"));
                 Some("Could not save that name on this PC.")
             } else {
-                begin_join(m, &server);
+                if let Some(server) = server {
+                    begin_join(m, &server);
+                } else {
+                    with(|s| {
+                        s.setup = None;
+                        s.note = Some(("Name saved. Pick Free Roam or Story Mode.".into(), Tone::Good));
+                    });
+                }
                 return;
             };
             with(|s| {
@@ -440,28 +451,44 @@ fn setup_tick(m: &Mod) {
             });
         }
     }
-    let Some((entry, input, cursor, note)) = with(|s| s.setup.as_ref().map(|e| (e.server.listing.name.clone(), e.input.clone(), e.cursor, e.note))) else { return };
+    let Some((entry, input, cursor, note)) = with(|s| s.setup.as_ref().map(|e| {
+        (e.server.as_ref().map(|v| v.listing.name.clone()), e.input.clone(), e.cursor, e.note)
+    })) else { return };
     let mut p = Panel::new(COLUMNS);
-    p.row(Band::Title, [(1, "SIXM  FIRST JOIN".into(), Tone::Heading)]);
-    p.text(&cut(&entry, 50), Tone::Value);
+    p.row(Band::Title, [(1, "SIXM   /   MULTIPLAYER".into(), Tone::Heading)]);
+    p.row(Band::Meter { fill: 1.0, colour: (255, 105, 180), thick: 3 }, []);
+    p.row(Band::Head, [(1, if entry.is_some() { "CHOOSE A NAME" } else { "WELCOME TO SIXM" }.into(), PINK)]);
+    if let Some(entry) = &entry {
+        p.text(cut(entry, 50), Tone::Value);
+    } else {
+        p.text("Free Roam or Story Mode. Start with a name.", Tone::Text);
+    }
     p.rule();
-    p.text("Choose your character name", Tone::Heading);
-    p.text(&format!("{}|{}", &input[..cursor], &input[cursor..]), Tone::Value);
+    p.row(Band::Plain, [(1, "01   CHARACTER NAME".into(), PINK)]);
+    let field = format!("{}|{}", &input[..cursor], &input[cursor..]);
+    p.row(Band::Selected, [(2, format!("[ {field:<17} ]"), Tone::Heading)]);
     p.text(NAME_HINT, Tone::Dim);
     p.text(NAME_INVALID, Tone::Dim);
     if let Some(note) = note {
         p.text(note, Tone::Warn);
     }
     p.rule();
-    p.text("Basic rules (follow this server's rules too)", Tone::Heading);
+    p.row(Band::Plain, [(1, "02   BASIC RULES".into(), PINK)]);
     for r in RULES {
         p.text(r, Tone::Text);
     }
+    p.text("Also follow any rules your server posts.", Tone::Dim);
     p.rule();
-    p.text(&format!("{} console: help / players / name", keys::name(m, keys::Action::Console)), Tone::Text);
-    p.text("tp <name or #id> / disconnect / servers / rules", Tone::Text);
-    p.text("Keyboard to type. ENTER/A checks name and joins.", Tone::Good);
-    p.text("ESC/B goes back.", Tone::Dim);
+    p.row(Band::Plain, [(1, "03   CHAT QUICK GUIDE".into(), PINK)]);
+    p.text("T opens chat. /help lists available commands.", Tone::Text);
+    p.text("/me <action>    /l <nearby message>", Tone::Text);
+    p.text("/w <name or #id> <message>    /r <reply>", Tone::Text);
+    p.rule();
+    if entry.is_some() {
+        p.text("ENTER / A  Check name and join    ESC / B  Back", Tone::Good);
+    } else {
+        p.text("ENTER / A  Save and continue      ESC / B  Close", Tone::Good);
+    }
     if m.show_panel(Surface::Menu, &p) {
         with(|s| s.shown = true);
     }
@@ -566,7 +593,7 @@ mod tests {
 
     #[test]
     fn typing_edits_setup_field_without_accepting_controls_or_unicode() {
-        let mut field = Setup { server: listed("story mode"), input: String::new(), cursor: 0, note: None };
+        let mut field = Setup { server: Some(listed("story mode")), input: String::new(), cursor: 0, note: None };
         field.type_in("trod");
         field.cursor = 3;
         field.type_in("i\r🌞");
@@ -600,6 +627,16 @@ mod tests {
         assert_eq!(accepted.server.key, story.key);
         assert!(ok);
         assert!(state.joining.is_none());
+    }
+
+    #[test]
+    fn automatic_welcome_is_for_unset_names_only() {
+        for name in ["", "   ", "Player", "UnNamed"] {
+            assert!(unset_name(name));
+        }
+        for name in ["troid", "Player One", "A.B.", "ab"] {
+            assert!(!unset_name(name));
+        }
     }
 
     #[test]
