@@ -585,10 +585,9 @@ pub fn tick(m: &Mod) {
             });
         }
     }
-    let Some(client) = n.client.as_ref() else { crate::nameplates::clear(); return };
+    let Some(client) = n.client.as_ref() else { return };
     // Mid-teleport the game has enough to load: nothing of others' is made.
     if crate::tp::busy() {
-        crate::nameplates::clear();
         return;
     }
     let view = loopback(m, client.view());
