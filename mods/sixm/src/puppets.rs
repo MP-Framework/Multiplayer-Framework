@@ -1286,6 +1286,7 @@ fn wheel_angle(kept: &mut Option<(f32, Instant, f32)>, s: &PlayerState, now: Ins
 }
 
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
+    crate::damage::follow(m, veh, s);
     for door in 0..world::DOORS {
         if (p.doors ^ s.doors) & 1 << door != 0 {
             world::set_door(m, veh, door, s.doors & 1 << door != 0);

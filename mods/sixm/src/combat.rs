@@ -140,10 +140,10 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
     match *e {
         Event::Impact { from, ref impact } => {
             // On one of our NPCs: its owner's job is ours.
-            if crate::npcs::apply(m, impact, puppets::ped_of(from)) {
+            if crate::npcs::apply(m, impact, puppets::ped_of(from)) || crate::objects::apply(m, impact) {
                 return;
             }
-            // Impacts on our cars come later; ours here is our ped.
+            // The rest is for our ped.
             if !matches!(impact.target, EntityRef::Player(id) if view.id == Some(id)) {
                 return;
             }

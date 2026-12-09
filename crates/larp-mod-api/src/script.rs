@@ -6734,9 +6734,9 @@ pub mod vehicle {
     pub fn delete_vehicle(m: &Mod, p0: u64) -> Option<()> {
         m.call(crate::natives::vehicle::DELETE_VEHICLE, &Args::new().u64(p0)).map(|_| ())
     }
-    /// `void EXPLODE_VEHICLE(Vehicle p0, Any p1, bool p2, Entity p3)`
-    pub fn explode_vehicle(m: &Mod, p0: Guid, p1: u64, p2: bool, p3: Guid) -> Option<()> {
-        m.call(crate::natives::vehicle::EXPLODE_VEHICLE, &Args::new().guid(p0).u64(p1).bool(p2).guid(p3)).map(|_| ())
+    /// `void EXPLODE_VEHICLE(Vehicle vehicle, int addExplosion, bool keepDamageEntity, Entity by)`
+    pub fn explode_vehicle(m: &Mod, vehicle: Guid, addexplosion: i32, keepdamageentity: bool, by: Guid) -> Option<()> {
+        m.call(crate::natives::vehicle::EXPLODE_VEHICLE, &Args::new().guid(vehicle).int(addexplosion).bool(keepdamageentity).guid(by)).map(|_| ())
     }
     /// `Vehicle GET_CLOSEST_VEHICLE(Vector3 pos, float radius, uint64_t model, int flags)`
     pub fn get_closest_vehicle(m: &Mod, pos: Vector3, radius: f32, model: u64, flags: i32) -> Option<Guid> {
@@ -6762,9 +6762,9 @@ pub mod vehicle {
     pub fn get_train_carriage(m: &Mod, p0: Guid, p1: i32) -> Option<Guid> {
         m.call(crate::natives::vehicle::GET_TRAIN_CARRIAGE, &Args::new().guid(p0).int(p1)).map(|r| r.guid())
     }
-    /// `float GET_VEHICLE_BODY_HEALTH(Vehicle p0)`
-    pub fn get_vehicle_body_health(m: &Mod, p0: Guid) -> Option<f32> {
-        m.call(crate::natives::vehicle::GET_VEHICLE_BODY_HEALTH, &Args::new().guid(p0)).map(|r| r.float())
+    /// `float GET_VEHICLE_BODY_HEALTH(Vehicle vehicle)`
+    pub fn get_vehicle_body_health(m: &Mod, vehicle: Guid) -> Option<f32> {
+        m.call(crate::natives::vehicle::GET_VEHICLE_BODY_HEALTH, &Args::new().guid(vehicle)).map(|r| r.float())
     }
     /// `int GET_VEHICLE_DOOR_LOCK_STATUS(Vehicle p0)`
     pub fn get_vehicle_door_lock_status(m: &Mod, p0: Guid) -> Option<i32> {
@@ -6990,9 +6990,9 @@ pub mod vehicle {
     pub fn set_vehicle_automatically_attaches(m: &Mod, p0: Guid, p1: bool, p2: bool) -> Option<()> {
         m.call(crate::natives::vehicle::SET_VEHICLE_AUTOMATICALLY_ATTACHES, &Args::new().guid(p0).bool(p1).bool(p2)).map(|_| ())
     }
-    /// `void SET_VEHICLE_BODY_HEALTH(Vehicle p0, float p1)`
-    pub fn set_vehicle_body_health(m: &Mod, p0: Guid, p1: f32) -> Option<()> {
-        m.call(crate::natives::vehicle::SET_VEHICLE_BODY_HEALTH, &Args::new().guid(p0).float(p1)).map(|_| ())
+    /// `void SET_VEHICLE_BODY_HEALTH(Vehicle vehicle, float health)`
+    pub fn set_vehicle_body_health(m: &Mod, vehicle: Guid, health: f32) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_VEHICLE_BODY_HEALTH, &Args::new().guid(vehicle).float(health)).map(|_| ())
     }
     /// `void SET_VEHICLE_CAN_BE_TARGETTED(Vehicle p0, bool p1)`
     pub fn set_vehicle_can_be_targetted(m: &Mod, p0: Guid, p1: bool) -> Option<()> {
@@ -7030,9 +7030,9 @@ pub mod vehicle {
     pub fn set_vehicle_doors_shut(m: &Mod, p0: Guid, p1: bool) -> Option<()> {
         m.call(crate::natives::vehicle::SET_VEHICLE_DOORS_SHUT, &Args::new().guid(p0).bool(p1)).map(|_| ())
     }
-    /// `void SET_VEHICLE_DOOR_BROKEN(Vehicle p0, int p1, bool p2)`
-    pub fn set_vehicle_door_broken(m: &Mod, p0: Guid, p1: i32, p2: bool) -> Option<()> {
-        m.call(crate::natives::vehicle::SET_VEHICLE_DOOR_BROKEN, &Args::new().guid(p0).int(p1).bool(p2)).map(|_| ())
+    /// `void SET_VEHICLE_DOOR_BROKEN(Vehicle vehicle, int door, bool p2)`
+    pub fn set_vehicle_door_broken(m: &Mod, vehicle: Guid, door: i32, p2: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_VEHICLE_DOOR_BROKEN, &Args::new().guid(vehicle).int(door).bool(p2)).map(|_| ())
     }
     /// `void SET_VEHICLE_DOOR_CONTROL(Vehicle p0, int p1, int p2, float p3)`
     pub fn set_vehicle_door_control(m: &Mod, p0: Guid, p1: i32, p2: i32, p3: f32) -> Option<()> {

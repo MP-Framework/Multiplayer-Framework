@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod, Vector3, game};
-use larp_net::{Client, PlayerState, View};
+use larp_net::{Client, EntityRef, Impact, ImpactKind, PlayerState, View};
 
 use crate::puppets::{self, Slot};
 use crate::world;
@@ -165,6 +165,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 if let Some(r) = world::rotation(m, veh) {
                     (s.pitch, s.roll) = (r.x, r.y);
                 }
+                s.aim = crate::damage::of(m, veh);
                 let mut o = objects();
                 o.seq = o.seq.wrapping_add(1);
                 s.seq = o.seq;
@@ -173,6 +174,16 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 l.last_sent = Some(Instant::now());
             }
         } else {
+            if let Some(s) = &state {
+                // What we did to it goes to its owner; then it is as theirs.
+                if let Some(damage) = crate::damage::taken(m, veh) {
+                    let at = [s.pos[0], s.pos[1], s.pos[2]];
+                    let mut hit = Impact::hit(0, ImpactKind::Other, damage, 0, at);
+                    hit.target = EntityRef::Object(*id);
+                    client.impact(hit);
+                }
+                crate::damage::follow(m, veh, s);
+            }
             // Someone else's: in its driver's seat, ask for it; else follow
             // its owner's states.
             let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
@@ -196,6 +207,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         objects().by_id.insert(*id, l);
     }
+}
+
+/// Another player's damage to one of our shared cars. False when it is not.
+pub fn apply(m: &Mod, impact: &Impact) -> bool {
+    let EntityRef::Object(id) = impact.target else { return false };
+    let Some(car) = objects().by_id.get(&id).filter(|l| l.doing == "ours").and_then(|l| l.slot.guid()) else { return false };
+    crate::damage::hurt(m, car, impact.damage);
+    m.log(&format!("objects: {id} ({car}) took {} damage", impact.damage));
+    true
 }
 
 pub fn report(view: Option<&View>) -> String {

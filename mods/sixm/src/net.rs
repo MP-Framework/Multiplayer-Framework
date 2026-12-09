@@ -149,6 +149,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     puppets::clear(m);
     objects::clear(m);
+    crate::damage::clear();
     npcs::clear();
     combat::reset();
     combat::disconnected(m);
@@ -205,6 +206,7 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             if s.seat == -1 {
                 s.flags |= flags::DRIVER;
                 s.doors = world::open_doors(m, v);
+                s.aim = crate::damage::of(m, v);
                 if world::engine_running(m, v) {
                     s.flags |= flags::ENGINE;
                 }

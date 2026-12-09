@@ -3753,7 +3753,9 @@ pub mod vehicle {
     pub const DELETE_MISSION_TRAIN: u64 = 0xf8174a8ff2c9cf04;
     /// `void DELETE_VEHICLE(Any p0)`
     pub const DELETE_VEHICLE: u64 = 0x73b58f071df56f62;
-    /// `void EXPLODE_VEHICLE(Vehicle p0, Any p1, bool p2, Entity p3)`
+    /// `void EXPLODE_VEHICLE(Vehicle vehicle, int addExplosion, bool keepDamageEntity, Entity by)`
+    ///
+    /// Works; the blast hurts people near. Entity health then 0 and IS_ENTITY_DEAD true.
     pub const EXPLODE_VEHICLE: u64 = 0x13a896288a231261;
     /// `Vehicle GET_CLOSEST_VEHICLE(Vector3 pos, float radius, uint64_t model, int flags)`
     ///
@@ -3771,7 +3773,9 @@ pub mod vehicle {
     pub const GET_PED_IN_VEHICLE_SEAT: u64 = 0x8f49ac9944bf22dd;
     /// `Entity GET_TRAIN_CARRIAGE(Vehicle p0, int p1)`
     pub const GET_TRAIN_CARRIAGE: u64 = 0xb3246cd32f04f6c5;
-    /// `float GET_VEHICLE_BODY_HEALTH(Vehicle p0)`
+    /// `float GET_VEHICLE_BODY_HEALTH(Vehicle vehicle)`
+    ///
+    /// 0 to 1 here. Reads back 0.2 + 0.8 of what was set.
     pub const GET_VEHICLE_BODY_HEALTH: u64 = 0x81cc3e91bdeec47a;
     /// `int GET_VEHICLE_DOOR_LOCK_STATUS(Vehicle p0)`
     pub const GET_VEHICLE_DOOR_LOCK_STATUS: u64 = 0xb0db962c379802eb;
@@ -3885,7 +3889,9 @@ pub mod vehicle {
     pub const SET_VEHICLE_ALLOW_HOMING_MISSLE_LOCKON: u64 = 0x957cf746edbf17a6;
     /// `void SET_VEHICLE_AUTOMATICALLY_ATTACHES(Vehicle p0, bool p1, bool p2)`
     pub const SET_VEHICLE_AUTOMATICALLY_ATTACHES: u64 = 0xe326bd21afecab6a;
-    /// `void SET_VEHICLE_BODY_HEALTH(Vehicle p0, float p1)`
+    /// `void SET_VEHICLE_BODY_HEALTH(Vehicle vehicle, float health)`
+    ///
+    /// Takes 0 to 1; GET reads 0.2 + 0.8 * health.
     pub const SET_VEHICLE_BODY_HEALTH: u64 = 0x0d73985faa33551b;
     /// `void SET_VEHICLE_CAN_BE_TARGETTED(Vehicle p0, bool p1)`
     pub const SET_VEHICLE_CAN_BE_TARGETTED: u64 = 0x4bb523e9fadab45f;
@@ -3905,7 +3911,9 @@ pub mod vehicle {
     pub const SET_VEHICLE_DOORS_LOCKED: u64 = 0xf8a2aa2669087595;
     /// `void SET_VEHICLE_DOORS_SHUT(Vehicle p0, bool p1)`
     pub const SET_VEHICLE_DOORS_SHUT: u64 = 0xa4ee0da55b00329b;
-    /// `void SET_VEHICLE_DOOR_BROKEN(Vehicle p0, int p1, bool p2)`
+    /// `void SET_VEHICLE_DOOR_BROKEN(Vehicle vehicle, int door, bool p2)`
+    ///
+    /// Does nothing while SET_VEHICLE_CAN_BREAK is false.
     pub const SET_VEHICLE_DOOR_BROKEN: u64 = 0x5e39287f699930df;
     /// `void SET_VEHICLE_DOOR_CONTROL(Vehicle p0, int p1, int p2, float p3)`
     pub const SET_VEHICLE_DOOR_CONTROL: u64 = 0x457eb1302a80ef14;

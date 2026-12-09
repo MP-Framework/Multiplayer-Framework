@@ -711,6 +711,82 @@
     }
    ],
    "comment": "A ped's health is capped regardless: max 10000 then SET_ENTITY_HEALTH 10000 read back 200 on a puppet."
+  },
+  {
+   "name": "GET_VEHICLE_BODY_HEALTH",
+   "hash": "0x81cc3e91bdeec47a",
+   "return_type": "float",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    }
+   ],
+   "comment": "0 to 1 here. Reads back 0.2 + 0.8 of what was set."
+  },
+  {
+   "name": "SET_VEHICLE_BODY_HEALTH",
+   "hash": "0x0d73985faa33551b",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "float",
+     "name": "health"
+    }
+   ],
+   "comment": "Takes 0 to 1; GET reads 0.2 + 0.8 * health."
+  },
+  {
+   "name": "SET_VEHICLE_DOOR_BROKEN",
+   "hash": "0x5e39287f699930df",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "int",
+     "name": "door"
+    },
+    {
+     "type": "bool",
+     "name": "p2"
+    }
+   ],
+   "comment": "Does nothing while SET_VEHICLE_CAN_BREAK is false."
+  },
+  {
+   "name": "EXPLODE_VEHICLE",
+   "hash": "0x13a896288a231261",
+   "return_type": "void",
+   "refines": true,
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "int",
+     "name": "addExplosion"
+    },
+    {
+     "type": "bool",
+     "name": "keepDamageEntity"
+    },
+    {
+     "type": "Entity",
+     "name": "by"
+    }
+   ],
+   "comment": "Works; the blast hurts people near. Entity health then 0 and IS_ENTITY_DEAD true."
   }
  ],
  "TASK": [
@@ -767,15 +843,42 @@
    "return_type": "void",
    "refines": true,
    "params": [
-    {"type": "Ped", "name": "ped"},
-    {"type": "Vector3", "name": "to"},
-    {"type": "Vector3", "name": "aim"},
-    {"type": "float", "name": "speed"},
-    {"type": "float", "name": "near"},
-    {"type": "int", "name": "raise"},
-    {"type": "int", "name": "flags"},
-    {"type": "int", "name": "firingPattern"},
-    {"type": "Entity", "name": "toEntity"}
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "Vector3",
+     "name": "to"
+    },
+    {
+     "type": "Vector3",
+     "name": "aim"
+    },
+    {
+     "type": "float",
+     "name": "speed"
+    },
+    {
+     "type": "float",
+     "name": "near"
+    },
+    {
+     "type": "int",
+     "name": "raise"
+    },
+    {
+     "type": "int",
+     "name": "flags"
+    },
+    {
+     "type": "int",
+     "name": "firingPattern"
+    },
+    {
+     "type": "Entity",
+     "name": "toEntity"
+    }
    ],
    "comment": "title+0x44C5F80. Tested live: raise 1 with flags 16 gives a raised two-handed pistol aim without firing (other values tried hold the gun low). The task ends on arriving and the weapon drops: to aim standing still, give a destination 5 m above the ped with near 0 (arrival is measured flat). toEntity 0."
   },

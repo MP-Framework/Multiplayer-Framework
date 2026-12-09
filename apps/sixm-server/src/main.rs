@@ -937,6 +937,13 @@ fn bot(
                 seq += 1;
                 s.seq = seq;
                 s.time = start.elapsed().as_millis() as u32;
+                // A test of car damage (`mods/sixm/src/damage.rs`): after the
+                // given seconds, two windows and a door broken; later, blown up.
+                if let Some(after) = std::env::var("SIXM_BOT_DAMAGE").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    let parts = if t > after * 2.0 { 0x4103 } else if t > after { 0x103 } else { 0 };
+                    let health = if t > after { 0.6 } else { 1.0 };
+                    s.aim = [health, 0.0, (0x1_0000 | parts) as f32];
+                }
                 client.send_object_state(*id, *s);
             }
         }

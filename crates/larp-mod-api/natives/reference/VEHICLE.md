@@ -58,7 +58,7 @@
 | 59FFCC19B9968A8C |  | slots `q q` -> `q` |  | title+0x4a81070 |
 | EE98B7EB81B808CC |  | slots `q q` -> `q` |  | title+0x4a810d0 |
 | E9287C410F231E23 |  | slots `v f q` -> `q` |  | title+0x4a81130 |
-| 13A896288A231261 | EXPLODE_VEHICLE | void EXPLODE_VEHICLE(Vehicle p0, Any p1, bool p2, Entity p3) | db | title+0x4a81600 |
+| 13A896288A231261 | EXPLODE_VEHICLE | void EXPLODE_VEHICLE(Vehicle vehicle, int addExplosion, bool keepDamageEntity, Entity by) | ours | Works; the blast hurts people near. Entity health then 0 and IS_ENTITY_DEAD true. |
 | 696CF6284BD35199 |  | slots `q` -> `-` |  | title+0x4a81670 |
 | 8D383C0A47FA2ECC |  | slots `v i q i` -> `q` |  | title+0x4a816c0 |
 | 8935AEE02C9B7EE4 |  | slots `v i` -> `-` |  | title+0x4a81730 |
@@ -170,7 +170,7 @@
 | 5339989DC27B1523 |  | slots `i` -> `q` |  | title+0x4a86020 |
 | A6C187F86AE53D5F |  | slots `v` -> `v` |  | title+0x4a86070 |
 | D4D958DC886674C1 |  | slots `v i` -> `f` |  | title+0x4a860e0 |
-| 81CC3E91BDEEC47A | GET_VEHICLE_BODY_HEALTH | float GET_VEHICLE_BODY_HEALTH(Vehicle p0) | db | title+0x4a86150 |
+| 81CC3E91BDEEC47A | GET_VEHICLE_BODY_HEALTH | float GET_VEHICLE_BODY_HEALTH(Vehicle vehicle) | ours | 0 to 1 here. Reads back 0.2 + 0.8 of what was set. |
 | 0B586D9EFBE0BE69 |  | slots `v` -> `q` |  | title+0x4a861c0 |
 | A10B60B3B7652E54 |  | slots `i q` -> `q` |  | title+0x4a86220 |
 | 295D8BE7A3545C70 |  | slots `q` -> `q` |  | title+0x4a86280 |
@@ -461,7 +461,7 @@
 | 44910DF88ADCA835 |  | slots `v i f f` -> `-` |  | title+0x4a91ea0 |
 | 2EC822AA99C53D68 |  | slots `v i i` -> `-` |  | title+0x4a91f00 |
 | E326BD21AFECAB6A | SET_VEHICLE_AUTOMATICALLY_ATTACHES | void SET_VEHICLE_AUTOMATICALLY_ATTACHES(Vehicle p0, bool p1, bool p2) | db | title+0x4a91f60 |
-| 0D73985FAA33551B | SET_VEHICLE_BODY_HEALTH | void SET_VEHICLE_BODY_HEALTH(Vehicle p0, float p1) | db | title+0x4a91fd0 |
+| 0D73985FAA33551B | SET_VEHICLE_BODY_HEALTH | void SET_VEHICLE_BODY_HEALTH(Vehicle vehicle, float health) | ours | Takes 0 to 1; GET reads 0.2 + 0.8 * health. |
 | 50DA6AD7E0691AF6 |  | slots `v i` -> `-` |  | title+0x4a92030 |
 | A1F1DEE0AEDBD5CF |  | slots `v f` -> `-` |  | title+0x4a92090 |
 | 7DC679BC88D6D0F1 |  | slots `v i` -> `-` |  | title+0x4a920f0 |
@@ -493,7 +493,7 @@
 | 116EA2F58A73CB9F | SET_VEHICLE_DIRT_LEVEL | void SET_VEHICLE_DIRT_LEVEL(Vehicle p0, float p1) | db | title+0x4a92aa0 |
 | 4BBD850EEB898E4A |  | slots `v i` -> `-` |  | title+0x4a92b00 |
 | 3D4DCE627CB666A2 |  | slots `v i` -> `-` |  | title+0x4a92b60 |
-| 5E39287F699930DF | SET_VEHICLE_DOOR_BROKEN | void SET_VEHICLE_DOOR_BROKEN(Vehicle p0, int p1, bool p2) | db | title+0x4a92bc0 |
+| 5E39287F699930DF | SET_VEHICLE_DOOR_BROKEN | void SET_VEHICLE_DOOR_BROKEN(Vehicle vehicle, int door, bool p2) | ours | Does nothing while SET_VEHICLE_CAN_BREAK is false. |
 | 457EB1302A80EF14 | SET_VEHICLE_DOOR_CONTROL | void SET_VEHICLE_DOOR_CONTROL(Vehicle p0, int p1, int p2, float p3) | db | title+0x4a92c20 |
 | F130C437FD58B580 |  | slots `v i i` -> `-` |  | title+0x4a92c80 |
 | 148D253A58F70D6A |  | slots `v i i` -> `-` |  | title+0x4a92ce0 |

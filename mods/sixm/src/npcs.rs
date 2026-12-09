@@ -238,6 +238,7 @@ fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {
         s.vehicle = world::model_of(m, car)?;
         s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE | (s.flags & flags::DEAD);
         s.seat = -1;
+        s.aim = crate::damage::of(m, car);
         if let Some(r) = world::rotation(m, car) {
             (s.pitch, s.roll) = (r.x, r.y);
         }
