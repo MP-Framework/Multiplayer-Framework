@@ -458,12 +458,12 @@ pub fn take_npc(id: u32) -> Option<Guid> {
 pub fn set_on(m: &Mod, on: bool) {
     puppets().on = on;
     if !on {
-        clear(m);
+        purge_streamed(m);
     }
 }
 
-/// Deletes every puppet.
-pub fn clear(m: &Mod) {
+/// Forget streamed puppets now; never bypass the retirement grace on a teleport, toggle or disconnect.
+pub fn purge_streamed(m: &Mod) {
     let all: Vec<Puppet> = {
         let mut p = puppets();
         let mut all: Vec<Puppet> = std::mem::take(&mut p.by_player).into_values().collect();
@@ -473,8 +473,6 @@ pub fn clear(m: &Mod) {
     for p in all {
         remove(m, &p);
     }
-    // The mod may be going: nothing is left waiting.
-    bury(m, true);
 }
 
 fn remove(m: &Mod, p: &Puppet) {
@@ -487,7 +485,7 @@ fn remove(m: &Mod, p: &Puppet) {
 }
 
 /// Peds on their way out, and since when.
-static RETIRED: Mutex<Vec<(Guid, Instant, bool)>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<Vec<(Guid, Option<Instant>, bool)>> = Mutex::new(Vec::new());
 const RETIRE_FOR: Duration = Duration::from_secs(2);
 
 /// Takes a puppet's ped away: its tasks ended and it is hidden now, deleted a
@@ -495,52 +493,111 @@ const RETIRE_FOR: Duration = Duration::from_secs(2);
 /// it had and faulted (shared people coming and going, 2026-12-09).
 fn retire(m: &Mod, ped: Guid) {
     use larp_mod_api::{Args, natives as n};
+    if retired(ped) || !world::exists(m, ped) { return; }
     world::stop(m, ped);
     m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Instant::now(), false));
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Some(Instant::now()), false));
 }
 
 /// Takes a car away the same way: hidden and frozen now, deleted a little
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
 pub(crate) fn retire_car(m: &Mod, car: Guid) {
+    if retired(car) || !world::exists(m, car) { return; }
+    let now = Instant::now();
+    let hidden = if car_is_clear(m, car) {
+        hide_car(m, car);
+        Some(now)
+    } else {
+        // Keep tracking the exact handle, but do not touch the player's vehicle.
+        None
+    };
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((car, hidden, true));
+}
+
+fn retired_hidden(m: &Mod, car: Guid, hidden: bool) {
     use larp_mod_api::{Args, natives as n};
-    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(false).bool(false));
-    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(false).bool(false));
-    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true));
+    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(car).bool(!hidden).bool(false));
+    m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(car).bool(!hidden).bool(false));
+    m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(hidden));
+}
+
+fn hide_car(m: &Mod, car: Guid) {
+    use larp_mod_api::{Args, natives as n};
+    retired_hidden(m, car, true);
     m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
-    let mut r = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-    if !r.iter().any(|(g, _, _)| *g == car) {
-        r.push((car, Instant::now(), true));
+}
+
+/// None means that the player's seat could not be read, not that the vehicle is empty.
+fn occupied_by_us(m: &Mod) -> Option<Option<Guid>> {
+    let me = game::player_ped(m)?;
+    if !game::in_any_vehicle(m, me)? { return Some(None); }
+    world::vehicle_of(m, me).map(Some)
+}
+
+pub(crate) fn car_is_clear(m: &Mod, car: Guid) -> bool {
+    occupied_by_us(m).is_some_and(|v| v != Some(car))
+}
+
+/// Most retired things deleted in one playing tick: never a burst.
+const BURY_MOST: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Disposal { Wait, Restore, Hide, Delete }
+
+fn disposal(clear: Option<bool>, hidden_for: Option<Duration>, deleted: usize, unloading: bool) -> Disposal {
+    match (clear, hidden_for) {
+        (Some(false), Some(_)) | (None, Some(_)) if unloading || clear == Some(false) => Disposal::Restore,
+        (None | Some(false), _) => Disposal::Wait,
+        (Some(true), _) if unloading => Disposal::Delete,
+        (Some(true), None) => Disposal::Hide,
+        (Some(true), Some(age)) if age >= RETIRE_FOR && deleted < BURY_MOST => Disposal::Delete,
+        _ => Disposal::Wait,
     }
 }
 
-/// Most retired things deleted in one tick: not a burst.
-const BURY_MOST: usize = 3;
-
-/// Deletes the retired whose time has come (`all`: every one), a few a tick.
-fn bury(m: &Mod, all: bool) {
-    let due: Vec<(Guid, bool)> = {
-        let mut r = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        let mut due = Vec::new();
-        let mut wait = Vec::new();
-        for x in std::mem::take(&mut *r) {
-            if all || (x.1.elapsed() >= RETIRE_FOR && due.len() < BURY_MOST) {
-                due.push((x.0, x.2));
-            } else {
-                wait.push(x);
-            }
-        }
-        *r = wait;
-        due
-    };
-    for (g, car) in due {
-        if world::exists(m, g) {
-            world::delete(m, g, car);
-        }
+/// Called exactly once per game tick, even offline, with puppets off, or in story mode.
+/// While the world is streaming, keep the hidden objects queued until it is settled.
+pub(crate) fn collect_retired(m: &Mod) {
+    if !crate::tp::busy() && !RETIRED.lock().unwrap_or_else(|e| e.into_inner()).is_empty() && world::screen_faded_in(m) {
+        bury(m, false);
     }
+}
+
+/// No more ticks after DLL unload. Only this call may bypass the normal age and cap.
+pub(crate) fn finish_unload(m: &Mod) { bury(m, true); }
+
+fn bury(m: &Mod, unloading: bool) {
+    let old = std::mem::take(&mut *RETIRED.lock().unwrap_or_else(|e| e.into_inner()));
+    if old.is_empty() { return; }
+    let occupied = occupied_by_us(m);
+    let mut wait = Vec::new();
+    let mut deleted = 0;
+    for (g, mut hidden, car) in old {
+        let clear = if car { occupied.map(|v| v != Some(g)) } else { Some(true) };
+        let action = disposal(clear, hidden.map(|at| at.elapsed()), deleted, unloading);
+        // Most entries are just waiting for their grace. Do not poll every handle each frame.
+        if action != Disposal::Wait && !world::exists(m, g) { continue; }
+        match action {
+            Disposal::Delete => {
+                deleted += 1;
+                if world::delete(m, g, car) { continue; }
+                if unloading {
+                    // Native declined the deletion. Never abandon a hidden/frozen collider on unload.
+                    retired_hidden(m, g, false);
+                } else {
+                    hidden = Some(Instant::now()); // retry after another full grace period
+                }
+            }
+            Disposal::Restore => { retired_hidden(m, g, false); hidden = None; }
+            Disposal::Hide => { hide_car(m, g); hidden = Some(Instant::now()); }
+            Disposal::Wait => {}
+        }
+        if !unloading { wait.push((g, hidden, car)); }
+    }
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend(wait);
 }
 
 /// How far ahead to show a player whose ping round trip is `rtt`: the one
@@ -752,7 +809,6 @@ pub fn vehicles() -> Vec<Guid> {
 /// [`ObjectKind::Ped`] objects not ours. Gives back the impacts the player
 /// gave them, for their owners.
 pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
-    bury(m, false);
     let mut hits = Vec::new();
     if !puppets().on || !world::screen_faded_in(m) {
         return hits;
@@ -923,6 +979,13 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
             if vehicle && someone_at(m, at, 3.0, driver) {
                 return;
             }
+            // A streamed-out replica may now be the player's car. Never replace that
+            // protected, still-physical car with another copy at the same site.
+            if vehicle && let Some(Some(local)) = occupied_by_us(m)
+                && retired(local) && world::model_of(m, local) == Some(model)
+                && game::coords(m, local).is_none_or(|here| here.distance(at) <= MADE_WITHIN) {
+                return;
+            }
             let before = closest(m, at);
             if vehicle {
                 // One request for a spot at a time: two could not be told apart.
@@ -1051,7 +1114,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         // A passenger rides in the driver's puppet vehicle; its own copy
         // (if it had one before the driver's came) goes.
         if let Some(own) = p.vehicle.guid() {
-            world::delete(m, own, true);
+            if own != host.vehicle { retire_car(m, own); }
             p.vehicle = Slot::None;
         }
         let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle);
@@ -1684,6 +1747,29 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retirement_grace_limit_and_occupied_handover() {
+        use Disposal::*;
+        let two = Some(RETIRE_FOR);
+        assert_eq!(disposal(Some(true), Some(RETIRE_FOR - Duration::from_millis(1)), 0, false), Wait);
+        let mut deleted = 0;
+        for _ in 0..12 {
+            if disposal(Some(true), two, deleted, false) == Delete { deleted += 1; }
+        }
+        assert_eq!(deleted, BURY_MOST);
+        for unloading in [false, true] {
+            assert_eq!(disposal(Some(false), None, 0, unloading), Wait);
+            assert_eq!(disposal(Some(false), two, 0, unloading), Restore);
+            assert_eq!(disposal(None, None, 0, unloading), Wait);
+        }
+        assert_eq!(disposal(None, two, 0, false), Wait);
+        assert_eq!(disposal(None, two, 0, true), Restore);
+        assert_eq!(disposal(Some(true), None, 0, false), Hide);
+        assert_eq!(disposal(Some(true), Some(Duration::ZERO), 0, false), Wait);
+    }
+
+
 
     /// How far off (m) the shown place is, for a car on `path` (seconds to
     /// x, y) whose states take `delay` to arrive: carried straight on, and

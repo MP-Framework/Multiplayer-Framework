@@ -147,7 +147,7 @@ pub fn rejoin(m: &Mod) {
 
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
-    puppets::clear(m);
+    puppets::purge_streamed(m);
     objects::clear(m);
     crate::damage::clear();
     npcs::clear();

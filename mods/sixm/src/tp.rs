@@ -101,7 +101,7 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
     freeze(m, entity, true);
     // Puppets go before the ground under them does; they are made again after.
     if stage == Stage::Leaving {
-        crate::puppets::clear(m);
+        crate::puppets::purge_streamed(m);
     }
     *held() = Some(Held { entity, to, stage, since: Instant::now() });
     m.log(&format!("tp: to {what} at {to}, {:.0} m away", from.distance(to)));

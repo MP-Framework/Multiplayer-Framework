@@ -138,6 +138,7 @@ fn main(m: Mod) {
     crashfix::apply(&m);
     let ticker = m.clone();
     m.on_tick(move || {
+        puppets::collect_retired(&ticker);
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
         timed(&ticker, "tp", || tp::tick(&ticker));
@@ -172,9 +173,12 @@ fn main(m: Mod) {
         menu::hide(&unloader);
         net::away(&unloader);
         net::disconnect_and_clear(&unloader);
+        puppets::finish_unload(&unloader);
         let all: Vec<Spawned> = state().spawned.drain(..).collect();
         for s in all {
-            world::delete(&unloader, s.guid, s.kind == Kind::Vehicle);
+            if s.kind != Kind::Vehicle || puppets::car_is_clear(&unloader, s.guid) {
+                world::delete(&unloader, s.guid, s.kind == Kind::Vehicle);
+            }
         }
     });
     net::rejoin(&m);
