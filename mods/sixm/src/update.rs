@@ -1,8 +1,10 @@
-//! Updates itself: at load and every ten minutes, a thread asks the latest
+//! Updates itself: at load and roughly every minute, a thread asks the latest
 //! release for a newer `sixm.dll` signed with the release key. It is put over
 //! the one in the mods' folder (which is loaded from a copy), and larp loads
-//! it as it does any changed mod. In a server, one found after the load waits
-//! for `update now` (or leaving), so a reload never cuts into play.
+//! it as it does any changed mod. Every automatic install waits while connected.
+//! F8: `update check` checks without applying during play; `update now` explicitly
+//! applies an already verified, staged build. `LARP_SIXM_UPDATE_EVERY` overrides
+//! the normal 45?75 second interval; errors and rate limits lengthen it.
 //! `no-update.txt` in the mod's data folder turns it off.
 
 use std::path::PathBuf;
@@ -11,112 +13,198 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::Mod;
-use larp_net::update::{FROM, fetch};
+use larp_net::update::{Checked, FROM, Failure, Validator, check};
+#[path = "update_policy.rs"]
+mod policy;
 
 /// This build. Raised for every release: only a higher one replaces it.
 pub const BUILD: u32 = 35;
 /// The release key's public half.
 const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 
-type Found = Result<Option<(u32, Vec<u8>)>, String>;
-
-const EVERY: Duration = Duration::from_secs(600);
-
+type Found = Result<Checked, Failure>;
 struct State {
     check: Option<JoinHandle<Found>>,
-    /// When the last check began, and whether it was the load's.
-    at: Option<Instant>,
-    at_load: bool,
-    /// A newer build waiting for the player.
+    finished: Option<Instant>,
+    interval: Duration,
+    failures: u32,
+    manual: bool,
+    validator: Option<Validator>,
     waiting: Option<(u32, Vec<u8>)>,
     said: String,
 }
-
-static STATE: Mutex<State> = Mutex::new(State { check: None, at: None, at_load: true, waiting: None, said: String::new() });
-
+static STATE: Mutex<State> = Mutex::new(State {
+    check: None,
+    finished: None,
+    interval: Duration::ZERO,
+    failures: 0,
+    manual: false,
+    validator: None,
+    waiting: None,
+    said: String::new(),
+});
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
-
 fn say(m: &Mod, text: String) {
     m.log(&format!("update: {text}"));
     state().said = text;
 }
-
-/// Where updates come from: the release, or what `LARP_SIXM_UPDATE` names
-/// (for tests; the signature is checked all the same).
 fn from() -> String {
     std::env::var("LARP_SIXM_UPDATE").unwrap_or_else(|_| FROM.to_owned())
 }
-
-/// This mod's file in the mods' folder.
 fn file() -> Option<PathBuf> {
-    let file = PathBuf::from(std::env::var_os("LARP_MODS")?).join("sixm.dll");
-    file.is_file().then_some(file)
+    let p = PathBuf::from(std::env::var_os("LARP_MODS")?).join("sixm.dll");
+    p.is_file().then_some(p)
 }
-
 fn off(m: &Mod) -> bool {
     m.data_dir().join("no-update.txt").exists()
 }
-
-fn every() -> Duration {
-    // Shorter for tests.
-    std::env::var("LARP_SIXM_UPDATE_EVERY").ok().and_then(|s| s.parse().ok()).map_or(EVERY, Duration::from_secs)
+fn interval() -> Option<u64> {
+    std::env::var("LARP_SIXM_UPDATE_EVERY").ok()?.parse().ok()
 }
-
-fn ask(s: &mut State) {
+fn roll() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+}
+fn ask(s: &mut State, manual: bool) -> String {
+    if s.check.is_some() {
+        s.manual |= manual;
+        return "a check is already running".into();
+    }
     let from = from();
-    s.at = Some(Instant::now());
-    s.check = Some(std::thread::spawn(move || fetch(&from, KEY, BUILD)));
+    let have = s.waiting.as_ref().map_or(BUILD, |(b, _)| BUILD.max(*b));
+    let prior = s.validator.clone();
+    match std::thread::Builder::new()
+        .name("sixm-update".into())
+        .spawn(move || check(&from, KEY, have, prior.as_ref()))
+    {
+        Ok(t) => {
+            s.check = Some(t);
+            s.manual = manual;
+            s.said = "checking the release manifest".into();
+            s.said.clone()
+        }
+        Err(_) => {
+            s.finished = Some(Instant::now());
+            s.failures = s.failures.saturating_add(1);
+            s.interval = policy::delay(interval(), roll(), s.failures, Duration::ZERO);
+            s.said = "could not start update check".into();
+            s.said.clone()
+        }
+    }
 }
-
-/// Asks for a newer build.
 pub fn start(m: &Mod) {
     std::sync::LazyLock::force(&LOADED);
     if off(m) {
         return say(m, "updates are off (no-update.txt)".into());
     }
-    ask(&mut state());
+    ask(&mut state(), false);
 }
-
-/// Every tick: takes a finished check's answer, installs what may be, and
-/// asks again when it is time. `playing`: in a server now.
 pub fn tick(m: &Mod, playing: bool) {
-    let (done, at_load) = {
+    let done = {
         let mut s = state();
         if s.check.as_ref().is_some_and(JoinHandle::is_finished) {
-            // The thread has ended before anything gets this DLL unloaded.
-            let at_load = std::mem::replace(&mut s.at_load, false);
-            (s.check.take().map(|t| t.join().unwrap_or_else(|_| Err("the check stopped".into()))), at_load)
+            let t = s.check.take().unwrap();
+            let manual = std::mem::take(&mut s.manual);
+            Some((
+                t.join().unwrap_or_else(|_| {
+                    Err(Failure {
+                        message: "check stopped".into(),
+                        retry: Duration::ZERO,
+                    })
+                }),
+                manual,
+            ))
         } else {
-            if s.check.is_none() && s.at.is_some_and(|at| at.elapsed() >= every()) && !off(m) {
-                ask(&mut s);
-            }
-            (None, false)
+            None
         }
     };
-    match done {
-        Some(Ok(Some((build, dll)))) => {
-            if (at_load || !playing) && quiet(m) {
-                return apply(m, build, &dll);
-            }
-            if at_load || !playing {
-                // Loading or starting up: the swap waits (see `quiet`).
-                state().waiting = Some((build, dll));
-                return;
-            }
-            let new = state().waiting.as_ref().is_none_or(|(had, _)| *had != build);
-            state().waiting = Some((build, dll));
-            if new {
-                say(m, format!("build {build} is ready: `update now` in the F8 console loads it"));
-                m.notify("sixm update ready: press F8 and type  update now", 10000);
-            }
+    if let Some((result, manual)) = done {
+        let disabled = off(m);
+        let mut s = state();
+        s.finished = Some(Instant::now());
+        if disabled {
+            s.waiting = None;
+            s.validator = None;
+            s.failures = 0;
+            s.interval = policy::delay(interval(), roll(), 0, Duration::ZERO);
+            s.said = "updates are off (no-update.txt)".into();
+            return;
         }
-        Some(Ok(None)) => say(m, format!("build {BUILD} is the newest")),
-        Some(Err(e)) => say(m, format!("not checked: {e}")),
-        // Left the server with one waiting.
-        None if !playing && state().waiting.is_some() && quiet(m) => now(m),
-        None => {}
+        let (mut note, notify) = match result {
+            Ok(got) => {
+                s.failures = 0;
+                s.interval = policy::delay(interval(), roll(), 0, Duration::ZERO);
+                s.validator = got.validator;
+                let mut new = false;
+                if let Some((b, dll)) = got.asset
+                    && b > BUILD
+                    && s.waiting.as_ref().is_none_or(|(had, _)| b > *had)
+                {
+                    s.waiting = Some((b, dll));
+                    new = true
+                }
+                (
+                    s.waiting.as_ref().map_or_else(
+                        || format!("no newer build advertised (running {BUILD})"),
+                        |(b, _)| format!("build {b} ready; F8: update now to load it"),
+                    ),
+                    new || manual,
+                )
+            }
+            Err(e) => {
+                s.failures = s.failures.saturating_add(1);
+                s.interval = policy::delay(interval(), roll(), s.failures, e.retry);
+                (
+                    format!(
+                        "not checked: {}; retry in {}s",
+                        e.message,
+                        s.interval.as_secs()
+                    ),
+                    manual,
+                )
+            }
+        };
+        if let Some((b, _)) = s.waiting.as_ref()
+            && !note.contains("ready")
+        {
+            note.push_str(&format!("; build {b} remains ready"));
+        }
+        let changed = s.said != note;
+        s.said = note.clone();
+        drop(s);
+        if changed || manual {
+            m.log(&format!("update: {note}"));
+        }
+        if notify {
+            m.notify(&note, 8000);
+        }
+    }
+    // Never auto-swap while connected, including a check started before joining.
+    let (ready, due) = {
+        let s = state();
+        (
+            policy::auto_install(s.waiting.is_some(), s.check.is_some(), playing),
+            s.check.is_none() && s.finished.is_some_and(|t| t.elapsed() >= s.interval),
+        )
+    };
+    if ready && quiet(m) {
+        now(m);
+        return;
+    }
+    if due {
+        let mut s = state();
+        if off(m) {
+            s.waiting = None;
+            s.validator = None;
+            s.finished = Some(Instant::now());
+            s.interval = policy::delay(interval(), roll(), 0, Duration::ZERO);
+            return;
+        }
+        ask(&mut s, false);
     }
 }
 
@@ -135,7 +223,10 @@ fn quiet(m: &Mod) -> bool {
 fn apply(m: &Mod, build: u32, dll: &[u8]) {
     match install(dll) {
         Ok(()) => {
-            say(m, format!("build {build} installed over {BUILD}; loading it"));
+            say(
+                m,
+                format!("build {build} installed over {BUILD}; loading it"),
+            );
             m.notify(&format!("sixm updated to build {build}"), 6000);
         }
         Err(e) => say(m, format!("build {build} not installed: {e}")),
@@ -144,9 +235,17 @@ fn apply(m: &Mod, build: u32, dll: &[u8]) {
 
 /// Installs the build waiting, if one is and no check is running.
 pub fn now(m: &Mod) {
+    if off(m) {
+        state().waiting = None;
+        return say(m, "updates are off (no-update.txt)".into());
+    }
     let waiting = {
         let mut s = state();
-        if s.check.is_some() { None } else { s.waiting.take() }
+        if s.check.is_some() {
+            None
+        } else {
+            s.waiting.take()
+        }
     };
     if let Some((build, dll)) = waiting {
         apply(m, build, &dll);
@@ -170,10 +269,36 @@ fn install(dll: &[u8]) -> Result<(), String> {
     std::fs::rename(&new, &file).map_err(|e| e.to_string())
 }
 
-/// `update` and `update now`.
+/// Query status, explicitly check now, or apply an already verified update.
 pub fn command(m: &Mod, arg: Option<&str>) -> String {
-    if arg == Some("now") {
-        now(m);
+    match arg {
+        Some("now") => {
+            now(m);
+        }
+        Some("check") => {
+            let disabled = off(m);
+            let mut s = state();
+            return match policy::manual(
+                disabled,
+                s.check.is_some(),
+                s.finished.map(|t| t.elapsed()),
+                s.failures,
+                s.interval,
+            ) {
+                policy::Manual::Disabled => "updates are off (no-update.txt)".into(),
+                policy::Manual::InFlight => {
+                    s.manual = true;
+                    "update check already running; result will be shown".into()
+                }
+                policy::Manual::Wait(t) => format!(
+                    "checked recently; next manual check in {}s: {}",
+                    t.as_secs().saturating_add(1),
+                    s.said
+                ),
+                policy::Manual::Start => ask(&mut s, true),
+            };
+        }
+        _ => {}
     }
     format!("sixm build {BUILD}: {}", state().said)
 }
