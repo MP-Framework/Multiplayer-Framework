@@ -733,12 +733,13 @@ pub fn no_ambient_this_frame(m: &Mod) {
     m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
 }
 
+#[path = "ped_task_gate.rs"]
+mod ped_task_gate;
+
 /// Whether `ped` can be given a task now: there, alive, on its feet (not
 /// ragdolling, falling or getting up). A task given otherwise is refused by
 /// the title, and its task helper then faults reading the ped back
 /// (title+0x13B42CF; larp lets that fault pass a few times a run).
-#[path = "ped_task_gate.rs"]
-mod ped_task_gate;
 pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
     use ped_task_gate::Condition::*;
     ped_task_gate::ready(|condition| match condition {
