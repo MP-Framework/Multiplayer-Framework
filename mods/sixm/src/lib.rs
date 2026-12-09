@@ -17,7 +17,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
+use larp_mod_api::{Guid, Mod, Vector3, game};
 
 mod browse;
 mod combat;
@@ -28,6 +28,7 @@ mod recorder;
 mod crashfix;
 mod code_patch;
 mod native_guards;
+mod native_task_order;
 mod damage;
 mod drive;
 mod console;
@@ -53,7 +54,15 @@ mod update;
 mod spawn_trace;
 mod world;
 
-larp_mod!("sixm", main);
+#[unsafe(no_mangle)]
+pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
+    let api = native_task_order::wrap(api);
+    if let Some(m) = Mod::new(api, "sixm") {
+        main(m);
+    } else {
+        (api.log)(c"sixm".as_ptr(), c"larp is older than this mod's larp-mod-api; not started".as_ptr());
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -141,6 +150,7 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
 }
 
 fn main(m: Mod) {
+    if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     let ticker = m.clone();
     m.on_tick(move || {

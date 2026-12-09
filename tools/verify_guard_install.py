@@ -58,7 +58,10 @@ with tempfile.TemporaryDirectory(prefix='sixm-guard-host-') as temp:
     class Api(ctypes.Structure):
         _fields_ = [('size', ctypes.c_uint32), ('version', ctypes.c_uint32)] + [(n, ctypes.c_void_p) for n in names[2:]]
     api = Api(ctypes.sizeof(Api), 4, *[ctypes.cast(cb, ctypes.c_void_p).value for cb in callbacks])
+    original_invoke = api.invoke
     ctypes.CFUNCTYPE(None, ctypes.POINTER(Api))(entry)(ctypes.byref(api))
+    assert api.invoke == original_invoke, 'the host-owned API table was changed'
+    assert 'native task order: native lock -> task registry -> entity' in lines
     for line in lines:
         print(line)
     expected = {
