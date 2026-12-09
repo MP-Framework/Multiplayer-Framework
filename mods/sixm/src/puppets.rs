@@ -107,6 +107,43 @@ const SHOWN: f32 = 450.0;
 const LEAD_MOST: Duration = Duration::from_millis(300);
 /// Farther off than this (m) a puppet on foot is put in place.
 const SNAP_ON_FOOT: f32 = 6.0;
+const PLAYER_FLOOR_MAX_XY: f32 = 1.0;
+const PLAYER_FLOOR_MAX_Z: f32 = 2.5;
+const PLAYER_FLOOR_RETRY: Duration = Duration::from_secs(2);
+
+fn player_airborne(flags: u16, vertical_speed: f32) -> bool {
+    !vertical_speed.is_finite() || vertical_speed.abs() > 0.8
+        || flags & (flags::JUMPING | flags::RAGDOLL) != 0
+}
+
+fn player_floor_candidate(xy: f32, dz: f32, grounded: bool, stable: bool) -> bool {
+    grounded && stable && xy <= PLAYER_FLOOR_MAX_XY
+        && (0.4..=PLAYER_FLOOR_MAX_Z).contains(&dz)
+}
+
+fn player_vertical_snap_delay(xy: f32, dz: f32, grounded: bool, stable: bool) -> Option<Duration> {
+    if dz.abs() <= 0.75 {
+        Some(Duration::ZERO)
+    } else if !grounded || !stable {
+        None
+    } else if dz > PLAYER_FLOOR_MAX_Z && xy <= PLAYER_FLOOR_MAX_XY {
+        // A large error at the same XY can be an elevator, bridge or other
+        // stacked surface. Give receiver collision time to settle first.
+        Some(Duration::from_millis(1500))
+    } else if dz > 0.75 {
+        Some(Duration::from_millis(350))
+    } else {
+        Some(Duration::ZERO)
+    }
+}
+
+fn player_floor_retry_ready(last: Option<(Instant, Vector3)>, now: Instant, target: Vector3) -> bool {
+    last.is_none_or(|(at, last_target)| {
+        now.saturating_duration_since(at) >= PLAYER_FLOOR_RETRY
+            && ((target.z - last_target.z).abs() >= 0.75
+                || (target.x - last_target.x).hypot(target.y - last_target.y) >= 1.5)
+    })
+}
 const SNAP_IN_VEHICLE: f32 = 12.0;
 /// ...plus this much for each m/s of the car's speed: a fast car's state is farther off without anything wrong (MTA's warp distance grows with speed the same way).
 const SNAP_PER_SPEED: f32 = 0.25;
@@ -328,6 +365,8 @@ struct Puppet {
     /// On foot: the target's last height, and since when the ped has sat below it.
     prev_target_z: Option<f32>,
     sunk_since: Option<Instant>,
+    player_floor_attempt: Option<(Instant, Vector3)>,
+    player_hard_floor_since: Option<Instant>,
     /// The last round trip to this player, for what is reported.
     last_rtt_ms: f32,
     still_since: Option<Instant>,
@@ -405,7 +444,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, ped_missing_since: None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, ped_missing_since: None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -1254,8 +1293,17 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
 fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], player: u32, entity: EntityRef, pending_host: bool) {
     let target = v3(s.pos);
     let in_vehicle = s.flags & flags::IN_VEHICLE != 0 && s.vehicle != 0;
+    let player_replica = matches!(entity, EntityRef::Player(_));
+    if player_replica && !in_vehicle && matches!(p.ped, Slot::None | Slot::Asked { .. })
+        && player_airborne(s.flags, s.velocity[2])
+    {
+        p.doing = "waiting for player landing";
+        return;
+    }
     if p.ped.guid().is_none() {
         p.weapon = 0;
+        p.player_floor_attempt = None;
+        p.player_hard_floor_since = None;
     }
     if let (EntityRef::Player(_), Slot::Have { guid, model: had }) = (entity, p.ped) {
         match player_ped_presence(&mut p.ped_missing_since, Instant::now(), world::existence(m, guid)) {
@@ -1467,7 +1515,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.doing = "placed";
         return;
     }
-    steer_on_foot(m, p, ped, s);
+    steer_on_foot(m, p, ped, s, player_replica);
 }
 
 /// Whether other games' people walk by go-to tasks (`mod sixm npctasks off`
@@ -1487,7 +1535,7 @@ pub fn set_npc_tasks(on: bool) -> String {
     format!("NPC clones walk by tasks: {on}")
 }
 
-fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
+fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_replica: bool) {
     let Some(at) = game::coords(m, ped) else { return };
     let target = v3(s.pos);
     let error = at.distance(target);
@@ -1495,16 +1543,39 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     // How far off is too far grows with the speed: a runner's state is farther
     // off without anything wrong (MTA's warp distance does the same).
     let snap = SNAP_ON_FOOT + s.speed;
-    // A ped that sits lower than its player with the player not climbing is
-    // sunk into the ground (MTA's under-floor fix): put up to their height
-    // once that has lasted a third of a second.
     let sunk = target.z - at.z;
-    let climbing = p.prev_target_z.is_some_and(|z| (z - target.z).abs() > 0.01);
+    let flat_error = (target.x - at.x).hypot(target.y - at.y);
+    let climb_delta = p.prev_target_z.map(|z| (z - target.z).abs());
     p.prev_target_z = Some(target.z);
-    if sunk > 0.4 && sunk < 10.0 && !climbing && s.flags & flags::RAGDOLL == 0 {
-        let since = *p.sunk_since.get_or_insert_with(Instant::now);
-        if since.elapsed() > Duration::from_millis(350) {
-            world::set_coords(m, ped, Vector3::new(at.x, at.y, target.z));
+    let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
+    let down = s.flags & flags::RAGDOLL != 0;
+    let jumping = p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD);
+    let grounded = !player_airborne(s.flags, s.velocity[2]) && !jumping && !reacting;
+    let stable = climb_delta.is_some_and(|delta| delta <= 0.05);
+    if error <= snap || sunk <= 0.75 || !grounded || !stable {
+        p.player_hard_floor_since = None;
+    }
+    let floor_candidate = if player_replica {
+        player_floor_candidate(flat_error, sunk, grounded, stable)
+    } else {
+        sunk > 0.4 && sunk < 10.0 && climb_delta.is_none_or(|d| d <= 0.01) && !down
+    };
+    if floor_candidate {
+        let now = Instant::now();
+        let since = *p.sunk_since.get_or_insert(now);
+        let retry_ready = !player_replica || player_floor_retry_ready(p.player_floor_attempt, now, target);
+        if retry_ready && now.saturating_duration_since(since) > Duration::from_millis(350)
+            && (!player_replica || larp_mod_api::script::entity::has_collision_loaded_around_entity(m, ped) == Some(true))
+        {
+            // Use the same XYZ as the authoritative player so we don't borrow
+            // the height of a different surface while staying at our XY.
+            let to = if player_replica { target } else { Vector3::new(at.x, at.y, target.z) };
+            if player_replica {
+                p.player_floor_attempt = Some((now, target));
+            }
+            if world::set_coords(m, ped, to).is_some() && player_replica {
+                p.doing = "corrected player floor";
+            }
             p.sunk_since = None;
             p.tasked = None;
             return;
@@ -1512,8 +1583,6 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     } else {
         p.sunk_since = None;
     }
-    let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
-    let down = s.flags & flags::RAGDOLL != 0;
     if (reacting || down) && error <= snap * if down { 2.0 } else { 1.0 } {
         // Its own reaction to what we did plays (or its player is down):
         // steering now would stand it up mid-fall.
@@ -1527,13 +1596,34 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
         p.tasked = None;
         return;
     }
-    if p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD) && error <= snap {
+    if jumping && error <= snap {
         // In the air: a go-to now would cut the jump short. Re-task on landing.
         p.doing = "jumping";
         p.tasked = None;
         return;
     }
     if error > snap {
+        if player_replica {
+            let Some(wait) = player_vertical_snap_delay(flat_error, sunk, grounded, stable) else {
+                p.doing = "waiting for player floor";
+                p.tasked = None;
+                return;
+            };
+            if sunk > 0.75 {
+                let now = Instant::now();
+                let since = *p.player_hard_floor_since.get_or_insert(now);
+                if now.saturating_duration_since(since) < wait
+                    || !player_floor_retry_ready(p.player_floor_attempt, now, target)
+                    || larp_mod_api::script::entity::has_collision_loaded_around_entity(m, ped) != Some(true)
+                {
+                    p.doing = "waiting for player collision";
+                    p.tasked = None;
+                    return;
+                }
+                p.player_hard_floor_since = None;
+                p.player_floor_attempt = Some((now, target));
+            }
+        }
         p.snaps += 1;
         world::set_coords(m, ped, target);
         world::set_heading(m, ped, s.heading);
@@ -2001,6 +2091,38 @@ mod tests {
         assert_eq!(player_freshness(false, PLAYER_STALE_RETIRE), PlayerFreshness::Hold);
         assert_eq!(player_freshness(false, PLAYER_STALE_RETIRE + Duration::from_millis(1)), PlayerFreshness::Retire);
         assert_eq!(player_freshness(true, Duration::ZERO), PlayerFreshness::Retire);
+    }
+
+    #[test]
+    fn player_floor_repairs_require_grounded_stable_nearby_sender() {
+        assert!(player_floor_candidate(0.5, 0.8, true, true));
+        assert!(!player_floor_candidate(1.5, 0.8, true, true));
+        assert!(!player_floor_candidate(0.5, 5.0, true, true));
+        assert!(!player_floor_candidate(0.5, 0.8, false, true));
+        assert!(!player_floor_candidate(0.5, 0.8, true, false));
+        assert!(player_airborne(flags::JUMPING, 0.0));
+        assert!(player_airborne(flags::RAGDOLL, 0.0));
+        assert!(player_airborne(0, -2.0));
+        assert!(player_airborne(0, f32::NAN));
+        assert!(!player_airborne(flags::WALKING, 0.3));
+    }
+
+    #[test]
+    fn player_position_snap_respects_jumps_and_stacked_surfaces() {
+        assert_eq!(player_vertical_snap_delay(0.5, 7.0, true, true), Some(Duration::from_millis(1500)));
+        assert_eq!(player_vertical_snap_delay(5.0, 3.0, false, true), None);
+        assert_eq!(player_vertical_snap_delay(5.0, 3.0, true, false), None);
+        assert_eq!(player_vertical_snap_delay(8.0, 0.3, false, false), Some(Duration::ZERO));
+        assert_eq!(player_vertical_snap_delay(8.0, 3.0, true, true), Some(Duration::from_millis(350)));
+        let now = Instant::now();
+        let target = Vector3::new(10.0, 20.0, 7.0);
+        let old = Some((now, target));
+        let moved = Vector3::new(11.6, 20.0, 7.0);
+        let changed_level = Vector3::new(10.0, 20.0, 8.0);
+        assert!(!player_floor_retry_ready(old, now + Duration::from_millis(350), moved));
+        assert!(!player_floor_retry_ready(old, now + PLAYER_FLOOR_RETRY * 10, target));
+        assert!(player_floor_retry_ready(old, now + PLAYER_FLOOR_RETRY, moved));
+        assert!(player_floor_retry_ready(old, now + PLAYER_FLOOR_RETRY, changed_level));
     }
 
     #[test]
