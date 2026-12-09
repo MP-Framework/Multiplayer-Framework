@@ -1465,10 +1465,10 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
     };
     if s.flags & flags::AIMING != 0 && s.aim != [0.0; 3] {
         let aim = v3(s.aim);
-        let r = s.heading.to_radians();
         let lead = if pace > 0.0 { (s.speed * 0.75).max(1.5) } else { 0.0 };
         let up = if pace > 0.0 { 0.0 } else { world::STAND };
-        let to = Vector3::new(target.x - r.sin() * lead, target.y + r.cos() * lead, target.z + up);
+        let [dx, dy] = travel_lead(s.velocity, lead);
+        let to = Vector3::new(target.x + dx, target.y + dy, target.z + up);
         let due = p.aiming.is_none_or(|(at, was, was_pace)| {
             let moved = was.distance(aim) > AIM_MOVED || was_pace != pace || (pace > 0.0 && at.elapsed() >= RETASK);
             moved && at.elapsed() >= AIM_EVERY || at.elapsed() >= AIM_AGAIN || error > 1.5 && at.elapsed() >= RETASK / 2
@@ -1505,10 +1505,9 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
         p.doing = "placed (no go-to native)";
     };
     if pace > 0.0 {
-        // Aim past where it should be, along its heading, so it does not stop between tasks.
-        let r = s.heading.to_radians();
-        let lead = (s.speed * 0.75).max(1.5);
-        let aim = Vector3::new(target.x - r.sin() * lead, target.y + r.cos() * lead, target.z);
+        // Body heading is not direction of travel when strafing or backing up.
+        let [dx, dy] = travel_lead(s.velocity, (s.speed * 0.75).max(1.5));
+        let aim = Vector3::new(target.x + dx, target.y + dy, target.z);
         p.doing = if pace >= 3.0 { "sprinting" } else if pace >= 2.0 { "running" } else { "walking" };
         if due(p, pace, s.heading) {
             if world::go_to(m, ped, aim, pace).is_none() {
@@ -1526,14 +1525,21 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState) {
         }
     } else {
         p.doing = "standing";
+        // Cancel the previous walk once. A zero-distance go-to does not reliably
+        // turn an idle ped, and the sender may turn again without moving.
         if p.tasked.is_some_and(|(_, was, _)| was != 0.0) {
-            if world::go_to_facing(m, ped, target, 1.0, s.heading).is_none() {
-                return place(m, p);
-            }
-            p.tasked = Some((Instant::now(), 0.0, s.heading));
+            world::end_tasks(m, ped);
         }
+        if world::heading(m, ped).is_some_and(|h| idle_turn_needed(h, s.heading)) {
+            world::set_heading(m, ped, s.heading);
+        }
+        p.tasked = Some((Instant::now(), 0.0, s.heading));
     }
 }
+
+#[path = "puppet_facing.rs"]
+mod facing;
+use facing::{idle_turn_needed, travel_lead};
 
 /// Our player, on foot (not `driver`), within `radius` of `at`. Passers-by
 /// do not count: each game has its own, and a puppet car braking for one the
