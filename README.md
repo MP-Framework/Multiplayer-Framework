@@ -40,6 +40,16 @@ turning ordinary reports back on does not opt you in again. Hosts must install t
 playable but do not acknowledge the new report. The updated resource drops legacy free-text
 submissions rather than writing them into the server log.
 
+## Local spawn diagnostics
+
+SixM records when it dispatches a ped, clone, or vehicle creation call and when
+the call returns. On Windows the last two 64 KiB logs are under
+`%LOCALAPPDATA%\larp\logs` as `sixm-spawn.log` and `sixm-spawn-prev.log`.
+The logs carry categories, times, a local process and request number, the client
+build, and dispatch results. They contain no entity, model, player, or location
+data, and nothing from these files is uploaded. A returned call does not prove
+the asynchronous spawn completed; a missing return is only a lead.
+
 ## What is shared
 
 The game has no netcode of its own here, so sixm carries each thing across

@@ -34,8 +34,6 @@
 //! their hits passed on as impacts on the object.
 
 use std::collections::{BTreeMap, VecDeque};
-#[path = "spawn_trace.rs"]
-mod spawn_trace;
 #[path = "vehicle_binding.rs"]
 mod vehicle_binding;
 use vehicle_binding::Choice;
@@ -1109,11 +1107,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                 workload(0);
             }
             let asked = if vehicle {
-                // The native returns before the async creation is confirmed by discovery.
-                spawn_trace::observe(|| world::request_vehicle(m, model, at, heading), |id, phase| match phase {
-                    spawn_trace::Phase::Begin => m.log(&format!("spawn_call begin req={id}")),
-                    spawn_trace::Phase::Returned { call_ok, ms } => m.log(&format!("spawn_call return req={id} call_ok={} ms={ms}", u8::from(call_ok))),
-                })
+                world::request_vehicle(m, model, at, heading)
             } else {
                 let result=world::request_ped(m, model, at, heading);
                 ped_admission::returned(result);

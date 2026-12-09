@@ -108,13 +108,14 @@ pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bo
         .u64(0)
         .u64(0)
         .u64(ID_BOX);
-    m.call(n::CREATE_PED, &args).is_some()
+    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Ped, || m.call(n::CREATE_PED, &args).is_some())
 }
 
 /// `CLONE_PED(ped, register, p2, p3, 0, 0)`: a copy of `ped` (look and all)
 /// where it stands, asynchronously like CREATE_PED. Checked live.
 pub fn request_clone(m: &Mod, ped: Guid) -> bool {
-    m.call(n::CLONE_PED, &Args::new().guid(ped).int(0).int(1).int(1).u64(0).int(0)).is_some()
+    let args = Args::new().guid(ped).int(0).int(1).int(1).u64(0).int(0);
+    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Clone, || m.call(n::CLONE_PED, &args).is_some())
 }
 
 /// `GET_CLOSEST_PED(pos, radius, p3, p4, &out, p6, p7, p8, p9)`: whether a
@@ -198,7 +199,8 @@ pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -
         .f32(0x30, heading_degrees.to_radians())
         .u64(0x38, 0xffff_ffff_0001_0000);
     s.u64(0x68, ID_BOX);
-    m.call(n::CREATE_VEHICLE, &s.onto(Args::new())).is_some()
+    let args = s.onto(Args::new());
+    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Vehicle, || m.call(n::CREATE_VEHICLE, &args).is_some())
 }
 
 /// `SET_VEHICLE_ON_GROUND_PROPERLY(vehicle, false, 0, false)` (this build's

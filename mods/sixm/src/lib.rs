@@ -48,6 +48,7 @@ mod story;
 mod resources;
 mod tp;
 mod update;
+mod spawn_trace;
 mod world;
 
 larp_mod!("sixm", main);
