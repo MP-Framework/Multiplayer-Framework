@@ -31,7 +31,10 @@ const RULES: [&str; 3] = [
 ];
 
 pub fn basic_rules() -> String {
-    format!("SixM basic rules; also follow your server's rules.\n{}", RULES.join("\n"))
+    format!(
+        "SixM basic rules; also follow your server's rules.\n{}",
+        RULES.join("\n")
+    )
 }
 
 fn named_join(server: &Listed) -> bool {
@@ -40,7 +43,10 @@ fn named_join(server: &Listed) -> bool {
 
 pub(crate) fn unset_name(name: &str) -> bool {
     let name = name.trim();
-    name.is_empty() || ["player", "unnamed"].iter().any(|n| name.eq_ignore_ascii_case(n))
+    name.is_empty()
+        || ["player", "unnamed"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -48,7 +54,8 @@ fn valid_name(name: &str) -> bool {
     (3..=16).contains(&s.len())
         && s.first().is_some_and(u8::is_ascii_alphanumeric)
         && s.last().is_some_and(u8::is_ascii_alphanumeric)
-        && s.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
+        && s.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
         && !s.windows(2).any(|w| w == b"  ")
         && !unset_name(name)
 }
@@ -83,6 +90,7 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 #[derive(Default)]
 struct State {
     open: bool,
+    classic: bool,
     /// It has opened by itself, or must not (a server was joined first).
     offered: bool,
     /// The chosen server's key, so a new read keeps the choice.
@@ -102,7 +110,10 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+    f(STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(State::default))
 }
 
 pub fn is_open() -> bool {
@@ -115,7 +126,9 @@ pub fn wants_text() -> bool {
 
 pub fn typed(text: &str) {
     with(|s| {
-        if s.open && let Some(setup) = s.setup.as_mut() {
+        if s.open
+            && let Some(setup) = s.setup.as_mut()
+        {
             setup.type_in(text);
         }
     });
@@ -146,7 +159,12 @@ impl State {
     fn clear_for_name_setup(&mut self) {
         self.joining = None;
         self.refusal = None;
-        self.setup = Some(Setup { server: None, input: String::new(), cursor: 0, note: None });
+        self.setup = Some(Setup {
+            server: None,
+            input: String::new(),
+            cursor: 0,
+            note: None,
+        });
     }
 
     fn take_refusal(&mut self) -> Option<(Listed, String)> {
@@ -182,7 +200,10 @@ pub fn join_from_console(m: &Mod, server: &Listed) -> Option<String> {
     }
     with(|s| s.chosen = Some(server.key.clone()));
     choose(m, server);
-    Some(format!("{}: close the console to continue in the server browser.", server.listing.name))
+    Some(format!(
+        "{}: close the console to continue in the server browser.",
+        server.listing.name
+    ))
 }
 
 /// `menu [open|close|enter]` (`enter`: as Enter in the browser).
@@ -194,10 +215,19 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
                 Some(server) => {
                     choose(m, server);
                     let note = with(|s| s.note.as_ref().map(|n| n.0.clone()));
-                    format!("chose {}: {}", server.listing.name, note.unwrap_or_else(|| "joining".into()))
+                    format!(
+                        "chose {}: {}",
+                        server.listing.name,
+                        note.unwrap_or_else(|| "joining".into())
+                    )
                 }
                 None => "no server to choose".into(),
             };
+        }
+        Some("classic") => {
+            set_open_for_name(m, true);
+            classic(m);
+            return "classic server browser open".into();
         }
         Some("open") => true,
         Some("close") => false,
@@ -224,6 +254,9 @@ fn set_open_for_name(m: &Mod, open: bool) {
 
 fn set_open(m: &Mod, open: bool) {
     with(|s| {
+        if open && !s.open {
+            s.classic = false;
+        }
         s.open = open;
         s.offered = true;
         s.confirm = None;
@@ -236,6 +269,7 @@ fn set_open(m: &Mod, open: bool) {
         }
     });
     if !open {
+        crate::directory::hide();
         hide(m);
     }
 }
@@ -265,14 +299,219 @@ fn sorted(mut servers: Vec<Listed>, story: bool) -> Vec<Listed> {
     servers.sort_by(|a, b| {
         let old = |s: &Listed| s.listing.version != larp_net::proto::VERSION;
         let other = |s: &Listed| mode(&s.listing.name).0.is_some_and(|wants| wants != story);
-        old(a).cmp(&old(b)).then(other(a).cmp(&other(b))).then(b.listing.players.len().cmp(&a.listing.players.len())).then(a.listing.name.cmp(&b.listing.name))
+        old(a)
+            .cmp(&old(b))
+            .then(other(a).cmp(&other(b)))
+            .then(b.listing.players.len().cmp(&a.listing.players.len()))
+            .then(a.listing.name.cmp(&b.listing.name))
     });
     servers
 }
 
 fn cut(text: &str, most: usize) -> String {
-    let ascii: String = text.chars().map(|c| if c.is_ascii() && !c.is_ascii_control() { c } else { '?' }).collect();
-    if ascii.len() <= most { ascii } else { format!("{}..", &ascii[..most - 2]) }
+    let ascii: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    if ascii.len() <= most {
+        ascii
+    } else {
+        format!("{}..", &ascii[..most - 2])
+    }
+}
+
+const DIRECTORY_LIMIT: usize = 240;
+
+fn directory_id(s: &Listed) -> String {
+    let bytes = serde_json::to_vec(&(&s.key, &s.join, &s.listing.fingerprint, s.listing.version))
+        .unwrap_or_default();
+    larp_net::update::sha256_hex(&bytes)[..24].to_owned()
+}
+fn directory_text(s: &str, limit: usize) -> String {
+    // Bound the JSON-encoded size, not just the Unicode scalar count.
+    let mut used = 0;
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take_while(|c| {
+            used += c.len_utf8() + usize::from(matches!(c, '\\' | '"'));
+            used <= limit
+        })
+        .collect()
+}
+fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> serde_json::Value {
+    use serde_json::json;
+    let found: Vec<_> = servers.iter().take(DIRECTORY_LIMIT).map(|s| {
+        let (mode, name) = mode(&s.listing.name);
+        json!({
+            "id": directory_id(s),
+            "name": directory_text(name, 68),
+            "description": directory_text(&s.listing.description, 150),
+            "tags": s.listing.tags.iter().take(4).map(|v| directory_text(v, 19)).collect::<Vec<_>>(),
+            "mode": match mode { Some(true) => "story", Some(false) => "free", _ => "other" },
+            "players": s.listing.players.len(), "capacity": s.listing.max_players,
+            "compatible": s.listing.version == larp_net::proto::VERSION,
+        })
+    }).collect();
+    let (setup, note, joining, confirmed) = with(|s| {
+        (
+        s.setup.as_ref().map(|p| json!({
+            "name": p.input, "note": p.note,
+            "target": p.server.as_ref().map(|server| directory_text(mode(&server.listing.name).1, 68))
+        })),
+        s.note.as_ref().map(|(v,_)| v.clone()), s.joining.is_some(), s.confirm.clone(),
+    )
+    });
+    let confirm = confirmed.as_ref().and_then(|key| {
+        servers
+            .iter()
+            .take(DIRECTORY_LIMIT)
+            .find(|s| &s.key == key)
+            .map(directory_id)
+    });
+    json!({"type":"sixm-directory", "mode":if story::active(m) {"story"} else {"free"},
+         "servers":found, "reading":reading, "error":error, "note":note,
+         "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
+         "closeKey":keys::name(m, keys::Action::Menu)})
+}
+fn submit_name(m: &Mod, input: &str) {
+    let input = input.trim();
+    let Some(server) = with(|s| s.setup.as_ref().map(|e| e.server.clone())) else {
+        return;
+    };
+    let note = if !valid_name(input) {
+        Some("Enter a valid name (not Player or Unnamed).")
+    } else if let Err(e) = net::set_name(m, input) {
+        m.log(&format!("menu: could not save character name: {e}"));
+        Some("Could not save that name on this PC.")
+    } else {
+        if let Some(server) = server {
+            begin_join(m, &server);
+        } else {
+            with(|s| {
+                s.setup = None;
+                s.note = Some((
+                    "Name saved. Pick Free Roam or Story Mode.".into(),
+                    Tone::Good,
+                ));
+            });
+        }
+        return;
+    };
+    with(|s| {
+        if let Some(setup) = s.setup.as_mut() {
+            setup.note = note;
+        }
+    });
+}
+fn back(m: &Mod) {
+    let close = with(|s| s.setup.take().is_none_or(|p| p.server.is_none()));
+    if close {
+        set_open(m, false);
+    }
+}
+fn classic(m: &Mod) {
+    crate::directory::hide();
+    with(|s| s.classic = true);
+    hide(m);
+}
+fn browser_calls(m: &Mod, servers: &[Listed]) {
+    use serde_json::json;
+    for (route, token, data) in crate::directory::calls() {
+        if !is_open() || !crate::directory::ready() {
+            break;
+        }
+        let server = || {
+            data["id"]
+                .as_str()
+                .filter(|id| id.len() == 24)
+                .and_then(|id| {
+                    servers
+                        .iter()
+                        .take(DIRECTORY_LIMIT)
+                        .find(|s| directory_id(s) == id)
+                })
+        };
+        let result = match route.as_str() {
+            "close" => {
+                set_open(m, false);
+                Ok(())
+            }
+            "classic" => {
+                classic(m);
+                Ok(())
+            }
+            "back" => {
+                back(m);
+                Ok(())
+            }
+            "refresh" => {
+                browse::refresh(m);
+                with(|s| s.read = Some(Instant::now()));
+                Ok(())
+            }
+            "name" if wants_text() => {
+                if let Some(name) = data["name"].as_str().filter(|s| s.len() <= 32) {
+                    submit_name(m, name);
+                    Ok(())
+                } else {
+                    Err("Enter a valid character name.")
+                }
+            }
+            "join" if !wants_text() => {
+                if let Some(s) = server() {
+                    with(|st| st.chosen = Some(s.key.clone()));
+                    choose(m, s);
+                    Ok(())
+                } else {
+                    Err("That server is no longer listed. Try refreshing.")
+                }
+            }
+            "switch" if !wants_text() => {
+                if let Some(s) = server().filter(|s| with(|st| st.confirm.as_ref() == Some(&s.key)))
+                {
+                    switch(m, s);
+                    Ok(())
+                } else {
+                    Err("Select Join first to review the mode switch.")
+                }
+            }
+            _ => Err("This action is not available right now."),
+        };
+        crate::nui::reply(
+            crate::directory::OWNER,
+            token,
+            result.map(|_| json!({"ok":true})).map_err(str::to_owned),
+        );
+    }
+}
+fn directory_pad(m: &Mod, chord: bool) {
+    if m.pad_pressed(pad::B) {
+        back(m);
+        return;
+    }
+    let key = if m.pad_pressed(pad::A) {
+        "join"
+    } else if m.pad_pressed(pad::Y) {
+        "switch"
+    } else if m.pad_pressed(pad::X) {
+        "refresh"
+    } else if m.pad_pressed(pad::DOWN) {
+        "next"
+    } else if m.pad_pressed(pad::UP) && !chord {
+        "previous"
+    } else {
+        return;
+    };
+    let _ = crate::nui::send(
+        crate::directory::OWNER,
+        serde_json::json!({"type":"sixm-directory-pad","control":key}),
+    );
 }
 
 pub fn tick(m: &Mod) {
@@ -281,7 +520,10 @@ pub fn tick(m: &Mod) {
     if !with(|s| s.offered) {
         if connected || m.data_dir().join("no-browser.txt").exists() {
             with(|s| s.offered = true);
-        } else if m.seconds() > 5.0 && world::screen_faded_in(m) && larp_mod_api::game::player_ped(m).is_some() {
+        } else if m.seconds() > 5.0
+            && world::screen_faded_in(m)
+            && larp_mod_api::game::player_ped(m).is_some()
+        {
             set_open_for_name(m, true);
         }
     }
@@ -306,20 +548,27 @@ pub fn tick(m: &Mod) {
     if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
         let (_, name) = mode(&join.server.listing.name);
         if accepted {
-            m.notify(&format!("sixm: you are in {name}  ({}: servers)", keys::name(m, keys::Action::Menu)), 5000);
+            m.notify(
+                &format!(
+                    "sixm: you are in {name}  ({}: servers)",
+                    keys::name(m, keys::Action::Menu)
+                ),
+                5000,
+            );
             return set_open(m, false);
         }
         net::disconnect_and_clear(m);
         with(|s| s.note = Some((format!("Could not reach {}", cut(name, 30)), Tone::RED)));
         if named_join(&join.server) {
-            set_setup(m, Some(&join.server), Some("Could not reach the server. Try again."));
+            set_setup(
+                m,
+                Some(&join.server),
+                Some("Could not reach the server. Try again."),
+            );
         }
     }
     if console::is_open() {
         return hide(m);
-    }
-    if wants_text() {
-        return setup_tick(m);
     }
 
     let (servers, reading, error) = browse::now();
@@ -329,9 +578,38 @@ pub fn tick(m: &Mod) {
         with(|s| s.read = Some(Instant::now()));
     }
 
+    browser_calls(m, &servers);
+    if !is_open() {
+        return;
+    }
+    if !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists() {
+        match crate::directory::present(directory_model(m, &servers, reading, error.is_some())) {
+            crate::directory::Visible::Active => {
+                hide(m);
+                directory_pad(m, chord);
+                return;
+            }
+            crate::directory::Visible::Released => {
+                set_open(m, false);
+                return;
+            }
+            crate::directory::Visible::Failed(err) => {
+                m.log(&format!("menu: classic fallback: {err}"));
+                classic(m);
+            }
+            crate::directory::Visible::Waiting => {}
+        }
+    }
+    if wants_text() {
+        return setup_tick(m);
+    }
     // The keys.
     with(|s| {
-        if let Some(i) = s.chosen.as_ref().and_then(|k| servers.iter().position(|v| &v.key == k)) {
+        if let Some(i) = s
+            .chosen
+            .as_ref()
+            .and_then(|k| servers.iter().position(|v| &v.key == k))
+        {
             s.at = i;
         }
         s.at = s.at.min(servers.len().saturating_sub(1));
@@ -379,7 +657,12 @@ fn choose(m: &Mod, server: &Listed) {
         return;
     }
     if l.version != larp_net::proto::VERSION {
-        return with(|s| s.note = Some(("That server runs another version of sixm".into(), Tone::Warn)));
+        return with(|s| {
+            s.note = Some((
+                "That server runs another version of sixm".into(),
+                Tone::Warn,
+            ))
+        });
     }
     // A story entry needs a story game, and the other way round: the
     // mode only changes at the next start.
@@ -389,7 +672,10 @@ fn choose(m: &Mod, server: &Listed) {
         let to = if wants { "story mode" } else { "free roam" };
         return with(|s| {
             s.confirm = Some(server.key.clone());
-            s.note = Some((format!("Needs {to}. Press M (pad Y) to switch."), Tone::Warn));
+            s.note = Some((
+                format!("Needs {to}. Press M (pad Y) to switch."),
+                Tone::Warn,
+            ));
         });
     }
     if named_join(server) && !valid_name(&net::name(m)) {
@@ -402,7 +688,10 @@ fn choose(m: &Mod, server: &Listed) {
 fn begin_join(m: &Mod, server: &Listed) {
     match net::connect_pinned(m, &server.join, Some(&server.listing.fingerprint)) {
         Ok(_) => with(|s| {
-            s.joining = Some(Join { server: server.clone(), since: Instant::now() });
+            s.joining = Some(Join {
+                server: server.clone(),
+                since: Instant::now(),
+            });
             s.refusal = None;
             s.setup = None;
             s.note = None;
@@ -410,7 +699,11 @@ fn begin_join(m: &Mod, server: &Listed) {
         Err(e) => {
             with(|s| s.note = Some((cut(&e, 50), Tone::RED)));
             if named_join(server) {
-                set_setup(m, Some(server), Some("Could not start the join. Try again."));
+                set_setup(
+                    m,
+                    Some(server),
+                    Some("Could not start the join. Try again."),
+                );
             }
         }
     }
@@ -418,10 +711,19 @@ fn begin_join(m: &Mod, server: &Listed) {
 
 fn set_setup(m: &Mod, server: Option<&Listed>, note: Option<&'static str>) {
     let saved = net::name(m);
-    let input = if valid_name(&saved) { saved } else { String::new() };
+    let input = if valid_name(&saved) {
+        saved
+    } else {
+        String::new()
+    };
     with(|s| {
         s.note = None;
-        s.setup = Some(Setup { server: server.cloned(), cursor: input.len(), input, note });
+        s.setup = Some(Setup {
+            server: server.cloned(),
+            cursor: input.len(),
+            input,
+            note,
+        });
     });
 }
 
@@ -445,7 +747,11 @@ fn setup_tick(m: &Mod) {
         });
     }
     if m.key_pressed(vk::ENTER) || m.pad_pressed(pad::A) {
-        if let Some((server, input)) = with(|s| s.setup.as_ref().map(|e| (e.server.clone(), e.input.trim().to_owned()))) {
+        if let Some((server, input)) = with(|s| {
+            s.setup
+                .as_ref()
+                .map(|e| (e.server.clone(), e.input.trim().to_owned()))
+        }) {
             let note = if !valid_name(&input) {
                 Some("Enter a valid name (not Player or Unnamed).")
             } else if let Err(e) = net::set_name(m, &input) {
@@ -457,7 +763,10 @@ fn setup_tick(m: &Mod) {
                 } else {
                     with(|s| {
                         s.setup = None;
-                        s.note = Some(("Name saved. Pick Free Roam or Story Mode.".into(), Tone::Good));
+                        s.note = Some((
+                            "Name saved. Pick Free Roam or Story Mode.".into(),
+                            Tone::Good,
+                        ));
                     });
                 }
                 return;
@@ -469,13 +778,44 @@ fn setup_tick(m: &Mod) {
             });
         }
     }
-    let Some((entry, input, cursor, note)) = with(|s| s.setup.as_ref().map(|e| {
-        (e.server.as_ref().map(|v| v.listing.name.clone()), e.input.clone(), e.cursor, e.note)
-    })) else { return };
+    let Some((entry, input, cursor, note)) = with(|s| {
+        s.setup.as_ref().map(|e| {
+            (
+                e.server.as_ref().map(|v| v.listing.name.clone()),
+                e.input.clone(),
+                e.cursor,
+                e.note,
+            )
+        })
+    }) else {
+        return;
+    };
     let mut p = Panel::new(COLUMNS);
-    p.row(Band::Title, [(1, "SIXM   /   MULTIPLAYER".into(), Tone::Heading)]);
-    p.row(Band::Meter { fill: 1.0, colour: (255, 105, 180), thick: 3 }, []);
-    p.row(Band::Head, [(1, if entry.is_some() { "CHOOSE A NAME" } else { "WELCOME TO SIXM" }.into(), PINK)]);
+    p.row(
+        Band::Title,
+        [(1, "SIXM   /   MULTIPLAYER".into(), Tone::Heading)],
+    );
+    p.row(
+        Band::Meter {
+            fill: 1.0,
+            colour: (255, 105, 180),
+            thick: 3,
+        },
+        [],
+    );
+    p.row(
+        Band::Head,
+        [(
+            1,
+            if entry.is_some() {
+                "CHOOSE A NAME"
+            } else {
+                "WELCOME TO SIXM"
+            }
+            .into(),
+            PINK,
+        )],
+    );
     if let Some(entry) = &entry {
         p.text(cut(entry, 50), Tone::Value);
     } else {
@@ -484,7 +824,10 @@ fn setup_tick(m: &Mod) {
     p.rule();
     p.row(Band::Plain, [(1, "01   CHARACTER NAME".into(), PINK)]);
     let field = format!("{}|{}", &input[..cursor], &input[cursor..]);
-    p.row(Band::Selected, [(2, format!("[ {field:<17} ]"), Tone::Heading)]);
+    p.row(
+        Band::Selected,
+        [(2, format!("[ {field:<17} ]"), Tone::Heading)],
+    );
     p.text(NAME_HINT, Tone::Dim);
     p.text(NAME_INVALID, Tone::Dim);
     if let Some(note) = note {
@@ -503,9 +846,15 @@ fn setup_tick(m: &Mod) {
     p.text("/w <name or #id> <message>    /r <reply>", Tone::Text);
     p.rule();
     if entry.is_some() {
-        p.text("ENTER / A  Check name and join    ESC / B  Back", Tone::Good);
+        p.text(
+            "ENTER / A  Check name and join    ESC / B  Back",
+            Tone::Good,
+        );
     } else {
-        p.text("ENTER / A  Save and continue      ESC / B  Close", Tone::Good);
+        p.text(
+            "ENTER / A  Save and continue      ESC / B  Close",
+            Tone::Good,
+        );
     }
     if m.show_panel(Surface::Menu, &p) {
         with(|s| s.shown = true);
@@ -514,7 +863,9 @@ fn setup_tick(m: &Mod) {
 
 /// Makes the next start the mode `server`'s entry is for.
 fn switch(m: &Mod, server: &Listed) {
-    let Some(wants) = mode(&server.listing.name).0 else { return };
+    let Some(wants) = mode(&server.listing.name).0 else {
+        return;
+    };
     let to = if wants { "story mode" } else { "free roam" };
     let note = match story::command(m, Some(if wants { "on" } else { "off" })) {
         Ok(done) => {
@@ -534,15 +885,30 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
     let mut p = Panel::new(COLUMNS);
     let online: usize = servers.iter().map(|s| s.listing.players.len()).sum();
     let count = format!("{} servers  {online} playing", servers.len());
-    p.row(Band::Title, [(1, "SIXM  SERVER BROWSER".into(), Tone::Heading), (COLUMNS - 1 - count.len() as u16, count, PINK)]);
-    p.row(Band::Meter { fill: 1.0, colour: (255, 105, 180), thick: 3 }, []);
+    p.row(
+        Band::Title,
+        [
+            (1, "SIXM  SERVER BROWSER".into(), Tone::Heading),
+            (COLUMNS - 1 - count.len() as u16, count, PINK),
+        ],
+    );
+    p.row(
+        Band::Meter {
+            fill: 1.0,
+            colour: (255, 105, 180),
+            thick: 3,
+        },
+        [],
+    );
     if servers.is_empty() {
         let text = match &error {
             Some(e) => cut(&format!("The list can't be read: {e}"), 50),
             None if reading => "Looking for servers...".into(),
             None => "No servers are online right now.".into(),
         };
-        p.text("", Tone::Text).row(Band::Plain, [(1, text, Tone::Text)]).text("", Tone::Text);
+        p.text("", Tone::Text)
+            .row(Band::Plain, [(1, text, Tone::Text)])
+            .text("", Tone::Text);
     }
     let first = at / PAGE * PAGE;
     for (i, s) in servers.iter().enumerate().skip(first).take(PAGE) {
@@ -550,23 +916,67 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         let (wants, name) = mode(&l.name);
         let here = i == at;
         let old = l.version != larp_net::proto::VERSION;
-        let tone = if old { Tone::Dim } else if here { PINK } else { Tone::Heading };
-        p.row(Band::Head, [(0, format!("{}{}", if here { ">" } else { " " }, cut(name, NAME - 1)), tone)]);
+        let tone = if old {
+            Tone::Dim
+        } else if here {
+            PINK
+        } else {
+            Tone::Heading
+        };
+        p.row(
+            Band::Head,
+            [(
+                0,
+                format!("{}{}", if here { ">" } else { " " }, cut(name, NAME - 1)),
+                tone,
+            )],
+        );
         let (badge, colour) = match wants {
             Some(true) => ("STORY MODE", STORY),
             Some(false) => ("FREE ROAM", Tone::Value),
             None => ("ANY MODE", Tone::Dim),
         };
         let players = format!("{} / {} players", l.players.len(), l.max_players);
-        let busy = if l.players.is_empty() { Tone::Dim } else { Tone::Good };
+        let busy = if l.players.is_empty() {
+            Tone::Dim
+        } else {
+            Tone::Good
+        };
         let band = if here { Band::Selected } else { Band::Plain };
-        let end = if old { "OTHER VERSION".to_owned() } else if here { "ENTER to join".to_owned() } else { String::new() };
-        p.row(band, [(2, badge.into(), colour), (16, players, busy), (COLUMNS - 1 - end.len() as u16, end, Tone::Heading)]);
+        let end = if old {
+            "OTHER VERSION".to_owned()
+        } else if here {
+            "ENTER to join".to_owned()
+        } else {
+            String::new()
+        };
+        p.row(
+            band,
+            [
+                (2, badge.into(), colour),
+                (16, players, busy),
+                (COLUMNS - 1 - end.len() as u16, end, Tone::Heading),
+            ],
+        );
         let fill = l.players.len() as f32 / l.max_players.max(1) as f32;
-        p.row(Band::Meter { fill, colour: (96, 220, 130), thick: 3 }, []);
+        p.row(
+            Band::Meter {
+                fill,
+                colour: (96, 220, 130),
+                thick: 3,
+            },
+            [],
+        );
     }
     if servers.len() > PAGE {
-        p.row(Band::Plain, [(1, format!("page {} of {}", at / PAGE + 1, servers.len().div_ceil(PAGE)), Tone::Dim)]);
+        p.row(
+            Band::Plain,
+            [(
+                1,
+                format!("page {} of {}", at / PAGE + 1, servers.len().div_ceil(PAGE)),
+                Tone::Dim,
+            )],
+        );
     }
     if let Some(s) = servers.get(at) {
         let l = &s.listing;
@@ -574,19 +984,51 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         if !l.description.is_empty() {
             p.row(Band::Plain, [(1, cut(&l.description, 50), Tone::Text)]);
         }
-        let who = if l.players.is_empty() { "Nobody is in. Be the first.".to_owned() } else { format!("In now: {}", l.players.join(", ")) };
+        let who = if l.players.is_empty() {
+            "Nobody is in. Be the first.".to_owned()
+        } else {
+            format!("In now: {}", l.players.join(", "))
+        };
         p.row(Band::Plain, [(1, cut(&who, 50), Tone::Dim)]);
     }
     if let Some(join) = &joining {
         let (_, name) = mode(&join.server.listing.name);
         let dots = ".".repeat(1 + (m.seconds() * 3.0) as usize % 3);
-        p.row(Band::Plain, [(1, format!("Checking/joining {}{dots}", cut(name, 32)), Tone::Good)]);
+        p.row(
+            Band::Plain,
+            [(
+                1,
+                format!("Checking/joining {}{dots}", cut(name, 32)),
+                Tone::Good,
+            )],
+        );
     } else if let Some((text, tone)) = note {
         p.row(Band::Plain, [(1, text, tone)]);
     }
     p.rule();
-    p.row(Band::Plain, [(1, "UP/DOWN choose   ENTER join".into(), Tone::Dim), (32, "R refresh  ESC close".into(), Tone::Dim)]);
-    p.row(Band::Plain, [(1, format!("{} opens this again    You are in {}", keys::name(m, keys::Action::Menu), if story::active(m) { "story mode" } else { "free roam" }), Tone::Dim)]);
+    p.row(
+        Band::Plain,
+        [
+            (1, "UP/DOWN choose   ENTER join".into(), Tone::Dim),
+            (32, "R refresh  ESC close".into(), Tone::Dim),
+        ],
+    );
+    p.row(
+        Band::Plain,
+        [(
+            1,
+            format!(
+                "{} opens this again    You are in {}",
+                keys::name(m, keys::Action::Menu),
+                if story::active(m) {
+                    "story mode"
+                } else {
+                    "free roam"
+                }
+            ),
+            Tone::Dim,
+        )],
+    );
     if m.show_panel(Surface::Menu, &p) {
         with(|s| s.shown = true);
     }
@@ -611,7 +1053,12 @@ mod tests {
 
     #[test]
     fn typing_edits_setup_field_without_accepting_controls_or_unicode() {
-        let mut field = Setup { server: Some(listed("story mode")), input: String::new(), cursor: 0, note: None };
+        let mut field = Setup {
+            server: Some(listed("story mode")),
+            input: String::new(),
+            cursor: 0,
+            note: None,
+        };
         field.type_in("trod");
         field.cursor = 3;
         field.type_in("i\r🌞");
@@ -631,7 +1078,10 @@ mod tests {
         assert_eq!(mode(&roam.listing.name), (Some(false), "Test"));
         let now = Instant::now();
         let mut state = State {
-            joining: Some(Join { server: story.clone(), since: now }),
+            joining: Some(Join {
+                server: story.clone(),
+                since: now,
+            }),
             refusal: Some("Character name taken: try another name".into()),
             ..State::default()
         };
@@ -639,7 +1089,10 @@ mod tests {
         assert_eq!(retry.key, story.key);
         assert!(name_refusal(&reason).is_some());
         assert!(state.join_result(false, now).is_none());
-        state.joining = Some(Join { server: retry, since: now });
+        state.joining = Some(Join {
+            server: retry,
+            since: now,
+        });
         assert!(state.join_result(false, now).is_none());
         let (accepted, ok) = state.join_result(true, now).unwrap();
         assert_eq!(accepted.server.key, story.key);
@@ -652,7 +1105,10 @@ mod tests {
         let mut state = State {
             open: true,
             offered: true,
-            joining: Some(Join { server: listed("story mode"), since: Instant::now() }),
+            joining: Some(Join {
+                server: listed("story mode"),
+                since: Instant::now(),
+            }),
             refusal: Some("old request".into()),
             ..State::default()
         };
@@ -681,8 +1137,21 @@ mod tests {
         for name in ["troid", "Rae Dawn", "A_b-C", "123", "abcdefghijklmnop"] {
             assert!(valid_name(name), "{name}");
         }
-        for name in ["", "ab", "abcdefghijklmnopq", "player", "PLAYER", "Unnamed", "A__",
-                     " ab", "ab ", "A  B", "foo.bar", "sun🌞", "A\tB"] {
+        for name in [
+            "",
+            "ab",
+            "abcdefghijklmnopq",
+            "player",
+            "PLAYER",
+            "Unnamed",
+            "A__",
+            " ab",
+            "ab ",
+            "A  B",
+            "foo.bar",
+            "sun🌞",
+            "A\tB",
+        ] {
             assert!(!valid_name(name), "{name}");
         }
     }
@@ -692,5 +1161,37 @@ mod tests {
         assert!(name_refusal("Character name taken: select another name").is_some());
         assert!(name_refusal("Character name required: use a valid name").is_some());
         assert!(name_refusal("the server is full").is_none());
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+    #[test]
+    fn directory_tokens_bind_endpoint_and_certificate_not_population() {
+        let mut listed = Listed {
+            listing: larp_net::list::Listing {
+                fingerprint: "key-one".into(),
+                version: 11,
+                ..Default::default()
+            },
+            key: "listing-key".into(),
+            join: "test.invalid:30120".into(),
+            seen: 0,
+        };
+        let token = directory_id(&listed);
+        listed.listing.players.push("player".into());
+        assert_eq!(token, directory_id(&listed));
+        listed.listing.fingerprint = "key-two".into();
+        assert_ne!(token, directory_id(&listed));
+        listed.listing.fingerprint = "key-one".into();
+        listed.join = "other.invalid:30120".into();
+        assert_ne!(token, directory_id(&listed));
+    }
+    #[test]
+    fn directory_text_fits_escaped_unicode_budget() {
+        let s = directory_text(&"😎\n\"\\".repeat(90), 80);
+        assert!(serde_json::to_vec(&s).unwrap().len() <= 82);
+        assert!(!s.contains('\n'));
     }
 }

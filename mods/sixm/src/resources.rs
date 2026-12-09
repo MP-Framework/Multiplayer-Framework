@@ -192,7 +192,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let Some((owner, route, id, data)) = crate::nui::pop_callback() else {
                 break;
             };
-            if let Some(r) = rt.running.get(&owner) {
+            if owner == crate::directory::OWNER {
+                crate::directory::enqueue(route, id, data);
+            } else if let Some(r) = rt.running.get(&owner) {
                 let target = owner.clone();
                 if r.vm
                     .dispatch_nui(&route, &data, move |answer| {
@@ -444,7 +446,9 @@ impl Runtime {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
         let mut s = self.shared.borrow_mut();
-        crate::nui::unmount(name);
+        if !name.eq_ignore_ascii_case(crate::directory::OWNER) {
+            crate::nui::unmount(name);
+        }
         s.capture.remove(name);
         s.text.remove(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
@@ -466,6 +470,9 @@ impl Runtime {
                 console::line(&log_m, &l, Tone::Text);
             })?;
             self.api(m, &vm, &b)?;
+            if name.eq_ignore_ascii_case(crate::directory::OWNER) {
+                return Err("Reserved SixM system UI resource name".into());
+            }
             if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
                 if let Err(e) = crate::nui::mount(&name, &page, assets) {
                     m.log(&format!("resources: [{name}] NUI unavailable: {e}"));
@@ -514,7 +521,9 @@ impl Runtime {
                 self.running.insert(name, Running { vm, hash: b.hash });
             }
             Err(e) => {
-                crate::nui::unmount(&name);
+                if !name.eq_ignore_ascii_case(crate::directory::OWNER) {
+                    crate::nui::unmount(&name);
+                }
                 say(m, &format!("resource {name} not run: {e}"), Tone::Warn);
             }
         }
@@ -525,8 +534,9 @@ impl Runtime {
     fn input(&mut self, m: &Mod) {
         let console_open = console::is_open();
         let menu_open = crate::menu::is_open();
-        let menu_text = crate::menu::wants_text();
-        crate::nui::set_suspended(console_open || menu_open);
+        let directory_ready = crate::directory::ready();
+        let menu_text = crate::menu::wants_text() && !directory_ready;
+        crate::nui::set_suspended(console_open || (menu_open && !directory_ready));
         let nui_capture = crate::nui::captures_game_input();
         let (capture, text) = {
             let s = self.shared.borrow();

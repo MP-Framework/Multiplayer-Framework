@@ -30,6 +30,7 @@ mod code_patch;
 mod native_guards;
 mod native_task_order;
 mod damage;
+mod directory;
 mod drive;
 mod console;
 mod focus_release;
@@ -191,6 +192,7 @@ fn main(m: Mod) {
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
         resources::stop_all(&unloader);
+        directory::hide();
         nui::shutdown();
         console::unload(&unloader);
         menu::hide(&unloader);

@@ -152,7 +152,9 @@ mod platform {
     ) -> Result<(), String> {
         with_state(|s| {
             s.drop_pane(resource);
-            if s.panes.len() >= MAX_PANES {
+            let reserved = resource != crate::directory::OWNER
+                && !s.panes.contains_key(crate::directory::OWNER);
+            if s.panes.len() >= MAX_PANES - usize::from(reserved) {
                 return Err("SixM's NUI page limit was reached.".into());
             }
             if s.engine.is_none() {
@@ -230,6 +232,9 @@ mod platform {
                 return Err("No browser page for this resource.".into());
             }
             if let Some((old, _, _)) = &s.focus {
+                if old == crate::directory::OWNER && old != resource {
+                    return Err("The SixM server browser has focus.".into());
+                }
                 if !keyboard && !cursor && old != resource {
                     return Ok(());
                 }
@@ -280,6 +285,16 @@ mod platform {
                 s.fail(reason);
             }
         });
+    }
+
+    pub fn has_page(resource: &str) -> bool {
+        with_state(|s| s.panes.contains_key(resource))
+    }
+    pub fn page_ready(resource: &str) -> bool {
+        with_state(|s| s.panes.get(resource).is_some_and(|p| p.ready))
+    }
+    pub fn owns_focus(resource: &str) -> bool {
+        with_state(|s| s.focus.as_ref().is_some_and(|f| f.0 == resource))
     }
 
     pub fn captures_game_input() -> bool {
@@ -455,6 +470,16 @@ mod platform {
     }
     pub fn keep_input(_: &str, _: bool) -> Result<(), String> {
         Err(UNSUPPORTED.into())
+    }
+
+    pub fn has_page(_: &str) -> bool {
+        false
+    }
+    pub fn page_ready(_: &str) -> bool {
+        false
+    }
+    pub fn owns_focus(_: &str) -> bool {
+        false
     }
     pub fn captures_game_input() -> bool {
         false

@@ -110,3 +110,14 @@ The HTTPS callback URL based on `GetParentResourceName()` also works with
 `fetch`. Native Cfx resource URLs and XMLHttpRequest POST are not ported.
 Neither in-world DUI textures, a Cfx loading screen, nor the FiveM C#/JS game
 script runtimes are included. Browser-side JavaScript is supported.
+
+## The built-in server browser
+F7 opens the full-screen directory and first-join name setup in windowed or
+borderless mode. Search names/tags, filter Story or Free Roam, and sort by
+population or name. Joins still go through the certificate-pinned native client.
+A mode change needs separate confirmation and applies on the next game launch.
+
+Choose **Classic view** or type F8 `menu classic` to fall back to the native
+menu. If the browser cannot initialize, the classic view is automatic. To
+always use the classic view, put an empty `no-nui-browser.txt` in SixM's mod data
+folder. Ctrl+Shift+F8 releases the browser if it is holding input.
