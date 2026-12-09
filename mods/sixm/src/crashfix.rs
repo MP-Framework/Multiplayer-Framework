@@ -11,6 +11,7 @@
 use std::ffi::c_void;
 
 use larp_mod_api::Mod;
+use crate::native_guards as guards;
 
 /// The title's image: the same name for every copy of this build.
 const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
@@ -57,6 +58,7 @@ unsafe extern "system" {
     fn VirtualAlloc(at: *const c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualProtect(at: *const u8, len: usize, protect: u32, old: *mut u32) -> i32;
     fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
+    fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
 }
 
 /// `jmp [rip]` to `to`.
@@ -104,6 +106,19 @@ pub fn apply(m: &Mod) {
     ];
     patch(m, "empty getter", base + GET_AT, &GET_EXPECT, GET_EXPECT.len(), &get);
     patch(m, "part place", base + PLACE_AT, &PLACE_EXPECT, PLACE_EXPECT.len(), &guard_part(base + PLACE_AT, &PLACE_EXPECT));
+    patch(m, "vehicle update lookup", base + guards::VEHICLE_AT, &guards::VEHICLE_BYTES, guards::VEHICLE_BYTES.len(),
+        &guards::vehicle(base + guards::VEHICLE_AT + guards::VEHICLE_BYTES.len(), base + 0x35F_650E));
+    // Setup can leave a partial allocation. Take the original failure path,
+    // which releases any owned record/array and resets the update state.
+    patch(m, "update allocation", base + guards::SETUP_AT, &guards::SETUP_BYTES, guards::SETUP_BYTES.len(),
+        &guards::setup(base + guards::SETUP_AT + guards::SETUP_BYTES.len(), base + 0x153_75A8));
+    // Recheck after the intervening title helper as well.
+    patch(m, "update record", base + guards::RECORD_AT, &guards::RECORD_BYTES, guards::RECORD_BYTES.len(),
+        &guards::record(base + guards::RECORD_AT + guards::RECORD_BYTES.len(), base + 0x153_75A8));
+    patch(m, "update array", base + guards::ARRAY_AT, &guards::ARRAY_BYTES, guards::ARRAY_BYTES.len(),
+        &guards::array(base + guards::ARRAY_AT + guards::ARRAY_BYTES.len(), base + 0x153_74E7));
+    patch(m, "update array scan", base + guards::ARRAY_SCAN_AT, &guards::ARRAY_SCAN_BYTES, guards::ARRAY_SCAN_BYTES.len(),
+        &guards::array_scan(base + guards::ARRAY_SCAN_AT + guards::ARRAY_SCAN_BYTES.len(), base + 0x153_74E7));
 }
 
 /// A stub for a function at `at` that returns 0 when its part has no pointer
@@ -141,13 +156,21 @@ fn patch(m: &Mod, what: &str, at: usize, expect: &[u8], len: usize, stub: &[u8])
         std::ptr::copy_nonoverlapping(stub.as_ptr(), mem, stub.len());
         let mut over = vec![0x90u8; len];
         over[..14].copy_from_slice(&jump(mem as usize));
-        let mut old = 0;
-        if VirtualProtect(at, len, EXECUTE_READWRITE, &mut old) == 0 {
-            return m.log(&format!("crashfix: {what}: the code can't be written; no guard"));
+        let original=now.to_vec();
+        if FlushInstructionCache(-1,mem,stub.len())==0 {
+            VirtualFree(mem,0,0x8000);
+            return m.log(&format!("crashfix: {what}: could not flush the stub; no guard"));
         }
-        std::ptr::copy_nonoverlapping(over.as_ptr(), at, len);
-        VirtualProtect(at, len, old, &mut old);
-        FlushInstructionCache(-1, at, len);
+        let mut old=0;
+        if VirtualProtect(mem,stub.len(),0x20,&mut old)==0 {
+            VirtualFree(mem,0,0x8000);
+            return m.log(&format!("crashfix: {what}: could not protect the stub; no guard"));
+        }
+        if let Err(reason)=crate::code_patch::replace(at,&original,&over) {
+            // It may have installed before a final protection/cache failure.
+            // Keep the process-lifetime stub alive in either case.
+            return m.log(&format!("crashfix: {what}: {reason}"));
+        }
     }
     m.log(&format!("crashfix: {what}: the guard is in"));
 }

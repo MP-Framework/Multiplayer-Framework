@@ -26,6 +26,8 @@ mod crash_receipt;
 mod fatal;
 mod recorder;
 mod crashfix;
+mod code_patch;
+mod native_guards;
 mod damage;
 mod drive;
 mod console;

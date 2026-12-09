@@ -1010,6 +1010,7 @@ dependencies = [
  "mlua",
  "serde_json",
  "sixm-script",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
