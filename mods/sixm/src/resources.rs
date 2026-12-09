@@ -185,6 +185,31 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
             rt.wanted.clear();
         }
+        // Never call a resource VM from the browser callback thread. Keep total
+        // work bounded and let the browser expire unanswered requests.
+        let start = std::time::Instant::now();
+        for _ in 0..4 {
+            let Some((owner, route, id, data)) = crate::nui::pop_callback() else {
+                break;
+            };
+            if let Some(r) = rt.running.get(&owner) {
+                let target = owner.clone();
+                if r.vm
+                    .dispatch_nui(&route, &data, move |answer| {
+                        crate::nui::reply(&target, id, answer)
+                    })
+                    .is_err()
+                {
+                    crate::nui::reply(&owner, id, Err("NUI callback unavailable".into()));
+                }
+            } else {
+                crate::nui::reply(&owner, id, Err("resource stopped".into()));
+            }
+            if start.elapsed() >= std::time::Duration::from_millis(2) {
+                break;
+            }
+        }
+
         rt.input(m);
         let names: Vec<String> = rt.running.keys().cloned().collect();
         for name in names {
@@ -419,6 +444,7 @@ impl Runtime {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
         let mut s = self.shared.borrow_mut();
+        crate::nui::unmount(name);
         s.capture.remove(name);
         s.text.remove(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
@@ -440,6 +466,39 @@ impl Runtime {
                 console::line(&log_m, &l, Tone::Text);
             })?;
             self.api(m, &vm, &b)?;
+            if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
+                if let Err(e) = crate::nui::mount(&name, &page, assets) {
+                    m.log(&format!("resources: [{name}] NUI unavailable: {e}"));
+                }
+                vm.enable_nui_callbacks()?;
+                let owner = name.clone();
+                vm.function("", "SendNUIMessage", move |_, v: Value| {
+                    let data = sixm_script::nui::message(v)?;
+                    Ok(match crate::nui::send(&owner, data) {
+                        Ok(()) => (true, None),
+                        Err(e) => (false, Some(e)),
+                    })
+                })?;
+                let owner = name.clone();
+                vm.function(
+                    "",
+                    "SetNuiFocus",
+                    move |_, (keyboard, cursor): (bool, bool)| {
+                        Ok(match crate::nui::focus(&owner, keyboard, cursor) {
+                            Ok(()) => (true, None),
+                            Err(e) => (false, Some(e)),
+                        })
+                    },
+                )?;
+                let owner = name.clone();
+                vm.function("", "SetNuiFocusKeepInput", move |_, keep: bool| {
+                    Ok(match crate::nui::keep_input(&owner, keep) {
+                        Ok(()) => (true, None),
+                        Err(e) => (false, Some(e)),
+                    })
+                })?;
+            }
+
             for path in &b.scripts {
                 let source = b.files.get(path).ok_or_else(|| format!("{path}: not sent"))?;
                 vm.load(path, source).map_err(|e| format!("{path}: {e}"))?;
@@ -454,7 +513,10 @@ impl Runtime {
                 say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
                 self.running.insert(name, Running { vm, hash: b.hash });
             }
-            Err(e) => say(m, &format!("resource {name} not run: {e}"), Tone::Warn),
+            Err(e) => {
+                crate::nui::unmount(&name);
+                say(m, &format!("resource {name} not run: {e}"), Tone::Warn);
+            }
         }
     }
 
@@ -464,10 +526,12 @@ impl Runtime {
         let console_open = console::is_open();
         let menu_open = crate::menu::is_open();
         let menu_text = crate::menu::wants_text();
+        crate::nui::set_suspended(console_open || menu_open);
+        let nui_capture = crate::nui::captures_game_input();
         let (capture, text) = {
             let s = self.shared.borrow();
             // The browser accepts typing only in its first-join name field.
-            (console_open || menu_open || !s.capture.is_empty(), console_open || menu_text || (!menu_open && !s.text.is_empty()))
+            (console_open || menu_open || nui_capture || !s.capture.is_empty(), console_open || menu_text || (!menu_open && !nui_capture && !s.text.is_empty()))
         };
         // The hold ends only once every key is up: the Enter or Esc that
         // closed a box is still down that frame, and the title would take
@@ -617,7 +681,7 @@ impl Runtime {
         vm.function("input", "typed", move |_, ()| {
             let mut s = shared.borrow_mut();
             // The text goes to a resource that asked for it, once.
-            if !s.text.contains(&owner) {
+            if crate::nui::captures_game_input() || !s.text.contains(&owner) {
                 return Ok(String::new());
             }
             Ok(std::mem::take(&mut s.typed))
@@ -625,12 +689,12 @@ impl Runtime {
         let mm = m.clone();
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && mm.key_pressed(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && mm.key_pressed(vk))
         })?;
         let mm = m.clone();
         vm.function("input", "down", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && mm.key_down(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && mm.key_down(vk))
         })?;
 
         let shared = self.shared.clone();

@@ -290,3 +290,51 @@ fn story_players_get_their_own_zone() {
     wait(&free, 500);
     assert_eq!(handle.zone(s), Some(0));
 }
+
+#[test]
+fn nui_manifest_builds_a_ui_only_hashed_bundle() {
+    let dir = std::env::temp_dir().join(format!("sixm-nui-manifest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let unique = dir.join("first.html");
+    std::fs::write(&unique, "<p>Hello SixM</p>").unwrap();
+    let manifest: Manifest = toml::from_str("ui_page='first.html'\nfiles=['first.html']").unwrap();
+    let bundle = client_bundle("welcome", &dir, &manifest).unwrap();
+    assert!(bundle.is_whole());
+    assert!(bundle.scripts.is_empty());
+    let (page, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts)
+        .unwrap()
+        .unwrap();
+    assert_eq!(page, "first.html");
+    assert_eq!(assets[&page], b"<p>Hello SixM</p>");
+    let wrong: Manifest = toml::from_str("ui_page='../first.html'").unwrap();
+    assert!(client_bundle("welcome", &dir, &wrong).is_err());
+    std::fs::remove_file(unique).unwrap();
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// The same manifest, assets, script, slash command and echo route shipped to authors.
+#[test]
+fn nui_demo_resource_runs_command_and_callback() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nui_demo");
+    let manifest: Manifest = toml::from_str(&std::fs::read_to_string(dir.join("resource.toml")).unwrap()).unwrap();
+    let bundle = client_bundle("nui_demo", &dir, &manifest).unwrap();
+    let (entry, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts).unwrap().unwrap();
+    assert_eq!(entry, "ui/index.html");
+    assert!(assets.contains_key("ui/main.js") && assets.contains_key("ui/main.css"));
+    assert!(!assets.contains_key("client.luau"));
+    let vm = Vm::new("nui_demo", Limits::CLIENT, |_| {}).unwrap();
+    vm.enable_nui_callbacks().unwrap();
+    let events = Rc::new(RefCell::new(Vec::<Json>::new()));
+    let trace = events.clone();
+    vm.function("", "SendNUIMessage", move |_, v:Value| {trace.borrow_mut().push(sixm_script::nui::message(v)?); Ok(true)}).unwrap();
+    vm.function("", "SetNuiFocus", |_, _: (bool,bool)| Ok(true)).unwrap();
+    vm.function("", "SetNuiFocusKeepInput", |_, _: bool| Ok(true)).unwrap();
+    for file in &bundle.scripts {vm.load(file, &bundle.files[file]).unwrap();}
+    vm.command("nuidemo", 0, &[], "nuidemo").unwrap().unwrap();
+    assert_eq!(events.borrow()[0]["action"], "open");
+    let echoed=Rc::new(RefCell::new(None)); let reply=echoed.clone();
+    vm.dispatch_nui("echo", &json!({"value":"Trai"}),move |answer| *reply.borrow_mut()=Some(answer.unwrap())).unwrap();
+    assert_eq!(echoed.borrow().as_ref().unwrap(), &json!({"ok":true,"value":"Trai"}));
+    vm.dispatch_nui("close",&Json::Null,|r|assert_eq!(r.unwrap()["ok"],true)).unwrap();
+    assert_eq!(events.borrow().last().unwrap()["action"],"close");
+}

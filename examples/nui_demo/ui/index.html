@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SixM NUI Diagnostics</title>
+<link rel="stylesheet" href="main.css">
+<script defer src="main.js"></script>
+</head>
+<body>
+<main id="panel" hidden aria-labelledby="title">
+  <header><span>SIXM / RESOURCE DIAGNOSTICS</span><button id="close" type="button" aria-label="Close">×</button></header>
+  <h1 id="title">Browser link</h1>
+  <p>Send text to the running Luau resource and get it back here.</p>
+  <form id="form">
+    <label for="phrase">Test message</label>
+    <div class="controls"><input id="phrase" maxlength="96" required autocomplete="off" placeholder="Type something"><button type="submit">Send</button></div>
+  </form>
+  <output id="status" role="status"></output>
+  <footer>ESC TO CLOSE</footer>
+</main>
+</body>
+</html>

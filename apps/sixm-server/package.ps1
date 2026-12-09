@@ -10,7 +10,8 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
-$exe = Join-Path $root 'target\release\sixm-server.exe'
+$target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
+$exe = Join-Path $target 'release\sixm-server.exe'
 if (-not (Test-Path $exe)) { throw "no ${exe}: build it first (cargo build --release -p sixm-server)" }
 
 $proto = Select-String -Path (Join-Path $root 'crates\larp-net\src\proto.rs') -Pattern '^pub const VERSION: u32 = (\d+);' |
@@ -28,6 +29,11 @@ Push-Location $stage
 try { & .\sixm-server.exe init | Out-Null; if ($LASTEXITCODE) { throw "init failed ($LASTEXITCODE)" } }
 finally { Pop-Location }
 Copy-Item (Join-Path $PSScriptRoot 'HOSTING.md') $stage
+Copy-Item (Join-Path $root 'NUI.md') $stage
+# Keep the demo opt-in and outside the live resources folder.
+$exampleStage = Join-Path $stage 'examples'
+New-Item -ItemType Directory -Force $exampleStage | Out-Null
+Copy-Item (Join-Path $root 'examples/nui_demo') $exampleStage -Recurse
 # The stutter reports' resource, which `init` does not write.
 Copy-Item (Join-Path $PSScriptRoot 'resources\stats') (Join-Path $stage 'resources') -Recurse
 # Package runtime resources only; never ship synthetic test harnesses or fixtures.
@@ -95,7 +101,7 @@ $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 Get-ChildItem $stage -Recurse -File | ForEach-Object { '  ' + $_.FullName.Substring($stage.Length + 1) }
 
 # The players' zip: the mod and how to use it.
-$dll = Join-Path $root 'target\release\sixm.dll'
+$dll = Join-Path $target 'release\sixm.dll'
 if (-not (Test-Path $dll)) { throw "no ${dll}: build it first (cargo build --release -p sixm)" }
 $modName = "sixm-mod-p$proto"
 $modStage = Join-Path $dist $modName

@@ -1,0 +1,172 @@
+//! Tests the real embedded browser and its local resource bridge, without starting LARP.
+#![cfg(windows)]
+
+#[path = "../src/wire.rs"]
+mod wire;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    ptr::{null, null_mut},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::HWND, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+};
+
+struct Fixture(HWND);
+impl Fixture {
+    fn new() -> Self {
+        let class: Vec<_> = "larp".encode_utf16().chain([0]).collect();
+        // Only this test process registers the synthetic class. It is never shown.
+        unsafe {
+            let module = GetModuleHandleW(null());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(DefWindowProcW),
+                hInstance: module,
+                lpszClassName: class.as_ptr(),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&wc), 0);
+            let hwnd = CreateWindowExW(
+                0,
+                class.as_ptr(),
+                class.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                640,
+                480,
+                null_mut(),
+                null_mut(),
+                module,
+                null(),
+            );
+            assert!(!hwnd.is_null());
+            Self(hwnd)
+        }
+    }
+
+    fn pump(&self) {
+        unsafe {
+            let mut msg = MSG::default();
+            for _ in 0..160 {
+                if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0);
+        }
+    }
+}
+
+struct Helper(Child);
+impl Drop for Helper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "requires the Windows Edge WebView2 runtime and a desktop session"]
+fn real_browser_delivers_assets_messages_and_callbacks() {
+    let fixture = Fixture::new();
+    let mut helper = Helper(
+        Command::new(env!("CARGO_BIN_EXE_sixm-nui-host"))
+            .args(["--game-pid", &std::process::id().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = helper.0.stdin.take().unwrap();
+    let mut output = helper.0.stdout.take().unwrap();
+    let (events, rx) = mpsc::channel::<Value>();
+    let _reader = thread::spawn(move || {
+        while let Ok(v) = wire::read_frame(&mut output, wire::MAX_EVENT) {
+            if events.send(v).is_err() {
+                break;
+            }
+        }
+    });
+
+    let html = r#"<!doctype html><meta charset="utf-8"><script defer src="main.js"></script>"#;
+    let js = r#"
+const options = (body) => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+window.addEventListener('message', async ({data}) => {
+    const res = await fetch('/echo', options({payload:data.payload}));
+    const reply = await res.json();
+    await fetch('https://' + GetParentResourceName() + '/roundtrip', options(reply));
+});
+"#;
+    wire::write_frame(
+        &mut input,
+        &json!({
+            "op":"mount","name":"nui_demo","gen":42,"entry":"ui/index.html",
+            "files":{"ui/index.html":STANDARD.encode(html),"ui/main.js":STANDARD.encode(js)},
+        }),
+        wire::MAX_FRAME,
+    )
+    .unwrap();
+
+    let end = Instant::now() + Duration::from_secs(35);
+    let mut ready = false;
+    let mut echo = false;
+    while Instant::now() < end {
+        fixture.pump();
+        while let Ok(event) = rx.try_recv() {
+            assert_ne!(
+                event["op"], "error",
+                "WebView initialization failed: {event}"
+            );
+            assert_eq!(event["name"], "nui_demo");
+            assert_eq!(event["gen"], 42);
+            match (event["op"].as_str(), event["route"].as_str()) {
+                (Some("ready"), _) => {
+                    ready = true;
+                    wire::write_frame(
+                        &mut input,
+                        &json!({
+                            "op":"msg", "name":"nui_demo", "data":{"payload":"hello from SixM"}
+                        }),
+                        wire::MAX_FRAME,
+                    )
+                    .unwrap();
+                }
+                (Some("call"), Some("echo")) => {
+                    assert_eq!(event["data"]["payload"], "hello from SixM");
+                    echo = true;
+                    wire::write_frame(&mut input, &json!({
+                        "op":"reply", "name":"nui_demo", "gen":42, "id":event["id"], "data":{"ok":true}
+                    }), wire::MAX_FRAME).unwrap();
+                }
+                (Some("call"), Some("roundtrip")) => {
+                    assert!(ready && echo, "must finish handshake before echo");
+                    assert_eq!(event["data"]["ok"], true);
+                    return;
+                }
+                _ => panic!("unexpected IPC event: {event}"),
+            }
+        }
+        if let Some(status) = helper.0.try_wait().unwrap() {
+            panic!("Browser helper exited before the round trip: {status}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("Browser round trip timed out (ready={ready}, echo={echo})");
+}

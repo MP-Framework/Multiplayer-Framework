@@ -1,0 +1,28 @@
+# Build the SixM server and the client DLL with its matching NUI host embedded.
+[CmdletBinding()]
+param([switch]$Offline, [switch]$DebugBuild)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { (Join-Path $root 'target') }
+$profile = if ($DebugBuild) { 'debug' } else { 'release' }
+$cargoArgs = @('build', '--locked')
+if ($Offline) { $cargoArgs += '--offline' }
+if (!$DebugBuild) { $cargoArgs += '--release' }
+$priorHost = $env:SIXM_NUI_HOST_EXE
+Push-Location $root
+try {
+    & cargo @cargoArgs -p sixm-nui-host
+    if ($LASTEXITCODE) { throw "NUI host build failed ($LASTEXITCODE)" }
+    $env:SIXM_NUI_HOST_EXE = (Resolve-Path -LiteralPath (Join-Path $target "$profile/sixm-nui-host.exe")).Path
+    & cargo @cargoArgs -p sixm -p sixm-server --features sixm/nui-release
+    if ($LASTEXITCODE) { throw "SixM build failed ($LASTEXITCODE)" }
+    $dll = Get-Item -LiteralPath (Join-Path $target "$profile/sixm.dll")
+    if ($dll.Length -le (Get-Item -LiteralPath $env:SIXM_NUI_HOST_EXE).Length) {
+        throw 'SixM DLL does not contain the NUI helper'
+    }
+    "NUI-enabled client: $($dll.FullName)"
+} finally {
+    if ($null -ne $priorHost) { $env:SIXM_NUI_HOST_EXE = $priorHost }
+    else { Remove-Item Env:SIXM_NUI_HOST_EXE -ErrorAction SilentlyContinue }
+    Pop-Location
+}

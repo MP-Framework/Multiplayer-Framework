@@ -1,0 +1,112 @@
+# SixM browser UI (NUI)
+
+Windows SixM clients built with the NUI helper can display transparent HTML, CSS
+and JavaScript pages above the LARP game window, without changing the LARP binary.
+The isolated helper uses the Microsoft Edge WebView2 Runtime. If it isn't
+available, the game can keep running without browser panels; use F8 `nui status`
+to check the last error. The existing native menus and regular scripts don't
+require WebView2.
+
+## Add a page to a resource
+
+```toml
+client_scripts = ["client.luau"]
+ui_page = "ui/index.html"
+files = ["ui/index.html", "ui/main.css", "ui/main.js"]
+```
+
+List the entry and every asset explicitly. Build npm frontends into static
+assets first. The existing resource transport caps the whole bundle at 768 KiB
+including scripts and bundle metadata. Binary assets cost extra in transport.
+Bundle dependencies locally; remote pages and CDN dependencies aren't supported.
+No additional HTTP listener or network port is needed.
+
+In `client.luau`:
+
+```lua
+RegisterNUICallback("save", function(data, cb)
+    if type(data) ~= "table" or type(data.name) ~= "string" then
+        cb({ ok = false, error = "Expected a name" })
+        return
+    end
+    cb({ ok = true })
+    SetNuiFocus(false, false)
+end)
+
+register_command("myui", function()
+    SetNuiFocusKeepInput(false)
+    SetNuiFocus(true, true)
+    SendNUIMessage({ action = "open" })
+end)
+```
+
+In the browser:
+
+```js
+window.addEventListener('message', ({ data }) => {
+  if (data?.action === 'open') openPanel();
+});
+
+const response = await fetch('/save', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name: 'troid' }),
+});
+const result = await response.json();
+```
+
+Treat callback data as untrusted input. Reply once with `cb(...)`; a browser
+callback isn't authority to change a server state. Validate on the server too.
+
+`SetNuiFocus(keyboard, cursor)` gives an interactive page the active focus.
+Call `SetNuiFocus(false, false)` to release it. A page can still render a HUD
+without requesting focus; use a transparent page background and hide your modal
+in response to a close message. `SetNuiFocusKeepInput(true)` disables SixM's
+explicit game-input block. It doesn't duplicate ordinary Windows keyboard input
+from the browser into the game. An F8 console or native SixM menu takes priority
+whenever it is open. F8 `nui release` clears resource focus. If the browser has the keyboard,
+use Ctrl+Shift+F8 to give it back. Stopping the
+resource or disconnecting removes the pane.
+
+## Try the demo
+
+On a separate test server, copy `examples/nui_demo` into its resources folder.
+Refresh and start `nui_demo` in the server console if needed. Join with a
+NUI-enabled SixM client in windowed/borderless mode. Run `/nuidemo` in chat
+(or F8 `execute nuidemo` then close F8). Type a short phrase and click **Send**;
+the output should echo it from Luau. Press Esc or click × and confirm the game
+gets its controls back. Repeat after restarting the resource, resizing the
+window, and reconnecting. F8 `nui status` reports loaded pages and focus.
+A host-side game-frame capture may omit the browser because it is composited
+over the game window.
+
+## Building an NUI-enabled client
+
+Use `tools/build_nui.ps1` from a Rust/MSVC shell. To build manually from the
+repository root on Windows:
+
+```powershell
+cargo build --release --locked -p sixm-nui-host
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
+$env:SIXM_NUI_HOST_EXE = (Resolve-Path (Join-Path $target 'release/sixm-nui-host.exe')).Path
+cargo build --release --locked -p sixm --lib --features nui-release
+Remove-Item Env:SIXM_NUI_HOST_EXE
+```
+
+The helper is embedded in the DLL, so the existing signed updater and normal
+mod install don't need a separate download. Never package a production NUI
+release without building the helper first. An ordinary developer build without
+the env variable intentionally doesn't launch a separate executable.
+
+## FiveM compatibility
+
+The intended compatibility surface is full-screen browser resources with JSON
+messages and Luau callbacks, based on the
+[fullscreen NUI contract](https://docs.fivem.net/docs/scripting-manual/nui-development/full-screen-nui/)
+and [callback contract](https://docs.fivem.net/docs/scripting-manual/nui-development/nui-callbacks/).
+It is not a Cfx runtime: port `fxmanifest.lua` into `resource.toml`,
+replace unsupported game natives/APIs, and prefer resource-relative callback URLs.
+The HTTPS callback URL based on `GetParentResourceName()` also works with
+`fetch`. Native Cfx resource URLs and XMLHttpRequest POST are not ported.
+Neither in-world DUI textures, a Cfx loading screen, nor the FiveM C#/JS game
+script runtimes are included. Browser-side JavaScript is supported.

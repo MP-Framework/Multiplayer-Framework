@@ -1,0 +1,475 @@
+//! Coordinates browser resource generations and focus on the SixM side.
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[cfg(windows)]
+mod platform {
+    use super::{BTreeMap, Value};
+    use crate::nui_browser::{Browser, Event};
+    use std::{
+        collections::VecDeque,
+        io::Write,
+        sync::{LazyLock, Mutex},
+        time::{Duration, Instant},
+    };
+
+    static HOST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sixm-nui-host.exe"));
+    static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
+    const MAX_PANES: usize = 8;
+    const MAX_PENDING: usize = 16;
+    const MAX_CALLBACKS: usize = 128;
+    const CALLBACK_TTL: Duration = Duration::from_secs(15);
+    const MAX_MESSAGE: usize = 32 * 1024;
+    const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+    struct Engine {
+        // Browser drops and waits before the containing scratch folder is removed.
+        browser: Browser,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Engine {
+        fn start() -> Result<Self, String> {
+            if HOST.is_empty() {
+                return Err("This build was packaged without the SixM NUI helper.".into());
+            }
+            let folder = tempfile::Builder::new()
+                .prefix("sixm-nui-")
+                .tempdir()
+                .map_err(|e| format!("Could not prepare the NUI helper: {e}"))?;
+            let path = folder.path().join("sixm-nui-host.exe");
+            {
+                let mut exe = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|e| format!("Could not create the NUI helper: {e}"))?;
+                exe.write_all(HOST)
+                    .map_err(|e| format!("Could not extract the NUI helper: {e}"))?;
+            }
+            let browser = Browser::start(&path)?;
+            Ok(Self {
+                browser,
+                _folder: folder,
+            })
+        }
+    }
+
+    struct Pane {
+        generation: u64,
+        mounted_at: Instant,
+        ready: bool,
+        keep_input: bool,
+        queued: VecDeque<Value>,
+    }
+
+    struct Request {
+        resource: String,
+        generation: u64,
+        host_id: u64,
+        received: Instant,
+    }
+
+    #[derive(Default)]
+    struct State {
+        engine: Option<Engine>,
+        next_generation: u64,
+        next_callback: u64,
+        callbacks: BTreeMap<u64, Request>,
+        panes: BTreeMap<String, Pane>,
+        focus: Option<(String, bool, bool)>,
+        suspended: bool,
+        last_error: Option<String>,
+    }
+
+    fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    impl State {
+        fn live(&self, resource: &str, generation: u64) -> bool {
+            self.panes
+                .get(resource)
+                .is_some_and(|pane| pane.generation == generation)
+        }
+
+        fn drop_pane(&mut self, resource: &str) {
+            self.callbacks.retain(|_, req| req.resource != resource);
+            if self.panes.remove(resource).is_none() {
+                return;
+            }
+            if self.focus.as_ref().is_some_and(|f| f.0 == resource) {
+                self.focus = None;
+            }
+            if let Some(engine) = self.engine.as_mut()
+                && engine.browser.remove(resource).is_err()
+            {
+                self.fail("Could not detach a browser pane.".into());
+            }
+            if self.panes.is_empty() {
+                self.engine = None;
+            }
+        }
+
+        fn fail(&mut self, reason: String) {
+            self.last_error = Some(reason.chars().take(240).collect());
+            self.focus = None;
+            self.panes.clear();
+            self.callbacks.clear();
+            self.engine = None;
+        }
+
+        fn release_focus(&mut self) {
+            if let Some((resource, _, _)) = self.focus.take()
+                && let Some(engine) = self.engine.as_mut()
+                && let Err(reason) = engine.browser.focus(&resource, false, false)
+            {
+                self.fail(reason);
+            }
+        }
+
+        fn push_focus(&mut self) -> Result<(), String> {
+            let Some((resource, keyboard, cursor)) = self.focus.as_ref() else {
+                return Ok(());
+            };
+            if !self.suspended
+                && self.panes.get(resource).is_some_and(|pane| pane.ready)
+                && let Some(engine) = self.engine.as_mut()
+            {
+                engine.browser.focus(resource, *keyboard, *cursor)?;
+            }
+            Ok(())
+        }
+    }
+
+    pub fn mount(
+        resource: &str,
+        page: &str,
+        assets: BTreeMap<String, Vec<u8>>,
+    ) -> Result<(), String> {
+        with_state(|s| {
+            s.drop_pane(resource);
+            if s.panes.len() >= MAX_PANES {
+                return Err("SixM's NUI page limit was reached.".into());
+            }
+            if s.engine.is_none() {
+                let engine = Engine::start().inspect_err(|e| s.last_error = Some(e.clone()))?;
+                s.engine = Some(engine);
+                if s.suspended {
+                    let result = s.engine.as_mut().unwrap().browser.suspend(true);
+                    if let Err(reason) = result {
+                        s.fail(reason.clone());
+                        return Err(reason);
+                    }
+                }
+            }
+            s.next_generation = s.next_generation.wrapping_add(1);
+            let generation = s.next_generation;
+            let result = s
+                .engine
+                .as_mut()
+                .unwrap()
+                .browser
+                .mount(resource, generation, page, assets);
+            if let Err(reason) = result {
+                s.fail(reason.clone());
+                return Err(reason);
+            }
+            s.panes.insert(
+                resource.into(),
+                Pane {
+                    generation,
+                    mounted_at: Instant::now(),
+                    ready: false,
+                    keep_input: false,
+                    queued: VecDeque::new(),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    pub fn unmount(resource: &str) {
+        with_state(|s| s.drop_pane(resource));
+    }
+
+    pub fn send(resource: &str, message: Value) -> Result<(), String> {
+        if serde_json::to_vec(&message)
+            .map_err(|e| e.to_string())?
+            .len()
+            > MAX_MESSAGE
+        {
+            return Err("NUI message exceeds 32 KiB.".into());
+        }
+        with_state(|s| {
+            let pane = s
+                .panes
+                .get_mut(resource)
+                .ok_or("No browser page for this resource.")?;
+            if !pane.ready {
+                if pane.queued.len() >= MAX_PENDING {
+                    return Err("NUI page has too many messages waiting to load.".into());
+                }
+                pane.queued.push_back(message);
+                return Ok(());
+            }
+            s.engine
+                .as_mut()
+                .ok_or("NUI browser is unavailable.")?
+                .browser
+                .message(resource, &message)
+        })
+    }
+
+    pub fn focus(resource: &str, keyboard: bool, cursor: bool) -> Result<(), String> {
+        with_state(|s| {
+            if !s.panes.contains_key(resource) {
+                return Err("No browser page for this resource.".into());
+            }
+            if let Some((old, _, _)) = &s.focus {
+                if !keyboard && !cursor && old != resource {
+                    return Ok(());
+                }
+                if old != resource || (!keyboard && !cursor) {
+                    let result = s
+                        .engine
+                        .as_mut()
+                        .ok_or("NUI browser is unavailable.")?
+                        .browser
+                        .focus(old, false, false);
+                    if let Err(reason) = result {
+                        s.fail(reason.clone());
+                        return Err(reason);
+                    }
+                }
+            }
+            s.focus = (keyboard || cursor).then(|| (resource.to_owned(), keyboard, cursor));
+            if let Err(reason) = s.push_focus() {
+                s.fail(reason.clone());
+                return Err(reason);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn keep_input(resource: &str, keep: bool) -> Result<(), String> {
+        with_state(|s| {
+            s.panes
+                .get_mut(resource)
+                .ok_or("No browser page for this resource.")?
+                .keep_input = keep;
+            Ok(())
+        })
+    }
+
+    pub fn set_suspended(suspended: bool) {
+        with_state(|s| {
+            if s.suspended == suspended {
+                return;
+            }
+            s.suspended = suspended;
+            if let Some(engine) = s.engine.as_mut()
+                && let Err(reason) = engine
+                    .browser
+                    .suspend(suspended)
+                    .and_then(|_| s.push_focus())
+            {
+                s.fail(reason);
+            }
+        });
+    }
+
+    pub fn captures_game_input() -> bool {
+        with_state(|s| {
+            !s.suspended
+                && s.focus.as_ref().is_some_and(|(resource, _, _)| {
+                    s.panes
+                        .get(resource)
+                        .is_some_and(|p| p.ready && !p.keep_input)
+                })
+        })
+    }
+
+    pub fn pop_callback() -> Option<(String, String, u64, Value)> {
+        with_state(|s| {
+            s.callbacks
+                .retain(|_, req| req.received.elapsed() < CALLBACK_TTL);
+            // A fixed poll budget keeps a busy page from monopolising the game thread.
+            for _ in 0..32 {
+                let event = s.engine.as_mut()?.browser.poll();
+                match event {
+                    None => break,
+                    Some(Event::Exited { message }) => {
+                        s.fail(message);
+                        return None;
+                    }
+                    Some(Event::ReleaseFocus) => s.release_focus(),
+                    Some(Event::Ready {
+                        resource,
+                        generation,
+                    }) if s.live(&resource, generation) => {
+                        let pane = s.panes.get_mut(&resource).unwrap();
+                        if pane.ready {
+                            continue;
+                        }
+                        pane.ready = true;
+                        let queued = std::mem::take(&mut pane.queued);
+                        for message in queued {
+                            if let Err(reason) =
+                                s.engine.as_mut()?.browser.message(&resource, &message)
+                            {
+                                s.fail(reason);
+                                return None;
+                            }
+                        }
+                        if let Err(reason) = s.push_focus() {
+                            s.fail(reason);
+                            return None;
+                        }
+                    }
+                    Some(Event::Callback {
+                        resource,
+                        generation,
+                        id,
+                        route,
+                        data,
+                    }) if s.live(&resource, generation) => {
+                        if s.callbacks.len() >= MAX_CALLBACKS {
+                            let error = serde_json::json!({ "ok": false, "error": "browser callback queue full" });
+                            let _ = s
+                                .engine
+                                .as_mut()?
+                                .browser
+                                .reply(&resource, generation, id, &error);
+                            continue;
+                        }
+                        s.next_callback = s.next_callback.wrapping_add(1);
+                        let token = s.next_callback;
+                        s.callbacks.insert(
+                            token,
+                            Request {
+                                resource: resource.clone(),
+                                generation,
+                                host_id: id,
+                                received: Instant::now(),
+                            },
+                        );
+                        return Some((resource, route, token, data));
+                    }
+                    Some(Event::Error {
+                        resource,
+                        generation,
+                        message,
+                    }) if s.live(&resource, generation) => {
+                        s.last_error = Some(message.chars().take(240).collect());
+                        s.drop_pane(&resource);
+                    }
+                    _ => {}
+                }
+            }
+            let expired: Vec<_> = s
+                .panes
+                .iter()
+                .filter(|(_, pane)| !pane.ready && pane.mounted_at.elapsed() >= START_TIMEOUT)
+                .map(|(resource, _)| resource.clone())
+                .collect();
+            for resource in expired {
+                s.last_error = Some("The NUI browser did not finish loading a page.".into());
+                s.drop_pane(&resource);
+            }
+            None
+        })
+    }
+
+    pub fn reply(resource: &str, id: u64, result: Result<Value, String>) {
+        with_state(|s| {
+            if !s
+                .callbacks
+                .get(&id)
+                .is_some_and(|req| req.resource == resource)
+            {
+                return;
+            }
+            let req = s.callbacks.remove(&id).unwrap();
+            if s.live(resource, req.generation)
+                && req.received.elapsed() < CALLBACK_TTL
+                && let Some(engine) = s.engine.as_mut()
+            {
+                let result = result
+                    .unwrap_or_else(|error| serde_json::json!({ "ok": false, "error": error }));
+                if let Err(reason) =
+                    engine
+                        .browser
+                        .reply(resource, req.generation, req.host_id, &result)
+                {
+                    s.last_error = Some(reason.chars().take(240).collect());
+                }
+            }
+        });
+    }
+
+    pub fn status() -> String {
+        with_state(|s| {
+            let ready = s.panes.values().filter(|p| p.ready).count();
+            let owner = s.focus.as_ref().map(|f| f.0.as_str()).unwrap_or("none");
+            let mut out = format!(
+                "NUI: {ready}/{} pages ready; focus: {owner}; paused: {}",
+                s.panes.len(),
+                s.suspended
+            );
+            if HOST.is_empty() {
+                out.push_str("\nThis build lacks the embedded NUI helper.");
+            }
+            if let Some(reason) = &s.last_error {
+                out.push_str("\nLast NUI error: ");
+                out.push_str(reason);
+            }
+            out
+        })
+    }
+
+    pub fn release_focus() {
+        with_state(State::release_focus);
+    }
+
+    pub fn shutdown() {
+        with_state(|s| *s = State::default());
+    }
+}
+
+#[cfg(not(windows))]
+mod platform {
+    use super::{BTreeMap, Value};
+    const UNSUPPORTED: &str = "SixM's browser backend is only available on Windows.";
+    pub fn mount(_: &str, _: &str, _: BTreeMap<String, Vec<u8>>) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
+    }
+    pub fn send(_: &str, _: Value) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
+    }
+    pub fn focus(_: &str, _: bool, _: bool) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
+    }
+    pub fn keep_input(_: &str, _: bool) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
+    }
+    pub fn captures_game_input() -> bool {
+        false
+    }
+    pub fn pop_callback() -> Option<(String, String, u64, Value)> {
+        None
+    }
+    pub fn reply(_: &str, _: u64, _: Result<Value, String>) {}
+    pub fn unmount(_: &str) {}
+    pub fn set_suspended(_: bool) {}
+    pub fn status() -> String {
+        UNSUPPORTED.into()
+    }
+    pub fn release_focus() {}
+    pub fn shutdown() {}
+}
+
+pub(crate) use platform::*;

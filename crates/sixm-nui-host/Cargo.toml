@@ -1,0 +1,19 @@
+[package]
+name = "sixm-nui-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde_json = "1.0"
+base64 = "0.22"
+[target.'cfg(windows)'.dependencies]
+wry = { version = "=0.49.0", default-features = false, features = ["protocol", "transparent", "drag-drop"] }
+raw-window-handle = "0.6"
+webview2-com = "0.35"
+windows = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Com"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[lints]
+workspace = true

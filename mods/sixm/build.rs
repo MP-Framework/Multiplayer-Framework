@@ -1,0 +1,23 @@
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=SIXM_NUI_HOST_EXE");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let embedded = out.join("sixm-nui-host.exe");
+    if let Some(source) = env::var_os("SIXM_NUI_HOST_EXE").map(PathBuf::from) {
+        assert!(source.is_absolute(), "SIXM_NUI_HOST_EXE must be absolute");
+        println!("cargo:rerun-if-changed={}", source.display());
+        let bytes = fs::read(source).expect("read the locally built SixM NUI helper");
+        assert!(
+            bytes.starts_with(b"MZ") && bytes.len() > 4096 && bytes.len() <= 16 * 1024 * 1024,
+            "invalid SixM NUI helper image"
+        );
+        fs::write(embedded, bytes).expect("embed SixM NUI helper");
+    } else {
+        assert!(
+            env::var_os("CARGO_FEATURE_NUI_RELEASE").is_none(),
+            "NUI release requires the compiled helper; use tools/build_nui.ps1"
+        );
+        fs::write(embedded, []).expect("write empty helper marker");
+    }
+}

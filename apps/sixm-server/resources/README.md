@@ -154,3 +154,8 @@ and `count`) with the player's place, the others who were in the server and
 how far they were, and a `status` for you to change (`new`, `looking`,
 `fixed in pNN`). One report each 20 seconds per player, 300 letters. `bugs`
 in the server's console lists the latest ten.
+
+## Browser-based interfaces (NUI)
+
+See the SixM NUI guide (NUI.md at the repository root) for browser assets,
+input focus, callbacks, and a complete example resource.

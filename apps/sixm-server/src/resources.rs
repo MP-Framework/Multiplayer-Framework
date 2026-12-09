@@ -65,6 +65,8 @@ struct Manifest {
     client_scripts: Vec<String>,
     #[serde(default)]
     files: Vec<String>,
+    #[serde(default)]
+    ui_page: Option<String>,
     #[serde(default = "yes")]
     autostart: bool,
 }
@@ -182,6 +184,75 @@ fn inside(resource: &Path, path: &str) -> Result<PathBuf, String> {
 
 fn read(resource: &Path, path: &str) -> Result<String, String> {
     std::fs::read_to_string(inside(resource, path)?).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Loads one declared UI asset. No symlink/junction may turn the resource into
+/// a mount of a different directory, and an oversized file is not read in full.
+fn ui_asset(resource: &Path, path: &str, remaining: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !sixm_script::nui::valid_path(path) {
+        return Err(format!("unsupported UI asset: {path}"));
+    }
+    let root = resource.canonicalize().map_err(|e| e.to_string())?;
+    let real = inside(resource, path)?
+        .canonicalize()
+        .map_err(|e| format!("{path}: {e}"))?;
+    if !real.starts_with(root) || !real.is_file() {
+        return Err("UI asset outside resource or not a file".into());
+    }
+    let f = std::fs::File::open(real).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    f.take((remaining + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > remaining {
+        return Err("NUI resource exceeds bundle limit".into());
+    }
+    Ok(bytes)
+}
+
+fn client_bundle(name: &str, dir: &Path, manifest: &Manifest) -> Result<Bundle, String> {
+    use sixm_script::nui;
+    let mut files = BTreeMap::new();
+    if manifest
+        .files
+        .iter()
+        .chain(&manifest.client_scripts)
+        .any(|s| s.eq_ignore_ascii_case(nui::INDEX))
+    {
+        return Err("reserved NUI metadata filename".into());
+    }
+    for p in &manifest.client_scripts {
+        files.insert(p.clone(), read(dir, p)?);
+    }
+    if let Some(page) = &manifest.ui_page {
+        let mut assets = BTreeMap::new();
+        let mut remaining = larp_net::proto::MAX_BUNDLE;
+        for p in std::iter::once(page).chain(manifest.files.iter().filter(|p| *p != page)) {
+            if assets.len() >= nui::MAX_FILES {
+                return Err("too many NUI assets".into());
+            }
+            let bytes = ui_asset(dir, p, remaining)?;
+            remaining -= bytes.len();
+            if assets.insert(p.clone(), bytes).is_some() {
+                return Err("duplicate NUI asset".into());
+            }
+        }
+        nui::package(page, assets, &mut files)?;
+    } else {
+        for p in &manifest.files {
+            files.insert(p.clone(), read(dir, p)?);
+        }
+    }
+    let bundle = Bundle::new(name, manifest.client_scripts.clone(), files);
+    if bundle.size() > larp_net::proto::MAX_BUNDLE {
+        return Err(format!(
+            "its client files come to {} KiB, more than {} KiB",
+            bundle.size() / 1024,
+            larp_net::proto::MAX_BUNDLE / 1024
+        ));
+    }
+    Ok(bundle)
 }
 
 /// A resource's name: what its folder is called, plain.
@@ -432,14 +503,7 @@ impl Host {
             let text = std::fs::read_to_string(dir.join("resource.toml")).map_err(|e| format!("resource.toml: {e}"))?;
             let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("resource.toml: {e}"))?;
             // The client's files, checked before anything runs.
-            let mut files = BTreeMap::new();
-            for path in manifest.client_scripts.iter().chain(&manifest.files) {
-                files.insert(path.clone(), read(&dir, path)?);
-            }
-            let bundle = Bundle::new(name, manifest.client_scripts.clone(), files);
-            if bundle.size() > larp_net::proto::MAX_BUNDLE {
-                return Err(format!("its client files come to {} KiB, more than {} KiB", bundle.size() / 1024, larp_net::proto::MAX_BUNDLE / 1024));
-            }
+            let bundle = client_bundle(name, &dir, &manifest)?;
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
             self.api(&vm)?;
@@ -447,7 +511,7 @@ impl Host {
             for path in &manifest.server_scripts {
                 vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
             }
-            let has_client = !manifest.client_scripts.is_empty();
+            let has_client = manifest.ui_page.is_some() || !manifest.client_scripts.is_empty();
             if has_client {
                 self.handle.start_resource(bundle);
             }

@@ -1,0 +1,549 @@
+use crate::wire;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use raw_window_handle::{
+    HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
+};
+use serde_json::{Value, json};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    num::NonZeroIsize,
+    ptr::{null, null_mut},
+    sync::mpsc::{self, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
+    take_pwstr,
+};
+use windows::core::{Interface, PCWSTR, PWSTR, w};
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, RECT},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+        Input::KeyboardAndMouse::{
+            EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_F8, VK_SHIFT,
+        },
+        WindowsAndMessaging::*,
+    },
+};
+use wry::{
+    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
+    dpi::{PhysicalPosition, PhysicalSize},
+    http::{Request, Response},
+};
+const CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts allow-same-origin";
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+struct Window(HWND);
+impl HasWindowHandle for Window {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let h = NonZeroIsize::new(self.0 as isize).ok_or(HandleError::Unavailable)?;
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(h))) })
+    }
+}
+struct Owned(Window);
+impl Drop for Owned {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.0.0);
+        }
+    }
+}
+fn register_class() -> Result<Vec<u16>, String> {
+    let c = wide("SixM.NUI.Pane");
+    let cls = WNDCLASSW {
+        lpfnWndProc: Some(DefWindowProcW),
+        hInstance: unsafe { GetModuleHandleW(null()) },
+        lpszClassName: c.as_ptr(),
+        ..Default::default()
+    };
+    if unsafe { RegisterClassW(&cls) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(c)
+}
+fn window(parent: HWND, class: &[u16]) -> Result<Owned, String> {
+    let h = unsafe {
+        CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+            class.as_ptr(),
+            null(),
+            WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            0,
+            0,
+            1,
+            1,
+            parent,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        )
+    };
+    if h.is_null() {
+        Err(std::io::Error::last_os_error().to_string())
+    } else {
+        Ok(Owned(Window(h)))
+    }
+}
+unsafe extern "system" fn find_game(h: HWND, arg: LPARAM) -> i32 {
+    let state = unsafe { &mut *(arg as *mut (u32, HWND)) };
+    let mut pid = 0;
+    let mut class = [0u16; 48];
+    unsafe {
+        GetWindowThreadProcessId(h, &mut pid);
+    }
+    if pid == state.0
+        && unsafe { GetClassNameW(h, class.as_mut_ptr(), 48) } == 4
+        && class[..4] == [108, 97, 114, 112]
+        && unsafe { GetAncestor(h, GA_ROOT) } == h
+    {
+        state.1 = h;
+        return 0;
+    }
+    1
+}
+fn game(pid: u32) -> Result<HWND, String> {
+    let mut p: (u32, HWND) = (pid, null_mut());
+    unsafe { EnumWindows(Some(find_game), &mut p as *mut _ as isize) };
+    if p.1.is_null() {
+        Err("No LARP game window in specified PID".into())
+    } else {
+        Ok(p.1)
+    }
+}
+fn mime(path: &str) -> &'static str {
+    match path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" => "application/javascript",
+        "css" => "text/css",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ico" => "image/x-icon",
+        "woff2" => "font/woff2",
+        "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "txt" => "text/plain; charset=utf-8",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
+}
+fn asset(
+    req: Request<Vec<u8>>,
+    host: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Response<Cow<'static, [u8]>> {
+    let p = req.uri().path().strip_prefix('/').unwrap_or("");
+    let data = if req.method() == "GET" && req.uri().host() == Some(host) && wire::path_ok(p) {
+        files.get(p)
+    } else {
+        None
+    };
+    Response::builder().status(if data.is_some(){200}else{404}).header("content-type",mime(p)).header("content-security-policy",CSP).header("cache-control","no-store").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("permissions-policy","camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), usb=(), serial=()").body(Cow::Owned(data.cloned().unwrap_or_default())).unwrap()
+}
+type Emitter = SyncSender<Value>;
+struct Page {
+    view: WebView,
+    container: Owned,
+    _context: WebContext,
+    generation: u64,
+    keyboard: bool,
+    cursor: bool,
+    shown: bool,
+    sz: (i32, i32),
+}
+fn harden(
+    view: &WebView,
+    host: &str,
+    ev: &Emitter,
+    resource: &str,
+    generation: u64,
+) -> Result<(), String> {
+    let guard = || -> windows::core::Result<()> {
+        unsafe {
+            let core = view.controller().CoreWebView2()?;
+            let settings = core.Settings()?;
+            settings.SetAreHostObjectsAllowed(false)?;
+            settings.SetAreDefaultScriptDialogsEnabled(false)?;
+            settings.SetAreDefaultContextMenusEnabled(false)?;
+            settings.SetAreDevToolsEnabled(false)?;
+            if let Ok(s) = settings.cast::<ICoreWebView2Settings3>() {
+                s.SetAreBrowserAcceleratorKeysEnabled(false)?;
+            }
+            if let Ok(c) = view.controller().cast::<ICoreWebView2Controller4>() {
+                c.SetAllowExternalDrop(false)?;
+            }
+            let mut token = Default::default();
+            let sender = ev.clone();
+            let owner = resource.to_owned();
+            core.add_ProcessFailed(&ProcessFailedEventHandler::create(Box::new(move |_,_| {
+                let _=sender.try_send(json!({"op":"error","name":owner,"gen":generation,"message":"NUI renderer failed; input released"}));
+                Ok(())
+            })), &mut token)?;
+            let events = ev.clone();
+            view.controller().add_AcceleratorKeyPressed(
+                &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, a| {
+                    if let Some(a) = a {
+                        let mut key = 0;
+                        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                        a.VirtualKey(&mut key)?;
+                        a.KeyEventKind(&mut kind)?;
+                        if key == u32::from(VK_F8)
+                            && (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                                || kind == COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
+                            && GetKeyState(i32::from(VK_CONTROL)) < 0
+                            && GetKeyState(i32::from(VK_SHIFT)) < 0
+                        {
+                            a.SetHandled(true)?;
+                            let _ = events.try_send(json!({"op":"release_focus"}));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            core.add_PermissionRequested(
+                &PermissionRequestedEventHandler::create(Box::new(|_, a| {
+                    if let Some(a) = a {
+                        a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            let env = core.cast::<ICoreWebView2_2>()?.Environment()?;
+            let origin = format!("https://{host}/");
+            core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            core.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                    if let Some(a) = a {
+                        let req = a.Request()?;
+                        let mut u = PWSTR::null();
+                        req.Uri(&mut u)?;
+                        let uri = take_pwstr(u);
+                        if !uri.starts_with(&origin) && !uri.starts_with("data:") {
+                            let no = env.CreateWebResourceResponse(
+                                None,
+                                403,
+                                w!("Blocked"),
+                                PCWSTR::null(),
+                            )?;
+                            a.SetResponse(&no)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            Ok(())
+        }
+    };
+    guard().map_err(|e| e.to_string())
+}
+fn make_page(
+    parent: HWND,
+    class: &[u16],
+    v: &Value,
+    ev: &Emitter,
+    epoch: u64,
+) -> Result<Page, String> {
+    let name = v["name"].as_str().ok_or("name")?.to_owned();
+    let generation = v["gen"].as_u64().ok_or("gen")?;
+    let entry = v["entry"].as_str().ok_or("entry")?;
+    let map = v["files"].as_object().ok_or("missing files")?;
+    if !wire::name_ok(&name) || !wire::path_ok(entry) || !map.contains_key(entry) || map.len() > 512
+    {
+        return Err("invalid or missing NUI page".into());
+    }
+    let mut size = 0;
+    let mut files = BTreeMap::new();
+    for (k, b) in map {
+        if !wire::path_ok(k) {
+            return Err("invalid asset path".into());
+        }
+        let bytes = STANDARD
+            .decode(b.as_str().ok_or("invalid file")?)
+            .map_err(|_| "invalid base64")?;
+        size += bytes.len();
+        if size > 8 * 1024 * 1024 {
+            return Err("assets too large".into());
+        }
+        files.insert(k.clone(), bytes);
+    }
+    // Every mount uses a fresh inaccessible-to-other-views origin. No disk URLs or filesystem mapping.
+    let domain = format!("r{}-{epoch}.localhost", std::process::id());
+    let host = format!("sixmnui.{domain}");
+    let origin = format!("https://{host}");
+    let url = format!("{origin}/{entry}");
+    let bootstrap = include_str!("bridge.js")
+        .replace("__RESOURCE_NAME__", &json!(name).to_string())
+        .replace("__RESOURCE_ORIGIN__", &json!(origin).to_string());
+    let nav = url.clone();
+    let ipcname = name.clone();
+    let ipchost = host.clone();
+    let sender = ev.clone();
+    let readyname = name.clone();
+    let ready = ev.clone();
+    let readyurl = url.clone();
+    let container = window(parent, class)?;
+    let context_dir = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .ok_or("helper parent missing")?
+        .join("browser-profile")
+        .join(format!("r-{epoch}"));
+    let mut context = WebContext::new(Some(context_dir));
+    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(false).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+ .with_drag_drop_handler(|_|true).with_new_window_req_handler(|_|false).with_download_started_handler(|_,_|false)
+ .with_navigation_handler(move|u|u==nav).with_custom_protocol("sixmnui".into(),move|_,req|asset(req,&domain,&files))
+ .with_initialization_script_for_main_only(&bootstrap,true).with_ipc_handler(move|req|{
+ if req.uri().scheme_str()!=Some("https")||req.uri().authority().map(|a|a.as_str())!=Some(&ipchost)||req.body().len()>36*1024{return}
+ let Ok(v)=serde_json::from_str::<Value>(req.body())else{return};let (Some(id),Some(route))=(v["id"].as_u64(),v["route"].as_str())else{return};
+ if id==0||id>9_007_199_254_740_991||!wire::route_ok(route)||v["data"].to_string().len()>32768{return}
+ let _=sender.try_send(json!({"op":"call","name":ipcname,"gen":generation,"id":id,"route":route,"data":v["data"]}));
+ }).with_on_page_load_handler(move|e,url|{if matches!(e,PageLoadEvent::Finished)&&url==readyurl {let _=ready.try_send(json!({"op":"ready","name":readyname,"gen":generation}));}})
+ .build_as_child(&container.0).map_err(|e|e.to_string())?;
+    harden(&view, &host, ev, &name, generation)?;
+    view.load_url(&url).map_err(|e| e.to_string())?;
+    Ok(Page {
+        view,
+        container,
+        _context: context,
+        generation,
+        keyboard: false,
+        cursor: false,
+        shown: false,
+        sz: (-1, -1),
+    })
+}
+fn resize(p: &mut Page, game: HWND, visible: bool) {
+    let mut rect = RECT::default();
+    if unsafe { GetClientRect(game, &mut rect) } == 0 {
+        return;
+    }
+    let dims = (rect.right.max(1), rect.bottom.max(1));
+    if p.sz != dims {
+        unsafe {
+            SetWindowPos(
+                p.container.0.0,
+                null_mut(),
+                0,
+                0,
+                dims.0,
+                dims.1,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        };
+        let _ = p.view.set_bounds(Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
+        });
+        p.sz = dims;
+    }
+    if visible != p.shown {
+        let _ = p.view.set_visible(visible);
+        unsafe {
+            ShowWindow(p.container.0.0, if visible { SW_SHOWNA } else { SW_HIDE });
+        }
+        p.shown = visible;
+    }
+}
+fn apply_focus(p: &Page, game: HWND, active: bool) {
+    unsafe {
+        EnableWindow(p.container.0.0, active.into());
+        if active {
+            SetWindowPos(
+                p.container.0.0,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+            if p.keyboard && GetForegroundWindow() == game {
+                let _ = p.view.focus();
+            }
+        }
+    }
+}
+fn pump() {
+    unsafe {
+        let mut msg = MSG::default();
+        for _ in 0..256 {
+            if PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+pub fn run() -> Result<(), String> {
+    let args = std::env::args().collect::<Vec<_>>();
+    if args.len() != 3 || args[1] != "--game-pid" {
+        return Err("expected --game-pid".into());
+    }
+    let pid = args[2].parse().map_err(|_| "bad PID")?;
+    let parent = game(pid)?;
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let class = register_class()?;
+    let (tx, rx) = mpsc::sync_channel::<Value>(8);
+    thread::spawn(move || {
+        let mut r = std::io::stdin().lock();
+        while let Ok(v) = wire::read_frame(&mut r, wire::MAX_FRAME) {
+            if tx.send(v).is_err() {
+                break;
+            }
+        }
+    });
+    let (ev, out) = mpsc::sync_channel::<Value>(128);
+    thread::spawn(move || {
+        let mut w = std::io::stdout().lock();
+        while let Ok(v) = out.recv() {
+            if wire::write_frame(&mut w, &v, wire::MAX_EVENT).is_err() {
+                break;
+            }
+        }
+    });
+    let mut pages: BTreeMap<String, Page> = BTreeMap::new();
+    let mut focus = String::new();
+    let mut suspended = false;
+    let mut epoch = 0;
+    let mut last = Instant::now();
+    let mut previously_active = false;
+    loop {
+        pump();
+        if unsafe { IsWindow(parent) } == 0 {
+            break;
+        }
+        let mut current = 0;
+        unsafe {
+            GetWindowThreadProcessId(parent, &mut current);
+        }
+        if current != pid {
+            break;
+        }
+        let mut update = false;
+        for _ in 0..16 {
+            let v = match rx.try_recv() {
+                Ok(v) => v,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(_) => return Ok(()),
+            };
+            let n = v["name"].as_str().unwrap_or("");
+            match v["op"].as_str().unwrap_or("") {
+                "mount" => {
+                    if pages.len() >= 8 && !pages.contains_key(n) {
+                        let _=ev.try_send(json!({"op":"error","name":n,"gen":v["gen"],"message":"maximum eight NUI pages"}));
+                        continue;
+                    }
+                    pages.remove(n);
+                    if focus == n {
+                        focus.clear();
+                    }
+                    epoch += 1;
+                    match make_page(parent, &class, &v, &ev, epoch) {
+                        Ok(p) => {
+                            pages.insert(n.into(), p);
+                        }
+                        Err(e) => {
+                            let _ = ev.try_send(
+                                json!({"op":"error","name":n,"gen":v["gen"],"message":e}),
+                            );
+                        }
+                    }
+                    update = true;
+                }
+                "remove" => {
+                    pages.remove(n);
+                    if focus == n {
+                        focus.clear();
+                        update = true;
+                    }
+                }
+                "msg" => {
+                    if let Some(p) = pages.get(n) {
+                        let _ = p.view.evaluate_script(&format!(
+                            "window.dispatchEvent(new MessageEvent('message',{{data:{}}}));",
+                            v["data"]
+                        ));
+                    }
+                }
+                "reply" => {
+                    if let Some(p) = pages.get(n) {
+                        if v["gen"].as_u64() == Some(p.generation) {
+                            if let Some(id) = v["id"].as_u64() {
+                                let _ = p.view.evaluate_script(&format!(
+                                    "window.__sixmReply?.({id},{});",
+                                    v["data"]
+                                ));
+                            }
+                        }
+                    }
+                }
+                "focus" => {
+                    if let Some(p) = pages.get_mut(n) {
+                        p.keyboard = v["key"] == true;
+                        p.cursor = v["cursor"] == true;
+                        if p.keyboard || p.cursor {
+                            focus = n.to_owned()
+                        } else if focus == n {
+                            focus.clear();
+                        }
+                        update = true;
+                    }
+                }
+                "suspend" => {
+                    suspended = v["value"] == true;
+                    update = true;
+                }
+                _ => {}
+            }
+        }
+        let active =
+            !suspended && unsafe { GetForegroundWindow() == parent && IsIconic(parent) == 0 };
+        if last.elapsed() >= Duration::from_millis(50) || update || previously_active != active {
+            for (n, p) in &mut pages {
+                resize(p, parent, active);
+                if update || active != previously_active {
+                    apply_focus(p, parent, active && *n == focus);
+                }
+            }
+            if (update || previously_active != active)
+                && unsafe { GetForegroundWindow() == parent }
+                && (!active || focus.is_empty())
+            {
+                unsafe {
+                    SetFocus(parent);
+                }
+            }
+            previously_active = active;
+            last = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(8));
+    }
+    Ok(())
+}

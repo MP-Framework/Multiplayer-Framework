@@ -36,6 +36,9 @@ mod focus_release;
 mod menu;
 mod net;
 mod npcs;
+mod nui;
+#[cfg(windows)]
+mod nui_browser;
 mod objects;
 mod outfit;
 mod parked;
@@ -122,7 +125,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | rules | players | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | rules | players | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (keep your story going; from the next start) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
@@ -188,6 +191,7 @@ fn main(m: Mod) {
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
         resources::stop_all(&unloader);
+        nui::shutdown();
         console::unload(&unloader);
         menu::hide(&unloader);
         net::away(&unloader);
@@ -451,6 +455,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "spawnpoint" => combat::set_spawn_point(m, w.next().unwrap_or("here")),
         "ping" => net::ping(w.next().unwrap_or("all")),
         "resources" => Ok(resources::report()),
+        "nui" => match w.next() {
+            None | Some("status") => Ok(nui::status()),
+            Some("release") => { nui::release_focus(); Ok("NUI focus released.".into()) }
+            _ => Err("nui [status|release]".into()),
+        },
         "console" => match w.next() {
             Some("open") => {
                 console::set_open(true);

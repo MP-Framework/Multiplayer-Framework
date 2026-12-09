@@ -31,6 +31,8 @@
 //! Values cross between scripts, sides and the host as JSON
 //! ([`serde_json::Value`]); JSON's null is Lua's nil.
 
+pub mod nui;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -79,6 +81,7 @@ pub struct Vm {
     timers: Table,
     next_timer: Rc<Cell<i64>>,
     deadline: Rc<Cell<Option<Instant>>>,
+    strict_nui_deadline: Rc<Cell<bool>>,
     limits: Limits,
     start: Instant,
     log: Rc<dyn Fn(String)>,
@@ -114,9 +117,12 @@ impl Vm {
 
         let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let d = deadline.clone();
+        let strict_nui_deadline=Rc::new(Cell::new(false));
+        let strict=strict_nui_deadline.clone();
         let per_call = limits.per_call;
         lua.set_interrupt(move |_| {
             if d.get().is_some_and(|at| Instant::now() > at) {
+                if strict.get() { return Err(mlua::Error::runtime("NUI callback exceeded its time budget")); }
                 d.set(None);
                 return Err(mlua::Error::runtime(format!("took longer than {} ms: stopped", per_call.as_millis())));
             }
@@ -138,6 +144,7 @@ impl Vm {
             timers: lua.create_table().map_err(err)?,
             next_timer: Rc::new(Cell::new(1)),
             deadline,
+            strict_nui_deadline,
             limits,
             start: Instant::now(),
             log,
@@ -288,6 +295,70 @@ impl Vm {
             self.deadline.set(None);
         }
         r.map_err(err)
+    }
+
+    /// Installs the page callback registry only in a VM with a declared UI page.
+    pub fn enable_nui_callbacks(&self) -> Result<(), String> {
+        let handlers = self.lua.create_table().map_err(err)?;
+        self.lua
+            .set_named_registry_value("sixm:nui:handlers", handlers.clone())
+            .map_err(err)?;
+        self.function(
+            "",
+            "RegisterNUICallback",
+            move |_, (name, f): (String, Function)| {
+                if !nui::valid_callback(&name) {
+                    return Err(mlua::Error::runtime("invalid NUI callback name"));
+                }
+                let exists = handlers
+                    .raw_get::<Option<Function>>(name.as_str())?
+                    .is_some();
+                if !exists && handlers.clone().pairs::<Value, Value>().take(128).count() >= 128 {
+                    return Err(mlua::Error::runtime("too many NUI callbacks"));
+                }
+                handlers.raw_set(name, f)
+            },
+        )
+    }
+
+    /// Invokes this VM's callback, under the same per-call budget as resource ticks.
+    /// A script may retain cb (e.g. for a timer). It may answer exactly once;
+    /// the transport independently expires the request and rejects stale IDs.
+    pub fn dispatch_nui(
+        &self,
+        name: &str,
+        data: &Json,
+        reply: impl Fn(Result<Json, String>) + 'static,
+    ) -> Result<(), String> {
+        if !nui::valid_callback(name) {
+            return Err("invalid callback".into());
+        }
+        // Shorter than the general script allowance; nested calls cannot extend it.
+        let outer = self.deadline.get();
+        let strict = self.strict_nui_deadline.replace(true);
+        let cutoff = Instant::now() + self.limits.per_call.min(Duration::from_millis(8));
+        self.deadline.set(Some(outer.map_or(cutoff, |d| d.min(cutoff))));
+        let result = self.guarded(|| {
+            let handlers: Table = self.lua.named_registry_value("sixm:nui:handlers")?;
+            let f = handlers
+                .raw_get::<Option<Function>>(name)?
+                .ok_or_else(|| mlua::Error::runtime("unregistered NUI callback"))?;
+            let answered = Cell::new(false);
+            let cb = self.lua.create_function(move |_, v: Value| {
+                if answered.replace(true) {
+                    return Err(mlua::Error::runtime("NUI callback already answered"));
+                }
+                match nui::message(v) {
+                    Ok(j) => reply(Ok(j)),
+                    Err(_) => reply(Err("invalid callback response".into())),
+                }
+                Ok(())
+            })?;
+            f.call::<()>((to_lua(&self.lua, data)?, cb))
+        });
+        self.deadline.set(outer);
+        self.strict_nui_deadline.set(strict);
+        result
     }
 
     /// Runs a script file of the resource (`chunk` names it in errors).
