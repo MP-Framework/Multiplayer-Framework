@@ -39,6 +39,10 @@ const SHARE_RADIUS: f32 = 90.0;
 const KEEP_RADIUS: f32 = 150.0;
 /// A share the server did not answer by then is given up.
 const PENDING_WAIT: Duration = Duration::from_secs(5);
+/// Retry only if the authoritative object list still owns the object after
+/// the transport's five-second duplicate suppression interval.
+const REMOVE_RETRY: Duration = Duration::from_secs(6);
+const OBSERVER_GRACE: Duration = Duration::from_secs(6);
 /// The most NPCs we share at once (the server allows 48).
 const MAX_SHARED: usize = 40;
 /// A dead NPC is shared this long, then let go.
@@ -99,6 +103,18 @@ struct Mine {
     guid: Guid,
     last_sent: Option<Instant>,
     dead_since: Option<Instant>,
+    /// Keep the GUID claimed until the server removes or transfers this ID.
+    remove_requested: Option<Instant>,
+}
+
+impl Mine {
+    fn ask_remove(&mut self, now: Instant) -> bool {
+        if self.remove_requested.is_some_and(|at| now.saturating_duration_since(at) < REMOVE_RETRY) {
+            return false;
+        }
+        self.remove_requested = Some(now);
+        true
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +142,23 @@ fn with<R>(f: impl FnOnce(&mut Npcs) -> R) -> R {
 
 /// Whether `g` is one of our shared NPCs (or asked to be).
 pub fn is_shared(g: Guid) -> bool {
-    with(|s| s.mine.values().any(|m| m.guid == g) || s.pending.values().any(|(p, ..)| *p == g))
+    with(|s| s.is_shared(g))
+}
+
+impl Npcs {
+    fn is_shared(&self, g: Guid) -> bool {
+        self.mine.values().any(|m| m.guid == g) || self.pending.values().any(|(p, ..)| *p == g)
+    }
+
+    fn refresh_owned(&mut self, ours: &[(u32, u32)]) {
+        self.mine.retain(|id, _| ours.iter().any(|(o, _)| o == id));
+    }
+}
+
+/// Continue sharing through brief packet loss for a last-known nearby peer,
+/// but never assume that a roster-only or long-stale peer is nearby.
+fn no_observer(at: Vector3, positions: impl Iterator<Item = ([f32; 3], Duration)>) -> bool {
+    !positions.into_iter().any(|(p, age)| age <= OBSERVER_GRACE && (p[0] - at.x).hypot(p[1] - at.y) < SEEN)
 }
 
 /// Forgets every share (disconnected). The people stay: they are the game's.
@@ -303,9 +335,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // The server groups players near enough to see each other's world; alone
     // (or where it keeps worlds apart) ours is left as it is.
     let together = view.population_leader.is_some() || view.population_followers > 0;
-    let mut players: Vec<(u32, [f32; 3])> = view.states.iter().filter(|(id, _)| **id != me).map(|(id, (s, _))| (*id, s.pos)).collect();
-    players.push((me, [here.x, here.y, here.z]));
     let now = Instant::now();
+    let mut players: Vec<(u32, [f32; 3])> = view.states.iter()
+        .filter(|(id, (_, at))| **id != me && now.saturating_duration_since(*at) <= OBSERVER_GRACE)
+        .map(|(id, (s, _))| (*id, s.pos))
+        .collect();
+    players.push((me, [here.x, here.y, here.z]));
     if together && authority(&players, [here.x, here.y, here.z]) != Some(me) {
         // Someone else's game makes the people here: ours makes none.
         world::no_ambient_this_frame(m);
@@ -327,7 +362,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if actual==0 {continue}
             if actual!=object.model { client.remove_object(*id); continue; }
             with(|s|s.pending.remove(tag));
-            with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None }));
+            with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None }));
             continue;
         }
         // Handed to us (its owner left): our clone is the real one now.
@@ -342,7 +377,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     }
                 }
                 with(|s| {
-                    s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None });
+                    s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None });
                     s.taken += 1;
                 });
                 m.log(&format!("npcs: object {id} handed to us; its clone runs on its own now"));
@@ -351,31 +386,50 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
     }
     // Ours no more (the server took it away): forget it.
-    with(|s| s.mine.retain(|id, _| ours.iter().any(|(o, _)| o == id)));
+    with(|s| s.refresh_owned(&ours));
     with(|s| s.pending.retain(|_, (_, at, ..)| at.elapsed() < PENDING_WAIT));
 
     let start = with(|s| *s.start.get_or_insert(now));
-    let mine: Vec<(u32, Guid, Option<Instant>, Option<Instant>)> = with(|s| s.mine.iter().map(|(id, x)| (*id, x.guid, x.last_sent, x.dead_since)).collect());
-    for (id, g, last_sent, dead_since) in mine {
-        let at = game::coords(m, g);
-        let far = at.is_none_or(|c| c.distance(here) > keep_radius());
-        // Shared only while someone is near enough to show it.
-        let wanted = at.is_some_and(|c| players.iter().any(|(p, q)| *p != me && (q[0] - c.x).hypot(q[1] - c.y) < SEEN));
+    let mine: Vec<_> = with(|s| s.mine.iter().map(|(id, x)| (*id, x.guid, x.last_sent, x.dead_since, x.remove_requested)).collect());
+    let request_remove = |id| {
+        if with(|s| s.mine.get_mut(&id).is_some_and(|mine| mine.ask_remove(now))) {
+            client.remove_object(id);
+        }
+    };
+    for (id, g, last_sent, dead_since, removing) in mine {
+        if removing.is_some() {
+            request_remove(id);
+            continue;
+        }
+        match world::existence(m, g) {
+            Some(false) => {
+                request_remove(id);
+                continue;
+            }
+            None => continue,
+            Some(true) => {}
+        }
+        let Some(at) = game::coords(m, g) else { continue };
+        let far = at.distance(here) > keep_radius();
+        // Shared only while someone is near enough to show it. If their
+        // state briefly stops arriving, keep the current object identity.
+        let unwanted = no_observer(at, view.states.iter().filter(|(id, _)| **id != me).map(|(_, (s, seen))| {
+            (s.pos, now.saturating_duration_since(*seen))
+        }));
         let dead = world::is_dead(m, g);
         let stale = dead && dead_since.is_some_and(|t| t.elapsed() > DEAD_KEEP);
         let car = world::vehicle_of(m, g);
         // In a car it is shared only as its driver, with traffic on.
-        let riding = car.is_some_and(|c| !traffic() || world::ped_in_seat(m, c, -1) != Some(g));
-        if !wanted || !world::exists(m, g) || far || stale || riding {
-            client.remove_object(id);
-            with(|s| s.mine.remove(&id));
+        let riding = car.is_some_and(|c| !traffic() || world::ped_in_seat(m, c, -1).is_some_and(|d| d != g));
+        if unwanted || far || stale || riding {
+            request_remove(id);
             continue;
         }
         if dead && dead_since.is_none() {
             with(|s| s.mine.get_mut(&id).map(|x| x.dead_since = Some(now)));
         }
         let every = match car {
-            _ if !at.is_some_and(|c| watched(view, c)) => SEND_UNWATCHED_EVERY,
+            _ if !watched(view, at) => SEND_UNWATCHED_EVERY,
             Some(_) => SEND_CAR_EVERY,
             None => SEND_EVERY,
         };
@@ -558,6 +612,34 @@ pub fn report(view: Option<&View>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_keeps_guid_claimed_until_server_acknowledges() {
+        let now = Instant::now();
+        let guid = Guid { low: 123, high: 1 };
+        let mut npcs = Npcs::default();
+        npcs.mine.insert(7, Mine {
+            driving: false, guid, last_sent: None, dead_since: None, remove_requested: None,
+        });
+        assert!(npcs.mine.get_mut(&7).unwrap().ask_remove(now));
+        assert!(!npcs.mine.get_mut(&7).unwrap().ask_remove(now + Duration::from_secs(1)));
+        npcs.refresh_owned(&[(7, 1)]);
+        assert!(npcs.is_shared(guid), "do not rediscover the original before remove ack");
+        assert!(npcs.mine.get_mut(&7).unwrap().ask_remove(now + REMOVE_RETRY));
+        npcs.refresh_owned(&[]);
+        assert!(!npcs.is_shared(guid), "release the claim on removal or transfer");
+    }
+
+    #[test]
+    fn only_known_nearby_observers_hold_interest_for_a_bounded_grace() {
+        let at = Vector3::new(0.0, 0.0, 0.0);
+        let far = ([SEEN + 1.0, 0.0, 0.0], Duration::ZERO);
+        let near = [SEEN - 1.0, 0.0, 0.0];
+        assert!(no_observer(at, std::iter::empty()));
+        assert!(no_observer(at, [far].into_iter()));
+        assert!(!no_observer(at, [far, (near, OBSERVER_GRACE)].into_iter()));
+        assert!(no_observer(at, [(near, OBSERVER_GRACE + Duration::from_millis(1))].into_iter()));
+    }
 
     #[test]
     fn every_spot_has_one_player_in_charge() {

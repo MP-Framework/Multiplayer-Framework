@@ -52,9 +52,54 @@ use crate::world;
 pub const DELAY: Duration = Duration::from_millis(100);
 /// How far past the newest state a puppet goes on (when states stop coming).
 const EXTRAPOLATE: f64 = 0.4;
-/// A player not heard from this long is not shown: the server sends only the
-/// players nearby, and the last place heard is not where they are.
+/// Without a fresh state, stop updating an existing nearby replica before
+/// retiring it. A brief packet gap should not force another engine ped spawn.
 const STALE: Duration = Duration::from_secs(3);
+const PLAYER_STALE_RETIRE: Duration = Duration::from_secs(10);
+const PED_ABSENCE_GRACE: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerFreshness { Update, Hold, Retire }
+
+fn player_freshness(far: bool, age: Duration) -> PlayerFreshness {
+    if far || age > PLAYER_STALE_RETIRE {
+        PlayerFreshness::Retire
+    } else if age > STALE {
+        PlayerFreshness::Hold
+    } else {
+        PlayerFreshness::Update
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerPedPresence { Present, Wait, Gone }
+
+fn player_ped_presence(
+    missing_since: &mut Option<Instant>,
+    now: Instant,
+    exists: Option<bool>,
+) -> PlayerPedPresence {
+    match exists {
+        Some(true) => {
+            *missing_since = None;
+            PlayerPedPresence::Present
+        }
+        None => {
+            // Unknown is not a negative observation. Do not steer or forget.
+            *missing_since = None;
+            PlayerPedPresence::Wait
+        }
+        Some(false) => {
+            let since = *missing_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= PED_ABSENCE_GRACE {
+                *missing_since = None;
+                PlayerPedPresence::Gone
+            } else {
+                PlayerPedPresence::Wait
+            }
+        }
+    }
+}
 /// Nor one farther off than this (m): the game has nothing loaded there.
 const SHOWN: f32 = 450.0;
 /// The most network delay made up for by showing a player ahead of what has
@@ -234,6 +279,7 @@ impl Slot {
 #[derive(Debug)]
 struct Puppet {
     ped: Slot,
+    ped_missing_since: Option<Instant>,
     window: crate::stats::Window,
     /// For its car's front wheels (see [`wheel_angle`]).
     steering: Option<(f32, Instant, f32)>,
@@ -359,7 +405,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, ped_missing_since: None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -825,14 +871,24 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         if !view.players.contains_key(id) {
             continue;
         }
-        let far = history.back().zip(here).is_some_and(|((s, _), here)| v3(s.pos).distance(here) > SHOWN);
-        if far || history.back().is_some_and(|(_, at)| now.saturating_duration_since(*at) > STALE) {
-            let old = puppets().by_player.remove(id);
-            if let Some(p) = old {
-                m.log(&format!("puppet: #{id} {}, taken away until they are", if far { "far off" } else { "not heard from" }));
-                remove(m, &p);
+        let Some((newest, received)) = history.back() else { continue };
+        let far = here.is_some_and(|here| v3(newest.pos).distance(here) > SHOWN);
+        match player_freshness(far, now.saturating_duration_since(*received)) {
+            PlayerFreshness::Update => {}
+            PlayerFreshness::Hold => {
+                if let Some(p) = puppets().by_player.get_mut(id) {
+                    p.doing = "waiting for player state";
+                }
+                continue;
             }
-            continue;
+            PlayerFreshness::Retire => {
+                let old = puppets().by_player.remove(id);
+                if let Some(p) = old {
+                    m.log(&format!("puppet: #{id} {}, taken away until they are", if far { "far off" } else { "not heard from" }));
+                    remove(m, &p);
+                }
+                continue;
+            }
         }
         let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
         let trim = puppets().by_player.get_mut(id).map_or(0.0, |p| steady(&mut p.clock, history, now));
@@ -1201,7 +1257,34 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     if p.ped.guid().is_none() {
         p.weapon = 0;
     }
-    drive_slot(m, &mut p.ped, None, model, target, s.heading, None);
+    if let (EntityRef::Player(_), Slot::Have { guid, model: had }) = (entity, p.ped) {
+        match player_ped_presence(&mut p.ped_missing_since, Instant::now(), world::existence(m, guid)) {
+            PlayerPedPresence::Wait => {
+                p.doing = "waiting to verify player ped";
+                return;
+            }
+            PlayerPedPresence::Gone => {
+                p.ped = Slot::None;
+            }
+            PlayerPedPresence::Present if had != model => match world::model_of(m, guid) {
+                Some(actual) => {
+                    if actual == had {
+                        retire(m, guid);
+                    }
+                    // If the handle now belongs to a different entity, forget without mutating it.
+                    p.ped = Slot::None;
+                }
+                None => {
+                    p.doing = "waiting to verify player ped model";
+                    return;
+                }
+            },
+            PlayerPedPresence::Present => {}
+        }
+    } else {
+        p.ped_missing_since = None;
+        drive_slot(m, &mut p.ped, None, model, target, s.heading, None);
+    }
     let Slot::Have {guid:ped, model:bound}=p.ped else {
         p.doing = "spawning";
         return;
@@ -1910,6 +1993,27 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_replica_survives_brief_snapshot_gap_but_not_distance_or_long_silence() {
+        assert_eq!(player_freshness(false, STALE), PlayerFreshness::Update);
+        assert_eq!(player_freshness(false, STALE + Duration::from_millis(1)), PlayerFreshness::Hold);
+        assert_eq!(player_freshness(false, PLAYER_STALE_RETIRE), PlayerFreshness::Hold);
+        assert_eq!(player_freshness(false, PLAYER_STALE_RETIRE + Duration::from_millis(1)), PlayerFreshness::Retire);
+        assert_eq!(player_freshness(true, Duration::ZERO), PlayerFreshness::Retire);
+    }
+
+    #[test]
+    fn player_ped_absence_needs_sustained_confirmations() {
+        let now = Instant::now();
+        let mut missing = None;
+        assert_eq!(player_ped_presence(&mut missing, now, Some(false)), PlayerPedPresence::Wait);
+        assert_eq!(player_ped_presence(&mut missing, now + PED_ABSENCE_GRACE, None), PlayerPedPresence::Wait);
+        assert_eq!(player_ped_presence(&mut missing, now + PED_ABSENCE_GRACE, Some(false)), PlayerPedPresence::Wait);
+        assert_eq!(player_ped_presence(&mut missing, now + PED_ABSENCE_GRACE * 2, Some(true)), PlayerPedPresence::Present);
+        assert_eq!(player_ped_presence(&mut missing, now + PED_ABSENCE_GRACE * 2, Some(false)), PlayerPedPresence::Wait);
+        assert_eq!(player_ped_presence(&mut missing, now + PED_ABSENCE_GRACE * 3, Some(false)), PlayerPedPresence::Gone);
+    }
 
     #[test]
     fn retirement_grace_limit_and_occupied_handover() {
