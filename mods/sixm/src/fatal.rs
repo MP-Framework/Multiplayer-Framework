@@ -149,10 +149,14 @@ fn terminal(line: &str) -> Option<(String, &'static str, Option<u32>)> {
     }
     let location = rest.split_ascii_whitespace().next()?;
     let known = location.split_once("+0x").and_then(|(m, h)| {
+        // Use only exact basenames: PreparedImage::file_name also names non-title
+        // modules. This single main EXE is identified by the loader's documented
+        // BUILD_1_0_2_1 key and the matching main-title startup build fingerprint.
+        if m.len() > 31 { return None; }
         let m = match m.to_ascii_lowercase().as_str() {
             "sixm.dll" => "sixm",
             "larp.exe" => "larp",
-            "game_scarlett_master.exe" | "title" => "title",
+            "game_scarlett_master.exe" | "title" | "larp-image-b99f876b74d4a77f.dll" => "title",
             _ => return None,
         };
         if h.is_empty() || h.len() > 8 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -453,6 +457,20 @@ mod tests {
                 .unwrap(),
             ("c0000005".into(), "sixm", Some(31))
         );
+    }
+    #[test]
+    fn terminal_exact_main_image_only() {
+        let title = "larp-image-b99f876b74d4a77f.dll";
+        let hdr = "larp: unhandled exception 0xc0000005 at ";
+        let known = format!("{hdr}{title}+0xffffffff");
+        assert_eq!(terminal(&known).unwrap(), ("c0000005".into(), "title", Some(u32::MAX)));
+        for location in [format!("{title}+0x100000000"), "larp-image-b99f876b74d4a77e.dll+0x10".into(),
+            format!("dir/{title}+0x1"), format!("{}+0x1", "a".repeat(65536))] {
+            assert_eq!(terminal(&format!("{hdr}{location}")).unwrap().1, "unknown");
+        }
+        let rows = format!("unix time 150, process 3\n{known}\nunix time 190, process 3\n{hdr}other.dll+0x1\n  #0 {title}+0x2");
+        let report = parse(&rows, 200, true, 160, 200, "root").unwrap().fatal.unwrap();
+        assert_eq!((report.utc, report.module, report.offset), (190, "unknown", None));
     }
     #[test]
     fn bounds_and_provenance() {
