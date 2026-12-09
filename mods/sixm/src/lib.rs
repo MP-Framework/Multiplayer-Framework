@@ -343,6 +343,23 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "story" => story::command(m, w.next()),
         "bind" => keys::command(m, w.next(), w.next()),
         "ride" => ride::get_in(m),
+        "loopback" => {
+            let arg = w.next().unwrap_or("on");
+            if arg == "off" {
+                net::set_loopback(None, false);
+                Ok("loopback off".to_string())
+            } else {
+                let rtt: u64 = w.next().and_then(|v| v.parse().ok()).unwrap_or(300);
+                let aside: f32 = w.next().and_then(|v| v.parse().ok()).unwrap_or(25.0);
+                net::set_loopback(Some((std::time::Duration::from_millis(rtt), aside)), w.next() == Some("auto"));
+                Ok(format!("loopback on: own state back as player 99, rtt {rtt} ms, {aside} m aside"))
+            }
+        }
+        "cargain" => {
+            let g: f32 = w.next().and_then(|v| v.parse().ok()).unwrap_or(2.0);
+            puppets::CARGAIN.store(g.to_bits(), std::sync::atomic::Ordering::Relaxed);
+            Ok(format!("car gain {g}"))
+        }
         "cardebug" => {
             let n = w.next().and_then(|v| v.parse().ok()).unwrap_or(150);
             puppets::CARDEBUG.store(n, std::sync::atomic::Ordering::Relaxed);

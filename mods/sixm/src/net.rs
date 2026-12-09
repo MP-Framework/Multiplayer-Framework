@@ -245,6 +245,110 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
     Some(s)
 }
 
+/// `mod sixm loopback`: a test rig. The player's own state comes back as a
+/// second player's, shifted aside and held back by half a round trip, so a
+/// puppet car follows the player's own car and the two can be compared.
+struct Loop {
+    on: bool,
+    rtt: Duration,
+    aside: f32,
+    last: Option<Instant>,
+    start: Instant,
+    held: std::collections::VecDeque<(PlayerState, Instant)>,
+    seen: std::collections::VecDeque<(PlayerState, Instant)>,
+    seq: u32,
+    /// Follow a moving car of the traffic instead of the player's own.
+    auto: bool,
+    src: Option<larp_mod_api::Guid>,
+}
+
+static LOOP: Mutex<Option<Loop>> = Mutex::new(None);
+
+/// Switches the loopback on (`Some((rtt, aside))`) or off.
+pub fn set_loopback(on: Option<(Duration, f32)>, auto: bool) {
+    *LOOP.lock().unwrap() = on.map(|(rtt, aside)| Loop {
+        on: true, rtt, aside, last: None, start: Instant::now(),
+        held: Default::default(), seen: Default::default(), seq: 0, auto, src: None,
+    });
+}
+
+fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerState> {
+    let at = game::coords(m, v)?;
+    let vel = world::velocity(m, v);
+    let mut s = PlayerState { time, health: 100, model: world::model_of(m, game::player_ped(m)?).unwrap_or(0), ..PlayerState::default() };
+    s.pos = [at.x, at.y, at.z];
+    s.heading = world::heading(m, v)?;
+    s.speed = world::speed(m, v);
+    s.velocity = [vel.x, vel.y, vel.z];
+    s.vehicle = world::model_of(m, v).unwrap_or(0);
+    s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE;
+    s.seat = -1;
+    if let Some(r) = world::rotation(m, v) {
+        (s.pitch, s.roll) = (r.x, r.y);
+    }
+    Some(s)
+}
+
+fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
+    let mut guard = LOOP.lock().unwrap();
+    let Some(l) = guard.as_mut().filter(|l| l.on) else { return view };
+    let now = Instant::now();
+    if l.last.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(50)) {
+        l.last = Some(now);
+        let time = l.start.elapsed().as_millis() as u32;
+        let sample = if l.auto {
+            // A moving car of the traffic near the player, kept while it moves.
+            if l.src.is_some_and(|g| world::speed(m, g) < 2.0 || game::coords(m, g).is_none()) {
+                l.src = None;
+            }
+            if l.src.is_none()
+                && let Some(me) = game::player_ped(m).and_then(|p| game::coords(m, p))
+            {
+                let mine = world::vehicle_of(m, game::player_ped(m).unwrap());
+                let ours = puppets::vehicles();
+                let mut best: Option<(f32, larp_mod_api::Guid)> = None;
+                for g in crate::pool::vehicles().unwrap_or_default() {
+                    if Some(g) == mine || ours.contains(&g) || !world::exists(m, g) || world::speed(m, g) < 6.0 {
+                        continue;
+                    }
+                    if let Some(d) = game::coords(m, g).map(|c| c.distance(me)).filter(|d| *d < 250.0)
+                        && best.is_none_or(|(bd, _)| d < bd)
+                    {
+                        best = Some((d, g));
+                    }
+                }
+                if let Some((d, g)) = best {
+                    l.src = Some(g);
+                    m.log(&format!("loopback: following car {g}, {d:.0} m off"));
+                }
+            }
+            l.src.and_then(|g| vehicle_sample(m, g, time))
+        } else {
+            player_state(m, time)
+        };
+        if let Some(mut s) = sample {
+            l.seq += 1;
+            s.seq = l.seq;
+            s.pos[0] += l.aside;
+            l.held.push_back((s, now + l.rtt / 2));
+        }
+    }
+    while l.held.front().is_some_and(|(_, at)| *at <= now) {
+        let (s, at) = l.held.pop_front().unwrap();
+        l.seen.push_back((s, at));
+        while l.seen.len() > larp_net::HISTORY {
+            l.seen.pop_front();
+        }
+    }
+    if let Some(newest) = l.seen.back().copied() {
+        view.players.insert(99, larp_net::PlayerInfo { id: 99, name: "loop".into(), key: "00000000".into() });
+        view.states.insert(99, newest);
+        view.history.insert(99, l.seen.clone());
+        view.player_rtt.insert(99, l.rtt);
+    }
+    view
+}
+
 /// Logs the client's events, sends the player's state 20 times a second
 /// (and records it, if recording) and steers the puppets.
 pub fn tick(m: &Mod) {
@@ -412,7 +516,7 @@ pub fn tick(m: &Mod) {
     if crate::tp::busy() {
         return;
     }
-    let view = client.view();
+    let view = loopback(m, client.view());
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     let mut hits = puppets::tick(m, &view, local, &shared);

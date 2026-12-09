@@ -220,6 +220,8 @@ struct Puppet {
     force_z: u8,
     /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
     last_at: Option<Vector3>,
+    /// When the car's place last read differently.
+    fresh_time: Option<Instant>,
     still_since: Option<Instant>,
     freed_at: Option<Instant>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
@@ -295,7 +297,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -1309,6 +1311,8 @@ fn wheel_angle(kept: &mut Option<(f32, Instant, f32)>, s: &PlayerState, now: Ins
 /// `mod sixm cardebug`: lines left to log about how a puppet car moves, tick by tick.
 pub static CARDEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+pub static CARGAIN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x40000000); // 2.0
+
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     crate::damage::follow(m, veh, s);
     for door in 0..world::DOORS {
@@ -1339,11 +1343,17 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     let fresh = p.last_at.is_none_or(|a| a.distance(at) > 0.001);
     if fresh {
         p.last_at = Some(at);
+        p.fresh_time = Some(Instant::now());
         p.still_since = None;
     } else if p.still_since.is_none() {
         p.still_since = Some(Instant::now());
     }
     let stuck = p.still_since.is_some_and(|t| t.elapsed() > Duration::from_millis(250));
+    // The place read is stale every other tick (the game moves the car 30
+    // times a second): carried on by the time since it last changed, so the gap
+    // the velocity closes does not swing from tick to tick.
+    let ahead = p.fresh_time.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.05));
+    let at = if fresh || s.speed < 3.0 { at } else { Vector3::new(at.x + s.velocity[0] * ahead, at.y + s.velocity[1] * ahead, at.z) };
     let moving = world::velocity(m, veh);
     if s.speed > 8.0 && CARDEBUG.load(std::sync::atomic::Ordering::Relaxed) > 0 {
         static LAST: Mutex<Option<(Instant, Vector3)>> = Mutex::new(None);
@@ -1369,7 +1379,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     // stops for anyone on foot in its way (the player, a spawn, anyone),
     // and is not put in place onto someone.
     // The driver's velocity, plus what closes the gap in about half a second.
-    let gain = 2.0;
+    let gain = f32::from_bits(CARGAIN.load(std::sync::atomic::Ordering::Relaxed));
     // Height is left to the car's own wheels and weight unless the sender is
     // flying or it is well off theirs: forced, the car floats. A fast car on
     // a hill climbs several metres a second with its wheels down, and the
