@@ -1959,6 +1959,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-launcher"
+version = "0.1.0"
+dependencies = [
+ "larp-net",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "sixm-nui-host"
 version = "0.1.0"
 dependencies = [

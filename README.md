@@ -89,3 +89,9 @@ cargo test -p larp-net -p sixm-script -p sixm-server -p sixm
 GPL-3.0-or-later (`LICENSE`). The natives list in
 `crates/larp-mod-api/natives` comes from the community GTAVI-Native-Database
 (MIT, its licence beside it).
+
+## Windows launcher
+
+Download **SixM-Windows-Launcher.zip** from the release, extract it, then run
+launcher.bat. See apps/sixm-launcher/README.txt for supported detection,
+configuration, and offline or install-only use.
