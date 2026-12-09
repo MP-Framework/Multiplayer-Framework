@@ -53,6 +53,7 @@ mod tp;
 mod update;
 mod spawn_trace;
 mod world;
+mod unload_release;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
@@ -191,10 +192,20 @@ fn main(m: Mod) {
         net::away(&unloader);
         net::disconnect_and_clear(&unloader);
         puppets::finish_unload(&unloader);
+        // The DLL has no more ticks for retirement. As with remote replicas,
+        // return ownership instead of immediately deleting locally spawned entities.
         let all: Vec<Spawned> = state().spawned.drain(..).collect();
+        let player = game::player_ped(&unloader);
         for s in all {
-            if s.kind != Kind::Vehicle || puppets::car_is_clear(&unloader, s.guid) {
-                world::delete(&unloader, s.guid, s.kind == Kind::Vehicle);
+            // Fail closed before reading more fields on a missing or protected handle.
+            if !player.is_some_and(|ped| ped != s.guid) || world::existence(&unloader, s.guid) != Some(true) {
+                continue;
+            }
+            let observed_model = world::model_of(&unloader, s.guid);
+            let clear = if s.kind != Kind::Vehicle { true }
+                else { observed_model == Some(s.model) && puppets::car_is_clear(&unloader, s.guid) };
+            if unload_release::allowed(s.model, observed_model, clear) {
+                world::release(&unloader, s.guid);
             }
         }
     });
