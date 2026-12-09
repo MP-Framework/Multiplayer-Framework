@@ -21,6 +21,7 @@ use larp_mod_api::{Guid, Mod, Vector3, game, larp_mod};
 
 mod browse;
 mod combat;
+mod crash;
 mod crashfix;
 mod damage;
 mod drive;
@@ -343,6 +344,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "story" => story::command(m, w.next()),
         "bind" => keys::command(m, w.next(), w.next()),
         "ride" => ride::get_in(m),
+        "reports" => Ok(match w.next() {
+            Some("off") => crash::set_enabled(false),
+            Some("on") => crash::set_enabled(true),
+            _ => format!("crash reports are {}: `mod sixm reports on|off`", if crash::enabled() { "on" } else { "off" }),
+        }),
         "loopback" => {
             let arg = w.next().unwrap_or("on");
             if arg == "off" {

@@ -1,0 +1,6 @@
+# A game that crashed last time sends a short scrubbed summary of it when it
+# joins (no names, paths or addresses): printed to the log as CRASH lines for
+# tools/sixm-triage.py to group.
+description = "Crash summaries from players' games, into the log"
+version = "1.0"
+server_scripts = ["server.luau"]

@@ -369,6 +369,16 @@ pub fn tick(m: &Mod) {
                 crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
+                crate::stats::event(format!("ev=join build={}", crate::update::BUILD));
+                // A crash of the last run, once, scrubbed.
+                if let Some((lines, name)) = crate::crash::pending() {
+                    let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+                    for (i, l) in lines.iter().enumerate() {
+                        client.emit("sixm:crash", vec![id.clone().into(), i.to_string().into(), l.clone().into()]);
+                    }
+                    crate::crash::mark_sent(&name);
+                    m.log(&format!("crash: the last run's crash report ({} lines) sent to the server; `mod sixm reports off` stops that", lines.len()));
+                }
             }
             combat::event(m, client, &view_now, &e);
             if let Event::Script { name, args } = &e
