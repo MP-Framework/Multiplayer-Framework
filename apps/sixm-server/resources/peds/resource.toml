@@ -1,5 +1,5 @@
-# F7 or /ped: play as another ped. Everyone sees it.
-description = "Ped menu: F7 or /ped, /ped reset"
-version = "1.0"
+# F3 or /ped: spawn a vehicle (through the car resource) or play as another ped.
+description = "Spawn menu: F3 or /ped (vehicles and peds), /ped reset"
+version = "1.1"
 client_scripts = ["client.luau"]
-files = ["peds.txt"]
+files = ["peds.txt", "vehicles.txt"]

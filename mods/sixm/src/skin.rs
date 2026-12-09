@@ -37,9 +37,11 @@ struct State {
     pending: Option<Pending>,
     /// Our own character, hidden while we play another.
     own: Option<Guid>,
+    /// The model we play as, while not our own.
+    model: u64,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, own: None });
+static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, own: None, model: 0 });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -52,6 +54,12 @@ pub fn become_model(model: u64) {
 
 pub fn back() {
     state().asked = Some(Ask::Back);
+}
+
+/// The model we play as; `None` as ourselves.
+pub fn current() -> Option<u64> {
+    let s = state();
+    s.own.map(|_| s.model)
 }
 
 /// Our hidden character is not one of the crowd, nor a puppet's.
@@ -156,14 +164,21 @@ pub fn tick(m: &Mod) {
             if let Some(ped) = new {
                 m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(ped).bool(true).bool(true));
                 let health = world::health(m, player);
+                let most = m.call(n::GET_PED_MAX_HEALTH, &Args::new().guid(player)).map(|r| r.int()).filter(|&h| h > 0);
                 if !move_into(m, player, ped) {
                     world::delete(m, ped, false);
                     m.notify("the game did not switch", 4000);
                     return;
                 }
+                // A made ped holds very little (10): ours first, or the health
+                // is capped at its own.
+                if let Some(most) = most {
+                    m.call(n::SET_PED_MAX_HEALTH, &Args::new().guid(ped).int(most));
+                }
                 if let Some(h) = health {
                     world::set_health(m, ped, h);
                 }
+                state().model = p.model;
                 let first = state().own.is_none();
                 if first {
                     state().own = Some(player);

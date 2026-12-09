@@ -1,0 +1,318 @@
+# category|name|model. From Kerosene's vehicle list (github.com/ACDevkit/Kerosene), MIT licence.
+Super|emerus|9132b1fa6b156c7c
+Super|furia|53a3f4ae497e0c3b
+Super|tempesta|c5dfeb180225a12a
+Super|thrax|98616824b640027a
+Super|vitello|b6d4dcd1e5accbe0
+Super|zorrusso|e2db600c92ac9f01
+Super|Coquette (Wrapped)|96f79e5e3405b7e9
+Super|Tempesta (Wrapped)|c5dfeb180225a12a
+Super|Tempesta (Black)|c5dfeb180225a12a
+Sports|banshee|4892be1f9e76de37
+Sports|carbonizzare|ab50f48174204e80
+Sports|comet7|f061c09618df81f2
+Sports|cometretro|d13c87879edbae35
+Sports|coquette|eaaf21f38026627d
+Sports|coquette4|96f79e5e3405b7e9
+Sports|elegy|d3a19cece719c563
+Sports|growler|45f41128d3e3cce2
+Sports|italirsx|fc18ef4cce88602d
+Sports|jugular|910b1f8191b0be04
+Sports|neon|e37cf089bdafe9f0
+Sports Classics|cheetah2|a7f6af9f0637077c
+Sports Classics|coquette2|d71b36a1bd18a62c
+Sports Classics|devanity|e0e74980beb45423
+Sports Classics|impaler6|263bed25be0a4afa
+Sports Classics|infernus2|541613f9417c82ba
+Sports Classics|lasso|ebfc100021ce01e2
+Sports Classics|mambagt|7bc49229355a3150
+Sports Classics|manana|3ff96578a9e94cce
+Sports Classics|parkland|b0be6e84d970fc62
+Sports Classics|sentinelclassic2|4956e53afb9ae09a
+Sports Classics|stanier55|e5735c4129014981
+Sports Classics|sungrazer|4491dd0c59ff2889
+Sports Classics|woodland|78bde0055076a5de
+Sports Classics|wymankitcar|4d7d198c1208432d
+Muscle|buccaneer|5e9e7a5f19dc7a1a
+Muscle|chino|6b51dde796318472
+Muscle|deviant|a6476a758597b199
+Muscle|dominator|01a1ae9ab2380f78
+Muscle|dominator9|72d7bf7ed381ca0c
+Muscle|dominatorclassic|5c47104599aa0b25
+Muscle|gauntlet4|1e4c5b339626c217
+Muscle|gauntlet5|89a0fb6c8537830e
+Muscle|phoenix|7d409a35dad5745b
+Muscle|ruiner|fd7543f31248ca3a
+Muscle|stallion|48ae8b3ad2bcf538
+Muscle|transgressor|72439f02ba1a9ac3
+Muscle|tulip|3d45e1e69ec09232
+Muscle|tulip2|606b327520962239
+Muscle|vamos|4d2a4f546914f0a4
+Coupes & Sedans|akane|81c17fd1616d25f4
+Coupes & Sedans|animus|da58f0e6efc40711
+Coupes & Sedans|arcturus|6ca96923a869ba29
+Coupes & Sedans|asterope2|3e06c57806fdecd2
+Coupes & Sedans|blista2|2c2aed8cdc208c27
+Coupes & Sedans|bogan|f2ae22b4ff884488
+Coupes & Sedans|buffalo|4a107770fe63d53a
+Coupes & Sedans|buffalo6|006fb8715d528cae
+Coupes & Sedans|chavosxs|08b52b6b0c6d8f2c
+Coupes & Sedans|cypher|321b763d05866bad
+Coupes & Sedans|dominator7|c9b18cf6b7ccf553
+Coupes & Sedans|drafter|23c17ee8ed35894a
+Coupes & Sedans|emperor|8db3b5e206eaca67
+Coupes & Sedans|feroci|096412be222f408b
+Coupes & Sedans|fr36|d8ad81c94214c243
+Coupes & Sedans|futo|4c4015feb328af2c
+Coupes & Sedans|greta|1a57dbc37e9f7092
+Coupes & Sedans|grouse|d9b8ece077b55d68
+Coupes & Sedans|hermes|d15b07ba93b816bd
+Coupes & Sedans|hustler|2f81c06cc0a606b0
+Coupes & Sedans|impaler5|a8f68ce7e46e0d83
+Coupes & Sedans|intruder|f859babfba9680c7
+Coupes & Sedans|jubilee|dfedafe6af0544ca
+Coupes & Sedans|lowline|e72c86983fef4c16
+Coupes & Sedans|meritlx|d955dff62d34d472
+Coupes & Sedans|paragon|d97cb42a0c5cc67d
+Coupes & Sedans|penumbra|f213540d1a44a7f7
+Coupes & Sedans|penumbraff|ab82b7e169e2278e
+Coupes & Sedans|pmp700|3907b800d6180fb1
+Coupes & Sedans|primo|334a71c4c0f2e29e
+Coupes & Sedans|raiden|f2126b1fe8e6e83c
+Coupes & Sedans|schafter3|503d4b6178ed53ff
+Coupes & Sedans|schafters|fc18bb001eeeab2f
+Coupes & Sedans|schutzen|2334ad44ed971ff4
+Coupes & Sedans|slamvan|c5101d817a676095
+Coupes & Sedans|stanier|72373068d9e0599e
+Coupes & Sedans|stanierg2|bf0a70c52349c98f
+Coupes & Sedans|sugoi|370be17e0b6b7ed5
+Coupes & Sedans|sultan|17e47fd641c94862
+Coupes & Sedans|tailgater2|973e6181f0d879dd
+Coupes & Sedans|vectre|cad62db35e82d608
+Coupes & Sedans|vigero3|30034415462a23e1
+Coupes & Sedans|vstr|fd47a5ec186f2e11
+Coupes & Sedans|willard|b30f87fe30ca5ac0
+Coupes & Sedans|windsor2|e35f4c932b2e9c3f
+Coupes & Sedans|zion2|460ae9e4bc7992d1
+SUVs & Pickups|aleutian|96ced66c211414ed
+SUVs & Pickups|allander|f6a2671db763f034
+SUVs & Pickups|astron|233129ad7f008ccf
+SUVs & Pickups|baller2|ac66da55bed1eb5f
+SUVs & Pickups|baller8|40992ee4e6b8203d
+SUVs & Pickups|bison|81bdc927ee9c8d03
+SUVs & Pickups|bison1800|090032e09079f6fe
+SUVs & Pickups|bison3800|8f3af4a6d6096ae5
+SUVs & Pickups|bison900|9f29df31fb88898f
+SUVs & Pickups|bobcatxl|5003005b5d442414
+SUVs & Pickups|caracara4x4|72ff33cb56cbafcb
+SUVs & Pickups|cavalcade3|e10ec77986103679
+SUVs & Pickups|contender|deac79748cd8cb2c
+SUVs & Pickups|crawler|aebbe86dff3fac68
+SUVs & Pickups|declasse500|b9b9435df4f32ce5
+SUVs & Pickups|dorado|109c27150483cb0f
+SUVs & Pickups|dubsta|2e0b7176d1978a5c
+SUVs & Pickups|ganado|65a46d35b8a9cfad
+SUVs & Pickups|granger|1226efafee3cce80
+SUVs & Pickups|granger3600lx|eaa63c6e490a96d5
+SUVs & Pickups|gresleyxt|879e06ecbd2569e2
+SUVs & Pickups|hellion|fdf0d712cd97f52c
+SUVs & Pickups|kamacho|42dc813eb4c33611
+SUVs & Pickups|landstalker2|0969e976d376e60b
+SUVs & Pickups|montagne|ab8a9425d879b1c4
+SUVs & Pickups|montagnepu|f8725d4d916c3935
+SUVs & Pickups|montagnexl|a50f1e0137dd851f
+SUVs & Pickups|picador|0bf60e4074345147
+SUVs & Pickups|rancher|fdc2384703533c75
+SUVs & Pickups|rebel|e6d023b848f1a02c
+SUVs & Pickups|reblagts|98df87f7f6f8963d
+SUVs & Pickups|reclaimer|2c53994d504cb073
+SUVs & Pickups|reclaimerclassic|272cfea2b47c0a26
+SUVs & Pickups|riata|1798b68c10f9c5d6
+SUVs & Pickups|riataclassic|fd9fb6022cd2e727
+SUVs & Pickups|sandking_4dr|5414b212485df7c9
+SUVs & Pickups|sandkingxt|0bc314db3e5ff14f
+SUVs & Pickups|toros|a01897a6cc17886a
+SUVs & Pickups|walton|b74b3dc9ef39491e
+SUVs & Pickups|xls|4baa0f622bbab2ad
+SUVs & Pickups|yosemite|3a3b70bc9faedee9
+SUVs & Pickups|yosemite1500|896c98e9e590c2eb
+Off-Road|bandito|ae4c6db4025ab2fe
+Off-Road|bfinjection4|e1548070616d0eaa
+Off-Road|bison4|6034e585c058fd02
+Off-Road|blast|fda9bea1d416f987
+Off-Road|blazer4|f72d33977c9e3bbb
+Off-Road|dominatorbuggy|10b562dec1e138aa
+Off-Road|marshall|218ed6596df2b209
+Off-Road|mesa|bfb1b6cf400d352a
+Off-Road|outlaw|047f7e807b407545
+Off-Road|swamp|1064ea864c37f874
+Off-Road|verus|4b82320cc5293143
+Off-Road|wastelander|37bbc46694970469
+Motorcycles & Bicycles|alvinov1|303fce14bf767611
+Motorcycles & Bicycles|aphid|64c00b97dcd65192
+Motorcycles & Bicycles|avarus|94a0ad092c470c9d
+Motorcycles & Bicycles|bmx|70d54e4d43616bcb
+Motorcycles & Bicycles|carbonrs|736d06980a834213
+Motorcycles & Bicycles|cliffhanger|0664e3ecef2012c2
+Motorcycles & Bicycles|cruiser|c90b5928e300da7f
+Motorcycles & Bicycles|crusher|475005fa83394e3e
+Motorcycles & Bicycles|double|bbe573f0b7da49a8
+Motorcycles & Bicycles|eboost|8ea8fc103c513f9a
+Motorcycles & Bicycles|enduro|c63881012176a9d4
+Motorcycles & Bicycles|erode|80e3e11fe143afd4
+Motorcycles & Bicycles|esskey|87b6c9b709dd0b2f
+Motorcycles & Bicycles|fcr|c7f646cd87f9a2f4
+Motorcycles & Bicycles|lectro|3e6c5cf47eb6609d
+Motorcycles & Bicycles|lombike|51fe21298ab08763
+Motorcycles & Bicycles|manchez|502184dcceadec47
+Motorcycles & Bicycles|mobilityscooter|3cbd42c50f146e14
+Motorcycles & Bicycles|nightblade2|a31effe428b7274c
+Motorcycles & Bicycles|nimbe|a4e829b7e368ef47
+Motorcycles & Bicycles|pulsebike|036fe6fd0a3959a0
+Motorcycles & Bicycles|ragno|5cc62112f58b4e42
+Motorcycles & Bicycles|sanchez|10d323d555ac74db
+Motorcycles & Bicycles|scorcher|b8a9409bd69c586c
+Motorcycles & Bicycles|sfb1000|074c429dde950bc5
+Motorcycles & Bicycles|sovereign107|9e726dffc8d22dec
+Motorcycles & Bicycles|tribike|c6886898e7aae4af
+Motorcycles & Bicycles|wheelchair|7f6580222551992e
+Motorcycles & Bicycles|zombieb|abc6a0af403d7b74
+Emergency & Military|ambulance|3b0670bea7102573
+Emergency & Military|ambulance2|4987c27afc041e6d
+Emergency & Military|apc|3e44c05a19e2ebbd
+Emergency & Military|brigade|813b4b530e463889
+Emergency & Military|cargobob|27169b29eb40b641
+Emergency & Military|coastguard|12ad0beccb5de87c
+Emergency & Military|crake|785d0aefe4dfabbb
+Emergency & Military|firetruk2|9f174535f0776a5b
+Emergency & Military|lazer|6c0088be0b1440a1
+Emergency & Military|patriot3|4f973e5e23201eb3
+Emergency & Military|polmav|58fc7079f9a30aba
+Emergency & Military|rhino|833f7939ecb6a4e3
+Emergency & Military|ridgway|4f0a932de35a0e73
+Emergency & Military|riot|0bb9fdefc4bde3db
+Emergency & Military|stockade|bd6121ad56729dc4
+Emergency & Military|Gruppe Sechs Stockade|bd6121ad56729dc4
+Emergency & Military|valkyrie|8be72b3190f3264e
+Helicopters|buzzard|964e35f77d2e6f77
+Helicopters|maverick|7261f9eaa39b720e
+Helicopters|seasparrow|a71a14de62abc578
+Helicopters|supervolito|1b71d2901009eb57
+Helicopters|swift|82db2b6c2c21a79a
+Helicopters|volatus|d1ac77f0e14dbc67
+Planes|216cstreamer|a10bb1f7eda7d841
+Planes|dodo|afbe251620daf34d
+Planes|duster|a44599a225b944ee
+Planes|duster2|01707a893e970344
+Planes|dzy200|a63baa8e11cbbcff
+Planes|dzy80|82626dc593d0a997
+Planes|jet|719e595bd68e4625
+Planes|jet2|c4b9356855245200
+Planes|mallard|f9c61f0e90752bed
+Planes|mammatus|67a1cbfe0addfd54
+Planes|nimbus|e083106878133705
+Planes|shamal|a12d0adfb58e0bc1
+Boats|airgator|10880fec5b245c35
+Boats|azure|56a1339ab42cc155
+Boats|blade500|0af5430c4343839e
+Boats|bombora|c82c4abaac7897a2
+Boats|calder|7929be798b1d0469
+Boats|clarion|e8c66ff6f335d9c2
+Boats|cretacean|eb823ea1daee0460
+Boats|dibnah|253f459366e7dc59
+Boats|dinghy|ca0d7cd291657c2a
+Boats|flatdeck|c5bd523449a93c6f
+Boats|fortune|14b868d41cbf2b96
+Boats|hemming|743d62fabe07d567
+Boats|inflatableflamingo|3b2b126772b99471
+Boats|inflatabletowring|b65a13c589daa389
+Boats|kayak|590417b30b283c70
+Boats|lurepredator|4788466d317ac90c
+Boats|marquis|bacefd457e065833
+Boats|nepa|32c29d59d28acf7a
+Boats|pontoon|786497c08fd081f8
+Boats|rhode|9b5ffa9d722ef2d7
+Boats|seacab|00408eadca42bef4
+Boats|seaenchantress|1d607a69053f1e1d
+Boats|seashark|22e9ae3cd4dc5eff
+Boats|sedna|5c11a6e01395a464
+Boats|shasa|59428f74a4ff74e6
+Boats|skivvy|af87f68524660d3c
+Boats|speeder700gt|eed924e131e0f119
+Boats|squalo|1894b0c683e7e218
+Boats|tao|fa7e8f53297907dc
+Boats|torlan|132aa45ae110fedb
+Boats|yakuruna|13be53d008ce965f
+Industrial & Utility|airtug|f5ccdb992ca0bfd0
+Industrial & Utility|baletrailer|36a5593334cf0b3a
+Industrial & Utility|benson|b1aabbe379e6c06b
+Industrial & Utility|biff|ddef8843112b2f92
+Industrial & Utility|bulldozer|db4399e43a1c19de
+Industrial & Utility|caddy|7859cdc26928ce2d
+Industrial & Utility|caddy2|b961de72c18edf77
+Industrial & Utility|crane|f93024c990fa5bee
+Industrial & Utility|digger|c5d7b9cd1ca9d5de
+Industrial & Utility|dump|14a504b2366c4081
+Industrial & Utility|forklift|1e24e10baa8f013a
+Industrial & Utility|furrowtc2350|ef09b242b682b9a9
+Industrial & Utility|golfcarthotrod|b59ffda014cf5c1a
+Industrial & Utility|graintrailer|e629c6719a92536f
+Industrial & Utility|guardiantx2|a3ba78a119b73731
+Industrial & Utility|hauler|a2d98d0bff75babb
+Industrial & Utility|iota|585d8e38d55ed8b4
+Industrial & Utility|mb210|449a8943a9da8b26
+Industrial & Utility|muckspreader|f3482f1c2bba4f6f
+Industrial & Utility|mule|2e5f37f8732e594f
+Industrial & Utility|packer|d9dfb2a33dcc6cd0
+Industrial & Utility|phantom3|efa16c1fc306c197
+Industrial & Utility|ripley|61e7a0a5901b7f5c
+Industrial & Utility|rubble|a8e5b3b75595f855
+Industrial & Utility|sprayer|87b4c6dc5b0f23ae
+Industrial & Utility|spreader|93081c85322f5e40
+Industrial & Utility|telehandler|e335f1738a073feb
+Industrial & Utility|tiptruck|81641535832fbd74
+Industrial & Utility|towtruck|3f0d910b190db6fc
+Industrial & Utility|tractor2|384976e3228fb145
+Vans & Buses|airbus|eebae6ad3830e800
+Vans & Buses|boxville|efbde46d13a6e565
+Vans & Buses|burrito|6d2e53bdc0867be1
+Vans & Buses|bus2|684a6b97b6b0ac27
+Vans & Buses|bus2_dmg|04183f18c5bb63b7
+Vans & Buses|bus2_frag|8b94586263ca99c1
+Vans & Buses|coach|49bcb0cd2d5cee43
+Vans & Buses|journey|21d5061307a28edc
+Vans & Buses|minivan|afb9906d03f76a66
+Vans & Buses|moocher|071f190f26c024cc
+Vans & Buses|rentalbus|8fdcf2bd589c7ca0
+Vans & Buses|rumpo|f1f7ff01f23fe089
+Vans & Buses|shifter|72b512241f9bb986
+Vans & Buses|shuttle|c38702a78b32861b
+Vans & Buses|speedo|fbe64412fd712ce6
+Vans & Buses|spritz|cece28cc3ed61d3e
+Vans & Buses|taco|17cbd2686317a450
+Vans & Buses|trotter|2559ba9e0e35b891
+Vans & Buses|vivanite|bcaf15c845737bdd
+Vans & Buses|voyager|2d3ad15fd56bcbc0
+Vans & Buses|youga2|9694ffec76339500
+Vans & Buses|yougaxl|96e180fbd7265f71
+Police & Service|Police APC|3e44c05a19e2ebbd
+Police & Service|Police Bison 1800|090032e09079f6fe
+Police & Service|Police Blast|fda9bea1d416f987
+Police & Service|Police Brigade|813b4b530e463889
+Police & Service|Police Buffalo|006fb8715d528cae
+Police & Service|Police Buffalo Classic|4a107770fe63d53a
+Police & Service|Police Buzzard|964e35f77d2e6f77
+Police & Service|Police Coquette|96f79e5e3405b7e9
+Police & Service|Police Gauntlet|1e4c5b339626c217
+Police & Service|Police Granger|1226efafee3cce80
+Police & Service|Police Landstalker|0969e976d376e60b
+Police & Service|Police Lowline|e72c86983fef4c16
+Police & Service|Police Lurepredator (boat)|4788466d317ac90c
+Police & Service|Police Montagne|ab8a9425d879b1c4
+Police & Service|Police Riot|0bb9fdefc4bde3db
+Police & Service|Police Stanier|bf0a70c52349c98f
+Police & Service|Valiant Tempesta (Police)|c5dfeb180225a12a
+Police & Service|Coast Guard Granger 3600LX|eaa63c6e490a96d5
+Police & Service|Military Patriot|4f973e5e23201eb3
+Police & Service|Taxi Minivan|afb9906d03f76a66
+Police & Service|Taxi Stanier|bf0a70c52349c98f

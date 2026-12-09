@@ -23,6 +23,7 @@
 //!   scripts (-1: everyone's);
 //! - `players()`, `player(id)` (`{id, name, key, pos}`), `notice(id, text)`,
 //!   `kick(id, reason)`, `is_admin(id)` (the console, id 0, is);
+//! - `store.get(key)`, `store.set(key, value)`: kept between runs.
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
@@ -442,6 +443,7 @@ impl Host {
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
             self.api(&vm)?;
+            store_api(&vm, dir.join("store.json"))?;
             for path in &manifest.server_scripts {
                 vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
             }
@@ -549,6 +551,41 @@ impl Host {
         vm.set("SERVER", true)?;
         Ok(())
     }
+}
+
+/// What a resource keeps between runs: `store.get(key)` and
+/// `store.set(key, value)` (nil removes), in `store.json` in its folder.
+fn store_api(vm: &Vm, file: std::path::PathBuf) -> Result<(), String> {
+    const MOST: usize = 4 * 1024 * 1024;
+    let all: serde_json::Map<String, Json> = match std::fs::read(&file) {
+        // A file that can't be read is not written over.
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("store.json: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(e) => return Err(format!("store.json: {e}")),
+    };
+    let all = std::rc::Rc::new(std::cell::RefCell::new(all));
+    let read = all.clone();
+    vm.function("store", "get", move |lua, key: String| match read.borrow().get(&key) {
+        Some(v) => sixm_script::to_lua(lua, v),
+        None => Ok(Value::Nil),
+    })?;
+    vm.function("store", "set", move |lua, (key, value): (String, Variadic<Value>)| {
+        let value = to_json(lua, value)?.into_iter().next().unwrap_or(Json::Null);
+        let mut all = all.borrow_mut();
+        if value.is_null() {
+            all.remove(&key);
+        } else {
+            all.insert(key, value);
+        }
+        let text = serde_json::to_vec(&*all).map_err(|e| mlua::Error::runtime(e.to_string()))?;
+        if text.len() > MOST {
+            return Err(mlua::Error::runtime("the store is full"));
+        }
+        // Whole or not at all.
+        let new = file.with_extension("new");
+        std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| mlua::Error::runtime(format!("store.json: {e}")))
+    })?;
+    Ok(())
 }
 
 /// A player as scripts see them.

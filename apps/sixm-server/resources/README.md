@@ -73,6 +73,7 @@ numbers, booleans. JSON's null is nil.
 | `player(id)` | one, or nil |
 | `notice(id, text)` | a line to one player from the server |
 | `kick(id, reason)` | |
+| `store.get(key)`, `store.set(key, value)` | kept between runs, in the resource's `store.json`; nil removes |
 | `is_admin(id)` | the console (0) and `--admin` keys |
 | `commands()` | every resource's commands: `{name, help, restricted, resource}` |
 | `execute(line)` | runs a command as the console |
@@ -123,6 +124,8 @@ rest dropped and is told.
 | `input.pressed(key)`, `input.down(key)` | `"t"`, `"5"`, `"enter"`, `"escape"`, `"tab"`, `"space"`, `"backspace"`, `"up"`, `"down"`, `"left"`, `"right"`, `"pageup"`, `"pagedown"`, `"home"`, `"end"`, `"slash"`, `"f1"`..`"f12"` |
 | `me()` | `{id, name}` |
 | `players()`, `player(id)` | `{id, name, pos}` |
+| `skin.set(hex)`, `skin.reset()`, `skin.current()` | play as another ped |
+| `teleport.to(x, y, z)`, `teleport.busy()` | go to a place |
 | `files.read(path)` | a file the resource sent (`files` in the manifest) |
 
 Events: `tick` (every frame), `player_joined(p)`, `player_left(p)`,

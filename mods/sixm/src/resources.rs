@@ -25,7 +25,7 @@
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
 //!   "home", "end", "slash", "f1".."f12");
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
-//! - `skin.set(hex)`, `skin.reset()`: play as another ped, and be yourself
+//! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
 //!   again;
 //! - `files.read(path)`: a file the resource sent;
 //! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
@@ -669,6 +669,16 @@ impl Runtime {
             crate::skin::back();
             Ok(())
         })?;
+        vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        // Going to a place (`crate::tp`, in stages when it is far).
+        vm.function("teleport", "to", move |_, (x, y, z): (f32, f32, f32)| {
+            if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
+                return Err(mlua::Error::runtime("not a place"));
+            }
+            crate::tp::ask_at(x, y, z);
+            Ok(())
+        })?;
+        vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
         vm.set("CLIENT", true)?;

@@ -1,120 +1,158 @@
 --!strict
--- The ped menu. F7 (or /ped) opens it; Up/Down choose, Enter picks,
--- Backspace goes back, Page Up/Down jump, F7 or Esc closes. /ped reset makes
+-- The spawn menu: vehicles and peds. F3 (or /ped) opens it; Up/Down choose, Enter picks,
+-- Backspace goes back, Page Up/Down jump, F3 or Esc closes. /ped reset makes
 -- you yourself again.
 
 local COLUMNS = 44
 local PAGE = 12
 
-type Ped = { name: string, model: string }
+type Item = { label: string, go: (() -> ())? }
+type Screen = { title: string, items: { Item }, at: number }
 
-local categories: { string } = {}
-local peds: { [string]: { Ped } } = {}
+local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
+local open = false
 
-for line in string.gmatch(files.read("peds.txt") or "", "[^\r\n]+") do
-	local cat, name, model = string.match(line, "^([^#|][^|]*)|([^|]+)|(%x+)$")
-	if cat and name and model then
-		if not peds[cat] then
-			peds[cat] = {}
-			table.insert(categories, cat)
-		end
-		table.insert(peds[cat], { name = name, model = model })
-	end
+local show: (boolean) -> ()
+local draw: () -> ()
+
+local function enter(title: string, items: { Item })
+	table.insert(stack, { title = title, items = items, at = 1 })
+	draw()
 end
 
-local open = false
-local inside: string? = nil -- the category shown, nil at the top
-local at = 1
-local top_at = 1 -- where the top list was
-
-local function entries(): { string }
-	local out = {}
-	if inside then
-		for _, p in peds[inside] do
-			table.insert(out, p.name)
+-- The lines of a file as categories, in the file's order.
+local function read(file: string, pick: (string, string) -> ()): { Item }
+	local order: { string } = {}
+	local lists: { [string]: { Item } } = {}
+	for line in string.gmatch(files.read(file) or "", "[^\r\n]+") do
+		local cat, name, model = string.match(line, "^([^#|][^|]*)|([^|]+)|(%x+)$")
+		if cat and name and model then
+			if not lists[cat] then
+				lists[cat] = {}
+				table.insert(order, cat)
+			end
+			table.insert(lists[cat], {
+				label = name,
+				go = function()
+					pick(name, model)
+				end,
+			})
 		end
-	else
-		table.insert(out, "Be yourself again")
-		for _, c in categories do
-			table.insert(out, c .. " (" .. #peds[c] .. ")")
-		end
+	end
+	local out: { Item } = {}
+	for _, cat in order do
+		table.insert(out, {
+			label = cat .. " (" .. #lists[cat] .. ")",
+			go = function()
+				enter(cat, lists[cat])
+			end,
+		})
 	end
 	return out
 end
 
-local function draw()
-	local list = entries()
-	local rows: { any } = { { band = "title", spans = { { 1, inside or "Peds", "heading" } } } }
-	local first = math.floor((at - 1) / PAGE) * PAGE + 1
-	for i = first, math.min(first + PAGE - 1, #list) do
+-- The server's car resource makes it: one each, everyone sees it.
+local vehicles = read("vehicles.txt", function(name, model)
+	execute("car " .. model)
+	ui.notify("Spawning " .. name, 3000)
+	show(false)
+end)
+
+local top: { Item } = {
+	{
+		label = "Vehicles",
+		go = function()
+			enter("Vehicles", vehicles)
+		end,
+	},
+	{
+		label = "Remove my vehicle",
+		go = function()
+			execute("dv")
+			show(false)
+		end,
+	},
+	{
+		label = "Be yourself again",
+		go = function()
+			skin.reset()
+			show(false)
+		end,
+	},
+}
+for _, item in read("peds.txt", function(name, model)
+	skin.set(model)
+	ui.notify("Becoming " .. name, 3000)
+end) do
+	table.insert(top, item)
+end
+
+function draw()
+	local s = stack[#stack]
+	local rows: { any } = { { band = "title", spans = { { 1, s.title, "heading" } } } }
+	local first = math.floor((s.at - 1) / PAGE) * PAGE + 1
+	for i = first, math.min(first + PAGE - 1, #s.items) do
 		table.insert(rows, {
-			band = if i == at then "selected" else "plain",
-			spans = { { 1, string.sub(list[i], 1, COLUMNS - 2), "text" } },
+			band = if i == s.at then "selected" else "plain",
+			spans = { { 1, string.sub(s.items[i].label, 1, COLUMNS - 2), "text" } },
 		})
 	end
 	table.insert(rows, { band = "rule", spans = {} })
-	table.insert(rows, { band = "plain", spans = { { 1, at .. "/" .. #list .. "  Enter pick  Bksp back  F7 close", "dim" } } })
+	table.insert(rows, { band = "plain", spans = { { 1, s.at .. "/" .. #s.items .. "  Enter pick  Bksp back  F3 close", "dim" } } })
 	ui.show("left", COLUMNS, rows)
 end
 
-local function show(on: boolean)
+function show(on: boolean)
 	open = on
 	input.capture(on)
 	if on then
+		-- Where it was left, else the top.
+		if #stack == 0 then
+			table.insert(stack, { title = "Spawn", items = top, at = 1 })
+		end
 		draw()
 	else
 		ui.hide("left")
 	end
 end
 
-local function pick()
-	if inside then
-		local p = peds[inside][at]
-		skin.set(p.model)
-		ui.notify("Becoming " .. p.name, 3000)
-	elseif at == 1 then
-		skin.reset()
-		show(false)
-	else
-		top_at = at
-		inside = categories[at - 1]
-		at = 1
-		draw()
-	end
+local function move(to: number)
+	local s = stack[#stack]
+	s.at = math.clamp(to, 1, #s.items)
+	draw()
 end
 
 on("tick", function()
-	if input.pressed("f7") then
+	if input.pressed("f3") then
 		return show(not open)
 	end
 	if not open then
 		return
 	end
-	local n = #entries()
+	local s = stack[#stack]
+	local n = #s.items
 	if input.pressed("escape") then
 		show(false)
 	elseif input.pressed("backspace") then
-		if inside then
-			inside = nil
-			at = top_at
+		if #stack > 1 then
+			table.remove(stack)
 			draw()
 		else
 			show(false)
 		end
 	elseif input.pressed("enter") then
-		pick()
+		local go = s.items[s.at].go
+		if go then
+			go()
+		end
 	elseif input.pressed("up") then
-		at = (at - 2) % n + 1
-		draw()
+		move((s.at - 2) % n + 1)
 	elseif input.pressed("down") then
-		at = at % n + 1
-		draw()
+		move(s.at % n + 1)
 	elseif input.pressed("pageup") then
-		at = math.max(1, at - PAGE)
-		draw()
+		move(s.at - PAGE)
 	elseif input.pressed("pagedown") then
-		at = math.min(n, at + PAGE)
-		draw()
+		move(s.at + PAGE)
 	end
 end)
 
@@ -124,4 +162,4 @@ register_command("ped", function(_, args)
 	else
 		show(not open)
 	end
-end, { help = "the ped menu (F7); /ped reset" })
+end, { help = "vehicles and peds (F3); /ped reset" })

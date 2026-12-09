@@ -92,13 +92,22 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     if busy() {
         return Err("still teleporting".into());
     }
+    let to = Vector3::new(s.pos[0] + 2.0, s.pos[1], s.pos[2] + 0.5);
+    start(m, to, &format!("#{}", player.id))?;
+    Ok(format!("teleporting to {} (#{})", player.name, player.id))
+}
+
+/// Sets off to `to`.
+fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
+    if busy() {
+        return Err("still teleporting".into());
+    }
     let me = game::player_ped(m).ok_or("no player")?;
     // A driver takes the car along; a passenger gets out of it.
     let entity = match world::vehicle_of(m, me) {
         Some(car) if world::seat_of(m, me, car) == Some(-1) => car,
         _ => me,
     };
-    let to = Vector3::new(s.pos[0] + 2.0, s.pos[1], s.pos[2] + 0.5);
     let from = game::coords(m, entity).ok_or("no position")?;
     let (stage, first) = if from.distance(to) < NEAR { (Stage::Landing, to) } else { (Stage::Leaving, high(from)) };
     world::set_coords(m, entity, first).ok_or("the teleport failed")?;
@@ -108,8 +117,20 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
         crate::puppets::clear(m);
     }
     *held() = Some(Held { entity, to, stage, since: Instant::now() });
-    m.log(&format!("tp: to #{} at {to}, {:.0} m away", player.id, from.distance(to)));
-    Ok(format!("teleporting to {} (#{})", player.name, player.id))
+    m.log(&format!("tp: to {what} at {to}, {:.0} m away", from.distance(to)));
+    Ok(())
+}
+
+/// A place a server's script asked for, kept for [`tick`].
+static PLACE: Mutex<Option<Vector3>> = Mutex::new(None);
+
+pub fn ask_at(x: f32, y: f32, z: f32) {
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vector3::new(x, y, z));
+}
+
+/// Whether a teleport is asked for or under way.
+pub fn pending() -> bool {
+    PLACE.lock().unwrap_or_else(PoisonError::into_inner).is_some() || busy()
 }
 
 /// A `/tp` typed in chat, kept for [`tick`].
@@ -129,6 +150,12 @@ pub fn tick(m: &Mod) {
             Ok(done) => m.notify(&done, 3000),
             Err(e) => m.notify(&e, 4000),
         }
+    }
+    let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(to) = place
+        && let Err(e) = start(m, to, "a place")
+    {
+        m.notify(&e, 4000);
     }
     let mut held = held();
     let Some(h) = held.as_mut() else { return };
