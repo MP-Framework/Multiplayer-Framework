@@ -265,6 +265,13 @@ struct Loop {
 static LOOP: Mutex<Option<Loop>> = Mutex::new(None);
 
 /// Switches the loopback on (`Some((rtt, aside))`) or off.
+/// Clothes the loopback copy is dressed in instead of ours (`mod sixm fakelook`).
+static FAKE_LOOK: Mutex<Option<Vec<u32>>> = Mutex::new(None);
+
+pub fn set_fake_look(items: Option<Vec<u32>>) {
+    *FAKE_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = items;
+}
+
 pub fn set_loopback(on: Option<(Duration, f32)>, auto: bool) {
     *LOOP.lock().unwrap() = on.map(|(rtt, aside)| Loop {
         on: true, rtt, aside, last: None, start: Instant::now(),
@@ -345,6 +352,19 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
         view.states.insert(99, newest);
         view.history.insert(99, l.seen.clone());
         view.player_rtt.insert(99, l.rtt);
+        // Our own clothes, read every few seconds: the copy is dressed in them,
+        // to see the dressing work (`ev=outfit_dressed`) without a second player.
+        {
+            static WORN: Mutex<(Option<Instant>, Vec<u32>)> = Mutex::new((None, Vec::new()));
+            let mut w = WORN.lock().unwrap_or_else(|e| e.into_inner());
+            if w.0.is_none_or(|at| at.elapsed() > Duration::from_secs(3))
+                && let Some(me) = game::player_ped(m)
+            {
+                *w = (Some(Instant::now()), crate::outfit::worn(m, me));
+            }
+            let fake = FAKE_LOOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            view.looks.insert(99, fake.unwrap_or_else(|| w.1.clone()));
+        }
     }
     view
 }

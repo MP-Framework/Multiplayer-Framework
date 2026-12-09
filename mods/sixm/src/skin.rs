@@ -39,9 +39,15 @@ struct State {
     own: Option<Guid>,
     /// The model we play as, while not our own.
     model: u64,
+    /// When the last change was done: a run of quick ones froze the game for 20 s
+    /// and then crashed it (2026-12-09, four changes in 14 s).
+    last: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, own: None, model: 0 });
+/// The least time between two changes.
+const BETWEEN: Duration = Duration::from_secs(8);
+
+static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, own: None, model: 0, last: None });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -126,7 +132,10 @@ pub fn tick(m: &Mod) {
             restore(m);
         }
         Some(Ask::Become(model)) => {
-            if world::model_valid(m, model) {
+            if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
+                m.notify("wait a few seconds between ped changes", 3000);
+                crate::stats::event("ev=skin_too_fast".into());
+            } else if world::model_valid(m, model) {
                 state().pending = Some(Pending { model, since: Instant::now(), made: None });
             } else {
                 m.notify("the game has no such ped", 4000);
@@ -179,6 +188,7 @@ pub fn tick(m: &Mod) {
                     world::set_health(m, ped, h);
                 }
                 state().model = p.model;
+                state().last = Some(Instant::now());
                 let first = state().own.is_none();
                 if first {
                     state().own = Some(player);

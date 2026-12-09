@@ -346,6 +346,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "bind" => keys::command(m, w.next(), w.next()),
         "ride" => ride::get_in(m),
         "report" => net::report_now(m),
+        "fakelook" => {
+            let items: Vec<u32> = w.next().unwrap_or("").split(',').filter_map(|h| u32::from_str_radix(h.trim_start_matches("0x"), 16).ok()).collect();
+            net::set_fake_look((!items.is_empty()).then_some(items.clone()));
+            Ok(format!("the loopback copy wears {} given items", items.len()))
+        }
         "reports" => Ok(match w.next() {
             Some("off") => crash::set_enabled(false),
             Some("on") => crash::set_enabled(true),

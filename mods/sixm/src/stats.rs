@@ -41,6 +41,26 @@ static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// One thing that happened (a car put in place, freed), as numbers: at most a
 /// few a window. `ev=` lines go with the rest to the server's log.
 pub fn event(line: String) {
+    // One kind a second at most: a stuck crowd of cars sent 35 `ev=freed` in 4 s.
+    static LAST: Mutex<Vec<(String, Instant, u32)>> = Mutex::new(Vec::new());
+    let kind = line.split(' ').next().unwrap_or("").to_owned();
+    let mut line = line;
+    {
+        let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+        match last.iter_mut().find(|(k, _, _)| *k == kind) {
+            Some((_, at, skipped)) if at.elapsed() < Duration::from_secs(1) => {
+                *skipped += 1;
+                return;
+            }
+            Some((_, at, skipped)) => {
+                if *skipped > 0 {
+                    line = format!("{line} skipped={skipped}");
+                }
+                (*at, *skipped) = (Instant::now(), 0);
+            }
+            None => last.push((kind, Instant::now(), 0)),
+        }
+    }
     crate::recorder::note(format!("E {line}"));
     let mut out = OUT.lock().unwrap_or_else(PoisonError::into_inner);
     if out.len() < 48 {

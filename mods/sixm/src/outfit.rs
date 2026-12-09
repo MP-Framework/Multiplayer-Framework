@@ -155,6 +155,8 @@ pub struct Dressed {
     ped: Option<Guid>,
     items: Vec<u32>,
     checked: Option<Instant>,
+    said: Option<Instant>,
+    tries: u32,
 }
 
 impl Dressed {
@@ -181,7 +183,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
     let Some(object) = ped_object(base, ped) else { return };
     // A ped just made is still putting its own clothes on: leave it a moment.
     if dressed.ped != Some(ped) {
-        *dressed = Dressed { ped: Some(ped), items: Vec::new(), checked: Some(Instant::now() - AGAIN + Duration::from_secs(1)) };
+        *dressed = Dressed { ped: Some(ped), items: Vec::new(), checked: Some(Instant::now() - AGAIN + Duration::from_secs(1)), said: None, tries: 0 };
         return;
     }
     for &old in dressed.items.iter().filter(|old| !items.contains(old)) {
@@ -200,6 +202,14 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
     }
     if put > 0 && !same {
         m.log(&format!("outfit: dressing a puppet in {put} items"));
+    }
+    // What is still not on after the tries: says which item the title refuses.
+    let missing: Vec<String> = items.iter().take(MOST).filter(|i| !wearing(m, ped, **i)).map(|i| format!("{i:08x}")).collect();
+    if !missing.is_empty() && dressed.said.is_none_or(|at| at.elapsed() > Duration::from_secs(10)) && dressed.tries < 6 {
+        dressed.said = Some(Instant::now());
+        dressed.tries += 1;
+        crate::stats::event(format!("ev=outfit_missing n={} of={} try={}", missing.len(), items.len().min(MOST), dressed.tries));
+        m.log(&format!("outfit: still not on after try {}: {}", dressed.tries, missing.join(" ")));
     }
     dressed.items = items.to_vec();
     dressed.checked = Some(Instant::now());
