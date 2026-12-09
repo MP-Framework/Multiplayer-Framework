@@ -25,6 +25,8 @@
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
 //!   "home", "end", "slash", "f1".."f12");
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
+//! - `skin.set(hex)`, `skin.reset()`: play as another ped, and be yourself
+//!   again;
 //! - `files.read(path)`: a file the resource sent;
 //! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
 //!   `server_notice(text)`, `resource_started(name)`.
@@ -656,6 +658,16 @@ impl Runtime {
                 Some(j) => to_lua(lua, &j),
                 None => Ok(Value::Nil),
             }
+        })?;
+        // Playing as another ped (`crate::skin`): the model as hex.
+        vm.function("skin", "set", move |_, model: String| {
+            let model = u64::from_str_radix(model.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime("not a model hash"))?;
+            crate::skin::become_model(model);
+            Ok(())
+        })?;
+        vm.function("skin", "reset", move |_, ()| {
+            crate::skin::back();
+            Ok(())
         })?;
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;

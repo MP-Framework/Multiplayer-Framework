@@ -1,0 +1,5 @@
+# F7 or /ped: play as another ped. Everyone sees it.
+description = "Ped menu: F7 or /ped, /ped reset"
+version = "1.0"
+client_scripts = ["client.luau"]
+files = ["peds.txt"]

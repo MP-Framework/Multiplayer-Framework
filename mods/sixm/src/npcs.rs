@@ -190,6 +190,7 @@ fn is(m: &Mod, native: u64, g: Guid) -> bool {
 fn ambient(m: &Mod, g: Guid, player: Guid) -> bool {
     g != player
         && !puppets::is_puppet(g)
+        && !crate::skin::is_own(g)
         && !crate::objects::is_object(g)
         && !crate::is_ours(g)
         && !is_shared(g)

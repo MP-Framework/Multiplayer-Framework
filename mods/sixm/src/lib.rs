@@ -37,6 +37,7 @@ mod keys;
 mod ride;
 mod stats;
 mod scene;
+mod skin;
 mod story;
 mod resources;
 mod tp;
@@ -137,6 +138,7 @@ fn main(m: Mod) {
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
         timed(&ticker, "tp", || tp::tick(&ticker));
+        timed(&ticker, "skin", || skin::tick(&ticker));
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
         timed(&ticker, "menu", || menu::tick(&ticker));
@@ -160,6 +162,8 @@ fn main(m: Mod) {
     let unloader = m.clone();
     m.on_unload(move || {
         tp::stop(&unloader);
+        // The mod going must not leave our own character hidden.
+        skin::stop(&unloader);
         resources::stop_all(&unloader);
         console::unload(&unloader);
         menu::hide(&unloader);
