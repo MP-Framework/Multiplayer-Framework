@@ -38,7 +38,7 @@ fn named_join(server: &Listed) -> bool {
     server.listing.tags.iter().any(|tag| tag == SETUP_TAG)
 }
 
-fn unset_name(name: &str) -> bool {
+pub(crate) fn unset_name(name: &str) -> bool {
     let name = name.trim();
     name.is_empty() || ["player", "unnamed"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
@@ -143,6 +143,12 @@ impl Setup {
 }
 
 impl State {
+    fn clear_for_name_setup(&mut self) {
+        self.joining = None;
+        self.refusal = None;
+        self.setup = Some(Setup { server: None, input: String::new(), cursor: 0, note: None });
+    }
+
     fn take_refusal(&mut self) -> Option<(Listed, String)> {
         let reason = self.refusal.take()?;
         Some((self.joining.take()?.server, reason))
@@ -197,8 +203,23 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
         Some("close") => false,
         _ => !is_open(),
     };
-    set_open(m, open);
+    set_open_for_name(m, open);
     format!("server browser {}", if open { "open" } else { "closed" })
+}
+
+/// Explicit name resets work even after the startup menu has been offered.
+pub(crate) fn open_character_setup(m: &Mod) {
+    set_open(m, true);
+    with(State::clear_for_name_setup);
+}
+
+/// Manual reopening must also show setup for a saved default name.
+fn set_open_for_name(m: &Mod, open: bool) {
+    if open && unset_name(&net::name(m)) {
+        open_character_setup(m);
+    } else {
+        set_open(m, open);
+    }
 }
 
 fn set_open(m: &Mod, open: bool) {
@@ -261,15 +282,12 @@ pub fn tick(m: &Mod) {
         if connected || m.data_dir().join("no-browser.txt").exists() {
             with(|s| s.offered = true);
         } else if m.seconds() > 5.0 && world::screen_faded_in(m) && larp_mod_api::game::player_ped(m).is_some() {
-            set_open(m, true);
-            if unset_name(&net::name(m)) {
-                set_setup(m, None, None);
-            }
+            set_open_for_name(m, true);
         }
     }
     let chord = m.pad_down(pad::RIGHT_SHOULDER) && m.pad_pressed(pad::UP);
     if (m.key_pressed(keys::of(m, keys::Action::Menu)) || chord) && !console::is_open() {
-        set_open(m, !is_open());
+        set_open_for_name(m, !is_open());
     }
     if !is_open() {
         return;
@@ -627,6 +645,25 @@ mod tests {
         assert_eq!(accepted.server.key, story.key);
         assert!(ok);
         assert!(state.joining.is_none());
+    }
+
+    #[test]
+    fn resetting_name_enters_setup_after_startup_offer() {
+        let mut state = State {
+            open: true,
+            offered: true,
+            joining: Some(Join { server: listed("story mode"), since: Instant::now() }),
+            refusal: Some("old request".into()),
+            ..State::default()
+        };
+        state.clear_for_name_setup();
+        assert!(state.open && state.offered);
+        assert!(state.joining.is_none() && state.refusal.is_none());
+        let setup = state.setup.as_mut().unwrap();
+        assert!(setup.server.is_none());
+        assert!(setup.input.is_empty());
+        setup.type_in("troid");
+        assert_eq!(setup.input, "troid");
     }
 
     #[test]

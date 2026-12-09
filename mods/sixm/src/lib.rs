@@ -346,7 +346,18 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "rules" => Ok(menu::basic_rules()),
         "name" => {
             let rest: Vec<&str> = w.collect();
-            if rest.is_empty() { Ok(format!("name: {}", net::name(m))) } else { net::set_name(m, &rest.join(" ")) }
+            if rest.is_empty() {
+                Ok(format!("name: {}", net::name(m)))
+            } else {
+                let requested = rest.join(" ");
+                let result = net::set_name(m, &requested)?;
+                if menu::unset_name(&requested) {
+                    menu::open_character_setup(m);
+                    Ok("Name reset. Close F8 to choose a character name.".into())
+                } else {
+                    Ok(result)
+                }
+            }
         }
         "connect" => net::connect(m, w.next().ok_or("connect <ip[:port]>")?),
         "site" => match w.next() {
