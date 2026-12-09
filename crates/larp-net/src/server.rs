@@ -166,7 +166,37 @@ const VOICE_PER_SECOND: u32 = 60;
 /// The most talkers a player is sent at once: the nearest.
 const VOICE_TALKERS: usize = 8;
 
+#[derive(Default, Debug, PartialEq)]
+struct ObjectWindow {
+    // All pairs are [ped, vehicle]. Fixed cardinality, no per-peer state.
+    spawn_ok: [u64; 2],
+    spawn_cap: [u64; 2],
+    share_ok: [u64; 2],
+    share_cap: [u64; 2],
+    share_zero_tag: [u64; 2],
+    share_nonfinite: [u64; 2],
+    transferred: [u64; 2],
+    removed: [u64; 2],
+}
+
+fn bump(pair: &mut [u64; 2], kind: ObjectKind) {
+    let i = match kind { ObjectKind::Ped => 0, ObjectKind::Vehicle => 1 };
+    pair[i] = pair[i].saturating_add(1);
+}
+
+impl ObjectWindow {
+    fn reject_share(&mut self, kind: ObjectKind, full: bool, tag: u32, pos: &[f32; 3]) -> bool {
+        let bucket = if full { &mut self.share_cap }
+            else if tag == 0 { &mut self.share_zero_tag }
+            else if !pos.iter().all(|v| v.is_finite()) { &mut self.share_nonfinite }
+            else { return false };
+        bump(bucket, kind);
+        true
+    }
+}
+
 struct Hub {
+    object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
     next_id: u32,
@@ -232,9 +262,11 @@ impl Hub {
                     let o = self.objects.get_mut(&oid).expect("object");
                     o.owner = n;
                     handed.push(o.clone());
+                    let kind = o.kind;
+                    bump(&mut self.object_window.transferred, kind);
                 }
                 None => {
-                    self.objects.remove(&oid);
+                    if let Some(o) = self.objects.remove(&oid) { bump(&mut self.object_window.removed, o.kind); }
                     removed.push(oid);
                 }
             }
@@ -528,6 +560,7 @@ impl Handle {
     pub fn remove_object(&self, object: u32) -> bool {
         let mut h = hub(&self.hub);
         let Some(o) = h.objects.remove(&object) else { return false };
+        bump(&mut h.object_window.removed, o.kind);
         h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Removed { object });
         true
     }
@@ -571,6 +604,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
+        object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
         ids: std::collections::HashMap::new(),
@@ -614,6 +648,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
 async fn keep(shared: Shared, log: Log) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut world_sent = Instant::now();
+    let mut object_since = world_sent;
     let mut odd = false;
     loop {
         tick.tick().await;
@@ -651,6 +686,9 @@ async fn keep(shared: Shared, log: Log) {
         if odd {
             continue;
         }
+        let due = object_since.elapsed() >= Duration::from_secs(30);
+        let mut registry = [0usize; 3]; // peds, parked vehicles, other vehicles
+        let mut report = None;
         let mut gone_peds = Vec::new();
         let moved: Vec<NetObject> = {
             let mut h = hub(&shared);
@@ -658,6 +696,10 @@ async fn keep(shared: Shared, log: Log) {
             let ids: Vec<u32> = h.objects.keys().copied().collect();
             for id in ids {
                 let o = &h.objects[&id];
+                let class = match o.kind {
+                    ObjectKind::Ped => 0, ObjectKind::Vehicle if ambient(o) => 1, ObjectKind::Vehicle => 2,
+                };
+                if due { registry[class] += 1; }
                 let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
                 if ambient(o) {
                     if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
@@ -671,7 +713,10 @@ async fn keep(shared: Shared, log: Log) {
                                 moved.push(o.clone());
                             }
                             None => {
+                                let kind = o.kind;
                                 h.objects.remove(&id);
+                                bump(&mut h.object_window.removed, kind);
+                                if due { registry[class] -= 1; }
                                 gone_peds.push((owner, id));
                             }
                         }
@@ -690,8 +735,18 @@ async fn keep(shared: Shared, log: Log) {
                     moved.push(o.clone());
                 }
             }
+            for o in &moved { bump(&mut h.object_window.transferred, o.kind); }
+            if due {
+                let events = std::mem::take(&mut h.object_window);
+                let elapsed = object_since.elapsed().as_secs();
+                object_since = Instant::now();
+                if events != ObjectWindow::default() { report = Some((elapsed, events)); }
+            }
             moved
         };
+        if let Some((seconds, events)) = report {
+            log(format!("object registry: seconds={seconds} peds={} parked_vehicles={} other_vehicles={} event_pairs=[ped,vehicle] {events:?}", registry[0], registry[1], registry[2]));
+        }
         for o in moved {
             // People change hands by the dozen: not logged.
             if o.kind != ObjectKind::Ped {
@@ -805,12 +860,14 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
     match msg {
         ClientMsg::Spawn { kind, model, pos, heading } => {
             if h.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
+                bump(&mut h.object_window.spawn_cap, kind);
                 return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
             }
             let oid = h.next_object;
             h.next_object += 1;
             let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0 };
             h.objects.insert(oid, object.clone());
+            bump(&mut h.object_window.spawn_ok, kind);
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
         }
         ClientMsg::Share { kind, model, pos, heading, tag } => {
@@ -821,13 +878,14 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                 _ if parked => MAX_PARKED_EACH,
                 _ => MAX_OBJECTS_EACH,
             };
-            if have >= most || tag == 0 || !pos.iter().all(|v| v.is_finite()) {
+            if h.object_window.reject_share(kind, have >= most, tag, &pos) {
                 return (String::new(), None);
             }
             let oid = h.next_object;
             h.next_object += 1;
             let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag };
             h.objects.insert(oid, object.clone());
+            bump(&mut h.object_window.share_ok, kind);
             // Shared NPCs come and go by the dozen: not logged.
             (String::new(), Some(ServerMsg::Object { object }))
         }
@@ -847,11 +905,14 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             o.owner = id;
             // A driver's now: kept like any car.
             o.tag &= !PARKED_TAG;
-            (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: o.clone() }))
+            let updated = o.clone();
+            bump(&mut h.object_window.transferred, updated.kind);
+            (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: updated }))
         }
         ClientMsg::Remove { object } => {
             if h.objects.get(&object).is_some_and(|o| o.owner == id) {
                 let o = h.objects.remove(&object).expect("object");
+                bump(&mut h.object_window.removed, o.kind);
                 let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
                 (said, Some(ServerMsg::Removed { object }))
             } else {
@@ -1187,4 +1248,32 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     log(format!("#{id} {} out: {ended}", me.name));
     conn.close(0u32.into(), b"bye");
     Ok(())
+}
+
+#[cfg(test)]
+mod object_window_tests {
+    use super::*;
+
+    #[test]
+    fn outcomes_are_exclusive_and_interval_rotation_is_destructive() {
+        let mut w = ObjectWindow::default();
+        let bad = [f32::NAN; 3];
+        assert!(w.reject_share(ObjectKind::Ped, true, 0, &bad));
+        assert!(w.reject_share(ObjectKind::Vehicle, false, 0, &bad));
+        assert!(w.reject_share(ObjectKind::Ped, false, 1, &bad));
+        assert!(!w.reject_share(ObjectKind::Ped, false, 1, &[0.0; 3]));
+        let snapshot = std::mem::take(&mut w);
+        assert_eq!(snapshot.share_cap, [1, 0]);
+        assert_eq!(snapshot.share_zero_tag, [0, 1]);
+        assert_eq!(snapshot.share_nonfinite, [1, 0]);
+        assert_eq!(w, ObjectWindow::default());
+    }
+
+    #[test]
+    fn kind_counts_do_not_wrap_or_alias() {
+        let mut pair = [u64::MAX, 0];
+        bump(&mut pair, ObjectKind::Ped);
+        bump(&mut pair, ObjectKind::Vehicle);
+        assert_eq!(pair, [u64::MAX, 1]);
+    }
 }
