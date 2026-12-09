@@ -6,6 +6,7 @@ pub struct Report {
     pub name: String,
     pub id: String,
     pub code: String,
+    pub fatal: Option<super::fatal::Fatal>,
 }
 
 impl Report {
@@ -32,7 +33,7 @@ impl Report {
                     .then(|| hex.to_ascii_lowercase())
             })
             .unwrap_or_else(|| "unknown".into());
-        Some(Self { name, id, code })
+        Some(Self { name, id, code, fatal: None })
     }
 }
 
@@ -64,12 +65,12 @@ impl Delivery {
         self.last = Some(now);
         Some(p)
     }
-    pub fn accept(&mut self, id: &str, code: &str) -> Option<Report> {
+    pub fn accept(&mut self, id: &str, code: &str, fatal: bool) -> Option<Report> {
         (self.attempts > 0
             && self
                 .pending
                 .as_ref()
-                .is_some_and(|p| p.id == id && p.code == code))
+                .is_some_and(|p| p.id == id && p.code == code && p.fatal.is_some() == fatal))
         .then(|| self.pending.take())
         .flatten()
     }
@@ -97,13 +98,13 @@ mod tests {
     fn receipt_only_after_submit() {
         let mut d = Delivery::default();
         d.start(Some(report()));
-        assert!(d.accept("20261208120000", "c0000005").is_none());
+        assert!(d.accept("20261208120000", "c0000005", false).is_none());
         let now = Instant::now();
         let _ = d.due(now).unwrap();
-        assert!(d.accept("wrong", "c0000005").is_none());
-        assert!(d.accept("20261208120000", "bad").is_none());
-        assert!(d.accept("20261208120000", "c0000005").is_some());
-        assert!(d.accept("20261208120000", "c0000005").is_none());
+        assert!(d.accept("wrong", "c0000005", false).is_none());
+        assert!(d.accept("20261208120000", "bad", false).is_none());
+        assert!(d.accept("20261208120000", "c0000005", false).is_some());
+        assert!(d.accept("20261208120000", "c0000005", false).is_none());
     }
     #[test]
     fn lossy_or_absent_server_is_bounded() {
@@ -117,6 +118,6 @@ mod tests {
             );
         }
         d.start(None);
-        assert!(d.accept("20261208120000", "c0000005").is_none());
+        assert!(d.accept("20261208120000", "c0000005", false).is_none());
     }
 }

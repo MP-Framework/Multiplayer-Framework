@@ -169,6 +169,12 @@ pub fn with_client_or_none<R>(f: impl FnOnce(Option<&Client>) -> R) -> R {
     f(net().client.as_ref())
 }
 
+pub fn fatal_scope() -> Option<String> {
+    let n = net();
+    n.client.as_ref()?.view().id?;
+    Some(crate::fatal::scope(n.server.as_deref()?, n.pin.as_deref()))
+}
+
 pub fn disconnect() -> bool {
     let c = {
         let mut n = net();
@@ -396,14 +402,17 @@ pub fn tick(m: &Mod) {
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
                 crate::stats::event(format!("ev=join build={}", crate::update::BUILD));
-                DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(crate::crash::pending());
+                let scope = n.server.as_deref().map(|a| crate::fatal::scope(a, n.pin.as_deref()));
+                let report = scope.as_deref().and_then(crate::fatal::pending).or_else(crate::crash::pending);
+                DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(report);
             }
             if let Event::Script { name, args } = &e
-                && name == "sixm:crashack2" && args.len() == 2
+                && (name == "sixm:crashack2" || name == "sixm:fatalack1") && args.len() == 2
                 && let (Some(id), Some(code)) = (args[0].as_str(), args[1].as_str())
-                && let Some(r) = DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).accept(id, code)
+                && let Some(r) = DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).accept(id, code, name == "sixm:fatalack1")
             {
-                if crate::crash::mark_sent(&r.name) {
+                let saved = if r.fatal.is_some() { crate::fatal::mark_sent(&r.id) } else { crate::crash::mark_sent(&r.name) };
+                if saved {
                     m.log("crash: server acknowledged the crash summary");
                 } else {
                     m.log("crash: server acknowledged the summary but its local receipt could not be saved");
@@ -446,7 +455,14 @@ pub fn tick(m: &Mod) {
         if view_now.id.is_some() && dropped.is_none() {
             let mut delivery = DELIVERY.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(r) = delivery.due(Instant::now()) {
-                if crate::crash::enabled() {
+                if let Some(f) = &r.fatal {
+                    if n.server.as_deref().is_some_and(|a| crate::fatal::allowed(&crate::fatal::scope(a, n.pin.as_deref()))) {
+                        let fields = f.wire(&r.id, &r.code, crate::update::BUILD);
+                        client.emit("sixm:fatal1", fields.into_iter().map(Into::into).collect());
+                    } else {
+                        delivery.start(None);
+                    }
+                } else if crate::crash::enabled() {
                     client.emit("sixm:crash2", vec![r.id.clone().into(), r.code.clone().into()]);
                 } else {
                     delivery.start(None);

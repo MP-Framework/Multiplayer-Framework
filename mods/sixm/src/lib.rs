@@ -23,6 +23,7 @@ mod browse;
 mod combat;
 mod crash;
 mod crash_receipt;
+mod fatal;
 mod recorder;
 mod crashfix;
 mod damage;
@@ -357,9 +358,14 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(format!("the loopback copy wears {} given items", items.len()))
         }
         "reports" => Ok(match w.next() {
+            Some("fatal") => match w.next() {
+                Some("on") => fatal::preference(net::fatal_scope().as_deref(), true),
+                Some("off") => fatal::preference(None, false),
+                _ => "mod sixm reports fatal on|off: opt in to future title terminal fault metadata for the currently connected server; no past reports or raw text".into(),
+            },
             Some("off") => crash::set_enabled(false),
             Some("on") => crash::set_enabled(true),
-            _ => format!("crash reports are {}: `mod sixm reports on|off`", if crash::enabled() { "on" } else { "off" }),
+            _ => format!("crash reports are {}: `mod sixm reports on|off`; terminal metadata: `mod sixm reports fatal on|off`", if crash::enabled() { "on" } else { "off" }),
         }),
         "loopback" => {
             let arg = w.next().unwrap_or("on");

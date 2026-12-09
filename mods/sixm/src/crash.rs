@@ -3,7 +3,7 @@
 //! Raw run logs, flight files and free text are not part of a receipt.
 use std::path::{Path, PathBuf};
 
-fn logs() -> Option<PathBuf> {
+pub(crate) fn logs() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("larp").join("logs"))
 }
 
@@ -21,6 +21,11 @@ pub fn enabled() -> bool {
 
 pub fn set_enabled(on: bool) -> String {
     let Some(f) = off_file() else { return "no logs folder".into() };
+    // Re-enabling ordinary reports never silently re-enables prior fatal consent.
+    if on && f.exists() && super::fatal::revoke().is_err() {
+        return "could not clear prior terminal consent; crash reports remain off".into();
+    }
+    if !on { let _ = super::fatal::revoke(); }
     let changed = if on {
         match std::fs::remove_file(f) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
