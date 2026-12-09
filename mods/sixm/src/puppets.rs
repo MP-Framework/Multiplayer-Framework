@@ -39,6 +39,7 @@ mod vehicle_binding;
 use vehicle_binding::Choice;
 use std::sync::Mutex;
 #[path="ped_identity.rs"] pub(crate) mod ped_identity;
+#[path="ped_request.rs"] mod ped_request;
 #[path="ped_admission.rs"] pub(crate) mod ped_admission;
 use std::time::{Duration, Instant};
 
@@ -1118,6 +1119,12 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                 else { Slot::Failed { since: Instant::now() } };
         }
         Slot::Asked { model: asked_model, at: asked_at, before, since } => {
+            // Never move, condition or retire an unidentified late ped from an
+            // obsolete request. Failed is a three-second, non-mutating cooldown.
+            if !vehicle && ped_request::stale(asked_model, model) {
+                *slot = Slot::Failed { since: Instant::now() };
+                return;
+            }
             let player = game::player_ped(m);
             let candidate=if let Some(key)=key {
                 if asked_model!=model {hold_vehicle(key,asked_model);*slot=Slot::None;key.diag(m,5);return}
