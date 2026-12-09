@@ -145,3 +145,12 @@ alone.
 
 For example, a resource on the server can greet a player with:
 `net.emit(p.id, "chat:add", {kind = "system", text = "welcome!"})`.
+
+## Bug reports
+
+The `bug` resource lets testers type `/bug <what happened>` in chat. The
+server keeps each report in the resource's `store.json` (`r1`, `r2`, ...,
+and `count`) with the player's place, the others who were in the server and
+how far they were, and a `status` for you to change (`new`, `looking`,
+`fixed in pNN`). One report each 20 seconds per player, 300 letters. `bugs`
+in the server's console lists the latest ten.

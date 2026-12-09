@@ -57,6 +57,10 @@ const LEAD_MOST: Duration = Duration::from_millis(300);
 /// Farther off than this (m) a puppet on foot is put in place.
 const SNAP_ON_FOOT: f32 = 6.0;
 const SNAP_IN_VEHICLE: f32 = 12.0;
+/// ...plus this much for each m/s of the car's speed: a fast car's state is farther off without anything wrong (MTA's warp distance grows with speed the same way).
+const SNAP_PER_SPEED: f32 = 0.25;
+/// A moving car's heading is written only when it is off by more than this (degrees).
+const HEADING_DEAD_BAND: f32 = 4.6;
 /// How often a puppet's go-to is given again while it moves straight on:
 /// sooner when its pace or direction changes or it falls behind. Each
 /// go-to replaces the last task through a pooled record of the title's
@@ -212,6 +216,12 @@ struct Puppet {
     error_sum: f32,
     error_max: f32,
     snaps: u32,
+    /// Ticks in a row the car sat lower than its driver's with no climb: forced up after two.
+    force_z: u8,
+    /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
+    last_at: Option<Vector3>,
+    still_since: Option<Instant>,
+    freed_at: Option<Instant>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
     yields: u32,
     /// Whether the last state had [`flags::JUMPING`]: a jump starts when it turns on.
@@ -285,7 +295,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -873,6 +883,17 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                 if on_its_way(model, at) {
                     return;
                 }
+                // Not a crowd at once: joining a server with its traffic
+                // shared asked for 50 to 60 cars in a minute and the game
+                // stuttered all the while. One every 0.4 s; the rest wait.
+                static LAST_CAR: Mutex<Option<Instant>> = Mutex::new(None);
+                {
+                    let mut last = LAST_CAR.lock().unwrap();
+                    if last.is_some_and(|at| at.elapsed() < Duration::from_millis(400)) {
+                        return;
+                    }
+                    *last = Some(Instant::now());
+                }
                 let there = crate::pool::vehicles().unwrap_or_default().into_iter().map(|g| (g.low, g.high)).collect();
                 awaited().push(Awaited { model, at, since: Instant::now(), before: there });
             }
@@ -1285,6 +1306,9 @@ fn wheel_angle(kept: &mut Option<(f32, Instant, f32)>, s: &PlayerState, now: Ins
     angle
 }
 
+/// `mod sixm cardebug`: lines left to log about how a puppet car moves, tick by tick.
+pub static CARDEBUG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     crate::damage::follow(m, veh, s);
     for door in 0..world::DOORS {
@@ -1307,7 +1331,32 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     let error = at.distance(target);
     p.note(error);
     let driver = p.ped.guid();
+    // The game moves a car 30 times a second and our ticks come at the frame
+    // rate: every other read shows the same place. Only a read that changed is
+    // acted on, and a car that does not move at all for a quarter of a second
+    // while its driver is going fast is stuck (a new copy sat still for a second
+    // with its velocity set, then moved after being put in place).
+    let fresh = p.last_at.is_none_or(|a| a.distance(at) > 0.001);
+    if fresh {
+        p.last_at = Some(at);
+        p.still_since = None;
+    } else if p.still_since.is_none() {
+        p.still_since = Some(Instant::now());
+    }
+    let stuck = p.still_since.is_some_and(|t| t.elapsed() > Duration::from_millis(250));
     let moving = world::velocity(m, veh);
+    if s.speed > 8.0 && CARDEBUG.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        static LAST: Mutex<Option<(Instant, Vector3)>> = Mutex::new(None);
+        let now = Instant::now();
+        if let Some((t0, a0)) = LAST.lock().unwrap().replace((now, at)) {
+            let dt = now.duration_since(t0).as_secs_f32().max(0.0005);
+            CARDEBUG.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            m.log(&format!(
+                "cardbg: dt {:.0} ms, moved {:.2} m = {:.1} m/s, game says {:.1}, sender {:.1}, error {:.1}",
+                dt * 1000.0, a0.distance(at), a0.distance(at) / dt, moving.x.hypot(moving.y), s.speed, error
+            ));
+        }
+    }
     if let Some(last) = p.shake.0 {
         let (flat, up) = ((moving.x - last.x).hypot(moving.y - last.y), (moving.z - last.z).abs());
         p.shake.1 += flat;
@@ -1332,9 +1381,23 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         s.velocity[1] + (target.y - at.y) * gain,
         if grounded { moving.z } else { s.velocity[2] + (target.z - at.z) * gain },
     );
+    let snap_at = SNAP_IN_VEHICLE + SNAP_PER_SPEED * s.speed;
+    // A car that sits lower than its driver's with no climb in it is sunk into
+    // the road: put up to the driver's height, after two ticks in a row so that
+    // a bump does not do it.
+    let sunk = target.z - at.z;
+    if sunk > 0.4 && sunk < 10.0 && s.velocity[2].abs() < 0.01 {
+        p.force_z += 1;
+        if p.force_z > 2 {
+            world::set_coords(m, veh, Vector3::new(at.x, at.y, target.z));
+            p.force_z = 0;
+        }
+    } else {
+        p.force_z = 0;
+    }
     let why = if someone_ahead(m, v, at, driver) {
         Some("stopped for someone ahead")
-    } else if error > SNAP_IN_VEHICLE && someone_at(m, target, 3.0, driver) {
+    } else if error > snap_at && someone_at(m, target, 3.0, driver) {
         Some("waiting: someone where it should be")
     } else {
         None
@@ -1348,7 +1411,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = why;
         return;
     }
-    if error > SNAP_IN_VEHICLE {
+    if error > snap_at {
         p.snaps += 1;
         p.window.snapped();
         world::set_coords(m, veh, target);
@@ -1356,9 +1419,32 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = "vehicle put in place";
         return;
     }
+    if stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+        p.freed_at = Some(Instant::now());
+        p.still_since = None;
+        world::set_coords(m, veh, target);
+        world::set_heading(m, veh, s.heading);
+        p.doing = "vehicle freed";
+        return;
+    }
     // The front wheels as the path turns: pushed along, nothing else moves
     // them, and they stayed at whatever angle they had.
-    let angle = wheel_angle(&mut p.steering, s, Instant::now());
+    let guessed = wheel_angle(&mut p.steering, s, Instant::now());
+    let angle = match crate::drive::unpack(s) {
+        Some((steer, handbrake)) => {
+            crate::drive::handbrake(m, veh, handbrake);
+            crate::drive::angle(steer, s.speed)
+        }
+        None => guessed,
+    };
+    // A small heading error is left to the wheels: a car that is moving is
+    // turned by its steering, and only a larger one by writing its rotation
+    // (below). Written every tick at the 20 Hz we are sent, a rotation reset
+    // the car's hold on the road; the game itself starts correcting at 2.9
+    // degrees for that reason, and FiveM raised that to 4.6 for the same.
+    let moving_fast = s.speed > 3.0;
+    let off = world::heading(m, veh).map_or(0.0, |h| ((s.heading - h + 540.0) % 360.0) - 180.0);
+    let angle = if moving_fast && off.abs() <= HEADING_DEAD_BAND { (angle + off.to_radians() * 0.5).clamp(-0.6, 0.6) } else { angle };
     world::steer(m, veh, angle);
     // A parked car that is where it should be is left alone.
     let parked = s.speed < 0.3 && grounded && (target.x - at.x).hypot(target.y - at.y) < 0.35;
@@ -1378,7 +1464,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
                 let turn = wrap(s.heading - h);
                 // Small steps often: a 2 degree dead band with half-way
                 // jumps showed as twitching in every bend.
-                if turn.abs() > if parked { 2.0 } else { 0.4 } {
+                if turn.abs() > if parked { 2.0 } else if moving_fast { HEADING_DEAD_BAND } else { 0.4 } {
                     // Turned with its pitch and roll kept, so it stays as it
                     // lies on the road.
                     let next = (h + turn * 0.25 + 360.0) % 360.0;

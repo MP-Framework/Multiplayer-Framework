@@ -23,6 +23,7 @@ mod browse;
 mod combat;
 mod crashfix;
 mod damage;
+mod drive;
 mod console;
 mod menu;
 mod net;
@@ -342,6 +343,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "story" => story::command(m, w.next()),
         "bind" => keys::command(m, w.next(), w.next()),
         "ride" => ride::get_in(m),
+        "cardebug" => {
+            let n = w.next().and_then(|v| v.parse().ok()).unwrap_or(150);
+            puppets::CARDEBUG.store(n, std::sync::atomic::Ordering::Relaxed);
+            Ok(format!("logging {n} ticks of a fast puppet car"))
+        }
         "menu" => Ok(menu::command(m, w.next())),
         "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),

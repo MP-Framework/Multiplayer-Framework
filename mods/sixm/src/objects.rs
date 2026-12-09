@@ -166,6 +166,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     (s.pitch, s.roll) = (r.x, r.y);
                 }
                 s.aim = crate::damage::of(m, veh);
+                if player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)) {
+                    s.aim[1] = crate::drive::read(m);
+                }
                 let mut o = objects();
                 o.seq = o.seq.wrapping_add(1);
                 s.seq = o.seq;

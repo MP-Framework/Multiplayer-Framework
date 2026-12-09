@@ -1,0 +1,4 @@
+# Testers type /bug <what happened>; the server keeps it with where they were.
+description = "In-game bug reports for testers"
+version = "1.0"
+server_scripts = ["server.luau"]

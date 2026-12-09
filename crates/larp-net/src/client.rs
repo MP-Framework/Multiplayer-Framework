@@ -147,6 +147,10 @@ pub struct Client {
     cmd: mpsc::UnboundedSender<Cmd>,
     events: Mutex<std::sync::mpsc::Receiver<Event>>,
     view: Arc<Mutex<View>>,
+    /// Removals asked for lately, so one is not sent again every tick while
+    /// the answer is on its way (a round trip of 300 ms was 2,400 refusals
+    /// in a quarter of an hour on the public server).
+    removed: Mutex<std::collections::HashMap<u32, std::time::Instant>>,
 }
 
 /// `host`, `host:port` or `ip:port` as an address (the default port if none).
@@ -193,7 +197,7 @@ impl Client {
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
-        Ok(Client { runtime: Some(runtime), cmd, events: Mutex::new(erx), view })
+        Ok(Client { runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
     }
 
     pub fn view(&self) -> View {
@@ -287,6 +291,14 @@ impl Client {
 
     /// Takes our object `object` away for everyone.
     pub fn remove_object(&self, object: u32) {
+        let mut asked = self.removed.lock().unwrap();
+        let now = std::time::Instant::now();
+        asked.retain(|_, at| now.duration_since(*at) < std::time::Duration::from_secs(5));
+        if asked.contains_key(&object) {
+            return;
+        }
+        asked.insert(object, now);
+        drop(asked);
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Remove { object }));
     }
 

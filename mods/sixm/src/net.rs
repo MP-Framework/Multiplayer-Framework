@@ -207,6 +207,7 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
                 s.flags |= flags::DRIVER;
                 s.doors = world::open_doors(m, v);
                 s.aim = crate::damage::of(m, v);
+                s.aim[1] = crate::drive::read(m);
                 if world::engine_running(m, v) {
                     s.flags |= flags::ENGINE;
                 }

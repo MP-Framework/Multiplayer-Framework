@@ -944,6 +944,12 @@ fn bot(
                     let health = if t > after { 0.6 } else { 1.0 };
                     s.aim = [health, 0.0, (0x1_0000 | parts) as f32];
                 }
+                // A test of the driver's inputs (`mods/sixm/src/drive.rs`):
+                // the wheels held at the given steering, -1 left to 1 right.
+                if let Some(steer) = std::env::var("SIXM_BOT_STEER").ok().and_then(|v| v.parse::<f32>().ok()) {
+                    let steer = (steer.clamp(-1.0, 1.0) * 127.0).round() as i32 + 128;
+                    s.aim = [1.0, (1 | steer << 1) as f32, 65536.0];
+                }
                 client.send_object_state(*id, *s);
             }
         }

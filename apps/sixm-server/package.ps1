@@ -33,6 +33,8 @@ Copy-Item (Join-Path $PSScriptRoot 'resources\stats') (Join-Path $stage 'resourc
 Copy-Item (Join-Path $PSScriptRoot 'resources\peds') (Join-Path $stage 'resources') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'resources\save') (Join-Path $stage 'resources') -Recurse
 Remove-Item (Join-Path $stage 'resources\save\store.json') -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $PSScriptRoot 'resourcesug') (Join-Path $stage 'resources') -Recurse
+Remove-Item (Join-Path $stage 'resourcesug\store.json') -ErrorAction SilentlyContinue
 Set-Content -Path (Join-Path $stage 'start.bat') -Encoding ascii -Value @'
 @echo off
 rem Starts the sixm server with server.toml's settings. Close the window (or Ctrl+C) to stop it.
