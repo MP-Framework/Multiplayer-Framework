@@ -2,6 +2,27 @@
 //! targets belong to the original functions, including their cleanup/unwind.
 
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
+pub(super) const PARTS_AT: usize = 0x518_D3C0;
+pub(super) const PARTS_BYTES: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+    0x48, 0x81, 0xEC, 0x98, 2, 0, 0,
+];
+pub(super) const STEER_AT: usize = 0x513_64AE;
+pub(super) const STEER_BYTES: [u8; 14] = [
+    0x4C, 0x8B, 0x81, 0x80, 0x11, 0, 0, 0x48, 0x8B, 0x91, 0x68, 0x11, 0, 0,
+];
+pub(super) const STEER_ENTRY_AT: usize = 0x513_6380;
+pub(super) const STEER_ENTRY: [u8; 35] = [
+    0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60,
+    0xC5, 0x78, 0x29, 0x4C, 0x24, 0x50, 0xC5, 0x78, 0x29, 0x44, 0x24, 0x40,
+    0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20,
+];
+pub(super) const STEER_EXIT_AT: usize = 0x513_66C5;
+pub(super) const STEER_EXIT: [u8; 36] = [
+    0xC5, 0xF8, 0x28, 0x74, 0x24, 0x20, 0xC5, 0xF8, 0x28, 0x7C, 0x24, 0x30,
+    0xC5, 0x78, 0x28, 0x44, 0x24, 0x40, 0xC5, 0x78, 0x28, 0x4C, 0x24, 0x50,
+    0x48, 0x83, 0xC4, 0x60, 0x5B, 0x5F, 0x5E, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+];
 pub(super) const MOTION_ENTRY_AT: usize = 0x3CF_ED30;
 // Only pushes and a stack adjustment: no relative operands to relocate.
 pub(super) const MOTION_ENTRY_BYTES: [u8; 19] = [
@@ -61,6 +82,77 @@ fn call(to: usize) -> [u8; 16] {
     let mut bytes = [0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8, 0, 0, 0, 0, 0, 0, 0, 0];
     bytes[8..].copy_from_slice(&(to as u64).to_le_bytes());
     bytes
+}
+
+fn near_target(code: &mut [u8], displacement: usize, target: usize) {
+    let relative = i32::try_from(target as isize - displacement as isize - 4)
+        .expect("native guard branch out of range");
+    code[displacement..displacement + 4].copy_from_slice(&relative.to_le_bytes());
+}
+
+fn conditional(code: &mut Vec<u8>, condition: u8) -> usize {
+    code.extend_from_slice(&[0x0F, condition, 0, 0, 0, 0]);
+    code.len() - 4
+}
+
+/// Both specialized vehicle-part callers enter here with their part state in
+/// RDX. Check the requirements of the steering and displacement consumers
+/// before changing any part. Parts with no physics-dependent work still run.
+/// No helper is called; all arguments and incoming stack slots remain intact.
+pub(super) fn parts(resume: usize) -> Vec<u8> {
+    let mut code = vec![0x50, 0x41, 0x52, 0x41, 0x53, 0x48, 0x85, 0xD2];
+    let mut failures = vec![conditional(&mut code, 0x84)];
+    code.extend_from_slice(&[0x8B, 0x82, 0x94, 0, 0, 0, 0x85, 0xC0]);
+    let empty = conditional(&mut code, 0x8E);
+    code.extend_from_slice(&[0x4C, 0x8B, 0x92, 0x98, 0, 0, 0, 0x4D, 0x85, 0xD2]);
+    failures.push(conditional(&mut code, 0x84));
+    let again = code.len();
+    code.extend_from_slice(&[0x4D, 0x8B, 0x1A, 0x4D, 0x85, 0xDB]);
+    failures.push(conditional(&mut code, 0x84));
+    // The steering update always reads the part's configuration.
+    code.extend_from_slice(&[0x49, 0x83, 0xBB, 0x68, 0x11, 0, 0, 0]);
+    failures.push(conditional(&mut code, 0x84));
+    // 518DCC0 needs physics when any XYZ displacement at +930h is nonzero.
+    // Test float bit patterns without changing XMM arguments; ignore -0 too.
+    code.push(0x50);
+    code.extend_from_slice(&[0x41, 0x8B, 0x83, 0x30, 9, 0, 0]);
+    code.extend_from_slice(&[0x41, 0x0B, 0x83, 0x34, 9, 0, 0]);
+    code.extend_from_slice(&[0x41, 0x0B, 0x83, 0x38, 9, 0, 0]);
+    code.extend_from_slice(&[0x25, 0xFF, 0xFF, 0xFF, 0x7F, 0x58]);
+    let displaced = conditional(&mut code, 0x85);
+    // 5136380 needs physics only when bit 4 in the part flags is set.
+    code.extend_from_slice(&[0x41, 0xF6, 0x83, 0x98, 0x11, 0, 0, 4]);
+    let independent = conditional(&mut code, 0x84);
+    let physics = code.len();
+    near_target(&mut code, displaced, physics);
+    code.extend_from_slice(&[0x49, 0x83, 0xBB, 0x80, 0x11, 0, 0, 0]);
+    failures.push(conditional(&mut code, 0x84));
+    let next = code.len();
+    near_target(&mut code, independent, next);
+    code.extend_from_slice(&[0x49, 0x83, 0xC2, 8, 0xFF, 0xC8]);
+    let back = conditional(&mut code, 0x85);
+    near_target(&mut code, back, again);
+    let original = code.len();
+    near_target(&mut code, empty, original);
+    code.extend_from_slice(&[0x41, 0x5B, 0x41, 0x5A, 0x58]);
+    code.extend_from_slice(&PARTS_BYTES);
+    code.extend_from_slice(&jump(resume));
+    let failure = code.len();
+    for branch in failures { near_target(&mut code, branch, failure); }
+    code.extend_from_slice(&[0x41, 0x5B, 0x41, 0x5A, 0x58, 0x31, 0xC0, 0xC3]);
+    code
+}
+
+/// Revalidate the physics object at the read, including callers outside the
+/// specialized part pass. A missing object uses the verified original unwind;
+/// the existing pose/steering state remains available for a subsequent update.
+pub(super) fn steer(resume: usize, unwind: usize) -> Vec<u8> {
+    let mut code = STEER_BYTES.to_vec();
+    code.extend_from_slice(&[0x4D, 0x85, 0xC0, 0x74, 14]);
+    code.extend_from_slice(&jump(resume));
+    code.extend_from_slice(&[0x31, 0xC0]);
+    code.extend_from_slice(&jump(unwind));
+    code
 }
 
 /// The second physics phase has a separate entry, not reached through the
@@ -304,6 +396,89 @@ mod tests {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
         }
+    }
+
+    #[test]
+    fn part_set_rejects_incomplete_members_before_any_update_and_preserves_arguments() {
+        // Resume after the actual 518D3C0 prologue, including a fifth argument
+        // on the original stack. A rejected set must never enter this code.
+        let valid = [
+            0x48, 0x89, 0xC8, 0x4C, 0x01, 0xC0,
+            0x44, 0x8B, 0x92, 0x94, 0, 0, 0,
+            0x66, 0x0F, 0x7E, 0xDA, 0x48, 0x01, 0xD0, 0x4C, 0x01, 0xD0,
+            0x48, 0x03, 0x84, 0x24, 0, 3, 0, 0,
+            0x48, 0x81, 0xC4, 0x98, 2, 0, 0,
+            0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+        ];
+        let h = Harness::new(&[], &valid, &[0xC3], |resume, _| parts(resume));
+        let f: extern "system" fn(u64, usize, u64, f32, u64) -> u64 = unsafe { std::mem::transmute(h.0) };
+        let mut state = [0usize; 20];
+        let mut first = [0usize; 0x11A0 / 8];
+        let mut second = [0usize; 0x11A0 / 8];
+        for part in [&mut first, &mut second] {
+            part[0x1168 / 8] = 1;
+            part[0x1180 / 8] = 1;
+            part[0x1198 / 8] = 4;
+        }
+        let mut members = [first.as_ptr() as usize, second.as_ptr() as usize];
+        let base = 0x123 + 0x456 + u64::from(1.25f32.to_bits()) + 0x789;
+        let run = |state| f(0x123, state, 0x456, 1.25, 0x789);
+        assert_eq!(run(0), 0);
+        assert_eq!(run(state.as_ptr() as usize), base); // zero members, no array
+        unsafe { state.as_mut_ptr().cast::<u8>().add(0x94).cast::<u32>().write(2); }
+        assert_eq!(run(state.as_ptr() as usize), 0); // missing array
+        state[0x98 / 8] = members.as_ptr() as usize;
+        assert_eq!(run(state.as_ptr() as usize), base + 2);
+        for index in 0..2 {
+            let saved = members[index];
+            members[index] = 0;
+            assert_eq!(run(state.as_ptr() as usize), 0);
+            members[index] = saved;
+        }
+        for part in [&mut first, &mut second] {
+            for member in [0x1168 / 8, 0x1180 / 8] {
+                part[member] = 0;
+                assert_eq!(run(state.as_ptr() as usize), 0);
+                part[member] = 1;
+            }
+        }
+        assert_eq!(run(state.as_ptr() as usize), base + 2);
+        first[0x1180 / 8] = 0;
+        first[0x1198 / 8] = 0;
+        assert_eq!(run(state.as_ptr() as usize), base + 2); // no physics-dependent work
+        for offset in [0x930, 0x934, 0x938] {
+            let value = unsafe { first.as_mut_ptr().cast::<u8>().add(offset).cast::<u32>() };
+            for (bits, expected) in [(0x80000000u32, base + 2), (0x3F800000, 0), (0x7FC00000, 0)] {
+                unsafe { value.write(bits); }
+                assert_eq!(run(state.as_ptr() as usize), expected);
+            }
+            unsafe { value.write(0); }
+        }
+    }
+
+    #[test]
+    fn steering_rechecks_physics_and_unwinds_the_actual_frame_on_null() {
+        let mut wrapper = STEER_ENTRY.to_vec();
+        wrapper.extend_from_slice(&[0xC5, 0xF8, 0x28, 0xC1, 0xB8, 4, 0, 0, 0]);
+        // Execute the original two scalar operations after the guarded loads.
+        let mut valid = vec![
+            0xC4, 0xC1, 0x7A, 0x5C, 0x40, 0x64,
+            0xC4, 0xC1, 0x7A, 0x58, 0x40, 0x3C,
+            0x66, 0x41, 0x0F, 0x7E, 0xC1, 0x4C, 0x01, 0xC8, 0x48, 0x01, 0xD0,
+        ];
+        valid.extend_from_slice(&STEER_EXIT);
+        let h = Harness::new(&wrapper, &valid, &STEER_EXIT, steer);
+        let f: extern "system" fn(usize, f32) -> u64 = unsafe { std::mem::transmute(h.0) };
+        let mut part = [0usize; 0x1188 / 8];
+        part[0x1168 / 8] = 0x12345;
+        assert_eq!(f(part.as_ptr() as usize, 1.25), 0);
+        let mut physics = [0f32; 0x68 / 4];
+        physics[0x64 / 4] = 2.0;
+        physics[0x3C / 4] = 4.0;
+        part[0x1180 / 8] = physics.as_ptr() as usize;
+        assert_eq!(f(part.as_ptr() as usize, 1.25), 0x12345 + 4 + u64::from(3.25f32.to_bits()));
+        part[0x1180 / 8] = 0; // disappear after an earlier successful admission
+        assert_eq!(f(part.as_ptr() as usize, 1.25), 0);
     }
 
     #[test]

@@ -134,6 +134,16 @@ pub fn apply(m: &Mod) {
         &guards::motion_entry(base + guards::MOTION_ENTRY_AT + guards::MOTION_ENTRY_BYTES.len(), base + 0x4DA_0DF0));
     patch(m, "vehicle motion consumer", base + guards::MOTION_AT, &guards::MOTION_BYTES, guards::MOTION_BYTES.len(),
         &guards::motion(base + guards::MOTION_AT + guards::MOTION_BYTES.len(), base + 0x3D0_3966, base + 0x4DA_0DF0));
+    patch(m, "vehicle part set", base + guards::PARTS_AT, &guards::PARTS_BYTES, guards::PARTS_BYTES.len(),
+        &guards::parts(base + guards::PARTS_AT + guards::PARTS_BYTES.len()));
+    let steer_entry = unsafe { std::slice::from_raw_parts((base + guards::STEER_ENTRY_AT) as *const u8, guards::STEER_ENTRY.len()) };
+    let steer_exit = unsafe { std::slice::from_raw_parts((base + guards::STEER_EXIT_AT) as *const u8, guards::STEER_EXIT.len()) };
+    if steer_entry == guards::STEER_ENTRY && steer_exit == guards::STEER_EXIT {
+        patch(m, "vehicle part physics", base + guards::STEER_AT, &guards::STEER_BYTES, guards::STEER_BYTES.len(),
+            &guards::steer(base + guards::STEER_AT + guards::STEER_BYTES.len(), base + guards::STEER_EXIT_AT));
+    } else {
+        m.log("crashfix: vehicle part physics: frame changed; no guard");
+    }
 }
 
 /// A stub for a function at `at` that returns 0 when its part has no pointer
