@@ -207,10 +207,10 @@ fn made_by_a_script(m: &Mod, g: Guid) -> bool {
     m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).is_some_and(|r| r.int() >= 7)
 }
 
-/// Deletes one of the game's own people (it must be made the script's first).
+/// Retire ambient people through the same bounded grace as streamed puppets.
 fn delete_ambient(m: &Mod, g: Guid) {
     m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(g).bool(true).bool(true));
-    world::delete(m, g, false);
+    puppets::retire(m, g);
 }
 
 fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {

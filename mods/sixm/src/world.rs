@@ -371,25 +371,36 @@ pub fn health(m: &Mod, entity: Guid) -> Option<i32> {
     game::health(m, entity)
 }
 
-/// Deletes `entity` (the delete natives take the script's variable).
-///
-/// A vehicle is emptied first: whoever sits in it is put beside it. Deleting
-/// a vehicle with the player in it (twice, at a mod reload) corrupted the
-/// title's deferred-destroy queue and the game faulted seconds later
-/// (title+0x53FEAD3 / +0x53FEB7B, in sub_1453FEA70).
-pub fn delete(m: &Mod, entity: Guid, vehicle: bool) -> bool {
+/// Detach occupants before starting the retirement grace. None means a native
+/// could not establish the state; true means detachment was needed this tick.
+pub(crate) fn detach_for_retirement(m: &Mod, entity: Guid, vehicle: bool) -> Option<bool> {
     if vehicle {
-        empty_vehicle(m, entity);
-    } else if vehicle_of(m, entity).is_some()
-        && let Some(at) = game::coords(m, entity)
-    {
-        // And a ped is got out of its seat first, for the same reason.
-        game::teleport(m, entity, Vector3::new(at.x + 2.5, at.y, at.z + 0.5));
+        empty_vehicle(m, entity)
+    } else if game::in_any_vehicle(m, entity)? {
+        let at = game::coords(m, entity)?;
+        game::teleport(m, entity, Vector3::new(at.x + 2.5, at.y, at.z + 0.5))?;
+        Some(true)
+    } else {
+        Some(false)
     }
+}
+
+/// Submit final deletion after retirement. A consumed guid acknowledges the
+/// request; physical destruction may finish later. Do not submit it repeatedly
+/// while DOES_ENTITY_EXIST still sees the entity in the engine's destroy queue.
+/// Newly attached occupants restart the grace in the collector.
+pub fn delete(m: &Mod, entity: Guid, vehicle: bool) -> bool {
+    if detach_for_retirement(m, entity, vehicle) != Some(false) { return false; }
     let mut var = entity;
     let native = if vehicle { n::DELETE_VEHICLE } else { n::DELETE_PED };
-    let _ = m.call(native, &Args::new().ptr(&raw mut var));
-    !exists(m, entity)
+    m.call(native, &Args::new().ptr(&raw mut var)).is_some() && var == Guid::NONE
+}
+
+/// Return ownership to the engine when unloading cannot keep a retirement
+/// queue alive. The release native takes the full 128-bit guid by pointer.
+pub(crate) fn release(m: &Mod, entity: Guid) {
+    let mut var = entity;
+    m.call(n::SET_ENTITY_AS_NO_LONGER_NEEDED, &Args::new().ptr(&raw mut var));
 }
 
 /// A point `ahead` metres in front of `entity`.
@@ -588,17 +599,29 @@ pub fn go_to_facing(m: &Mod, ped: Guid, to: Vector3, speed: f32, heading: f32) -
     m.call(n::TASK_GO_STRAIGHT_TO_COORD, &s.onto(Args::new().guid(ped))).map(|_| ())
 }
 
-/// Puts everyone in `vehicle`'s seats (driver and the first few) beside it.
-pub fn empty_vehicle(m: &Mod, vehicle: Guid) {
-    let Some(at) = game::coords(m, vehicle) else { return };
+/// Puts occupants beside the vehicle. Inspect every reported passenger seat;
+/// an unavailable seat read is not evidence that the vehicle is empty.
+pub fn empty_vehicle(m: &Mod, vehicle: Guid) -> Option<bool> {
+    let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle))?.int();
+    if !(0..=64).contains(&count) { return None; }
+    let mut occupants = Vec::new();
+    for seat in -1..count {
+        let ped = m.call(n::GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(vehicle).int(seat))?.guid();
+        if ped.is_some() { occupants.push(ped); }
+    }
+    if occupants.is_empty() { return Some(false); }
+    // Seat ownership can change after the collector's earlier snapshot.
+    // Never eject the local player to make a pending deletion proceed.
+    let player = game::player_ped(m)?;
+    if occupants.contains(&player) { return None; }
+    let at = game::coords(m, vehicle)?;
     let heading = heading(m, vehicle).unwrap_or(0.0).to_radians();
     // Two and a half metres to the vehicle's left.
     let beside = Vector3::new(at.x - heading.cos() * 2.5, at.y - heading.sin() * 2.5, at.z + 0.5);
-    for seat in -1..4 {
-        if let Some(ped) = ped_in_seat(m, vehicle, seat) {
-            game::teleport(m, ped, beside);
-        }
+    for ped in occupants {
+        game::teleport(m, ped, beside)?;
     }
+    Some(true)
 }
 
 // ---- the rest of phase 2's state: rotation, seats, jumps
@@ -770,6 +793,10 @@ pub fn last_damage_bone(m: &Mod, ped: Guid) -> Option<i32> {
 pub fn block_events(m: &Mod, ped: Guid, block: bool) {
     m.call(n::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &Args::new().guid(ped).bool(block));
 }
+
+#[cfg(test)]
+#[path = "world_retirement_tests.rs"]
+mod retirement_tests;
 
 /// The most wanted the player can get (`GET_MAX_WANTED_LEVEL`).
 pub fn max_wanted(m: &Mod) -> Option<i32> {

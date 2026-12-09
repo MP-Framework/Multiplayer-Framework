@@ -2,6 +2,11 @@
 //! targets belong to the original functions, including their cleanup/unwind.
 
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
+pub(super) const COLLISION_AT: usize = 0x505_AC22;
+pub(super) const COLLISION_BYTES: [u8; 19] = [
+    0x8B, 0xAB, 0x9C, 0, 0, 0, 0x89, 0xE9, 0xE8, 0xC1, 0x61, 0xD4, 0xFF,
+    0xF6, 0x40, 0x28, 6, 0x75, 0x11,
+];
 pub(super) const PARTS_AT: usize = 0x518_D3C0;
 pub(super) const PARTS_BYTES: [u8; 19] = [
     0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
@@ -82,6 +87,17 @@ fn call(to: usize) -> [u8; 16] {
     let mut bytes = [0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8, 0, 0, 0, 0, 0, 0, 0, 0];
     bytes[8..].copy_from_slice(&(to as u64).to_le_bytes());
     bytes
+}
+
+/// The collision target can be another, retiring vehicle, even while the
+/// current vehicle is complete. Missing target data takes the existing common
+/// collision continuation, retaining the original query/event flow.
+pub(super) fn collision(resume: usize, common: usize, lookup: usize) -> Vec<u8> {
+    let mut code = COLLISION_BYTES[..8].to_vec(); // original EBP handle and ECX
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0, 0x74, 0]);
+    code.extend_from_slice(&[0xF6, 0x40, 0x28, 6, 0x75, 0]);
+    finish(code, &[28, 34], resume, common)
 }
 
 fn near_target(code: &mut [u8], displacement: usize, target: usize) {
@@ -329,6 +345,18 @@ mod tests {
     }
     static ENABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4];
     static DISABLED: [u32; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8];
+    static COLLISION_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static COLLISION_FLAGS: [[u32; 11]; 5] = [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6],
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8],
+        [0; 11],
+    ];
+    extern "system" fn collision_lookup(handle: u32) -> usize {
+        COLLISION_HANDLE.store(handle as usize, Ordering::SeqCst);
+        if handle == 0 { 0 } else { COLLISION_FLAGS[(handle - 1) as usize].as_ptr() as usize }
+    }
     static MOTION_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
     extern "system" fn motion_lookup(handle: u32) -> usize {
         MOTION_LOOKUPS.fetch_add(1, Ordering::SeqCst);
@@ -395,6 +423,38 @@ mod tests {
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
+        }
+    }
+
+    #[test]
+    fn collision_target_checks_both_flag_bits_and_keeps_cleanup_and_call_arguments() {
+        let wrapper = [0x53, 0x55, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCB];
+        let end = [0x48, 0x83, 0xC4, 0x28, 0x5D, 0x5B, 0xC3];
+        // Original continuation sets EDX=[target+E8h], ECX=EBP for F2A400.
+        let mut valid = vec![
+            0x8B, 0x93, 0xE8, 0, 0, 0, 0x89, 0xE9,
+            0x48, 0xC1, 0xE2, 32, 0x89, 0xC8, 0x48, 0x09, 0xD0,
+        ];
+        valid.extend_from_slice(&end);
+        let mut cleanup = vec![0xFF, 0x83, 0xEC, 0, 0, 0, 0x31, 0xC0];
+        cleanup.extend_from_slice(&end);
+        let h = Harness::new(&wrapper, &valid, &cleanup, |resume, fail| {
+            collision(resume, fail, collision_lookup as *const () as usize)
+        });
+        let mut target = [0u32; 64];
+        target[0xE8 / 4] = 0xAABB;
+        for handle in 0..6u32 {
+            target[0x9C / 4] = handle;
+            target[0xEC / 4] = 0;
+            let result = unsafe { h.call(target.as_ptr() as usize, 0) };
+            assert_eq!(COLLISION_HANDLE.load(Ordering::SeqCst), handle as usize);
+            if handle < 4 {
+                assert_eq!(result, 0);
+                assert_eq!(target[0xEC / 4], 1); // cleanup, not a raw early RET
+            } else {
+                assert_eq!(result, (0xAABBu64 << 32) | u64::from(handle));
+                assert_eq!(target[0xEC / 4], 0);
+            }
         }
     }
 

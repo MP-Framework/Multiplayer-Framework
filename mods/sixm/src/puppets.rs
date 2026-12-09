@@ -544,9 +544,10 @@ const RETIRE_FOR: Duration = Duration::from_secs(2);
 /// Takes a puppet's ped away: its tasks ended and it is hidden now, deleted a
 /// little later. Deleted at once while walking, the game went on reading what
 /// it had and faulted (shared people coming and going, 2026-12-09).
-fn retire(m: &Mod, ped: Guid) {
+pub(crate) fn retire(m: &Mod, ped: Guid) {
     use larp_mod_api::{Args, natives as n};
     if retired(ped) || !world::exists(m, ped) { return; }
+    let _ = world::detach_for_retirement(m, ped, false);
     world::stop(m, ped);
     m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
@@ -559,10 +560,9 @@ fn retire(m: &Mod, ped: Guid) {
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
 pub(crate) fn retire_car(m: &Mod, car: Guid) {
     if retired(car) || !world::exists(m, car) { return; }
-    let now = Instant::now();
     let hidden = if car_is_clear(m, car) {
         hide_car(m, car);
-        Some(now)
+        Some(Instant::now())
     } else {
         // Keep tracking the exact handle, but do not touch the player's vehicle.
         None
@@ -579,8 +579,9 @@ fn retired_hidden(m: &Mod, car: Guid, hidden: bool) {
 
 fn hide_car(m: &Mod, car: Guid) {
     use larp_mod_api::{Args, natives as n};
-    retired_hidden(m, car, true);
     m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
+    let _ = world::detach_for_retirement(m, car, true);
+    retired_hidden(m, car, true);
 }
 
 /// None means that the player's seat could not be read, not that the vehicle is empty.
@@ -601,10 +602,12 @@ const BURY_MOST: usize = 3;
 enum Disposal { Wait, Restore, Hide, Delete }
 
 fn disposal(clear: Option<bool>, hidden_for: Option<Duration>, deleted: usize, unloading: bool) -> Disposal {
+    // No future ticks after unload: restore and hand off pending entities.
+    // Never turn unloading into an immediate/bulk deletion bypass.
+    if unloading { return if hidden_for.is_some() { Disposal::Restore } else { Disposal::Wait }; }
     match (clear, hidden_for) {
-        (Some(false), Some(_)) | (None, Some(_)) if unloading || clear == Some(false) => Disposal::Restore,
+        (Some(false), Some(_)) => Disposal::Restore,
         (None | Some(false), _) => Disposal::Wait,
-        (Some(true), _) if unloading => Disposal::Delete,
         (Some(true), None) => Disposal::Hide,
         (Some(true), Some(age)) if age >= RETIRE_FOR && deleted < BURY_MOST => Disposal::Delete,
         _ => Disposal::Wait,
@@ -619,7 +622,7 @@ pub(crate) fn collect_retired(m: &Mod) {
     }
 }
 
-/// No more ticks after DLL unload. Only this call may bypass the normal age and cap.
+/// No more ticks after unload: restore pending entities and release safe ownership.
 pub(crate) fn finish_unload(m: &Mod) { bury(m, true); }
 
 fn bury(m: &Mod, unloading: bool) {
@@ -637,14 +640,13 @@ fn bury(m: &Mod, unloading: bool) {
             Disposal::Delete => {
                 deleted += 1;
                 if world::delete(m, g, car) { continue; }
-                if unloading {
-                    // Native declined the deletion. Never abandon a hidden/frozen collider on unload.
-                    retired_hidden(m, g, false);
-                } else {
-                    hidden = Some(Instant::now()); // retry after another full grace period
-                }
+                hidden = Some(Instant::now()); // includes any newly detached occupant
             }
-            Disposal::Restore => { retired_hidden(m, g, false); hidden = None; }
+            Disposal::Restore => {
+                retired_hidden(m, g, false);
+                if unloading && clear == Some(true) { world::release(m, g); }
+                hidden = None;
+            }
             Disposal::Hide => { hide_car(m, g); hidden = Some(Instant::now()); }
             Disposal::Wait => {}
         }
@@ -1902,6 +1904,16 @@ mod tests {
         assert_eq!(disposal(None, two, 0, true), Restore);
         assert_eq!(disposal(Some(true), None, 0, false), Hide);
         assert_eq!(disposal(Some(true), Some(Duration::ZERO), 0, false), Wait);
+    }
+
+    #[test]
+    fn unloading_never_bypasses_retirement_or_frees_pending_entities() {
+        for clear in [None, Some(false), Some(true)] {
+            assert_eq!(disposal(clear, None, 0, true), Disposal::Wait);
+            for age in [Duration::ZERO, RETIRE_FOR, RETIRE_FOR * 10] {
+                assert_eq!(disposal(clear, Some(age), 0, true), Disposal::Restore);
+            }
+        }
     }
 
 
