@@ -222,6 +222,8 @@ struct Puppet {
     last_at: Option<Vector3>,
     /// When the car's place last read differently.
     fresh_time: Option<Instant>,
+    /// The last round trip to this player, for what is reported.
+    last_rtt_ms: f32,
     still_since: Option<Instant>,
     freed_at: Option<Instant>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
@@ -297,7 +299,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -687,6 +689,7 @@ pub fn tick(m: &Mod, view: &View, local_model: u64, shared: &[(u32, Guid, u64)])
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         let rtt = view.player_rtt.get(id).copied();
+        p.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32() * 1000.0);
         p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
         let model = if s.model != 0 && world::model_valid(m, s.model) { s.model } else { local_model };
         p.look = view.looks.get(id).cloned().unwrap_or_default();
@@ -1424,6 +1427,13 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     if error > snap_at {
         p.snaps += 1;
         p.window.snapped();
+        crate::stats::event(format!(
+            "ev=snap err_m={:.1} speed={:.0} riding={} rtt_ms={:.0}",
+            error,
+            s.speed,
+            u8::from(game::player_ped(m).and_then(|me| world::vehicle_of(m, me)) == Some(veh)),
+            p.last_rtt_ms
+        ));
         world::set_coords(m, veh, target);
         world::set_heading(m, veh, s.heading);
         p.doing = "vehicle put in place";
@@ -1432,6 +1442,13 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     if stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
         p.freed_at = Some(Instant::now());
         p.still_since = None;
+        crate::stats::event(format!(
+            "ev=freed err_m={:.1} speed={:.0} riding={} rtt_ms={:.0}",
+            error,
+            s.speed,
+            u8::from(game::player_ped(m).and_then(|me| world::vehicle_of(m, me)) == Some(veh)),
+            p.last_rtt_ms
+        ));
         world::set_coords(m, veh, target);
         world::set_heading(m, veh, s.heading);
         p.doing = "vehicle freed";
