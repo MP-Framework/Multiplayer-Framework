@@ -95,7 +95,7 @@ struct Runtime {
     capturing: bool,
     texting: bool,
     /// Frames the keys have waited to go back to the game for a key to be up.
-    releasing: u32,
+    releasing: crate::focus_release::Release,
 }
 
 /// The runtime, behind a lock: larp calls a mod's ticks from whichever
@@ -233,8 +233,13 @@ pub fn report() -> String {
 }
 
 /// Whether any key of the keyboard is down (mouse buttons aside).
-fn any_key_down(m: &Mod) -> bool {
-    (0x08..=0xFE).any(|k| m.key_down(k))
+fn held_controls(m: &Mod) -> [u64;5] {
+    let mut bits = [0;5];
+    for k in (1u32..=6).filter(|k| *k != 3).chain(8..=254) {
+        if m.key_down(k) { bits[(k/64) as usize] |= 1 << (k%64); }
+    }
+    if let Some(p) = m.pad() { bits[4] = u64::from(p.buttons); }
+    bits
 }
 
 /// A key's name as its virtual key.
@@ -467,22 +472,22 @@ impl Runtime {
         // closed a box is still down that frame, and the title would take
         // it as a press of its own (Esc opens the pause menu).
         // (At most about two seconds, should a key read as stuck down.)
-        if capture != self.capturing {
-            self.releasing = if capture { 0 } else { self.releasing + 1 };
-            if capture || self.releasing > 120 || !any_key_down(m) {
-                m.capture_input(capture);
-                self.capturing = capture;
-                self.releasing = 0;
-            }
+        let keep = if capture || !self.capturing {
+            self.releasing.reset();
+            capture
         } else {
-            self.releasing = 0;
+            self.releasing.hold(std::time::Instant::now(), held_controls(m))
+        };
+        if keep != self.capturing {
+            m.capture_input(keep);
+            self.capturing = keep;
         }
         // The standalone loader cannot keep the keys from the title, so the
         // game itself is told to ignore its controls, every frame.
         if capture || self.capturing {
             m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS, &larp_mod_api::Args::new().int(0));
         }
-        HOLDING.store(capture || text, std::sync::atomic::Ordering::Relaxed);
+        HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         if text != self.texting {
             m.want_text(text);
             self.texting = text;

@@ -29,6 +29,7 @@ mod crashfix;
 mod damage;
 mod drive;
 mod console;
+mod focus_release;
 mod menu;
 mod net;
 mod npcs;
@@ -148,6 +149,7 @@ fn main(m: Mod) {
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
         timed(&ticker, "menu", || menu::tick(&ticker));
+        console::focus(&ticker);
         timed(&ticker, "update", || update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some())));
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).

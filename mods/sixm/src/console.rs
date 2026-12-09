@@ -102,16 +102,20 @@ pub fn typed(_m: &Mod, text: &str) {
 }
 
 /// Once a tick: F8 and the keys, a line to run, drawing.
+pub fn focus(m: &Mod) {
+    let mut c = console();
+    if m.key_pressed(keys::of(m, keys::Action::Console)) {
+            c.open = !c.open;
+            c.scroll = 0;
+    } else if c.open && m.key_pressed(vk::ESCAPE) {
+        c.open = false;
+    }
+}
+
 pub fn tick(m: &Mod) {
     let run = {
         let mut c = console();
-        if m.key_pressed(keys::of(m, keys::Action::Console)) {
-            c.open = !c.open;
-            c.scroll = 0;
-        } else if c.open {
-            if m.key_pressed(vk::ESCAPE) {
-                c.open = false;
-            }
+        if c.open && !m.key_pressed(keys::of(m, keys::Action::Console)) {
             if m.key_pressed(vk::UP) && !c.ran.is_empty() {
                 let at = match c.recall {
                     None => {
