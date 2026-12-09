@@ -737,9 +737,17 @@ pub fn no_ambient_this_frame(m: &Mod) {
 /// ragdolling, falling or getting up). A task given otherwise is refused by
 /// the title, and its task helper then faults reading the ped back
 /// (title+0x13B42CF; larp lets that fault pass a few times a run).
+#[path = "ped_task_gate.rs"]
+mod ped_task_gate;
 pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
-    let is = |h: u64| m.call(h, &Args::new().guid(ped)).is_some_and(|r| r.bool());
-    exists(m, ped) && !is_dead(m, ped) && !is(n::IS_PED_RAGDOLL) && !is(n::IS_PED_FALLING) && !is(n::IS_PED_GETTING_UP)
+    use ped_task_gate::Condition::*;
+    ped_task_gate::ready(|condition| match condition {
+        Present => existence(m, ped),
+        DeadOrDying => m.call(n::IS_PED_DEAD_OR_DYING, &Args::new().guid(ped).bool(true)).map(|r| r.bool()),
+        Ragdoll => m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).map(|r| r.bool()),
+        Falling => m.call(n::IS_PED_FALLING, &Args::new().guid(ped)).map(|r| r.bool()),
+        GettingUp => m.call(n::IS_PED_GETTING_UP, &Args::new().guid(ped)).map(|r| r.bool()),
+    })
 }
 
 /// Whether `ped` is ragdolled (`IS_PED_RAGDOLL`).
