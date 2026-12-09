@@ -34,6 +34,8 @@
 //! their hits passed on as impacts on the object.
 
 use std::collections::{BTreeMap, VecDeque};
+#[path = "spawn_trace.rs"]
+mod spawn_trace;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -1006,8 +1008,16 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, vehicle: bool, model: u64, at
                 let there = crate::pool::vehicles().unwrap_or_default().into_iter().map(|g| (g.low, g.high)).collect();
                 awaited().push(Awaited { model, at, since: Instant::now(), before: there });
             }
-            m.log(&format!("puppet: asking for a {} of model {model:016x} at {at}", if vehicle { "vehicle" } else { "ped" }));
-            let asked = if vehicle { world::request_vehicle(m, model, at, heading) } else { world::request_ped(m, model, at, heading) };
+            let asked = if vehicle {
+                // The native returns before the async creation is confirmed by discovery.
+                spawn_trace::observe(|| world::request_vehicle(m, model, at, heading), |id, phase| match phase {
+                    spawn_trace::Phase::Begin => m.log(&format!("spawn_call begin req={id}")),
+                    spawn_trace::Phase::Returned { call_ok, ms } => m.log(&format!("spawn_call return req={id} call_ok={} ms={ms}", u8::from(call_ok))),
+                })
+            } else {
+                m.log(&format!("puppet: asking for a ped of model {model:016x} at {at}"));
+                world::request_ped(m, model, at, heading)
+            };
             *slot = if asked { Slot::Asked { model, at, before, since: Instant::now() } } else { Slot::Failed { since: Instant::now() } };
         }
         Slot::Asked { model: asked_model, at: asked_at, before, since } => {
