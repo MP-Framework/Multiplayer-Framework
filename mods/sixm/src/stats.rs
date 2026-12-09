@@ -41,6 +41,7 @@ static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// One thing that happened (a car put in place, freed), as numbers: at most a
 /// few a window. `ev=` lines go with the rest to the server's log.
 pub fn event(line: String) {
+    crate::recorder::note(format!("E {line}"));
     let mut out = OUT.lock().unwrap_or_else(PoisonError::into_inner);
     if out.len() < 48 {
         out.push(line);

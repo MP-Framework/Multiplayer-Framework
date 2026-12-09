@@ -1,0 +1,6 @@
+# A game's flight recorder (the last 90 s of what it saw of the others, game-world numbers only),
+# sent after a crash, after a /bug, by `mod sixm report` or by itself after a bad moment:
+# printed to the log as FLIGHT lines for tools/sixm-triage.py.
+description = "Players' flight recorder reports, into the log"
+version = "1.0"
+server_scripts = ["server.luau"]

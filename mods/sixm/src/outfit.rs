@@ -157,6 +157,13 @@ pub struct Dressed {
     checked: Option<Instant>,
 }
 
+impl Dressed {
+    /// How many items it was dressed in.
+    pub fn count(&self) -> usize {
+        self.items.len()
+    }
+}
+
 /// Dresses `ped` in `items`, and takes off what it was given before that
 /// its player no longer wears.
 pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
@@ -164,7 +171,13 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
     if same && dressed.checked.is_some_and(|at| at.elapsed() < AGAIN) {
         return;
     }
-    let Some(base) = base() else { return };
+    let Some(base) = base() else {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !items.is_empty() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            crate::stats::event(format!("ev=outfit_nobuild want={}", items.len()));
+        }
+        return;
+    };
     let Some(object) = ped_object(base, ped) else { return };
     // A ped just made is still putting its own clothes on: leave it a moment.
     if dressed.ped != Some(ped) {
@@ -180,6 +193,10 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
             put_on(base, object, item);
             put += 1;
         }
+    }
+    if !same && !items.is_empty() {
+        let on = items.iter().take(MOST).filter(|i| wearing(m, ped, **i)).count();
+        crate::stats::event(format!("ev=outfit_dressed want={} put={put} on={on}", items.len().min(MOST)));
     }
     if put > 0 && !same {
         m.log(&format!("outfit: dressing a puppet in {put} items"));
@@ -206,6 +223,7 @@ pub fn changed(m: &Mod) -> Option<Vec<u32>> {
     sent.0 = Some(Instant::now());
     let now = worn(m, game::player_ped(m)?);
     (sent.1.as_ref() != Some(&now)).then(|| {
+        crate::stats::event(format!("ev=outfit_read items={} build_ok={}", now.len(), u8::from(base().is_some())));
         sent.1 = Some(now.clone());
         now
     })

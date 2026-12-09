@@ -55,6 +55,7 @@ class Session:
         self.events = []  # (time, text)
         self.raw = []  # (time, line)
         self.crash = collections.defaultdict(dict)  # id -> {n: text}
+        self.flight = collections.defaultdict(dict)  # (id, why) -> {n: text}
         self.refusals = 0
 
     def minutes(self):
@@ -112,6 +113,10 @@ def parse(folder):
                 c = re.search(r"CRASH from=(\d+) id=(\w+) n=(\d+) (.*)$", rest)
                 if c and int(c.group(1)) in live:
                     live[int(c.group(1))].crash[c.group(2)][int(c.group(3))] = c.group(4)
+                    continue
+                fl = re.search(r"FLIGHT from=(\d+) id=(\w+) why=(\w+) n=(\d+) (.*)$", rest)
+                if fl and int(fl.group(1)) in live:
+                    live[int(fl.group(1))].flight[(fl.group(2), fl.group(3))][int(fl.group(4))] = fl.group(5)
                     continue
                 mm = re.match(r"^#(\d+) may not remove", rest)
                 if mm and int(mm.group(1)) in live:
@@ -182,6 +187,42 @@ def bugs_near(folder, t):
     return out
 
 
+def flight_summary(lines):
+    """What the recorder shows, per puppet: what it did, worst error, passengers outside their car."""
+    per = collections.defaultdict(lambda: {"do": collections.Counter(), "err": 0.0, "out": 0, "n": 0, "nolook": 0})
+    for l in lines:
+        m = re.search(r"(p\d+) do=(\S+) err=([\d.]+) .* in_car=(\d) ride=(\d) look=(\d+) dressed=(\d+) .*?(?:seat=(-?\d+))?", l)
+        if not m:
+            continue
+        s = per[m.group(1)]
+        s["n"] += 1
+        s["do"][m.group(2)] += 1
+        s["err"] = max(s["err"], float(m.group(3)))
+        seat = re.search(r"seat=(-?\d+)", l)
+        if seat and int(seat.group(1)) >= 0 and m.group(4) == "0":
+            s["out"] += 1
+        if m.group(6) == "0" or m.group(7) == "0":
+            s["nolook"] += 1
+    out = []
+    for p, s in sorted(per.items()):
+        out.append(f"- {p}: {s['n']} samples, worst error {s['err']:.1f} m, passenger outside its car in {s['out']}, no clothes read/dressed in {s['nolook']}; doing: " + ", ".join(f"{k} {v}" for k, v in s["do"].most_common(5)))
+    return out
+
+
+def write_flights(outdir, sess):
+    n = 0
+    for (rid, why), lines in sess.flight.items():
+        ordered = [lines[i] for i in sorted(lines)]
+        path = os.path.join(outdir, "flights", f"{sess.start.strftime('%m%d-%H%M')}-{sess.key}-{why}-{rid}.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        L = [f"# flight recorder {why}, player {sess.key}, in at {clock(sess.start)}, build {sess.build or '?'}", ""]
+        L += flight_summary(ordered)
+        L += ["", "Lines: `<ms in the game run> me|pN|E ...`, 4 a second, the last ~90 s. pN: do= what the puppet did, err= metres off, shown= where it is, st= what its player said, in_car/ride/look/dressed/snaps/held.", "```"] + ordered + ["```"]
+        open(path, "w", encoding="utf-8").write(chr(10).join(L) + chr(10))
+        n += 1
+    return n
+
+
 def write_crash(folder, outdir, sess, keep):
     names = [] if keep else [sess.name]
     stamp = sess.end.strftime("%m%d-%H%M%S") if sess.end else sess.start.strftime("%m%d-%H%M%S")
@@ -232,10 +273,12 @@ def main():
     rows = ["| in | player | min | ended | build | rtt max | lost | snaps | guess |", "|---|---|---|---|---|---|---|---|---|"]
     by_key = collections.defaultdict(list)
     crashes = 0
+    flights = 0
     for s in sessions:
         w = worst(s)
         rows.append(f"| {clock(s.start)} | {s.key} | {s.minutes() or '?'} | {s.ended} | {s.build or '?'} | {w.get('rtt_ms', '')} | {w.get('lost', '')} | {w.get('snaps', '')} | {classify(s)} |")
         by_key[s.key].append(s)
+        flights += write_flights(outdir, s)
         if s.crash or "timed out" in s.ended:
             write_crash(folder, outdir, s, keep)
             crashes += 1
@@ -247,7 +290,7 @@ def main():
         for s in ss:
             L.append(f"- {clock(s.start)}  {s.minutes() or '?'} min  build {s.build or '?'}  ended: {s.ended}  worst {worst(s)}")
         open(os.path.join(outdir, "users", f"{key}.md"), "w", encoding="utf-8").write("\n".join(L) + "\n")
-    print(f"{len(sessions)} sessions, {len(by_key)} players, {crashes} crash packages in {outdir}")
+    print(f"{len(sessions)} sessions, {len(by_key)} players, {crashes} crash packages, {flights} flight reports in {outdir}")
 
 
 if __name__ == "__main__":

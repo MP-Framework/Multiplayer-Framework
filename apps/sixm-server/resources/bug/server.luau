@@ -52,6 +52,8 @@ register_command("bug", function(src: number, args: { string }, raw: string)
 		status = "new",
 	})
 	notice(src, "bug report #" .. n .. " saved, thank you")
+	-- The reporter's game sends what it saw just before (its flight recorder).
+	net.emit(src, "sixm:flightreq", tostring(n))
 	print("bug #" .. n .. " from #" .. src .. ": " .. text)
 end, { help = "report a bug: /bug <what happened>" })
 

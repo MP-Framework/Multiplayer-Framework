@@ -361,6 +361,9 @@ pub fn tick(m: &Mod) {
         for line in crate::stats::take() {
             client.emit("sixm:stats", vec![line.into()]);
         }
+        if let Some(why) = crate::recorder::due() {
+            send_flight(m, client, why, crate::recorder::current(), "auto");
+        }
         for e in events {
             if matches!(e, Event::Connected { .. }) {
                 combat::reset();
@@ -377,6 +380,7 @@ pub fn tick(m: &Mod) {
                         client.emit("sixm:crash", vec![id.clone().into(), i.to_string().into(), l.clone().into()]);
                     }
                     crate::crash::mark_sent(&name);
+                    send_flight(m, client, "crash", crate::recorder::previous(), "crash");
                     m.log(&format!("crash: the last run's crash report ({} lines) sent to the server; `mod sixm reports off` stops that", lines.len()));
                 }
             }
@@ -387,6 +391,13 @@ pub fn tick(m: &Mod) {
                 let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
                 crate::npcs::set_traffic(on);
                 m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:flightreq"
+            {
+                // The server asks for a report (a player's /bug): theirs to send, so always.
+                let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
+                send_flight(m, client, &format!("bug{id}"), crate::recorder::current(), "bug");
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -530,6 +541,7 @@ pub fn tick(m: &Mod) {
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     let mut hits = puppets::tick(m, &view, local, &shared);
+    crate::recorder::sample(m, &view);
     if view.id.is_some() {
         if !crate::story::active(m) {
             hits.extend(puppets::tick_npcs(m, &view));
@@ -605,3 +617,37 @@ pub fn ping(which: &str) -> Result<String, String> {
     Ok(format!("pinged {ids:?}; `mod sixm players` shows the round trips"))
 }
 
+/// Sends the flight recorder's `lines` as one report (`sixm:flight`): its id,
+/// why, and each line numbered. A game sends at most one every 30 seconds.
+pub fn send_flight(m: &Mod, client: &larp_net::Client, why: &str, lines: Vec<String>, kind: &str) {
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if lines.is_empty() {
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let why: String = why.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
+    for (i, l) in lines.iter().enumerate() {
+        client.emit("sixm:flight", vec![id.clone().into(), format!("{kind}_{why}").into(), i.to_string().into(), l.clone().into()]);
+    }
+    m.log(&format!("recorder: sent {} lines ({kind} {why}); `mod sixm reports off` stops the automatic ones", lines.len()));
+}
+
+/// `mod sixm report`: sends the flight recorder to the server now.
+pub fn report_now(m: &Mod) -> Result<String, String> {
+    let n = net();
+    let Some(client) = n.client.as_ref().filter(|c| c.view().id.is_some()) else { return Err("not connected to a server".into()) };
+    let lines = crate::recorder::current();
+    if lines.is_empty() {
+        return Err("nothing recorded yet".into());
+    }
+    let count = lines.len();
+    send_flight(m, client, "manual", lines, "report");
+    Ok(format!("sent the last {count} lines of what this game saw to the server (game-world numbers only; a game sends one every 30 s)"))
+}

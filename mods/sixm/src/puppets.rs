@@ -222,6 +222,9 @@ struct Puppet {
     last_at: Option<Vector3>,
     /// When the car's place last read differently.
     fresh_time: Option<Instant>,
+    /// A passenger's copy out of its seat (or with no car) since when, and when this last said so.
+    seat_miss: Option<Instant>,
+    seat_said: Option<Instant>,
     /// On foot: the target's last height, and since when the ped has sat below it.
     prev_target_z: Option<f32>,
     sunk_since: Option<Instant>,
@@ -302,7 +305,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -1030,7 +1033,18 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             p.seated_check = Some(Instant::now());
             if world::seat_of(m, ped, host.vehicle) == Some(s.seat) {
                 p.boarding = None;
+                p.seat_miss = None;
             } else {
+                let since = *p.seat_miss.get_or_insert_with(Instant::now);
+                if since.elapsed() > Duration::from_secs(4) && p.seat_said.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
+                    p.seat_said = Some(Instant::now());
+                    let near = game::coords(m, host.vehicle).map_or(-1.0, |c| c.distance(target));
+                    let now_in = world::vehicle_of(m, ped) == Some(host.vehicle);
+                    crate::stats::event(format!(
+                        "ev=seat_stuck seat={} in_car={} boarding={} speed={:.0} car_m={:.1} secs={:.0}",
+                        s.seat, u8::from(now_in), u8::from(p.boarding.is_some()), s.speed, near, since.elapsed().as_secs_f32()
+                    ));
+                }
                 // In by the door while the car stands; put in the seat if it
                 // moves off or the way in does not get there.
                 match p.boarding {
@@ -1050,6 +1064,15 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     }
     p.riding = None;
     p.boarding = None;
+    if in_vehicle && passenger {
+        let since = *p.seat_miss.get_or_insert_with(Instant::now);
+        if since.elapsed() > Duration::from_secs(3) && p.seat_said.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
+            p.seat_said = Some(Instant::now());
+            crate::stats::event(format!("ev=no_host_car seat={} hosts={} speed={:.0} secs={:.0}", s.seat, hosts.len(), s.speed, since.elapsed().as_secs_f32()));
+        }
+    } else {
+        p.seat_miss = None;
+    }
     if in_vehicle {
         // The driver, or a passenger whose driver has no puppet vehicle
         // here: it drives a copy of its own.
@@ -1541,6 +1564,44 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
 }
 
 /// One line per puppet, for `mod sixm puppets`.
+/// One line a player for the flight recorder: what each puppet did, what it
+/// was told, and how far apart those were. `me` is where we are.
+pub fn flight(m: &Mod, view: &View, me: Option<Vector3>) -> Vec<String> {
+    let p = puppets();
+    p.by_player
+        .iter()
+        .map(|(id, q)| {
+            let rtt = view.player_rtt.get(id).map_or(-1, |r| r.as_millis() as i64);
+            let state = view.states.get(id).map_or("nostate".to_string(), |(s, at)| {
+                format!(
+                    "st={:.1},{:.1},{:.1} spd={:.1} hd={:.0} seat={} veh={:x} fl={:x} hp={} age={}",
+                    s.pos[0], s.pos[1], s.pos[2], s.speed, s.heading, s.seat, s.vehicle & 0xffff_ffff, s.flags, s.health, at.elapsed().as_millis()
+                )
+            });
+            let ped = q.ped.guid();
+            let at = ped.and_then(|g| game::coords(m, g));
+            let shown = at.map_or("none".to_string(), |c| format!("{:.1},{:.1},{:.1}", c.x, c.y, c.z));
+            let away = match (at, me) {
+                (Some(a), Some(b)) => a.distance(b),
+                _ => -1.0,
+            };
+            let in_car = ped.and_then(|g| world::vehicle_of(m, g)).is_some();
+            let car = q.vehicle.guid().and_then(|g| game::coords(m, g)).map_or("none".to_string(), |c| format!("{:.1},{:.1},{:.1}", c.x, c.y, c.z));
+            format!(
+                "p{id} do={} err={:.2} shown={shown} car={car} in_car={} ride={} look={} dressed={} snaps={} held={} rtt={rtt} away={away:.0} {state}",
+                q.doing.replace(' ', "_"),
+                q.error,
+                u8::from(in_car),
+                u8::from(q.riding.is_some()),
+                q.look.len(),
+                q.dressed.count(),
+                q.snaps,
+                q.held
+            )
+        })
+        .collect()
+}
+
 pub fn report(view: &View) -> String {
     let mut p = puppets();
     let mut lines = vec![format!(
