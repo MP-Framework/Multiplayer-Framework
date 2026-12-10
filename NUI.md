@@ -121,3 +121,6 @@ Choose **Classic view** or type F8 `menu classic` to fall back to the native
 menu. If the browser cannot initialize, the classic view is automatic. To
 always use the classic view, put an empty `no-nui-browser.txt` in SixM's mod data
 folder. Ctrl+Shift+F8 releases the browser if it is holding input.
+SixM preloads the built-in browser as a hidden, unfocused pane, so it stays
+ready for F7 during play. To avoid the idle WebView process and use the shorter
+warm-reopen window instead, put an empty no-nui-preload.txt in SixM's mod data folder.

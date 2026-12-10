@@ -153,7 +153,7 @@ impl Browser {
             .into_iter()
             .map(|(k, v)| (k, STANDARD.encode(v)))
             .collect::<BTreeMap<_, _>>();
-        self.send(json!({"op":"mount","name":name,"gen":generation,"entry":entry,"files":files}))
+        self.send(json!({"op":"mount","name":name,"hidden":name == crate::directory::OWNER,"gen":generation,"entry":entry,"files":files}))
     }
     pub fn remove(&self, name: &str) -> Result<(), String> {
         self.send(json!({"op":"remove","name":name}))
@@ -166,6 +166,9 @@ impl Browser {
     }
     pub fn focus(&self, name: &str, keyboard: bool, cursor: bool) -> Result<(), String> {
         self.send(json!({"op":"focus","name":name,"key":keyboard,"cursor":cursor}))
+    }
+    pub fn visibility(&self, name: &str, visible: bool) -> Result<(), String> {
+        self.send(json!({"op":"visibility","name":name,"value":visible}))
     }
     pub fn suspend(&self, value: bool) -> Result<(), String> {
         self.send(json!({"op":"suspend","value":value}))

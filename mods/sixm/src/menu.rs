@@ -92,6 +92,8 @@ struct State {
     open: bool,
     classic: bool,
     directory_ready: bool,
+    prewarm_checked: bool,
+    prewarmed: bool,
     directory_opened: Option<Instant>,
     directory_retry: Option<Instant>,
     /// It has opened by itself, or must not (a server was joined first).
@@ -557,6 +559,17 @@ fn opening_directory(m: &Mod) {
 }
 
 pub fn tick(m: &Mod) {
+    // Start the hidden helper while the game is loading, not on F7. It has
+    // no focus or visible pane until a directory snapshot is ready to show.
+    if m.seconds() >= 0.8 && !with(|s| std::mem::replace(&mut s.prewarm_checked, true)) {
+        let dir = m.data_dir();
+        if !dir.join("no-nui-browser.txt").exists() && !dir.join("no-nui-preload.txt").exists() {
+            match crate::directory::prewarm() {
+                Ok(()) => m.log("menu: starting hidden NUI preload"),
+                Err(error) => m.log(&format!("menu: could not preload NUI: {error}")),
+            };
+        }
+    }
     let connected = net::view().is_some();
     // Offered once: when the world is first seen and no server is joined.
     if !with(|s| s.offered) {
@@ -574,7 +587,9 @@ pub fn tick(m: &Mod) {
         set_open_for_name(m, !is_open());
     }
     if !is_open() {
-        crate::directory::idle();
+        if crate::directory::idle() && !with(|s| std::mem::replace(&mut s.prewarmed, true)) {
+            m.log("menu: NUI preloaded while hidden");
+        }
         return;
     }
     // Process a join while the console is open too; it may have started there.

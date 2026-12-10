@@ -429,6 +429,19 @@ mod platform {
     pub fn last_error() -> Option<String> {
         with_state(|s| s.last_error.clone())
     }
+    pub fn visibility(resource: &str, visible: bool) -> Result<(), String> {
+        with_state(|s| {
+            if !s.panes.contains_key(resource) {
+                return Err("No page to show.".into());
+            }
+            s.engine
+                .as_mut()
+                .ok_or("Browser host closed.")?
+                .browser
+                .visibility(resource, visible)
+        })
+    }
+
     pub fn status() -> String {
         with_state(|s| {
             let ready = s.panes.values().filter(|p| p.ready).count();
@@ -495,6 +508,9 @@ mod platform {
     pub fn set_suspended(_: bool) {}
     pub fn last_error() -> Option<String> {
         None
+    }
+    pub fn visibility(_: &str, _: bool) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
     }
     pub fn status() -> String {
         UNSUPPORTED.into()

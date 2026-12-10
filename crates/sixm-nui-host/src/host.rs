@@ -179,6 +179,7 @@ struct Page {
     generation: u64,
     keyboard: bool,
     cursor: bool,
+    visible: bool,
     shown: bool,
     sz: (i32, i32),
 }
@@ -342,6 +343,7 @@ fn make_page(
         generation,
         keyboard: false,
         cursor: false,
+        visible: v["hidden"] != true,
         shown: false,
         sz: (-1, -1),
     })
@@ -451,6 +453,7 @@ pub fn run() -> Result<(), String> {
     let mut epoch = 0;
     let mut last = Instant::now();
     let mut previously_active = false;
+    let mut had_browser_focus = false;
     loop {
         pump();
         if unsafe { IsWindow(parent) } == 0 {
@@ -533,6 +536,12 @@ pub fn run() -> Result<(), String> {
                         update = true;
                     }
                 }
+                "visibility" => {
+                    if let Some(p) = pages.get_mut(n) {
+                        p.visible = v["value"] == true;
+                        update = true;
+                    }
+                }
                 "suspend" => {
                     suspended = v["value"] == true;
                     update = true;
@@ -544,19 +553,18 @@ pub fn run() -> Result<(), String> {
             !suspended && unsafe { GetForegroundWindow() == parent && IsIconic(parent) == 0 };
         if last.elapsed() >= Duration::from_millis(50) || update || previously_active != active {
             for (n, p) in &mut pages {
-                resize(p, parent, active);
+                resize(p, parent, active && p.visible);
                 if update || active != previously_active {
-                    apply_focus(p, parent, active && *n == focus);
+                    apply_focus(p, parent, active && p.visible && *n == focus);
                 }
             }
-            if (update || previously_active != active)
-                && unsafe { GetForegroundWindow() == parent }
-                && (!active || focus.is_empty())
-            {
+            let browser_focused = active && pages.get(&focus).is_some_and(|p| p.visible);
+            if had_browser_focus && !browser_focused && unsafe { GetForegroundWindow() == parent } {
                 unsafe {
                     SetFocus(parent);
                 }
             }
+            had_browser_focus = browser_focused;
             previously_active = active;
             last = Instant::now();
         }

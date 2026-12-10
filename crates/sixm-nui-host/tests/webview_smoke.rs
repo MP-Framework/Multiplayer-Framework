@@ -117,7 +117,7 @@ window.addEventListener('message', async ({data}) => {
     wire::write_frame(
         &mut input,
         &json!({
-            "op":"mount","name":"nui_demo","gen":42,"entry":"ui/index.html",
+            "op":"mount","hidden":true,"name":"nui_demo","gen":42,"entry":"ui/index.html",
             "files":{"ui/index.html":STANDARD.encode(html),"ui/main.js":STANDARD.encode(js)},
         }),
         wire::MAX_FRAME,
