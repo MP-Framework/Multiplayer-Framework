@@ -1,0 +1,17 @@
+[package]
+name = "solo-hle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Mods' input and control file for a host outside larp (mods/sixm-host).
+[dependencies]
+tracing.workspace = true
+larp_gpu = { package = "solo-gpu", path = "../solo-gpu" }
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1058,6 +1058,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "sixm-host"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "larp-game",
+ "larp-loader",
+ "sixm-mod-api-v4",
+ "solo-gpu",
+ "solo-hle",
+ "tracing",
+ "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sixm-mod-api-v4"
+version = "0.1.0"
+
+[[package]]
 name = "sixm-server"
 version = "0.1.0"
 dependencies = [
@@ -1085,6 +1104,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "solo-gpu"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows",
+ "windows-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "solo-hle"
+version = "0.1.0"
+dependencies = [
+ "solo-gpu",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
