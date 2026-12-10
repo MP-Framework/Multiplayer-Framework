@@ -201,6 +201,25 @@ impl ObjectWindow {
     }
 }
 
+/// Per-object output numbering survives owner changes. Input numbering belongs
+/// to the sender's connection, not to the vehicle/ped and not to this server.
+#[derive(Default)]
+struct ObjectRelay {
+    source: Option<(u32, usize, u32)>,
+    output: u32,
+}
+impl ObjectRelay {
+    fn accept(&mut self, owner: u32, connection: usize, seq: u32) -> Option<u32> {
+        if let Some((who, conn, last)) = self.source {
+            let step = seq.wrapping_sub(last);
+            if (who, conn) == (owner, connection) && (step == 0 || step >= (1 << 31)) { return None; }
+        }
+        self.source = Some((owner, connection, seq));
+        self.output = self.output.wrapping_add(1);
+        Some(self.output)
+    }
+}
+
 struct Hub {
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
@@ -223,9 +242,14 @@ struct Hub {
     resources: BTreeMap<String, Bundle>,
     scripts: Option<Arc<dyn Scripts>>,
     objects: BTreeMap<u32, NetObject>,
+    object_relays: BTreeMap<u32, ObjectRelay>,
 }
 
 impl Hub {
+    fn remove_object(&mut self, id: u32) -> Option<NetObject> {
+        self.object_relays.remove(&id);
+        self.objects.remove(&id)
+    }
     fn world_now(&self) -> World {
         self.world.advanced(self.world_at.elapsed())
     }
@@ -273,7 +297,7 @@ impl Hub {
                     bump(&mut self.object_window.transferred, kind);
                 }
                 None => {
-                    if let Some(o) = self.objects.remove(&oid) { bump(&mut self.object_window.removed, o.kind); }
+                    if let Some(o) = self.remove_object(oid) { bump(&mut self.object_window.removed, o.kind); }
                     removed.push(oid);
                 }
             }
@@ -566,7 +590,7 @@ impl Handle {
     /// Removes a shared object, whoever's it is.
     pub fn remove_object(&self, object: u32) -> bool {
         let mut h = hub(&self.hub);
-        let Some(o) = h.objects.remove(&object) else { return false };
+        let Some(o) = h.remove_object(object) else { return false };
         bump(&mut h.object_window.removed, o.kind);
         h.tell_zone(h.zone_of(o.owner), 0, &ServerMsg::Removed { object });
         true
@@ -622,6 +646,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         world_at: Instant::now(),
         next_object: 1,
         objects: BTreeMap::new(),
+        object_relays: BTreeMap::new(),
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
@@ -723,7 +748,7 @@ async fn keep(shared: Shared, log: Log) {
                             }
                             None => {
                                 let kind = o.kind;
-                                h.objects.remove(&id);
+                                h.remove_object(id);
                                 bump(&mut h.object_window.removed, kind);
                                 if due { registry[class] -= 1; }
                                 gone_peds.push((owner, id));
@@ -920,7 +945,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
         }
         ClientMsg::Remove { object } => {
             if h.objects.get(&object).is_some_and(|o| o.owner == id) {
-                let o = h.objects.remove(&object).expect("object");
+                let o = h.remove_object(object).expect("object");
                 bump(&mut h.object_window.removed, o.kind);
                 let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
                 (said, Some(ServerMsg::Removed { object }))
@@ -1204,21 +1229,26 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let _ = c.send_datagram(out.clone());
                         }
                     }
-                    Some(Datagram::Object { id: oid, state }) => {
-                        // Only the owner's word counts.
-                        let others: Option<Vec<quinn::Connection>> = {
+                    Some(Datagram::Object { id: oid, mut state }) => {
+                        let relay = {
                             let mut h = hub(&shared);
-                            match h.objects.get_mut(&oid) {
-                                Some(o) if o.owner == id => {
-                                    o.pos = state.pos;
-                                    o.heading = state.heading;
-                                    Some(h.near(state.pos, id))
-                                }
-                                _ => None,
-                            }
+                            let connection = conn.stable_id();
+                            // An old connection for the same player must not reset
+                            // the sequence filter of its live replacement.
+                            if !h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == connection)
+                                || !h.objects.get(&oid).is_some_and(|o| o.owner == id) {
+                                None
+                            } else if let Some(seq) = h.object_relays.entry(oid).or_default().accept(id, connection, state.seq) {
+                                state.seq = seq;
+                                let o = h.objects.get_mut(&oid).expect("registered object");
+                                o.pos = state.pos;
+                                o.heading = state.heading;
+                                Some(h.near(state.pos, id))
+                            } else { None }
                         };
-                        for c in others.unwrap_or_default() {
-                            let _ = c.send_datagram(bytes.clone());
+                        if let Some(others) = relay {
+                            let out: bytes::Bytes = Datagram::Object { id: oid, state }.encode().into();
+                            for c in others { let _ = c.send_datagram(out.clone()); }
                         }
                     }
                     None => {}

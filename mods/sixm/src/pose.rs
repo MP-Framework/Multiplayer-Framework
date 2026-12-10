@@ -128,11 +128,38 @@ fn unpack(b: &[u8]) -> Option<Pose> {
 /// move between.
 #[derive(Clone)]
 struct Target {
+    player: u32,
+    started: Instant,
     seq: u32,
     from: Arc<Pose>,
     to: Arc<Pose>,
     at: Instant,
     gap: f32,
+}
+
+fn blend_rotation(a: [f32;4], b: [f32;4], t: f32) -> [f32;4] {
+    let side = if (0..4).map(|k| a[k] * b[k]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
+    let mix: [f32; 4] = std::array::from_fn(|k| a[k] * side * (1.0 - t) + b[k] * t);
+    let n = mix.iter().map(|v| v*v).sum::<f32>().sqrt();
+    if n > 0.001 { mix.map(|v| v/n) } else { b }
+}
+
+impl Target {
+    fn progress(&self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.started).as_secs_f32() / self.gap).clamp(0.0, 1.0)
+    }
+
+    // A newer packet can arrive before our last transition is finished. Start
+    // from what the renderer was actually showing, not the old packet endpoint.
+    fn displayed(&self, now: Instant) -> Arc<Pose> {
+        let t = self.progress(now);
+        if t >= 1.0 { return self.to.clone(); }
+        if t <= 0.0 { return self.from.clone(); }
+        Arc::new(Pose {
+            q: std::array::from_fn(|i| blend_rotation(self.from.q[i], self.to.q[i], t)),
+            t: std::array::from_fn(|i| std::array::from_fn(|k| self.from.t[i][k] + (self.to.t[i][k] - self.from.t[i][k]) * t)),
+        })
+    }
 }
 
 static TARGETS: RwLock<Option<HashMap<usize, Target>>> = RwLock::new(None);
@@ -188,7 +215,7 @@ unsafe fn put(skeleton: usize, target: &Target) {
             return;
         }
         let bones = std::slice::from_raw_parts_mut((buffer + 48 * (n + 1)) as *mut Bone, n);
-        let t = (target.at.elapsed().as_secs_f32() / target.gap).clamp(0.0, 1.0);
+        let t = target.progress(Instant::now());
         OWN.with_borrow_mut(|own| {
             own.clear();
             own.extend_from_slice(bones);
@@ -202,12 +229,7 @@ unsafe fn put(skeleton: usize, target: &Target) {
                 };
                 if next < BONES.len() && usize::from(BONES[next]) == i {
                     let (a, b) = (target.from.q[next], target.to.q[next]);
-                    let side = if (0..4).map(|k| a[k] * b[k]).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
-                    let mix: [f32; 4] = std::array::from_fn(|k| a[k] * side * (1.0 - t) + b[k] * t);
-                    let length = mix.iter().map(|v| v * v).sum::<f32>().sqrt();
-                    if length > 0.001 {
-                        q = mix.map(|v| v / length);
-                    }
+                    q = blend_rotation(a, b, t);
                     next += 1;
                 }
                 if placed < PLACED.len() && usize::from(PLACED[placed]) == i {
@@ -363,14 +385,15 @@ pub fn tick(me: Guid, client: &Client, view: &View) {
             continue;
         }
         let Some(skeleton) = puppets::ped_of(id).and_then(|ped| pool::with_skeleton(ped, |s| s)) else { continue };
-        let before = old.get(&skeleton);
+        let now = Instant::now();
+        let before = old.get(&skeleton).filter(|b| b.player == id && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
                 let Some(to) = unpack(bytes).map(Arc::new) else { continue };
-                let from = before.map_or_else(|| to.clone(), |b| b.to.clone());
+                let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
                 let gap = before.map_or(0.05, |b| at.duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
-                Target { seq: *seq, from, to, at: *at, gap }
+                Target { player: id, seq: *seq, from, to, at: *at, started: now, gap }
             }
         };
         new.insert(skeleton, target);
@@ -399,6 +422,18 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn early_pose_arrival_blends_from_the_displayed_frame() {
+        let now = Instant::now();
+        let pose = |x| Arc::new(Pose { q: [[0.,0.,0.,1.]; BONES.len()], t: [[x,0.,0.]; PLACED.len()] });
+        let prev = Target { player: 4, seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
+        let mid = now + std::time::Duration::from_millis(25);
+        let next = Target { player: 4, seq: 3, started: mid, at: mid, from: prev.displayed(mid), to: pose(2.), gap: 0.05 };
+        assert!((next.displayed(mid).t[0][0] - 0.25).abs() < 0.001);
+        assert_eq!(next.displayed(mid + std::time::Duration::from_millis(50)).t[0][0], 2.);
+        assert_eq!(blend_rotation([0.,0.,0.,-1.], [0.,0.,0.,1.], 0.5), [0.,0.,0.,1.]);
+    }
 
     #[test]
     fn rotations_survive_the_wire() {

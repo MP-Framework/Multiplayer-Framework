@@ -655,6 +655,33 @@ mod tests {
     }
 
     #[test]
+    fn observer_follows_new_object_owner_even_when_its_sender_sequence_is_lower() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let (a,b,c)=(join("Driver A"),join("Driver B"),join("Observer"));
+        let ib=wait_for(&b, |v|v.players.len()==2).id.unwrap();
+        let pos=|x| [x,0.,0.];
+        for client in [&a,&b,&c] {
+            client.send_state(PlayerState {seq:1, pos:pos(1.), ..Default::default()});
+        }
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45,pos(1.),0.);
+        let o=wait_for(&c, |v| !v.objects.is_empty()).objects.into_values().next().unwrap();
+        let move_car=|client:&Client,seq,x|client.send_object_state(o.id,PlayerState {seq,pos:pos(x),..Default::default()});
+        let saw=|x| {
+            let v=wait_for(&c, |v| v.object_states.get(&o.id).is_some_and(|(s,_)|s.pos==pos(x)));
+            assert_eq!(v.object_states[&o.id].0.pos,pos(x)); v.object_states[&o.id].0.seq
+        };
+        move_car(&a,90_000,2.); let old=saw(2.);
+        b.take(o.id);
+        assert_eq!(wait_for(&c,|v|v.objects[&o.id].owner==ib).objects[&o.id].owner,ib);
+        move_car(&b,2,3.); assert_eq!(saw(3.),old.wrapping_add(1));
+        move_car(&a,90_001,5.); // former owner
+        move_car(&b,1,6.);      // reordered new-owner state
+        move_car(&b,3,4.); assert_eq!(saw(4.),old.wrapping_add(2));
+        assert!(c.view().object_history[&o.id].iter().all(|(s,_)| s.pos!=pos(5.) && s.pos!=pos(6.)));
+    }
+
+    #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

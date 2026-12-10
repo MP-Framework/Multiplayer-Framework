@@ -442,8 +442,13 @@ pub fn vehicle_of(m: &Mod, ped: Guid) -> Option<Guid> {
 
 /// Who sits in `seat` (-1 the driver's).
 pub fn ped_in_seat(m: &Mod, vehicle: Guid, seat: i32) -> Option<Guid> {
+    seat_occupant(m, vehicle, seat).flatten()
+}
+
+/// Outer None = unreadable; Some(None) = confirmed empty.
+pub fn seat_occupant(m: &Mod, vehicle: Guid, seat: i32) -> Option<Option<Guid>> {
     let g = m.call(n::GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(vehicle).int(seat))?.guid();
-    g.is_some().then_some(g)
+    Some(g.is_some().then_some(g))
 }
 
 /// `SET_VEHICLE_STEER_BIAS(vehicle, angle)`: the front wheels, radians.
