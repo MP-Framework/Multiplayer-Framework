@@ -122,6 +122,10 @@ pub fn of(m: &Mod, car: Guid) -> [f32; 3] {
     Damage { body, parts: p }.pack()
 }
 
+fn blast_edge(applied: u32, incoming: u32) -> bool {
+    incoming & EXPLODED != 0 && applied & EXPLODED == 0
+}
+
 /// Brings our copy `car` to the damage in its sender's state `s`.
 pub fn follow(m: &Mod, car: Guid, s: &PlayerState) {
     let Some(d) = Damage::unpack(s) else { return };
@@ -149,7 +153,8 @@ pub fn follow(m: &Mod, car: Guid, s: &PlayerState) {
         m.call(n::SET_VEHICLE_CAN_BREAK, &Args::new().guid(car).bool(false));
     }
     if d.parts & EXPLODED != 0 {
-        if !exploded(m, car) {
+        // Replicate a terminal edge, not a new blast for every body/parts update.
+        if blast_edge(broken, d.parts) && !exploded(m, car) {
             // With the blast, so it is seen and heard here too.
             m.call(n::EXPLODE_VEHICLE, &Args::new().guid(car).int(1).bool(false).guid(Guid::NONE));
             m.log(&format!("damage: {car} exploded, as its owner's did"));
@@ -194,6 +199,13 @@ pub fn hurt(m: &Mod, car: Guid, damage: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_body_or_window_updates_do_not_retrigger_the_blast() {
+        assert!(!blast_edge(0, 0b001));
+        assert!(blast_edge(0b001, EXPLODED | 0b011));
+        assert!(!blast_edge(EXPLODED | 0b011, EXPLODED | 0b111));
+    }
 
     #[test]
     fn damage_rides_in_a_cars_state() {

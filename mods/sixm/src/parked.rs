@@ -52,8 +52,8 @@ pub fn note_used(m: &Mod, player: Guid) {
     }
 }
 
-/// A car of the game's own with nobody in it (standing, or background traffic
-/// moving without a driver), that nothing of ours claims.
+/// A stationary car of the game's own with every seat confirmed empty,
+/// that nothing of ours claims. An unreadable native is not proof.
 /// Cars a save put there count too: another player's save differs.
 fn empty_car(m: &Mod, g: Guid) -> bool {
     !objects::is_object(g)
@@ -61,9 +61,24 @@ fn empty_car(m: &Mod, g: Guid) -> bool {
         && !crate::is_ours(g)
         && !with(|s| s.used.contains(&g.to_string()) || s.pending.values().any(|(p, _)| *p == g))
         && world::exists(m, g)
-        // Made by a script (a clone on its way, a mission's car): not ours to take.
-        && !m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| r.bool())
-        && (-1..4).all(|seat| world::ped_in_seat(m, g, seat).is_none())
+        // A clone on its way or a mission vehicle is not ours to take.
+        && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| !r.bool())
+        && parked_and_empty(
+            m.call(n::GET_ENTITY_SPEED, &Args::new().guid(g)).map(|r| r.float()),
+            m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(g)).map(|r| r.int()),
+            |seat| world::seat_occupant(m, g, seat),
+        )
+}
+
+fn parked_and_empty(
+    speed: Option<f32>,
+    passengers: Option<i32>,
+    seat: impl FnMut(i32) -> Option<Option<Guid>>,
+) -> bool {
+    let Some(count) = passengers.filter(|count| (0..=15).contains(count)) else { return false };
+    if !speed.is_some_and(|speed| (0.0..=0.35).contains(&speed)) { return false; }
+    let mut seat = seat;
+    (-1..count).all(|index| seat(index) == Some(None))
 }
 
 /// From the population's tick. `together`: someone is near enough to share
@@ -146,4 +161,20 @@ pub fn report(m: &Mod) -> String {
         }
     }
     format!("{total} vehicles, {exists} exist, {near} within 150 m; {mission} a script's, {moving} moving, {taken} with someone in, {empty} empty")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_unknown_or_occupied_cars_are_not_parked_candidates() {
+        assert!(parked_and_empty(Some(0.1), Some(6), |_| Some(None)));
+        assert!(!parked_and_empty(Some(4.0), Some(6), |_| Some(None)));
+        assert!(!parked_and_empty(None, Some(6), |_| Some(None)));
+        assert!(!parked_and_empty(Some(0.0), None, |_| Some(None)));
+        assert!(!parked_and_empty(Some(0.0), Some(6), |seat| (seat != 4).then_some(None)));
+        let occupant = Guid { low: 42, high: 0 };
+        assert!(!parked_and_empty(Some(0.0), Some(6), |seat| Some((seat == 5).then_some(occupant))));
+    }
 }

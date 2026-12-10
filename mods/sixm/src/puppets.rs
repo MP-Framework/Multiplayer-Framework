@@ -1838,7 +1838,9 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1));
         if check_due {
             p.seated_check = Some(Instant::now());
-            if world::vehicle_of(m, ped) != Some(veh) {
+            // A private replica can become locally occupied between snapshots.
+            // Do not evict its driver or trust a failed seat lookup.
+            if crate::ride::may_board(world::seat_occupant(m, veh, -1)) {
                 world::put_in(m, ped, veh, -1);
             }
         }

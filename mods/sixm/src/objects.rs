@@ -23,6 +23,11 @@ const SEND_EVERY: Duration = Duration::from_millis(50);
 const TAKE_EVERY: Duration = Duration::from_secs(1);
 const SPAWN_NOTICE: Duration = Duration::from_secs(8);
 
+// A tight center test avoids blocking normal adjacent parking spaces.
+fn spawn_overlap(a: Vector3, b: Vector3) -> bool {
+    (a.x - b.x).hypot(a.y - b.y) <= 1.8 && (a.z - b.z).abs() <= 1.5
+}
+
 fn manual(n: &larp_net::NetObject) -> bool {
     n.kind == larp_net::ObjectKind::Vehicle && n.tag == 0
 }
@@ -58,6 +63,8 @@ struct Local {
     waited: bool,
     unconfirmed: bool,
     bound: bool,
+    // A blocked spawn retries without scanning every frame.
+    blocked_until: Option<Instant>,
 }
 
 struct Objects {
@@ -157,7 +164,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default(),
-                received: Instant::now(), waited: false, unconfirmed: false, bound: false }
+                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
@@ -174,6 +181,23 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && l.slot.guid().is_some_and(|g| world::existence(m, g)==Some(false)) {
             client.remove_object(*id);
             continue;
+        }
+        // Do not put a new network car inside an existing native car. A
+        // pre-existing vehicle is not proof of network identity: never bind,
+        // delete, or relocate it here. Bound and outstanding requests must
+        // continue normally, even with a car at the request position.
+        if matches!(l.slot, Slot::None) {
+            let now = Instant::now();
+            let waiting = l.blocked_until.is_some_and(|until| now < until);
+            if waiting || world::closest_vehicle(m, at, 2.5, 0).is_some_and(|g| {
+                game::coords(m, g).is_some_and(|c| spawn_overlap(c, at))
+            }) {
+                if !waiting { l.blocked_until = Some(now + Duration::from_millis(350)); }
+                l.doing = "waiting for occupied spawn position";
+                objects().by_id.insert(*id, l);
+                continue;
+            }
+            l.blocked_until = None;
         }
         puppets::drive_slot(m, &mut l.slot, Some(puppets::VehicleKey::Shared(*id)), net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
@@ -293,6 +317,15 @@ pub fn report(view: Option<&View>) -> String {
 mod spawn_tests {
     use super::*;
     use larp_net::{NetObject, ObjectKind, PARKED_TAG};
+
+    #[test]
+    fn refuses_overlapping_centers_not_adjacent_spaces_or_decks() {
+        let at = Vector3::new(12.0, 15.0, 3.0);
+        assert!(spawn_overlap(at, at));
+        assert!(spawn_overlap(at, Vector3::new(13.0, 16.0, 3.3)));
+        assert!(!spawn_overlap(at, Vector3::new(14.5, 15.0, 3.0)));
+        assert!(!spawn_overlap(at, Vector3::new(12.0, 15.0, 6.0)));
+    }
 
     #[test]
     fn manual_vehicles_run_before_parked_traffic() {
