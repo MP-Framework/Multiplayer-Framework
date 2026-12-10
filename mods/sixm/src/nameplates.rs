@@ -8,6 +8,8 @@ const MAX_CANDIDATES: usize = 8;
 const RANGE: f32 = 24.0;
 const MAX_NAME_CHARS: usize = 16;
 const MAX_DRAW_RECTS: usize = 320;
+// This is the title-verified tag, not the GTA V/FiveM head tag (31086).
+const HEAD_BONE: i32 = 21030;
 
 fn remote(local: Option<u32>, id: u32, loopback: bool) -> bool {
     local.is_some_and(|me| me != id) && id != 0 && !loopback
@@ -113,8 +115,7 @@ fn strokes(mut rows: [u8; 5], mut rect: impl FnMut(usize, usize, usize, usize)) 
     }
 }
 
-fn plate_label(name: &str, id: u32) -> String {
-    use std::fmt::Write;
+fn plate_name(name: &str) -> String {
     let mut label: String = name
         .trim()
         .chars()
@@ -131,45 +132,134 @@ fn plate_label(name: &str, id: u32) -> String {
     if label.is_empty() {
         label.push_str("Player");
     }
-    let _ = write!(label, "[{id}]");
     label
 }
 
-fn rect_count(label: &str) -> usize {
-    let mut count = 1;
-    for c in label.bytes() {
+#[derive(Clone, Copy)]
+enum Ink {
+    Shadow,
+    Card,
+    Badge,
+    Accent,
+    Text,
+    Id,
+}
+type Bounds = [f32; 4];
+
+/// Scale gently with range and fade before the 24 m cutoff.
+fn style(distance: f32) -> (f32, f32) {
+    let scale = 1.0 - 0.28 * ((distance - 4.0) / (RANGE - 4.0)).clamp(0.0, 1.0);
+    let t = ((RANGE - distance) / 7.0).clamp(0.0, 1.0);
+    (scale, t * t * (3.0 - 2.0 * t))
+}
+
+/// Prefer the title's known head tag, but don't project an unknown bone's
+/// origin, an invalid result, or a coordinate far outside the local ped.
+fn anchor(at: Vector3, head: Option<Vector3>) -> Vector3 {
+    if let Some(h) = head
+        && (h.x - at.x).abs() <= 1.25
+        && (h.y - at.y).abs() <= 1.25
+        && (0.25..=2.6).contains(&(h.z - at.z))
+    {
+        return Vector3::new(h.x, h.y, h.z + 0.22);
+    }
+    Vector3::new(at.x, at.y, at.z + 1.12)
+}
+
+fn rect_count(name: &str, badge: &str) -> usize {
+    let mut count = 4;
+    for c in name.bytes().chain(badge.bytes()) {
         strokes(glyph(c), |_, _, _, _| count += 1);
     }
     count
 }
 
-fn layout(
-    label: &str,
+struct Plate {
     x: f32,
     y: f32,
-    aspect: f32,
-    mut draw: impl FnMut(f32, f32, f32, f32, bool),
-) {
-    let dy = 0.0034;
-    let dx = dy / aspect;
-    let width = (label.len() * 4 - 1) as f32;
-    let center = x.clamp((width + 4.0) * dx / 2.0, 1.0 - (width + 4.0) * dx / 2.0);
-    let left = center - width * dx / 2.0;
-    let top = y - 7.0 * dy;
-    draw(center, top + 2.5 * dy, (width + 3.0) * dx, 7.0 * dy, true);
-    for (i, c) in label.bytes().enumerate() {
-        strokes(glyph(c), |col, row, w, h| {
-            let xx = left + (i * 4 + col) as f32 * dx;
-            let yy = top + row as f32 * dy;
-            draw(
-                xx + w as f32 * dx / 2.0,
-                yy + h as f32 * dy / 2.0,
-                w as f32 * dx,
-                h as f32 * dy,
-                false,
-            );
-        });
+    dx: f32,
+    dy: f32,
+    badge: f32,
+    width: f32,
+}
+impl Plate {
+    fn new(name: &str, id: &str, x: f32, y: f32, aspect: f32, scale: f32) -> Self {
+        let dy = 0.00295 * scale;
+        let dx = dy / aspect;
+        let badge = (id.len() * 4 + 3) as f32;
+        let width = (name.len() * 4 + 6) as f32 + badge;
+        let half = width * dx / 2.0;
+        Self {
+            x: x.clamp(0.012 + half, 0.988 - half),
+            y,
+            dx,
+            dy,
+            badge,
+            width,
+        }
     }
+    fn bounds(&self) -> Bounds {
+        let half = self.width * self.dx / 2.0;
+        [
+            self.x - half,
+            self.y - 12.0 * self.dy,
+            self.x + half,
+            self.y - 1.0 * self.dy,
+        ]
+    }
+    fn draw(&self, name: &str, id: &str, mut rect: impl FnMut(f32, f32, f32, f32, Ink)) {
+        let Self {
+            x,
+            y,
+            dx,
+            dy,
+            badge,
+            width,
+        } = *self;
+        let left = x - width * dx / 2.0;
+        let top = y - 11.0 * dy;
+        rect(x, top + 5.5 * dy, width * dx, 9.0 * dy, Ink::Shadow);
+        rect(x, top + 4.5 * dy, width * dx, 9.0 * dy, Ink::Card);
+        rect(
+            left + (width - badge / 2.0) * dx,
+            top + 4.5 * dy,
+            badge * dx,
+            9.0 * dy,
+            Ink::Badge,
+        );
+        rect(left + 0.5 * dx, top + 4.5 * dy, dx, 9.0 * dy, Ink::Accent);
+        for (text, start, ink) in [(name, 4.0, Ink::Text), (id, width - badge + 2.0, Ink::Id)] {
+            for (i, c) in text.bytes().enumerate() {
+                strokes(glyph(c), |col, row, w, h| {
+                    let xx = left + (start + (i * 4 + col) as f32) * dx;
+                    let yy = top + (2 + row) as f32 * dy;
+                    rect(
+                        xx + w as f32 * dx / 2.0,
+                        yy + h as f32 * dy / 2.0,
+                        w as f32 * dx,
+                        h as f32 * dy,
+                        ink,
+                    );
+                });
+            }
+        }
+    }
+}
+
+fn overlaps(a: Bounds, b: Bounds) -> bool {
+    a[0] < b[2] + 0.004 && a[2] + 0.004 > b[0] && a[1] < b[3] + 0.004 && a[3] + 0.004 > b[1]
+}
+
+fn color(ink: Ink, opacity: f32) -> [i32; 4] {
+    let [r, g, b, a] = match ink {
+        Ink::Shadow => [5, 6, 11, 155],
+        Ink::Card => [23, 21, 32, 232],
+        Ink::Badge => [50, 41, 56, 254],
+        Ink::Accent => [235, 144, 154, 247],
+        Ink::Text => [255, 246, 236, 255],
+        Ink::Id => [255, 205, 188, 255],
+    };
+    [r, g, b, (a as f32 * opacity).round() as i32]
 }
 
 pub(crate) fn draw(m: &Mod, view: &View) {
@@ -198,9 +288,9 @@ pub(crate) fn draw(m: &Mod, view: &View) {
         })
         .collect();
     nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut tags = Vec::with_capacity(MAX_TAGS);
+    let mut tags = Vec::with_capacity(MAX_CANDIDATES);
     // Bound the native budget, including when all nearby players are off screen.
-    for (_, id, guid, name) in nearby.into_iter().take(MAX_CANDIDATES) {
+    for (distance, id, guid, name) in nearby.into_iter().take(MAX_CANDIDATES) {
         if !m
             .call(n::IS_ENTITY_ON_SCREEN, &Args::new().guid(guid))
             .is_some_and(|r| r.bool())
@@ -213,7 +303,13 @@ pub(crate) fn draw(m: &Mod, view: &View) {
         let Some(at) = game::coords(m, guid) else {
             continue;
         };
-        let head = Vector3::new(at.x, at.y, at.z + 1.12);
+        if script::entity::is_entity_visible(m, guid) == Some(false) {
+            continue;
+        }
+        let head = anchor(
+            at,
+            script::ped::get_ped_bone_coords(m, guid, HEAD_BONE, Vector3::new(0.0, 0.0, 0.0)),
+        );
         let (mut x, mut y) = (f32::NAN, f32::NAN);
         let visible = m
             .call(
@@ -222,10 +318,7 @@ pub(crate) fn draw(m: &Mod, view: &View) {
             )
             .is_some_and(|r| r.bool());
         if visible && projected(x, y) {
-            tags.push((id, x, y, name));
-            if tags.len() == MAX_TAGS {
-                break;
-            }
+            tags.push((distance, id, x, y, name));
         }
     }
     if tags.is_empty() {
@@ -237,28 +330,34 @@ pub(crate) fn draw(m: &Mod, view: &View) {
         .filter(|a| (1.0..=5.0).contains(a))
         .unwrap_or(16.0 / 9.0);
     let mut rects_left = MAX_DRAW_RECTS;
-    for (id, x, y, name) in tags {
-        let label = plate_label(name, id);
-        let needed = rect_count(&label);
-        if needed > rects_left {
+    let mut placed = Vec::with_capacity(MAX_TAGS);
+    for (distance, id, x, y, name) in tags {
+        let label = plate_name(name);
+        let badge = format!("{id:02}");
+        let (scale, opacity) = style(distance);
+        if opacity <= 0.03 {
+            continue;
+        }
+        let plate = Plate::new(&label, &badge, x, y, aspect, scale);
+        let bounds = plate.bounds();
+        let needed = rect_count(&label, &badge);
+        if needed > rects_left || placed.iter().any(|&p| overlaps(bounds, p)) {
             continue;
         }
         rects_left -= needed;
         let mut available = true;
-        layout(&label, x, y, aspect, |x, y, w, h, background| {
+        plate.draw(&label, &badge, |x, y, w, h, ink| {
             if available {
-                let [r, g, b, a] = if background {
-                    [12, 15, 19, 210]
-                } else {
-                    [250, 251, 255, 255]
-                };
-                // The build's DRAW_RECT wrapper delegates to DRAW_RECT_RT
-                // with slot -1 (default game screen) and heading 0.
+                let [r, g, b, a] = color(ink, opacity);
                 available =
                     script::draw::draw_rect_rt(m, -1, x, y, w, h, 0.0, r, g, b, a).is_some();
             }
         });
         if !available {
+            break;
+        }
+        placed.push(bounds);
+        if placed.len() == MAX_TAGS {
             break;
         }
     }
@@ -302,29 +401,58 @@ mod tests {
         }
     }
     #[test]
-    fn names_keep_case_and_id_with_safe_fallbacks() {
-        assert_eq!(plate_label("troid", 2), "troid[2]");
-        assert_eq!(plate_label("  Bobby_Boi-2.  ", 17), "Bobby_Boi-2.[17]");
-        assert_eq!(plate_label("  ", 2), "Player[2]");
-        assert_eq!(plate_label("a\u{202e}b", 7), "a?b[7]");
-        assert_eq!(
-            plate_label("abcdefghijklmnopq", 123),
-            "abcdefghijklmnop[123]"
-        );
+    fn names_keep_case_and_safe_fallbacks() {
+        assert_eq!(plate_name("troid"), "troid");
+        assert_eq!(plate_name("  Bobby_Boi-2.  "), "Bobby_Boi-2.");
+        assert_eq!(plate_name("  "), "Player");
+        assert_eq!(plate_name("a\u{202e}b"), "a?b");
+        assert_eq!(plate_name("abcdefghijklmnopq"), "abcdefghijklmnop");
     }
     #[test]
-    fn labels_fit_and_have_a_bounded_draw_budget() {
-        let widest = plate_label("m".repeat(MAX_NAME_CHARS).as_str(), u32::MAX);
-        assert!(rect_count(&widest) <= MAX_DRAW_RECTS);
-        assert!(4 * rect_count("troid[2]") <= MAX_DRAW_RECTS);
-        let mut drawn = 0;
-        layout(&widest, 0.5, 0.5, 1.0, |_, _, _, _, _| drawn += 1);
-        assert_eq!(drawn, rect_count(&widest));
+    fn name_and_badge_fit_with_a_bounded_draw_budget() {
+        let widest = plate_name("m".repeat(MAX_NAME_CHARS).as_str());
+        let id = u32::MAX.to_string();
+        assert!(rect_count(&widest, &id) <= MAX_DRAW_RECTS);
+        assert!(4 * rect_count("troid", "02") <= MAX_DRAW_RECTS);
         for (x, y) in [(0.04, 0.08), (0.5, 0.5), (0.96, 0.96)] {
-            layout(&widest, x, y, 1.0, |cx, cy, w, h, _| {
+            let mut drawn = 0;
+            Plate::new(&widest, &id, x, y, 1.0, 1.0).draw(&widest, &id, |cx, cy, w, h, _| {
+                drawn += 1;
                 assert!(cx - w / 2.0 > 0.0 && cx + w / 2.0 < 1.0);
                 assert!(cy - h / 2.0 > 0.0 && cy + h / 2.0 < y);
             });
+            assert_eq!(drawn, rect_count(&widest, &id));
         }
+    }
+
+    #[test]
+    fn falling_back_on_invalid_native_head_positions() {
+        let at = Vector3::new(10.0, -4.0, 12.0);
+        let head = Vector3::new(10.2, -4.2, 12.9);
+        let good = anchor(at, Some(head));
+        assert_eq!(good.x, head.x);
+        assert_eq!(good.z, head.z + 0.22);
+        for bad in [
+            None,
+            Some(at),
+            Some(Vector3::new(f32::NAN, at.y, at.z + 1.0)),
+            Some(Vector3::new(at.x + 2.0, at.y, at.z + 1.0)),
+        ] {
+            let p = anchor(at, bad);
+            assert_eq!([p.x, p.y, p.z], [at.x, at.y, at.z + 1.12]);
+        }
+    }
+
+    #[test]
+    fn farther_plates_shrink_fade_and_cannot_cover_nearer_plates() {
+        let (near_scale, near_alpha) = style(3.0);
+        let (far_scale, far_alpha) = style(22.0);
+        assert!(near_scale > far_scale && near_alpha > far_alpha);
+        assert_eq!(style(RANGE).1, 0.0);
+        let a = Plate::new("Troid", "02", 0.50, 0.50, 16.0 / 9.0, near_scale).bounds();
+        let b = Plate::new("Bobby", "17", 0.51, 0.51, 16.0 / 9.0, far_scale).bounds();
+        let c = Plate::new("Bobby", "17", 0.61, 0.61, 16.0 / 9.0, far_scale).bounds();
+        assert!(overlaps(a, b));
+        assert!(!overlaps(a, c));
     }
 }
