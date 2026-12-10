@@ -551,7 +551,14 @@ fn opening_directory(m: &Mod) {
     }
     let mut panel = Panel::new(43);
     panel.row(Band::Title, [(1, "SIXM  /  ONLINE".into(), Tone::Heading)]);
-    panel.text("Opening the server browser...", PINK);
+    panel.text(
+        if with(|s| s.setup.is_some()) {
+            "Getting your first-join screen ready..."
+        } else {
+            "Opening the server browser..."
+        },
+        PINK,
+    );
     panel.text("Esc / B  Close", Tone::Dim);
     if m.show_panel(Surface::Menu, &panel) {
         with(|s| s.shown = true);

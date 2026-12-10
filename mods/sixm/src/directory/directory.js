@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [] };
+const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Free Roam' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
@@ -8,14 +8,28 @@ async function bridge(route, body = {}) {
   const r = await fetch('/' + route, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
   return r.json();
 }
+function validCharacterName(raw) {
+  const value=raw.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9 _-]{1,14}[A-Za-z0-9]$/.test(value) && !value.includes('  ') && !/^(player|unnamed)$/i.test(value);
+}
+function nameFeedback() {
+  if(!ui.model?.setup)return;
+  txt('nameFeedback',ui.nameError || ui.model.setup.note || '');
+  $('character').setAttribute('aria-invalid',String(!!(ui.nameError || /taken|required|valid/i.test(ui.model.setup.note || ''))));
+}
 async function action(route, body = {}) {
   if (ui.pending) return;
   ui.pending = true; render();
   try {
     const reply = await bridge(route, body);
-    if (reply && reply.error) txt('status', reply.error);
+    if (reply?.error) {
+      if(route==='name' && ui.model?.setup){ui.nameError=reply.error;nameFeedback();}
+      else txt('status',reply.error);
+    }
   } catch (_) {
-    txt('status','Could not contact SixM. Try again or open Classic view.');
+    const notice='Could not contact SixM. Try again or open Classic view.';
+    if(route==='name' && ui.model?.setup){ui.nameError=notice;nameFeedback();}
+    else txt('status',notice);
   } finally { ui.pending = false; buttons(); }
 }
 function active() { return ui.visible.find(s => s.id === ui.selected); }
@@ -24,7 +38,8 @@ function buttons() {
   $('join').disabled = ui.pending || !s || !s.compatible || m.joining;
   $('switchMode').disabled = ui.pending;
   $('refresh').disabled = ui.pending || !m || m.reading;
-  $('saveName').disabled = ui.pending;
+  $('saveName').disabled = ui.pending || !!m?.joining;
+  $('character').readOnly = !!m?.joining;
 }
 function render() {
   const m = ui.model; if (!m) return;
@@ -69,20 +84,28 @@ function render() {
   hide('join', !!showSwitch);
   txt('modeNow',modeName(m.mode));
   txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
-  const wasWelcome=!$('welcome').hidden, welcome=!!m.setup;
-  hide('directory',welcome); hide('welcome',!welcome);
+  const welcome=!!m.setup;
+  hide('directoryIntro',welcome);hide('directory',welcome);hide('welcome',!welcome);
+  $('app').classList.toggle('is-welcome',welcome);
   if (welcome) {
-    txt('welcomeCopy',m.setup.target?'Choose a character name to join '+m.setup.target+'.':'Choose the character name other players will see.');
-    $('saveName').firstChild.nodeValue=m.setup.target?'Save name and join ':'Save and continue ';
-    if(m.setup.note)txt('status',m.setup.note);
-    if(!wasWelcome){$('character').value=m.setup.name || '';$('character').focus();}
-  }
+    const setup=m.setup,target=setup.target || '',key=target || 'startup';
+    txt('welcomeTitle',target?'Choose a character name':'Welcome to SixM');
+    txt('welcomeCopy',target?'Pick the name other players will see in '+target+'.':'Pick the name other players will see. SixM remembers it on this installation.');
+    $('saveName').firstChild.nodeValue=m.joining?'Joining... ':target?'Save name and join ':'Save name and browse ';
+    txt('cancelName',target?'Back':'Not now');
+    txt('status',m.joining?'Connecting to the server...':'Your name is saved here. Servers check availability when you join.');
+    if(ui.setupKey!==key){
+      ui.nameError='';ui.setupKey=key;$('character').value=setup.name || '';
+      $('character').focus({preventScroll:true});
+    }
+    nameFeedback();
+  } else {ui.setupKey=null;ui.nameError='';}
   buttons();
 }
 window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-park') {
     hide('app',true);
-    ui.model=null; ui.building=null; ui.visible=[];
+    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError='';
     return;
   }
   if (data?.type === 'sixm-directory-start') {
@@ -115,7 +138,22 @@ $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>action('class
 $('close').onclick=()=>action('close');$('cancelName').onclick=()=>action('back');
 $('join').onclick=()=>{const s=active();if(s)void action('join',{id:s.id});};
 $('switchMode').onclick=()=>{const s=active();if(s)void action('switch',{id:s.id});};
-$('nameForm').onsubmit=e=>{e.preventDefault();void action('name',{name:$('character').value});};
+$('character').oninput=()=>{
+  ui.nameError='';
+  $('character').setAttribute('aria-invalid','false');
+  txt('nameFeedback','');
+};
+$('nameForm').onsubmit=e=>{
+  e.preventDefault();
+  const input=$('character');
+  if(!ui.model?.setup || ui.model.joining || ui.pending)return;
+  if(!validCharacterName(input.value)){
+    ui.nameError='Use 3 to 16 characters, no double spaces, and not Player or Unnamed.';
+    nameFeedback();input.focus();return;
+  }
+  ui.nameError='';nameFeedback();
+  void action('name',{name:input.value.trim()});
+};
 window.addEventListener('keydown',e=>{
   if(!ui.model||e.repeat)return;
   if(e.key==='Escape'||e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action(e.key==='Escape'&&ui.model.setup?'back':'close');return;}

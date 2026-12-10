@@ -222,7 +222,53 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             None
         };
+        let _ = wait("bounds").ok_or("Directory did not report visible geometry")?;
+        // Drive the real shipped screen before exercising the ordinary directory.
+        surface.size(520, 680)?;
+        core.ExecuteScript(w!(r#"
+          window.setupModel = (setup,joining=false) => window.dispatchEvent(new MessageEvent('message',{data:{type:'sixm-directory',servers:[],mode:'free',setup,joining}}));
+          setupModel({name:'',note:null,target:null});
+          const n=document.getElementById('character'), f=document.getElementById('nameForm');
+          n.value='Player'; f.requestSubmit();
+          chrome.webview.postMessage(JSON.stringify({welcomeChecks:{
+            title:document.getElementById('welcomeTitle').textContent,
+            directoryHidden:document.getElementById('directoryIntro').hidden && document.getElementById('directory').hidden,
+            nameRejected:n.getAttribute('aria-invalid')==='true',
+            help:document.getElementById('welcome').textContent.includes('/help'),
+            fits:document.getElementById('app').scrollWidth<=innerWidth+1
+          }}));
+        "#), &init)?;
+        let checks = wait("welcomeChecks").ok_or("First-join screen did not report its checks")?;
+        assert_eq!(checks["welcomeChecks"]["title"], "Welcome to SixM");
+        for key in ["directoryHidden", "nameRejected", "help", "fits"] {
+            assert_eq!(
+                checks["welcomeChecks"][key], true,
+                "first join check failed: {key}"
+            );
+        }
+        core.ExecuteScript(w!(r#"
+          (()=>{ setupModel({name:'Old Name',note:'Name already taken. Try a different name.',target:'Story Mode'});
+          const n=document.getElementById('character'), f=document.getElementById('nameForm');
+          const retry = document.getElementById('nameFeedback').textContent.includes('already taken');
+          chrome.webview.postMessage(JSON.stringify({retry}));
+          n.value='Alex Rivera'; n.dispatchEvent(new Event('input')); f.requestSubmit(); })();
+        "#), &init)?;
+        assert_eq!(wait("retry").ok_or("No name retry signal")?["retry"], true);
+        let route = wait("route").ok_or("Valid name did not reach SixM")?;
+        assert_eq!(route["route"], "name");
+        assert_eq!(route["data"]["name"], "Alex Rivera");
+        surface.size(1024, 720)?;
+        core.ExecuteScript(w!(r#"
+          window.__sixmReply(1,{ok:true});setupModel(null);
+          const c=document.getElementById('close').getBoundingClientRect();
+          chrome.webview.postMessage(JSON.stringify({
+            bounds:[(c.x+c.width/2)*devicePixelRatio,(c.y+c.height/2)*devicePixelRatio],
+            title:document.querySelector('h1').textContent,
+            continued:document.getElementById('welcome').hidden && !document.getElementById('directory').hidden
+          }));
+        "#), &init)?;
         let painted = wait("bounds").ok_or("Directory did not report visible geometry")?;
+        assert_eq!(painted["continued"], true);
         assert!(
             painted["title"]
                 .as_str()
