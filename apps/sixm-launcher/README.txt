@@ -1,22 +1,49 @@
-SixM Launcher | Windows x64
+SIXM FOR WINDOWS | FIRST-TIME INSTALL
+====================================
 
-1. Extract the entire ZIP. Keep launcher.bat and sixm-launcher.exe together.
-2. Close LARP if it is running, then double-click launcher.bat.
-3. If the game/runner cannot be found, paste the full paths when prompted.
-   To pick different paths later, run launcher.bat --setup.
+SixM is a mod, not the game. Before you start, make sure your compatible
+LARP runner can launch your own local game files. The SixM launcher does
+not install LARP or download the game.
 
-Use your existing, compatible larp.exe runner and legally owned local game files.
-The launcher checks Americas Launcher's config and installed runner paths, reuses
-LARP's mods/data/cache paths, and installs the latest signed SixM DLL. It will
-not install into a different runner, download game files, or change saves or
-shader cache. No admin permission is needed for a per-user installation.
+1. On GitHub Releases, download SixM-Windows-Launcher.zip from Assets.
+   Do not download "Source code (zip)" or the server ZIP to play.
+2. In Downloads, right-click the ZIP and choose Extract All. Open the
+   extracted folder. Keep launcher.bat and sixm-launcher.exe together.
+3. Close the game and LARP if either is open. Double-click launcher.bat
+   from the extracted folder. Leave the command window open while it
+   downloads, verifies and installs SixM.
+4. If asked for the runner, paste the full path to larp.exe and press
+   Enter. If asked for the game, paste the full path to
+   game_scarlett_master.exe and press Enter. Pick the actual files, not
+   folders or shortcuts. In File Explorer, right-click the file and
+   select Copy as path if you're not sure what to paste.
+5. Once in the game, press F7 to open the SixM server browser. Pick
+   Free Roam or Story Mode and choose Join. If asked, enter a character
+   name and follow the on-screen setup.
 
-launcher.bat --check           Show paths without installing or launching.
-launcher.bat --install-only    Install/update SixM without launching the game.
-launcher.bat --setup           Enter and save a different LARP/game selection.
-launcher.bat --profile FILE    Use an explicit SixM launcher profile (advanced).
+NEXT TIME
+---------
+Use the same launcher.bat to play. It checks for the latest signed SixM
+build before starting. You don't need to download a new ZIP every time.
+Your existing saves and shader cache are left alone.
 
-Profile JSON supports larp and game (absolute exe paths), and optional absolute
-local_app_data, mods, data and cache directory overrides. Use this for isolated
-save profiles or a warm cache that isn't part of your regular Americas setup.
-The current sixm.dll is backed up as sixm.dll.before-launcher.bak when it changes.
+IF IT DOESN'T WORK
+------------------
+- "Extract the full ZIP": use Extract All first; don't run it from the ZIP.
+- "Close LARP": close the game and runner before trying again.
+- Wrong game or runner: open the extracted folder in File Explorer,
+  type cmd in the address bar, press Enter, then run launcher.bat --setup.
+- No F7 menu: confirm the game started from launcher.bat and check the
+  command window for a path, download or installation error.
+- To check the selected paths without installing or playing, run
+  launcher.bat --check from that same command window.
+
+MANUAL MOD ZIP (IF YOU ALREADY KNOW YOUR MODS FOLDER)
+----------------------------------------------------
+If your ZIP contains sixm.dll instead of launcher.bat, that's the manual
+package. With the game closed, back up your old sixm.dll if you have one,
+then copy the new sixm.dll into the mods folder used by your LARP runner.
+Don't copy the entire extracted folder. Launch with that same runner
+and press F7. Not sure which mods folder to use? Use the launcher above.
+
+Official releases: https://github.com/traidy2222/sixm/releases

@@ -17,6 +17,9 @@ a server and make their own game modes.
 ## Download
 
 From [Releases](../../releases):
+- **New players (Windows):** download `SixM-Windows-Launcher.zip`, extract it, and open
+  `launcher.bat`. The [first-time install guide](apps/sixm-launcher/README.txt) covers
+  choosing your existing LARP and game files, joining a server, and updating.
 - `sixm-server-p<N>.zip`: everything to host a server. Read `HOSTING.md` inside.
 - `sixm-mod-p<N>.zip`: `sixm.dll` for players, which goes in larp's mods folder.
 
