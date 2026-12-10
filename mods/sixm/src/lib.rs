@@ -465,6 +465,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "spawnpoint" => combat::set_spawn_point(m, w.next().unwrap_or("here")),
         "ping" => net::ping(w.next().unwrap_or("all")),
         "resources" => Ok(resources::report()),
+        "blips" => Ok(resources::player_blips_report(m)),
         "nui" => match w.next() {
             None | Some("status") => Ok(nui::status()),
             Some("release") => { nui::release_focus(); Ok("NUI focus released.".into()) }

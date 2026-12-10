@@ -266,6 +266,10 @@ pub fn stop_all(m: &Mod) {
 }
 
 /// What runs, for `mod sixm resources`.
+pub fn player_blips_report(m: &Mod) -> String {
+    with_rt(|rt| rt.player_blips.report(m, rt.shared.borrow().player_blips))
+}
+
 pub fn report() -> String {
     with_rt(|rt| {
         let mut lines: Vec<String> =

@@ -12,8 +12,18 @@ const STALE: Duration = Duration::from_secs(2);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_MARKERS: usize = 16;
 const ADD_PER_UPDATE: usize = 3;
-// Title coordinate marker style at RVA 0x3b44bd7; renderer appearance awaits playtest.
+// The title's own positional marker (RVA 0x3b44bd7) adds both
+// modifiers immediately after creation (RVAs 0x3b44bec and 0x3b44bfc).
 const STYLE: u32 = 0x9a7f_b0bf;
+const MODIFIERS: [u32; 2] = [0x6097_d231, 0x89d6_9af9];
+
+fn apply_title_modifiers(mut apply: impl FnMut(u32) -> bool) -> bool {
+    let mut ok = true;
+    for h in MODIFIERS {
+        ok &= apply(h);
+    }
+    ok
+}
 type Pos = [f32; 3];
 
 fn valid(pos: Pos) -> bool {
@@ -57,6 +67,9 @@ fn nearby(view: &View, here: Pos, now: Instant) -> Vec<(u32, Pos)> {
 trait Backend {
     fn add(&mut self, pos: Pos) -> Option<i32>;
     fn exists(&self, handle: i32) -> bool;
+    fn configure(&mut self, _handle: i32) -> bool {
+        true
+    }
     fn move_to(&mut self, handle: i32, pos: Pos) -> bool;
     fn remove(&mut self, handle: i32);
 }
@@ -75,6 +88,13 @@ impl Backend for Native<'_> {
             )?
             .int();
         (h != 0 && self.exists(h)).then_some(h)
+    }
+    fn configure(&mut self, handle: i32) -> bool {
+        apply_title_modifiers(|hash| {
+            self.0
+                .call(n::BLIP_ADD_MODIFIER, &Args::new().int(handle).hash(hash))
+                .is_some_and(|r| r.bool())
+        })
     }
     fn exists(&self, handle: i32) -> bool {
         self.0
@@ -100,6 +120,7 @@ impl Backend for Native<'_> {
 pub(crate) fn supported(m: &Mod) -> bool {
     [
         n::BLIP_ADD_FOR_COORDS,
+        n::BLIP_ADD_MODIFIER,
         n::SET_BLIP_COORDS,
         n::DOES_BLIP_EXIST,
         n::REMOVE_BLIP,
@@ -116,6 +137,9 @@ struct Marker {
 pub(crate) struct PlayerBlips {
     live: BTreeMap<u32, Marker>,
     last: Option<Instant>,
+    targets: usize,
+    add_failed: u32,
+    modifiers_failed: u32,
 }
 impl PlayerBlips {
     fn drop_all(&mut self, engine: &mut impl Backend) {
@@ -123,12 +147,25 @@ impl PlayerBlips {
             engine.remove(marker.handle);
         }
         self.last = None;
+        self.targets = 0;
+    }
+    pub(crate) fn report(&self, m: &Mod, enabled: bool) -> String {
+        format!(
+            "Player blips: {} | natives {} | nearby {} | live {} | create failed {} | modifiers failed {}",
+            if enabled { "on" } else { "off" },
+            if supported(m) { "ready" } else { "missing" },
+            self.targets,
+            self.live.len(),
+            self.add_failed,
+            self.modifiers_failed
+        )
     }
     pub(crate) fn clear(&mut self, m: &Mod) {
         self.drop_all(&mut Native(m));
     }
 
     fn reconcile(&mut self, target: &[(u32, Pos)], engine: &mut impl Backend) {
+        self.targets = target.len().min(MAX_MARKERS);
         self.live.retain(|id, marker| {
             if target.iter().any(|(other, _)| other == id) {
                 engine.exists(marker.handle)
@@ -146,7 +183,12 @@ impl PlayerBlips {
             } else if budget > 0 {
                 budget -= 1;
                 if let Some(handle) = engine.add(pos) {
+                    if !engine.configure(handle) {
+                        self.modifiers_failed = self.modifiers_failed.saturating_add(1);
+                    }
                     self.live.insert(id, Marker { handle, pos });
+                } else {
+                    self.add_failed = self.add_failed.saturating_add(1);
                 }
             }
         }
@@ -178,18 +220,32 @@ impl PlayerBlips {
 mod tests {
     use super::*;
     use larp_net::{PlayerInfo, PlayerState};
+    #[test]
+    fn applies_both_title_modifiers_even_if_the_first_fails() {
+        let mut applied = Vec::new();
+        assert!(!apply_title_modifiers(|h| {
+            applied.push(h);
+            h != 0x6097_d231
+        }));
+        assert_eq!(applied, [0x6097_d231, 0x89d6_9af9]);
+    }
     #[derive(Default)]
     struct Mock {
         next: i32,
         handles: BTreeMap<i32, Pos>,
         moved: usize,
         removed: usize,
+        configured: Vec<i32>,
     }
     impl Backend for Mock {
         fn add(&mut self, pos: Pos) -> Option<i32> {
             self.next += 1;
             self.handles.insert(self.next, pos);
             Some(self.next)
+        }
+        fn configure(&mut self, id: i32) -> bool {
+            self.configured.push(id);
+            true
         }
         fn exists(&self, id: i32) -> bool {
             self.handles.contains_key(&id)
@@ -264,6 +320,7 @@ mod tests {
         tracker.reconcile(&target, &mut engine);
         tracker.reconcile(&target, &mut engine);
         assert_eq!((engine.next, engine.moved), (2, 0));
+        assert_eq!(engine.configured, [1, 2]);
         tracker.reconcile(&[(2, [2.0; 3])], &mut engine);
         assert_eq!((engine.next, engine.moved, engine.removed), (2, 1, 1));
         tracker.drop_all(&mut engine);
