@@ -1,0 +1,32 @@
+SIXM MANUAL INSTALL
+
+This package includes BOTH required files:
+  sixm_host.dll  - standalone mod API host for Larp-derived DLL loaders
+  sixm.dll       - SixM client, with its browser helper embedded
+
+Close the game. Back up existing copies. Copy BOTH DLLs directly into the
+runner's scanned mods folder (typically bin/mods, beside bin/larp.exe).
+Do not copy the containing ZIP or create another nested mod folder.
+Keep one active host copy: root mods is scanned before bin/mods, so an old
+root copy can hide a newer bin copy. Preserve unrelated mods.
+
+Restart with mods enabled. Existing SixM API v4 runners initialize the
+client themselves; the bridge stands down when called with that API.
+Custom API runners must have LARP_MODS pointing to this same folder.
+For an automatic installation, use SixM-Windows-Launcher.zip instead.
+
+F7 opens SixM by default. Neo also uses F7 for its camera; use Home through
+an isolated profile (the bundled launcher configures this for new profiles).
+F8 opens the console. There is no separate NUI DLL to install.
+
+The host writes sixm-host.log beside itself for manual installs. Missing
+clients, unsupported title hashes and initialization failures are reported
+there. Neo and regular Larp shader caches must remain separate.
+
+Startup loading has been tested on stock Larp 1.3.0 and Neo Test 5.
+In-game menus/native calls on those ports remain unverified. This host
+does not make arbitrary ports with different loaders compatible.
+
+Source and licence: https://github.com/traidy2222/sixm
+Pinned host source: see host-source.json. GPL-3.0-or-later; LICENSE.txt.
+No runner executable or game files are included.

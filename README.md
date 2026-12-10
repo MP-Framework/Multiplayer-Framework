@@ -21,7 +21,15 @@ From [Releases](../../releases):
   `launcher.bat`. The [first-time install guide](apps/sixm-launcher/README.txt) covers
   choosing your existing LARP and game files, joining a server, and updating.
 - `sixm-server-p<N>.zip`: everything to host a server. Read `HOSTING.md` inside.
-- `sixm-mod-p<N>.zip`: `sixm.dll` for players, which goes in larp's mods folder.
+- `sixm-mod-p<N>.zip`: both `sixm_host.dll` and `sixm.dll`, copied together into
+  the runner's mods folder. The Windows launcher embeds and installs the host
+  automatically; no separate Neo bridge download is needed.
+
+The bundled host targets Larp-derived Windows runners with native DLL loading
+and the supported title-image/TLS format. Complete existing SixM API hosts can
+initialize the client themselves. Startup loading is checked on stock Larp
+1.3.0 and Neo Test 5; gameplay and NUI on those stock ports remain unverified.
+Ports without those loader facilities need additional integration.
 
 `p<N>` is the protocol: a game and a server must have the same one.
 

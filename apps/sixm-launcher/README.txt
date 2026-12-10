@@ -2,8 +2,9 @@ SIXM FOR WINDOWS | FIRST-TIME INSTALL
 ====================================
 
 SixM is a mod, not the game. Before you start, make sure your compatible
-LARP runner can launch your own local game files. The SixM launcher does
-not install LARP or download the game.
+LARP runner can launch your own local game files. The SixM launcher includes
+the host bridge, installs both required DLLs automatically, and does not
+install LARP or download the game. No separate host download is needed.
 
 1. On GitHub Releases, download SixM-Windows-Launcher.zip from Assets.
    Do not download "Source code (zip)" or the server ZIP to play.
@@ -20,12 +21,24 @@ not install LARP or download the game.
 5. Once in the game, press F7 to open the SixM server browser. Pick
    Free Roam or Story Mode and choose Join. If asked, enter a character
    name and follow the on-screen setup.
+   On Neo, new profiles use Home because Neo already uses F7 for its camera.
+   Existing custom bindings are preserved.
 
 NEXT TIME
 ---------
 Use the same launcher.bat to play. It checks for the latest signed SixM
 build before starting. You don't need to download a new ZIP every time.
 Your existing saves and shader cache are left alone.
+Neo defaults to its own installation's data/cache and an isolated SixM
+profile. Explicit custom profile paths remain in effect. Do not point Neo
+at the regular Larp shader cache: their cache formats differ.
+
+The host is embedded in sixm-launcher.exe and verified before installation.
+The launcher installs it where the runner's native DLL loader scans, repairs
+an earlier duplicate that would hide it, and backs up changed files. The
+SixM client remains in the Mods folder printed by the launcher. No runner
+executable is patched. Runners that already supply SixM's complete API can
+initialize the client themselves.
 
 ADDING EXTRA LARP MODS
 ---------------------
@@ -45,16 +58,31 @@ IF IT DOESN'T WORK
   type cmd in the address bar, press Enter, then run launcher.bat --setup.
 - No F7 menu: confirm the game started from launcher.bat and check the
   command window for a path, download or installation error.
+- The printed startup log (sixm-host.log) reports missing clients,
+  unsupported title builds and initialization failures. A port must have
+  native DLL loading or the complete SixM mod API. Ports with a different
+  title-image/TLS loader require additional integration. Startup loading has
+  been checked on stock Larp 1.3.0 and Neo Test 5; in-game menu behavior on
+  these stock ports remains unverified. The original API-enabled SixM runner
+  continues to use its existing client initialization path.
 - To check the selected paths without installing or playing, run
   launcher.bat --check from that same command window.
 
 MANUAL MOD ZIP (IF YOU ALREADY KNOW YOUR MODS FOLDER)
 ----------------------------------------------------
-If your ZIP contains sixm.dll instead of launcher.bat, that's the manual
-package. With the game closed, back up your old sixm.dll if you have one,
-then copy the new sixm.dll into the mods folder used by your LARP runner.
-Don't copy the entire extracted folder. Launch with that same runner
-with mods enabled and press F7. A plain LARP launch may ignore the folder
-unless LARP_MODS is set. If unsure, use the SixM launcher above.
+The current manual package contains BOTH sixm_host.dll and sixm.dll.
+With the game closed, back up old copies and copy both DLLs directly into
+the runner's scanned mods folder, typically the mods folder beside larp.exe.
+Keep one active host copy; an older copy in an earlier scanned folder can
+hide the new one. Restart with mods enabled. API-enabled custom runners
+must use that same folder as LARP_MODS. If unsure, use the launcher above.
+
+BUILDING THE LAUNCHER
+---------------------
+Run tools/build_launcher.ps1 in an MSVC developer shell. It fetches and
+hash-checks the pinned host, or accepts -HostDll for an existing verified
+build (-Offline avoids downloads). Release builds require an embedded host;
+the packaging script verifies it. apps/sixm-launcher/host-source.json links
+the exact host source commit. No host binaries are stored in Git.
 
 Official releases: https://github.com/traidy2222/sixm/releases
