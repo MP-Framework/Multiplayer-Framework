@@ -224,6 +224,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
         }
         rt.flush(m, client);
+        // A script may have opened its panel while handling this tick's input.
+        // Acquire immediately rather than exposing the opening press for a frame.
+        if !rt.capturing && rt.capture_requested() {
+            rt.capture(m, true);
+            HOLDING.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     });
 }
 
@@ -268,7 +274,7 @@ fn held_controls(m: &Mod) -> [u64;5] {
         if m.key_down(k) { bits[(k/64) as usize] |= 1 << (k%64); }
     }
     if let Some(p) = m.pad() {
-        bits[4] = u64::from(p.buttons | crate::controller::stick_bits(p, 0.40));
+        bits[4] = crate::focus_release::held_pad(p);
     }
     bits
 }
@@ -542,6 +548,26 @@ impl Runtime {
         }
     }
 
+    fn capture_requested(&self) -> bool {
+        console::is_open() || crate::menu::is_open() || crate::nui::captures_game_input()
+            || !self.shared.borrow().capture.is_empty()
+    }
+
+    fn capture(&mut self, m: &Mod, keep: bool) {
+        if keep != self.capturing {
+            m.capture_input(keep);
+            self.capturing = keep;
+        }
+        if keep {
+            // Americas DISABLE_ALL_CONTROL_ACTIONS (EF835089D65467A5):
+            // title+4BC9550 -> +4BED200 -> +37CF030 clears a byte mask
+            // (enabled &= 0xff ^ mask). Zero is a no-op, not PLAYER_CONTROL.
+            // Do not enable all on exit: other game systems own their controls.
+            m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS,
+                &larp_mod_api::Args::new().int(crate::focus_release::ALL_ACTIONS_MASK));
+        }
+    }
+
     /// Sets sixm's hold on the keys and typed text from the console and the
     /// resources; hands the typed text out.
     fn input(&mut self, m: &Mod) {
@@ -566,15 +592,7 @@ impl Runtime {
         } else {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
-        if keep != self.capturing {
-            m.capture_input(keep);
-            self.capturing = keep;
-        }
-        // The standalone loader cannot keep the keys from the title, so the
-        // game itself is told to ignore its controls, every frame.
-        if capture || self.capturing {
-            m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS, &larp_mod_api::Args::new().int(0));
-        }
+        self.capture(m, keep);
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         if text != self.texting {
             m.want_text(text);

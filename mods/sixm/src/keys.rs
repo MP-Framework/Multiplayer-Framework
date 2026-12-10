@@ -336,12 +336,19 @@ pub fn pad_matches(held: u32, binding: u32) -> bool {
     let primary = pad_primary(binding);
     primary == binding && binding & MODS != 0 || held & MODS == binding & MODS
 }
+/// The host latches a press even if its primary button is already back up.
+/// A chord still needs its modifiers held; unrelated clicks never open it.
+pub fn pad_edge_matches(held: u32, binding: u32, pressed: u32) -> bool {
+    let primary = pad_primary(binding);
+    primary != 0 && pressed & primary != 0 && pad_matches(held | primary, binding)
+}
 pub fn pad_pressed(m: &Mod, a: Action) -> bool {
     let b = pad_bits(m, a);
-    b != 0
-        && m.pad_pressed(pad_primary(b))
+    let primary = pad_primary(b);
+    primary != 0
+        && m.pad_pressed(primary)
         && crate::controller::foreground()
-        && m.pad().is_some_and(|p| pad_matches(p.buttons, b))
+        && m.pad().is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
 }
 pub fn pressed(m: &Mod, a: Action) -> bool {
     let k = of(m, a);
@@ -496,6 +503,14 @@ mod tests {
         let mut malformed = disk;
         malformed["rows"][1]["id"] = json!("menu");
         assert!(parse_rows(&malformed).is_err());
+    }
+    #[test]
+    fn quick_confirm_and_back_work_even_after_release() {
+        assert!(pad_edge_matches(0, pad::A, pad::A));
+        assert!(pad_edge_matches(0, pad::B, pad::B));
+        assert!(!pad_edge_matches(0, pad::B, pad::A));
+        assert!(!pad_edge_matches(0, pad::LEFT_SHOULDER | pad::LEFT, pad::LEFT));
+        assert!(pad_edge_matches(pad::LEFT_SHOULDER, pad::LEFT_SHOULDER | pad::LEFT, pad::LEFT));
     }
     #[test]
     fn chord_does_not_also_trigger_plain_dpad() {

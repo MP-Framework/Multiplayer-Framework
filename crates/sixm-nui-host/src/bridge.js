@@ -29,6 +29,7 @@ window.fetch = async function(input, init) {
   // Controller actions arrive only from the focused SixM pane. This helper
   // never requests focus or sends a network callback on its own.
   const directions={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
+  const clamp=(n,max)=>Math.max(0,Math.min(n,max));
   let keymap=[];
   window.addEventListener('message',({data})=>{
     if(data?.type==='sixm-keymap'&&Array.isArray(data.rows))keymap=data.rows;
@@ -66,7 +67,11 @@ window.fetch = async function(input, init) {
   }
   function move(root,action,active,fallback){
     const nodes=[...root.querySelectorAll(controls)].filter(visible);
-    if(!nodes.includes(active)){focus(visible(fallback)?fallback:nodes[0]);return;}
+    if(!nodes.includes(active)){
+      active=nodes.includes(fallback)?fallback:nodes[0];
+      if(!active)return;
+      focus(active);
+    }
     const [dx,dy]=directions[action],[x,y]=center(active);
     let best=null,score=Infinity;
     for(const el of nodes){
@@ -147,8 +152,8 @@ window.fetch = async function(input, init) {
       if(action==='tertiary'){choose('Shift');return;}
       if(action==='accept'){choose(k.rows[k.row][k.col]);return;}
       const [dx,dy]=directions[action]??[0,0];
-      k.row=(k.row+dy+k.rows.length)%k.rows.length;
-      k.col=dy?Math.min(k.col,k.rows[k.row].length-1):(k.col+dx+k.rows[k.row].length)%k.rows[k.row].length;
+      k.row=clamp(k.row+dy,k.rows.length-1);
+      k.col=clamp(k.col+dx,k.rows[k.row].length-1);
       render();
     };
     overlay.addEventListener('keydown',e=>{
@@ -191,7 +196,7 @@ window.fetch = async function(input, init) {
     const p={field,overlay,choices,index:Math.max(0,choices.indexOf(field.selectedIndex)),handle:null};
     picker=p;
     function setIndex(n){
-      p.index=(n+choices.length)%choices.length;
+      p.index=clamp(n,choices.length-1);
       for(let i=0;i<list.children.length;i++){
         const el=list.children[i], current=i===p.index;
         el.style.background=current?'#ffb699':'#49334d';el.style.color=current?'#241526':'#fff1e8';

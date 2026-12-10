@@ -306,7 +306,7 @@ mod platform {
                 && s.focus.as_ref().is_some_and(|(resource, _, _)| {
                     s.panes
                         .get(resource)
-                        .is_some_and(|p| p.ready && !p.keep_input)
+                        .is_some_and(|p| !p.keep_input) // focus is reserved even while the page loads
                 })
         })
     }

@@ -220,6 +220,19 @@ mod tests {
     }
 
     #[test]
+    fn gameinput_direction_bits_match_menu_actions_for_holds_and_short_taps() {
+        let t = Instant::now();
+        // Literal masks from the host ABI, not derived from the menu bindings.
+        for (bit, action) in [(0x40, "up"), (0x80, "down"), (0x100, "left"), (0x200, "right")] {
+            let mut nav = Navigation::default();
+            assert_eq!(nav.tick(Some(1), p(0), t), None);
+            assert_eq!(nav.tick(Some(1), p(bit), t), Some(action));
+            assert_eq!(nav.tick(Some(1), p(0), t), None);
+            assert_eq!(nav.tick_sample(Some(1), p(0), t, NAV_BITS, bit), Some(action));
+        }
+    }
+
+    #[test]
     fn focus_changes_never_click_held_buttons() {
         let mut nav = Navigation::default();
         let t = Instant::now();

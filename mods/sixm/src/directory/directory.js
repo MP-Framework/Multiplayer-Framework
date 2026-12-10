@@ -41,6 +41,29 @@ function buttons() {
   $('saveName').disabled = ui.pending || !!m?.joining;
   $('character').readOnly = !!m?.joining;
 }
+function renderSelection() {
+  const m=ui.model; if(!m)return;
+  for(const row of $('list').children){
+    const selected=row.dataset.server===ui.selected;
+    row.classList.toggle('selected',selected);
+    row.setAttribute('aria-pressed',String(selected));
+  }
+  const s=active();
+  txt('serverMode',s?modeName(s.mode):'The directory');
+  txt('serverName',s?.name||'Select a server');
+  txt('serverDescription',s?.description|| (s?'Choose Join server to see the next step.':'See who’s online, check the mode and choose where to play.'));
+  txt('serverStatus',s ? (s.compatible?'Compatible':'Different protocol') : '');
+  txt('population',s ? s.players+' / '+s.capacity+' players listed' : '');
+  $('fill').style.width=(s&&s.capacity>0?Math.min(100,100*s.players/s.capacity):0)+'%';
+  const tags=$('tags');tags.replaceChildren();for(const tag of s?.tags||[]){const t=document.createElement('span');t.textContent=tag;tags.append(t);}
+  const switchNeeded = s && s.mode !== 'other' && s.mode!==m.mode;
+  const showSwitch=switchNeeded && m.confirm===s.id;
+  hide('switchMode', !showSwitch);
+  hide('switchHint', !switchNeeded);
+  $('join').firstChild.nodeValue=m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
+  hide('join', !!showSwitch);
+  buttons();
+}
 function render() {
   const m = ui.model; if (!m) return;
   const q = $('search').value.trim().toLocaleLowerCase();
@@ -60,7 +83,11 @@ function render() {
     title.textContent=s.name; mode.textContent=s.compatible?modeName(s.mode):'Different protocol';meta.append(title,mode);
     const count=document.createElement('span');count.className='occupancy';count.textContent=s.players+' / '+s.capacity;
     btn.append(icon,meta,count);
-    btn.onclick=()=> {ui.selected=s.id;render();};
+    btn.onclick=()=> {ui.selected=s.id;renderSelection();};
+    btn.onfocus=()=>{
+      if(document.documentElement.dataset.sixmInput!=='pad'||ui.selected===s.id)return;
+      ui.selected=s.id;renderSelection();
+    };
     list.append(btn);
   }
   list.scrollTop=prev;
@@ -68,20 +95,7 @@ function render() {
   hide('empty', ui.visible.length!==0);
   txt('emptyTitle',m.reading?'Checking the directory…':m.error&&!m.servers.length?'Directory unavailable':m.servers.length?'No matching servers':'No servers listed');
   txt('emptyCopy',m.reading?'The server list will appear here.':m.error&&!m.servers.length?'Refresh to try again.':m.servers.length?'Try another mode or clear your search.':'Try refreshing in a moment.');
-  const s=active();
-  txt('serverMode',s?modeName(s.mode):'The directory');
-  txt('serverName',s?.name||'Select a server');
-  txt('serverDescription',s?.description|| (s?'Choose Join server to see the next step.':'See who’s online, check the mode and choose where to play.'));
-  txt('serverStatus',s ? (s.compatible?'Compatible':'Different protocol') : '');
-  txt('population',s ? s.players+' / '+s.capacity+' players listed' : '');
-  $('fill').style.width=(s&&s.capacity>0?Math.min(100,100*s.players/s.capacity):0)+'%';
-  const tags=$('tags');tags.replaceChildren();for(const tag of s?.tags||[]){const t=document.createElement('span');t.textContent=tag;tags.append(t);}
-  const switchNeeded = s && s.mode !== 'other' && s.mode!==m.mode;
-  const showSwitch=switchNeeded && m.confirm===s.id;
-  hide('switchMode', !showSwitch);
-  hide('switchHint', !switchNeeded);
-  $('join').firstChild.nodeValue=m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
-  hide('join', !!showSwitch);
+  renderSelection();
   txt('modeNow',modeName(m.mode));
   txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
@@ -189,17 +203,23 @@ window.SixMPad?.bind($('app'),{
       return true;
     }
     if(control==='secondary'&&!ui.model.setup){$('refresh').click();return true;}
+    if(!ui.model.setup&&(control==='up'||control==='down')&&
+        (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
+      const rows=Array.from($('list').children);
+      const index=rows.findIndex(row=>row.dataset.server===(active?.dataset?.server||ui.selected));
+      const next=rows[Math.max(0,Math.min(rows.length-1,index+(control==='down'?1:-1)))];
+      if(next){
+        ui.selected=next.dataset.server;renderSelection();
+        next.focus({preventScroll:true});next.scrollIntoView({block:'nearest'});
+      }
+      return true;
+    }
     if(control==='accept'&&!ui.model.setup&&
         (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
       if(ui.pending)return true;
-      if(active?.dataset?.server){ui.selected=active.dataset.server;render();}
+      if(active?.dataset?.server){ui.selected=active.dataset.server;renderSelection();}
       const next=$('switchMode').hidden?$('join'):$('switchMode');
       if(!next.disabled){next.focus();next.scrollIntoView({block:'nearest'});next.click();}
-      return true;
-    }
-    if(control==='right'&&active?.dataset?.server){
-      ui.selected=active.dataset.server;render();
-      ($('switchMode').hidden?$('join'):$('switchMode')).focus();
       return true;
     }
     return false;

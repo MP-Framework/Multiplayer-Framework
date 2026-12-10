@@ -96,10 +96,11 @@ window.addEventListener('message',({data:d})=>{
   }
 });
 $('close').onclick=()=>send('close');$('back').onclick=()=>send('back');
-function move(delta){
+function move(delta,wrap=true){
   const list=inputs();if(!list.length)return;
   const i=list.indexOf(document.activeElement);
-  focus(list[i<0?0:(i+delta+list.length)%list.length]);
+  const next=i+delta;
+  focus(list[i<0?0:wrap?(next+list.length)%list.length:Math.max(0,Math.min(next,list.length-1))]);
 }
 window.addEventListener('keydown',e=>{
   if(!model||e.isComposing)return;
@@ -117,7 +118,7 @@ window.SixMPad?.bind(panel,{
     if(action==='back')return false;
     if(busy)return true;
     if(action==='secondary'){void send('close');return true;}
-    if(action==='up'||action==='down'){move(action==='down'?1:-1);return true;}
+    if(action==='up'||action==='down'){move(action==='down'?1:-1,false);return true;}
     if(action==='page_up'||action==='page_down'){
       inputs().find(el=>el.dataset.id===(action==='page_up'?'prev':'next'))?.click();
       return true;

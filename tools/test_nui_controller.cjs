@@ -38,6 +38,7 @@ post({action:'sixm-mod-menu:show',revision:1,page:'Preferences',rows:[
 {id:'name',kind:'text',label:'Name',value:'Trai',maxLength:16}
 ]});
 assert(document.activeElement.dataset.id==='scale','Initial focus must skip disabled/static rows');
+pad('up');assert(document.activeElement.dataset.id==='scale','D-pad Up must stop at the first row');
 pad('right');
 assert(sent[0]?.[1]?.value===105,'Slider must send 105, pad='+Boolean(window.SixMPad)+' focus='+document.activeElement.dataset.id);
 await new Promise(r=>setTimeout(r,10));
@@ -50,6 +51,13 @@ check('mods/sixm/src/directory/index.html',`
 const model={type:'sixm-directory',mode:'free',servers:[{id:'local',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true}],setup:{name:'',target:''}};
 post(model);pad('accept');
 assert(document.querySelector('[role=dialog]'),'Welcome uses controller keyboard');
+const key=()=>document.activeElement.textContent;
+assert(key()==='1','Keyboard starts on the first key');
+pad('left');pad('up');assert(key()==='1','Left/Up must not wrap to the opposite edge');
+pad('right');assert(key()==='2','Right moves right');
+pad('down');assert(key()==='W','Down moves down');
+pad('left');assert(key()==='Q','Left moves left');
+pad('up');assert(key()==='1','Up moves up');
 pad('accept');pad('accept');pad('accept');
 const done=[...document.querySelectorAll('[role=dialog] button')].find(el=>el.textContent==='Done');
 done.click();assert(by('character').value==='111','Controller text did not reach the name field');
@@ -65,6 +73,7 @@ assert(!by('rebinds').hidden,'Controls screen must be visible');
 const picker=by('key-menu');
 picker.focus();pad('accept');
 assert(document.querySelector('[role=dialog]'),'A opens the binding picker');
+pad('up');assert(document.activeElement.textContent==='F7','Picker does not wrap Up from the first option');
 pad('down');pad('back');
 assert(!document.querySelector('[role=dialog]')&&picker.value==='118'&&sent.length===0,'First B cancels the picker, not the controls screen');
 pad('accept');pad('down');pad('accept');
@@ -97,6 +106,17 @@ post({...model,confirm:'story'});
 pad('accept');
 assert(sent.length===2&&sent[1][0]==='/switch','Second A must explicitly confirm the already-reviewed switch');
 `,'directory-switch-confirm');
+check('mods/sixm/src/directory/index.html',`
+post({type:'sixm-directory',mode:'free',servers:[
+  {id:'city',name:'City',mode:'free',tags:[],players:2,capacity:10,compatible:true},
+  {id:'shore',name:'Shore',mode:'free',tags:[],players:1,capacity:10,compatible:true}
+]});
+pad('down');
+assert(document.activeElement.dataset.server==='shore'&&by('serverName').textContent==='Shore','Down selection: '+JSON.stringify({focused:document.activeElement.dataset.server||document.activeElement.id||document.activeElement.tagName,selected:by('serverName').textContent,list:[...by('list').children].map(r=>r.dataset.server),mode:document.documentElement.dataset.sixmInput}));
+pad('up');
+assert(document.activeElement.dataset.server==='city'&&by('serverName').textContent==='City','Up moves back to the previous server and updates details');
+pad('accept');assert(sent[0]?.[1]?.id==='city','The selected server and joined server must match');
+`,'directory-directions');
 check('apps/sixm-server/resources/chat/ui/index.html',`
 post({type:'sixm-server-chat',open:true,lines:[],initial:'Keyboard test',history:[]});
 const enter=(opts={})=>new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',...opts});
