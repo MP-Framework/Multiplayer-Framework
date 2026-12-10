@@ -500,30 +500,6 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
         );
     }
 }
-fn directory_pad(m: &Mod, chord: bool) {
-    let key = if m.pad_pressed(pad::B) {
-        "back"
-    } else if m.pad_pressed(pad::LEFT) {
-        "guide"
-    } else if m.pad_pressed(pad::A) {
-        "join"
-    } else if m.pad_pressed(pad::Y) {
-        "switch"
-    } else if m.pad_pressed(pad::X) {
-        "refresh"
-    } else if m.pad_pressed(pad::DOWN) {
-        "next"
-    } else if m.pad_pressed(pad::UP) && !chord {
-        "previous"
-    } else {
-        return;
-    };
-    let _ = crate::nui::send(
-        crate::directory::OWNER,
-        serde_json::json!({"type":"sixm-directory-pad","control":key}),
-    );
-}
-
 impl State {
     fn retry_directory(&mut self, now: Instant) -> bool {
         if self.directory_ready
@@ -589,7 +565,7 @@ pub fn tick(m: &Mod) {
             set_open_for_name(m, true);
         }
     }
-    let chord = m.pad_down(pad::RIGHT_SHOULDER) && m.pad_pressed(pad::UP);
+    let chord = crate::controller::pressed(m, "rb+up");
     if (m.key_pressed(keys::of(m, keys::Action::Menu)) || chord) && !console::is_open() {
         set_open_for_name(m, !is_open());
     }
@@ -660,7 +636,7 @@ pub fn tick(m: &Mod) {
                     m.log("menu: NUI directory ready on the game window");
                 }
                 hide(m);
-                directory_pad(m, chord);
+
                 return;
             }
             crate::directory::Visible::Released => {

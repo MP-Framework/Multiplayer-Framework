@@ -24,10 +24,12 @@ local function send()
             end
         end
         table.insert(rows, { id = row.id, label = row.label, detail = row.detail,
-            kind = row.kind, value = row.value, options = options, disabled = row.disabled == true })
+            kind = row.kind, value = row.value, options = options, disabled = row.disabled == true,
+            min = row.min, max = row.max, step = row.step, maxLength = row.maxLength, placeholder = row.placeholder,
+            actionLabel = row.actionLabel })
     end
     return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = active.spec.closeKey,
-        title = active.spec.title, page = p.title, description = p.description,
+        title = active.spec.title, page = p.title, description = p.description, depth = #active.path,
         rows = rows, canBack = #active.path > 1, note = active.note })
 end
 local function close()
@@ -39,7 +41,22 @@ local function close()
     SetNuiFocus(false, false)
     if type(before.spec.onClose) == "function" then pcall(before.spec.onClose) end
 end
-local kinds = { button = true, toggle = true, choice = true, submenu = true }
+local kinds = { button = true, toggle = true, choice = true, submenu = true,
+    slider = true, text = true, section = true, info = true }
+local function finite(n)
+    return type(n) == "number" and n == n and math.abs(n) <= 1000000
+end
+local function slider_value(row, value)
+    if not finite(value) or value < row.min or value > row.max then return nil end
+    local ticks = (value - row.min) / row.step
+    if math.abs(ticks - math.round(ticks)) > 0.000001 then return nil end
+    return value
+end
+local function text_value(row, value)
+    if type(value) ~= "string" or #value > row.maxLength * 4
+        or value:find("%c") or (utf8.len(value) or math.huge) > row.maxLength then return nil end
+    return value
+end
 function SixMModMenu.new(spec)
     assert(type(spec) == "table" and bounded(spec.title, 96) and type(spec.pages) == "table", "Menu needs title and pages")
     local root = spec.root or "main"
@@ -53,14 +70,28 @@ function SixMModMenu.new(spec)
         local seen = {}
         for _, row in ipairs(p.items) do
             assert(type(row) == "table" and id(row.id) and not seen[row.id] and bounded(row.label, 96)
-                and kinds[row.kind] and (row.detail == nil or bounded(row.detail, 160)), "Invalid or duplicate menu row")
+                and kinds[row.kind] and (row.detail == nil or bounded(row.detail, 160))
+                and (row.actionLabel == nil or bounded(row.actionLabel, 32)), "Invalid or duplicate menu row")
             seen[row.id] = true
             if row.kind == "submenu" then
                 assert(id(row.page) and spec.pages[row.page], "Unknown submenu")
             else
-                assert(type(row.onSelect) == "function", "Menu action needs onSelect")
+                if row.kind ~= "section" and row.kind ~= "info" then
+                    assert(type(row.onSelect) == "function", "Menu action needs onSelect")
+                end
             end
             if row.kind == "toggle" then assert(type(row.value) == "boolean", "Toggle needs a boolean") end
+            if row.kind == "slider" then
+                assert(finite(row.min) and finite(row.max) and finite(row.step) and row.min < row.max
+                    and row.step > 0 and (row.max - row.min) / row.step <= 10000
+                    and slider_value(row, row.max) ~= nil and slider_value(row, row.value) ~= nil, "Invalid slider range or value")
+            end
+            if row.kind == "text" then
+                assert(finite(row.maxLength) and row.maxLength % 1 == 0 and row.maxLength >= 1 and row.maxLength <= 160
+                    and text_value(row, row.value) ~= nil
+                    and (row.placeholder == nil or bounded(row.placeholder, 80)), "Invalid text field")
+            end
+            if row.kind == "info" then assert(row.value == nil or bounded(row.value, 96), "Invalid information value") end
             if row.kind == "choice" then
                 assert(type(row.options) == "table" and #row.options >= 1 and #row.options <= 12, "Choice needs 1-12 options")
                 local choices = {}
@@ -112,7 +143,7 @@ RegisterNUICallback("mod-menu-action", function(data, reply)
     if data.action ~= "select" or not id(data.id) then return reject("Unknown menu action.") end
     local row
     for _, item in ipairs(page().items) do if item.id == data.id then row = item; break end end
-    if not row or row.disabled then return reject("That option isn't available.") end
+    if not row or row.disabled or row.kind == "section" or row.kind == "info" then return reject("That option isn't available.") end
     if row.kind == "submenu" then
         for _, parent in ipairs(active.path) do if parent == row.page then return reject("Already in that menu.") end end
         table.insert(active.path, row.page); active.note = nil; reply({ok = true}); send(); return
@@ -124,6 +155,12 @@ RegisterNUICallback("mod-menu-action", function(data, reply)
     elseif row.kind == "choice" then
         for _, option in ipairs(row.options) do if option.id == data.value then value = option.id; break end end
         if value == nil then return reject("Choose a listed option.") end
+    elseif row.kind == "slider" then
+        value = slider_value(row, data.value)
+        if value == nil then return reject("Choose a value on the slider.") end
+    elseif row.kind == "text" then
+        value = text_value(row, data.value)
+        if value == nil then return reject("Enter a valid single line of text.") end
     end
     local before = active
     local ok, accepted, note = pcall(row.onSelect, value)

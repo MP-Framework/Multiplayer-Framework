@@ -1,3 +1,7 @@
+local function pad_pressed(key: string): boolean
+    return type(input.pad_pressed) == "function" and input.pad_pressed(key)
+end
+
 --!strict
 -- The chat box, in every player's game. The server's script decides who
 -- hears what; this shows what it sends (`chat:add`) and sends what is typed.
@@ -226,7 +230,7 @@ local function keys()
         return
     end
 	if not open then
-		if input.pressed("t") then
+		if input.pressed("t") or pad_pressed("lb+right") then
 			open_box("")
 		elseif input.pressed("slash") then
 			open_box("/")
@@ -248,12 +252,12 @@ local function keys()
 		end
 	end
 	-- Keys held from outside the window (tests) reach key states only.
-	if not done and input.pressed("escape") then
+	if not done and (input.pressed("escape") or pad_pressed("b")) then
 		done = true
-	elseif not done and input.pressed("enter") then
+	elseif not done and (input.pressed("enter") or pad_pressed("x")) then
 		done, line = true, typing
 	end
-	if input.pressed("up") and #sent > 0 then
+	if (input.pressed("up") or pad_pressed("up")) and #sent > 0 then
 		if recall == nil then
 			draft = typing
 			recall = #sent
@@ -262,7 +266,7 @@ local function keys()
 		end
 		typing = sent[recall]
 	end
-	if input.pressed("down") and recall ~= nil then
+	if (input.pressed("down") or pad_pressed("down")) and recall ~= nil then
 		if recall < #sent then
 			recall += 1
 			typing = sent[recall]

@@ -213,6 +213,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         }
 
         rt.input(m);
+        crate::nui::controller_tick(m);
         let names: Vec<String> = rt.running.keys().cloned().collect();
         for name in names {
             let Some(r) = rt.running.get(&name) else { continue };
@@ -241,6 +242,7 @@ pub fn stop_all(m: &Mod) {
         rt.wanted.clear();
         rt.queue.clear();
         rt.input(m);
+        crate::nui::controller_tick(m);
         // Nothing is left to hand the keys back later: now, held or not.
         if rt.capturing {
             m.capture_input(false);
@@ -265,7 +267,9 @@ fn held_controls(m: &Mod) -> [u64;5] {
     for k in (1u32..=6).filter(|k| *k != 3).chain(8..=254) {
         if m.key_down(k) { bits[(k/64) as usize] |= 1 << (k%64); }
     }
-    if let Some(p) = m.pad() { bits[4] = u64::from(p.buttons); }
+    if let Some(p) = m.pad() {
+        bits[4] = u64::from(p.buttons | crate::controller::stick_bits(p, 0.40));
+    }
     bits
 }
 
@@ -703,6 +707,11 @@ impl Runtime {
                 return Ok(String::new());
             }
             Ok(std::mem::take(&mut s.typed))
+        })?;
+        let mm = m.clone();
+        vm.function("input", "pad_pressed", move |_, name: String| {
+            Ok(!console::is_open() && !crate::menu::is_open()
+                && !crate::nui::captures_game_input() && crate::controller::pressed(&mm, &name))
         })?;
         let mm = m.clone();
         vm.function("input", "pressed", move |_, k: String| {

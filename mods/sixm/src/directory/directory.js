@@ -106,6 +106,7 @@ function render() {
 }
 window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-park') {
+    window.SixMPad?.dismiss(false,false);
     hide('app',true);shell.reset();actions.reset();ui.pending=false;
     ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError='';
     return;
@@ -117,17 +118,6 @@ window.addEventListener('message',({data})=>{
     if(!ui.building || !Array.isArray(data.servers)) return;
     ui.building.servers.push(...data.servers);
     if(data.done){ ui.model=ui.building; ui.building=null; hide('app',false); render(); }
-    return;
-  }
-  if (data?.type==='sixm-directory-pad') {
-    const c=data.control;
-    if(c==='back'){back();return;}
-    if(c==='guide'){guide(shell.current()!=='guide');return;}
-    if(shell.current()==='guide')return;
-    if(c==='join') {if(ui.model?.setup) $('nameForm').requestSubmit();else if(!$('join').hidden) $('join').click();}
-    else if(c==='switch'&&!$('switchMode').hidden) $('switchMode').click();
-    else if(c==='refresh') $('refresh').click();
-    else if(c==='next'||c==='previous') window.dispatchEvent(new KeyboardEvent('keydown',{key:c==='next'?'ArrowDown':'ArrowUp'}));
     return;
   }
   if(data?.type!=='sixm-directory' || !Array.isArray(data.servers))return;
@@ -175,4 +165,33 @@ window.addEventListener('keydown',e=>{
   } else if(e.key==='Enter' && e.target.tagName!=='BUTTON' && !$('join').disabled && !$('join').hidden) {
     e.preventDefault();$('join').click();
   }
+});
+
+
+window.SixMPad?.bind($('app'),{
+  preferred:()=>ui.model?.setup?$('character'):$('list').querySelector('.selected'),
+  keyboard:el=>({nameOnly:el===$('character')}),
+  back,
+  handle(control,active){
+    if(!ui.model)return true;if(control==='back')return false;
+    if(control==='tertiary'){guide(shell.current()!=='guide');return true;}
+    if(shell.current()==='guide'){
+      if(control==='up'||control==='down')$('guide').scrollBy(0,control==='down'?78:-78);
+      else if(control==='accept')guide(false);
+      return true;
+    }
+    if(control==='secondary'&&!ui.model.setup){$('refresh').click();return true;}
+    if(control==='accept'&&active?.dataset?.server){
+      ui.selected=active.dataset.server;render();
+      const next=$('switchMode').hidden?$('join'):$('switchMode');
+      if(!next.disabled){next.focus();next.scrollIntoView({block:'nearest'});}
+      return true;
+    }
+    if(control==='right'&&active?.dataset?.server){
+      ui.selected=active.dataset.server;render();
+      ($('switchMode').hidden?$('join'):$('switchMode')).focus();
+      return true;
+    }
+    return false;
+  },
 });

@@ -25,4 +25,140 @@ window.fetch = async function(input, init) {
     catch(error){clearTimeout(timer);pending.delete(id);reject(error);}
   });
 };
+
+  // Controller actions arrive only from the focused SixM pane. This helper
+  // never requests focus or sends a network callback on its own.
+  const directions={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
+  const controls='button,input:not([type=hidden]),select,textarea,[data-pad-focus]';
+  const visible=el=>!!el&&!el.disabled&&!el.closest('[hidden],[inert]')&&el.getClientRects().length>0;
+  const focus=el=>{el?.focus({preventScroll:true});el?.scrollIntoView({block:'nearest',inline:'nearest'});};
+  const padMode=()=>{document.documentElement.dataset.sixmInput='pad';};
+  for(const type of ['keydown','pointerdown']){
+    window.addEventListener(type,()=>{delete document.documentElement.dataset.sixmInput;},true);
+  }
+  const field=el=>el?.matches('textarea,input:not([type]),input[type=text],input[type=search]');
+  const center=el=>{const r=el.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];};
+  function change(el,dir){
+    let i=el.selectedIndex;
+    for(let j=i+dir;j>=0&&j<el.options.length;j+=dir){
+      if(!el.options[j].disabled&&!el.options[j].parentElement?.disabled){el.selectedIndex=j;el.dispatchEvent(new Event('change',{bubbles:true}));return;}
+    }
+  }
+  function move(root,action,active,fallback){
+    const nodes=[...root.querySelectorAll(controls)].filter(visible);
+    if(!nodes.includes(active)){focus(visible(fallback)?fallback:nodes[0]);return;}
+    const [dx,dy]=directions[action],[x,y]=center(active);
+    let best=null,score=Infinity;
+    for(const el of nodes){
+      if(el===active)continue;
+      const [nx,ny]=center(el),a=nx-x,b=ny-y,forward=a*dx+b*dy,side=Math.abs(a*dy-b*dx);
+      if(forward<3||side>forward*3+50)continue;
+      const value=forward+side*2.7;
+      if(value<score){best=el;score=value;}
+    }
+    focus(best);
+  }
+  let keyboard=null;
+  function dismiss(commit=false,restore=true){
+    if(!keyboard)return;
+    const k=keyboard;keyboard=null;k.overlay.remove();
+    if(!restore||!visible(k.field))return;
+    if(commit){
+      k.field.value=k.draft;
+      k.field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+    focus(k.field);
+    if(commit&&k.field.setSelectionRange&&k.field.type!=='number'){
+      k.field.setSelectionRange(k.field.value.length,k.field.value.length);
+    }
+    if(commit)k.done?.();
+  }
+  function openKeyboard(target,{done,nameOnly=false}={}){
+    if(!field(target)||!visible(target)||target.readOnly)return false;
+    if(keyboard)dismiss(false,false);
+    const overlay=document.createElement('div'),style=overlay.style;
+    Object.assign(style,{position:'fixed',inset:'0',zIndex:'2147483647',display:'grid',placeItems:'center',
+      background:'#100b16cf',color:'#fff1e8',font:'15px system-ui'});
+    overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');overlay.setAttribute('aria-label','Controller keyboard');
+    const board=document.createElement('section');
+    Object.assign(board.style,{width:'min(590px,90vw)',background:'#231727',padding:'16px',border:'1px solid #ef9b8e',borderRadius:'10px',boxShadow:'0 12px 44px #000a'});
+    const title=document.createElement('strong');title.textContent='Controller keyboard';
+    const preview=document.createElement('p');Object.assign(preview.style,{minHeight:'1.6em',whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'3.4em',overflow:'auto'});
+    preview.setAttribute('aria-live','polite');
+    const grid=document.createElement('div');Object.assign(grid.style,{display:'grid',gridTemplateColumns:'repeat(10,minmax(0,1fr))',gap:'5px'});
+    const hint=document.createElement('small');hint.textContent='D-pad / stick: move   A: select   X: delete   Y: shift   B: cancel';
+    board.append(title,preview,grid,hint);overlay.append(board);document.body.append(overlay);
+    const k={field:target,overlay,done,draft:target.value,shift:!!nameOnly,row:0,col:0,rows:[]};keyboard=k;
+    const limit=target.maxLength>=0?target.maxLength:200;
+    function render(){
+      if(keyboard!==k)return;
+      const letters=k.shift?'QWERTYUIOPASDFGHJKLZXCVBNM':'qwertyuiopasdfghjklzxcvbnm';
+      k.rows=[
+        [...'1234567890'],[...letters.slice(0,10)],[...letters.slice(10,19),'-'],
+        [...letters.slice(19),'_',...(nameOnly?[]:['/','.'])],
+        ...(nameOnly?[]:[['!','?',',',':','@','#','+','=','(',')']]),
+        ['Shift','Space','Delete','Done','Cancel'],
+      ];
+      preview.textContent=k.draft||' ';
+      grid.replaceChildren();
+      k.rows.forEach((row,r)=>row.forEach((key,c)=>{
+        const b=document.createElement('button');b.type='button';b.textContent=key;
+        Object.assign(b.style,{gridColumn:r===k.rows.length-1?'span 2':String(c+1),gridRow:String(r+1),minHeight:'34px',
+          padding:'3px',minWidth:'0',background:r===k.row&&c===k.col?'#ffb699':'#49334d',
+          color:r===k.row&&c===k.col?'#241526':'#fff1e8',border:'1px solid #986e8d',borderRadius:'5px',font:'inherit'});
+        b.onclick=()=>{k.row=r;k.col=c;choose(key);};grid.append(b);
+      }));
+      grid.children[k.rows.slice(0,k.row).reduce((n,r)=>n+r.length,0)+k.col]?.focus({preventScroll:true});
+    }
+    function choose(key){
+      if(key==='Done'){dismiss(true);return;}
+      if(key==='Cancel'){dismiss();return;}
+      if(key==='Delete')k.draft=[...k.draft].slice(0,-1).join('');
+      else if(key==='Shift')k.shift=!k.shift;
+      else {
+        const add=key==='Space'?' ':key;
+        if(k.draft.length+add.length<=limit)k.draft+=add;
+      }
+      render();
+    }
+    k.handle=action=>{
+      if(action==='back'){dismiss();return;}
+      if(action==='secondary'){choose('Delete');return;}
+      if(action==='tertiary'){choose('Shift');return;}
+      if(action==='accept'){choose(k.rows[k.row][k.col]);return;}
+      const [dx,dy]=directions[action]??[0,0];
+      k.row=(k.row+dy+k.rows.length)%k.rows.length;
+      k.col=dy?Math.min(k.col,k.rows[k.row].length-1):(k.col+dx+k.rows[k.row].length)%k.rows[k.row].length;
+      render();
+    };
+    overlay.addEventListener('keydown',e=>{
+      if(e.key==='Escape'||e.key.startsWith('Arrow')){e.stopPropagation();e.preventDefault();
+        k.handle(e.key==='Escape'?'back':e.key.slice(5).toLowerCase());}
+    });
+    render();
+    return true;
+  }
+  function bind(root,options={}){
+    const listener=({data})=>{
+      if(data?.type!=='sixm-controller'||!visible(root)||!(directions[data.action]||['accept','back','secondary','tertiary'].includes(data.action)))return;
+      if(keyboard){if(visible(keyboard.field))keyboard.handle(data.action);else dismiss(false,false);return;}
+      padMode();const action=data.action, active=document.activeElement;
+      if(options.handle?.(action,active))return;
+      if(action==='back'){options.back?.();return;}
+      const first=options.preferred?.();
+      if(action==='accept'){
+        const el=root.contains(active)&&visible(active)&&active.matches(controls)?active:visible(first)?first:root.querySelector(controls);
+        if(!visible(el))return;
+        if(field(el))openKeyboard(el,options.keyboard?.(el));
+        else if(el.matches('select')){if(el.selectedIndex+1>=el.options.length)change(el,-1);else change(el,1);}
+        else el.click();
+      } else if(directions[action]){
+        if(active?.matches('select')&&(action==='left'||action==='right'))change(active,action==='right'?1:-1);
+        else move(root,action,active,first);
+      }
+    };
+    window.addEventListener('message',listener);
+    return ()=>window.removeEventListener('message',listener);
+  }
+  Object.defineProperty(window,'SixMPad',{value:Object.freeze({bind,openKeyboard,dismiss})});
 })();

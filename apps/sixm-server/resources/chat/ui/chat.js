@@ -14,7 +14,7 @@ function suggestions(){
 function present(next){
   const wasOpen=state?.open===true, wasAtBottom=log.scrollHeight-log.clientHeight-log.scrollTop<18, oldScroll=log.scrollTop;
   state=next;form.hidden=!next.open;frame.hidden=!next.open&&!next.lines.length;
-  if(wasOpen!==next.open){epoch++;pending=false;$('chat-status').textContent='';}
+  if(wasOpen!==next.open){if(!next.open)window.SixMPad?.dismiss(false,false);epoch++;pending=false;$('chat-status').textContent='';}
   log.replaceChildren();
   for(const msg of next.lines){if(!Array.isArray(msg))continue;
     const row=document.createElement('div');
@@ -57,4 +57,20 @@ window.addEventListener('keydown',e=>{
   if(e.key==='ArrowUp'){if(recall===null){draft=line.value;recall=sent.length-1;}else recall=Math.max(0,recall-1);}
   else if(recall!==null){recall++;if(recall>=sent.length)recall=null;}else return;
   line.value=recall===null?draft:sent[recall];line.setSelectionRange(line.value.length,line.value.length);suggestions();
+});
+
+
+window.SixMPad?.bind(form,{
+  preferred:()=>line,
+  back:()=>void action('close'),
+  handle(control){
+    if(control==='accept'){window.SixMPad.openKeyboard(line);return true;}
+    if(control==='secondary'){form.requestSubmit();return true;}
+    if(control==='tertiary'){log.scrollTop-=log.clientHeight*.8;return true;}
+    if(control==='up'||control==='down'){
+      line.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:control==='up'?'ArrowUp':'ArrowDown'}));
+      return true;
+    }
+    return false;
+  },
 });

@@ -1,1 +1,37 @@
-*{box-sizing:border-box}[hidden]{display:none!important}:root{color-scheme:dark;--ink:#fff1e6;--quiet:#d0bacc;--line:#fff1e62b;--warm:#ffae96;--mint:#8cebd7}body{margin:0;background:transparent;color:var(--ink);font:15px/1.4 "Segoe UI",sans-serif}.panel{width:min(490px,calc(100vw - 32px));margin:clamp(16px,9vh,92px) clamp(16px,8vw,110px);max-height:calc(100vh - 36px);overflow:auto;padding:18px 20px;background:#20162bf5;border:1px solid #ffae9660;border-radius:8px;box-shadow:0 20px 62px #09060ea0}header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:1px solid var(--line);padding-bottom:14px}h1{margin:2px 0 0;font:800 clamp(27px,5vw,43px)/1 "Bahnschrift Condensed",sans-serif}p{margin:8px 0;color:var(--quiet)}#eyebrow{margin:0;color:var(--warm);font-weight:700}button,select{border:1px solid var(--line);border-radius:4px;background:#2e2039;color:var(--ink);font:inherit;padding:8px 10px}button{cursor:pointer}button[disabled],select[disabled]{opacity:.57;cursor:default}button:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}.row{width:100%;padding:11px 0;border-bottom:1px solid var(--line);text-align:left}.row small{color:var(--quiet);display:block;margin-top:3px}.row button[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}footer{margin-top:13px;font-size:.84rem}footer span{white-space:nowrap}#status{flex:1;color:var(--warm)}@media(max-width:600px){.panel{margin:16px auto}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:dark;--ink:#f7f4ef;--muted:#b9b5c3;--surface:#1b1b2a;--line:#aba9c231;--coral:#ffae99;--aqua:#9af1da}
+body{margin:0;background:transparent;color:var(--ink);font:15px/1.42 "Segoe UI Variable","Segoe UI",sans-serif}
+.panel{width:min(536px,calc(100vw - 28px));margin:clamp(14px,6vh,70px) clamp(14px,6vw,90px);max-height:calc(100vh - clamp(28px,12vh,140px));display:flex;flex-direction:column;padding:18px 20px 14px;background:linear-gradient(155deg,#262136 0%,#151724 67%);border:1px solid #a9a1ba57;border-top:3px solid var(--coral);border-radius:14px;box-shadow:0 20px 54px #070812bb}
+header,footer,.row,.field{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{align-items:flex-start;padding-bottom:10px}
+h1{margin:0;font:750 clamp(25px,5vw,42px)/1.1 "Bahnschrift", "Segoe UI",sans-serif;letter-spacing:-.05em;overflow-wrap:anywhere}
+p{margin:0;color:var(--muted)}
+#eyebrow{margin-bottom:4px;color:var(--coral);font-size:.81rem;font-weight:700}
+#description{padding-bottom:10px;font-size:.9rem}
+#rows{overflow:auto;min-height:0;padding:3px 5px;scroll-padding:6px;scrollbar-width:thin;scrollbar-color:#696480 transparent}
+button,select,input:not([type=range]){border:1px solid #c4bfd74b;border-radius:7px;background:#282839;color:var(--ink);font:inherit;min-height:35px;padding:5px 10px}
+button,select,input[type=range]{cursor:pointer}button:disabled,select:disabled,input:disabled{opacity:.55;cursor:default}
+button:hover:not(:disabled){border-color:var(--coral)}
+button:focus,select:focus,input:focus{outline:2px solid var(--aqua);outline-offset:2px}
+#close{line-height:1;font-size:1.1rem;width:36px}
+.row{width:100%;padding:9px;border-bottom:1px solid var(--line);min-height:49px;text-align:left}
+.row:focus-within{background:#98f1db0c;border-radius:7px}
+.row>div:first-child{min-width:0;overflow-wrap:anywhere}
+.row strong{font-weight:650}
+.row small{color:var(--muted);display:block;margin-top:2px}
+.row button[aria-pressed=true]{border-color:#9af1da91;color:var(--aqua);background:#18352f}
+.row button[aria-pressed=false]{color:#cac5d4}
+.row button,.row select{flex:none;max-width:52%}
+.kind-section{color:var(--coral);margin:8px 0 0;font-size:.8rem;min-height:auto;padding:8px 9px 5px;font-weight:700;letter-spacing:.04em}
+.kind-info{color:var(--muted);font-size:.86rem}.info-value{text-align:right}
+.field{justify-content:flex-end;min-width:0;gap:8px}
+.slider{width:min(44%,185px)}
+input[type=range]{accent-color:var(--aqua);min-width:0;width:100%}
+output{min-width:3ch;font-variant-numeric:tabular-nums;text-align:right}
+.text-field{max-width:58%}.text-field input{width:100%;min-width:0}
+footer{margin-top:12px;font-size:.78rem;flex-wrap:wrap}
+footer kbd{font:inherit;color:var(--ink);padding:1px 4px;border:1px solid #c4bfd74b;border-radius:4px}
+#status{flex:1;color:var(--coral)}
+.hints{color:var(--muted);margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:600px){.panel{margin-inline:auto;padding:14px}.row{gap:7px}}

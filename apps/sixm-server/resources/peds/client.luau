@@ -1,3 +1,7 @@
+local function pad_pressed(key: string): boolean
+    return type(input.pad_pressed) == "function" and input.pad_pressed(key)
+end
+
 --!strict
 -- The spawn menu: vehicles and peds. F3 (or /ped) opens it; Up/Down choose, Enter picks,
 -- Backspace goes back, Page Up/Down jump, F3 or Esc closes. /ped reset makes
@@ -183,7 +187,7 @@ on("tick", function()
         if type(IsNuiFocused) == "function" and not IsNuiFocused() then show(false) end
         return
     end
-	if input.pressed("f3") then
+	if input.pressed("f3") or pad_pressed("lb+left") then
 		return show(not open)
 	end
 	if not open then
@@ -193,21 +197,21 @@ on("tick", function()
 	local n = #s.items
 	if input.pressed("escape") then
 		show(false)
-	elseif input.pressed("backspace") then
+	elseif input.pressed("backspace") or pad_pressed("b") then
 		if #stack > 1 then
 			table.remove(stack)
 			draw()
 		else
 			show(false)
 		end
-	elseif input.pressed("enter") then
+	elseif input.pressed("enter") or pad_pressed("a") then
 		local go = s.items[s.at].go
 		if go then
 			go()
 		end
-	elseif input.pressed("up") then
+	elseif input.pressed("up") or pad_pressed("up") then
 		move((s.at - 2) % n + 1)
-	elseif input.pressed("down") then
+	elseif input.pressed("down") or pad_pressed("down") then
 		move(s.at % n + 1)
 	elseif input.pressed("pageup") then
 		move(s.at - PAGE)

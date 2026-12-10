@@ -79,6 +79,7 @@ mod platform {
         callbacks: BTreeMap<u64, Request>,
         panes: BTreeMap<String, Pane>,
         focus: Option<(String, bool, bool)>,
+        controller: crate::controller::Navigation,
         suspended: bool,
         last_error: Option<String>,
     }
@@ -308,6 +309,23 @@ mod platform {
         })
     }
 
+    pub fn controller_tick(m: &larp_mod_api::Mod) {
+        with_state(|s| {
+            let owner = s.focus.as_ref().and_then(|(name, keys, _)| {
+                (*keys && !s.suspended && crate::controller::foreground())
+                    .then(|| s.panes.get(name)).flatten().filter(|p| p.ready).map(|p| p.generation)
+            });
+            if let Some(action) = s.controller.tick(owner, m.pad(), Instant::now())
+                && let Some((resource, _, _)) = s.focus.as_ref()
+                && let Some(engine) = s.engine.as_mut()
+            {
+                let _ = engine.browser.message(resource, &serde_json::json!({
+                    "type": "sixm-controller", "action": action
+                }));
+            }
+        });
+    }
+
     pub fn pop_callback() -> Option<(String, String, u64, Value)> {
         with_state(|s| {
             s.callbacks
@@ -503,6 +521,7 @@ mod platform {
     pub fn captures_game_input() -> bool {
         false
     }
+    pub fn controller_tick(_: &larp_mod_api::Mod) {}
     pub fn pop_callback() -> Option<(String, String, u64, Value)> {
         None
     }

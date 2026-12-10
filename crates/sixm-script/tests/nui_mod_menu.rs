@@ -95,4 +95,39 @@ fn starter_loads_and_dispatches_in_a_real_resource_vm() {
         output.borrow().last().unwrap()["action"],
         "sixm-mod-menu:hide"
     );
+
+    vm.command("modmenu", 0, &[], "modmenu").unwrap().unwrap();
+    let rev = output.borrow().last().unwrap()["revision"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        call(json!({"action":"select","id":"scale","revision":rev,"value":104}))["ok"],
+        false
+    );
+    assert_eq!(
+        call(json!({"action":"select","id":"scale","revision":rev,"value":130}))["ok"],
+        false
+    );
+    assert_eq!(
+        call(json!({"action":"select","id":"controls","revision":rev}))["ok"],
+        false
+    );
+    assert_eq!(
+        call(json!({"action":"select","id":"scale","revision":rev,"value":105}))["ok"],
+        true
+    );
+    assert_eq!(output.borrow().last().unwrap()["rows"][3]["value"], 105);
+    assert_eq!(
+        call(json!({"action":"select","id":"callsign","revision":rev+1,"value":"two\nlines"}))["ok"],
+        false
+    );
+    assert_eq!(
+        call(json!({"action":"select","id":"callsign","revision":rev+1,"value":"a".repeat(25)}))["ok"],
+        false
+    );
+    assert_eq!(
+        call(json!({"action":"select","id":"callsign","revision":rev+1,"value":"Troid"}))["ok"],
+        true
+    );
+    assert_eq!(output.borrow().last().unwrap()["rows"][4]["value"], "Troid");
 }

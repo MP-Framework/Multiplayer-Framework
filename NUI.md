@@ -140,7 +140,7 @@ screen. Keep gameplay actions in the native route allowlist. Share only
 presentational state through the browser. assets.rs is the trusted bundle
 allowlist for both built-in browser backends. Resource NUI APIs are unchanged.
 
-In F7, Guide or controller D-pad Left opens the Player Guide. Esc or controller
+In F7, Guide or controller Y opens the Player Guide. Esc or controller
 B returns to the previous page without discarding an unfinished name or filter.
 The normal F7 binding or close button closes the whole menu. Classic remains
 available if the browser is unavailable. The F8 console is unchanged.
@@ -153,3 +153,22 @@ Define pages and rows in client.luau: buttons, toggles, choices, and submenus.
 Handlers can return a success or error reason; the builder validates the active
 page, row ID, revision and option value before calling the handler. No HTML or
 JavaScript edits are needed unless you want a different theme or renderer.
+
+
+### Controller navigation
+
+SixM sends a message of shape { type: "sixm-controller", action: "up" } only
+to the ready, foreground NUI pane with keyboard focus. Directions come from
+D-pad or left stick; actions are up/down/left/right, accept (A), back (B),
+secondary (X), and tertiary (Y). The shared SixMPad.bind(element, options)
+helper handles focus, buttons, selects and text fields; pass a back callback
+or a handle(action, activeElement) function that returns true if handled.
+The helper never grants game-focus or network privileges. Use SetNuiFocus
+as before and do not set keep-input for modal menus.
+
+Built-in shortcuts: RB + D-pad Up for the directory, LB + D-pad Left for
+the spawn menu, LB + D-pad Right for server chat. On a focused text field
+press A to open the controller keyboard. In chat, X sends. F8 remains the
+native keyboard recovery console. Keyboard and mouse still work.
+
+Luau resources can use input.pad_pressed("lb+left") or input.pad_pressed("a") for local shortcuts. Check this function exists if supporting older clients.

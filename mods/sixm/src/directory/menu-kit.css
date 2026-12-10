@@ -7,3 +7,5 @@
 .guide-grid h2{font-size:clamp(1.5rem,3vw,2.8rem)} .guide-grid p{max-width:49ch;margin-bottom:19px}
 .guide-grid dl{display:grid;grid-template-columns:auto 1fr;gap:4px 13px;margin:8px 0}.guide-grid dd{margin:0}.guide-grid dt{color:var(--peach)}
 [data-menu-route="guide"] .keyboard{display:none} @media(max-width:640px){.guide-grid{grid-template-columns:1fr}.menu-guide>header{flex-wrap:wrap}.headright{gap:6px}}
+
+:root[data-sixm-input=pad] :is(button,input,select):focus{outline:2px solid var(--mint);outline-offset:2px}
