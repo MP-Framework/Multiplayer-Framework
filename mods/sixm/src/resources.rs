@@ -94,6 +94,7 @@ struct Runtime {
     /// Whether sixm holds the keys / wants text (for the console or a resource).
     capturing: bool,
     texting: bool,
+    engine_gate: Option<bool>,
     /// Frames the keys have waited to go back to the game for a key to be up.
     releasing: crate::focus_release::Release,
 }
@@ -273,7 +274,7 @@ fn held_controls(m: &Mod) -> [u64;5] {
     for k in (1u32..=6).filter(|k| *k != 3).chain(8..=254) {
         if m.key_down(k) { bits[(k/64) as usize] |= 1 << (k%64); }
     }
-    if let Some(p) = m.pad() {
+    if let Some(p) = crate::pad_source::sample(m) {
         bits[4] = crate::focus_release::held_pad(p);
     }
     bits
@@ -563,8 +564,14 @@ impl Runtime {
             // title+4BC9550 -> +4BED200 -> +37CF030 clears a byte mask
             // (enabled &= 0xff ^ mask). Zero is a no-op, not PLAYER_CONTROL.
             // Do not enable all on exit: other game systems own their controls.
-            m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS,
-                &larp_mod_api::Args::new().int(crate::focus_release::ALL_ACTIONS_MASK));
+            let gated = m.call(larp_mod_api::natives::DISABLE_ALL_CONTROL_ACTIONS,
+                &larp_mod_api::Args::new().int(crate::focus_release::ALL_ACTIONS_MASK)).is_some();
+            if self.engine_gate != Some(gated) {
+                m.log(if gated { "input: modal engine gate accepted (mask=ff)" } else { "input: modal engine gate UNAVAILABLE; host-only capture may not isolate gameplay" });
+                self.engine_gate = Some(gated);
+            }
+        } else {
+            self.engine_gate = None;
         }
     }
 

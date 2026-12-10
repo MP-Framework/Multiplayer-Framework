@@ -40,7 +40,8 @@ pub fn pressed(m: &Mod, name: &str) -> bool {
         "rb+up" | "rb+down" => pad::RIGHT_SHOULDER,
         _ => 0,
     };
-    m.pad_pressed(button) && (modifier == 0 || m.pad_down(modifier)) && foreground()
+    foreground() && crate::pad_source::pressed(m, button)
+        && (modifier == 0 || crate::pad_source::sample(m).is_some_and(|p| p.buttons & modifier == modifier))
 }
 
 const NAV_BITS: [u32; 10] = [

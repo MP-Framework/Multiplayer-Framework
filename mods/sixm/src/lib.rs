@@ -35,6 +35,7 @@ mod drive;
 mod console;
 mod console_ui;
 mod controller;
+mod pad_source;
 mod focus_release;
 mod menu;
 mod net;
@@ -158,10 +159,13 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
 }
 
 fn main(m: Mod) {
+    pad_source::start();
+    m.on_unload(pad_source::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     let ticker = m.clone();
     m.on_tick(move || {
+        pad_source::begin_frame();
         puppets::collect_retired(&ticker);
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));

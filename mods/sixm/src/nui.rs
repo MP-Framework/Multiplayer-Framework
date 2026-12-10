@@ -332,10 +332,10 @@ mod platform {
             if owner.is_some() {
                 for binding in mapping {
                     let bit = crate::keys::pad_primary(binding);
-                    if bit != 0 && m.pad_pressed(bit) { pressed |= bit; }
+                    if bit != 0 && crate::pad_source::pressed(m, bit) { pressed |= bit; }
                 }
             }
-            if let Some(action) = s.controller.tick_sample(owner, m.pad(), Instant::now(), mapping, pressed)
+            if let Some(action) = s.controller.tick_sample(owner, crate::pad_source::sample(m), Instant::now(), mapping, pressed)
                 && let Some((resource, _, _)) = s.focus.as_ref()
                 && let Some(engine) = s.engine.as_mut()
             {

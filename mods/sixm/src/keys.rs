@@ -346,9 +346,9 @@ pub fn pad_pressed(m: &Mod, a: Action) -> bool {
     let b = pad_bits(m, a);
     let primary = pad_primary(b);
     primary != 0
-        && m.pad_pressed(primary)
+        && crate::pad_source::pressed(m, primary)
         && crate::controller::foreground()
-        && m.pad().is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
+        && crate::pad_source::sample(m).is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
 }
 pub fn pressed(m: &Mod, a: Action) -> bool {
     let k = of(m, a);
