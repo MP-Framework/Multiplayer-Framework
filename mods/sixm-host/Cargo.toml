@@ -1,0 +1,32 @@
+[package]
+name = "sixm-host"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Runs our mods inside a stock larp (LarpCity), which only LoadLibrary's what
+# is in its mods folder: this DLL finds the title in memory and hosts them.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+larp_gpu = { package = "solo-gpu", path = "../../crates/solo-gpu" }
+larp_hle = { package = "solo-hle", path = "../../crates/solo-hle" }
+larp-game.workspace = true
+larp-loader.workspace = true
+larp-mod-api.workspace = true
+blake3.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
+    "Win32_UI_WindowsAndMessaging",
+] }

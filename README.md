@@ -16,20 +16,26 @@ a server and make their own game modes.
 
 ## Download
 
-From [Releases](../../releases):
-- **New players (Windows):** download `SixM-Windows-Launcher.zip`, extract it, and open
-  `launcher.bat`. The [first-time install guide](apps/sixm-launcher/README.txt) covers
-  choosing your existing LARP and game files, joining a server, and updating.
-- `sixm-server-p<N>.zip`: everything to host a server. Read `HOSTING.md` inside.
-- `sixm-mod-p<N>.zip`: both `sixm_host.dll` and `sixm.dll`, copied together into
-  the runner's mods folder. The Windows launcher embeds and installs the host
-  automatically; no separate Neo bridge download is needed.
+**Players: download [sixm-mod-p11.zip](https://github.com/traidy2222/sixm/releases/latest/download/sixm-mod-p11.zip). One ZIP includes both required DLLs.**
+
+1. Close the game.
+2. Extract the ZIP and copy **both** `sixm.dll` and `sixm_host.dll` directly
+   into your Larp runner's mods folder (typically `bin/mods`).
+3. Start Larp with mods enabled.
+
+No branch selection or separate Neo bridge download is needed. The browser
+helper is included in `sixm.dll`. Keep one active host copy; an older copy in
+another scanned mods folder can hide the new one.
+
+Server hosts use `sixm-server-p<N>.zip` from [Releases](../../releases)
+and follow the included `HOSTING.md`.
 
 The bundled host targets Larp-derived Windows runners with native DLL loading
 and the supported title-image/TLS format. Complete existing SixM API hosts can
 initialize the client themselves. Startup loading is checked on stock Larp
 1.3.0 and Neo Test 5; gameplay and NUI on those stock ports remain unverified.
-Ports without those loader facilities need additional integration.
+Ports without those loader facilities need additional integration. Both client
+and host source are maintained together on `main`.
 
 `p<N>` is the protocol: a game and a server must have the same one.
 
@@ -101,8 +107,8 @@ GPL-3.0-or-later (`LICENSE`). The natives list in
 `crates/larp-mod-api/natives` comes from the community GTAVI-Native-Database
 (MIT, its licence beside it).
 
-## Windows launcher
+## Launcher development
 
-Download **SixM-Windows-Launcher.zip** from the release, extract it, then run
-launcher.bat. See apps/sixm-launcher/README.txt for supported detection,
-configuration, and offline or install-only use.
+The optional launcher is built with `tools/build_launcher.ps1`; its packaging
+and configuration guide is in `apps/sixm-launcher/README.txt`. Players only
+need the mod ZIP linked above.
