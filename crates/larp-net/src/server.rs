@@ -157,6 +157,7 @@ struct Peer {
     population: Option<(Option<u32>, u32)>,
     /// What they wear; `None` until they say (a game too old to).
     look: Option<Vec<u32>>,
+    receives_looks: bool,
     /// The copy of the world they are in.
     zone: u32,
     /// Voice frames taken from them in the second that began then.
@@ -308,7 +309,7 @@ impl Hub {
     /// Moves player `id` to `zone`; false if they are not in.
     fn set_zone(&mut self, id: u32, zone: u32) -> bool {
         let Some(me) = self.peers.get(&id) else { return false };
-        let (old, info, tx, look) = (me.zone, me.info.clone(), me.tx.clone(), me.look.clone());
+        let (old, info, tx, look, receives_looks) = (me.zone, me.info.clone(), me.tx.clone(), me.look.clone(), me.receives_looks);
         if old == zone {
             return true;
         }
@@ -336,9 +337,11 @@ impl Hub {
         for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
             let _ = p.tx.send(ServerMsg::Joined { player: info.clone() });
             let _ = tx.send(ServerMsg::Joined { player: p.info.clone() });
-            // Only games that told theirs know of looks.
-            if let (Some(mine), Some(theirs)) = (&look, &p.look) {
+            // Receiving another outfit does not require publishing your own.
+            if p.receives_looks && let Some(mine) = &look {
                 let _ = p.tx.send(ServerMsg::Look { from: id, items: mine.clone() });
+            }
+            if receives_looks && let Some(theirs) = &p.look {
                 let _ = tx.send(ServerMsg::Look { from: *other, items: theirs.clone() });
             }
         }
@@ -985,7 +988,7 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    let Some(ClientMsg::Hello { name, key, version }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    let Some(ClientMsg::Hello { name, key, version, outfits }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1047,7 +1050,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         };
         let zone = h.zones.get(&key).copied().unwrap_or(0);
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, zone, voice_sent: None, voice_heard: Vec::new() });
+        // Queue a snapshot while admission and subsequent look changes are
+        // serialized by the same lock. The writer drains it after Welcome.
+        let receives_looks = outfits.unwrap_or(false);
+        for p in h.peers.values().filter(|p| receives_looks && p.info.key != key && p.zone == zone) {
+            if let Some(items) = &p.look {
+                let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone() });
+            }
+        }
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1085,6 +1096,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
+    let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let ended = loop {
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
@@ -1149,15 +1161,27 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Melee { from: id, target });
                     }
                     ClientMsg::Look { mut items } => {
+                        // Model changes can legitimately repeat identical items. Limit
+                        // send frequency separately rather than deduplicating the payload.
+                        if !looks.take() { continue; }
                         items.truncate(64);
                         let mut h = hub(&shared);
-                        let Some(first) = h.peers.get_mut(&id).map(|p| p.look.replace(items.clone()).is_none()) else { continue };
-                        let zone = h.zone_of(id);
-                        for (other, p) in h.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
-                            let Some(theirs) = &p.look else { continue };
-                            let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone() });
-                            if first && let Some(me) = h.peers.get(&id) {
-                                let _ = me.tx.send(ServerMsg::Look { from: *other, items: theirs.clone() });
+                        let Some(me) = h.peers.get_mut(&id) else { continue };
+                        // A replaced connection must not re-publish its old outfit.
+                        if me.conn.stable_id() != conn.stable_id() { continue; }
+                        let zone = me.zone;
+                        let newly_capable = !me.receives_looks;
+                        me.receives_looks = true;
+                        me.look = Some(items.clone());
+                        let tx = me.tx.clone();
+                        for (&other, p) in h.peers.iter().filter(|(other,p)| **other != id && p.zone == zone) {
+                            if p.receives_looks {
+                                let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone() });
+                            }
+                            // Older outfit-aware clients never declared a capability:
+                            // their first Look is evidence their receiver understands it.
+                            if newly_capable && let Some(theirs) = &p.look {
+                                let _ = tx.send(ServerMsg::Look { from: other, items: theirs.clone() });
                             }
                         }
                     }

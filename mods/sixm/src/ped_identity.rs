@@ -9,6 +9,20 @@ pub(super) fn avatar(
     }
     valid(announced).then_some(announced)
 }
+/// A live GUID is not proof that its current model still belongs to our
+/// binding. Never manipulate a mismatched handle, even if the peer is still
+/// advertising the same model as before. Zero is an unavailable model read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Bound { Keep, Wait, Forget, Retire }
+pub(super) fn bound(cached: u64, advertised: u64, live: Option<u64>, local: bool) -> Bound {
+    if local { return Bound::Forget; }
+    match live {
+        None | Some(0) => Bound::Wait,
+        Some(v) if v != cached => Bound::Forget,
+        Some(_) if cached != advertised => Bound::Retire,
+        Some(_) => Bound::Keep,
+    }
+}
 pub(crate) fn original_share(
     tag: u32,
     known_replica: bool,
@@ -24,6 +38,18 @@ pub(crate) fn original_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bound_player_rechecks_full_model_and_never_mutates_foreign_ped() {
+        let model = 0xdead_beef_1234_5678;
+        let other = 0x1111_1111_1234_5678;
+        assert_eq!(bound(model,model,Some(model),false),Bound::Keep);
+        assert_eq!(bound(model,model,Some(other),false),Bound::Forget);
+        assert_eq!(bound(model,other,Some(other),false),Bound::Forget);
+        assert_eq!(bound(model,other,Some(model),false),Bound::Retire);
+        assert_eq!(bound(model,model,None,false),Bound::Wait);
+        assert_eq!(bound(model,other,Some(0),false),Bound::Wait);
+        assert_eq!(bound(model,model,Some(model),true),Bound::Forget);
+    }
     #[test]
     fn unknown_appearance_waits_and_retries() {
         assert_eq!(avatar(0, None, |_| false), None);

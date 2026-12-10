@@ -100,53 +100,58 @@ fn ped_object(base: usize, ped: Guid) -> Option<usize> {
     read::<[u8; 160]>(object).map(|_| object)
 }
 
-fn wearing(m: &Mod, ped: Guid, item: u32) -> bool {
-    m.call(n::_IS_PED_WEARING_CLOTHING_ITEM, &Args::new().guid(ped).hash(item)).is_some_and(|r| r.bool())
+fn wearing(m: &Mod, ped: Guid, item: u32) -> Option<bool> {
+    m.call(n::_IS_PED_WEARING_CLOTHING_ITEM, &Args::new().guid(ped).hash(item)).map(|r| r.bool())
 }
 
-/// What `ped` wears: its inventory's equipped items that it has on, sorted.
-pub fn worn(m: &Mod, ped: Guid) -> Vec<u32> {
-    let mut items = Vec::new();
-    let Some(base) = base() else { return items };
-    let Some(handle) = ped_object(base, ped).and_then(|o| read::<u32>(o + 156)) else { return items };
+/// None means the current wardrobe is unknown, NOT a command to undress.
+/// Only return a complete sample; sparse slots are normal, unreadable ones aren't.
+pub fn worn(m: &Mod, ped: Guid) -> Option<Vec<u32>> {
+    let base = base()?;
+    let handle = read::<u32>(ped_object(base, ped)? + 156)?;
     // SAFETY: the title's lookup of a ped's inventory by its handle.
     let inventory = unsafe { call(base, INVENTORY, [u64::from(handle), 0, 0, 0, 0, 0]) } as usize;
-    if inventory == 0 {
-        return items;
-    }
+    if inventory == 0 { return None; }
+    let mut inspected = false;
+    let mut items = Vec::new();
     for set in 0..8 {
-        let Some(s) = read::<usize>(inventory + 112 + 8 * set) else { continue };
-        let (Some(array), Some(count)) = (read::<usize>(s + 8), read::<u16>(s + 16)) else { continue };
-        if count > 512 {
-            continue;
-        }
-        for i in 0..usize::from(count) {
-            let Some(item) = read::<usize>(array + 8 * i) else { continue };
-            // Bit 0 of the flags: equipped.
-            if read::<u8>(item + 68).is_some_and(|f| f & 1 != 0)
-                && let Some(hash) = read::<usize>(item + 56).and_then(|d| read::<u32>(d + 8))
-                && items.len() < MOST
-                && wearing(m, ped, hash)
-            {
+        let s = read::<usize>(inventory + 112 + 8 * set)?;
+        if s == 0 { continue; }
+        let count = usize::from(read::<u16>(s + 16)?);
+        if count > 512 { return None; }
+        if count == 0 { continue; }
+        let array = read::<usize>(s + 8)?;
+        if array == 0 { return None; }
+        for i in 0..count {
+            let item = read::<usize>(array + 8 * i)?;
+            if item == 0 { continue; }
+            inspected = true;
+            if read::<u8>(item + 68)? & 1 == 0 { continue; }
+            let descriptor = read::<usize>(item + 56)?;
+            let hash = read::<u32>(descriptor + 8)?;
+            if hash != 0 && !items.contains(&hash) && wearing(m, ped, hash)? {
                 items.push(hash);
+                // Partial wardrobes must not cause removal of omitted garments.
+                if items.len() > MOST { return None; }
             }
         }
     }
     items.sort_unstable();
-    items
+    inspected.then_some(items)
 }
 
-fn put_on(base: usize, object: usize, item: u32) {
+fn put_on(base: usize, object: usize, item: u32) -> bool {
     let mut description = [0u32; 4];
     // SAFETY: fills the 12-byte description of an item.
     unsafe { call(base, DESCRIBE, [description.as_mut_ptr() as u64, u64::from(item), 0, 0, 0, 0]) };
     if description[0] == 0 {
-        return;
+        return false;
     }
     description[2] = description[2] & 0xFF00_FFFF | 0x000F_0000;
     let (mut out, list) = ([0u32; 4], [0u64; 4]);
     // SAFETY: as the title's own mask code calls it, with buffers of ours.
     unsafe { call(base, PUT_ON, [out.as_mut_ptr() as u64, object as u64, 1, description.as_ptr() as u64, 0, list.as_ptr() as u64]) };
+    true // queued; only a later wearing read proves it was applied
 }
 
 /// What a puppet was last dressed in.
@@ -157,86 +162,140 @@ pub struct Dressed {
     checked: Option<Instant>,
     said: Option<Instant>,
     tries: u32,
+    ready: Option<Instant>,
+    // Includes pending requests: asynchronous additions may complete after a
+    // wardrobe change. Previously managed items stay tracked until confirmed off.
+    managed: Vec<u32>,
+    verified: usize,
 }
 
 impl Dressed {
     /// How many items it was dressed in.
     pub fn count(&self) -> usize {
-        self.items.len()
+        self.verified
     }
 }
 
 /// Dresses `ped` in `items`, and takes off what it was given before that
 /// its player no longer wears.
 pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
-    let same = dressed.ped == Some(ped) && dressed.items == items;
-    if same && dressed.checked.is_some_and(|at| at.elapsed() < AGAIN) {
-        return;
-    }
-    let Some(base) = base() else {
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !items.is_empty() && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            crate::stats::event(format!("ev=outfit_nobuild want={}", items.len()));
-        }
-        return;
-    };
-    let Some(object) = ped_object(base, ped) else { return };
-    // A ped just made is still putting its own clothes on: leave it a moment.
+    let now = Instant::now();
     if dressed.ped != Some(ped) {
-        *dressed = Dressed { ped: Some(ped), items: Vec::new(), checked: Some(Instant::now() - AGAIN + Duration::from_secs(1)), said: None, tries: 0 };
-        return;
+        *dressed = Dressed { ped: Some(ped), ready: Some(now + Duration::from_secs(1)), ..Default::default() };
     }
-    for &old in dressed.items.iter().filter(|old| !items.contains(old)) {
-        m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+    let same = dressed.items == items;
+    if !check_due(now, dressed.ready, same, dressed.checked) { return; }
+    dressed.checked = Some(now);
+    let Some(base) = base() else { return };
+    let Some(object) = ped_object(base, ped) else { return };
+    if !same {
+        dressed.tries = 0;
+        dressed.said = None;
     }
     let mut put = 0;
+    let mut on = 0;
+    let mut unknown = 0;
+    let mut rejected = 0;
     for &item in items.iter().take(MOST) {
-        if !wearing(m, ped, item) {
-            put_on(base, object, item);
-            put += 1;
+        match wearing(m, ped, item) {
+            Some(true) => on += 1,
+            Some(false) => { if put_on(base, object, item) { put += 1; } else { rejected += 1; } }
+            None => { unknown += 1; continue; }
+        }
+        if !dressed.managed.contains(&item) && dressed.managed.len() < MOST * 2 {
+            dressed.managed.push(item);
         }
     }
-    if !same && !items.is_empty() {
-        let on = items.iter().take(MOST).filter(|i| wearing(m, ped, **i)).count();
-        crate::stats::event(format!("ev=outfit_dressed want={} put={put} on={on}", items.len().min(MOST)));
+    // Only remove old managed items once replacement items are confirmed on.
+    // Never blindly strip a ped or touch a component with an unreadable status.
+    if on == items.len() {
+        dressed.managed.retain(|&old| {
+            if items.contains(&old) { return true; }
+            match wearing(m, ped, old) {
+                Some(true) => {
+                    m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+                    true // confirm on the next pass
+                }
+                Some(false) => false,
+                None => true,
+            }
+        });
     }
-    if put > 0 && !same {
-        m.log(&format!("outfit: dressing a puppet in {put} items"));
-    }
-    // What is still not on after the tries: says which item the title refuses.
-    let missing: Vec<String> = items.iter().take(MOST).filter(|i| !wearing(m, ped, **i)).map(|i| format!("{i:08x}")).collect();
-    if !missing.is_empty() && dressed.said.is_none_or(|at| at.elapsed() > Duration::from_secs(10)) && dressed.tries < 6 {
-        dressed.said = Some(Instant::now());
+    if !same || dressed.verified != on || (on != items.len() && dressed.tries < 6
+        && dressed.said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))) {
         dressed.tries += 1;
-        crate::stats::event(format!("ev=outfit_missing n={} of={} try={}", missing.len(), items.len().min(MOST), dressed.tries));
-        m.log(&format!("outfit: still not on after try {}: {}", dressed.tries, missing.join(" ")));
+        dressed.said = Some(now);
+        crate::stats::event(format!("ev=outfit_dressed want={} verified={on} requested={put} unknown={unknown} rejected={rejected}", items.len()));
+        m.log(&format!("outfit: verified {on}/{} before apply; requested {put}, unreadable {unknown}, rejected {rejected}", items.len()));
     }
+    dressed.verified = on;
     dressed.items = items.to_vec();
-    dressed.checked = Some(Instant::now());
+}
+
+fn check_due(now: Instant, ready: Option<Instant>, same: bool, checked: Option<Instant>) -> bool {
+    ready.is_none_or(|at| now >= at)
+        && (!same || checked.is_none_or(|at| now.saturating_duration_since(at) >= AGAIN))
+}
+
+#[derive(Default)]
+struct Capture {
+    last: Option<Vec<u32>>,
+    model: Option<u64>,
+    empty_seen: bool,
+}
+
+impl Capture {
+    fn model_ready(&mut self, model: u64) -> bool {
+        if model == 0 { return false; }
+        let previous = self.model.replace(model);
+        if previous.is_some_and(|old| old != model) {
+            // Let streaming settle and the state datagram advertise this model
+            // before sending the next authoritative outfit (even if identical).
+            self.last = None;
+            self.empty_seen = false;
+            return false;
+        }
+        true
+    }
+
+    fn observe(&mut self, sample: Option<Vec<u32>>) -> Option<Vec<u32>> {
+        let Some(items) = sample else { self.empty_seen = false; return None; };
+        // Inventories can report a transient empty wardrobe during streaming.
+        if items.is_empty() && !self.empty_seen { self.empty_seen = true; return None; }
+        self.empty_seen = items.is_empty();
+        if self.last.as_ref() == Some(&items) { return None; }
+        self.last = Some(items.clone());
+        Some(items)
+    }
+}
+/// No rig/version is carried in protocol 11 Look. After observing a model
+/// transition, don't dress the replacement with a snapshot from its predecessor.
+#[derive(Debug, Default)]
+pub struct LookEpoch { model: Option<u64>, after: Option<Instant> }
+
+impl LookEpoch {
+    pub fn allows(&mut self, model: u64, state_arrived: Instant, received: Option<Instant>) -> bool {
+        if self.model.replace(model).is_some_and(|old| old != model) { self.after = Some(state_arrived); }
+        self.after.is_none_or(|cutoff| received.is_some_and(|at| at >= cutoff))
+    }
 }
 
 /// Our player's clothes, to send when they change.
-static SENT: Mutex<(Option<Instant>, Option<Vec<u32>>)> = Mutex::new((None, None));
+static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, model: None, empty_seen: false }));
 
-/// A new connection: the server knows nothing of our clothes.
 pub fn reset() {
-    *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, None);
+    *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, Capture::default());
 }
 
-/// Our player's clothes if they are to be sent now. The first of a
-/// connection is sent even when empty: it asks the server for the others'.
 pub fn changed(m: &Mod) -> Option<Vec<u32>> {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    if sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
-        return None;
-    }
+    if sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) { return None; }
     sent.0 = Some(Instant::now());
-    let now = worn(m, game::player_ped(m)?);
-    (sent.1.as_ref() != Some(&now)).then(|| {
-        crate::stats::event(format!("ev=outfit_read items={} build_ok={}", now.len(), u8::from(base().is_some())));
-        sent.1 = Some(now.clone());
-        now
-    })
+    let ped = game::player_ped(m)?;
+    if !sent.1.model_ready(crate::world::model_of(m, ped)?) { return None; }
+    let items = sent.1.observe(worn(m, ped))?;
+    crate::stats::event(format!("ev=outfit_read items={} build_ok=1", items.len()));
+    Some(items)
 }
 
 /// `mod sixm outfit`.
@@ -245,5 +304,50 @@ pub fn report(m: &Mod) -> String {
         return "clothes are not synced on this build of the game".into();
     }
     let list = |items: Vec<u32>| items.iter().map(|i| format!("{i:08x}")).collect::<Vec<_>>().join(" ");
-    game::player_ped(m).map_or("no player".into(), |p| format!("you wear: {}", list(worn(m, p))))
+    game::player_ped(m).map_or("no player".into(), |p| match worn(m, p) {
+        Some(items) => format!("you wear: {}", list(items)),
+        None => "wardrobe unavailable; preserving last known outfit".into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unreadable_or_one_empty_sample_never_replaces_known_clothing() {
+        let mut c = Capture::default();
+        assert_eq!(c.observe(Some(vec![5, 8])), Some(vec![5, 8]));
+        assert_eq!(c.observe(Some(vec![])), None);
+        assert_eq!(c.observe(None), None);
+        assert_eq!(c.observe(Some(vec![])), None);
+        assert_eq!(c.observe(Some(vec![5, 8])), None);
+        assert_eq!(c.observe(Some(vec![])), None);
+        assert_eq!(c.observe(Some(vec![])), Some(vec![]));
+        assert_eq!(c.observe(Some(vec![])), None);
+    }
+    #[test]
+    fn model_change_requires_fresh_look_and_resends_even_identical_clothing() {
+        let now = Instant::now();
+        let later = now + AGAIN;
+        let mut epoch = LookEpoch::default();
+        assert!(epoch.allows(1, now, Some(now)));
+        assert!(!epoch.allows(2, later, Some(now)));
+        assert!(!epoch.allows(2, later, None));
+        assert!(epoch.allows(2, later, Some(later)));
+        let mut c = Capture::default();
+        assert!(c.model_ready(1));
+        assert!(c.observe(Some(vec![7])).is_some());
+        assert!(!c.model_ready(2));
+        assert!(c.model_ready(2));
+        assert_eq!(c.observe(Some(vec![7])), Some(vec![7]));
+    }
+    #[test]
+    fn new_ped_waits_even_when_nonempty_outfit_arrived_early() {
+        let now = Instant::now();
+        let ready = now + Duration::from_secs(1);
+        assert!(!check_due(now, Some(ready), false, None));
+        assert!(check_due(ready, Some(ready), false, None));
+        assert!(!check_due(ready, Some(ready), true, Some(ready)));
+        assert!(check_due(ready + AGAIN, Some(ready), true, Some(ready)));
+    }
 }

@@ -235,7 +235,12 @@ pub struct NetObject {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
     /// First thing sent: who this is (name, public key hex) and the version.
-    Hello { name: String, key: String, version: u32 },
+    Hello {
+        name: String, key: String, version: u32,
+        /// Older protocol-11 games omit this; the oldest cannot decode Look.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outfits: Option<bool>,
+    },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },
     /// Asks the server to pass a ping to player `to`.

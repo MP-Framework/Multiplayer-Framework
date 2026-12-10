@@ -636,6 +636,65 @@ mod tests {
     }
 
     #[test]
+    fn outfit_legacy_hello_never_gets_unsolicited_look_and_can_opt_in_by_publishing() {
+        let old = r#"{"t":"hello","name":"old","key":"key","version":11}"#;
+        assert!(matches!(serde_json::from_str::<proto::ClientMsg>(old).unwrap(), proto::ClientMsg::Hello { outfits: None, .. }));
+        let (_rt,server,addr)=serve();
+        let a=Client::connect(&addr,"Alice",Identity::generate().unwrap()).unwrap();
+        let b=Client::connect_with_capabilities(&addr,"Bob",Identity::generate().unwrap(),None,None).unwrap();
+        let ia=wait_for(&a,|v|v.players.len()==1).id.unwrap();
+        let ib=wait_for(&b,|v|v.players.len()==1).id.unwrap();
+        a.look(vec![7]);
+        a.command("test-barrier"); assert!(event(&a,|e|matches!(e,Event::Notice(_))).is_some());
+        let c=Client::connect_with_capabilities(&addr,"Cara",Identity::generate().unwrap(),None,None).unwrap();
+        let ic=wait_for(&c,|v|v.players.len()==2).id.unwrap();
+        assert!(server.handle().set_zone(ic,1)); assert!(server.handle().set_zone(ic,0));
+        for client in [&b,&c] {
+            client.command("test-barrier"); assert!(event(client,|e|matches!(e,Event::Notice(_))).is_some());
+            assert!(client.view().looks.is_empty());
+        }
+        b.look(vec![42]);
+        assert_eq!(wait_for(&b,|v|v.looks.contains_key(&ia)).looks[&ia],vec![7]);
+        assert_eq!(wait_for(&a,|v|v.looks.contains_key(&ib)).looks[&ib],vec![42]);
+        assert!(c.view().looks.is_empty());
+    }
+
+    #[test]
+    fn outfits_reach_silent_clients_on_update_late_join_and_zone_return() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "Alice", Identity::generate().unwrap()).unwrap();
+        let ident = Identity::generate().unwrap();
+        let b = Client::connect(&addr, "Bob", Identity::from_pkcs8(&id_bytes(&ident)).unwrap()).unwrap();
+        let ia = wait_for(&a, |v|v.players.len()==1).id.unwrap();
+        let ib = wait_for(&b, |v|v.players.len()==1).id.unwrap();
+        let expect_look = |client:&Client, who:u32, items:&[u32]| {
+            let view = wait_for(client, |v|v.looks.get(&who).map(Vec::as_slice)==Some(items));
+            assert_eq!(view.looks.get(&who).map(Vec::as_slice),Some(items));
+        };
+        a.look(vec![11,22]); // Bob never sends his outfit.
+        expect_look(&b,ia,&[11,22]);
+        let c=Client::connect(&addr,"Cara",Identity::generate().unwrap()).unwrap();
+        expect_look(&c,ia,&[11,22]); // new client: no upload, cached look
+        assert!(server.handle().set_zone(ib,5));
+        let v=wait_for(&b,|v| !v.players.contains_key(&ia));
+        assert!(!v.looks.contains_key(&ia));
+        a.look(vec![33]); expect_look(&c,ia,&[33]);
+        assert!(!b.view().looks.contains_key(&ia));
+        b.look(vec![44]); // invisible to other zone until re-entry
+        // Both messages on Bob's reliable stream: a command response is a barrier.
+        b.command("outfit_test_barrier");
+        assert!(event(&b,|e|matches!(e, Event::Notice(_))).is_some());
+        assert!(!a.view().looks.contains_key(&ib));
+        assert!(server.handle().set_zone(ib,0));
+        expect_look(&b,ia,&[33]); expect_look(&a,ib,&[44]);
+        // Replacing the same identity starts a new session: stale clothes clear.
+        let replacement=Client::connect(&addr,"Bob",ident).unwrap();
+        expect_look(&replacement,ia,&[33]);
+        assert!(!wait_for(&a,|v| !v.looks.contains_key(&ib)).looks.contains_key(&ib));
+        a.look(vec![55]); expect_look(&replacement,ia,&[55]);
+    }
+
+    #[test]
     fn people_left_behind_go_to_whoever_is_by_them() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

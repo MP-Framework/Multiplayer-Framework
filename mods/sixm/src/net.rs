@@ -369,15 +369,19 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
         // Our own clothes, read every few seconds: the copy is dressed in them,
         // to see the dressing work (`ev=outfit_dressed`) without a second player.
         {
-            static WORN: Mutex<(Option<Instant>, Vec<u32>)> = Mutex::new((None, Vec::new()));
+            static WORN: Mutex<(Option<Instant>, Option<Vec<u32>>)> = Mutex::new((None, None));
             let mut w = WORN.lock().unwrap_or_else(|e| e.into_inner());
             if w.0.is_none_or(|at| at.elapsed() > Duration::from_secs(3))
                 && let Some(me) = game::player_ped(m)
             {
-                *w = (Some(Instant::now()), crate::outfit::worn(m, me));
+                w.0 = Some(Instant::now());
+                if let Some(items) = crate::outfit::worn(m, me) { w.1 = Some(items); }
             }
             let fake = FAKE_LOOK.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            view.looks.insert(99, fake.unwrap_or_else(|| w.1.clone()));
+            if let Some(items) = fake.or_else(|| w.1.clone()) {
+                view.looks.insert(99, items);
+                view.look_received.insert(99, now);
+            }
         }
     }
     view

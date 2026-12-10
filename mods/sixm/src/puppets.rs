@@ -329,7 +329,8 @@ struct Puppet {
     /// The car it is getting into by the door, and since when.
     boarding: Option<(Guid, Instant)>,
     /// What its player wears, and what it was dressed in.
-    look: Vec<u32>,
+    look: Option<Vec<u32>>,
+    look_epoch: crate::outfit::LookEpoch,
     dressed: crate::outfit::Dressed,
     vehicle: Slot,
     /// When the last go-to was given, at what pace, along what heading.
@@ -444,7 +445,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, ped_missing_since: None, look: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -605,20 +606,26 @@ pub fn set_on(m: &Mod, on: bool) {
 
 /// Forget streamed puppets now; never bypass the retirement grace on a teleport, toggle or disconnect.
 pub fn purge_streamed(m: &Mod) {
-    let all: Vec<Puppet> = {
+    let (players, objects) = {
         let mut p = puppets();
-        let mut all: Vec<Puppet> = std::mem::take(&mut p.by_player).into_values().collect();
-        all.extend(std::mem::take(&mut p.by_object).into_values());
-        all
+        (std::mem::take(&mut p.by_player), std::mem::take(&mut p.by_object))
     };
-    for p in all {
-        remove(m, &p);
-    }
+    for p in players.into_values() { remove_player(m, &p); }
+    for p in objects.into_values() { remove_object(m, &p); }
 }
 
-fn remove(m: &Mod, p: &Puppet) {
-    if let Some(g) = p.ped.guid() {
-        retire(m, g);
+fn remove_object(m: &Mod, p: &Puppet) {
+    if let Some(g) = p.ped.guid() { retire(m, g); }
+    if let Some(g) = p.vehicle.guid() { retire_car(m, g); }
+}
+
+fn remove_player(m: &Mod, p: &Puppet) {
+    // Stream-out/disconnect can happen before the next identity check in step().
+    if let Slot::Have { guid, model } = p.ped
+        && world::existence(m, guid) == Some(true)
+        && ped_identity::bound(model, model, world::model_of(m, guid), game::player_ped(m) == Some(guid)) == ped_identity::Bound::Keep
+    {
+        retire(m, guid);
     }
     if let Some(g) = p.vehicle.guid() {
         retire_car(m, g);
@@ -916,7 +923,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         ids.iter().filter_map(|id| p.by_player.remove(id)).collect()
     };
     for p in &gone {
-        remove(m, p);
+        remove_player(m, p);
     }
     let here = game::player_ped(m).and_then(|me| game::coords(m, me));
     let unbound=crate::objects::unbound_cars(view);
@@ -938,7 +945,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
                 let old = puppets().by_player.remove(id);
                 if let Some(p) = old {
                     m.log(&format!("puppet: #{id} {}, taken away until they are", if far { "far off" } else { "not heard from" }));
-                    remove(m, &p);
+                    remove_player(m, &p);
                 }
                 continue;
             }
@@ -974,7 +981,11 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             puppets().by_player.insert(*id,p);
             continue;
         };
-        p.look = view.looks.get(id).cloned().unwrap_or_default();
+        let arriving = history.iter().rev().take_while(|(st, _)| st.model == model)
+            .last().map_or(now, |(_, at)| *at);
+        p.look = if p.look_epoch.allows(model, arriving, view.look_received.get(id).copied()) {
+            view.looks.get(id).cloned()
+        } else { None };
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared);
         if let Some(i) = p.impact.take() {
@@ -1018,7 +1029,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         ids.iter().filter_map(|id| p.by_object.remove(id)).collect()
     };
     for p in &gone {
-        remove(m, p);
+        remove_object(m, p);
     }
     let now = Instant::now();
     for (id, o) in &view.objects {
@@ -1328,20 +1339,20 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             PlayerPedPresence::Gone => {
                 p.ped = Slot::None;
             }
-            PlayerPedPresence::Present if had != model => match world::model_of(m, guid) {
-                Some(actual) => {
-                    if actual == had {
-                        retire(m, guid);
-                    }
-                    // If the handle now belongs to a different entity, forget without mutating it.
-                    p.ped = Slot::None;
-                }
-                None => {
+            PlayerPedPresence::Present => match ped_identity::bound(
+                had, model, world::model_of(m, guid), game::player_ped(m) == Some(guid),
+            ) {
+                ped_identity::Bound::Keep => {}
+                ped_identity::Bound::Wait => {
                     p.doing = "waiting to verify player ped model";
                     return;
                 }
+                ped_identity::Bound::Forget => { p.ped = Slot::None; }
+                ped_identity::Bound::Retire => {
+                    retire(m, guid);
+                    p.ped = Slot::None;
+                }
             },
-            PlayerPedPresence::Present => {}
         }
     } else {
         p.ped_missing_since = None;
@@ -1356,8 +1367,8 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.doing = "bare";
         return;
     }
-    if !p.look.is_empty() {
-        crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, &p.look));
+    if let Some(items) = p.look.as_deref() {
+        crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, items));
     }
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
@@ -2063,7 +2074,7 @@ pub fn flight(m: &Mod, view: &View, me: Option<Vector3>) -> Vec<String> {
                 q.error,
                 u8::from(in_car),
                 u8::from(q.riding.is_some()),
-                q.look.len(),
+                q.look.as_ref().map_or(0, Vec::len),
                 q.dressed.count(),
                 q.snaps,
                 q.held
