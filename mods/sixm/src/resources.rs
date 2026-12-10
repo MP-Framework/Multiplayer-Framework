@@ -68,6 +68,7 @@ struct Shared {
     out: Vec<Out>,
     view: Option<View>,
     me: Option<(u32, String)>,
+    player_blips: bool,
 }
 
 enum Out {
@@ -95,6 +96,7 @@ struct Runtime {
     capturing: bool,
     texting: bool,
     engine_gate: Option<bool>,
+    player_blips: crate::playerblips::PlayerBlips,
     /// Frames the keys have waited to go back to the game for a key to be up.
     releasing: crate::focus_release::Release,
 }
@@ -225,6 +227,11 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
         }
         rt.flush(m, client);
+        {
+            let s = rt.shared.borrow();
+            let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
+            rt.player_blips.tick(m, enabled, s.view.as_ref());
+        }
         // A script may have opened its panel while handling this tick's input.
         // Acquire immediately rather than exposing the opening press for a frame.
         if !rt.capturing && rt.capture_requested() {
@@ -461,6 +468,10 @@ impl Runtime {
         if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
             crate::nui::unmount(name);
         }
+        if name == crate::playerblips::RESOURCE {
+            s.player_blips = false;
+            self.player_blips.clear(m);
+        }
         s.capture.remove(name);
         s.text.remove(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
@@ -672,6 +683,15 @@ impl Runtime {
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
         let name = b.name.clone();
+        if name == crate::playerblips::RESOURCE {
+            let shared = self.shared.clone();
+            let supported = crate::playerblips::supported(m);
+            vm.function("playerblips", "enable", move |_, enabled: bool| {
+                if !supported { return Ok(false); }
+                shared.borrow_mut().player_blips = enabled;
+                Ok(true)
+            })?;
+        }
         let shared = self.shared.clone();
         vm.function("net", "emit", move |lua, (event, args): (String, Variadic<Value>)| {
             shared.borrow_mut().out.push(Out::Emit(event, to_json(lua, args)?));

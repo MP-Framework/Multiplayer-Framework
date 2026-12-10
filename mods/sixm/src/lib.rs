@@ -61,6 +61,7 @@ mod update;
 mod spawn_trace;
 mod world;
 mod nameplates;
+mod playerblips;
 mod unload_release;
 
 #[unsafe(no_mangle)]
