@@ -382,6 +382,7 @@ struct Puppet {
     steering: Option<(f32, Instant, f32)>,
     /// Its player's clock against ours, steadied (see [`steady`]).
     clock: Option<f64>,
+    motion_lead: Option<(Instant, Duration)>,
     /// How much its car shakes: its velocity last tick, and the changes in it
     /// since the last report, flat and vertical (sum, sum, count).
     shake: (Option<Vector3>, f32, f32, u32),
@@ -419,6 +420,7 @@ struct Puppet {
     /// Ticks in a row the car sat lower than its driver's with no climb: forced up after two.
     force_z: u8,
     vehicle_tick: Option<(Guid, Instant)>,
+    cabin_bias: (f32, f32),
     /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
     last_at: Option<Vector3>,
     /// When the car's place last read differently.
@@ -511,7 +513,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -563,7 +565,9 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, history: &VecDeque<(PlayerState, In
     let now = Instant::now();
     let history = one_sender(history);
     let trim = steady(&mut kept.0.clock, &history, now);
-    let s = sample_at(&history, now, lead(rtt, true), trim)?;
+    let compensation = steady_lead(&mut kept.0.motion_lead, motion_lead(rtt, true, &history), now);
+    let s = sample_at(&history, now, compensation, trim)?;
+    kept.0.last_rtt_ms = rtt.map_or(-1.0, |d| d.as_secs_f32() * 1000.0);
     steer_vehicle(m, &mut kept.0, veh, &s);
     Some(kept.0.doing)
 }
@@ -834,6 +838,43 @@ fn lead(rtt: Option<Duration>, driving: bool) -> Duration {
     if driving { one_way } else { one_way / 2 }
 }
 
+/// Bound prediction at high RTT; back off when packets arrive unevenly.
+fn motion_lead(rtt: Option<Duration>, driving: bool, history: &VecDeque<(PlayerState, Instant)>) -> Duration {
+    let requested = lead(rtt, driving);
+    if history.len() < 5 {
+        return requested.min(Duration::from_millis(if driving { 110 } else { 80 }));
+    }
+    let (reference, first) = history[0];
+    let mut offsets: Vec<_> = history.iter().map(|(s, at)| {
+        let arrival = at.checked_duration_since(first).map_or_else(
+            || -first.duration_since(*at).as_secs_f64(), |d| d.as_secs_f64()
+        );
+        arrival - (i64::from(s.time) - i64::from(reference.time)) as f64 / 1000.0
+    }).collect();
+    offsets.sort_by(f64::total_cmp);
+    let spread_ms = (offsets[offsets.len() * 3 / 4] - offsets[offsets.len() / 4]) * 1000.0;
+    let cap_ms = if driving { 185.0 } else { 110.0 };
+    requested.min(Duration::from_millis((cap_ms - spread_ms * 1.5).max(35.0) as u64))
+}
+
+// Don't move the playback clock by the size of a sudden jitter estimate.
+fn steady_lead(kept: &mut Option<(Instant, Duration)>, desired: Duration, now: Instant) -> Duration {
+    let next = match *kept {
+        Some((at, old)) => {
+            let step = now.saturating_duration_since(at).min(Duration::from_millis(50)) / 4;
+            desired.clamp(old.saturating_sub(step), old + step)
+        }
+        None => desired,
+    };
+    *kept = Some((now, next));
+    next
+}
+
+fn same_motion(a: &PlayerState, b: &PlayerState) -> bool {
+    a.model == b.model && a.vehicle == b.vehicle
+        && (a.vehicle == 0 || (a.seat == b.seat && (a.flags ^ b.flags) & flags::DRIVER == 0))
+}
+
 /// The state `player` should show now: [`DELAY`] behind the newest on its
 /// clock, less `lead` for what the network held it back.
 pub fn sample(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration) -> Option<PlayerState> {
@@ -906,6 +947,14 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
             (a, b, if span > 0.0 { 1.0 + past / span } else { 1.0 })
         }
     };
+    // Discrete changes must not blend a ped into a different vehicle or seat.
+    if !same_motion(a, b) {
+        let mut s = if t < time(b) { *a } else { *b };
+        if t > time(b) && s.vehicle != 0 {
+            predict_vehicle(&mut s, history, t - time(b));
+        }
+        return Some(s);
+    }
     let k = k as f32;
     let lerp = |x: f32, y: f32| x + (y - x) * k;
     let mut s = if k < 0.5 { *a } else { *b };
@@ -953,7 +1002,8 @@ fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: 
     let along = |s: &PlayerState| s.velocity[1].atan2(s.velocity[0]);
     let (speed, start) = (level(n), along(n));
     let mut turn = 0.0;
-    let older = history.iter().rev().find(|(o, _)| f64::from(n.time.saturating_sub(o.time)) / 1000.0 >= TREND);
+    let older = history.iter().rev().take_while(|(o, _)| same_motion(o, n))
+        .find(|(o, _)| f64::from(n.time.saturating_sub(o.time)) / 1000.0 >= TREND);
     if let Some((o, _)) = older.filter(|(o, _)| o.vehicle == n.vehicle) {
         let dt = n.time.saturating_sub(o.time) as f32 / 1000.0;
         // Hardly moving, the velocity's direction means nothing.
@@ -1029,7 +1079,11 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         }
         let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
         let trim = puppets().by_player.get_mut(id).map_or(0.0, |p| steady(&mut p.clock, history, now));
-        let Some(s) = sample_at(history, now, lead(view.player_rtt.get(id).copied(), driving), trim) else { continue };
+        let rtt = view.player_rtt.get(id).copied();
+        let desired = motion_lead(rtt, driving, history);
+        let compensation = puppets().by_player.get_mut(id)
+            .map_or(desired, |p| steady_lead(&mut p.motion_lead, desired, now));
+        let Some(s) = sample_at(history, now, compensation, trim) else { continue };
         // Other puppets' vehicles: a passenger's puppet rides in its driver's.
         let mut hosts: Vec<Host> = puppets()
             .by_player
@@ -1051,9 +1105,8 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
         p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
             && owner_walking(newest);
-        let rtt = view.player_rtt.get(id).copied();
-        p.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32() * 1000.0);
-        p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
+        p.last_rtt_ms = rtt.map_or(-1.0, |r| r.as_secs_f32() * 1000.0);
+        p.window.frame(*id, history, now, DELAY.saturating_sub(compensation), rtt);
         let known=match p.ped { Slot::Have {model,..}|Slot::Asked {model,..} => Some(model), _=>None };
         let Some(model)=ped_identity::avatar(s.model,known,|m0|world::model_valid(m,m0)) else {
             p.doing="waiting for remote ped model";
@@ -2162,11 +2215,24 @@ fn vehicle_turn(turn: f32, dt: f32) -> f32 {
     let dt = dt.clamp(0.0, 0.10);
     (turn * (1.0 - (-8.0 * dt).exp())).clamp(-155.0 * dt, 155.0 * dt)
 }
-fn vehicle_snap_range(speed: f32, occupied: bool) -> f32 {
-    SNAP_IN_VEHICLE + SNAP_PER_SPEED * speed + if occupied { 18.0 } else { 0.0 }
+fn vehicle_snap_range(speed: f32) -> f32 {
+    SNAP_IN_VEHICLE + SNAP_PER_SPEED * speed
+}
+
+fn cabin_correction(previous: (f32, f32), desired: (f32, f32), dt: f32) -> (f32, f32) {
+    let (dx, dy) = (desired.0 - previous.0, desired.1 - previous.1);
+    let f = (7.0 * dt.clamp(0.0, 0.10) / dx.hypot(dy).max(0.001)).min(1.0);
+    (previous.0 + dx * f, previous.1 + dy * f)
 }
 
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
+    let occupied = occupied_by_us(m);
+    let local_rider = occupied == Some(Some(veh));
+    if local_rider && game::player_ped(m).is_some_and(|me| world::seat_occupant(m, veh, -1) == Some(Some(me))) {
+        p.doing = "holding for local driver authority";
+        return;
+    }
+    let protect = local_rider || occupied.is_none();
     crate::damage::follow(m, veh, s);
     for door in 0..world::DOORS {
         if (p.doors ^ s.doors) & 1 << door != 0 {
@@ -2188,8 +2254,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     let error = at.distance(target);
     p.note(error);
     let now = Instant::now();
-    let dt = p.vehicle_tick.replace((veh, now)).filter(|(g, _)| *g == veh)
-        .map_or(1.0 / 30.0, |(_, t)| now.saturating_duration_since(t).as_secs_f32());
+    let prior = p.vehicle_tick.replace((veh, now)).filter(|(g, _)| *g == veh);
+    if prior.is_none() || !protect { p.cabin_bias = (0.0, 0.0); }
+    let dt = prior.map_or(1.0 / 30.0, |(_, t)| now.saturating_duration_since(t).as_secs_f32());
     let driver = p.ped.guid();
     // The game moves a car 30 times a second and our ticks come at the frame
     // rate: every other read shows the same place. Only a read that changed is
@@ -2242,23 +2309,25 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     // place carried on over a long delay is a little above or below the road.
     let climb = 2.5 + 0.2 * s.velocity[0].hypot(s.velocity[1]);
     let grounded = (target.z - at.z).abs() < 2.0 && s.velocity[2].abs() < climb;
-    let (cx, cy) = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
+    let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
+    let (cx, cy) = if protect {
+        p.cabin_bias = cabin_correction(p.cabin_bias, correction, dt);
+        p.cabin_bias
+    } else { correction };
     let v = Vector3::new(
         s.velocity[0] + cx,
         s.velocity[1] + cy,
-        if grounded { moving.z } else { s.velocity[2] + ((target.z - at.z) * gain).clamp(-3.0, 3.0) },
+        if grounded || protect { moving.z } else { s.velocity[2] + ((target.z - at.z) * gain).clamp(-3.0, 3.0) },
     );
     let sunk = target.z - at.z;
     let repair_z = sunk > 0.4 && sunk < 10.0 && s.velocity[2].abs() < 0.01;
     // Do not warp an occupied cabin for an ordinary bump or short physics stall.
     // Unknown occupancy also gets conservative treatment on the recovery path.
-    let recovery = repair_z || stuck || error > vehicle_snap_range(s.speed, false);
-    let occupied = recovery && occupied_by_us(m).is_none_or(|g| g == Some(veh));
-    let snap_at = vehicle_snap_range(s.speed, occupied);
+    let snap_at = vehicle_snap_range(s.speed);
     // A car that sits lower than its driver's with no climb in it is sunk into
     // the road: put up to the driver's height, after two ticks in a row so that
     // a bump does not do it.
-    if repair_z && !occupied {
+    if repair_z && !protect {
         p.force_z += 1;
         if p.force_z > 2 {
             world::set_coords(m, veh, Vector3::new(at.x, at.y, target.z));
@@ -2267,9 +2336,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     } else {
         p.force_z = 0;
     }
-    let why = if someone_ahead(m, v, at, driver) {
+    let why = if !protect && someone_ahead(m, v, at, driver) {
         Some("stopped for someone ahead")
-    } else if error > snap_at && someone_at(m, target, 3.0, driver) {
+    } else if !protect && error > snap_at && someone_at(m, target, 3.0, driver) {
         Some("waiting: someone where it should be")
     } else {
         None
@@ -2283,7 +2352,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = why;
         return;
     }
-    if error > snap_at {
+    if !protect && error > snap_at {
         p.snaps += 1;
         p.window.snapped();
         crate::stats::event(format!(
@@ -2298,7 +2367,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         p.doing = "vehicle put in place";
         return;
     }
-    if !occupied && stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+    if !protect && stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
         p.freed_at = Some(Instant::now());
         p.still_since = None;
         crate::stats::event(format!(
@@ -2342,7 +2411,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     // sender's (a jump, a roll-over): the whole rotation is put then.
     let wrap = |d: f32| ((d + 540.0) % 360.0) - 180.0;
     match world::rotation(m, veh) {
-        Some(r) if wrap(s.pitch - r.x).abs() > 15.0 || wrap(s.roll - r.y).abs() > 15.0 => {
+        Some(r) if !protect && (wrap(s.pitch - r.x).abs() > 15.0 || wrap(s.roll - r.y).abs() > 15.0) => {
             world::set_rotation(m, veh, Vector3::new(
                 r.x + vehicle_turn(wrap(s.pitch - r.x), dt),
                 r.y + vehicle_turn(wrap(s.roll - r.y), dt),
@@ -2357,7 +2426,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
                 if turn.abs() > if parked { 2.0 } else if moving_fast { HEADING_DEAD_BAND } else { 0.4 } {
                     // Turned with its pitch and roll kept, so it stays as it
                     // lies on the road.
-                    let next = (h + vehicle_turn(turn, dt) + 360.0) % 360.0;
+                    let yaw = vehicle_turn(turn, dt);
+                    let cap = 40.0 * dt.clamp(0.0, 0.10);
+                    let delta = if protect { yaw.clamp(-cap, cap) } else { yaw };
+                    let next = (h + delta + 360.0) % 360.0;
                     match world::rotation(m, veh) {
                         Some(r) => world::set_rotation(m, veh, Vector3::new(r.x, r.y, next)),
                         None => {
@@ -2642,11 +2714,58 @@ mod tests {
     }
 
     #[test]
+    fn cabin_bias_does_not_jump_when_correction_reverses() {
+        let before = (5.0_f32, 0.0_f32);
+        let after = cabin_correction(before, (-5.0, 4.0), 1.0 / 60.0);
+        assert!((after.0 - before.0).hypot(after.1 - before.1) <= 7.0 / 60.0 + 0.001);
+        assert!(after.0 > 4.8 && after.1 > 0.0);
+    }
+
+    #[test]
+    fn jitter_budget_caps_high_ping_without_delaying_stable_low_ping() {
+        let now = Instant::now();
+        let mut timing = None;
+        assert_eq!(steady_lead(&mut timing, Duration::from_millis(180), now), Duration::from_millis(180));
+        assert_eq!(steady_lead(&mut timing, Duration::from_millis(40), now + Duration::from_millis(16)), Duration::from_millis(176));
+        let base = Instant::now();
+        let history = |jitter: u64| -> VecDeque<_> {
+            (0..12).map(|i| {
+                let time = i * 50;
+                let delay = 300 + u64::from(time) + if i % 2 == 0 { jitter } else { 0 };
+                (PlayerState { time, ..PlayerState::default() }, base + Duration::from_millis(delay))
+            }).collect()
+        };
+        let high = Some(Duration::from_millis(620));
+        let low = Some(Duration::from_millis(40));
+        assert_eq!(motion_lead(low, true, &history(0)), Duration::from_millis(20));
+        assert_eq!(motion_lead(high, true, &history(0)), Duration::from_millis(185));
+        assert!(motion_lead(high, true, &history(70)) <= Duration::from_millis(81));
+        assert!(motion_lead(high, false, &history(70)) <= Duration::from_millis(40));
+    }
+
+    #[test]
+    fn interpolation_holds_ped_vehicle_and_seat_discontinuities() {
+        let t = Instant::now();
+        let a = PlayerState { time: 100, pos: [1.0, 0.0, 2.0], model: 9, ..PlayerState::default() };
+        let old_car = PlayerState { vehicle: 88, seat: 0, ..a };
+        let car = PlayerState { time: 150, pos: [40.0, 0.0, 6.0], model: 9, vehicle: 88, seat: -1,
+            flags: flags::DRIVER | flags::IN_VEHICLE, ..PlayerState::default() };
+        let now = t + Duration::from_millis(50);
+        for first in [a, old_car] {
+            let samples = VecDeque::from([(first, t), (car, now)]);
+            let between = sample_at(&samples, now, Duration::from_millis(75), 0.0).unwrap();
+            assert_eq!((between.pos, between.vehicle, between.seat), (first.pos, first.vehicle, first.seat));
+            let after = sample_at(&samples, now, Duration::from_millis(101), 0.0).unwrap();
+            assert_eq!((after.pos, after.vehicle, after.seat), (car.pos, car.vehicle, car.seat));
+        }
+    }
+
+    #[test]
     fn vehicle_motion_correction_is_bounded_and_points_at_target() {
         let (x, y) = vehicle_correction(6.0, 8.0, 2.0, 10.0);
         assert!((x.hypot(y) - 4.5).abs() < 0.001 && (x / y - 0.75).abs() < 0.001);
         assert_eq!(vehicle_correction(0.5, -0.5, 2.0, 25.0), (1.0, -1.0));
-        assert!(vehicle_snap_range(20.0, true) > vehicle_snap_range(20.0, false));
+        assert!(vehicle_snap_range(20.0) > vehicle_snap_range(0.0));
     }
 
     #[test]
