@@ -127,6 +127,7 @@ window.addEventListener('message', async ({data}) => {
     let end = Instant::now() + Duration::from_secs(35);
     let mut ready = false;
     let mut echo = false;
+    let mut chat_live = false;
     while Instant::now() < end {
         fixture.pump();
         while let Ok(event) = rx.try_recv() {
@@ -134,6 +135,26 @@ window.addEventListener('message', async ({data}) => {
                 event["op"], "error",
                 "WebView initialization failed: {event}"
             );
+            if chat_live && event["name"] == "chat" {
+                match (event["op"].as_str(), event["route"].as_str()) {
+                    (Some("ready"), _) => {
+                        for data in [
+                            json!({"type":"sixm-server-chat","open":true,"initial":"typed draft",
+                                "lines":[],"history":[],"commands":[]}),
+                            json!({"type":"chat-test-key","key":"Enter"}),
+                        ] {
+                            wire::write_frame(&mut input, &json!({"op":"msg","name":"chat","data":data}), wire::MAX_FRAME).unwrap();
+                        }
+                    }
+                    (Some("call"), Some("server-chat")) => {
+                        assert_eq!(event["data"]["action"], "send");
+                        assert_eq!(event["data"]["text"], "typed draft");
+                        return;
+                    }
+                    _ => panic!("unexpected chat IPC event: {event}"),
+                }
+                continue;
+            }
             assert_eq!(event["name"], "nui_demo");
             assert_eq!(event["gen"], 42);
             match (event["op"].as_str(), event["route"].as_str()) {
@@ -158,7 +179,24 @@ window.addEventListener('message', async ({data}) => {
                 (Some("call"), Some("roundtrip")) => {
                     assert!(ready && echo, "must finish handshake before echo");
                     assert_eq!(event["data"]["ok"], true);
-                    return;
+                    chat_live = true;
+                    let html = include_str!("../../../apps/sixm-server/resources/chat/ui/index.html");
+                    let script = concat!(include_str!("../../../apps/sixm-server/resources/chat/ui/chat.js"), r#"
+window.addEventListener('message', ({data}) => {
+    if(data?.type === 'chat-test-key'){
+        document.getElementById('line').dispatchEvent(new KeyboardEvent('keydown',{
+            key:'Enter',bubbles:true,cancelable:true
+        }));
+    }
+});
+"#);
+                    let css = include_str!("../../../apps/sixm-server/resources/chat/ui/chat.css");
+                    let theme = include_str!("../../../apps/sixm-server/resources/chat/ui/menu.css");
+                    wire::write_frame(&mut input, &json!({
+                        "op":"mount","hidden":true,"name":"chat","gen":43,"entry":"ui/index.html",
+                        "files":{"ui/index.html":STANDARD.encode(html),"ui/chat.js":STANDARD.encode(script),
+                            "ui/chat.css":STANDARD.encode(css),"ui/menu.css":STANDARD.encode(theme)},
+                    }), wire::MAX_FRAME).unwrap();
                 }
                 _ => panic!("unexpected IPC event: {event}"),
             }
@@ -168,5 +206,5 @@ window.addEventListener('message', async ({data}) => {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("Browser round trip timed out (ready={ready}, echo={echo})");
+    panic!("Browser round trip timed out (ready={ready}, echo={echo}, chat_live={chat_live})");
 }

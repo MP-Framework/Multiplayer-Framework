@@ -3,6 +3,14 @@ const $=id=>document.getElementById(id), frame=$('chat'), log=$('history'), form
 const tones={dim:'#d0bacc',warn:'#ffbd90',text:'#fff1e6',accent:'#ffae96',good:'#8cebd7',value:'#f1e2fb'};
 let state=null,recall=null,draft='',pending=false,epoch=0;
 const toBottom=()=>{log.scrollTop=log.scrollHeight;};
+let composing=false, lastCompositionEnd=-Infinity;
+line.addEventListener('compositionstart',()=>{composing=true;});
+line.addEventListener('compositionend',()=>{composing=false;lastCompositionEnd=performance.now();});
+function sendOnEnter(){
+  if(state?.open&&!composing&&performance.now()-lastCompositionEnd>=160&&!document.querySelector('[role=dialog]')){
+    void action('send');
+  }
+}
 function suggestions(){
   const word=/^\/([^\s]*)$/.exec(line.value);const out=$('suggestions');out.replaceChildren();
   if(!word)return;
@@ -40,12 +48,14 @@ async function action(kind){
   finally{if(own===epoch)pending=false;}
 }
 window.addEventListener('message',({data:d})=>{
+
   if(d?.type!=='sixm-server-chat')return;
   const list=x=>Array.isArray(x)?x:[];
   present({...d,lines:list(d.lines),commands:list(d.commands),history:list(d.history)});
 });
 line.oninput=()=>{recall=null;suggestions();};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
+$('send').onclick=()=>void action('send');
 $('close').onclick=()=>action('close');
 window.addEventListener('keydown',e=>{
   if(!state?.open||e.isComposing||e.keyCode===229)return;
@@ -53,7 +63,7 @@ window.addEventListener('keydown',e=>{
   // so one held Enter cannot fall through to a second submit.
   if(e.key==='Enter'&&e.target===line){
     e.preventDefault();
-    if(!e.repeat)form.requestSubmit();
+    if(!e.repeat)sendOnEnter();
     return;
   }
   if(e.repeat)return;
@@ -73,7 +83,7 @@ window.SixMPad?.bind(form,{
   back:()=>void action('close'),
   handle(control){
     if(control==='accept'){window.SixMPad.openKeyboard(line);return true;}
-    if(control==='secondary'){form.requestSubmit();return true;}
+    if(control==='secondary'){void action('send');return true;}
     if(control==='tertiary'){log.scrollTop-=log.clientHeight*.8;return true;}
     if(control==='up'||control==='down'){
       line.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:control==='up'?'ArrowUp':'ArrowDown'}));
