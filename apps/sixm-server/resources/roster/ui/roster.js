@@ -37,7 +37,7 @@ function accept(data){
       pending=null;model=null;root.hidden=true;list.replaceChildren();window.SixMPad?.dismiss?.(false);return;
     case 'sixm-roster-start':
       if(!Number.isSafeInteger(data.id)||data.id<=newest||!Number.isInteger(data.total)||data.total<1||data.total>MAX)return;
-      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,rows:[]};return;
+      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,closeKey:data.closeKey,rows:[]};return;
     case 'sixm-roster-part':
       if(!pending||data.id!==pending.id||data.first!==pending.rows.length+1||!Array.isArray(data.rows)||pending.rows.length+data.rows.length>pending.total)return;
       for(const r of data.rows){
@@ -64,7 +64,7 @@ async function close(){
 window.addEventListener('message',({data})=>accept(data));
 window.addEventListener('keydown',e=>{
   if(root.hidden||e.isComposing||e.repeat)return;
-  if(e.code==='Backquote'||e.key==='Escape'){e.preventDefault();close();}
+  if((model?.closeKey==null?e.code==='Backquote':e.key.toUpperCase()===model.closeKey)||e.key==='Escape'){e.preventDefault();close();}
 });
 $('close').addEventListener('click',close);
 search.addEventListener('input',()=>{list.scrollTop=0;draw();});
@@ -73,7 +73,7 @@ window.SixMPad?.bind(root,{
   preferred:()=>search,
   handle(action,active){
     if(action==='up'||action==='down'){if(!list.hidden){list.focus();list.scrollBy(0,action==='up'?-43:43);}return true;}
-    if(action==='left'||action==='right'){if(!list.hidden){list.focus();list.scrollBy(0,(action==='left'?-1:1)*list.clientHeight*.9);}return true;}
+    if(action==='left'||action==='right'||action==='page_up'||action==='page_down'){if(!list.hidden){list.focus();list.scrollBy(0,(action==='left'||action==='page_up'?-1:1)*list.clientHeight*.9);}return true;}
     if(action==='secondary'){search.focus();window.SixMPad.openKeyboard(search);return true;}
     if(action==='accept'&&active===list){search.focus();window.SixMPad.openKeyboard(search);return true;}
     return false;

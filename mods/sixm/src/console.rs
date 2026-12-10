@@ -104,10 +104,10 @@ pub fn typed(_m: &Mod, text: &str) {
 /// Once a tick: F8 and the keys, a line to run, drawing.
 pub fn focus(m: &Mod) {
     let mut c = console();
-    if m.key_pressed(keys::of(m, keys::Action::Console)) {
+    if keys::pressed(m,keys::Action::Console) {
             c.open = !c.open;
             c.scroll = 0;
-    } else if c.open && m.key_pressed(vk::ESCAPE) {
+    } else if c.open && (m.key_pressed(vk::ESCAPE) || keys::pressed(m,keys::Action::Back)) {
         c.open = false;
     }
 }
@@ -115,8 +115,8 @@ pub fn focus(m: &Mod) {
 pub fn tick(m: &Mod) {
     let run = {
         let mut c = console();
-        if c.open && !m.key_pressed(keys::of(m, keys::Action::Console)) {
-            if m.key_pressed(vk::UP) && !c.ran.is_empty() {
+        if c.open && !keys::pressed(m,keys::Action::Console) {
+            if keys::pressed(m,keys::Action::Up) && !c.ran.is_empty() {
                 let at = match c.recall {
                     None => {
                         c.draft = c.input.clone();
@@ -127,7 +127,7 @@ pub fn tick(m: &Mod) {
                 c.recall = Some(at);
                 c.input = c.ran[at].chars().collect();
             }
-            if m.key_pressed(vk::DOWN)
+            if keys::pressed(m,keys::Action::Down)
                 && let Some(i) = c.recall
             {
                 if i + 1 < c.ran.len() {
@@ -138,12 +138,15 @@ pub fn tick(m: &Mod) {
                     c.input = std::mem::take(&mut c.draft);
                 }
             }
-            if m.key_pressed(vk::PAGE_UP) {
+            if keys::pressed(m,keys::Action::PageUp) {
                 c.scroll += 5;
             }
-            if m.key_pressed(vk::PAGE_DOWN) {
+            if keys::pressed(m,keys::Action::PageDown) {
                 c.scroll = c.scroll.saturating_sub(5);
             }
+        }
+        if c.open && c.run.is_none() && keys::pressed(m,keys::Action::Accept) {
+            c.run=Some(c.input.drain(..).collect());
         }
         c.run.take()
     };

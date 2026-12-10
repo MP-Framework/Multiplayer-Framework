@@ -623,6 +623,10 @@ impl Runtime {
         let Some(name) = words.next() else { return };
         let args: Vec<String> = words.map(str::to_owned).collect();
         // sixm's own: client scripts cannot move the player.
+        if name.eq_ignore_ascii_case("rebinds") {
+            crate::menu::open_rebinds(m);
+            return;
+        }
         if name.eq_ignore_ascii_case("tp") {
             // Not now: the connection is locked while resources run.
             crate::tp::ask(&args.join(" "));
@@ -716,6 +720,20 @@ impl Runtime {
         })?;
         let mm = m.clone();
         vm.function("input", "has_key", |_, key_name: String| Ok(key(&key_name).is_some()))?;
+        let actions = m.clone();
+        vm.function("input", "action_pressed", move |_, id: String| {
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
+                && crate::keys::resource_pressed(&actions,&id,false))
+        })?;
+        let buttons = m.clone();
+        vm.function("input", "action_pad_pressed", move |_, id: String| {
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
+                && crate::keys::resource_pressed(&buttons,&id,true))
+        })?;
+        let names = m.clone();
+        vm.function("input", "action_key", move |_, id: String| {
+            Ok(crate::keys::resource_key(&names,&id))
+        })?;
         vm.function("input", "overlay_busy", |_, ()| {
             Ok(holding_input() || console::is_open() || crate::menu::is_open()
                 || crate::nui::captures_game_input())

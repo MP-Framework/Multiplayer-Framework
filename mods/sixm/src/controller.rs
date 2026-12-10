@@ -43,7 +43,30 @@ pub fn pressed(m: &Mod, name: &str) -> bool {
     m.pad_pressed(button) && (modifier == 0 || m.pad_down(modifier)) && foreground()
 }
 
-const DIRS: u32 = pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT;
+const NAV_BITS: [u32; 10] = [
+    pad::UP,
+    pad::DOWN,
+    pad::LEFT,
+    pad::RIGHT,
+    pad::A,
+    pad::B,
+    pad::X,
+    pad::Y,
+    0,
+    0,
+];
+const NAV_ACTIONS: [&str; 10] = [
+    "up",
+    "down",
+    "left",
+    "right",
+    "accept",
+    "back",
+    "secondary",
+    "tertiary",
+    "page_up",
+    "page_down",
+];
 
 pub fn stick_bits(p: RawPad, threshold: f32) -> u32 {
     if p.left_x.abs() > p.left_y.abs() && p.left_x.abs() >= threshold {
@@ -63,17 +86,29 @@ pub fn stick_bits(p: RawPad, threshold: f32) -> u32 {
 pub struct Navigation {
     owner: Option<u64>,
     held: u32,
+    raw_previous: u32,
     stick: u32,
     repeat: Option<(u32, Instant)>,
     blocked: u32,
 }
 
 impl Navigation {
+    #[cfg(test)]
     pub fn tick(
         &mut self,
         owner: Option<u64>,
         raw: Option<RawPad>,
         now: Instant,
+    ) -> Option<&'static str> {
+        self.tick_with(owner, raw, now, NAV_BITS)
+    }
+
+    pub fn tick_with(
+        &mut self,
+        owner: Option<u64>,
+        raw: Option<RawPad>,
+        now: Instant,
+        mapping: [u32; 10],
     ) -> Option<&'static str> {
         let Some(raw) = raw.filter(|p| p.connected != 0).filter(|_| owner.is_some()) else {
             *self = Self::default();
@@ -85,58 +120,53 @@ impl Navigation {
         if self.owner != owner {
             self.owner = owner;
             self.held = 0;
+            self.raw_previous = physical;
             self.repeat = None;
             self.blocked = physical;
             return None;
         }
-        // An opening chord or a button held while switching panes must not
-        // also activate a widget. Re-arm it only after release.
         self.blocked &= physical;
-        let mut active = physical & !self.blocked;
-        if raw.buttons & pad::LEFT_SHOULDER != 0 {
-            self.blocked |= physical & (pad::LEFT | pad::RIGHT);
-            active &= !(pad::LEFT | pad::RIGHT);
-        }
-        if raw.buttons & pad::RIGHT_SHOULDER != 0 {
-            self.blocked |= physical & (pad::UP | pad::DOWN);
-            active &= !(pad::UP | pad::DOWN);
-        }
-        let new = active & !self.held;
-        self.held = active;
-        let dir = (active & DIRS).trailing_zeros();
-        let dir = (dir < 32).then(|| 1u32 << dir);
-        let mut step = 0;
-        match dir {
-            Some(d) if new & d != 0 => {
-                self.repeat = Some((d, now + Duration::from_millis(350)));
-                step = d;
-            }
-            Some(d) => {
-                if let Some((last, next)) = self.repeat
-                    && last == d
-                    && now >= next
+        let edges = physical & !self.raw_previous;
+        self.raw_previous = physical;
+        let mut held = 0u32;
+        let mut new = 0u32;
+        for (i, b) in mapping.into_iter().enumerate() {
+            let primary = crate::keys::pad_primary(b);
+            let fixed_stick = i < 4 && stick == NAV_BITS[i];
+            let active = (fixed_stick || crate::keys::pad_matches(raw.buttons, b))
+                && self.blocked & (if fixed_stick { NAV_BITS[i] } else { primary }) == 0;
+            if active {
+                let bit = 1 << i;
+                held |= bit;
+                // Releasing a shoulder while the D-pad is still held cannot
+                // turn the opening chord into a navigation press.
+                if self.held & bit == 0
+                    && (edges & (if fixed_stick { NAV_BITS[i] } else { primary })) != 0
                 {
-                    self.repeat = Some((d, now + Duration::from_millis(105)));
-                    step = d;
+                    new |= bit;
                 }
             }
-            None => self.repeat = None,
         }
-        [
-            (pad::B, "back"),
-            (pad::A, "accept"),
-            (pad::X, "secondary"),
-            (pad::Y, "tertiary"),
-        ]
-        .into_iter()
-        .find_map(|(b, action)| (new & b != 0).then_some(action))
-        .or(match step {
-            pad::UP => Some("up"),
-            pad::DOWN => Some("down"),
-            pad::LEFT => Some("left"),
-            pad::RIGHT => Some("right"),
-            _ => None,
-        })
+        self.held = held;
+        let direction = (held & 0b1111).trailing_zeros();
+        let mut step = None;
+        if direction < 4 {
+            let bit = 1 << direction;
+            if new & bit != 0 {
+                self.repeat = Some((bit, now + Duration::from_millis(350)));
+                step = Some(NAV_ACTIONS[direction as usize]);
+            } else if self.repeat.is_some_and(|(b, t)| b == bit && now >= t) {
+                self.repeat = Some((bit, now + Duration::from_millis(105)));
+                step = Some(NAV_ACTIONS[direction as usize]);
+            }
+        } else {
+            self.repeat = None;
+        }
+        [5usize, 4, 6, 7, 8, 9]
+            .into_iter()
+            .find(|i| new & (1 << i) != 0)
+            .map(|i| NAV_ACTIONS[i])
+            .or(step)
     }
 }
 
@@ -194,7 +224,10 @@ mod tests {
         assert_eq!(nav.tick(Some(1), Some(raw), t), Some("right"));
         assert_eq!(nav.tick(Some(1), p(pad::UP | pad::RIGHT_SHOULDER), t), None);
         assert_eq!(nav.tick(Some(1), p(pad::UP), t), None);
-        assert_eq!(nav.tick(Some(1), p(pad::DOWN | pad::RIGHT_SHOULDER), t), None);
+        assert_eq!(
+            nav.tick(Some(1), p(pad::DOWN | pad::RIGHT_SHOULDER), t),
+            None
+        );
         assert_eq!(nav.tick(Some(1), p(pad::DOWN), t), None);
     }
 }

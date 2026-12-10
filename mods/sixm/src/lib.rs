@@ -396,6 +396,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "outfit" => Ok(outfit::report(m)),
         "story" => story::command(m, w.next()),
         "bind" => keys::command(m, w.next(), w.next()),
+        "rebinds" => {menu::open_rebinds(m);Ok("SixM controls editor opened.".into())},
         "ride" => ride::get_in(m),
         "report" => net::report_now(m),
         "fakelook" => {

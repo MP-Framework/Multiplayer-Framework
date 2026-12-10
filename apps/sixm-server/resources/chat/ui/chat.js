@@ -81,10 +81,13 @@ window.addEventListener('keydown',e=>{
 window.SixMPad?.bind(form,{
   preferred:()=>line,
   back:()=>void action('close'),
-  handle(control){
-    if(control==='accept'){window.SixMPad.openKeyboard(line);return true;}
+  handle(control,active,device){
+    if(control==='accept'){if(device==='keyboard')sendOnEnter();else window.SixMPad.openKeyboard(line);return true;}
     if(control==='secondary'){void action('send');return true;}
     if(control==='tertiary'){log.scrollTop-=log.clientHeight*.8;return true;}
+    if(control==='page_up'||control==='page_down'){
+      log.scrollTop+=(control==='page_up'?-1:1)*log.clientHeight*.8;return true;
+    }
     if(control==='up'||control==='down'){
       line.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:control==='up'?'ArrowUp':'ArrowDown'}));
       return true;

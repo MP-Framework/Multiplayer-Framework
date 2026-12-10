@@ -1,7 +1,7 @@
 //! The ride key (H, or pad RB + d-pad right): into a passenger seat of the
 //! nearest car that is another player's here.
 
-use larp_mod_api::{Guid, Mod, game, pad};
+use larp_mod_api::{Guid, Mod, game};
 
 use crate::{keys, net, objects, puppets, world};
 
@@ -9,8 +9,7 @@ use crate::{keys, net, objects, puppets, world};
 const REACH: f32 = 6.0;
 
 pub fn tick(m: &Mod) {
-    let chord = m.pad_down(pad::RIGHT_SHOULDER) && m.pad_pressed(pad::RIGHT);
-    if (m.key_pressed(keys::of(m, keys::Action::Ride)) || chord) && !crate::resources::holding_input() {
+    if keys::pressed(m,keys::Action::Ride) && !crate::resources::holding_input() {
         match get_in(m) {
             Ok(done) => m.notify(&done, 2000),
             Err(e) => m.notify(&e, 3000),

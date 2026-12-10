@@ -29,6 +29,26 @@ window.fetch = async function(input, init) {
   // Controller actions arrive only from the focused SixM pane. This helper
   // never requests focus or sends a network callback on its own.
   const directions={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
+  let keymap=[];
+  window.addEventListener('message',({data})=>{
+    if(data?.type==='sixm-keymap'&&Array.isArray(data.rows))keymap=data.rows;
+  });
+  window.addEventListener('keydown',e=>{
+    if(e.defaultPrevented||e.isComposing||e.ctrlKey||e.altKey||e.metaKey||!keymap.length)return;
+    if(document.querySelector('#rebinds:not([hidden]),[role=dialog]:not([hidden])'))return;
+    const k=e.key.toUpperCase(), target=e.target;
+    // Leave ordinary typing and accessibility keys alone in a field.
+    if(target?.matches?.('textarea,input,[contenteditable]')&&(e.key.length===1||['ENTER','ESCAPE','BACKSPACE','TAB'].includes(k)))return;
+    if(k==='ESCAPE')return; // always available to close a stuck UI
+    const alias=keymap.find(r=>r.key===k&&r.key!==r.default);
+    const disabled=keymap.some(r=>r.default===k&&r.key!==r.default);
+    if(!alias&&!disabled)return;
+    e.preventDefault();e.stopImmediatePropagation();
+    if(alias&&(!e.repeat||directions[alias.action]))window.dispatchEvent(new MessageEvent('message',{data:{
+      type:'sixm-controller',action:alias.action,input:'keyboard'
+    }}));
+  },true);
+
   const controls='button,input:not([type=hidden]),select,textarea,[data-pad-focus]';
   const visible=el=>!!el&&!el.disabled&&!el.closest('[hidden],[inert]')&&el.getClientRects().length>0;
   const focus=el=>{el?.focus({preventScroll:true});el?.scrollIntoView({block:'nearest',inline:'nearest'});};
@@ -140,10 +160,10 @@ window.fetch = async function(input, init) {
   }
   function bind(root,options={}){
     const listener=({data})=>{
-      if(data?.type!=='sixm-controller'||!visible(root)||!(directions[data.action]||['accept','back','secondary','tertiary'].includes(data.action)))return;
+      if(data?.type!=='sixm-controller'||!visible(root)||!(directions[data.action]||['accept','back','secondary','tertiary','page_up','page_down'].includes(data.action)))return;
       if(keyboard){if(visible(keyboard.field))keyboard.handle(data.action);else dismiss(false,false);return;}
       padMode();const action=data.action, active=document.activeElement;
-      if(options.handle?.(action,active))return;
+      if(options.handle?.(action,active,data.input))return;
       if(action==='back'){options.back?.();return;}
       const first=options.preferred?.();
       if(action==='accept'){

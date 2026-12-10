@@ -105,7 +105,11 @@ function render() {
   buttons();
 }
 window.addEventListener('message',({data})=>{
+  if(data?.type==='sixm-rebinds'){
+    hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);return;
+  }
   if (data?.type === 'sixm-directory-park') {
+    window.SixMRebinds?.hide();
     window.SixMPad?.dismiss(false,false);
     hide('app',true);shell.reset();actions.reset();ui.pending=false;
     ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError='';
@@ -156,7 +160,7 @@ $('character').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)submitName();}
 });
 window.addEventListener('keydown',e=>{
-  if(!ui.model||e.repeat)return;
+  if(!ui.model||e.repeat||shell.current()==='rebinds')return;
   if(e.key==='Escape'){e.preventDefault();back();return;}
   if(e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action('close');return;}
   if(shell.current()==='guide'||ui.model.setup||SixMMenu.editable(e.target))return;
@@ -177,7 +181,7 @@ window.SixMPad?.bind($('app'),{
   keyboard:el=>({nameOnly:el===$('character')}),
   back,
   handle(control,active){
-    if(!ui.model)return true;if(control==='back')return false;
+    if(!ui.model||shell.current()==='rebinds')return true;if(control==='back')return false;
     if(control==='tertiary'){guide(shell.current()!=='guide');return true;}
     if(shell.current()==='guide'){
       if(control==='up'||control==='down')$('guide').scrollBy(0,control==='down'?78:-78);

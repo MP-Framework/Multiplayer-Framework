@@ -118,6 +118,10 @@ window.SixMPad?.bind(panel,{
     if(busy)return true;
     if(action==='secondary'){void send('close');return true;}
     if(action==='up'||action==='down'){move(action==='down'?1:-1);return true;}
+    if(action==='page_up'||action==='page_down'){
+      inputs().find(el=>el.dataset.id===(action==='page_up'?'prev':'next'))?.click();
+      return true;
+    }
     if(active?.type==='range'){
       if(action==='accept'||action==='left'||action==='right'){
         const old=active.value;

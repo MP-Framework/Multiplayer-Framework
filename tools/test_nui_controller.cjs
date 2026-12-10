@@ -57,6 +57,21 @@ by('saveName').focus();pad('accept');assert(sent.at(-1)[0]==='/name','A must sub
 post({...model,setup:null});pad('tertiary');
 assert(!by('guide').hidden,'Y must open guide');pad('back');assert(by('guide').hidden,'B must exit guide');
 `,'welcome');
+
+check('mods/sixm/src/directory/index.html',`
+post({type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcuts',key:118,pad:1,defaultKey:118,defaultPad:1}],
+keys:[[118,'F7'],[119,'F8']],pads:[[0,'Unbound'],[1,'A']]});
+assert(!by('rebinds').hidden,'Controls screen must be visible');
+const picker=by('key-menu');
+picker.value='119';picker.dispatchEvent(new Event('change'));
+by('bindSave').click();
+assert(sent[0]?.[0]==='/bindings-save'&&sent[0][1].rows[0].key===119,'Save must send the selected keyboard binding');
+await new Promise(r=>setTimeout(r,10));
+by('bindReset').click();
+assert(by('key-menu').value==='118'&&!by('bindSave').disabled,'Reset must stage defaults rather than immediately saving');
+pad('back');
+assert(sent.at(-1)?.[0]==='/close','Controller back must close the modal');
+`,'rebinds');
 check('apps/sixm-server/resources/chat/ui/index.html',`
 post({type:'sixm-server-chat',open:true,lines:[],initial:'Keyboard test',history:[]});
 const enter=(opts={})=>new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',...opts});

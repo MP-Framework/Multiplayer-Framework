@@ -1,0 +1,23 @@
+/* A full-height console sheet within the SixM browser, not a second window. */
+.shell[data-menu-route=rebinds]>.mast,.shell[data-menu-route=rebinds]>.bar{display:none}
+.shell[data-menu-route=rebinds]{padding:clamp(8px,3vh,34px) max(10px,5vw);background:#11101bc9}
+.binds{align-self:center;width:min(900px,100%);min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d8aebb55;border-radius:13px;background:#171522;box-shadow:0 24px 66px #0d091299}
+.bindHero{position:relative;isolation:isolate;overflow:hidden;display:flex;flex:none;background:linear-gradient(108deg,#ffd2aa,#f6a3a9 63%,#d693b6);color:#291a2b;padding:clamp(12px,3vh,27px) clamp(13px,3vw,30px)}
+.bindHero h1{font:850 clamp(32px,7vh,70px)/.95 var(--display);letter-spacing:-.035em;margin:.13em 0}
+.bindHero p{margin:5px 0 0;font-weight:580}
+.bindBrand{font-weight:730;font-size:.84rem}
+.bindMotif{position:absolute;right:0;inset-block:0;width:45%;z-index:-1;background:linear-gradient(137deg,#ffffff20 14%,transparent 14% 33%,#38214516 33% 48%,transparent 48% 66%,#ffffff2d 66% 68%,transparent 68%)}
+.bindHead,.bindRow{display:grid;grid-template-columns:minmax(100px,1.3fr) minmax(76px,1fr) minmax(87px,1.25fr);gap:clamp(5px,1.5vw,21px);align-items:center}
+.bindHead{flex:none;padding:9px 20px;color:#f5bdab;background:#ffffff0a;font-weight:650;font-size:.82rem;border-bottom:1px solid #ffffff20}
+.bindRows{overflow:auto;min-height:0;flex:1;padding:0 20px;scrollbar-width:thin;scroll-padding:12px}
+.bindRows h2{margin:12px 0 4px;color:#f2bbad;font-size:.80rem;font-weight:700}
+.bindRow{min-height:42px;border-bottom:1px solid #ffffff12}
+.bindRow label{font-weight:600;font-size:clamp(.75rem,1.56vw,.94rem)}
+.bindRow select{display:block;width:100%;min-width:0;padding:5px 8px;background:#242031;border:1px solid #cdaad34d;border-radius:6px;font-size:.85rem}
+.bindRow:focus-within{background:#8cebd711}
+.bindStatus{padding:9px 20px 3px;color:#ffccbd;font-size:.88rem;min-height:32px;flex:none}
+.bindFoot,.bindFoot span{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.bindFoot{padding:6px 20px;flex:none}.bindFoot .primary{min-height:34px}
+.bindRecovery{color:#c9b7c9;font-size:.74rem;margin:1px 20px 10px;flex:none}
+@media(max-width:620px){.bindHead,.bindRows,.bindFoot,.bindStatus{padding-inline:10px}.bindRow select{padding-inline:2px;font-size:.76rem}}
+@media(max-height:475px){.bindHero p,.bindRecovery{display:none}.bindRows h2{margin-top:5px}.bindRow{min-height:34px}}

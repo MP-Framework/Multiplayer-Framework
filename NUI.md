@@ -172,3 +172,14 @@ press A to open the controller keyboard. In chat, X sends. F8 remains the
 native keyboard recovery console. Keyboard and mouse still work.
 
 Luau resources can use input.pad_pressed("lb+left") or input.pad_pressed("a") for local shortcuts. Check this function exists if supporting older clients.
+
+### Personal controls
+
+Use /rebinds from SixM chat, or rebinds in the native SixM console.
+Set a key or controller button/chord for each shortcut and menu action, then
+choose Save changes. Changes are local to your SixM installation, and the
+server is not sent your profile. Reset defaults stages the original controls.
+SixM does not change the base game's driving or movement bindings. Standard
+text-entry keys, the left stick for menu navigation and Ctrl+Shift+F8 recovery
+remain available. Editable controls apply to SixM's supplied UI and server
+resources; third-party scripts can opt in via input.action_pressed(action).

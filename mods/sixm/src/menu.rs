@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use larp_mod_api::{Band, Mod, Panel, Surface, Tone, pad, vk};
+use larp_mod_api::{Band, Mod, Panel, Surface, Tone, vk};
 use larp_net::list::Listed;
 
 use crate::{browse, console, keys, net, story, world};
@@ -90,6 +90,7 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 #[derive(Default)]
 struct State {
     open: bool,
+    rebinds: bool,
     classic: bool,
     directory_ready: bool,
     prewarm_checked: bool,
@@ -257,6 +258,11 @@ fn set_open_for_name(m: &Mod, open: bool) {
     }
 }
 
+pub fn open_rebinds(m:&Mod) {
+    set_open(m,true);
+    with(|s| {s.rebinds=true;s.setup=None;s.classic=false;});
+}
+
 fn set_open(m: &Mod, open: bool) {
     with(|s| {
         if open && !s.open {
@@ -267,6 +273,7 @@ fn set_open(m: &Mod, open: bool) {
         s.open = open;
         if !open {
             s.directory_ready = false;
+            s.rebinds = false;
         }
         s.offered = true;
         s.confirm = None;
@@ -447,6 +454,16 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                         .find(|s| directory_id(s) == id)
                 })
         };
+        if with(|s|s.rebinds) {
+            let result=match route.as_str() {
+                "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
+                "close"|"back"=>Ok(json!({"ok":true})),
+                _=>Err("Not available in SixM controls.".into()),
+            };
+            crate::nui::reply(crate::directory::OWNER,token,result);
+            if matches!(route.as_str(),"close"|"back"){set_open(m,false);}
+            continue;
+        }
         let result = match route.as_str() {
             "close" => {
                 set_open(m, false);
@@ -516,7 +533,7 @@ impl State {
 }
 
 fn opening_directory(m: &Mod) {
-    if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
+    if keys::pressed(m,keys::Action::Back) || m.key_pressed(vk::ESCAPE) {
         return set_open(m, false);
     }
     if with(|s| {
@@ -565,8 +582,8 @@ pub fn tick(m: &Mod) {
             set_open_for_name(m, true);
         }
     }
-    let chord = crate::controller::pressed(m, "rb+up");
-    if (m.key_pressed(keys::of(m, keys::Action::Menu)) || chord) && !console::is_open() {
+    let chord = keys::pad_pressed(m,keys::Action::Menu);
+    if keys::pressed(m,keys::Action::Menu) && !console::is_open() && (!with(|s|s.rebinds)||!crate::directory::ready()) {
         set_open_for_name(m, !is_open());
     }
     if !is_open() {
@@ -610,6 +627,21 @@ pub fn tick(m: &Mod) {
     }
     if console::is_open() {
         return hide(m);
+    }
+
+    if with(|s|s.rebinds) {
+        browser_calls(m,&[]);
+        if !is_open(){return;}
+        match crate::directory::present(keys::model(m)) {
+            crate::directory::Visible::Active => hide(m),
+            crate::directory::Visible::Waiting => opening_directory(m),
+            crate::directory::Visible::Released => set_open(m,false),
+            crate::directory::Visible::Failed(_) => {
+                m.notify("SixM controls needs the browser. Use bind in F8 as a fallback.",5000);
+                set_open(m,false);
+            }
+        }
+        return;
     }
 
     let (servers, reading, error) = browse::now();
@@ -669,9 +701,9 @@ pub fn tick(m: &Mod) {
             s.at = i;
         }
         s.at = s.at.min(servers.len().saturating_sub(1));
-        let step = if m.key_pressed(vk::DOWN) || m.pad_pressed(pad::DOWN) {
+        let step = if keys::pressed(m,keys::Action::Down) {
             1
-        } else if (m.key_pressed(vk::UP) || m.pad_pressed(pad::UP)) && !chord {
+        } else if keys::pressed(m,keys::Action::Up) && !chord {
             servers.len().saturating_sub(1)
         } else {
             0
@@ -683,21 +715,21 @@ pub fn tick(m: &Mod) {
         }
         s.chosen = servers.get(s.at).map(|v| v.key.clone());
     });
-    if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
+    if keys::pressed(m,keys::Action::Back) || m.key_pressed(vk::ESCAPE) {
         return set_open(m, false);
     }
-    if m.key_pressed(vk::key('R')) || m.pad_pressed(pad::X) {
+    if keys::pressed(m,keys::Action::Secondary) {
         browse::refresh(m);
         with(|s| s.read = Some(Instant::now()));
     }
-    if (m.key_pressed(vk::ENTER) || m.pad_pressed(pad::A))
+    if (keys::pressed(m,keys::Action::Accept))
         && let Some(server) = servers.get(with(|s| s.at))
     {
         choose(m, server);
     }
     // Switching mode has a key of its own: pressing join twice (A is also
     // sprint, and the list opens by itself) changed it unasked.
-    if (m.key_pressed(vk::key('M')) || m.pad_pressed(pad::Y))
+    if (keys::pressed(m,keys::Action::Tertiary))
         && let Some(server) = servers.get(with(|s| s.at))
         && with(|s| s.confirm.as_ref() == Some(&server.key))
     {
@@ -784,17 +816,17 @@ fn set_setup(m: &Mod, server: Option<&Listed>, note: Option<&'static str>) {
 }
 
 fn setup_tick(m: &Mod) {
-    if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
+    if keys::pressed(m,keys::Action::Back) || m.key_pressed(vk::ESCAPE) {
         let was_startup = with(|s| s.setup.take().is_some_and(|v| v.server.is_none()));
         if was_startup {
             set_open(m, false);
         }
         return;
     }
-    if m.key_pressed(vk::LEFT) || m.key_pressed(vk::RIGHT) {
+    if keys::pressed(m,keys::Action::Left) || keys::pressed(m,keys::Action::Right) {
         with(|s| {
             if let Some(setup) = s.setup.as_mut() {
-                if m.key_pressed(vk::LEFT) {
+                if keys::pressed(m,keys::Action::Left) {
                     setup.cursor = setup.cursor.saturating_sub(1);
                 } else {
                     setup.cursor = (setup.cursor + 1).min(setup.input.len());
@@ -802,7 +834,7 @@ fn setup_tick(m: &Mod) {
             }
         });
     }
-    if m.key_pressed(vk::ENTER) || m.pad_pressed(pad::A) {
+    if keys::pressed(m,keys::Action::Accept) {
         if let Some((server, input)) = with(|s| {
             s.setup
                 .as_ref()

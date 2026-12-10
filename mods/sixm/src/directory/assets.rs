@@ -28,6 +28,8 @@ pub const FILES: &[(&str, &[u8], &str)] = &[
         "text/css; charset=utf-8",
     ),
     ("coast.svg", include_bytes!("coast.svg"), "image/svg+xml"),
+    ("rebinds.js", include_bytes!("rebinds.js"), "application/javascript; charset=utf-8"),
+    ("rebinds.css", include_bytes!("rebinds.css"), "text/css; charset=utf-8"),
 ];
 pub fn file(path: &str) -> Option<(&'static [u8], &'static str)> {
     FILES.iter().find(|v| v.0 == path).map(|v| (v.1, v.2))

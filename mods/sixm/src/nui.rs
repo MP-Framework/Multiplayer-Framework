@@ -80,6 +80,7 @@ mod platform {
         panes: BTreeMap<String, Pane>,
         focus: Option<(String, bool, bool)>,
         controller: crate::controller::Navigation,
+        keymap_sent: Option<(u64,u64)>,
         suspended: bool,
         last_error: Option<String>,
     }
@@ -315,7 +316,17 @@ mod platform {
                 (*keys && !s.suspended && crate::controller::foreground())
                     .then(|| s.panes.get(name)).flatten().filter(|p| p.ready).map(|p| p.generation)
             });
-            if let Some(action) = s.controller.tick(owner, m.pad(), Instant::now())
+            if let Some(generation)=owner
+                && let Some((resource,_,_))=s.focus.as_ref()
+                && matches!(resource.as_str(), crate::directory::OWNER | "peds" | "chat" | "roster")
+                && let Some(engine)=s.engine.as_mut()
+            {
+                let token=(generation,crate::keys::epoch());
+                if s.keymap_sent!=Some(token)
+                    && engine.browser.message(resource,&crate::keys::browser_map(m)).is_ok()
+                {s.keymap_sent=Some(token);}
+            } else {s.keymap_sent=None;}
+            if let Some(action) = s.controller.tick_with(owner, m.pad(), Instant::now(), crate::keys::nav(m))
                 && let Some((resource, _, _)) = s.focus.as_ref()
                 && let Some(engine) = s.engine.as_mut()
             {

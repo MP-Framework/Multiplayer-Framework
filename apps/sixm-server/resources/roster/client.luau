@@ -47,7 +47,7 @@ local function update()
     refresh_id += 1
     local token = refresh_id
     local total = #data.members
-    local ok = SendNUIMessage({type="sixm-roster-start", id=token, total=total, mode=data.mode, latency=data.latency})
+    local ok = SendNUIMessage({type="sixm-roster-start", id=token, total=total, mode=data.mode, latency=data.latency, closeKey=type(input.action_key)=="function" and input.action_key("roster") or nil})
     if not ok then return end
     for first = 1, total, PAGE_SIZE do
         local batch = {}
@@ -91,7 +91,9 @@ on("tick", function()
         end
         return
     end
-    if (supports_grave and input.pressed("grave"))
+    if type(input.action_pressed) == "function" then
+        if input.action_pressed("roster") then toggle() end
+    elseif (supports_grave and input.pressed("grave"))
         or (type(input.pad_pressed) == "function" and input.pad_pressed("rb+down")) then
         toggle()
     end

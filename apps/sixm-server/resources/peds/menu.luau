@@ -28,7 +28,9 @@ local function send()
             min = row.min, max = row.max, step = row.step, maxLength = row.maxLength, placeholder = row.placeholder,
             actionLabel = row.actionLabel })
     end
-    return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = active.spec.closeKey,
+    local closeKey = active.spec.closeKey
+    if type(closeKey) == "function" then closeKey = closeKey() end
+    return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = closeKey,
         title = active.spec.title, page = p.title, description = p.description, depth = #active.path,
         rows = rows, canBack = #active.path > 1, note = active.note })
 end

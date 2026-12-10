@@ -1,5 +1,6 @@
-local function pad_pressed(key: string): boolean
-    return type(input.pad_pressed) == "function" and input.pad_pressed(key)
+local function action(id: string, key: string, pad: string?): boolean
+    if type(input.action_pressed) == "function" then return input.action_pressed(id) end
+    return input.pressed(key) or (pad ~= nil and type(input.pad_pressed) == "function" and input.pad_pressed(pad))
 end
 
 --!strict
@@ -122,7 +123,7 @@ end
 if type(SixMModMenu) == "table" then
     menu = SixMModMenu.new({
         title = "SixM Spawn",
-        closeKey = "F3",
+        closeKey = function() return type(input.action_key) == "function" and input.action_key("spawn") or "F3" end,
         pages = { main = page },
         onClose = function() web = false; open = false; input.capture(false); ui.hide("left") end,
         onBack = function()
@@ -187,7 +188,7 @@ on("tick", function()
         if type(IsNuiFocused) == "function" and not IsNuiFocused() then show(false) end
         return
     end
-	if input.pressed("f3") or pad_pressed("lb+left") then
+	if action("spawn","f3","lb+left") then
 		return show(not open)
 	end
 	if not open then
@@ -197,25 +198,25 @@ on("tick", function()
 	local n = #s.items
 	if input.pressed("escape") then
 		show(false)
-	elseif input.pressed("backspace") or pad_pressed("b") then
+	elseif input.pressed("backspace") or action("back","escape","b") then
 		if #stack > 1 then
 			table.remove(stack)
 			draw()
 		else
 			show(false)
 		end
-	elseif input.pressed("enter") or pad_pressed("a") then
+	elseif action("accept","enter","a") then
 		local go = s.items[s.at].go
 		if go then
 			go()
 		end
-	elseif input.pressed("up") or pad_pressed("up") then
+	elseif action("up","up","up") then
 		move((s.at - 2) % n + 1)
-	elseif input.pressed("down") or pad_pressed("down") then
+	elseif action("down","down","down") then
 		move(s.at % n + 1)
-	elseif input.pressed("pageup") then
+	elseif action("page_up","pageup") then
 		move(s.at - PAGE)
-	elseif input.pressed("pagedown") then
+	elseif action("page_down","pagedown") then
 		move(s.at + PAGE)
 	end
 end)

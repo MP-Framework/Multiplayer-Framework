@@ -1,5 +1,6 @@
-local function pad_pressed(key: string): boolean
-    return type(input.pad_pressed) == "function" and input.pad_pressed(key)
+local function action(id: string, key: string, pad: string?): boolean
+    if type(input.action_pressed) == "function" then return input.action_pressed(id) end
+    return input.pressed(key) or (pad ~= nil and type(input.pad_pressed) == "function" and input.pad_pressed(pad))
 end
 
 --!strict
@@ -230,9 +231,9 @@ local function keys()
         return
     end
 	if not open then
-		if input.pressed("t") or pad_pressed("lb+right") then
+		if action("chat","t","lb+right") then
 			open_box("")
-		elseif input.pressed("slash") then
+		elseif action("command_chat","slash") then
 			open_box("/")
 		end
 		return
@@ -252,12 +253,14 @@ local function keys()
 		end
 	end
 	-- Keys held from outside the window (tests) reach key states only.
-	if not done and (input.pressed("escape") or pad_pressed("b")) then
+	if not done and (input.pressed("escape") or action("back","escape","b")) then
 		done = true
-	elseif not done and (input.pressed("enter") or pad_pressed("x")) then
+		elseif not done and (input.pressed("enter") or action("accept","enter")
+        or (type(input.action_pad_pressed) == "function" and input.action_pad_pressed("secondary"))
+        or (type(input.action_pad_pressed) ~= "function" and type(input.pad_pressed) == "function" and input.pad_pressed("x"))) then
 		done, line = true, typing
 	end
-	if (input.pressed("up") or pad_pressed("up")) and #sent > 0 then
+	if action("up","up","up") and #sent > 0 then
 		if recall == nil then
 			draft = typing
 			recall = #sent
@@ -266,7 +269,7 @@ local function keys()
 		end
 		typing = sent[recall]
 	end
-	if (input.pressed("down") or pad_pressed("down")) and recall ~= nil then
+	if action("down","down","down") and recall ~= nil then
 		if recall < #sent then
 			recall += 1
 			typing = sent[recall]
@@ -275,10 +278,10 @@ local function keys()
 			typing = draft
 		end
 	end
-	if input.pressed("pageup") then
+	if action("page_up","pageup") then
 		scroll += 5
 	end
-	if input.pressed("pagedown") then
+	if action("page_down","pagedown") then
 		scroll = math.max(0, scroll - 5)
 	end
 	if done then
