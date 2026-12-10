@@ -401,7 +401,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             let ahead = num(w.next(), "ahead").unwrap_or(6.0);
             net::with_client(|c| objects::spawn_car(m, c, model, ahead)).unwrap_or_else(|| Err("not connected".into()))
         }
-        "outfit" => Ok(outfit::report(m)),
+        "outfit" => Ok(outfit::report(m, w.next().map(|s| s.parse().map_err(|_| "outfit [player id]".to_owned())).transpose()?)),
         "story" => story::command(m, w.next()),
         "bind" => keys::command(m, w.next(), w.next()),
         "rebinds" => {menu::open_rebinds(m);Ok("SixM controls editor opened.".into())},

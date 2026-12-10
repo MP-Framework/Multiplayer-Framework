@@ -2410,6 +2410,18 @@ pub fn flight(m: &Mod, view: &View, me: Option<Vector3>) -> Vec<String> {
         .collect()
 }
 
+/// The current confirmed replica, not an NPC or a pending spawn.
+pub(crate) fn appearance_replica(m: &Mod, id: u32) -> Option<Guid> {
+    let (g, expected) = {
+        let p = puppets();
+        let Slot::Have { guid, model } = p.by_player.get(&id)?.ped else { return None; };
+        (guid, model)
+    };
+    (world::existence(m, g) == Some(true)
+        && world::model_of(m, g) == Some(expected)
+        && game::player_ped(m) != Some(g)).then_some(g)
+}
+
 pub fn report(view: &View) -> String {
     let mut p = puppets();
     let mut lines = vec![format!(

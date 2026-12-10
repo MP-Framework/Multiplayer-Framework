@@ -37,3 +37,10 @@ The inventory can be empty even on a dressed ped. Confirmed rendered clothing re
 The owner checks the exact formerly advertised item in both game appearance tables. An unreadable ped, wrong model, unavailable catalog entry or incomplete table is unknown, not absent. Two successive missing observations on the same character confirm removal. The existing reconciler removes previously managed items from the remote replica. This does not infer what should happen to an untracked decoration supplied by the model's base appearance.
 
 For a live regression, stay on the same model and equip glasses. Once both clients can see them, remove them and check the observer without respawning. Then re-equip them, and separately try a fresh observer join while the owner is not wearing them. The latter checks for untracked model defaults and is not covered by the confirmed-unequip fix.
+
+
+## Ordinary wardrobe items without a named variant (build 86)
+
+The renderer can confirm that an ordinary item is worn without exposing a portable named colour. Membership is sent independently; an unknown colour is not reported as the owner's base variant. An unapplied item can use the receiver's locally validated base variant in the correct model context. Group-parent records are not sent as ordinary wearables, and an untracked model-default garment is not removed solely because it is absent from inventory.
+
+To compare mismatches, use F8 `outfit` on the owner and `outfit <id>` on the observer while the player is nearby. This reads inventory, ordinary rendered items, and two candidate hair properties separately. If the visual hair colour differs, compare while keeping model and cut fixed and varying dye alone. The hair properties are read-only; a matching key does not establish matching rendered dye.

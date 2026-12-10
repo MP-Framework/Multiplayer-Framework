@@ -1,6 +1,8 @@
 //! Supported-build, read-only capture of per-item appearance keys. No raw title
 //! pointers, opaque descriptors or renderer buffers are returned.
 use super::{base, read, Guid, MOST};
+#[path = "outfit_hair.rs"]
+pub(crate) mod hair;
 
 const APPEARANCE: usize = 0x50a16e0;
 const CONTEXT: usize = 0x2799490;
@@ -117,6 +119,23 @@ pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {
 /// The clone worker (0x1AD8E10) walks this list without consulting inventory.
 /// Each candidate still needs registry validation and the owner wearing query.
 pub(super) fn render_pairs(ped: Guid, filter: Option<&[u32]>) -> Option<Vec<(u32,u32)>> {
+    ordinary_records(ped,filter).map(|records|records.into_iter().filter_map(|(item,v)| v.map(|key|(item,key))).collect())
+}
+
+/// Only positive ordinary wearable IDs returned by the title's +160 wearing
+/// lookup. A zero/unknown live variant never becomes the owner's "base".
+/// The owner's separate wearing query still confirms each returned item.
+pub(super) fn ordinary_render_items(ped:Guid)->Option<Vec<u32>> {
+    ordinary_records(ped,None).map(|rs|rs.into_iter().map(|(item,_)|item).collect())
+}
+
+fn classified_variant(v:u32, named:bool, base:bool)->Option<Option<u32>> {
+    if v!=0 && named { Some(Some(v)) }
+    else if base { Some(None) }
+    else { None }
+}
+
+pub(super) fn ordinary_records(ped:Guid,filter:Option<&[u32]>)->Option<Vec<(u32,Option<u32>)>> {
     with_ped(ped, |b, obj, ctx| {
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
@@ -138,7 +157,13 @@ pub(super) fn render_pairs(ped: Guid, filter: Option<&[u32]>) -> Option<Vec<(u32
             let item=read::<u32>(record.checked_add(0x50)?)?;
             if item==0 || filter.is_some_and(|items| !items.contains(&item)) { continue; }
             let variant=read::<u32>(record.checked_add(0x3c)?)?;
-            if valid(b,ctx,item,variant) { result.push((item,variant)); }
+            // +3e47940 calls +65fb0, exactly the ordinary catalog the game's
+            // DESCRIBE constructor requires via +1a67880. Do not include
+            // +2c8 group/parent records, unsupported effects or arbitrary IDs.
+            let named=valid(b,ctx,item,variant);
+            if let Some(key)=classified_variant(variant,named,!named && valid(b,ctx,item,0x44e21c90)) {
+                result.push((item,key));
+            }
         }
         result.sort_unstable();
         result.dedup();
@@ -189,4 +214,18 @@ pub(super) fn active_preset(ped: Guid) -> Option<Option<u32>> {
         if rebuilt[0] != first[0] || rebuilt[1] != first[1] || rebuilt[2] as u8 != first[2] as u8 { return Some(None); }
         Some(Some(first[0]))
     })
+}
+
+
+#[cfg(test)]
+mod ordinary_record_tests {
+    use super::classified_variant;
+    #[test]
+    fn base_available_preserves_membership_without_inventing_an_owner_variant() {
+        assert_eq!(classified_variant(23,true,false),Some(Some(23)));
+        assert_eq!(classified_variant(0,false,true),Some(None));
+        assert_eq!(classified_variant(99,false,true),Some(None));
+        assert_eq!(classified_variant(99,false,false),None);
+        assert_eq!(classified_variant(0,true,false),None);
+    }
 }
