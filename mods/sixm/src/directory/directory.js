@@ -1,13 +1,10 @@
 'use strict';
 const $ = id => document.getElementById(id);
+const shell=SixMMenu.createShell($('app'));
 const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Free Roam' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
-async function bridge(route, body = {}) {
-  const r = await fetch('/' + route, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  return r.json();
-}
 function validCharacterName(raw) {
   const value=raw.trim();
   return /^[A-Za-z0-9][A-Za-z0-9 _-]{1,14}[A-Za-z0-9]$/.test(value) && !value.includes('  ') && !/^(player|unnamed)$/i.test(value);
@@ -17,20 +14,23 @@ function nameFeedback() {
   txt('nameFeedback',ui.nameError || ui.model.setup.note || '');
   $('character').setAttribute('aria-invalid',String(!!(ui.nameError || /taken|required|valid/i.test(ui.model.setup.note || ''))));
 }
-async function action(route, body = {}) {
-  if (ui.pending) return;
-  ui.pending = true; render();
-  try {
-    const reply = await bridge(route, body);
-    if (reply?.error) {
-      if(route==='name' && ui.model?.setup){ui.nameError=reply.error;nameFeedback();}
-      else txt('status',reply.error);
-    }
-  } catch (_) {
-    const notice='Could not contact SixM. Try again or open Classic view.';
-    if(route==='name' && ui.model?.setup){ui.nameError=notice;nameFeedback();}
-    else txt('status',notice);
-  } finally { ui.pending = false; buttons(); }
+const actions=SixMMenu.createActions({
+  onBusy(value){ui.pending=value;buttons();},
+  onError(route,message){
+    if(route==='name' && ui.model?.setup){ui.nameError=message;nameFeedback();}
+    else txt('status',message);
+  },
+});
+const action=(route,data)=>actions.run(route,data,{interrupt:route==="close"||route==="back"});
+function guide(open) {
+  if(!ui.model)return;
+  if(open) shell.push('guide');
+  else shell.back();
+  render();
+}
+function back() {
+  if(shell.current()==='guide'){guide(false);return;}
+  void action(ui.model?.setup?'back':'close');
 }
 function active() { return ui.visible.find(s => s.id === ui.selected); }
 function buttons() {
@@ -85,8 +85,10 @@ function render() {
   txt('modeNow',modeName(m.mode));
   txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
-  hide('directoryIntro',welcome);hide('directory',welcome);hide('welcome',!welcome);
-  $('app').classList.toggle('is-welcome',welcome);
+  shell.setBase(welcome?'welcome':'directory');
+  const readingGuide=shell.current()==='guide';
+  $('guideOpen').setAttribute('aria-expanded',String(readingGuide));
+  $('app').classList.toggle('is-welcome',welcome&&!readingGuide);
   if (welcome) {
     const setup=m.setup,target=setup.target || '',key=target || 'startup';
     txt('welcomeTitle',target?'Choose a character name':'Welcome to SixM');
@@ -96,7 +98,7 @@ function render() {
     txt('status',m.joining?'Connecting to the server...':'Your name is saved here. Servers check availability when you join.');
     if(ui.setupKey!==key){
       ui.nameError='';ui.setupKey=key;$('character').value=setup.name || '';
-      $('character').focus({preventScroll:true});
+      if(!readingGuide)$('character').focus({preventScroll:true});
     }
     nameFeedback();
   } else {ui.setupKey=null;ui.nameError='';}
@@ -104,7 +106,7 @@ function render() {
 }
 window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-park') {
-    hide('app',true);
+    hide('app',true);shell.reset();actions.reset();ui.pending=false;
     ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError='';
     return;
   }
@@ -119,6 +121,9 @@ window.addEventListener('message',({data})=>{
   }
   if (data?.type==='sixm-directory-pad') {
     const c=data.control;
+    if(c==='back'){back();return;}
+    if(c==='guide'){guide(shell.current()!=='guide');return;}
+    if(shell.current()==='guide')return;
     if(c==='join') {if(ui.model?.setup) $('nameForm').requestSubmit();else if(!$('join').hidden) $('join').click();}
     else if(c==='switch'&&!$('switchMode').hidden) $('switchMode').click();
     else if(c==='refresh') $('refresh').click();
@@ -135,7 +140,9 @@ document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
 });
 $('search').oninput=render;$('sort').onchange=render;
 $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>action('classic');
-$('close').onclick=()=>action('close');$('cancelName').onclick=()=>action('back');
+$('close').onclick=()=>action('close');$('cancelName').onclick=back;
+$('guideOpen').onclick=()=>guide(shell.current()!=='guide');
+$('guideBack').onclick=()=>guide(false);
 $('join').onclick=()=>{const s=active();if(s)void action('join',{id:s.id});};
 $('switchMode').onclick=()=>{const s=active();if(s)void action('switch',{id:s.id});};
 $('character').oninput=()=>{
@@ -156,8 +163,9 @@ $('nameForm').onsubmit=e=>{
 };
 window.addEventListener('keydown',e=>{
   if(!ui.model||e.repeat)return;
-  if(e.key==='Escape'||e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action(e.key==='Escape'&&ui.model.setup?'back':'close');return;}
-  if(ui.model.setup || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName||''))return;
+  if(e.key==='Escape'){e.preventDefault();back();return;}
+  if(e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action('close');return;}
+  if(shell.current()==='guide'||ui.model.setup||SixMMenu.editable(e.target))return;
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
     if(!ui.visible.length)return;
     e.preventDefault();

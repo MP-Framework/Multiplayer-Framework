@@ -3,6 +3,9 @@
 #[path = "../src/composition.rs"]
 mod composition;
 #[cfg(windows)]
+#[path = "../../../mods/sixm/src/directory/assets.rs"]
+mod menu_assets;
+#[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         ptr::{null, null_mut},
@@ -110,29 +113,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let mut uri = windows::core::PWSTR::null();
                     args.Request()?.Uri(&mut uri)?;
                     let url = take_pwstr(uri);
-                    let file: Option<(&[u8], PCWSTR)> = match url.strip_prefix(ROOT) {
-                        Some("index.html") => Some((
-                            include_bytes!("../../../mods/sixm/src/directory/index.html"),
-                            w!("Content-Type: text/html; charset=utf-8"),
-                        )),
-                        Some("night.css") => Some((
-                            include_bytes!("../../../mods/sixm/src/directory/night.css"),
-                            w!("Content-Type: text/css; charset=utf-8"),
-                        )),
-                        Some("coast.svg") => Some((
-                            include_bytes!("../../../mods/sixm/src/directory/coast.svg"),
-                            w!("Content-Type: image/svg+xml"),
-                        )),
-                        Some("directory.js") => Some((
-                            include_bytes!("../../../mods/sixm/src/directory/directory.js"),
-                            w!("Content-Type: application/javascript"),
-                        )),
-                        _ => None,
-                    };
+                    let file = url.strip_prefix(ROOT).and_then(menu_assets::file);
                     let response = if let Some((bytes, headers)) = file {
                         let stream = SHCreateMemStream(Some(bytes))
                             .ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-                        resource_env.CreateWebResourceResponse(&stream, 200, w!("OK"), headers)?
+                        let h: Vec<u16> = format!("Content-Type: {headers}")
+                            .encode_utf16()
+                            .chain(Some(0))
+                            .collect();
+                        resource_env.CreateWebResourceResponse(
+                            &stream,
+                            200,
+                            w!("OK"),
+                            PCWSTR(h.as_ptr()),
+                        )?
                     } else {
                         resource_env.CreateWebResourceResponse(
                             None,
@@ -230,17 +224,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
           setupModel({name:'',note:null,target:null});
           const n=document.getElementById('character'), f=document.getElementById('nameForm');
           n.value='Player'; f.requestSubmit();
+          document.getElementById('guideOpen').focus();
+          document.getElementById('guideOpen').click();
+          const guideFocused=document.activeElement.id==='guideBack';
+          setupModel({name:'server update',note:null,target:null});
+          const guideHeld=!document.getElementById('guide').hidden;
+          window.dispatchEvent(new MessageEvent('message',{data:{type:'sixm-directory-pad',control:'back'}}));
+          const guideBack=document.getElementById('guide').hidden && !document.getElementById('welcome').hidden &&
+            document.activeElement.id==='guideOpen' && n.value==='Player';
           chrome.webview.postMessage(JSON.stringify({welcomeChecks:{
             title:document.getElementById('welcomeTitle').textContent,
             directoryHidden:document.getElementById('directoryIntro').hidden && document.getElementById('directory').hidden,
             nameRejected:n.getAttribute('aria-invalid')==='true',
             help:document.getElementById('welcome').textContent.includes('/help'),
+            guideFocused,guideHeld,guideBack,
             fits:document.getElementById('app').scrollWidth<=innerWidth+1
           }}));
         "#), &init)?;
         let checks = wait("welcomeChecks").ok_or("First-join screen did not report its checks")?;
         assert_eq!(checks["welcomeChecks"]["title"], "Welcome to SixM");
-        for key in ["directoryHidden", "nameRejected", "help", "fits"] {
+        for key in [
+            "directoryHidden",
+            "nameRejected",
+            "help",
+            "fits",
+            "guideFocused",
+            "guideHeld",
+            "guideBack",
+        ] {
             assert_eq!(
                 checks["welcomeChecks"][key], true,
                 "first join check failed: {key}"
@@ -260,12 +271,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         surface.size(1024, 720)?;
         core.ExecuteScript(w!(r#"
           window.__sixmReply(1,{ok:true});setupModel(null);
-          const c=document.getElementById('close').getBoundingClientRect();
-          chrome.webview.postMessage(JSON.stringify({
-            bounds:[(c.x+c.width/2)*devicePixelRatio,(c.y+c.height/2)*devicePixelRatio],
-            title:document.querySelector('h1').textContent,
-            continued:document.getElementById('welcome').hidden && !document.getElementById('directory').hidden
-          }));
+          (()=>{let checks=0;const tick=setInterval(()=>{
+            if(innerWidth*devicePixelRatio<950 && ++checks<100)return;
+            clearInterval(tick);
+            const c=document.getElementById('close').getBoundingClientRect();
+            chrome.webview.postMessage(JSON.stringify({
+              bounds:[(c.x+c.width/2)*devicePixelRatio,(c.y+c.height/2)*devicePixelRatio],
+              title:document.querySelector('h1').textContent,
+              continued:document.getElementById('welcome').hidden && !document.getElementById('directory').hidden
+            }));
+          },20);})();
         "#), &init)?;
         let painted = wait("bounds").ok_or("Directory did not report visible geometry")?;
         assert_eq!(painted["continued"], true);

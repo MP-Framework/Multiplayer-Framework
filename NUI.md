@@ -124,3 +124,23 @@ folder. Ctrl+Shift+F8 releases the browser if it is holding input.
 SixM preloads the built-in browser as a hidden, unfocused pane, so it stays
 ready for F7 during play. To avoid the idle WebView process and use the shorter
 warm-reopen window instead, put an empty no-nui-preload.txt in SixM's mod data folder.
+
+## Shared shell for built-in menus
+
+The browser, welcome screen, and Player Guide use one HTML shell. A new screen
+declares a data-menu-screen name; designate its initial keyboard target with
+data-menu-focus. Load menu-kit.css and menu-kit.js before your screen scripts.
+Use SixMMenu.createShell(root) with setBase for authoritative screens and push
+and back for temporary pages. Back restores the control that opened the page.
+Native SixM still owns focus capture; opening a subpage does not reacquire it.
+
+Use SixMMenu.createActions for bounded route names and serialized callbacks.
+Call reset when parking a page, so a late result cannot overwrite a reopened
+screen. Keep gameplay actions in the native route allowlist. Share only
+presentational state through the browser. assets.rs is the trusted bundle
+allowlist for both built-in browser backends. Resource NUI APIs are unchanged.
+
+In F7, Guide or controller D-pad Left opens the Player Guide. Esc or controller
+B returns to the previous page without discarding an unfinished name or filter.
+The normal F7 binding or close button closes the whole menu. Classic remains
+available if the browser is unavailable. The F8 console is unchanged.

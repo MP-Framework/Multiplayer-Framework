@@ -4,6 +4,9 @@ mod directory {
     pub const OWNER: &str = "sixm-system-browser";
 }
 #[cfg(windows)]
+#[path = "../src/directory/assets.rs"]
+mod menu_assets;
+#[cfg(windows)]
 #[path = "../src/nui_browser.rs"]
 mod nui_browser;
 
@@ -11,7 +14,6 @@ mod nui_browser;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use nui_browser::{Browser, Event};
     use std::{
-        collections::BTreeMap,
         ptr::{null, null_mut},
         time::{Duration, Instant},
     };
@@ -52,24 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if hwnd.is_null() {
         return Err(std::io::Error::last_os_error().into());
     }
-    let assets = BTreeMap::from([
-        (
-            "index.html".into(),
-            include_bytes!("../src/directory/index.html").to_vec(),
-        ),
-        (
-            "directory.js".into(),
-            include_bytes!("../src/directory/directory.js").to_vec(),
-        ),
-        (
-            "night.css".into(),
-            include_bytes!("../src/directory/night.css").to_vec(),
-        ),
-        (
-            "coast.svg".into(),
-            include_bytes!("../src/directory/coast.svg").to_vec(),
-        ),
-    ]);
+    let assets = menu_assets::bundle();
     let generation = 9;
     let mut browser = Browser::start(&helper)?;
     browser.mount(directory::OWNER, generation, "index.html", assets)?;

@@ -10,6 +10,9 @@ use windows_sys::Win32::{
     },
 };
 
+#[path = "directory/assets.rs"]
+mod menu_assets;
+
 static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sixm-nui-composition.dll"));
 const CAP: usize = 64 * 1024;
 type Abi = unsafe extern "system" fn() -> u32;
@@ -63,7 +66,7 @@ impl Pane {
                 == Some(std::ffi::OsStr::new("1"))
     }
     pub fn start(generation: u64, files: &BTreeMap<String, Vec<u8>>) -> Result<Self, String> {
-        if !Self::enabled() || files.len() != 4 {
+        if !Self::enabled() || !menu_assets::matches(files) {
             return Err("Single-window NUI disabled".into());
         }
         let mut hwnd: HWND = null_mut();

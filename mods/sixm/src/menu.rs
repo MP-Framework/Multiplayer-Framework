@@ -501,11 +501,11 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
     }
 }
 fn directory_pad(m: &Mod, chord: bool) {
-    if m.pad_pressed(pad::B) {
-        back(m);
-        return;
-    }
-    let key = if m.pad_pressed(pad::A) {
+    let key = if m.pad_pressed(pad::B) {
+        "back"
+    } else if m.pad_pressed(pad::LEFT) {
+        "guide"
+    } else if m.pad_pressed(pad::A) {
         "join"
     } else if m.pad_pressed(pad::Y) {
         "switch"

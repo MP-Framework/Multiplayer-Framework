@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="night.css"><script defer src="directory.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><script defer src="directory.js"></script></head>
 <body><div id="app" class="shell" hidden>
-  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
-  <section class="intro" id="directoryIntro"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
-  <main class="split" id="directory">
+  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
+  <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
+  <main class="split" id="directory" data-menu-screen="directory">
     <section class="catalog" aria-label="Server directory">
       <div class="tools"><div class="tabs" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All servers</button><button type="button" data-filter="free" aria-pressed="false">Free Roam</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>Refresh</span></button></div>
       <div class="query"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="Search servers or tags" aria-label="Search servers or tags"></label><label class="sort"><span class="sr">Sort servers</span><select id="sort"><option value="recommended">Recommended</option><option value="players">Most players</option><option value="name">Name A–Z</option></select></label></div>
@@ -17,7 +17,7 @@
       <div class="actions"><button class="primary" id="join" type="button" disabled>Join server <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>Set mode for next launch</button><p class="switch-hint" id="switchHint" hidden>The new mode takes effect after you restart the game.</p></div></div>
     </aside>
   </main>
-  <section class="welcome" id="welcome" aria-labelledby="welcomeTitle" hidden>
+  <section class="welcome" id="welcome" data-menu-screen="welcome" aria-labelledby="welcomeTitle" hidden>
     <div class="welcome-form">
       <p class="welcome-kicker">SixM &middot; First time here</p>
       <h2 id="welcomeTitle">Welcome to SixM</h2>
@@ -40,5 +40,14 @@
       <dl><dt><kbd>T</kbd></dt><dd>Open chat</dd><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd></dl>
     </aside>
   </section>
+  <main id="guide" class="menu-guide" data-menu-screen="guide" aria-labelledby="guideTitle" hidden>
+    <header><div><h1 id="guideTitle">Player guide</h1><p>From first spawn to your next session.</p></div>
+      <button class="quiet" id="guideBack" data-menu-focus type="button">Go back <kbd>Esc</kbd></button></header>
+    <div class="guide-grid">
+      <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Free Roam is for exploring together. Story Mode uses your story session. Choose the server that matches your current mode.</p>
+      <h2>House rules</h2><p>Respect other players. No harassment, griefing, cheats or exploits. Check the rules on the server you join.</p></section>
+      <section><h2>Chat quick guide</h2><dl><dt><kbd>T</kbd></dt><dd>Open chat</dd><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd></dl></section>
+    </div>
+  </main>
   <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>↑</kbd> <kbd>↓</kbd> Browse</span><span><kbd>↵</kbd> Join</span><span><kbd>Esc</kbd> Back</span></div></footer>
 </div></body></html>

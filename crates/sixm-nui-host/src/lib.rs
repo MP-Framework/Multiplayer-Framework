@@ -1,6 +1,9 @@
 //! Composition runtime keeps COM callbacks in its own process-lifetime DLL.
 #[cfg(windows)]
 mod composition;
+#[cfg(windows)]
+#[path = "../../../mods/sixm/src/directory/assets.rs"]
+mod menu_assets;
 
 #[cfg(windows)]
 mod runtime {
@@ -409,13 +412,7 @@ mod runtime {
                         let uri = take_pwstr(uri);
                         let method = take_pwstr(method);
                         let path = if method == "GET" { uri.strip_prefix(ROOT) } else { None };
-                        let file: Option<(&[u8], &str)> = match path {
-                            Some("index.html") => Some((include_bytes!("../../../mods/sixm/src/directory/index.html"), "text/html; charset=utf-8")),
-                            Some("directory.js") => Some((include_bytes!("../../../mods/sixm/src/directory/directory.js"), "application/javascript")),
-                            Some("night.css") => Some((include_bytes!("../../../mods/sixm/src/directory/night.css"), "text/css")),
-                            Some("coast.svg") => Some((include_bytes!("../../../mods/sixm/src/directory/coast.svg"), "image/svg+xml")),
-                            _ => None
-                        };
+                        let file = path.and_then(super::menu_assets::file);
                         let response = if let Some((bytes, ty)) = file {
                             let stream = SHCreateMemStream(Some(bytes)).ok_or_else(|| windows::core::Error::from(E_POINTER))?;
                             let headers = wide(&format!("Content-Type: {ty}\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store"));

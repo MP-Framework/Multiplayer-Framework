@@ -1,0 +1,9 @@
+*{box-sizing:border-box} [hidden]{display:none!important} :root{color-scheme:dark;--base:#110e1c;--ink:#fff1e6;--dim:#c5b3c6;--line:#ffffff23;--rose:#ff8b9f;--peach:#ffbd8a;--mint:#8cebd7;--display:"Bahnschrift Condensed","Arial Narrow",sans-serif;--text:"Segoe UI",sans-serif} body{margin:0;background:transparent;color:var(--ink);font:15px/1.5 var(--text);overflow:hidden} button,input,select{font:inherit;color:inherit} button{cursor:pointer} button:disabled{cursor:default} button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px} .sr{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.menu-guide{flex:1 0 auto;max-width:1040px;width:100%;margin:clamp(16px,4vh,42px) auto 0;padding:clamp(18px,4vw,52px);border:1px solid var(--line);border-radius:10px;background:#171126}
+.menu-guide>header{display:flex;align-items:start;gap:14px;justify-content:space-between;padding-bottom:15px;border-bottom:1px solid var(--line)}
+.menu-guide h1{font:850 clamp(2.5rem,6.4vw,5.6rem)/.94 var(--display);margin:0 0 .16em}
+.menu-guide header button{flex:none}.menu-guide p,.menu-guide dd{color:var(--dim);margin:8px 0}
+.guide-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(18px,5vw,55px);padding-top:16px}
+.guide-grid h2{font-size:clamp(1.5rem,3vw,2.8rem)} .guide-grid p{max-width:49ch;margin-bottom:19px}
+.guide-grid dl{display:grid;grid-template-columns:auto 1fr;gap:4px 13px;margin:8px 0}.guide-grid dd{margin:0}.guide-grid dt{color:var(--peach)}
+[data-menu-route="guide"] .keyboard{display:none} @media(max-width:640px){.guide-grid{grid-template-columns:1fr}.menu-guide>header{flex-wrap:wrap}.headright{gap:6px}}

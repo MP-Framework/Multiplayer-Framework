@@ -1,13 +1,15 @@
 //! First-party server directory. It loads hidden, then takes focus only on open.
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 pub const OWNER: &str = "sixm-system-browser";
-const PAGE: &str = "index.html";
+#[path = "directory/assets.rs"]
+mod menu_assets;
+const PAGE: &str = menu_assets::PAGE;
 const WARM_IDLE: Duration = Duration::from_secs(25);
 #[derive(Default)]
 struct Screen {
@@ -34,21 +36,7 @@ fn mount(s: &mut Screen) -> Result<(), String> {
     if s.mounted {
         return Ok(());
     }
-    let assets = BTreeMap::from([
-        (PAGE.into(), include_bytes!("directory/index.html").to_vec()),
-        (
-            "night.css".into(),
-            include_bytes!("directory/night.css").to_vec(),
-        ),
-        (
-            "coast.svg".into(),
-            include_bytes!("directory/coast.svg").to_vec(),
-        ),
-        (
-            "directory.js".into(),
-            include_bytes!("directory/directory.js").to_vec(),
-        ),
-    ]);
+    let assets = menu_assets::bundle();
     // The reserved system browser is mounted hidden at the IPC boundary.
     crate::nui::mount(OWNER, PAGE, assets)?;
     s.mounted = true;
