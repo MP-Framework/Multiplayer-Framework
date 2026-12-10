@@ -63,6 +63,12 @@ post({type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcu
 keys:[[118,'F7'],[119,'F8']],pads:[[0,'Unbound'],[1,'A']]});
 assert(!by('rebinds').hidden,'Controls screen must be visible');
 const picker=by('key-menu');
+picker.focus();pad('accept');
+assert(document.querySelector('[role=dialog]'),'A opens the binding picker');
+pad('down');pad('back');
+assert(!document.querySelector('[role=dialog]')&&picker.value==='118'&&sent.length===0,'First B cancels the picker, not the controls screen');
+pad('accept');pad('down');pad('accept');
+assert(picker.value==='119','A confirms the highlighted option');
 picker.value='119';picker.dispatchEvent(new Event('change'));
 by('bindSave').click();
 assert(sent[0]?.[0]==='/bindings-save'&&sent[0][1].rows[0].key===119,'Save must send the selected keyboard binding');
@@ -70,8 +76,27 @@ await new Promise(r=>setTimeout(r,10));
 by('bindReset').click();
 assert(by('key-menu').value==='118'&&!by('bindSave').disabled,'Reset must stage defaults rather than immediately saving');
 pad('back');
-assert(sent.at(-1)?.[0]==='/close','Controller back must close the modal');
+assert(sent.filter(([route])=>route==='/close').length===1,'Controller back must close the modal exactly once');
 `,'rebinds');
+check('mods/sixm/src/directory/index.html',`
+post({type:'sixm-directory',mode:'free',servers:[{id:'first',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true},
+{id:'second',name:'Suburbs',mode:'free',tags:[],players:0,capacity:10,compatible:true}]});
+pad('accept');
+assert(sent[0]?.[0]==='/join'&&sent[0][1].id==='first','First A from a fresh directory must join the selected server');
+await new Promise(r=>setTimeout(r,10));
+pad('back');
+assert(sent.filter(([route])=>route==='/close').length===1,'B closes the directory once');
+`,'directory-a-b');
+check('mods/sixm/src/directory/index.html',`
+const model={type:'sixm-directory',mode:'free',servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
+post(model);
+pad('accept');
+assert(sent.length===1&&sent[0][0]==='/join','A reviews a mode switch, never immediately applies it');
+await new Promise(r=>setTimeout(r,10));
+post({...model,confirm:'story'});
+pad('accept');
+assert(sent.length===2&&sent[1][0]==='/switch','Second A must explicitly confirm the already-reviewed switch');
+`,'directory-switch-confirm');
 check('apps/sixm-server/resources/chat/ui/index.html',`
 post({type:'sixm-server-chat',open:true,lines:[],initial:'Keyboard test',history:[]});
 const enter=(opts={})=>new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',...opts});

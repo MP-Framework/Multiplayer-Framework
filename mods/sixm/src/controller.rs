@@ -103,12 +103,24 @@ impl Navigation {
         self.tick_with(owner, raw, now, NAV_BITS)
     }
 
+    #[cfg(test)]
     pub fn tick_with(
         &mut self,
         owner: Option<u64>,
         raw: Option<RawPad>,
         now: Instant,
         mapping: [u32; 10],
+    ) -> Option<&'static str> {
+        self.tick_sample(owner, raw, now, mapping, 0)
+    }
+
+    pub fn tick_sample(
+        &mut self,
+        owner: Option<u64>,
+        raw: Option<RawPad>,
+        now: Instant,
+        mapping: [u32; 10],
+        pressed: u32,
     ) -> Option<&'static str> {
         let Some(raw) = raw.filter(|p| p.connected != 0).filter(|_| owner.is_some()) else {
             *self = Self::default();
@@ -135,6 +147,14 @@ impl Navigation {
             let fixed_stick = i < 4 && stick == NAV_BITS[i];
             let active = (fixed_stick || crate::keys::pad_matches(raw.buttons, b))
                 && self.blocked & (if fixed_stick { NAV_BITS[i] } else { primary }) == 0;
+            // The host can observe an entire tap between mod ticks. Preserve
+            // its edge, but don't infer a released modifier from unrelated edges.
+            if primary != 0 && pressed & primary != 0
+                && self.blocked & primary == 0
+                && crate::keys::pad_matches(raw.buttons | primary, b)
+            {
+                new |= 1 << i;
+            }
             if active {
                 let bit = 1 << i;
                 held |= bit;
@@ -148,6 +168,8 @@ impl Navigation {
             }
         }
         self.held = held;
+        // A direction may also have been pressed and released between frames.
+        let tap_direction = (new & !held & 0b1111).trailing_zeros();
         let direction = (held & 0b1111).trailing_zeros();
         let mut step = None;
         if direction < 4 {
@@ -167,6 +189,7 @@ impl Navigation {
             .find(|i| new & (1 << i) != 0)
             .map(|i| NAV_ACTIONS[i])
             .or(step)
+            .or_else(|| NAV_ACTIONS.get(tap_direction as usize).copied())
     }
 }
 
@@ -180,6 +203,22 @@ mod tests {
             ..RawPad::default()
         })
     }
+    #[test]
+    fn supervisor_latched_face_taps_survive_release_without_repeat_or_clickthrough() {
+        let mut nav = Navigation::default();
+        let now = Instant::now();
+        for (owner, pressed, expected) in [
+            (1, pad::A, None),
+            (1, pad::A, Some("accept")),
+            (1, 0, None),
+            (1, pad::B, Some("back")),
+            (2, pad::B, None),
+            (2, 0, None),
+        ] {
+            assert_eq!(nav.tick_sample(Some(owner), p(0), now, NAV_BITS, pressed), expected);
+        }
+    }
+
     #[test]
     fn focus_changes_never_click_held_buttons() {
         let mut nav = Navigation::default();

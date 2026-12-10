@@ -158,27 +158,96 @@ window.fetch = async function(input, init) {
     render();
     return true;
   }
-  function bind(root,options={}){
-    const listener=({data})=>{
-      if(data?.type!=='sixm-controller'||!visible(root)||!(directions[data.action]||['accept','back','secondary','tertiary','page_up','page_down'].includes(data.action)))return;
-      if(keyboard){if(visible(keyboard.field))keyboard.handle(data.action);else dismiss(false,false);return;}
-      padMode();const action=data.action, active=document.activeElement;
-      if(options.handle?.(action,active,data.input))return;
-      if(action==='back'){options.back?.();return;}
-      const first=options.preferred?.();
-      if(action==='accept'){
-        const el=root.contains(active)&&visible(active)&&active.matches(controls)?active:visible(first)?first:root.querySelector(controls);
-        if(!visible(el))return;
-        if(field(el))openKeyboard(el,options.keyboard?.(el));
-        else if(el.matches('select')){if(el.selectedIndex+1>=el.options.length)change(el,-1);else change(el,1);}
-        else el.click();
-      } else if(directions[action]){
-        if(active?.matches('select')&&(action==='left'||action==='right'))change(active,action==='right'?1:-1);
-        else move(root,action,active,first);
-      }
-    };
-    window.addEventListener('message',listener);
-    return ()=>window.removeEventListener('message',listener);
+  // Route each input to exactly one surface. The controls editor is nested
+  // inside the directory; allowing both listeners to run made A/B ambiguous.
+  const bindings=new Set();
+  let picker=null;
+  function closePicker(commit=false,restore=true){
+    if(!picker)return;
+    const p=picker;picker=null;p.overlay.remove();
+    if(!restore||!visible(p.field))return;
+    focus(p.field);
+    if(commit&&p.choices[p.index]!==p.field.selectedIndex){
+      p.field.selectedIndex=p.choices[p.index];
+      p.field.dispatchEvent(new Event('change',{bubbles:true}));
+    }
   }
-  Object.defineProperty(window,'SixMPad',{value:Object.freeze({bind,openKeyboard,dismiss})});
+  function openPicker(field){
+    const choices=[...field.options].map((o,i)=>({o,i}))
+      .filter(({o})=>!o.disabled&&!o.parentElement?.disabled).map(({i})=>i);
+    if(!choices.length)return;
+    const overlay=document.createElement('div'),sheet=document.createElement('section');
+    overlay.setAttribute('role','dialog');overlay.setAttribute('aria-modal','true');
+    overlay.setAttribute('aria-label',field.getAttribute('aria-label')||'Choose an option');
+    Object.assign(overlay.style,{position:'fixed',inset:'0',zIndex:'2147483647',display:'grid',
+      placeItems:'center',background:'#100b16cf',font:'15px system-ui',color:'#fff1e8'});
+    Object.assign(sheet.style,{width:'min(420px,90vw)',background:'#231727',padding:'14px',
+      border:'1px solid #ef9b8e',borderRadius:'10px',boxShadow:'0 12px 44px #000a'});
+    const title=document.createElement('strong');title.textContent=overlay.getAttribute('aria-label');
+    const list=document.createElement('div');
+    Object.assign(list.style,{display:'grid',gap:'3px',maxHeight:'min(54vh,380px)',overflowY:'auto',margin:'10px 0'});
+    const help=document.createElement('small');help.textContent='D-pad / stick: move   A: confirm   B: cancel';
+    sheet.append(title,list,help);overlay.append(sheet);document.body.append(overlay);
+    const p={field,overlay,choices,index:Math.max(0,choices.indexOf(field.selectedIndex)),handle:null};
+    picker=p;
+    function setIndex(n){
+      p.index=(n+choices.length)%choices.length;
+      for(let i=0;i<list.children.length;i++){
+        const el=list.children[i], current=i===p.index;
+        el.style.background=current?'#ffb699':'#49334d';el.style.color=current?'#241526':'#fff1e8';
+      }
+      focus(list.children[p.index]);
+    }
+    for(const [i,j] of choices.entries()){
+      const b=document.createElement('button');b.type='button';b.textContent=field.options[j].label;
+      Object.assign(b.style,{border:'1px solid #986e8d',borderRadius:'5px',textAlign:'left',minHeight:'32px',padding:'5px 9px'});
+      b.onclick=()=>{p.index=i;closePicker(true);};list.append(b);
+    }
+    p.handle=action=>{
+      if(action==='back'){closePicker();return;}
+      if(action==='accept'){closePicker(true);return;}
+      if(directions[action])setIndex(p.index+(action==='up'||action==='left'?-1:1));
+    };
+    overlay.addEventListener('keydown',e=>{
+      if(e.key==='Escape'||e.key.startsWith('Arrow')){
+        e.stopPropagation();e.preventDefault();p.handle(e.key==='Escape'?'back':e.key.slice(5).toLowerCase());
+      }
+    });
+    setIndex(p.index);
+  }
+  function bind(root,options={}){
+    const entry={root,options};bindings.add(entry);
+    return ()=>bindings.delete(entry);
+  }
+  window.addEventListener('message',({data})=>{
+    if(data?.type!=='sixm-controller'||!(directions[data.action]||['accept','back','secondary','tertiary','page_up','page_down'].includes(data.action)))return;
+    if(keyboard){if(visible(keyboard.field))keyboard.handle(data.action);else dismiss(false,false);return;}
+    if(picker){if(visible(picker.field))picker.handle(data.action);else closePicker(false,false);return;}
+    const active=document.activeElement;
+    let target=null;
+    for(const entry of bindings){
+      if(!visible(entry.root))continue;
+      if(!target||target.root.contains(entry.root)||(!entry.root.contains(target.root)&&entry.root.contains(active)))target=entry;
+    }
+    if(!target)return;
+    const {root,options}=target,action=data.action;
+    if(data.input!=='keyboard')padMode();
+    if(options.handle?.(action,active,data.input))return;
+    if(action==='back'){options.back?.();return;}
+    const first=options.preferred?.();
+    if(action==='accept'){
+      const el=root.contains(active)&&visible(active)&&active.matches(controls)
+        ?active:visible(first)?first:[...root.querySelectorAll(controls)].find(visible);
+      if(!el)return;
+      if(field(el))openKeyboard(el,options.keyboard?.(el));
+      else if(el.matches('select'))openPicker(el);
+      else {focus(el);el.click();}
+    } else if(directions[action]){
+      if(root.contains(active)&&active?.matches('select')&&(action==='left'||action==='right'))change(active,action==='right'?1:-1);
+      else move(root,action,active,first);
+    }
+  });
+  Object.defineProperty(window,'SixMPad',{value:Object.freeze({bind,openKeyboard,dismiss(commit=false,restore=true){
+    if(picker)closePicker(commit,restore);else dismiss(commit,restore);
+  }})});
 })();

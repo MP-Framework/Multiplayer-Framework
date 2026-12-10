@@ -179,6 +179,8 @@ window.addEventListener('message', async ({data}) => {
                         for data in [
                             json!({"type":"sixm-server-chat","open":true,"initial":"typed draft",
                                 "lines":[],"history":[],"commands":[]}),
+                                                        json!({"type":"chat-test-pad","action":"accept"}),
+                            json!({"type":"chat-test-pad","action":"back"}),
                             json!({"type":"chat-test-key","key":"Enter"}),
                         ] {
                             wire::write_frame(
@@ -246,7 +248,13 @@ window.addEventListener('message',({data})=>{
                         include_str!("../../../apps/sixm-server/resources/chat/ui/chat.js"),
                         r#"
 window.addEventListener('message', ({data}) => {
-    if(data?.type === 'chat-test-key'){
+    if(data?.type==='chat-test-pad'){
+        window.dispatchEvent(new MessageEvent('message',{data:{type:'sixm-controller',action:data.action}}));
+        const keyboard=!!document.querySelector('[role=dialog]');
+        if(keyboard!==(data.action==='accept'))throw new Error('controller A/B did not toggle the keyboard');
+        window._padKeyboard=keyboard;
+    }
+    if(data?.type === 'chat-test-key'&&window._padKeyboard===false){
         document.getElementById('line').dispatchEvent(new KeyboardEvent('keydown',{
             key:'Enter',bubbles:true,cancelable:true
         }));
