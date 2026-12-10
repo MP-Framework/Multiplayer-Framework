@@ -116,7 +116,8 @@ fn player_airborne(flags: u16, vertical_speed: f32) -> bool {
         || flags & (flags::JUMPING | flags::RAGDOLL) != 0
 }
 
-fn player_floor_candidate(xy: f32, dz: f32, grounded: bool, stable: bool) -> bool {
+fn player_floor_candidate(player_replica: bool, xy: f32, dz: f32, grounded: bool, stable: bool) -> bool {
+    if !player_replica { return false; }
     grounded && stable && xy <= PLAYER_FLOOR_MAX_XY
         && (0.4..=PLAYER_FLOOR_MAX_Z).contains(&dz)
 }
@@ -1555,25 +1556,18 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     if error <= snap || sunk <= 0.75 || !grounded || !stable {
         p.player_hard_floor_since = None;
     }
-    let floor_candidate = if player_replica {
-        player_floor_candidate(flat_error, sunk, grounded, stable)
-    } else {
-        sunk > 0.4 && sunk < 10.0 && climb_delta.is_none_or(|d| d <= 0.01) && !down
-    };
-    if floor_candidate {
+    // The Z-only hard lift on an ambient NPC faulted in SET_ENTITY_COORDS.
+    // Keep ambient replicas on their normal steering path; only the player
+    // floor repair uses a hard move and copies the sender's full position.
+    if player_floor_candidate(player_replica, flat_error, sunk, grounded, stable) {
         let now = Instant::now();
         let since = *p.sunk_since.get_or_insert(now);
-        let retry_ready = !player_replica || player_floor_retry_ready(p.player_floor_attempt, now, target);
-        if retry_ready && now.saturating_duration_since(since) > Duration::from_millis(350)
-            && (!player_replica || larp_mod_api::script::entity::has_collision_loaded_around_entity(m, ped) == Some(true))
+        if player_floor_retry_ready(p.player_floor_attempt, now, target)
+            && now.saturating_duration_since(since) > Duration::from_millis(350)
+            && larp_mod_api::script::entity::has_collision_loaded_around_entity(m, ped) == Some(true)
         {
-            // Use the same XYZ as the authoritative player so we don't borrow
-            // the height of a different surface while staying at our XY.
-            let to = if player_replica { target } else { Vector3::new(at.x, at.y, target.z) };
-            if player_replica {
-                p.player_floor_attempt = Some((now, target));
-            }
-            if world::set_coords(m, ped, to).is_some() && player_replica {
+            p.player_floor_attempt = Some((now, target));
+            if world::set_coords(m, ped, target).is_some() {
                 p.doing = "corrected player floor";
             }
             p.sunk_since = None;
@@ -2095,11 +2089,12 @@ mod tests {
 
     #[test]
     fn player_floor_repairs_require_grounded_stable_nearby_sender() {
-        assert!(player_floor_candidate(0.5, 0.8, true, true));
-        assert!(!player_floor_candidate(1.5, 0.8, true, true));
-        assert!(!player_floor_candidate(0.5, 5.0, true, true));
-        assert!(!player_floor_candidate(0.5, 0.8, false, true));
-        assert!(!player_floor_candidate(0.5, 0.8, true, false));
+        assert!(player_floor_candidate(true, 0.5, 0.8, true, true));
+        assert!(!player_floor_candidate(false, 0.5, 0.8, true, true));
+        assert!(!player_floor_candidate(true, 1.5, 0.8, true, true));
+        assert!(!player_floor_candidate(true, 0.5, 5.0, true, true));
+        assert!(!player_floor_candidate(true, 0.5, 0.8, false, true));
+        assert!(!player_floor_candidate(true, 0.5, 0.8, true, false));
         assert!(player_airborne(flags::JUMPING, 0.0));
         assert!(player_airborne(flags::RAGDOLL, 0.0));
         assert!(player_airborne(0, -2.0));
