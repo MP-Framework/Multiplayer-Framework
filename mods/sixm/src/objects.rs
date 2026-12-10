@@ -41,7 +41,7 @@ fn ordered_vehicles(objects: &BTreeMap<u32, larp_net::NetObject>) -> impl Iterat
 }
 
 fn spawn_event(m: &Mod, id: u32, mine: bool, phase: u8, model: u64) {
-    let event = match phase { 0 => "received", 1 => "ready", 2 => "waiting", _ => "unconfirmed" };
+    let event = match phase { 0 => "received", 1 => "ready", 2 => "waiting", 4 => "blocked", _ => "unconfirmed" };
     let data = format!("ev=carspawn_{event} id={id} own={} model={model:016x}", u8::from(mine));
     m.log(&data);
     crate::stats::event(data);
@@ -194,12 +194,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             }) {
                 if !waiting { l.blocked_until = Some(now + Duration::from_millis(350)); }
                 l.doing = "waiting for occupied spawn position";
+                if manual(net) && !l.waited && l.received.elapsed() >= SPAWN_NOTICE {
+                    spawn_event(m, *id, net.owner == me, 4, net.model);
+                    l.waited = true;
+                }
                 objects().by_id.insert(*id, l);
                 continue;
             }
             l.blocked_until = None;
         }
-        puppets::drive_slot(m, &mut l.slot, Some(puppets::VehicleKey::Shared(*id)), net.model, at, heading, None);
+        let key = if manual(net) { puppets::VehicleKey::Manual(*id) } else { puppets::VehicleKey::Shared(*id) };
+        puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
             let held = matches!(l.slot, Slot::HeldVehicle { .. });
             l.doing = if held { "creation could not be confirmed" } else { "waiting for local creation" };
@@ -260,7 +265,6 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     hit.target = EntityRef::Object(*id);
                     client.impact(hit);
                 }
-                crate::damage::follow(m, veh, s);
             }
             // Someone else's: in its driver's seat, ask for it; else follow
             // its owner's states.

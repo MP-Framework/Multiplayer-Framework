@@ -208,16 +208,19 @@ const MADE_WITHIN: f32 = 8.0;
 
 /// Identity scope is server-defined; no local handle or player name is logged.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum VehicleKey { Player(u32), Npc(u32), Shared(u32) }
+pub(crate) enum VehicleKey { Player(u32), Npc(u32), Shared(u32), Manual(u32) }
 impl VehicleKey {
-    fn live(self, view:&View)->bool {match self {Self::Player(id)=>view.players.contains_key(&id),Self::Npc(id)|Self::Shared(id)=>view.objects.contains_key(&id)}}
+    fn live(self, view:&View)->bool {match self {Self::Player(id)=>view.players.contains_key(&id),Self::Npc(id)|Self::Shared(id)|Self::Manual(id)=>view.objects.contains_key(&id)}}
+    fn bind_window(self) -> Duration {
+        if matches!(self, Self::Manual(_)) { Duration::from_secs(18) } else { SPAWN_WAIT * 2 }
+    }
     fn diag(self,m:&Mod, reason:usize){
         // At most one local log per reason every five seconds, regardless of population.
         static LAST: Mutex<[Option<Instant>;10]>=Mutex::new([None;10]);
         let mut last=LAST.lock().unwrap_or_else(|e|e.into_inner()); let t=Instant::now();
         if last[reason].is_some_and(|at|t.duration_since(at)<Duration::from_secs(5)){return}
         last[reason]=Some(t);drop(last);
-        let (kind,id)=match self{Self::Player(id)=>(1,id),Self::Npc(id)=>(2,id),Self::Shared(id)=>(3,id)};
+        let (kind,id)=match self{Self::Player(id)=>(1,id),Self::Npc(id)=>(2,id),Self::Shared(id)|Self::Manual(id)=>(3,id)};
         m.log(&format!("vehicle_bind kind={kind} id={id} reason={reason}"));
     }
 }
@@ -232,11 +235,11 @@ const MAX_REQUESTS:usize=128;
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
     let mut a=AWAITED.lock().unwrap_or_else(|e|e.into_inner());
-    for w in a.iter_mut(){if w.since.elapsed()>=SPAWN_WAIT*2 { w.before=None; }}
+    for w in a.iter_mut(){if w.since.elapsed()>=w.key.bind_window() { w.before=None; }}
     a
 }
 pub fn on_its_way(model:u64, at:Vector3)->bool {
-    awaited().iter().any(|w|w.model==model && w.since.elapsed()<SPAWN_WAIT*2 && w.at.distance(at)<MADE_WITHIN)
+    awaited().iter().any(|w|w.model==model && w.since.elapsed()<w.key.bind_window() && w.at.distance(at)<MADE_WITHIN)
 }
 fn hold_vehicle(key:VehicleKey,model:u64){if let Some(w)=awaited().iter_mut().find(|w|w.key==key && w.model==model){w.before=None;}}
 // Process only local counters. No network transmission or live coordinates.
@@ -269,10 +272,12 @@ fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
     if !can_probe(key,model){return Choice::Wait}
     workload(1);
     let Some(all)=crate::pool::vehicle_snapshot() else{return Choice::Wait};
-    let fresh:Vec<_>={
+    let (fresh, radius): (Vec<_>, _) = {
         let waits=awaited();
-        let Some(before)=waits.iter().find(|w|w.key==key && w.model==model).and_then(|w|w.before.as_ref()) else {return Choice::Wait};
-        all.into_iter().filter(|g|!before.contains(&(g.low,g.high))).collect()
+        let Some(request)=waits.iter().find(|w|w.key==key && w.model==model) else {return Choice::Wait};
+        let Some(before)=request.before.as_ref() else {return Choice::Wait};
+        let radius = if request.since.elapsed() >= SPAWN_WAIT * 2 { 3.0 } else { MADE_WITHIN };
+        (all.into_iter().filter(|g|!before.contains(&(g.low,g.high))).collect(), radius)
     };
     if fresh.is_empty(){return Choice::Wait}
     let Some(local)=occupied_by_us(m) else{return Choice::Wait};
@@ -281,8 +286,10 @@ fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
         let model_here=world::model_of(m,g);
         if model_here.is_some_and(|value|value!=model){return Ok(None)}
         let loc=game::coords(m,g).map(|v|v.distance(at));
-        match vehicle_binding::candidate(g,model,model_here,loc,MADE_WITHIN)? {
-            Some(g) if world::ped_in_seat(m,g,-1).is_none()=>Ok(Some(g)),_=>Ok(None)
+        match vehicle_binding::candidate(g,model,model_here,loc,radius)? {
+            Some(g) => match world::seat_occupant(m,g,-1) {
+                Some(None) => Ok(Some(g)), Some(Some(_)) => Ok(None), None => Err(()),
+            }, _=>Ok(None)
         }
     });
     vehicle_binding::resolve(candidates)
@@ -417,8 +424,6 @@ struct Puppet {
     error_sum: f32,
     error_max: f32,
     snaps: u32,
-    /// Ticks in a row the car sat lower than its driver's with no climb: forced up after two.
-    force_z: u8,
     vehicle_tick: Option<(Guid, Instant)>,
     cabin_bias: (f32, f32),
     /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
@@ -513,7 +518,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -1357,7 +1362,9 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             }
             // A vehicle is not made on top of someone: it waits until the
             // spot is clear.
-            if vehicle && someone_at(m, at, 3.0, driver) {
+            if vehicle && (someone_at(m, at, 3.0, driver)
+                || matches!(key, Some(VehicleKey::Player(_)))
+                    && world::closest_vehicle_read(m, at, 1.8, 0) != Some(None)) {
                 return;
             }
             // A streamed-out replica may now be the player's car. Never replace that
@@ -1383,7 +1390,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     use vehicle_binding::Admission;
                     let existing=waits.iter().find(|w|w.key==key && w.model==model);
                     let overlap=waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
-                    match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,waits.len()>=MAX_REQUESTS){
+                    match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,waits.iter().filter(|w| w.before.is_some()).count()>=MAX_REQUESTS){
                         Admission::Resume=>{if let Some(w)=existing{*slot=Slot::Asked{model,at:w.at,before:None,since:w.since};}return}
                         Admission::Hold=>{*slot=Slot::HeldVehicle{model};return}
                         Admission::Wait=>{workload(4);key.diag(m,1);*slot=Slot::Failed{since:Instant::now()};return}
@@ -1468,9 +1475,9 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 Some(guid) => {
                     if let Some((state,_))=proof.as_mut(){state.before.clear();state.retried_here=false;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
                     m.log(&format!("puppet: found {guid}; placing"));
-                    world::set_coords(m, guid, at);
-                    world::set_heading(m, guid, heading);
                     if !vehicle {
+                        world::set_coords(m, guid, at);
+                        world::set_heading(m, guid, heading);
                         m.log("puppet: obedient");
                         world::make_obedient(m, guid);
                     }
@@ -1481,7 +1488,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     m.log("puppet: settled");
                     *slot = Slot::Have { guid, model: asked_model };
                 }
-                None if vehicle && since.elapsed() >= SPAWN_WAIT*2 => { if let Some(key)=key{workload(3);hold_vehicle(key,model);key.diag(m,3);} *slot=Slot::HeldVehicle{model}; }
+                None if key.is_some_and(|k| since.elapsed() >= k.bind_window()) => { if let Some(key)=key{workload(3);hold_vehicle(key,model);key.diag(m,3);} *slot=Slot::HeldVehicle{model}; }
                 None if !vehicle && proof.is_none() && since.elapsed() > SPAWN_WAIT => { ped_admission::timeout(); *slot = Slot::Failed { since: Instant::now() }; }
                 None => {}
             }
@@ -2217,8 +2224,8 @@ fn vehicle_turn(turn: f32, dt: f32) -> f32 {
     let dt = dt.clamp(0.0, 0.10);
     (turn * (1.0 - (-8.0 * dt).exp())).clamp(-155.0 * dt, 155.0 * dt)
 }
-fn vehicle_snap_range(speed: f32) -> f32 {
-    SNAP_IN_VEHICLE + SNAP_PER_SPEED * speed
+fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: bool) -> bool {
+    error > 35.0 && speed.abs() < 1.0 && still_for >= Duration::from_secs(1) && cooldown
 }
 
 fn cabin_correction(previous: (f32, f32), desired: (f32, f32), dt: f32) -> (f32, f32) {
@@ -2236,6 +2243,11 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     }
     let protect = local_rider || occupied.is_none();
     crate::damage::follow(m, veh, s);
+    if crate::damage::wrecked(s) {
+        if p.engine != Some(false) { world::set_engine(m, veh, false); p.engine = Some(false); }
+        p.doing = "replica wreck (no blast)";
+        return;
+    }
     for door in 0..world::DOORS {
         if (p.doors ^ s.doors) & 1 << door != 0 {
             world::set_door(m, veh, door, s.doors & 1 << door != 0);
@@ -2273,7 +2285,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
     } else if p.still_since.is_none() {
         p.still_since = Some(Instant::now());
     }
-    let stuck = p.still_since.is_some_and(|t| t.elapsed() > Duration::from_millis(250));
+    let still_for = p.still_since.map_or(Duration::ZERO, |t| t.elapsed());
     // The place read is stale every other tick (the game moves the car 30
     // times a second): carried on by the time since it last changed, so the gap
     // the velocity closes does not swing from tick to tick.
@@ -2321,68 +2333,33 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState) {
         s.velocity[1] + cy,
         if grounded || protect { moving.z } else { s.velocity[2] + ((target.z - at.z) * gain).clamp(-3.0, 3.0) },
     );
-    let sunk = target.z - at.z;
-    let repair_z = sunk > 0.4 && sunk < 10.0 && s.velocity[2].abs() < 0.01;
-    // Do not warp an occupied cabin for an ordinary bump or short physics stall.
-    // Unknown occupancy also gets conservative treatment on the recovery path.
-    let snap_at = vehicle_snap_range(s.speed);
-    // A car that sits lower than its driver's with no climb in it is sunk into
-    // the road: put up to the driver's height, after two ticks in a row so that
-    // a bump does not do it.
-    if repair_z && !protect {
-        p.force_z += 1;
-        if p.force_z > 2 {
-            world::set_coords(m, veh, Vector3::new(at.x, at.y, target.z));
-            p.force_z = 0;
-        }
-    } else {
-        p.force_z = 0;
-    }
+    // Never teleport normal moving traffic as a correction. Only allow a
+    // settled, abandoned-location recovery into a clear destination.
     let why = if !protect && someone_ahead(m, v, at, driver) {
         Some("stopped for someone ahead")
-    } else if !protect && error > snap_at && someone_at(m, target, 3.0, driver) {
-        Some("waiting: someone where it should be")
-    } else {
-        None
-    };
+    } else { None };
     if let Some(why) = why {
-        if p.yields == 0 {
-            m.log(&format!("puppet: vehicle {why}"));
-        }
+        if p.yields == 0 { m.log(&format!("puppet: vehicle {why}")); }
         p.yields += 1;
         world::set_velocity(m, veh, Vector3::new(0.0, 0.0, 0.0));
         p.doing = why;
         return;
     }
-    if !protect && error > snap_at {
-        p.snaps += 1;
-        p.window.snapped();
-        crate::stats::event(format!(
-            "ev=snap err_m={:.1} speed={:.0} riding={} rtt_ms={:.0}",
-            error,
-            s.speed,
-            u8::from(game::player_ped(m).and_then(|me| world::vehicle_of(m, me)) == Some(veh)),
-            p.last_rtt_ms
-        ));
-        world::set_coords(m, veh, target);
-        world::set_heading(m, veh, s.heading);
-        p.doing = "vehicle put in place";
-        return;
-    }
-    if !protect && stuck && s.speed > 5.0 && error > 3.0 && p.freed_at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-        p.freed_at = Some(Instant::now());
-        p.still_since = None;
-        crate::stats::event(format!(
-            "ev=freed err_m={:.1} speed={:.0} riding={} rtt_ms={:.0}",
-            error,
-            s.speed,
-            u8::from(game::player_ped(m).and_then(|me| world::vehicle_of(m, me)) == Some(veh)),
-            p.last_rtt_ms
-        ));
-        world::set_coords(m, veh, target);
-        world::set_heading(m, veh, s.heading);
-        p.doing = "vehicle freed";
-        return;
+    if !protect && vehicle_recovery_due(error, s.speed, still_for,
+        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(5))) {
+        p.freed_at = Some(now);
+        let clear = !someone_at(m, target, 4.0, driver)
+            && world::closest_vehicle_read(m, target, 4.0, 0) == Some(None);
+        if clear {
+            p.snaps += 1;
+            p.window.snapped();
+            p.still_since = None;
+            crate::stats::event(format!("ev=vehicle_recover err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
+            world::set_coords(m, veh, target);
+            world::set_heading(m, veh, s.heading);
+            p.doing = "stationary vehicle recovered";
+            return;
+        }
     }
     // The front wheels as the path turns: pushed along, nothing else moves
     // them, and they stayed at whatever angle they had.
@@ -2767,7 +2744,11 @@ mod tests {
         let (x, y) = vehicle_correction(6.0, 8.0, 2.0, 10.0);
         assert!((x.hypot(y) - 4.5).abs() < 0.001 && (x / y - 0.75).abs() < 0.001);
         assert_eq!(vehicle_correction(0.5, -0.5, 2.0, 25.0), (1.0, -1.0));
-        assert!(vehicle_snap_range(20.0) > vehicle_snap_range(0.0));
+        assert!(!vehicle_recovery_due(18.1, 23.0, Duration::from_secs(1), true));
+        assert!(!vehicle_recovery_due(50.0, 10.0, Duration::from_secs(2), true));
+        assert!(!vehicle_recovery_due(50.0, 0.0, Duration::from_secs(2), false));
+        assert!(vehicle_recovery_due(50.0, 0.0, Duration::from_secs(2), true));
+        assert!(VehicleKey::Manual(1).bind_window() > VehicleKey::Shared(1).bind_window());
     }
 
     #[test]

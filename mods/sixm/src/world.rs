@@ -188,8 +188,13 @@ pub fn set_door(m: &Mod, vehicle: Guid, door: u8, open: bool) {
 
 /// `GET_CLOSEST_VEHICLE(pos, radius, model, flags)`.
 pub fn closest_vehicle(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<Guid> {
+    closest_vehicle_read(m, at, radius, model).flatten()
+}
+
+/// A failed vehicle query is not proof the area is clear.
+pub fn closest_vehicle_read(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<Option<Guid>> {
     let g = m.call(n::GET_CLOSEST_VEHICLE, &Args::new().vector(at).float(radius).u64(model).int(70))?.guid();
-    g.is_some().then_some(g)
+    return Some(g.is_some().then_some(g));
 }
 
 pub fn set_coords(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
