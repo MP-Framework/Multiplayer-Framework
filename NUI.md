@@ -144,3 +144,12 @@ In F7, Guide or controller D-pad Left opens the Player Guide. Esc or controller
 B returns to the previous page without discarding an unfinished name or filter.
 The normal F7 binding or close button closes the whole menu. Classic remains
 available if the browser is unavailable. The F8 console is unchanged.
+
+## Author a mod menu in Luau
+
+Use [examples/nui_mod_menu](examples/nui_mod_menu), a regular client resource.
+It includes a Lua menu builder, one generic browser UI, and a /modmenu example.
+Define pages and rows in client.luau: buttons, toggles, choices, and submenus.
+Handlers can return a success or error reason; the builder validates the active
+page, row ID, revision and option value before calling the handler. No HTML or
+JavaScript edits are needed unless you want a different theme or renderer.
