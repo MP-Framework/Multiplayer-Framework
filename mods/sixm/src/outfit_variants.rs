@@ -58,6 +58,55 @@ fn valid(b: usize, ctx: u32, item: u32, variant: u32) -> bool {
 pub fn variant_context(ped: Guid, item: u32, variant: u32) -> Option<u32> {
     with_ped(ped, |b, _, ctx| valid(b,ctx,item,variant).then_some(ctx))
 }
+/// Mirror both successful branches of _IS_PED_WEARING_CLOTHING_ITEM (+3ea03d0),
+/// but distinguish unknown item/model, streaming and incomplete tables from
+/// proven absence. Only previously confirmed equipment is ever queried here.
+pub(super) fn checked_wearing(ped:Guid, expected_model:u64, item:u32) -> Option<bool> {
+    if item==0 || expected_model==0 {return None;}
+    with_ped(ped, |b,obj,ctx| {
+        let model=read::<usize>(obj.checked_add(0x20)?)?;
+        if model==0 || read::<u64>(model.checked_add(0x60)?)?!=expected_model {return None;}
+        const A:usize=0x3e479a0;
+        const B:usize=0x65fb0;
+        let sig=[0x0f,0xb6,0xc1,0x48,0x8d,0x0c,0x40,0xc1];
+        if read::<[u8;8]>(b+A)?!=sig || read::<[u8;8]>(b+B)?!=sig {return None;}
+        let handle=read::<u32>(obj.checked_add(0x9c)?)?;
+        let app=unsafe{
+            let a:extern "system" fn(u32,u32)->usize=std::mem::transmute(b+A);
+            let c:extern "system" fn(u32,u32)->usize=std::mem::transmute(b+B);
+            if a(ctx,item)==0 && c(ctx,item)==0 {return None;}
+            let get:extern "system" fn(u32)->usize=std::mem::transmute(b+APPEARANCE);
+            get(handle)
+        };
+        if app==0 {return None;}
+        let n=read::<u32>(app.checked_add(0x160)?)? as usize;
+        let m=read::<u32>(app.checked_add(0x2c4)?)? as usize;
+        if n>MOST || m>MOST {return None;}
+        // Both empty is safe as evidence only when the base appearance is
+        // loaded; otherwise an entity still streaming looks identical.
+        if n==0 && m==0 {
+            let roots=read::<u32>(app.checked_add(0x154)?)? as usize;
+            let arr=read::<usize>(app.checked_add(0x158)?)?;
+            if roots==0 || roots>MOST || arr==0 || read::<usize>(arr)?==0 {return None;}
+        }
+        for i in 0..n {
+            let block=read::<usize>(app.checked_add(0x168+(i/3)*8)?)?;
+            if block==0 {return None;}
+            let rec=read::<usize>(block.checked_add((i%3)*40)?)?;
+            if rec!=0 && read::<u32>(rec.checked_add(0x50)?)?==item {return Some(true);}
+        }
+        if m!=0 {
+            let list=read::<usize>(app.checked_add(0x2c8)?)?;
+            if list==0 {return None;}
+            for i in 0..m {
+                let rec=read::<usize>(list.checked_add(i*8)?)?;
+                if rec!=0 && read::<u32>(rec)?==item {return Some(true);}
+            }
+        }
+        Some(false)
+    })
+}
+
 /// A missing entry is unknown (including the independent +2c8 branch of
 /// the wearing query); it is not a default variant or a removal request.
 pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {

@@ -30,3 +30,10 @@ The constructor at 0x1A67930 takes (out, item, context, secondary key). For supp
 The tested CREATE_PED wrapper and the clone worker put the appearance selector in the same spawn request field. When the actual owner uses a named, non-indexed type-4 preset, the sender checks it against that owner's model catalog. The receiver regenerates the selector through its own model catalog, then passes the value in the native's inline selector slots. No pointer or remote descriptor is serialized. Unsupported or unreadable types stay on the engine's normal path instead of being treated as a different named outfit.
 
 The inventory can be empty even on a dressed ped. Confirmed rendered clothing records are now considered alongside equipped inventory, but membership still requires the game's wearing check. Buying or carrying a piece alone does not qualify it. Test presets and equipped purchases separately on two clients; the binary and loopback checks do not establish visual equality.
+
+
+## Confirmed unequip with an unavailable inventory (build 84)
+
+The owner checks the exact formerly advertised item in both game appearance tables. An unreadable ped, wrong model, unavailable catalog entry or incomplete table is unknown, not absent. Two successive missing observations on the same character confirm removal. The existing reconciler removes previously managed items from the remote replica. This does not infer what should happen to an untracked decoration supplied by the model's base appearance.
+
+For a live regression, stay on the same model and equip glasses. Once both clients can see them, remove them and check the observer without respawning. Then re-equip them, and separately try a fresh observer join while the owner is not wearing them. The latter checks for untracked model defaults and is not covered by the confirmed-unequip fix.
