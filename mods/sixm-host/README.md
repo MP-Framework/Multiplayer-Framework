@@ -22,6 +22,18 @@ the initial compatibility test. Other runner/title versions need verification.
 The API v4 crate is kept separate from this source tree's original API v3;
 no older table is relabelled or passed off as compatible.
 
+The bridge also accepts `sixm.dll` beside `sixm_host.dll`, including in
+`LarpNeo/bin/mods`. A nested client takes precedence if both exist. In the flat
+layout the bridge initializes only `sixm.dll`, so it does not reload itself or
+Neo's other native mods. A missing client is reported immediately, before title discovery.
+
+Test 5 scans its mod folders only once at process startup. It ignores
+`LARP_MODS` when choosing those folders, skips the entire scan when
+`LARP_NO_MODS=1`, and deduplicates by file name before attempting a load. Thus an
+old or broken `mods/sixm_host.dll` can hide another copy in `bin/mods`, even if
+the first copy fails. Its `Mod ... loaded` / `Mod ... did not load (Windows
+error ...)` line is in the Neo launcher log, not just the bridge log.
+
 Build from an MSVC developer shell:
 
 ```powershell
@@ -46,8 +58,18 @@ accepts host commands, for example `test1 mod sixm nui status`, on the game
 thread once the bridge is ready. Do not claim working NUI from a successful
 build alone: verify the browser menu in a real Neo session.
 
-Current validation: four host/input tests pass. A separate Windows process
-loads the built DLL successfully and reads API version 4, table size 184.
-That smoke process intentionally has no game executable and therefore logs
-that no title was installed; it is not a Neo gameplay test. Live NUI rendering,
-native calls and input capture still need a real Neo run.
+`host: installed` now requires SixM's entry point to have registered script
+ticks. Unsupported titles, native discovery failures, script-hook failures and
+client initialization failures propagate to `host: not installed` instead of
+producing a misleading success message.
+
+Current validation: six host/input tests pass. The published NVIDIA Neo Test 5
+loads the built bridge with API version 4, table size 184. Startup probes confirm
+the nested layout, flat `bin/mods` layout, immediate missing-client error, and
+Neo's duplicate-name and disabled-mod behavior. Those probes intentionally stop
+at a missing game executable; they are not Neo gameplay tests. Live NUI
+rendering, native calls and input capture still need a real Neo run.
+
+Run `tools/Check-NeoBridge.ps1 -NeoRoot C:\path\to\LarpNeo` for a read-only
+report of the selected DLL, ignored duplicates, client layout, disable switch
+and relevant existing log evidence. This does not launch or close the game.

@@ -1,6 +1,6 @@
 //! Finds the title larp mapped, and what `mods` needs of it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -18,12 +18,33 @@ pub(crate) fn run(module: usize) {
     }
     tracing::info!(version=crate::sixm_host_abi_version(), size=crate::sixm_host_api_size(),
         "host: SixM mod API bridge (Neo/stock DLL loaders)");
+    tracing::info!(module=%here.display(), "host: DLL loaded; locating SixM client");
+    let mods = match client_folder(dir) {
+        Ok(folder) => folder,
+        Err(e) => {
+            tracing::error!("host: not installed: {e}");
+            return;
+        }
+    };
+    tracing::info!(folder=%mods.display(), "host: client found; waiting for the title and TLS patches");
     // Before larp makes its swap chain.
     larp_gpu::frame::hook();
-    match start(dir.join("sixm")) {
+    match start(mods) {
         Ok(()) => tracing::info!("host: installed"),
         Err(e) => tracing::error!("host: not installed: {e}"),
     }
+}
+
+/// Prefer the packaged layout, while accepting both DLLs in Neo's mods folder.
+fn client_folder(dir: &Path) -> Result<PathBuf, String> {
+    let nested = dir.join("sixm");
+    if nested.join("sixm.dll").is_file() {
+        return Ok(nested);
+    }
+    if dir.join("sixm.dll").is_file() {
+        return Ok(dir.to_owned());
+    }
+    Err(format!("SixM client missing: expected {} or {}", nested.join("sixm.dll").display(), dir.join("sixm.dll").display()))
 }
 
 /// The title's file: larp's launchers name it, as does larp's command line.
@@ -59,7 +80,7 @@ fn start(mods: PathBuf) -> Result<(), String> {
     // SAFETY: set before `mods` reads it, on the only thread of ours.
     unsafe { std::env::set_var("LARP_MODS", &mods) };
     crate::world::install(&hash, base);
-    crate::mods::install(&hash, base, &exe);
+    crate::mods::install(&hash, base, &exe)?;
     if crate::mods::api().version != 4 {
         return Err("the bridge was built without the complete SixM API v4".into());
     }
@@ -70,6 +91,26 @@ fn start(mods: PathBuf) -> Result<(), String> {
     let line = |text: &str| Row { band: Band::Plain, spans: vec![Span { column: 0, text: text.into(), tone: Tone::Heading }] };
     larp_gpu::overlay::show_mod(ModSurface::Menu, Panel { columns: 34, rows: vec![line("sixm is loaded - press F8"), line("(on a laptop it may be Fn+F8)")] });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_layouts_and_missing_client_are_distinguished() {
+        let dir = std::env::temp_dir().join(format!("sixm-layout-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sixm")).unwrap();
+        assert!(client_folder(&dir).unwrap_err().contains("SixM client missing"));
+        std::fs::write(dir.join("sixm.dll"), []).unwrap();
+        assert_eq!(client_folder(&dir).unwrap(), dir);
+        std::fs::write(dir.join("sixm/sixm.dll"), []).unwrap();
+        assert_eq!(client_folder(&dir).unwrap(), dir.join("sixm"));
+        std::fs::remove_file(dir.join("sixm/sixm.dll")).unwrap();
+        std::fs::remove_file(dir.join("sixm.dll")).unwrap();
+        std::fs::remove_dir(dir.join("sixm")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
 
 /// Whether `len` bytes at `at` can be read.

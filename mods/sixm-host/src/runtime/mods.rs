@@ -241,20 +241,18 @@ pub(crate) fn script_may_start(hash: u32) -> bool {
 
 /// Loads the mods from `LARP_MODS`, if set. Call before the title runs;
 /// `exe` is the title's file, whose exception table lists its functions.
-pub fn install(blake3_hex: &str, base: usize, exe: &Path) {
+pub fn install(blake3_hex: &str, base: usize, exe: &Path) -> Result<(), String> {
     let Some(folder) = std::env::var_os("LARP_MODS").filter(|f| !f.is_empty()) else {
-        return;
+        return Err("LARP_MODS is not set".into());
     };
     let folder = PathBuf::from(folder);
     let Some(script) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.script) else {
-        tracing::warn!("mods: none loaded: this build's script runtime is not known");
-        return;
+        return Err(format!("this title's script runtime is not known (BLAKE3 {blake3_hex})"));
     };
     let natives = match find_natives(base, exe) {
         Ok(n) => n,
         Err(e) => {
-            tracing::warn!("mods: none loaded: the natives were not found: {e}");
-            return;
+            return Err(format!("the title's natives were not found: {e}"));
         }
     };
     tracing::info!(natives = natives.len(), "mods: natives found by their stubs");
@@ -264,8 +262,7 @@ pub fn install(blake3_hex: &str, base: usize, exe: &Path) {
     if let Err(e) = unsafe {
         larp_loader::detour(base + f.rva, f.entry, f.rip_relative, update_all as *const () as usize, &UPDATE_ALL)
     } {
-        tracing::warn!("mods: none loaded: the script update at title+{:#x} not detoured: {e}", f.rva);
-        return;
+        return Err(format!("the script update at title+{:#x} was not detoured: {e}", f.rva));
     }
     let build = blake3_hex.chars().take(12).collect();
     let _ = RUNTIME.set(Runtime { base, script, natives, folder: folder.clone(), build });
@@ -284,15 +281,23 @@ pub fn install(blake3_hex: &str, base: usize, exe: &Path) {
     let m = mods();
     let ticks: usize = m.loaded.iter().map(|l| l.ticks.len()).sum();
     tracing::info!(folder = %folder.display(), loaded = m.loaded.len(), ticks, "mods: ready; ticks start with the title's scripts");
+    let sixm = m.loaded.iter().find(|l| l.name.eq_ignore_ascii_case("sixm"));
+    match sixm {
+        Some(client) if !client.ticks.is_empty() => Ok(()),
+        Some(_) => Err("SixM's entry point registered no script ticks; client initialization failed (see preceding log lines)".into()),
+        None => Err(format!("SixM did not load from {}; see preceding log lines for the Windows loader/entry-point error", folder.display())),
+    }
 }
 
-/// The DLLs in the mods' folder, sorted.
+/// The SixM client. Other DLLs in a flat folder belong to Neo's own loader.
 fn dlls(folder: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = match std::fs::read_dir(folder) {
         Ok(entries) => entries
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")))
+            // Never reload this bridge or another native mod/plugin host that
+            // Neo has already initialized from the shared flat folder.
+            .filter(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("sixm.dll")))
             .collect(),
         Err(e) => {
             tracing::warn!("mods: folder {} not read: {e}", folder.display());
@@ -301,6 +306,23 @@ fn dlls(folder: &Path) -> Vec<PathBuf> {
     };
     files.sort();
     files
+}
+
+#[cfg(test)]
+mod loader_tests {
+    #[test]
+    fn flat_client_scan_does_not_reload_neos_other_mods() {
+        let dir = std::env::temp_dir().join(format!("sixm-flat-scan-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sixm_host.dll"), []).unwrap();
+        std::fs::write(dir.join("sixm.dll"), []).unwrap();
+        std::fs::write(dir.join("another_native_mod.dll"), []).unwrap();
+        assert_eq!(super::dlls(&dir), vec![dir.join("sixm.dll")]);
+        std::fs::remove_file(dir.join("sixm_host.dll")).unwrap();
+        std::fs::remove_file(dir.join("sixm.dll")).unwrap();
+        std::fs::remove_file(dir.join("another_native_mod.dll")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
 
 fn larp_dir(sub: &str) -> PathBuf {
