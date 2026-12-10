@@ -617,9 +617,8 @@ pub fn tick(m: &Mod) {
         combat::tick(m, client, &view);
         objects::tick(m, client, &view);
         npcs::tick(m, client, &view);
-        if let Some(me) = game::player_ped(m) {
-            crate::pose::tick(me, client, &view);
-        }
+        // puppets::tick already drives engine-native animation. Do not send or
+        // apply protocol 11 raw bone frames: no rig identity travels with them.
     }
 }
 

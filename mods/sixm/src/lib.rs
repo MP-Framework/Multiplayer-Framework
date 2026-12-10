@@ -47,6 +47,9 @@ mod objects;
 mod outfit;
 mod parked;
 mod pool;
+// Protocol 11 raw bones have no rig/bind-pose identity. Never compile the
+// legacy renderer (pose.rs) until a compatible versioned format exists.
+#[path = "pose_policy.rs"]
 mod pose;
 mod puppets;
 mod keys;
@@ -184,7 +187,6 @@ fn main(m: Mod) {
     });
     update::start(&m);
     m.on_unload(update::stop);
-    m.on_unload(pose::unhook);
     let replier = m.clone();
     m.on_command("sixm", move |line| {
         let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
@@ -447,11 +449,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "riders" => Ok(npcs::riders(m)),
-        "poses" => Ok(match w.next() {
-            Some("off") => pose::set_on(false),
-            Some("on") => pose::set_on(true),
-            _ => pose::report(m, net::view().as_ref()),
-        }),
+        "poses" => Ok(pose::command(w.next()).into()),
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),
