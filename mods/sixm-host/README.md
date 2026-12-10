@@ -1,10 +1,20 @@
-# SixM host bridge for Neo
+# SixM host bridge for Larp ports
 
 This is a separate DLL for Neo's existing mod loader. It does not modify or
 recompile Neo. Its runtime supplies the full SixM mod API v4, invokes
 `larp_mod_main`, schedules script ticks and native calls, polls host input,
 and supports typed text and native fallback panels. SixM's own embedded NUI
 helper continues to render the browser menus.
+
+The standard SixM launcher now bundles this host for Larp-derived Windows
+ports with native DLL loading. It sets `SIXM_CLIENT_DLL` to the installed
+client's absolute path and `SIXM_HOST_LOG` to its startup log. Manual installs
+can keep both DLLs together. A complete existing mod API v4 host takes
+precedence: the bridge's API entry point signals its worker to stand down.
+The DLL is pinned for the process lifetime so a loader cannot unload its
+worker after inspecting exports. Unsupported title hashes are rejected
+before title hooks are installed. Ports with a different image/TLS loader
+or no DLL loader need additional integration; arbitrary ports are not verified.
 
 Neo Test 5's loader calls `LoadLibraryW`; it does not implement SixM's API.
 Loading `sixm.dll` alone therefore does not initialize SixM. Install the bridge
@@ -63,7 +73,7 @@ ticks. Unsupported titles, native discovery failures, script-hook failures and
 client initialization failures propagate to `host: not installed` instead of
 producing a misleading success message.
 
-Current validation: six host/input tests pass. The published NVIDIA Neo Test 5
+Current validation: seven host/input tests pass. The published NVIDIA Neo Test 5
 loads the built bridge with API version 4, table size 184. Startup probes confirm
 the nested layout, flat `bin/mods` layout, immediate missing-client error, and
 Neo's duplicate-name and disabled-mod behavior. Those probes intentionally stop

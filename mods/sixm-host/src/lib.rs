@@ -10,6 +10,22 @@ mod mods;
 mod world;
 mod host;
 
+static EXISTING_API_HOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// API-enabled runners may scan the bridge alongside the client. Let their
+/// complete API v4 own initialization instead of installing a second hook.
+#[unsafe(no_mangle)]
+pub extern "C" fn larp_mod_main(api: *const larp_mod_api::Api) {
+    if !api.is_null() {
+        // SAFETY: the runner supplies a mod API pointer; inspect only its v1 header.
+        let size = unsafe { api.cast::<u32>().read() };
+        let version = unsafe { api.cast::<u32>().add(1).read() };
+        if version >= 4 && size as usize >= std::mem::size_of::<larp_mod_api::Api>() {
+            EXISTING_API_HOST.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 /// What `mods` asks of larp's native trace, which a stock larp has none of.
 mod scripttrace {
     pub(crate) fn started(_hash: u32, _id: u32) {}
@@ -40,6 +56,16 @@ mod hooks {
 #[unsafe(no_mangle)]
 extern "system" fn DllMain(module: usize, reason: u32, _: usize) -> i32 {
     if reason == 1 {
+        // API loaders can release a DLL after inspecting its exports. Keep
+        // our worker and any installed callbacks valid for the process life.
+        let mut pinned = std::ptr::null_mut();
+        unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleExW(
+                0x0000_0001 | 0x0000_0004, // PIN | FROM_ADDRESS
+                DllMain as *const () as _,
+                &mut pinned,
+            );
+        }
         // Nothing may be waited for here: the work is a thread's.
         std::thread::spawn(move || host::run(module));
     }
@@ -69,5 +95,22 @@ mod tests {
             if legacy { copy.version = 3; } else { copy.size -= 8; }
             assert!(larp_mod_api::Mod::new(Box::leak(copy), "abi-smoke").is_none());
         }
+    }
+
+    #[test]
+    fn complete_existing_api_host_owns_client_initialization() {
+        use std::sync::atomic::Ordering;
+        super::larp_mod_main(std::ptr::null());
+        assert!(!super::EXISTING_API_HOST.load(Ordering::Acquire));
+        let mut header = [184u32, 3];
+        super::larp_mod_main(header.as_ptr().cast());
+        assert!(!super::EXISTING_API_HOST.load(Ordering::Acquire));
+        header = [8, 4];
+        super::larp_mod_main(header.as_ptr().cast());
+        assert!(!super::EXISTING_API_HOST.load(Ordering::Acquire));
+        header = [184, 4];
+        super::larp_mod_main(header.as_ptr().cast());
+        assert!(super::EXISTING_API_HOST.load(Ordering::Acquire));
+        super::EXISTING_API_HOST.store(false, Ordering::Release);
     }
 }
