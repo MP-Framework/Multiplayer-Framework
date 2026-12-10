@@ -479,6 +479,14 @@ impl Runtime {
                 }
                 vm.enable_nui_callbacks()?;
                 let owner = name.clone();
+                vm.function("", "IsNuiReady", move |_, ()| {
+                    Ok(crate::nui::page_ready(&owner))
+                })?;
+                let owner = name.clone();
+                vm.function("", "IsNuiFocused", move |_, ()| {
+                    Ok(crate::nui::owns_focus(&owner))
+                })?;
+                let owner = name.clone();
                 vm.function("", "SendNUIMessage", move |_, v: Value| {
                     let data = sixm_script::nui::message(v)?;
                     Ok(match crate::nui::send(&owner, data) {

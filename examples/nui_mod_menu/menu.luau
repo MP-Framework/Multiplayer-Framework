@@ -1,4 +1,5 @@
 -- A menu is a Lua table. Browser inputs identify rows, not arbitrary actions.
+if type(RegisterNUICallback) ~= "function" then return end
 SixMModMenu = {}
 local active = nil
 local revision = 0
@@ -25,16 +26,18 @@ local function send()
         table.insert(rows, { id = row.id, label = row.label, detail = row.detail,
             kind = row.kind, value = row.value, options = options, disabled = row.disabled == true })
     end
-    SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision,
+    return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = active.spec.closeKey,
         title = active.spec.title, page = p.title, description = p.description,
         rows = rows, canBack = #active.path > 1, note = active.note })
 end
 local function close()
     if not active then return end
+    local before = active
     active = nil
     revision += 1
     SendNUIMessage({ action = "sixm-mod-menu:hide", revision = revision })
     SetNuiFocus(false, false)
+    if type(before.spec.onClose) == "function" then pcall(before.spec.onClose) end
 end
 local kinds = { button = true, toggle = true, choice = true, submenu = true }
 function SixMModMenu.new(spec)
@@ -71,10 +74,18 @@ function SixMModMenu.new(spec)
     end
     local menu = {}
     function menu.open()
+        if type(IsNuiReady) == "function" and not IsNuiReady() then return false end
         active = { spec = spec, path = {root}, owner = menu }
         SetNuiFocusKeepInput(false)
-        SetNuiFocus(true, true)
-        send()
+        local focused = SetNuiFocus(true, true)
+        if not focused then active = nil; return false end
+        local sent = send()
+        if not sent then close(); return false end
+        return true
+    end
+    function menu.refresh()
+        if active and active.owner == menu then return send() end
+        return false
     end
     function menu.close() if active and active.owner == menu then close() end end
     function menu.toggle() if active and active.owner == menu then close() else menu.open() end end
@@ -85,6 +96,12 @@ RegisterNUICallback("mod-menu-action", function(data, reply)
     local function reject(message) reply({ ok = false, error = message }) end
     if not active or type(data) ~= "table" or data.revision ~= revision then
         return reject("This menu changed. Try again.")
+    end
+    if data.action == "back" and #active.path == 1 and type(active.spec.onBack) == "function" then
+        local before = active
+        local ok, handled = pcall(before.spec.onBack)
+        if not ok then return reject("Could not navigate back.") end
+        if handled then reply({ok = true}); if active == before then send() end; return end
     end
     if data.action == "close" or data.action == "back" and #active.path == 1 then
         reply({ok = true}); close(); return

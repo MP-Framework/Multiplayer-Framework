@@ -27,8 +27,16 @@ local draft = "" -- the line being typed before Up
 local scroll = 0 -- rows scrolled back from the newest
 local suggestions: { { name: string, help: string } } = {}
 local shown = false
+local web = false
+local serial = 0
+local last_web = ""
+local next_web = 0
+local function ready()
+    return type(IsNuiReady) == "function" and IsNuiReady()
+end
 
 local function push(pieces: { Piece })
+    serial += 1
 	table.insert(lines, { at = now(), pieces = pieces })
 	while #lines > KEEP do
 		table.remove(lines, 1)
@@ -69,6 +77,7 @@ end)
 net.on("chat:suggestions", function(list)
 	if type(list) == "table" then
 		suggestions = list
+        serial += 1
 	end
 end)
 
@@ -78,6 +87,7 @@ end)
 
 register_command("clear", function()
 	lines = {}
+    serial += 1
 end, { help = "empties the chat box" })
 
 register_command("help", function()
@@ -133,17 +143,28 @@ local function rows(pieces: { Piece }, width: number): { { any } }
 	return out
 end
 
-local function open_box(with: string)
+local function open_box(with: string, force_native: boolean?)
 	open = true
 	typing = with
 	recall = nil
 	scroll = 0
+    last_web = ""
+    next_web = 0
+    if not force_native and ready() then
+        SetNuiFocusKeepInput(false)
+        web = SetNuiFocus(true, true) == true
+        if web then return end
+    end
 	input.capture(true)
 	input.text(true)
 	local _ = input.typed() -- what was typed before it opened is not for the box
 end
 
 local function close_box()
+    if web then SetNuiFocus(false, false) end
+    web = false
+    last_web = ""
+    next_web = 0
 	open = false
 	typing = ""
 	recall = nil
@@ -179,7 +200,31 @@ local function send(line: string)
 	end
 end
 
+if type(RegisterNUICallback) == "function" then
+    RegisterNUICallback("server-chat", function(data, cb)
+        if not open or not web or type(data) ~= "table" then cb({ok=false,error="Chat is not open."}); return end
+        if data.action == "close" then
+            cb({ok=true})
+            close_box()
+            return
+        end
+        local text = data.text
+        if data.action ~= "send" or type(text) ~= "string" or #text > MAX_INPUT*4
+            or (utf8.len(text) or math.huge) > MAX_INPUT or text:find("%c") then
+            cb({ok=false,error="Use a single line of up to 200 characters."})
+            return
+        end
+        cb({ok=true})
+        close_box()
+        send(text)
+    end)
+end
+
 local function keys()
+    if web then
+        if type(IsNuiFocused) == "function" and not IsNuiFocused() then close_box() end
+        return
+    end
 	if not open then
 		if input.pressed("t") then
 			open_box("")
@@ -294,9 +339,44 @@ local function draw()
 	shown = true
 end
 
+local function draw_web()
+    local t = now()
+    if t < next_web then return end
+    next_web = t + 0.2
+    local view = {}
+    local interactive = open and web
+    local max = interactive and ROWS_OPEN or ROWS_CLOSED
+    for i = #lines, 1, -1 do
+        if #view >= max then break end
+        if interactive or t - lines[i].at < FADE then table.insert(view, 1, lines[i].pieces) end
+    end
+    local key = tostring(serial) .. ":" .. tostring(#view) .. ":" .. tostring(interactive)
+    if key == last_web then return end
+    local history, commands = {}, {}
+    if interactive then
+        for i = math.max(1, #sent - 19), #sent do table.insert(history, sent[i]) end
+        for i = 1, math.min(#suggestions, 80) do
+            local s = suggestions[i]
+            if type(s) == "table" and type(s.name) == "string" then
+                table.insert(commands, {name=s.name:sub(1,48), help=type(s.help)=="string" and s.help:sub(1,120) or ""})
+            end
+        end
+    end
+    local sent_ok = SendNUIMessage({type="sixm-server-chat",open=interactive,
+        lines=view,initial=interactive and typing or "",history=history,commands=commands})
+    if sent_ok then last_web = key
+    elseif interactive then local saved = typing; close_box(); open_box(saved, true) end
+end
+
 on("tick", function()
 	keys()
-	draw()
+    if ready() and (not open or web) then
+        if shown then ui.hide("left"); shown = false end
+        draw_web()
+    else
+        last_web = ""
+        draw()
+    end
 end)
 
 on("resource_stopping", function()

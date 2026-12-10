@@ -1,5 +1,6 @@
 # F3 or /ped: spawn a vehicle (through the car resource) or play as another ped.
 description = "Spawn menu: F3 or /ped (vehicles and peds), /ped reset"
-version = "1.1"
-client_scripts = ["client.luau"]
-files = ["peds.txt", "vehicles.txt"]
+version = "1.2"
+client_scripts = ["menu.luau", "client.luau"]
+ui_page = "ui/index.html"
+files = ["peds.txt", "vehicles.txt", "ui/index.html", "ui/menu.css", "ui/menu.js"]

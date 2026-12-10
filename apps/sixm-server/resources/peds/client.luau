@@ -11,6 +11,9 @@ type Screen = { title: string, items: { Item }, at: number }
 
 local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
 local open = false
+local web = false
+local menu = nil
+local page = { title = "Spawn", items = {{id="empty",label="No entries",kind="button",disabled=true,onSelect=function() end}} }
 
 local show: (boolean) -> ()
 local draw: () -> ()
@@ -87,7 +90,49 @@ end) do
 	table.insert(top, item)
 end
 
+local function browser_rows()
+    local current = stack[#stack]
+    local first = math.floor((current.at - 1) / PAGE) * PAGE + 1
+    local last = math.min(first + PAGE - 1, #current.items)
+    local out = {}
+    local function item(id, label, run, detail)
+        table.insert(out, { id=id, label=label, kind="button", onSelect=run, detail=detail })
+    end
+    for i = first, last do
+        local selected = current.items[i]
+        item("entry-" .. i, string.sub(selected.label, 1, 96), function()
+            current.at = i
+            if selected.go then selected.go() end
+            return true
+        end)
+    end
+    if first > 1 then item("prev", "Previous page", function() current.at = first - 1; draw(); return true end) end
+    if last < #current.items then item("next", "Next page", function() current.at = last + 1; draw(); return true end) end
+    if #stack > 1 then item("back", "Go back", function() table.remove(stack); draw(); return true end) end
+    if #out == 0 then item("empty", "No entries", function() return false, "No entries are available." end) end
+    page.title = current.title
+    page.description = (#current.items > 0 and string.format("%d-%d of %d", first, last, #current.items) or "No entries")
+    page.items = out
+end
+
+if type(SixMModMenu) == "table" then
+    menu = SixMModMenu.new({
+        title = "SixM Spawn",
+        closeKey = "F3",
+        pages = { main = page },
+        onClose = function() web = false; open = false; input.capture(false); ui.hide("left") end,
+        onBack = function()
+            if #stack <= 1 then return false end
+            table.remove(stack); draw(); return true
+        end,
+    })
+end
+
 function draw()
+    if web and menu then
+        browser_rows()
+        return
+    end
 	local s = stack[#stack]
 	local rows: { any } = { { band = "title", spans = { { 1, s.title, "heading" } } } }
 	local first = math.floor((s.at - 1) / PAGE) * PAGE + 1
@@ -103,17 +148,28 @@ function draw()
 end
 
 function show(on: boolean)
-	open = on
-	input.capture(on)
-	if on then
+    open = on
+    if not on then
+        if web and menu then menu.close() end
+        web = false
+        input.capture(false)
+        ui.hide("left")
+        return
+    end
+    if on then
 		-- Where it was left, else the top.
 		if #stack == 0 then
 			table.insert(stack, { title = "Spawn", items = top, at = 1 })
 		end
-		draw()
-	else
-		ui.hide("left")
-	end
+        if menu and type(IsNuiReady) == "function" and IsNuiReady() then
+            browser_rows()
+            web = menu.open()
+            if web then input.capture(false); ui.hide("left"); return end
+            open = true
+        end
+        input.capture(true)
+        draw()
+    end
 end
 
 local function move(to: number)
@@ -123,6 +179,10 @@ local function move(to: number)
 end
 
 on("tick", function()
+    if web then
+        if type(IsNuiFocused) == "function" and not IsNuiFocused() then show(false) end
+        return
+    end
 	if input.pressed("f3") then
 		return show(not open)
 	end
@@ -163,3 +223,5 @@ register_command("ped", function(_, args)
 		show(not open)
 	end
 end, { help = "vehicles and peds (F3); /ped reset" })
+
+on("resource_stopping", function() show(false) end)

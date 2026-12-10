@@ -59,7 +59,8 @@ window.addEventListener('message',({data:d})=>{
 $('close').onclick=()=>send('close');$('back').onclick=()=>send('back');
 window.addEventListener('keydown',e=>{
   if(!model||e.repeat)return;
-  if(e.key==='Escape'){e.preventDefault();void send('back');return;}
+  if(typeof model.closeKey==='string'&&e.key.toLowerCase()===model.closeKey.toLowerCase()){e.preventDefault();void send('close');return;}
+  if(e.key==='Escape'||(e.key==='Backspace'&&e.target?.tagName!=='SELECT')){e.preventDefault();void send('back');return;}
   if(!['ArrowUp','ArrowDown'].includes(e.key)||e.target?.tagName==='SELECT')return;
   const candidates=[...rows.querySelectorAll('[data-id]:not(:disabled)')];
   if(!candidates.length)return;

@@ -21,6 +21,18 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("chat/resource.toml", include_str!("../resources/chat/resource.toml")),
     ("chat/server.luau", include_str!("../resources/chat/server.luau")),
     ("chat/client.luau", include_str!("../resources/chat/client.luau")),
+    ("chat/ui/index.html", include_str!("../resources/chat/ui/index.html")),
+    ("chat/ui/menu.css", include_str!("../resources/chat/ui/menu.css")),
+    ("chat/ui/chat.css", include_str!("../resources/chat/ui/chat.css")),
+    ("chat/ui/chat.js", include_str!("../resources/chat/ui/chat.js")),
+    ("peds/resource.toml", include_str!("../resources/peds/resource.toml")),
+    ("peds/menu.luau", include_str!("../resources/peds/menu.luau")),
+    ("peds/client.luau", include_str!("../resources/peds/client.luau")),
+    ("peds/peds.txt", include_str!("../resources/peds/peds.txt")),
+    ("peds/vehicles.txt", include_str!("../resources/peds/vehicles.txt")),
+    ("peds/ui/index.html", include_str!("../resources/peds/ui/index.html")),
+    ("peds/ui/menu.css", include_str!("../resources/peds/ui/menu.css")),
+    ("peds/ui/menu.js", include_str!("../resources/peds/ui/menu.js")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 

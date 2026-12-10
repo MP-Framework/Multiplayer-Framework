@@ -1,0 +1,60 @@
+'use strict';
+const $=id=>document.getElementById(id), frame=$('chat'), log=$('history'), form=$('compose'), line=$('line');
+const tones={dim:'#d0bacc',warn:'#ffbd90',text:'#fff1e6',accent:'#ffae96',good:'#8cebd7',value:'#f1e2fb'};
+let state=null,recall=null,draft='',pending=false,epoch=0;
+const toBottom=()=>{log.scrollTop=log.scrollHeight;};
+function suggestions(){
+  const word=/^\/([^\s]*)$/.exec(line.value);const out=$('suggestions');out.replaceChildren();
+  if(!word)return;
+  const q=word[1].toLowerCase();
+  for(const s of (state?.commands||[]).filter(x=>typeof x?.name==='string'&&x.name.toLowerCase().startsWith(q)).slice(0,4)){
+    const li=document.createElement('li');li.textContent='/'+s.name+(s.help?'  '+s.help:'');out.append(li);
+  }
+}
+function present(next){
+  const wasOpen=state?.open===true, wasAtBottom=log.scrollHeight-log.clientHeight-log.scrollTop<18, oldScroll=log.scrollTop;
+  state=next;form.hidden=!next.open;frame.hidden=!next.open&&!next.lines.length;
+  if(wasOpen!==next.open){epoch++;pending=false;$('chat-status').textContent='';}
+  log.replaceChildren();
+  for(const msg of next.lines){if(!Array.isArray(msg))continue;
+    const row=document.createElement('div');
+    for(const p of msg){if(typeof p?.text!=='string')continue;const span=document.createElement('span');span.textContent=p.text;
+      if(typeof p.color==='string'&&Object.hasOwn(tones,p.color))span.style.color=tones[p.color];
+      else if(Array.isArray(p.color)&&p.color.length===3&&p.color.every(x=>Number.isFinite(x)))span.style.color='rgb('+p.color.map(x=>Math.round(Math.min(255,Math.max(0,x)))).join(',')+')';
+      row.append(span);
+    }
+    log.append(row);
+  }
+  if(!wasOpen&&next.open){line.value=typeof next.initial==='string'?next.initial:'';recall=null;draft='';line.focus();line.setSelectionRange(line.value.length,line.value.length);}
+  if(!wasOpen||wasAtBottom)toBottom();else log.scrollTop=oldScroll;
+  suggestions();
+}
+async function action(kind){
+  if(!state?.open||(pending&&kind==='send'))return;
+  const own=++epoch;pending=true;
+  try{
+    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:line.value})});
+    const payload=await r.json();
+    if(own===epoch&&payload?.error)$('chat-status').textContent=payload.error;
+  }catch(_){if(own===epoch)$('chat-status').textContent='Chat could not reach SixM.';}
+  finally{if(own===epoch)pending=false;}
+}
+window.addEventListener('message',({data:d})=>{
+  if(d?.type!=='sixm-server-chat')return;
+  const list=x=>Array.isArray(x)?x:[];
+  present({...d,lines:list(d.lines),commands:list(d.commands),history:list(d.history)});
+});
+line.oninput=()=>{recall=null;suggestions();};
+form.onsubmit=e=>{e.preventDefault();void action('send');};
+$('close').onclick=()=>action('close');
+window.addEventListener('keydown',e=>{
+  if(!state?.open||e.repeat||e.isComposing)return;
+  if(e.key==='Escape'){e.preventDefault();void action('close');return;}
+  if(e.key==='PageUp'||e.key==='PageDown'){e.preventDefault();log.scrollTop+=(e.key==='PageUp'?-1:1)*log.clientHeight*.8;return;}
+  const sent=state.history||[];
+  if(!sent.length||!['ArrowUp','ArrowDown'].includes(e.key))return;
+  e.preventDefault();
+  if(e.key==='ArrowUp'){if(recall===null){draft=line.value;recall=sent.length-1;}else recall=Math.max(0,recall-1);}
+  else if(recall!==null){recall++;if(recall>=sent.length)recall=null;}else return;
+  line.value=recall===null?draft:sent[recall];line.setSelectionRange(line.value.length,line.value.length);suggestions();
+});
