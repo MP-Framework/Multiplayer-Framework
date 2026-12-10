@@ -3,18 +3,22 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
 };
 
 pub const OWNER: &str = "sixm-system-browser";
 const PAGE: &str = "index.html";
+const WARM_IDLE: Duration = Duration::from_secs(25);
 struct Screen {
     mounted: bool,
+    parked: Option<Instant>,
     last: Option<Value>,
     calls: VecDeque<(String, u64, Value)>,
 }
 static STATE: LazyLock<Mutex<Screen>> = LazyLock::new(|| {
     Mutex::new(Screen {
         mounted: false,
+        parked: None,
         last: None,
         calls: VecDeque::new(),
     })
@@ -31,11 +35,19 @@ pub enum Visible {
 }
 
 pub fn ready() -> bool {
-    state().mounted && crate::nui::page_ready(OWNER)
+    let s = state();
+    s.mounted && s.parked.is_none() && crate::nui::page_ready(OWNER)
 }
 
 pub fn present(payload: Value) -> Visible {
     let mut s = state();
+    if s.parked.take().is_some() {
+        if !crate::nui::has_page(OWNER) {
+            retire(&mut s);
+        } else if let Err(error) = crate::nui::focus(OWNER, true, true) {
+            return Visible::Failed(error);
+        }
+    }
     if !s.mounted {
         let assets = BTreeMap::from([
             (PAGE.into(), include_bytes!("directory/index.html").to_vec()),
@@ -61,7 +73,9 @@ pub fn present(payload: Value) -> Visible {
         }
     }
     if !crate::nui::has_page(OWNER) {
-        return Visible::Failed("Browser helper is unavailable.".into());
+        return Visible::Failed(
+            crate::nui::last_error().unwrap_or_else(|| "Browser helper is unavailable.".into()),
+        );
     }
     if !crate::nui::owns_focus(OWNER) {
         return Visible::Released;
@@ -103,15 +117,48 @@ pub fn present(payload: Value) -> Visible {
     }
 }
 
-pub fn hide() {
-    let mut s = state();
+fn retire(s: &mut Screen) {
     if s.mounted {
         crate::nui::unmount(OWNER);
     }
     s.mounted = false;
+    s.parked = None;
     s.last = None;
     s.calls.clear();
 }
+
+pub fn hide() {
+    retire(&mut state());
+}
+
+/// Keep only an already-ready page for a short reopen window. Pending or
+/// broken pages, and emergency focus releases, never linger.
+pub fn close() {
+    let mut s = state();
+    if s.mounted
+        && s.parked.is_none()
+        && crate::nui::page_ready(OWNER)
+        && crate::nui::owns_focus(OWNER)
+        && crate::nui::focus(OWNER, false, false).is_ok()
+        && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_ok()
+    {
+        s.parked = Some(Instant::now());
+        s.last = None;
+        s.calls.clear();
+    } else {
+        retire(&mut s);
+    }
+}
+
+pub fn idle() {
+    let mut s = state();
+    if s.parked
+        .is_some_and(|at| at.elapsed() >= WARM_IDLE || !crate::nui::has_page(OWNER))
+    {
+        retire(&mut s);
+    }
+}
+
 pub fn enqueue(route: String, token: u64, payload: Value) {
     let mut s = state();
     if s.calls.len() < 12 {

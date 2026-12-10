@@ -80,6 +80,11 @@ function render() {
   buttons();
 }
 window.addEventListener('message',({data})=>{
+  if (data?.type === 'sixm-directory-park') {
+    hide('app',true);
+    ui.model=null; ui.building=null; ui.visible=[];
+    return;
+  }
   if (data?.type === 'sixm-directory-start') {
     ui.building={...data,servers:[]}; return;
   }

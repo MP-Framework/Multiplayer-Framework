@@ -426,6 +426,9 @@ mod platform {
         });
     }
 
+    pub fn last_error() -> Option<String> {
+        with_state(|s| s.last_error.clone())
+    }
     pub fn status() -> String {
         with_state(|s| {
             let ready = s.panes.values().filter(|p| p.ready).count();
@@ -490,6 +493,9 @@ mod platform {
     pub fn reply(_: &str, _: u64, _: Result<Value, String>) {}
     pub fn unmount(_: &str) {}
     pub fn set_suspended(_: bool) {}
+    pub fn last_error() -> Option<String> {
+        None
+    }
     pub fn status() -> String {
         UNSUPPORTED.into()
     }

@@ -92,6 +92,8 @@ struct State {
     open: bool,
     classic: bool,
     directory_ready: bool,
+    directory_opened: Option<Instant>,
+    directory_retry: Option<Instant>,
     /// It has opened by itself, or must not (a server was joined first).
     offered: bool,
     /// The chosen server's key, so a new read keeps the choice.
@@ -257,6 +259,8 @@ fn set_open(m: &Mod, open: bool) {
     with(|s| {
         if open && !s.open {
             s.classic = false;
+            s.directory_opened = Some(Instant::now());
+            s.directory_retry = None;
         }
         s.open = open;
         if !open {
@@ -273,7 +277,7 @@ fn set_open(m: &Mod, open: bool) {
         }
     });
     if !open {
-        crate::directory::hide();
+        crate::directory::close();
         hide(m);
     }
 }
@@ -518,6 +522,40 @@ fn directory_pad(m: &Mod, chord: bool) {
     );
 }
 
+impl State {
+    fn retry_directory(&mut self, now: Instant) -> bool {
+        if self.directory_ready
+            || self.directory_retry.is_some()
+            || self
+                .directory_opened
+                .is_none_or(|at| now.saturating_duration_since(at) > Duration::from_secs(4))
+        {
+            return false;
+        }
+        self.directory_retry = Some(now);
+        true
+    }
+}
+
+fn opening_directory(m: &Mod) {
+    if m.key_pressed(vk::ESCAPE) || m.pad_pressed(pad::B) {
+        return set_open(m, false);
+    }
+    if with(|s| {
+        s.directory_opened
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(280))
+    }) {
+        return hide(m);
+    }
+    let mut panel = Panel::new(43);
+    panel.row(Band::Title, [(1, "SIXM  /  ONLINE".into(), Tone::Heading)]);
+    panel.text("Opening the server browser...", PINK);
+    panel.text("Esc / B  Close", Tone::Dim);
+    if m.show_panel(Surface::Menu, &panel) {
+        with(|s| s.shown = true);
+    }
+}
+
 pub fn tick(m: &Mod) {
     let connected = net::view().is_some();
     // Offered once: when the world is first seen and no server is joined.
@@ -536,6 +574,7 @@ pub fn tick(m: &Mod) {
         set_open_for_name(m, !is_open());
     }
     if !is_open() {
+        crate::directory::idle();
         return;
     }
     // Process a join while the console is open too; it may have started there.
@@ -587,6 +626,12 @@ pub fn tick(m: &Mod) {
         return;
     }
     if !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists() {
+        if with(|s| {
+            s.directory_retry
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(350))
+        }) {
+            return opening_directory(m);
+        }
         match crate::directory::present(directory_model(m, &servers, reading, error.is_some())) {
             crate::directory::Visible::Active => {
                 if !with(|s| std::mem::replace(&mut s.directory_ready, true)) {
@@ -601,10 +646,16 @@ pub fn tick(m: &Mod) {
                 return;
             }
             crate::directory::Visible::Failed(err) => {
+                let retry = with(|s| s.retry_directory(Instant::now()));
+                if retry {
+                    m.log(&format!("menu: retrying early NUI startup: {err}"));
+                    crate::directory::hide();
+                    return opening_directory(m);
+                }
                 m.log(&format!("menu: classic fallback: {err}"));
                 classic(m);
             }
-            crate::directory::Visible::Waiting => {}
+            crate::directory::Visible::Waiting => return opening_directory(m),
         }
     }
     if wants_text() {
@@ -1200,5 +1251,31 @@ mod directory_tests {
         let s = directory_text(&"😎\n\"\\".repeat(90), 80);
         assert!(serde_json::to_vec(&s).unwrap().len() <= 82);
         assert!(!s.contains('\n'));
+    }
+}
+
+#[cfg(test)]
+mod directory_startup_tests {
+    use super::*;
+    #[test]
+    fn retries_one_early_failure_only() {
+        let now = Instant::now();
+        let mut startup = State {
+            directory_opened: Some(now),
+            ..Default::default()
+        };
+        assert!(startup.retry_directory(now));
+        assert!(!startup.retry_directory(now));
+        let mut returned = State {
+            directory_opened: Some(now),
+            directory_ready: true,
+            ..Default::default()
+        };
+        assert!(!returned.retry_directory(now));
+        let mut late = State {
+            directory_opened: Some(now),
+            ..Default::default()
+        };
+        assert!(!late.retry_directory(now + Duration::from_secs(20)));
     }
 }
