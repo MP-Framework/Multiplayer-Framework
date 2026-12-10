@@ -58,6 +58,17 @@ post({...model,setup:null});pad('tertiary');
 assert(!by('guide').hidden,'Y must open guide');pad('back');assert(by('guide').hidden,'B must exit guide');
 `,'welcome');
 check('apps/sixm-server/resources/chat/ui/index.html',`
+post({type:'sixm-server-chat',open:true,lines:[],initial:'Keyboard test',history:[]});
+const enter=(opts={})=>new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',...opts});
+by('line').dispatchEvent(enter({isComposing:true}));
+by('line').dispatchEvent(enter({repeat:true}));
+assert(sent.length===0,'Enter during composition or repeat must not send');
+const key=enter({code:'NumpadEnter'});
+by('line').dispatchEvent(key);
+assert(key.defaultPrevented&&sent[0]?.[1]?.text==='Keyboard test','Enter must explicitly submit via chat route');
+by('line').dispatchEvent(enter());
+assert(sent.length===1,'Pending send must not duplicate chat');
+post({type:'sixm-server-chat',open:false,lines:[],history:[]});
 post({type:'sixm-server-chat',open:true,lines:[],initial:'Hello',history:[]});
 pad('accept');assert(document.querySelector('[role=dialog]'),'A must open chat keyboard');
 pad('secondary');

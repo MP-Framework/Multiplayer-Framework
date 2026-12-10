@@ -48,7 +48,15 @@ line.oninput=()=>{recall=null;suggestions();};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
 $('close').onclick=()=>action('close');
 window.addEventListener('keydown',e=>{
-  if(!state?.open||e.repeat||e.isComposing)return;
+  if(!state?.open||e.isComposing||e.keyCode===229)return;
+  // Do not rely on WebView's implicit form submission. Consume repeats too
+  // so one held Enter cannot fall through to a second submit.
+  if(e.key==='Enter'&&e.target===line){
+    e.preventDefault();
+    if(!e.repeat)form.requestSubmit();
+    return;
+  }
+  if(e.repeat)return;
   if(e.key==='Escape'){e.preventDefault();void action('close');return;}
   if(e.key==='PageUp'||e.key==='PageDown'){e.preventDefault();log.scrollTop+=(e.key==='PageUp'?-1:1)*log.clientHeight*.8;return;}
   const sent=state.history||[];
