@@ -15,7 +15,19 @@ end
 
 net.on("save:restore", function(saved: any)
 	if type(saved) == "table" then
-		teleport.to(saved.x, saved.y, saved.z)
+		-- A reconnect can return the exact position the player still occupies.
+		-- Do not freeze and rewrite the live entity for that no-op.
+		local self = me()
+		local current = if self then player(self.id) else nil
+		local pos = if current then current.pos else nil
+		local at_saved_position = false
+		if pos then
+			local dx, dy, dz = pos.x - saved.x, pos.y - saved.y, pos.z - saved.z
+			at_saved_position = dx * dx + dy * dy + dz * dz <= 0.25 * 0.25
+		end
+		if not at_saved_position then
+			teleport.to(saved.x, saved.y, saved.z)
+		end
 		ped = saved.ped
 		stage = "moving"
 	else
