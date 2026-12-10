@@ -331,6 +331,7 @@ struct Puppet {
     /// What its player wears, and what it was dressed in.
     look: Option<Vec<u32>>,
     look_epoch: crate::outfit::LookEpoch,
+    look_variants: Vec<(u32,u32)>,
     dressed: crate::outfit::Dressed,
     vehicle: Slot,
     /// When the last go-to was given, at what pace, along what heading.
@@ -418,6 +419,9 @@ struct Puppet {
     hurt_by_vehicle: bool,
     /// When we last struck it: its reaction plays until IMPACT_HOLD after.
     struck_at: Option<Instant>,
+    stale_knockdown: Option<(Guid, Instant)>,
+    knockdown_repair_at: Option<Instant>,
+    owner_walking_now: bool,
     /// The impact we gave it this tick, for its player.
     impact: Option<Impact>,
     /// Impacts given since it came.
@@ -445,7 +449,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -640,10 +644,14 @@ const RETIRE_FOR: Duration = Duration::from_secs(2);
 /// little later. Deleted at once while walking, the game went on reading what
 /// it had and faulted (shared people coming and going, 2026-12-09).
 pub(crate) fn retire(m: &Mod, ped: Guid) {
+    retire_ped(m, ped, true);
+}
+
+fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool) {
     use larp_mod_api::{Args, natives as n};
     if retired(ped) || !world::exists(m, ped) { return; }
     let _ = world::detach_for_retirement(m, ped, false);
-    world::stop(m, ped);
+    if interrupt_tasks { world::stop(m, ped); }
     m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
@@ -972,6 +980,8 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
+            && owner_walking(newest);
         let rtt = view.player_rtt.get(id).copied();
         p.last_rtt_ms = rtt.map_or(0.0, |r| r.as_secs_f32() * 1000.0);
         p.window.frame(*id, history, now, DELAY.saturating_sub(lead(rtt, driving)), rtt);
@@ -986,6 +996,10 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         p.look = if p.look_epoch.allows(model, arriving, view.look_received.get(id).copied()) {
             view.looks.get(id).cloned()
         } else { None };
+        p.look_variants.clear();
+        if p.look.is_some() && let Some(v) = view.look_variants.get(id).filter(|v| v.model == model) {
+            p.look_variants.extend_from_slice(&v.pairs);
+        }
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared);
         if let Some(i) = p.impact.take() {
@@ -1053,13 +1067,12 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
 /// off it; kills it when its player is dead, and makes it again after.
 /// False when the puppet is not to be steered this tick.
 ///
-/// The puppet has its player's real health (and our player's max, the same
-/// kind of character), so the game's melee treats it as it would anyone that
-/// hurt: staggers, knock-downs, takedowns. What we take off it goes to its
-/// player as an impact, and the puppet is put back to its player's health,
-/// which the player's state then lowers.
+/// A player replica measures local hit deltas with a health reserve: its NPC
+/// injury threshold must not decide that a living player is dead. NPC replicas
+/// retain their original health behavior; only player replicas use the reserve.
 fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool {
-    let want = i32::from(s.health).max(1);
+    let owner_hp = i32::from(s.health).max(1);
+    let want = replica_health(owner_hp, npc);
     if s.flags & flags::DEAD != 0 {
         if !p.dead {
             m.log("puppet: its player died");
@@ -1080,26 +1093,35 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         p.doing = "respawning";
         return false;
     }
-    if world::is_dead(m, ped) {
+    let proxy_dead = if npc { world::is_dead(m, ped) } else {
+        // A player replica can still get up; DEAD_OR_DYING conflates the two.
+        match m.call(larp_mod_api::natives::IS_ENTITY_DEAD, &larp_mod_api::Args::new().guid(ped)) {
+            Some(result) => result.bool(),
+            None => return false,
+        }
+    };
+    if proxy_dead {
         // Killed here while its player lives (a blow bigger than its
         // health): count it, and a new ped stands in. Not at once: one that
         // dies again and again (traffic, a fire) was deleted and made many
         // times a second, and the game faulted on the churn.
         let died = *p.died_at.get_or_insert_with(Instant::now);
         if p.base.is_some() && game::player_ped(m).is_some_and(|me| world::damaged_by(m, ped, me)) {
-            p.hurt += p.base.take().unwrap_or(0);
+            let lost = world::health(m,ped).zip(p.base.take()).map_or(0, |(hp,base)| base.saturating_sub(hp).max(0));
+            p.hurt = p.hurt.saturating_add(lost.min(owner_hp));
         }
         if died.elapsed() < REMADE_AFTER {
             return false;
         }
         p.died_at = None;
         m.log("puppet: died here, its player did not; a new ped");
-        retire(m, ped);
+        retire_ped(m, ped, npc);
         p.ped = Slot::None;
         p.base = None;
         p.tasked = None;
         return false;
     }
+    p.died_at = None;
     // In a group the player can fight, the game's own AI would fight back:
     // a puppet only does what its player does (a swing they threw plays for
     // SWING_HOLD), so a fight of its own is ended and the steering tasks it
@@ -1128,13 +1150,13 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         p.liked = false;
         // A player's puppet has our player's max (the same kind of
         // character); an NPC its own health, as its owner's game has it.
-        let max = if npc { want } else { game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(want) };
+        let max = if npc { want } else { replica_health(game::player_ped(m).and_then(|me| world::max_health(m, me)).unwrap_or(200).max(owner_hp), false) };
         world::set_max_health(m, ped, max);
         world::set_health(m, ped, want);
         world::clear_damage(m, ped);
         let got = world::health(m, ped).unwrap_or(0);
         if got > 0 {
-            m.log(&format!("puppet: health set to its player's, {got} of {max}"));
+            m.log(&format!("puppet: owner_hp={owner_hp} proxy_hp={got} proxy_max={max}"));
             p.base = Some(got);
         }
         return true;
@@ -1145,7 +1167,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
             world::damaged_by(m, ped, me) || world::vehicle_of(m, me).is_some_and(|v| world::damaged_by(m, ped, v))
         });
         if by_player {
-            p.hurt += base - health;
+            p.hurt = p.hurt.saturating_add((base - health).min(owner_hp));
             p.hurt_by_vehicle = game::player_ped(m).and_then(|me| world::vehicle_of(m, me)).is_some_and(|v| world::damaged_by(m, ped, v));
         }
         world::clear_damage(m, ped);
@@ -1153,7 +1175,10 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     if health != want {
         // Back to its player's health: what we took off went to them.
         world::set_health(m, ped, want);
-        p.base = world::health(m, ped).filter(|&h| h > 0).or(Some(want));
+        p.base = world::health(m, ped).filter(|&h| h > 0);
+    } else {
+        // Even when no write was needed this sample is the next delta baseline.
+        p.base = Some(health);
     }
     true
 }
@@ -1327,6 +1352,8 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     }
     if p.ped.guid().is_none() {
         p.weapon = 0;
+        p.base = None;
+        p.stale_knockdown = None;
         p.player_floor_attempt = None;
         p.player_hard_floor_since = None;
     }
@@ -1368,12 +1395,14 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         return;
     }
     if let Some(items) = p.look.as_deref() {
-        crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, items));
+        crate::timed(m, "dressing a puppet", || crate::outfit::dress(m, &mut p.dressed, ped, model, items, &p.look_variants));
     }
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
     p.health = s.health;
     if !fight(m, p, ped, s, matches!(entity, EntityRef::Object(_))) {
+        // A locally lethal hit must be sent from this guid now, not a later replacement.
+        if p.hurt > 0 { struck(m, p, ped, entity); }
         return;
     }
     if s.weapon != p.weapon && p.armed_at.is_none_or(|at| at.elapsed() >= ARM_EVERY) {
@@ -1569,6 +1598,23 @@ pub fn set_npc_tasks(on: bool) -> String {
     format!("NPC clones walk by tasks: {on}")
 }
 
+// Only the owning client authorizes player death. An NPC proxy uses different
+// incapacitation thresholds; a reserve keeps ordinary melee from killing it first.
+// Hit deltas use the measured before/after, never the reserve as player damage.
+fn replica_health(owner: i32, npc: bool) -> i32 {
+    if npc { owner } else { owner.saturating_add(256) }
+}
+
+fn owner_walking(s: &PlayerState) -> bool {
+    s.health > 0 && s.flags & (flags::DEAD | flags::RAGDOLL | flags::IN_VEHICLE | flags::JUMPING) == 0
+        && s.vehicle == 0 && s.speed > 0.35 && s.velocity[2].abs() < 1.5
+        && s.flags & (flags::WALKING | flags::RUNNING | flags::SPRINTING) != 0
+}
+
+fn knockdown_repair_due(stuck: Duration, last: Option<Duration>) -> bool {
+    stuck >= Duration::from_secs(2) && last.is_none_or(|d| d >= Duration::from_secs(15))
+}
+
 fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_replica: bool) {
     let Some(at) = game::coords(m, ped) else { return };
     let target = v3(s.pos);
@@ -1584,6 +1630,30 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
     let down = s.flags & flags::RAGDOLL != 0;
     let jumping = p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD);
+    // Do not task or teleport a body across the map when its owner has already
+    // recovered. Only a sustained disagreement with fresh walking samples qualifies.
+    let stuck = player_replica && p.owner_walking_now && owner_walking(s) && !jumping && !reacting
+        && world::is_ragdoll(m, ped);
+    let now = Instant::now();
+    if stuck {
+        let (g, since) = *p.stale_knockdown.get_or_insert((ped, now));
+        if g != ped { p.stale_knockdown = Some((ped, now)); }
+        else if knockdown_repair_due(now.saturating_duration_since(since), p.knockdown_repair_at.map(|t| now.saturating_duration_since(t))) {
+            // No immediate task clear on an active melee/ragdoll ped.
+            retire_ped(m, ped, false);
+            p.ped = Slot::None;
+            p.base = None;
+            p.tasked = None;
+            p.swing_queued = None;
+            p.died_at = None;
+            p.stale_knockdown = None;
+            p.knockdown_repair_at = Some(now);
+            p.doing = "recovering remote knockdown";
+            crate::stats::event(format!("ev=player_knockdown_recovery hp={} speed={:.1}", s.health, s.speed));
+        }
+        return;
+    }
+    p.stale_knockdown = None;
     let grounded = !player_airborne(s.flags, s.velocity[2]) && !jumping && !reacting;
     let stable = climb_delta.is_some_and(|delta| delta <= 0.05);
     if error <= snap || sunk <= 0.75 || !grounded || !stable {
@@ -2139,6 +2209,21 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replica_combat_reserve_and_knockdown_recovery() {
+        assert_eq!(replica_health(10, false) - replica_health(3, false), 7);
+        assert_eq!(replica_health(10, true), 10);
+        let mut s=PlayerState { health:10, speed:1.0, flags:flags::WALKING, ..Default::default() };
+        assert!(owner_walking(&s));
+        for bit in [flags::DEAD, flags::RAGDOLL, flags::JUMPING, flags::IN_VEHICLE] {
+            s.flags |= bit; assert!(!owner_walking(&s)); s.flags &= !bit;
+        }
+        s.health=0; assert!(!owner_walking(&s));
+        assert!(!knockdown_repair_due(Duration::from_millis(1999),None));
+        assert!(knockdown_repair_due(Duration::from_secs(2),None));
+        assert!(!knockdown_repair_due(Duration::from_secs(2),Some(Duration::from_secs(14))));
+    }
 
     #[test]
     fn player_replica_survives_brief_snapshot_gap_but_not_distance_or_long_silence() {

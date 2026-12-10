@@ -1,0 +1,93 @@
+//! Supported-build, read-only capture of per-item appearance keys. No raw title
+//! pointers, opaque descriptors or renderer buffers are returned.
+use super::{base, read, Guid, MOST};
+
+const APPEARANCE: usize = 0x50a16e0;
+const CONTEXT: usize = 0x2799490;
+const VALID: usize = 0x3e47940;
+const GUARDS: [(usize, [u8; 8]); 4] = [
+    (APPEARANCE, [0x89,0xc8,0x25,0,0,0x3e,0,0x3d]),
+    (CONTEXT, [0x56,0x48,0x83,0xec,0x20,0x31,0xd2,0x45]),
+    (VALID, [0x56,0x53,0x48,0x83,0xec,0x28,0x44,0x89]),
+    (0x8746b0, [0x41,0x57,0x41,0x56,0x56,0x57,0x53,0x48]),
+];
+
+struct Locked(usize);
+impl Drop for Locked {
+    fn drop(&mut self) {
+        unsafe {
+            let release: extern "system" fn(usize) = std::mem::transmute(self.0 + super::UNLOCK);
+            release(self.0 + super::NATIVE_LOCK);
+        }
+    }
+}
+fn with_ped<R>(ped: Guid, f: impl FnOnce(usize, usize, u32) -> Option<R>) -> Option<R> {
+    let b = base()?;
+    if !GUARDS.iter().all(|(r, sig)| read::<[u8;8]>(b+r) == Some(*sig)) { return None }
+    // Hold the same title lock as the wearing native for the entire read,
+    // not just the lookup. No script callback, async work or logging inside.
+    unsafe {
+        let acquire: extern "system" fn(usize) = std::mem::transmute(b + super::LOCK);
+        let lookup: extern "system" fn(*const Guid) -> usize = std::mem::transmute(b + super::PED_OBJECT);
+        let context: extern "system" fn(usize) -> u32 = std::mem::transmute(b + CONTEXT);
+        acquire(b + super::NATIVE_LOCK);
+        let _guard = Locked(b);
+        let obj = lookup(&ped);
+        if obj == 0 { return None; }
+        // Native wearing worker 0x3ea0432 and 0x3ea0454 uses model data
+        // from this chain, passing zero if first pointer was null.
+        let model = read::<usize>(obj.checked_add(0x20)?)?;
+        if model == 0 { return None; }
+        let data = read::<usize>(model.checked_add(0x60)?)?;
+        if data == 0 { return None; }
+        let ctx = context(data);
+        if ctx > 1 { return None; }
+        f(b, obj, ctx)
+    }
+}
+fn valid(b: usize, ctx: u32, item: u32, variant: u32) -> bool {
+    if item == 0 || variant == 0 { return false; }
+    // Used by the descriptor constructor. Only accepts a named variant that
+    // exists for this item in the local model context or its parent definition.
+    unsafe {
+        let check: extern "system" fn(u32,u32,u32)->u8 = std::mem::transmute(b+VALID);
+        check(ctx,item,variant) != 0
+    }
+}
+/// Resolve the context locally; never accept a registry index from a peer.
+pub fn variant_context(ped: Guid, item: u32, variant: u32) -> Option<u32> {
+    with_ped(ped, |b, _, ctx| valid(b,ctx,item,variant).then_some(ctx))
+}
+/// A missing entry is unknown (including the independent +2c8 branch of
+/// the wearing query); it is not a default variant or a removal request.
+pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {
+    if items.len() > MOST || items.contains(&0) { return None; }
+    with_ped(ped, |b, obj, ctx| {
+        let handle = read::<u32>(obj.checked_add(0x9c)?)?;
+        let appearance = unsafe {
+            let get: extern "system" fn(u32) -> usize = std::mem::transmute(b+APPEARANCE);
+            get(handle)
+        };
+        if appearance == 0 { return None; }
+        // 0x8746b0: grouped tables, three records per block, stride 40.
+        // 0x4da2350 is identity; conservative cap for inline block pointers.
+        // +168 to +2c4 is a hard upper limit, not evidence of a maximum.
+        let n=read::<u32>(appearance.checked_add(0x160)?)? as usize;
+        if n > 32 { return None; }
+        let mut result = Vec::new();
+        for i in 0..n {
+            let block=read::<usize>(appearance.checked_add(0x168+8*(i/3))?)?;
+            if block==0 { return None; }
+            let record=read::<usize>(block.checked_add(40*(i%3))?)?;
+            if record==0 { continue; }
+            let item=read::<u32>(record.checked_add(0x50)?)?;
+            if !items.contains(&item) { continue; }
+            let variant=read::<u32>(record.checked_add(0x3c)?)?;
+            if valid(b,ctx,item,variant) { result.push((item,variant)); }
+        }
+        result.sort_unstable();
+        result.dedup();
+        if result.windows(2).any(|w| w[0].0==w[1].0) { return None; }
+        Some(result)
+    })
+}

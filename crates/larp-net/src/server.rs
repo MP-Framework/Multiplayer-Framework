@@ -156,7 +156,7 @@ struct Peer {
     /// The population they were last told of: leader, followers.
     population: Option<(Option<u32>, u32)>,
     /// What they wear; `None` until they say (a game too old to).
-    look: Option<Vec<u32>>,
+    look: Option<(Vec<u32>, Option<crate::proto::LookVariants>)>,
     receives_looks: bool,
     /// The copy of the world they are in.
     zone: u32,
@@ -338,11 +338,11 @@ impl Hub {
             let _ = p.tx.send(ServerMsg::Joined { player: info.clone() });
             let _ = tx.send(ServerMsg::Joined { player: p.info.clone() });
             // Receiving another outfit does not require publishing your own.
-            if p.receives_looks && let Some(mine) = &look {
-                let _ = p.tx.send(ServerMsg::Look { from: id, items: mine.clone() });
+            if p.receives_looks && let Some((mine, variants)) = &look {
+                let _ = p.tx.send(ServerMsg::Look { from: id, items: mine.clone(), variants: variants.clone() });
             }
-            if receives_looks && let Some(theirs) = &p.look {
-                let _ = tx.send(ServerMsg::Look { from: *other, items: theirs.clone() });
+            if receives_looks && let Some((theirs, variants)) = &p.look {
+                let _ = tx.send(ServerMsg::Look { from: *other, items: theirs.clone(), variants: variants.clone() });
             }
         }
         for o in self.objects.values().filter(|o| o.owner != id && self.zone_of(o.owner) == zone) {
@@ -1054,8 +1054,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // serialized by the same lock. The writer drains it after Welcome.
         let receives_looks = outfits.unwrap_or(false);
         for p in h.peers.values().filter(|p| receives_looks && p.info.key != key && p.zone == zone) {
-            if let Some(items) = &p.look {
-                let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone() });
+            if let Some((items, variants)) = &p.look {
+                let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone(), variants: variants.clone() });
             }
         }
         let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
@@ -1160,11 +1160,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         let h = hub(&shared);
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Melee { from: id, target });
                     }
-                    ClientMsg::Look { mut items } => {
+                    ClientMsg::Look { mut items, variants } => {
                         // Model changes can legitimately repeat identical items. Limit
                         // send frequency separately rather than deduplicating the payload.
                         if !looks.take() { continue; }
                         items.truncate(64);
+                        let variants = variants.and_then(|v| v.checked(&items));
                         let mut h = hub(&shared);
                         let Some(me) = h.peers.get_mut(&id) else { continue };
                         // A replaced connection must not re-publish its old outfit.
@@ -1172,16 +1173,16 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         let zone = me.zone;
                         let newly_capable = !me.receives_looks;
                         me.receives_looks = true;
-                        me.look = Some(items.clone());
+                        me.look = Some((items.clone(), variants.clone()));
                         let tx = me.tx.clone();
                         for (&other, p) in h.peers.iter().filter(|(other,p)| **other != id && p.zone == zone) {
                             if p.receives_looks {
-                                let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone() });
+                                let _ = p.tx.send(ServerMsg::Look { from: id, items: items.clone(), variants: variants.clone() });
                             }
                             // Older outfit-aware clients never declared a capability:
                             // their first Look is evidence their receiver understands it.
-                            if newly_capable && let Some(theirs) = &p.look {
-                                let _ = tx.send(ServerMsg::Look { from: other, items: theirs.clone() });
+                            if newly_capable && let Some((theirs, variants)) = &p.look {
+                                let _ = tx.send(ServerMsg::Look { from: other, items: theirs.clone(), variants: variants.clone() });
                             }
                         }
                     }

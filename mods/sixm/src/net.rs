@@ -198,11 +198,12 @@ pub fn disconnect() -> bool {
 /// motion when in one.
 fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
     let player = game::player_ped(m)?;
-    let health = game::health(m, player).unwrap_or(0).clamp(-32768, 32767) as i16;
+    let dead = combat::dead();
+    // An unreadable health native is not a report of zero health.
+    let health = if dead { 0 } else { game::health(m, player)?.clamp(1, i32::from(i16::MAX)) as i16 };
     let model = world::model_of(m, player).unwrap_or(0);
     let weapon = world::weapon(m, player);
     let mut s = PlayerState { time, health, model, weapon, ..PlayerState::default() };
-    let dead = combat::dead();
     match world::vehicle_of(m, player) {
         Some(v) => {
             let at = game::coords(m, v)?;
@@ -537,11 +538,11 @@ pub fn tick(m: &Mod) {
         }
     }
     if connected
-        && let Some(items) = crate::timed(m, "our clothes", || crate::outfit::changed(m))
+        && let Some((items, variants)) = crate::timed(m, "our clothes", || crate::outfit::changed(m))
         && let Some(c) = n.client.as_ref()
     {
         m.log(&format!("net: sending our clothes: {} items", items.len()));
-        c.look(items);
+        c.look_with_variants(items, variants);
     }
     let due = n.last_state.is_none_or(|at| at.elapsed() >= SEND_EVERY);
     // Said every few seconds while we have nothing to send: the others see

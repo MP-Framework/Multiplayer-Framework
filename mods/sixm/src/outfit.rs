@@ -5,6 +5,11 @@
 //! native, so this works on the one build they were found in and does
 //! nothing on another.
 
+#[path = "outfit_variants.rs"]
+mod variants;
+#[allow(unused_imports)]
+pub use variants::{active_variants, variant_context};
+
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -107,6 +112,13 @@ fn wearing(m: &Mod, ped: Guid, item: u32) -> Option<bool> {
 /// None means the current wardrobe is unknown, NOT a command to undress.
 /// Only return a complete sample; sparse slots are normal, unreadable ones aren't.
 pub fn worn(m: &Mod, ped: Guid) -> Option<Vec<u32>> {
+    let mut items: Vec<_> = worn_slots(m, ped)?.into_iter().map(|(_, id)| id).collect();
+    items.sort_unstable();
+    items.dedup();
+    Some(items)
+}
+
+fn worn_slots(m: &Mod, ped: Guid) -> Option<Vec<(u32, u32)>> {
     let base = base()?;
     let handle = read::<u32>(ped_object(base, ped)? + 156)?;
     // SAFETY: the title's lookup of a ped's inventory by its handle.
@@ -129,8 +141,9 @@ pub fn worn(m: &Mod, ped: Guid) -> Option<Vec<u32>> {
             if read::<u8>(item + 68)? & 1 == 0 { continue; }
             let descriptor = read::<usize>(item + 56)?;
             let hash = read::<u32>(descriptor + 8)?;
-            if hash != 0 && !items.contains(&hash) && wearing(m, ped, hash)? {
-                items.push(hash);
+            let slot = read::<u32>(item + 64)?;
+            if hash != 0 && !items.contains(&(slot, hash)) && wearing(m, ped, hash)? {
+                items.push((slot, hash));
                 // Partial wardrobes must not cause removal of omitted garments.
                 if items.len() > MOST { return None; }
             }
@@ -140,11 +153,12 @@ pub fn worn(m: &Mod, ped: Guid) -> Option<Vec<u32>> {
     inspected.then_some(items)
 }
 
-fn put_on(base: usize, object: usize, item: u32) -> bool {
+fn put_on(base: usize, object: usize, item: u32, keyed: Option<(u32,u32)>) -> bool {
+    let (context, variant) = keyed.unwrap_or((0,0));
     let mut description = [0u32; 4];
     // SAFETY: fills the 12-byte description of an item.
-    unsafe { call(base, DESCRIBE, [description.as_mut_ptr() as u64, u64::from(item), 0, 0, 0, 0]) };
-    if description[0] == 0 {
+    unsafe { call(base, DESCRIBE, [description.as_mut_ptr() as u64, u64::from(item), u64::from(context), u64::from(variant), 0, 0]) };
+    if description[0] != item || item == 0 || (keyed.is_some() && (description[1] != variant || description[2] as u8 != ((context as u8) << 4 | 1))) {
         return false;
     }
     description[2] = description[2] & 0xFF00_FFFF | 0x000F_0000;
@@ -167,6 +181,9 @@ pub struct Dressed {
     // wardrobe change. Previously managed items stay tracked until confirmed off.
     managed: Vec<u32>,
     verified: usize,
+    variants: Vec<(u32,u32)>,
+    variant_verified: usize,
+    variant_attempts: Vec<(u32,u8)>,
 }
 
 impl Dressed {
@@ -178,17 +195,18 @@ impl Dressed {
 
 /// Dresses `ped` in `items`, and takes off what it was given before that
 /// its player no longer wears.
-pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
+pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32], variants: &[(u32,u32)]) {
     let now = Instant::now();
     if dressed.ped != Some(ped) {
         *dressed = Dressed { ped: Some(ped), ready: Some(now + Duration::from_secs(1)), ..Default::default() };
     }
-    let same = dressed.items == items;
+    let same = dressed.items == items && dressed.variants == variants;
     if !check_due(now, dressed.ready, same, dressed.checked) { return; }
     dressed.checked = Some(now);
     let Some(base) = base() else { return };
     let Some(object) = ped_object(base, ped) else { return };
     if !same {
+        dressed.variant_attempts.clear();
         dressed.tries = 0;
         dressed.said = None;
     }
@@ -196,10 +214,29 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
     let mut on = 0;
     let mut unknown = 0;
     let mut rejected = 0;
+    let read_variants = !variants.is_empty() && crate::world::model_of(m,ped) == Some(model);
+    let observed = if read_variants { active_variants(ped,items) } else { None };
+    let mut variant_on = 0;
+    let mut variant_put = 0;
     for &item in items.iter().take(MOST) {
+        let wanted = if read_variants { wanted_variant(item, variants) } else { None };
+        let current = observed.as_ref().and_then(|pairs| wanted_variant(item,pairs));
         match wearing(m, ped, item) {
-            Some(true) => on += 1,
-            Some(false) => { if put_on(base, object, item) { put += 1; } else { rejected += 1; } }
+            Some(true) => {
+                on += 1;
+                if let Some(v) = wanted {
+                    if current == Some(v) {
+                        variant_on += 1;
+                        dressed.variant_attempts.retain(|&(i,_)| i != item);
+                    } else if current.is_some() && reserve_variant_attempt(&mut dressed.variant_attempts, item) {
+                        if variant_context(ped,item,v).is_some_and(|ctx| put_on(base, object, item, Some((ctx,v)))) { variant_put += 1; } else { rejected += 1; }
+                    }
+                }
+            }
+            Some(false) => {
+                let keyed = wanted.and_then(|v| variant_context(ped,item,v).map(|ctx|(ctx,v)));
+                if put_on(base, object, item, keyed) { put += 1; if keyed.is_some() {variant_put += 1;} } else { rejected += 1; }
+            }
             None => { unknown += 1; continue; }
         }
         if !dressed.managed.contains(&item) && dressed.managed.len() < MOST * 2 {
@@ -209,6 +246,15 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
     // Only remove old managed items once replacement items are confirmed on.
     // Never blindly strip a ped or touch a component with an unreadable status.
     if on == items.len() {
+        if !items.is_empty() {
+            if let Some(slots) = worn_slots(m, ped) {
+                for old in displaced(&slots, items) {
+                    if !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
+                        m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+                    }
+                }
+            }
+        }
         dressed.managed.retain(|&old| {
             if items.contains(&old) { return true; }
             match wearing(m, ped, old) {
@@ -228,8 +274,42 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, items: &[u32]) {
         crate::stats::event(format!("ev=outfit_dressed want={} verified={on} requested={put} unknown={unknown} rejected={rejected}", items.len()));
         m.log(&format!("outfit: verified {on}/{} before apply; requested {put}, unreadable {unknown}, rejected {rejected}", items.len()));
     }
+    if !variants.is_empty() && (!same || dressed.variant_verified != variant_on || variant_put > 0) {
+        crate::stats::event(format!("ev=outfit_variants want={} verified={variant_on} requested={variant_put} readable={} rejected={rejected}", variants.len(), observed.is_some()));
+    }
+    dressed.variants.clear();
+    dressed.variants.extend_from_slice(variants);
+    dressed.variant_verified = variant_on;
     dressed.verified = on;
     dressed.items = items.to_vec();
+}
+
+/// An unmanaged item may be displaced only by a verified wanted piece in
+/// the same concrete slot. Leave whole-outfit, unknown and ambiguous slots alone.
+fn displaced(visible: &[(u32, u32)], wanted: &[u32]) -> Vec<u32> {
+    if wanted.is_empty() || !wanted.iter().all(|w| visible.iter().any(|(_, id)| id == w)) { return Vec::new(); }
+    visible.iter().filter_map(|&(slot, old)| {
+        if slot == 0 || slot == 1472235420 || wanted.contains(&old) || visible.iter().filter(|(_, id)| *id == old).count() != 1 { return None; }
+        let matching = visible.iter().filter(|(s,id)| *s == slot && wanted.contains(id)).count();
+        (matching == 1).then_some(old)
+    }).collect()
+}
+
+/// Bound retries per garment and unchanged appearance snapshot; a confirmed
+/// match clears its budget, allowing later genuine drift to be repaired.
+fn reserve_variant_attempt(budget:&mut Vec<(u32,u8)>, item:u32) -> bool {
+    if let Some((_, used)) = budget.iter_mut().find(|(id,_)| *id == item) {
+        if *used >= 4 { return false; }
+        *used += 1;
+    } else { budget.push((item,1)); }
+    true
+}
+
+fn wanted_variant(item:u32, pairs:&[(u32,u32)]) -> Option<u32> {
+    if item == 0 || pairs.len() > MOST { return None; }
+    let mut matches = pairs.iter().filter(|(id,_)| *id == item);
+    let &(_, v) = matches.next()?;
+    (v != 0 && matches.next().is_none()).then_some(v)
 }
 
 fn check_due(now: Instant, ready: Option<Instant>, same: bool, checked: Option<Instant>) -> bool {
@@ -240,6 +320,7 @@ fn check_due(now: Instant, ready: Option<Instant>, same: bool, checked: Option<I
 #[derive(Default)]
 struct Capture {
     last: Option<Vec<u32>>,
+    keys: Vec<(u32,u32)>,
     model: Option<u64>,
     empty_seen: bool,
 }
@@ -252,6 +333,7 @@ impl Capture {
             // Let streaming settle and the state datagram advertise this model
             // before sending the next authoritative outfit (even if identical).
             self.last = None;
+            self.keys.clear();
             self.empty_seen = false;
             return false;
         }
@@ -281,21 +363,46 @@ impl LookEpoch {
 }
 
 /// Our player's clothes, to send when they change.
-static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, model: None, empty_seen: false }));
+static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, keys: Vec::new(), model: None, empty_seen: false }));
 
 pub fn reset() {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, Capture::default());
 }
 
-pub fn changed(m: &Mod) -> Option<Vec<u32>> {
+impl Capture {
+    /// Missing keys are observations we couldn't make, never a reset to base.
+    /// Removed items and previous models, however, must not keep stale keys.
+    fn sampled(&mut self, sample: Option<Vec<u32>>, variants: Option<Vec<(u32,u32)>>)
+        -> Option<(Vec<u32>,Vec<(u32,u32)>)> {
+        let membership = self.observe(sample.clone()).is_some();
+        let items = sample?;
+        if self.last.as_ref() != Some(&items) { return None; }
+        let old = self.keys.clone();
+        self.keys.retain(|(item,_)| items.contains(item));
+        for (item,variant) in variants.into_iter().flatten() {
+            if variant == 0 || !items.contains(&item) { continue; }
+            self.keys.retain(|p| p.0 != item);
+            self.keys.push((item,variant));
+        }
+        self.keys.sort_unstable();
+        (membership || old != self.keys).then(|| (items,self.keys.clone()))
+    }
+}
+
+pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants>)> {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
     if sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) { return None; }
     sent.0 = Some(Instant::now());
     let ped = game::player_ped(m)?;
-    if !sent.1.model_ready(crate::world::model_of(m, ped)?) { return None; }
-    let items = sent.1.observe(worn(m, ped))?;
-    crate::stats::event(format!("ev=outfit_read items={} build_ok=1", items.len()));
-    Some(items)
+    let model = crate::world::model_of(m, ped)?;
+    if !sent.1.model_ready(model) { return None; }
+    let sample = worn(m,ped);
+    let variants = sample.as_deref().and_then(|items| active_variants(ped,items));
+    // Discard transition samples instead of pairing one rig's keys with another.
+    if game::player_ped(m) != Some(ped) || crate::world::model_of(m,ped) != Some(model) { return None; }
+    let (items,pairs) = sent.1.sampled(sample,variants)?;
+    crate::stats::event(format!("ev=outfit_read items={} variants={} model={model:x} build_ok=1", items.len(),pairs.len()));
+    Some((items,(!pairs.is_empty()).then_some(larp_net::proto::LookVariants { model, pairs })))
 }
 
 /// `mod sixm outfit`.
@@ -313,6 +420,40 @@ pub fn report(m: &Mod) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_readback_mismatch_does_not_requeue_forever() {
+        let mut budget = Vec::new();
+        for _ in 0..4 { assert!(reserve_variant_attempt(&mut budget, 7)); }
+        assert!(!reserve_variant_attempt(&mut budget, 7));
+        assert!(reserve_variant_attempt(&mut budget, 9));
+    }
+    #[test]
+    fn reject_missing_duplicate_and_zero_variant_keys() {
+        assert_eq!(wanted_variant(1,&[(1,5),(2,9)]),Some(5));
+        assert_eq!(wanted_variant(1,&[(1,5),(1,6)]),None);
+        assert_eq!(wanted_variant(1,&[(1,0)]),None);
+        assert_eq!(wanted_variant(1,&[(2,5)]),None);
+    }
+    #[test]
+    fn unmanaged_visible_garment_requires_a_worn_replacement_in_the_same_slot() {
+        let visible = [(7,10),(7,11),(8,12),(0,13),(1472235420,14)];
+        assert_eq!(displaced(&visible,&[11]), vec![10]);
+        assert!(displaced(&visible,&[]).is_empty());
+        assert!(displaced(&visible,&[11,99]).is_empty());
+        assert!(displaced(&visible,&[10,11]).is_empty());
+    }
+    #[test]
+    fn capture_resends_variant_only_change_and_preserves_unknown_samples() {
+        let mut c=Capture::default();
+        assert!(c.model_ready(1));
+        assert_eq!(c.sampled(Some(vec![1,2]),Some(vec![(1,3)])),Some((vec![1,2],vec![(1,3)])));
+        assert_eq!(c.sampled(Some(vec![1,2]),None),None);
+        assert_eq!(c.sampled(Some(vec![1,2]),Some(vec![(1,4)])),Some((vec![1,2],vec![(1,4)])));
+        assert_eq!(c.sampled(None,None),None);
+        assert_eq!(c.sampled(Some(vec![2]),None),Some((vec![2],vec![])));
+        assert!(!c.model_ready(2)); assert!(c.keys.is_empty());
+    }
+
     #[test]
     fn unreadable_or_one_empty_sample_never_replaces_known_clothing() {
         let mut c = Capture::default();

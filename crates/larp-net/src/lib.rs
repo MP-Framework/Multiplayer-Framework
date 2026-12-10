@@ -714,6 +714,35 @@ mod tests {
     }
 
     #[test]
+    fn model_bound_look_variants_update_and_replay_without_breaking_hash_only_looks() {
+        use crate::proto::{ClientMsg, LookVariants, ServerMsg};
+        let old = r#"{"t":"look","items":[27]}"#;
+        assert_eq!(serde_json::from_str::<ClientMsg>(old).unwrap(), ClientMsg::Look { items: vec![27], variants: None });
+        let old = r#"{"t":"look","from":1,"items":[27]}"#;
+        assert_eq!(serde_json::from_str::<ServerMsg>(old).unwrap(), ServerMsg::Look { from: 1, items: vec![27], variants: None });
+
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let a = join("Outfit owner");
+        let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = join("Observer");
+        wait_for(&a, |v| v.players.len() == 1);
+        let v = |tag| LookVariants { model: 0x2_0000_0042, pairs: vec![(27, tag)] };
+        a.look_with_variants(vec![27], Some(v(31)));
+        assert_eq!(wait_for(&b, |x| x.look_variants.get(&id) == Some(&v(31))).look_variants[&id], v(31));
+        a.look_with_variants(vec![27], Some(v(32)));
+        assert_eq!(wait_for(&b, |x| x.look_variants.get(&id) == Some(&v(32))).look_variants[&id], v(32));
+        let later = join("Late observer");
+        let snapshot = wait_for(&later, |x| x.look_variants.contains_key(&id));
+        assert_eq!(snapshot.look_variants[&id], v(32));
+        assert_eq!(snapshot.looks[&id], vec![27]);
+        a.look_with_variants(vec![27], Some(LookVariants { model: v(32).model, pairs: vec![(29, 33)] }));
+        let fallback = wait_for(&later, |x| !x.look_variants.contains_key(&id));
+        assert!(!fallback.look_variants.contains_key(&id));
+        assert_eq!(fallback.looks[&id], vec![27]);
+    }
+
+    #[test]
     fn observer_follows_new_object_owner_even_when_its_sender_sequence_is_lower() {
         let (_rt, _server, addr) = serve();
         let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();

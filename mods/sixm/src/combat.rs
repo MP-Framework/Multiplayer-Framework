@@ -202,11 +202,37 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
     let _ = client;
 }
 
+// A downed NPC-style task is not the player's death. Use the entity death
+// predicate (verified title+0x3c0ddb0) and measured HP; unknown is not respawn.
+fn owner_dead(dead: Option<bool>, health: Option<i32>) -> Option<bool> {
+    match (dead, health) {
+        (Some(true), _) | (_, Some(i32::MIN..=0)) => Some(true),
+        (Some(false), Some(_)) => Some(false),
+        _ => None,
+    }
+}
+
+fn life_sample(m: &Mod, player: larp_mod_api::Guid) -> Option<bool> {
+    let dead = m.call(larp_mod_api::natives::IS_ENTITY_DEAD, &larp_mod_api::Args::new().guid(player)).map(|r| r.bool());
+    owner_dead(dead, game::health(m, player))
+}
+
+#[cfg(test)]
+#[test]
+fn owner_death_requires_positive_evidence() {
+    assert_eq!(owner_dead(Some(false),Some(10)), Some(false));
+    assert_eq!(owner_dead(Some(true),Some(10)), Some(true));
+    assert_eq!(owner_dead(None,Some(0)), Some(true));
+    assert_eq!(owner_dead(None,None), None);
+    assert_eq!(owner_dead(Some(false),None), None);
+}
+
 /// Every tick while connected: deaths, respawns, the world.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
-    let dead_now = world::is_dead(m, player) || game::health(m, player).is_some_and(|h| h <= 0);
+    let life = life_sample(m, player);
     let mut c = combat();
+    let dead_now = life.unwrap_or(c.dead.is_some());
     match (c.dead, dead_now) {
         (None, true) => {
             let killer = c.last_hit.filter(|(_, _, at)| at.elapsed() <= KILL_WINDOW).map(|(k, w, _)| (k, w));
@@ -224,14 +250,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             m.log("combat: back (the game's own respawn)");
         }
         // In story mode the game handles our death.
-        (Some(since), true) if since.elapsed() >= RESPAWN_AFTER && !crate::story::active(m) => {
+        (Some(since), true) if life == Some(true) && since.elapsed() >= RESPAWN_AFTER && !crate::story::active(m) => {
             let (at, heading) = c.spawn_point.or(c.died_at).unwrap_or((Vector3::new(0.0, 0.0, 0.0), 0.0));
             drop(c);
             let ok = world::resurrect(m, at, heading);
             if let Some(max) = world::max_health(m, player).filter(|h| *h > 0) {
                 world::set_health(m, player, max);
             }
-            let back = !world::is_dead(m, player);
+            let back = life_sample(m, player) == Some(false);
             m.log(&format!("combat: resurrect at {at}: called {ok}, alive {back}"));
             c = combat();
             if back {

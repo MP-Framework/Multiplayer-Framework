@@ -107,6 +107,7 @@ pub struct View {
     pub poses: HashMap<u32, (u32, std::sync::Arc<[u8]>, Instant)>,
     /// What each player wears (clothing items' hashes).
     pub looks: HashMap<u32, Vec<u32>>,
+    pub look_variants: HashMap<u32, crate::proto::LookVariants>,
     /// Arrival time for rejecting an outfit cached before a model change.
     pub look_received: HashMap<u32, Instant>,
     /// The server's world as last sent, and when it came ([`View::world_now`]).
@@ -268,7 +269,12 @@ impl Client {
 
     /// What our player wears.
     pub fn look(&self, items: Vec<u32>) {
-        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Look { items }));
+        self.look_with_variants(items, None);
+    }
+
+    pub fn look_with_variants(&self, items: Vec<u32>, variants: Option<crate::proto::LookVariants>) {
+        let variants = variants.and_then(|v| v.checked(&items));
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Look { items, variants }));
     }
 
     /// We died (killed by player `killer`, if one).
@@ -458,6 +464,7 @@ async fn run(
                         v.states.remove(&player.id);
                         v.history.remove(&player.id);
                         v.looks.remove(&player.id);
+                        v.look_variants.remove(&player.id);
                         v.look_received.remove(&player.id);
                         v.players.insert(player.id, player.clone());
                     }
@@ -469,6 +476,7 @@ async fn run(
                     v.states.remove(&id);
                     v.history.remove(&id);
                     v.looks.remove(&id);
+                    v.look_variants.remove(&id);
                     v.look_received.remove(&id);
                     v.player_rtt.remove(&id);
                     drop(v);
@@ -495,8 +503,13 @@ async fn run(
                     let _ = events.send(Event::World(world));
                 }
                 Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
-                Some(ServerMsg::Look { from, items }) => {
+                Some(ServerMsg::Look { from, items, variants }) => {
                     let mut v = lock(&view);
+                    if let Some(variants) = variants.and_then(|x| x.checked(&items)) {
+                        v.look_variants.insert(from, variants);
+                    } else {
+                        v.look_variants.remove(&from);
+                    }
                     v.looks.insert(from, items);
                     v.look_received.insert(from, Instant::now());
                 }

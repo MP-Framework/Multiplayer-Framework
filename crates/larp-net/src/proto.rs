@@ -231,6 +231,26 @@ pub struct NetObject {
     pub tag: u32,
 }
 
+/// Optional appearance keys keyed to a full model ID; never an engine memory image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LookVariants {
+    pub model: u64,
+    pub pairs: Vec<(u32, u32)>,
+}
+
+impl LookVariants {
+    pub(crate) fn checked(mut self, items: &[u32]) -> Option<Self> {
+        if self.model == 0 || self.pairs.is_empty() || self.pairs.len() > 32
+            || self.pairs.iter().any(|&(item, variant)| item == 0 || variant == 0 || !items.contains(&item))
+        {
+            return None;
+        }
+        self.pairs.sort_unstable();
+        if self.pairs.windows(2).any(|w| w[0].0 == w[1].0) { return None; }
+        Some(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
@@ -264,7 +284,11 @@ pub enum ClientMsg {
     Melee { target: Option<u32> },
     /// What our player wears now (clothing items' hashes), sent on joining
     /// and when it changes. Only a game that sent this is told the others'.
-    Look { items: Vec<u32> },
+    Look {
+        items: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variants: Option<LookVariants>,
+    },
     /// We died, killed by player `killer` if one was.
     Died { killer: Option<u32>, weapon: u64 },
     Respawned,
@@ -323,7 +347,11 @@ pub enum ServerMsg {
     /// Player `from` started a melee attack, at player `target` if one.
     Melee { from: u32, target: Option<u32> },
     /// What player `from` wears.
-    Look { from: u32, items: Vec<u32> },
+    Look {
+        from: u32, items: Vec<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        variants: Option<LookVariants>,
+    },
     /// Player `id` died, killed by `killer` if a player did it.
     Died { id: u32, killer: Option<u32>, weapon: u64 },
     Respawned { id: u32 },
