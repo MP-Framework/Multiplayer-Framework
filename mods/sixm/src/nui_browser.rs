@@ -1,4 +1,6 @@
 //! Mod endpoint: an owned helper process renders the UI; no WebView/COM callbacks survive mod unload.
+#[path = "nui_composition.rs"]
+mod composition;
 #[path = "../../../crates/sixm-nui-host/src/wire.rs"]
 mod wire;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -42,6 +44,9 @@ pub struct Browser {
     rx: Receiver<Event>,
     threads: Vec<JoinHandle<()>>,
     exited: bool,
+    comp: Option<composition::Pane>,
+    try_comp: bool,
+    comp_fallback: Option<Value>,
 }
 impl Browser {
     pub fn start(exe: &Path) -> Result<Self, String> {
@@ -121,9 +126,23 @@ impl Browser {
             rx,
             threads: vec![writer, reader],
             exited: false,
+            comp: None,
+            try_comp: composition::Pane::enabled(),
+            comp_fallback: None,
         })
     }
     fn send(&self, v: Value) -> Result<(), String> {
+        if let Some(comp) = self.comp.as_ref() {
+            if v["name"] == crate::directory::OWNER {
+                return comp.send(&v);
+            }
+            if v["op"] == "suspend" {
+                comp.send(&v)?;
+            }
+        }
+        self.send_helper(v)
+    }
+    fn send_helper(&self, v: Value) -> Result<(), String> {
         self.tx
             .as_ref()
             .ok_or("browser closed")?
@@ -134,7 +153,7 @@ impl Browser {
             })
     }
     pub fn mount(
-        &self,
+        &mut self,
         name: &str,
         generation: u64,
         entry: &str,
@@ -149,13 +168,29 @@ impl Browser {
         {
             return Err("invalid or oversized NUI asset bundle".into());
         }
+        if name == crate::directory::OWNER && self.try_comp {
+            self.try_comp = false;
+            if let Ok(pane) = composition::Pane::start(generation, &files) {
+                self.comp = Some(pane);
+            }
+        }
         let files = files
             .into_iter()
             .map(|(k, v)| (k, STANDARD.encode(v)))
             .collect::<BTreeMap<_, _>>();
-        self.send(json!({"op":"mount","name":name,"hidden":name == crate::directory::OWNER,"gen":generation,"entry":entry,"files":files}))
+        let mount = json!({"op":"mount","name":name,"hidden":name == crate::directory::OWNER,"gen":generation,"entry":entry,"files":files});
+        if name == crate::directory::OWNER && self.comp.is_some() {
+            self.comp_fallback = Some(mount);
+            Ok(())
+        } else {
+            self.send_helper(mount)
+        }
     }
-    pub fn remove(&self, name: &str) -> Result<(), String> {
+    pub fn remove(&mut self, name: &str) -> Result<(), String> {
+        if name == crate::directory::OWNER && self.comp.take().is_some() {
+            self.comp_fallback = None;
+            return Ok(());
+        }
         self.send(json!({"op":"remove","name":name}))
     }
     pub fn message(&self, name: &str, data: &Value) -> Result<(), String> {
@@ -179,7 +214,59 @@ impl Browser {
         }
         self.send(json!({"op":"reply","name":name,"gen":generation,"id":id,"data":data}))
     }
+    fn comp_error(&mut self, resource: String, generation: u64, message: String) -> Option<Event> {
+        if let Some(mount) = self.comp_fallback.take() {
+            drop(self.comp.take());
+            if self.send_helper(mount).is_ok() {
+                return None;
+            }
+        }
+        Some(Event::Error {
+            resource,
+            generation,
+            message,
+        })
+    }
+    pub fn directory_is_composed(&self) -> bool {
+        self.comp.is_some() && self.comp_fallback.is_none()
+    }
     pub fn poll(&mut self) -> Option<Event> {
+        if let Some(pane) = self.comp.as_mut() {
+            let generation = pane.generation;
+            let resource = crate::directory::OWNER.to_owned();
+            match pane.poll() {
+                Ok(Some(v)) => match v["op"].as_str() {
+                    Some("ready") => {
+                        self.comp_fallback = None;
+                        return Some(Event::Ready {
+                            resource,
+                            generation,
+                        });
+                    }
+                    Some("call") => {
+                        if let (Some(id), Some(route)) = (v["id"].as_u64(), v["route"].as_str()) {
+                            return Some(Event::Callback {
+                                resource,
+                                generation,
+                                id,
+                                route: route.to_owned(),
+                                data: v["data"].clone(),
+                            });
+                        }
+                    }
+                    Some("error") => {
+                        let message = v["message"]
+                            .as_str()
+                            .unwrap_or("Composition browser failed")
+                            .to_owned();
+                        return self.comp_error(resource, generation, message);
+                    }
+                    _ => {}
+                },
+                Err(message) => return self.comp_error(resource, generation, message),
+                _ => {}
+            }
+        }
         if let Ok(ev) = self.rx.try_recv() {
             return Some(ev);
         }
@@ -194,6 +281,7 @@ impl Browser {
 }
 impl Drop for Browser {
     fn drop(&mut self) {
+        drop(self.comp.take());
         let _ = self.tx.take();
         let (_, discard) = mpsc::sync_channel(1);
         drop(std::mem::replace(&mut self.rx, discard));

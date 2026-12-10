@@ -1,21 +1,44 @@
-# Same-window SixM NUI proof of concept
+# Same-window SixM NUI test branch
 
-The optional composition path binds a WebView2 visual to a same-process HWND.
-It does not change the LARP renderer or render into its D3D12 backbuffer. The
-existing helper cannot bind directly to another process's HWND.
+The opt-in F7 backend binds a WebView2 composition visual to the existing
+same-process game HWND. It does not change LARP or draw into the game's
+backbuffer; game-only capture can omit it. The existing helper still owns
+every non-system NUI resource and is also the startup fallback for F7.
 
-Run on Windows with an installed WebView2 Runtime:
-```powershell
-cargo run --locked --offline -p sixm-nui-host --example composition_smoke
-```
+Only the built-in directory's bundled assets are served. The composition DLL
+owns its own STA and callbacks and stays loaded for the process lifetime.
+SixM transfers bounded JSON over a small versioned C ABI and cancels the
+session on unload; the worker detaches its visual from the game window.
+The app only forwards foreground game-window pointer input while the directory
+is visible and relies on existing SixM gameplay input capture.
 
-The smoke test owns a hidden top-level test window. It uses the actual SixM
-directory's HTML, CSS, JavaScript and local backdrop, loads the existing callback
-bridge, sends a directory model and proves a routed WebView2 click reaches the
-existing close callback. It closes and detaches the visual afterward. No graphics
-capture, live game attachment, real server join or live installation is performed.
+## Isolated checks
 
-This is not wired to F7. Before switching the shipped browser, the same-process
-integration must preserve the mod's input capture, resize/DPI and foreground
-behavior and shut down the WebView COM callbacks safely across mod unload.
-The current helper and Classic remain unchanged.
+On Windows with WebView2 installed:
+
+1. Build the normal helper and the composition DLL:
+   ```powershell
+   cargo build --locked --offline -p sixm-nui-host
+   ```
+2. Set SIXM_COMPOSITION_DLL to the absolute path to sixm_nui_composition.dll.
+3. Run the three local examples (no real game or window focus required):
+   ```powershell
+   cargo run --locked --offline -p sixm-nui-host --example composition_smoke
+   cargo run --locked --offline -p sixm-nui-host --example composition_abi_smoke -- PATH_TO_COMPOSITION_DLL
+   $env:SIXM_SINGLE_WINDOW_NUI='1'
+   cargo run --locked --offline -p sixm --example single_window_probe -- PATH_TO_HELPER_EXE
+   $env:SIXM_SINGLE_WINDOW_NUI='0'
+   cargo run --locked --offline -p sixm --example single_window_probe -- PATH_TO_HELPER_EXE
+   ```
+
+The hidden tests cover real page assets, click callback, session shutdown
+and transport routing. They do not establish in-game keyboard focus, click
+suppression in the title, or behavior under alt-tab/fullscreen. The first
+test pass in-game should use no server join: open F7, type into Search,
+click a server row (do not join), resize/alt-tab, close with Esc, and verify
+the game reacts only after the menu closes. In F8, nui status should report
+F7 browser: single-window composition. Scroll wheel is not wired in
+the experimental pointer route; use the keyboard to move through the list.
+
+The release stays unchanged and the feature is off unless the DLL was
+embedded and SIXM_SINGLE_WINDOW_NUI=1 was set for the game process.

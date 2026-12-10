@@ -454,6 +454,9 @@ mod platform {
             if HOST.is_empty() {
                 out.push_str("\nThis build lacks the embedded NUI helper.");
             }
+            if s.engine.as_ref().is_some_and(|e| e.browser.directory_is_composed()) {
+                out.push_str("\nF7 browser: single-window composition");
+            }
             if let Some(reason) = &s.last_error {
                 out.push_str("\nLast NUI error: ");
                 out.push_str(reason);
