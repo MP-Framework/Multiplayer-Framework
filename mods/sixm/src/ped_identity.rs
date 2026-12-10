@@ -35,9 +35,22 @@ pub(crate) fn original_share(
     // Incoming datagram movement is stored separately and cannot redefine a pending share.
     !known_replica && tag != 0 && pending_model != 0 && pending_model == model && pending_pos == pos
 }
+/// A single closest-handle pre-sample is insufficient: B can move nearer
+/// than A while the title is creating C. Compare complete full-GUID sets.
+pub(super) fn new_handles<'a>(before: &'a std::collections::HashSet<larp_mod_api::Guid>, after: impl Iterator<Item=larp_mod_api::Guid>+'a) -> impl Iterator<Item=larp_mod_api::Guid>+'a {
+    after.filter(move |g| !before.contains(g))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closer_preexisting_actor_cannot_be_bound_as_async_player_spawn() {
+        use larp_mod_api::Guid;
+        let a=Guid{low:7,high:1}; let b=Guid{low:7,high:2}; let spawned=Guid{low:7,high:3};
+        let baseline=[a,b].into_iter().collect();
+        assert_eq!(new_handles(&baseline,[b,a].into_iter()).count(),0);
+        assert_eq!(new_handles(&baseline,[b,a,spawned].into_iter()).collect::<Vec<_>>(), vec![spawned]);
+    }
     #[test]
     fn bound_player_rechecks_full_model_and_never_mutates_foreign_ped() {
         let model = 0xdead_beef_1234_5678;

@@ -181,6 +181,8 @@ pub fn vehicles() -> Option<Vec<Guid>> {
 
 /// Unlike the best-effort traffic list, a binding snapshot must never silently
 /// turn an unavailable/truncated pool or unreadable handle into a missing car.
+pub fn ped_snapshot() -> Option<Vec<Guid>> { all(PEDS,true) }
+
 pub fn vehicle_snapshot() -> Option<Vec<Guid>> { all(VEHICLES,true) }
 
 fn all(which: usize, strict: bool) -> Option<Vec<Guid>> {

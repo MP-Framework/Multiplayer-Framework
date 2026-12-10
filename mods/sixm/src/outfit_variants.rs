@@ -62,6 +62,12 @@ pub fn variant_context(ped: Guid, item: u32, variant: u32) -> Option<u32> {
 /// the wearing query); it is not a default variant or a removal request.
 pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {
     if items.len() > MOST || items.contains(&0) { return None; }
+    render_pairs(ped,Some(items))
+}
+
+/// The clone worker (0x1AD8E10) walks this list without consulting inventory.
+/// Each candidate still needs registry validation and the owner wearing query.
+pub(super) fn render_pairs(ped: Guid, filter: Option<&[u32]>) -> Option<Vec<(u32,u32)>> {
     with_ped(ped, |b, obj, ctx| {
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
@@ -81,7 +87,7 @@ pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {
             let record=read::<usize>(block.checked_add(40*(i%3))?)?;
             if record==0 { continue; }
             let item=read::<u32>(record.checked_add(0x50)?)?;
-            if !items.contains(&item) { continue; }
+            if item==0 || filter.is_some_and(|items| !items.contains(&item)) { continue; }
             let variant=read::<u32>(record.checked_add(0x3c)?)?;
             if valid(b,ctx,item,variant) { result.push((item,variant)); }
         }
@@ -89,5 +95,49 @@ pub fn active_variants(ped: Guid, items: &[u32]) -> Option<Vec<(u32,u32)>> {
         result.dedup();
         if result.windows(2).any(|w| w[0].0==w[1].0) { return None; }
         Some(result)
+    })
+}
+/// Positive = locally rebuilt the actual clone-selected named preset; known
+/// None = selector was not a portable named preset. Outer None = unreadable.
+pub(super) fn active_preset(ped: Guid) -> Option<Option<u32>> {
+    const BUILD: usize = 0x27946f0;
+    with_ped(ped, |b,obj,_| {
+        if read::<[u8;8]>(b+BUILD)? != [0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce] { return None; }
+        let handle = read::<u32>(obj.checked_add(0x9c)?)?;
+        let appearance = unsafe {
+            let get: extern "system" fn(u32)->usize = std::mem::transmute(b+APPEARANCE);
+            get(handle)
+        };
+        if appearance == 0 { return None; }
+        // 0xabf950 detects ANY kind 3; clone then builds process-local state.
+        // Otherwise 0x1e706d6 selects the first record. Missing streaming
+        // state isn't evidence that the currently selected preset was cleared.
+        let n = read::<u32>(appearance.checked_add(0x154)?)? as usize;
+        if n == 0 || n > MOST { return None; }
+        let array = read::<usize>(appearance.checked_add(0x158)?)?;
+        if array==0 { return None; }
+        let mut first = [0u32;3];
+        for i in 0..n {
+            let record = read::<usize>(array.checked_add(i*8)?)?;
+            if record==0 { return None; }
+            let d=read::<[u32;3]>(record.checked_add(0x3e0)?)?;
+            if d[2]&15 == 3 { return Some(None); }
+            if i==0 { first=d; }
+        }
+        if first[0]==0 || first[2]&15!=4 || first[2] & 0x100 != 0 { return Some(None); }
+        let model = read::<usize>(obj.checked_add(0x20)?)?;
+        if model==0 { return None; }
+        let data=read::<usize>(model.checked_add(0x60)?)?;
+        if data==0 { return None; }
+        let mut rebuilt=[0u32;3];
+        // 0x3e98747: title-owned output buffer, ped model metadata, hash.
+        // Never retain or transmit the raw descriptor. In particular, this
+        // rejects indexed/child variants, not representable as the base key.
+        unsafe {
+            let build: extern "system" fn(*mut u32,usize,u32)->usize = std::mem::transmute(b+BUILD);
+            build(rebuilt.as_mut_ptr(),data,first[0]);
+        }
+        if rebuilt[0] != first[0] || rebuilt[1] != first[1] || rebuilt[2] as u8 != first[2] as u8 { return Some(None); }
+        Some(Some(first[0]))
     })
 }

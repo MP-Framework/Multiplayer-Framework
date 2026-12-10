@@ -94,21 +94,41 @@ const ID_BOX: u64 = 0x8000_0004;
 /// larp calls it answering as a script whose class may own entities (the
 /// story's): as a plain script the request is refused.
 pub fn request_ped(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bool {
-    let args = Args::new()
-        .u64(model)
-        .vector(at)
-        .float(heading_degrees.to_radians())
-        .bool(false)
-        .bool(false)
-        .bool(true)
-        .u64(0)
-        .u64(0)
-        .u64(0)
-        .u64(0)
-        .u64(0)
-        .u64(0)
-        .u64(ID_BOX);
-    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Ped, || m.call(n::CREATE_PED, &args).is_some())
+    request_ped_with_preset(m, model, at, heading_degrees, None).0
+}
+
+/// Slots eight and nine contain the script ABI's
+/// inline 12-byte spawn selector, not a pointer or a third position vector.
+fn ped_args(model:u64,at:Vector3,heading_degrees:f32,d:[u32;3]) -> Args {
+    let first=u64::from(d[0]) | (u64::from(d[1]) << 32);
+    Args::new().u64(model).vector(at).float(heading_degrees.to_radians())
+        .bool(false).bool(false).bool(true).u64(0)
+        .u64(first).u64(u64::from(d[2])).u64(0).u64(0).u64(0).u64(ID_BOX)
+}
+
+pub(crate) fn request_ped_with_preset(m:&Mod, model:u64, at:Vector3, heading_degrees:f32, key:Option<u32>) -> (bool,Option<u32>) {
+    let descriptor=key.and_then(|k|crate::outfit::spawn_preset_descriptor(model,k));
+    let actual=key.filter(|_|descriptor.is_some());
+    let args=ped_args(model,at,heading_degrees,descriptor.unwrap_or([0;3]));
+    let queued=crate::spawn_trace::trace(m,crate::spawn_trace::Operation::Ped,||m.call(n::CREATE_PED,&args).is_some());
+    if let Some(k)=key { crate::stats::event(format!("ev=replica_spawn_preset model={model:016x} preset={k:08x} accepted={} submitted={queued}",actual.is_some())); }
+    (queued,actual.filter(|_|queued))
+}
+
+#[cfg(test)]
+mod spawn_preset_tests {
+    use super::*;
+    #[test]
+    fn inline_descriptor_writes_only_slots_eight_and_nine_and_preserves_id_box() {
+        let at=Vector3::new(1.0,2.0,3.0);
+        let plain=ped_args(5,at,90.0,[0;3]);
+        let named=ped_args(5,at,90.0,[0x12345678,0xaabbccdd,0xff030004]);
+        let a=plain.slots(); let b=named.slots();
+        assert_eq!(b.len(),14);
+        assert_eq!(&a[..8],&b[..8]);
+        assert_eq!(&a[10..],&b[10..]);
+        assert_eq!((b[8],b[9],b[13]),(0xaabbccdd12345678,0xff030004,ID_BOX));
+    }
 }
 
 /// `CLONE_PED(ped, register, p2, p3, 0, 0)`: a copy of `ped` (look and all)

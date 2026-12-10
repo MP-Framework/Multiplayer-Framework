@@ -727,7 +727,7 @@ mod tests {
         let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
         let b = join("Observer");
         wait_for(&a, |v| v.players.len() == 1);
-        let v = |tag| LookVariants { model: 0x2_0000_0042, pairs: vec![(27, tag)] };
+        let v = |tag| LookVariants { model: 0x2_0000_0042, pairs: vec![(27, tag)], preset: None };
         a.look_with_variants(vec![27], Some(v(31)));
         assert_eq!(wait_for(&b, |x| x.look_variants.get(&id) == Some(&v(31))).look_variants[&id], v(31));
         a.look_with_variants(vec![27], Some(v(32)));
@@ -736,10 +736,18 @@ mod tests {
         let snapshot = wait_for(&later, |x| x.look_variants.contains_key(&id));
         assert_eq!(snapshot.look_variants[&id], v(32));
         assert_eq!(snapshot.looks[&id], vec![27]);
-        a.look_with_variants(vec![27], Some(LookVariants { model: v(32).model, pairs: vec![(29, 33)] }));
+        a.look_with_variants(vec![27], Some(LookVariants { model: v(32).model, pairs: vec![(29, 33)], preset: None }));
         let fallback = wait_for(&later, |x| !x.look_variants.contains_key(&id));
         assert!(!fallback.look_variants.contains_key(&id));
         assert_eq!(fallback.looks[&id], vec![27]);
+        let only_preset = LookVariants { model: v(32).model, pairs: Vec::new(), preset: Some(0x71) };
+        a.look_with_variants(Vec::new(), Some(only_preset.clone()));
+        let read = wait_for(&later, |x| x.look_variants.get(&id) == Some(&only_preset));
+        assert_eq!(read.look_variants[&id], only_preset);
+        assert!(read.looks[&id].is_empty());
+        a.look_with_variants(Vec::new(), Some(LookVariants { model: v(32).model, pairs: Vec::new(), preset: Some(0) }));
+        let read = wait_for(&later, |x| !x.look_variants.contains_key(&id));
+        assert!(!read.look_variants.contains_key(&id));
     }
 
     #[test]

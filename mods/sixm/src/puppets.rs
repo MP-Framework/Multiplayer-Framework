@@ -312,8 +312,48 @@ impl Slot {
     }
 }
 
+#[derive(Default,Debug)]
+struct PlayerSpawnProof {
+    before: std::collections::HashSet<Guid>,
+    next_probe: Option<Instant>,
+    ambiguous: bool,
+    issued_preset: Option<u32>,
+}
+
+impl PlayerSpawnProof {
+    fn claim(&mut self,m:&Mod,model:u64,at:Vector3)->Option<Guid>{
+        let now=Instant::now();
+        if self.ambiguous || self.next_probe.is_some_and(|t|now<t) {return None;}
+        self.next_probe=Some(now+Duration::from_millis(160));
+        let local=game::player_ped(m)?;
+        let all=crate::pool::ped_snapshot()?;
+        let eligible=ped_identity::new_handles(&self.before,all.into_iter()).map(|g|{
+            if local==g || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g) {return Ok(None);}
+            let live=world::model_of(m,g).filter(|v| *v!=0);
+            if live.is_some_and(|v|v!=model) {return Ok(None);}
+            let d=game::coords(m,g).map(|v|v.distance(at));
+            vehicle_binding::candidate(g,model,live,d,FIND_RADIUS)
+        });
+        match vehicle_binding::resolve(eligible) {
+            Choice::Unique(g) => Some(g),
+            Choice::Wait => None,
+            Choice::Ambiguous => {
+                // A later departure from the area can't establish which ped was ours.
+                self.ambiguous=true;
+                m.log(&format!("player_spawn model={model:016x} result=ambiguous"));
+                None
+            }
+        }
+    }
+}
+fn pending_ped_at(model:u64,at:Vector3)->bool{
+    let all=puppets();
+    all.by_player.values().chain(all.by_object.values()).any(|p|matches!(
+        p.ped, Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=SPAWN_WAIT && there.distance(at)<2.0*FIND_RADIUS))
+}
 #[derive(Debug)]
 struct Puppet {
+    player_spawn: PlayerSpawnProof,
     ped: Slot,
     ped_missing_since: Option<Instant>,
     window: crate::stats::Window,
@@ -332,6 +372,10 @@ struct Puppet {
     look: Option<Vec<u32>>,
     look_epoch: crate::outfit::LookEpoch,
     look_variants: Vec<(u32,u32)>,
+    look_preset: Option<u32>,
+    preset_considered: Option<(u64,u32)>,
+    preset_replaced_at: Option<Instant>,
+    preset_owner_fresh: bool,
     dressed: crate::outfit::Dressed,
     vehicle: Slot,
     /// When the last go-to was given, at what pace, along what heading.
@@ -449,7 +493,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, preset_considered:None, preset_replaced_at:None, preset_owner_fresh:false, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -997,8 +1041,11 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             view.looks.get(id).cloned()
         } else { None };
         p.look_variants.clear();
+        p.look_preset = None;
+        p.preset_owner_fresh=now.saturating_duration_since(*received)<Duration::from_millis(500);
         if p.look.is_some() && let Some(v) = view.look_variants.get(id).filter(|v| v.model == model) {
             p.look_variants.extend_from_slice(&v.pairs);
+            p.look_preset=v.preset.filter(|&k|k!=0);
         }
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared);
@@ -1185,6 +1232,9 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
 
 /// Moves `slot` on toward having an entity of `model` near `at`.
 pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, model: u64, at: Vector3, heading: f32, driver: Option<Guid>) {
+    drive_slot_with_player(m,slot,key,model,at,heading,driver,None)
+}
+fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>){
     let vehicle = key.is_some();
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
@@ -1241,7 +1291,14 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                 return;
             }
             if !vehicle && !ped_admission::admit() {return;}
-            let before = if vehicle {None} else {closest(m, at)};
+            if let Some((state,_))=proof.as_mut(){
+                if pending_ped_at(model,at) { return; }
+                let Some(full)=crate::pool::ped_snapshot() else { *slot=Slot::Failed{since:Instant::now()};return };
+                state.before=full.into_iter().collect();
+                state.next_probe=None;
+                state.ambiguous=false;
+            }
+            let before = if vehicle || proof.is_some() {None} else {closest(m, at)};
             if let Some(key)=key {
                 // One request for a spot at a time: two could not be told apart.
                 {
@@ -1277,7 +1334,11 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
             let asked = if vehicle {
                 world::request_vehicle(m, model, at, heading)
             } else {
-                let result=world::request_ped(m, model, at, heading);
+                let result=if let Some((state,preset))=proof.as_mut(){
+                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,*preset);
+                    state.issued_preset=used;
+                    ok
+                }else{world::request_ped(m, model, at, heading)};
                 ped_admission::returned(result);
                 result
             };
@@ -1292,6 +1353,18 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                 *slot = Slot::Failed { since: Instant::now() };
                 return;
             }
+            // When the creation window has expired, a newly streamed ambient
+            // actor is no longer credible evidence of this request. Never
+            // repeat the same create at the same site. Once the owner moves
+            // clear, a new full baseline at a disjoint site is safe to try.
+            if let Some((state,_))=proof.as_mut() && since.elapsed() > SPAWN_WAIT {
+                if !state.before.is_empty() {
+                    state.before.clear();
+                    m.log(&format!("player_spawn model={asked_model:016x} result=unresolved"));
+                }
+                if asked_at.distance(at)>2.0*FIND_RADIUS { *slot=Slot::None; }
+                return;
+            }
             let player = game::player_ped(m);
             let candidate=if let Some(key)=key {
                 if asked_model!=model {hold_vehicle(key,asked_model);*slot=Slot::None;key.diag(m,5);return}
@@ -1300,7 +1373,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                     Choice::Wait=>None,
                     Choice::Ambiguous=>{ workload(2);hold_vehicle(key,model);*slot=Slot::HeldVehicle{model};key.diag(m,2);return }
                 }
-            } else {closest(m,asked_at)};
+            } else if let Some((state,_))=proof.as_mut(){state.claim(m,asked_model,asked_at)} else {closest(m,asked_at)};
             let found = candidate.filter(|g| {
                 Some(*g) != before
                     && Some(*g) != player
@@ -1312,6 +1385,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
             });
             match found {
                 Some(guid) => {
+                    if let Some((state,_))=proof.as_mut(){state.before.clear();m.log(&format!("player_spawn model={asked_model:016x} result=bound"));}
                     m.log(&format!("puppet: found {guid}; placing"));
                     world::set_coords(m, guid, at);
                     world::set_heading(m, guid, heading);
@@ -1327,7 +1401,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
                     *slot = Slot::Have { guid, model: asked_model };
                 }
                 None if vehicle && since.elapsed() >= SPAWN_WAIT*2 => { if let Some(key)=key{workload(3);hold_vehicle(key,model);key.diag(m,3);} *slot=Slot::HeldVehicle{model}; }
-                None if !vehicle && since.elapsed() > SPAWN_WAIT => { ped_admission::timeout(); *slot = Slot::Failed { since: Instant::now() }; }
+                None if !vehicle && proof.is_none() && since.elapsed() > SPAWN_WAIT => { ped_admission::timeout(); *slot = Slot::Failed { since: Instant::now() }; }
                 None => {}
             }
         }
@@ -1369,7 +1443,31 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             PlayerPedPresence::Present => match ped_identity::bound(
                 had, model, world::model_of(m, guid), game::player_ped(m) == Some(guid),
             ) {
-                ped_identity::Bound::Keep => {}
+                ped_identity::Bound::Keep => {
+                    if let Some(k)=p.look_preset
+                        && p.preset_owner_fresh && s.health>0 && !p.dead && !in_vehicle
+                        && s.flags & (flags::DEAD|flags::AIMING|flags::SHOOTING|flags::RELOADING)==0
+                        && !player_airborne(s.flags,s.velocity[2])
+                        && p.swing_queued.is_none() && p.swung_at.is_none_or(|t|t.elapsed()>SWING_HOLD)
+                        && p.stale_knockdown.is_none()
+                        && p.preset_considered != Some((model,k))
+                        && p.preset_replaced_at.is_none_or(|at|at.elapsed()>=Duration::from_secs(15))
+                    {
+                        p.preset_considered=Some((model,k));
+                        if p.player_spawn.issued_preset!=Some(k)
+                            && crate::outfit::spawn_preset_descriptor(model,k).is_some()
+                        {
+                            // Identity/ownership just verified above; never retire an
+                            // ambient, local, missing or mounted actor for appearance.
+                            retire(m,guid);
+                            p.ped=Slot::None;
+                            p.preset_replaced_at=Some(Instant::now());
+                            p.weapon=0; p.base=None;
+                            crate::stats::event(format!("ev=replica_preset_rebind player={player} model={model:016x} preset={k:08x}"));
+                            return;
+                        }
+                    }
+                }
                 ped_identity::Bound::Wait => {
                     p.doing = "waiting to verify player ped model";
                     return;
@@ -1383,7 +1481,8 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         }
     } else {
         p.ped_missing_since = None;
-        drive_slot(m, &mut p.ped, None, model, target, s.heading, None);
+        let proof = player_replica.then_some((&mut p.player_spawn,p.look_preset));
+        drive_slot_with_player(m, &mut p.ped, None, model, target, s.heading, None,proof);
     }
     let Slot::Have {guid:ped, model:bound}=p.ped else {
         p.doing = "spawning";

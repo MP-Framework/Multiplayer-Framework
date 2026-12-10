@@ -236,11 +236,15 @@ pub struct NetObject {
 pub struct LookVariants {
     pub model: u64,
     pub pairs: Vec<(u32, u32)>,
+    /// Locally catalog-validatable spawn preset, not a game descriptor or handle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<u32>,
 }
 
 impl LookVariants {
     pub(crate) fn checked(mut self, items: &[u32]) -> Option<Self> {
-        if self.model == 0 || self.pairs.is_empty() || self.pairs.len() > 32
+        self.preset = self.preset.filter(|&key| key != 0);
+        if self.model == 0 || (self.pairs.is_empty() && self.preset.is_none()) || self.pairs.len() > 32
             || self.pairs.iter().any(|&(item, variant)| item == 0 || variant == 0 || !items.contains(&item))
         {
             return None;

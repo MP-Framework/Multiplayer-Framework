@@ -81,6 +81,38 @@ fn base() -> Option<usize> {
     })
 }
 
+/// The same locally catalogued, type-four preset constructor used during
+/// CREATE_PED default resolution. Only a model and preset *key* arrive over
+/// the network. The title regenerates every other byte locally.
+pub(crate) fn spawn_preset_descriptor(model:u64, preset:u32) -> Option<[u32;3]> {
+    if model == 0 || preset == 0 { return None; }
+    let b = base()?;
+    const LOOKUP: usize = 0x0BF810;
+    const BUILD: usize = 0x27946F0;
+    if read::<[u8;8]>(b+LOOKUP)? != [0x56,0x57,0x55,0x53,0x48,0x85,0xc9,0x74]
+        || read::<[u8;8]>(b+BUILD)? != [0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce] { return None; }
+    // Same lock as CREATE_PED wrapper +4BC8D12. Keep the model lookup and
+    // constructor inside one lock lifetime. Everything passed out is by value.
+    unsafe {
+        let lock:extern "system" fn(usize)=std::mem::transmute(b+LOCK);
+        let unlock:extern "system" fn(usize)=std::mem::transmute(b+UNLOCK);
+        let lookup:extern "system" fn(u64,usize,u32)->usize=std::mem::transmute(b+LOOKUP);
+        let build:extern "system" fn(*mut u32,u64,u32)->usize=std::mem::transmute(b+BUILD);
+        lock(b+NATIVE_LOCK);
+        let out = (||{
+            let info=lookup(model,0,0);
+            if info==0 || read::<u8>(info.checked_add(0x99)?)? & 7 != 6 {return None;}
+            let local_model=read::<u64>(info.checked_add(0x60)?)?;
+            if local_model!=model {return None;}
+            let mut d=[0u32;3];
+            build(d.as_mut_ptr(),local_model,preset);
+            (d[0]==preset && d[2]&0xf==4 && d[2]&0x100==0).then_some(d)
+        })();
+        unlock(b+NATIVE_LOCK);
+        out
+    }
+}
+
 /// Calls `title+rva` under the native lock.
 ///
 /// # Safety
@@ -321,6 +353,7 @@ fn check_due(now: Instant, ready: Option<Instant>, same: bool, checked: Option<I
 struct Capture {
     last: Option<Vec<u32>>,
     keys: Vec<(u32,u32)>,
+    preset: Option<u32>,
     model: Option<u64>,
     empty_seen: bool,
 }
@@ -334,6 +367,7 @@ impl Capture {
             // before sending the next authoritative outfit (even if identical).
             self.last = None;
             self.keys.clear();
+            self.preset=None;
             self.empty_seen = false;
             return false;
         }
@@ -363,7 +397,7 @@ impl LookEpoch {
 }
 
 /// Our player's clothes, to send when they change.
-static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, keys: Vec::new(), model: None, empty_seen: false }));
+static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, keys: Vec::new(), preset:None, model: None, empty_seen: false }));
 
 pub fn reset() {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, Capture::default());
@@ -389,6 +423,18 @@ impl Capture {
     }
 }
 
+/// Merge only title-confirmed visible keys. If one source cannot be sampled,
+/// preserve previous membership rather than publishing a partial undress.
+fn merge_sources(inv: Option<Vec<u32>>, render: Option<&[(u32,u32)]>, last: Option<&[u32]>) -> Option<Vec<u32>> {
+    if inv.is_none() && render.is_none_or(|v| v.is_empty()) { return None; }
+    let uncertain = inv.is_none() || render.is_none();
+    let mut items = inv.unwrap_or_default();
+    if uncertain { items.extend_from_slice(last.unwrap_or_default()); }
+    if let Some(pairs) = render { items.extend(pairs.iter().map(|p| p.0)); }
+    items.sort_unstable(); items.dedup();
+    (items.len() <= MOST).then_some(items)
+}
+
 pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants>)> {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
     if sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) { return None; }
@@ -396,13 +442,26 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     let ped = game::player_ped(m)?;
     let model = crate::world::model_of(m, ped)?;
     if !sent.1.model_ready(model) { return None; }
-    let sample = worn(m,ped);
-    let variants = sample.as_deref().and_then(|items| active_variants(ped,items));
+    let inv = worn(m,ped);
+    let variants = variants::render_pairs(ped,None).and_then(|pairs| {
+        let mut known = Vec::with_capacity(pairs.len());
+        for (item,key) in pairs {
+            if wearing(m,ped,item)? { known.push((item,key)); }
+        }
+        Some(known)
+    });
+    let sample = merge_sources(inv,variants.as_deref(),sent.1.last.as_deref());
+    let preset_read = variants::active_preset(ped);
     // Discard transition samples instead of pairing one rig's keys with another.
     if game::player_ped(m) != Some(ped) || crate::world::model_of(m,ped) != Some(model) { return None; }
-    let (items,pairs) = sent.1.sampled(sample,variants)?;
-    crate::stats::event(format!("ev=outfit_read items={} variants={} model={model:x} build_ok=1", items.len(),pairs.len()));
-    Some((items,(!pairs.is_empty()).then_some(larp_net::proto::LookVariants { model, pairs })))
+    let previous=sent.1.preset;
+    if let Some(current)=preset_read { sent.1.preset=current; }
+    let preset=sent.1.preset;
+    let (items,pairs)=sent.1.sampled(sample,variants).or_else(|| {
+        (preset!=previous).then(|| (sent.1.last.clone().unwrap_or_default(),sent.1.keys.clone()))
+    })?;
+    crate::stats::event(format!("ev=outfit_read items={} variants={} preset={:08x} model={model:x} build_ok=1", items.len(),pairs.len(),preset.unwrap_or(0)));
+    Some((items,(!pairs.is_empty() || preset.is_some()).then_some(larp_net::proto::LookVariants { model, pairs, preset })))
 }
 
 /// `mod sixm outfit`.
@@ -420,6 +479,16 @@ pub fn report(m: &Mod) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spawned_models_can_wear_garments_without_inventory_entries() {
+        let visible=[(7,9),(8,4)];
+        assert_eq!(merge_sources(Some(vec![]),Some(&visible),None),Some(vec![7,8]));
+        assert_eq!(merge_sources(None,Some(&visible),Some(&[10])),Some(vec![7,8,10]));
+        assert_eq!(merge_sources(Some(vec![8]),None,Some(&[10])),Some(vec![8,10]));
+        assert_eq!(merge_sources(Some(vec![]),Some(&[]),Some(&[10])),Some(vec![]));
+        assert_eq!(merge_sources(None,Some(&[]),Some(&[10])),None);
+        assert_eq!(merge_sources(Some((1..=32).collect()),Some(&[(100,2)]),None),None);
+    }
     #[test]
     fn repeated_readback_mismatch_does_not_requeue_forever() {
         let mut budget = Vec::new();
