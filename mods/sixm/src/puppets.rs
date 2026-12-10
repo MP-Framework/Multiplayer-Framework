@@ -317,7 +317,7 @@ struct PlayerSpawnProof {
     before: std::collections::HashSet<Guid>,
     next_probe: Option<Instant>,
     ambiguous: bool,
-    issued_preset: Option<u32>,
+    retried_here: bool,
 }
 
 impl PlayerSpawnProof {
@@ -346,6 +346,26 @@ impl PlayerSpawnProof {
         }
     }
 }
+fn stationary_retry(age:Duration,retried:bool,ambiguous:bool)->bool {
+    !retried && !ambiguous && age>=SPAWN_WAIT*2
+}
+/// An expected player replica must not be exported or retired as ambient
+/// traffic between asynchronous creation and its first successful bind probe.
+pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
+    puppets().by_player.values().any(|p| matches!(p.ped,
+        Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=SPAWN_WAIT &&
+        !p.player_spawn.before.contains(&g) && there.distance(at)<FIND_RADIUS))
+}
+#[cfg(test)]
+mod player_spawn_recovery_tests {
+    use super::*;
+    #[test] fn stationary_retry_is_bounded_and_never_resolves_ambiguity_by_respawning(){
+        assert!(!stationary_retry(SPAWN_WAIT,false,false));
+        assert!(stationary_retry(SPAWN_WAIT*2,false,false));
+        assert!(!stationary_retry(SPAWN_WAIT*10,true,false));
+        assert!(!stationary_retry(SPAWN_WAIT*10,false,true));
+    }
+}
 fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
     all.by_player.values().chain(all.by_object.values()).any(|p|matches!(
@@ -354,6 +374,7 @@ fn pending_ped_at(model:u64,at:Vector3)->bool{
 #[derive(Debug)]
 struct Puppet {
     player_spawn: PlayerSpawnProof,
+    npc_spawn: NpcSpawnProof,
     ped: Slot,
     ped_missing_since: Option<Instant>,
     window: crate::stats::Window,
@@ -373,9 +394,6 @@ struct Puppet {
     look_epoch: crate::outfit::LookEpoch,
     look_variants: Vec<(u32,u32)>,
     look_preset: Option<u32>,
-    preset_considered: Option<(u64,u32)>,
-    preset_replaced_at: Option<Instant>,
-    preset_owner_fresh: bool,
     dressed: crate::outfit::Dressed,
     vehicle: Slot,
     /// When the last go-to was given, at what pace, along what heading.
@@ -493,7 +511,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, preset_considered:None, preset_replaced_at:None, preset_owner_fresh:false, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, force_z: 0, vehicle_tick: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, steering: None, window: Default::default() }
     }
 }
 
@@ -640,6 +658,13 @@ pub fn is_puppet(g: Guid) -> bool {
 /// NPC object `id`'s clone here, taken out of the puppets and left standing:
 /// the object became ours, so its clone is now the real one.
 pub(crate) fn known_npc(id:u32)->bool { puppets().by_object.contains_key(&id) }
+
+/// Only bound network NPCs can replace the local crowd.
+pub(crate) fn bound_npc_guids() -> Vec<(u32, Guid, Option<Guid>)> {
+    puppets().by_object.iter().filter_map(|(&id, p)| {
+        Some((id, p.ped.guid()?, p.vehicle.guid()))
+    }).collect()
+}
 
 pub fn take_npc(id: u32) -> Option<Guid> {
     puppets().by_object.remove(&id).and_then(|p| p.ped.guid())
@@ -1042,7 +1067,6 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         } else { None };
         p.look_variants.clear();
         p.look_preset = None;
-        p.preset_owner_fresh=now.saturating_duration_since(*received)<Duration::from_millis(500);
         if p.look.is_some() && let Some(v) = view.look_variants.get(id).filter(|v| v.model == model) {
             p.look_variants.extend_from_slice(&v.pairs);
             p.look_preset=v.preset.filter(|&k|k!=0);
@@ -1293,7 +1317,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             if !vehicle && !ped_admission::admit() {return;}
             if let Some((state,_))=proof.as_mut(){
                 if pending_ped_at(model,at) { return; }
-                let Some(full)=crate::pool::ped_snapshot() else { *slot=Slot::Failed{since:Instant::now()};return };
+                let Some(full)=crate::pool::ped_snapshot() else { crate::stats::event(format!("ev=player_spawn phase=baseline_unavailable model={model:016x}")); *slot=Slot::Failed{since:Instant::now()};return };
                 state.before=full.into_iter().collect();
                 state.next_probe=None;
                 state.ambiguous=false;
@@ -1336,7 +1360,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             } else {
                 let result=if let Some((state,preset))=proof.as_mut(){
                     let (ok,used)=world::request_ped_with_preset(m,model,at,heading,*preset);
-                    state.issued_preset=used;
+                    if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
                     ok
                 }else{world::request_ped(m, model, at, heading)};
                 ped_admission::returned(result);
@@ -1353,16 +1377,20 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 *slot = Slot::Failed { since: Instant::now() };
                 return;
             }
-            // When the creation window has expired, a newly streamed ambient
-            // actor is no longer credible evidence of this request. Never
-            // repeat the same create at the same site. Once the owner moves
-            // clear, a new full baseline at a disjoint site is safe to try.
+            // Keep one bounded stationary recovery; every resubmission takes a
+            // new complete baseline, so earlier, already-present actors are excluded.
             if let Some((state,_))=proof.as_mut() && since.elapsed() > SPAWN_WAIT {
                 if !state.before.is_empty() {
                     state.before.clear();
-                    m.log(&format!("player_spawn model={asked_model:016x} result=unresolved"));
+                    crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
                 }
-                if asked_at.distance(at)>2.0*FIND_RADIUS { *slot=Slot::None; }
+                if asked_at.distance(at)>2.0*FIND_RADIUS {
+                    state.retried_here=false;
+                    *slot=Slot::None;
+                } else if stationary_retry(since.elapsed(),state.retried_here,state.ambiguous) {
+                    state.retried_here=true;
+                    *slot=Slot::None;
+                }
                 return;
             }
             let player = game::player_ped(m);
@@ -1385,7 +1413,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             });
             match found {
                 Some(guid) => {
-                    if let Some((state,_))=proof.as_mut(){state.before.clear();m.log(&format!("player_spawn model={asked_model:016x} result=bound"));}
+                    if let Some((state,_))=proof.as_mut(){state.before.clear();state.retried_here=false;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
                     m.log(&format!("puppet: found {guid}; placing"));
                     world::set_coords(m, guid, at);
                     world::set_heading(m, guid, heading);
@@ -1414,11 +1442,154 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
     }
 }
 
+/// Unlike a nearest-ped result, a local snapshot proves the candidate was
+/// not already here when this particular CREATE_PED was submitted.
+#[derive(Default, Debug)]
+struct NpcSpawnProof {
+    before: std::collections::HashSet<Guid>,
+    checked: Option<Instant>,
+    failed: Option<(u64, Vector3)>,
+}
+
+const NPC_PENDING_LIMIT: usize = 3;
+const NPC_DISCOVERY_EVERY: Duration = Duration::from_millis(180);
+
+type NpcPoolSample = (Instant, std::sync::Arc<[Guid]>);
+static NPC_AFTER: Mutex<Option<(Instant, Option<std::sync::Arc<[Guid]>>)>> = Mutex::new(None);
+
+fn npc_pool_sample(now: Instant) -> Option<NpcPoolSample> {
+    let mut cached = NPC_AFTER.lock().unwrap_or_else(|e| e.into_inner());
+    if cached.as_ref().is_none_or(|(when, _)| now.saturating_duration_since(*when) >= NPC_DISCOVERY_EVERY) {
+        *cached = Some((now, crate::pool::ped_snapshot().map(Into::into)));
+    }
+    cached.as_ref().and_then(|(when, all)| Some((*when, all.clone()?)))
+}
+
+fn npc_can_submit(failed: Option<(u64, Vector3)>, model: u64, target: Vector3) -> bool {
+    failed.is_none_or(|(old_model, old)| old_model != model || old.distance(target) > 2.0 * FIND_RADIUS)
+}
+
+fn npc_probe_due(sampled: Instant, submitted: Instant, checked: Option<Instant>) -> bool {
+    sampled > submitted && checked != Some(sampled)
+}
+
+fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32) {
+    match p.ped {
+        Slot::Have { guid, model: had } => {
+            match world::existence(m, guid) {
+                Some(false) => p.ped = Slot::None,
+                Some(true) if had != model && world::model_of(m, guid) == Some(had) => {
+                    retire(m, guid);
+                    p.ped = Slot::None;
+                }
+                Some(true) if world::model_of(m, guid).is_some_and(|actual| actual != had) => {
+                    // A recycled GUID is not this replica; do not touch it.
+                    p.ped = Slot::None;
+                }
+                _ => {}
+            }
+        }
+        Slot::None => {
+            let now = Instant::now();
+            if !npc_can_submit(p.npc_spawn.failed, model, at) || pending_ped_at(model, at) {
+                return;
+            }
+            let active = puppets().by_object.values().filter(|p| matches!(
+                p.ped, Slot::Asked {since, ..} if now.saturating_duration_since(since) <= SPAWN_WAIT
+            )).count();
+            if active >= NPC_PENDING_LIMIT || !world::load_model(m, model) || !ped_admission::admit() {
+                return;
+            }
+            let Some(all) = crate::pool::ped_snapshot() else { return };
+            p.npc_spawn.before = all.into_iter().collect();
+            p.npc_spawn.checked = None;
+            let asked = world::request_ped(m, model, at, heading);
+            ped_admission::returned(asked);
+            if asked {
+                p.ped = Slot::Asked { model, at, before: None, since: Instant::now() };
+            } else {
+                p.npc_spawn.failed = Some((model, at));
+                p.npc_spawn.before.clear();
+            }
+        }
+        Slot::Asked { model: asked, at: origin, since, .. } => {
+            if model != asked || origin.distance(at) > 2.0 * FIND_RADIUS || since.elapsed() > SPAWN_WAIT {
+                if since.elapsed() > SPAWN_WAIT { ped_admission::timeout(); }
+                p.npc_spawn.failed = Some((asked, origin));
+                p.npc_spawn.before.clear();
+                p.ped = Slot::None;
+                return;
+            }
+            let Some((sampled, all)) = npc_pool_sample(Instant::now()) else { return };
+            if !npc_probe_due(sampled, since, p.npc_spawn.checked) { return }
+            p.npc_spawn.checked = Some(sampled);
+            let Some(local) = game::player_ped(m) else { return };
+            let candidates = ped_identity::new_handles(&p.npc_spawn.before, all.iter().copied()).map(|g| {
+                if g == local || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g)
+                    || crate::skin::is_own(g) || crate::npcs::is_shared(g) {
+                    return Ok(None);
+                }
+                let live = world::model_of(m, g).filter(|v| *v != 0);
+                if live.is_some_and(|candidate| candidate != asked) {return Ok(None)}
+                let loc = game::coords(m, g);
+                let Some(g) = vehicle_binding::candidate(g, asked, live, loc.map(|v| v.distance(origin)), FIND_RADIUS)? else {return Ok(None)};
+                if loc.is_some_and(|at| pending_player_ped(g, asked, at)) {return Ok(None)}
+                use larp_mod_api::{Args, natives as n};
+                // Ambient, including a new unrelated one, is not ours.
+                match m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int()) {
+                    Some(8) => Ok(Some(g)),
+                    Some(_) => Ok(None),
+                    None => Err(()),
+                }
+            });
+            match vehicle_binding::resolve(candidates) {
+                Choice::Unique(guid) => {
+                    p.npc_spawn.before.clear();
+                    p.npc_spawn.failed = None;
+                    world::set_coords(m, guid, at);
+                    world::set_heading(m, guid, heading);
+                    world::make_obedient(m, guid);
+                    p.ped = Slot::Have { guid, model: asked };
+                }
+                Choice::Ambiguous => {
+                    p.npc_spawn.before.clear();
+                    p.npc_spawn.failed = Some((asked, origin));
+                    p.ped = Slot::None;
+                }
+                Choice::Wait => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod npc_discovery_tests {
+    use super::*;
+    #[test]
+    fn retry_requires_disjoint_site_or_changed_model() {
+        let origin = Vector3::new(0., 0., 0.);
+        let failed = Some((7, origin));
+        assert!(!npc_can_submit(failed, 7, origin));
+        assert!(!npc_can_submit(failed, 7, Vector3::new(FIND_RADIUS, 0., 0.)));
+        assert!(npc_can_submit(failed, 7, Vector3::new(2. * FIND_RADIUS + 1., 0., 0.)));
+        assert!(npc_can_submit(failed, 8, origin));
+    }
+    #[test]
+    fn probe_requires_an_unseen_post_submit_pool_sample() {
+        let submit = Instant::now();
+        let after = submit + NPC_DISCOVERY_EVERY;
+        assert!(!npc_probe_due(submit, submit, None));
+        assert!(!npc_probe_due(after, submit, Some(after)));
+        assert!(npc_probe_due(after, submit, None));
+    }
+}
+
 fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], player: u32, entity: EntityRef, pending_host: bool) {
     let target = v3(s.pos);
     let in_vehicle = s.flags & flags::IN_VEHICLE != 0 && s.vehicle != 0;
     let player_replica = matches!(entity, EntityRef::Player(_));
-    if player_replica && !in_vehicle && matches!(p.ped, Slot::None | Slot::Asked { .. })
+    if player_replica && !in_vehicle && matches!(p.ped, Slot::None)
         && player_airborne(s.flags, s.velocity[2])
     {
         p.doing = "waiting for player landing";
@@ -1443,31 +1614,10 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             PlayerPedPresence::Present => match ped_identity::bound(
                 had, model, world::model_of(m, guid), game::player_ped(m) == Some(guid),
             ) {
-                ped_identity::Bound::Keep => {
-                    if let Some(k)=p.look_preset
-                        && p.preset_owner_fresh && s.health>0 && !p.dead && !in_vehicle
-                        && s.flags & (flags::DEAD|flags::AIMING|flags::SHOOTING|flags::RELOADING)==0
-                        && !player_airborne(s.flags,s.velocity[2])
-                        && p.swing_queued.is_none() && p.swung_at.is_none_or(|t|t.elapsed()>SWING_HOLD)
-                        && p.stale_knockdown.is_none()
-                        && p.preset_considered != Some((model,k))
-                        && p.preset_replaced_at.is_none_or(|at|at.elapsed()>=Duration::from_secs(15))
-                    {
-                        p.preset_considered=Some((model,k));
-                        if p.player_spawn.issued_preset!=Some(k)
-                            && crate::outfit::spawn_preset_descriptor(model,k).is_some()
-                        {
-                            // Identity/ownership just verified above; never retire an
-                            // ambient, local, missing or mounted actor for appearance.
-                            retire(m,guid);
-                            p.ped=Slot::None;
-                            p.preset_replaced_at=Some(Instant::now());
-                            p.weapon=0; p.base=None;
-                            crate::stats::event(format!("ev=replica_preset_rebind player={player} model={model:016x} preset={k:08x}"));
-                            return;
-                        }
-                    }
-                }
+                // Late outfit metadata must not make a visible, correctly modeled
+                // replica disappear on vehicle exit. Dress it in place; use a
+                // creation-only preset on its next natural spawn.
+                ped_identity::Bound::Keep => {}
                 ped_identity::Bound::Wait => {
                     p.doing = "waiting to verify player ped model";
                     return;
@@ -1481,8 +1631,16 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         }
     } else {
         p.ped_missing_since = None;
-        let proof = player_replica.then_some((&mut p.player_spawn,p.look_preset));
-        drive_slot_with_player(m, &mut p.ped, None, model, target, s.heading, None,proof);
+        if player_replica {
+            let proof = Some((&mut p.player_spawn,p.look_preset));
+            drive_slot_with_player(m, &mut p.ped, None, model, target, s.heading, None,proof);
+        } else {
+            drive_npc_ped(m, p, model, target, s.heading);
+            if let Slot::Have { guid, model: had } = p.ped
+                && (world::existence(m, guid) != Some(true) || world::model_of(m, guid) != Some(had)) {
+                return;
+            }
+        }
     }
     let Slot::Have {guid:ped, model:bound}=p.ped else {
         p.doing = "spawning";

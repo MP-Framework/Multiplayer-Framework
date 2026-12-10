@@ -773,12 +773,21 @@ pub fn set_weather(m: &Mod, hash: u32) {
 
 /// No ambient people or traffic this frame.
 pub fn no_ambient_this_frame(m: &Mod) {
-    let zero = Args::new().float(0.0);
-    m.call(n::_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
-    m.call(n::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
-    m.call(n::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
-    m.call(n::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
-    m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &zero);
+    ambient_ped_density(m, 0.0);
+    ambient_traffic_density(m, 0.0);
+}
+
+pub(crate) fn ambient_ped_density(m: &Mod, value: f32) {
+    let args = Args::new().float(value);
+    m.call(n::_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
+    m.call(n::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
+}
+
+pub(crate) fn ambient_traffic_density(m: &Mod, value: f32) {
+    let args = Args::new().float(value);
+    m.call(n::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
+    m.call(n::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
+    m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
 }
 
 #[path = "ped_task_gate.rs"]

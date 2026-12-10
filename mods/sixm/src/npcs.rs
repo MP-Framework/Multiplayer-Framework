@@ -4,7 +4,7 @@
 //! every spot has exactly one player in charge of it ([`authority`]), the
 //! earliest player near it, else the nearest. A game shares what it made in
 //! its own spots (each person, and each car with or without a driver) and
-//! removes everything else of its own, from the title's full entity lists,
+//! removes local duplicates only once a remote replica has actually arrived,
 //! showing the others' in their place ([`crate::puppets::tick_npcs`]). What
 //! is shared stays its sharer's until they go far. A hit on a clone is an
 //! impact for its owner's game, which applies it through the game's own
@@ -131,6 +131,7 @@ struct Npcs {
     cleared: u32,
     taken: u32,
     shared: u32,
+    coverage: Option<Coverage>,
 }
 
 static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
@@ -303,24 +304,60 @@ pub fn authority(players: &[(u32, [f32; 3])], at: [f32; 3]) -> Option<u32> {
 /// twice: the shared one stays.
 const SAME_SPOT: f32 = 3.5;
 
-/// Where the cars other games show us are: their empty ones and their
-/// drivers'.
-pub fn others_cars(view: &View) -> Vec<[f32; 3]> {
-    view.objects
-        .values()
-        .filter(|o| Some(o.owner) != view.id)
-        .filter_map(|o| {
-            let state = view.object_states.get(&o.id).map(|s| s.0);
-            match o.kind {
-                ObjectKind::Vehicle => Some(state.map_or(o.pos, |s| s.pos)),
-                ObjectKind::Ped => state.filter(|s| s.flags & flags::IN_VEHICLE != 0).map(|s| s.pos),
-            }
-        })
-        .collect()
+const COVERAGE_RADIUS: f32 = 55.0;
+const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
+const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
+const COVER_PEDS: usize = 5;
+const COVER_CARS: usize = 4;
+const FALLBACK_DENSITY: f32 = 0.35;
+
+struct Coverage {
+    sampled: Instant,
+    here: Vector3,
+    foot: usize,
+    cars: usize,
 }
 
-pub fn taken(cars: &[[f32; 3]], at: Vector3) -> bool {
-    cars.iter().any(|p| Vector3::new(p[0], p[1], p[2]).distance(at) < SAME_SPOT)
+fn density(ready: usize, min: usize) -> Option<f32> {
+    (ready >= min).then_some(FALLBACK_DENSITY)
+}
+
+type Replica = (u64, Vector3);
+
+fn near_replica(points: &[Replica], model: u64, at: Vector3, range: f32) -> bool {
+    points.iter().any(|(other, p)| *other == model && p.distance(at) < range)
+}
+
+fn realized_population(m: &Mod, view: &View, now: Instant) -> (Vec<Replica>, Vec<Replica>) {
+    let mut foot = Vec::new();
+    let mut cars = Vec::new();
+    let mut seen_cars = std::collections::HashSet::new();
+    for (id, ped, vehicle) in puppets::bound_npc_guids() {
+        let Some(object) = view.objects.get(&id).filter(|o| Some(o.owner) != view.id && o.kind == ObjectKind::Ped) else {continue};
+        let Some((state, seen)) = view.object_states.get(&id) else {continue};
+        if now.saturating_duration_since(*seen) > REPLICA_MAX_AGE || state.flags & flags::DEAD != 0
+            || world::existence(m, ped) != Some(true) || world::model_of(m, ped) != Some(object.model) {
+            continue;
+        }
+        if state.flags & flags::IN_VEHICLE != 0 {
+            if let Some(car) = vehicle.filter(|&car| world::vehicle_of(m, ped) == Some(car))
+                && let Some(at) = game::coords(m, car)
+                && let Some(model) = world::model_of(m, car)
+                && seen_cars.insert(car) {
+                cars.push((model, at));
+            }
+        } else if let Some(at) = game::coords(m, ped) {
+            foot.push((object.model, at));
+        }
+    }
+    for (owner, car, model) in crate::objects::vehicles(view) {
+        if Some(owner) != view.id && world::existence(m, car) == Some(true) && world::model_of(m, car) == Some(model)
+            && let Some(at) = game::coords(m, car)
+            && seen_cars.insert(car) {
+            cars.push((model, at));
+        }
+    }
+    (foot, cars)
 }
 
 /// Every tick while connected.
@@ -341,9 +378,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         .map(|(id, (s, _))| (*id, s.pos))
         .collect();
     players.push((me, [here.x, here.y, here.z]));
-    if together && authority(&players, [here.x, here.y, here.z]) != Some(me) {
-        // Someone else's game makes the people here: ours makes none.
-        world::no_ambient_this_frame(m);
+    if together && clearing() && authority(&players, [here.x, here.y, here.z]) != Some(me) {
+        // Registered remote objects are not necessarily visible here yet.
+        // Keep independent native fallbacks for the foot and traffic lanes.
+        let (foot, cars) = with(|s| s.coverage.as_ref()
+            .filter(|c| now.saturating_duration_since(c.sampled) <= COVERAGE_MAX_AGE && c.here.distance(here) < 20.0)
+            .map_or((0, 0), |c| (c.foot, c.cars)));
+        if let Some(value) = density(foot, COVER_PEDS) { world::ambient_ped_density(m, value); }
+        if let Some(value) = density(cars, COVER_CARS) { world::ambient_traffic_density(m, value); }
     }
 
     // Our objects: shares answered, NPCs handed to us, and what went.
@@ -454,7 +496,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
     let ours_at = |c: Vector3| authority(&players, [c.x, c.y, c.z]) == Some(me);
     let seen_by_others = |c: Vector3| players.iter().any(|(p, q)| *p != me && (q[0] - c.x).hypot(q[1] - c.y) < SEEN);
-    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others);
+    let (replica_peds, replica_cars) = if together && clearing() {
+        realized_population(m, view, now)
+    } else { (Vec::new(), Vec::new()) };
+    with(|s| s.coverage = Some(Coverage {
+        sampled: now, here,
+        foot: replica_peds.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
+        cars: replica_cars.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
+    }));
+    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others, &|model, at| near_replica(&replica_cars, model, at, SAME_SPOT));
     if !together {
         return;
     }
@@ -465,10 +515,13 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         let Some(c) = game::coords(m, g) else { continue };
+        let Some(model) = world::model_of(m, g) else { continue };
+        if puppets::pending_player_ped(g, model, c) {
+            continue;
+        }
         if !ours_at(c) {
-            // Another's spot: theirs stand in for ours. A few at a time:
-            // all at once is a lot for a game still loading a place.
-            if cleared < CLEAR_MOST && clearing() {
+            // Never retire an actor for an unfulfilled remote spawn.
+            if cleared < CLEAR_MOST && clearing() && near_replica(&replica_peds, model, c, 1.8) {
                 delete_ambient(m, g);
                 with(|s| s.cleared += 1);
                 cleared += 1;
@@ -481,15 +534,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         if full {
-            // What the others cannot be shown we do not keep either.
-            if cleared < CLEAR_MOST && clearing() {
-                delete_ambient(m, g);
-                with(|s| s.cleared += 1);
-                cleared += 1;
-            }
+            // The replication budget is not a reason to clear local scenery.
             continue;
         }
-        let Some(model) = world::model_of(m, g) else { continue };
         share(client, g, model, c, world::heading(m, g).unwrap_or(0.0), now);
     }
     if !traffic() {
@@ -500,13 +547,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // Nearest first: what the caps leave out is the farthest.
     cars.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut cleared = 0;
-    let theirs = others_cars(view);
     for (far, car, c) in cars {
         let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
-        if !ours_at(c) || taken(&theirs, c) {
+        let Some(model) = world::model_of(m, driver) else { continue };
+        if game::coords(m, driver).is_some_and(|at| puppets::pending_player_ped(driver, model, at)) {
+            continue;
+        }
+        let duplicate = world::model_of(m, car).is_some_and(|model| near_replica(&replica_cars, model, c, SAME_SPOT));
+        if !ours_at(c) || duplicate {
             // Not one with our player or a puppet riding in it.
             let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
-            if !ridden && cleared < CLEAR_CARS_MOST {
+            if duplicate && clearing() && !ridden && cleared < CLEAR_CARS_MOST {
                 delete_ambient(m, driver);
                 delete_car(m, car);
                 with(|s| s.cleared += 1);
@@ -519,16 +570,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         if driving >= MAX_TRAFFIC || all >= MAX_ALL {
-            let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
-            if !ridden && cleared < CLEAR_CARS_MOST {
-                delete_ambient(m, driver);
-                delete_car(m, car);
-                with(|s| s.cleared += 1);
-                cleared += 1;
-            }
             continue;
         }
-        let Some(model) = world::model_of(m, driver) else { continue };
         share(client, driver, model, c, world::heading(m, car).unwrap_or(0.0), now);
     }
 }
@@ -639,6 +682,24 @@ mod tests {
         assert!(no_observer(at, [far].into_iter()));
         assert!(!no_observer(at, [far, (near, OBSERVER_GRACE)].into_iter()));
         assert!(no_observer(at, [(near, OBSERVER_GRACE + Duration::from_millis(1))].into_iter()));
+    }
+
+    #[test]
+    fn falls_back_to_native_population_until_replicas_are_ready() {
+        assert_eq!(density(0, COVER_PEDS), None);
+        assert_eq!(density(COVER_PEDS - 1, COVER_PEDS), None);
+        assert_eq!(density(COVER_PEDS, COVER_PEDS), Some(FALLBACK_DENSITY));
+        assert!(FALLBACK_DENSITY > 0.0 && FALLBACK_DENSITY < 1.0);
+    }
+
+    #[test]
+    fn cleanup_requires_a_realized_replica_at_the_same_spot() {
+        let here = Vector3::new(0.0, 0.0, 0.0);
+        assert!(!near_replica(&[], 2, here, SAME_SPOT));
+        assert!(!near_replica(&[(2, Vector3::new(0.0, 0.0, SAME_SPOT + 0.1))], 2, here, SAME_SPOT));
+        let near = [(2, Vector3::new(SAME_SPOT - 0.1, 0.0, 0.0))];
+        assert!(!near_replica(&near, 3, here, SAME_SPOT));
+        assert!(near_replica(&near, 2, here, SAME_SPOT));
     }
 
     #[test]

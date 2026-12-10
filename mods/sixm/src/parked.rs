@@ -69,7 +69,7 @@ fn empty_car(m: &Mod, g: Guid) -> bool {
 /// From the population's tick. `together`: someone is near enough to share
 /// with; `ours_at`: whether a spot is in our charge; `seen`: whether another
 /// player is near enough to see it.
-pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn Fn(Vector3) -> bool, seen: &dyn Fn(Vector3) -> bool) {
+pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn Fn(Vector3) -> bool, seen: &dyn Fn(Vector3) -> bool, covered: &dyn Fn(u64, Vector3) -> bool) {
     with(|s| s.pending.retain(|_, (_, at)| at.elapsed() < PENDING_WAIT));
     let mine: Vec<(u32, [f32; 3])> = view
         .objects
@@ -92,13 +92,14 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
     let here = game::player_ped(m).and_then(|p| game::coords(m, p)).unwrap_or_default();
     let mut all: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|g| game::coords(m, g).map(|c| (c.distance(here), g, c))).collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let theirs = crate::npcs::others_cars(view);
     for (far, g, c) in all {
         if !empty_car(m, g) || world::model_of(m, g).is_some_and(|model| puppets::on_its_way(model, c)) {
             continue;
         }
-        if !ours_at(c) || crate::npcs::taken(&theirs, c) {
-            if cleared < CLEAR_MOST && crate::npcs::clearing() {
+        let Some(model) = world::model_of(m, g) else { continue };
+        let duplicate = covered(model, c);
+        if !ours_at(c) || duplicate {
+            if duplicate && cleared < CLEAR_MOST && crate::npcs::clearing() {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
             }
@@ -108,14 +109,8 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
             continue;
         }
         if have >= MOST {
-            // What the others cannot be shown we do not keep either.
-            if cleared < CLEAR_MOST && crate::npcs::clearing() {
-                crate::npcs::delete_car(m, g);
-                cleared += 1;
-            }
             continue;
         }
-        let Some(model) = world::model_of(m, g) else { continue };
         let tag = with(|s| {
             s.next_tag = (s.next_tag + 1) & !PARKED_TAG;
             let tag = s.next_tag | PARKED_TAG;
