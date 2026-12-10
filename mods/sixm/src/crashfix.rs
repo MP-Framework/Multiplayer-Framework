@@ -146,6 +146,23 @@ pub fn apply(m: &Mod) {
     } else {
         m.log("crashfix: vehicle part physics: frame changed; no guard");
     }
+    // Keep the original missing-contact continuation: it writes the loop's
+    // zero vector, then runs the normal per-part cleanup and next iteration.
+    let empty_contact = unsafe { std::slice::from_raw_parts(
+        (base + guards::CONTACT_EMPTY) as *const u8, guards::CONTACT_EMPTY_BYTES.len()) };
+    let contact_args = unsafe { std::slice::from_raw_parts(
+        (base + guards::CONTACT_ARGS_AT) as *const u8, guards::CONTACT_ARGS.len()) };
+    let contact_zero = unsafe { std::slice::from_raw_parts(
+        (base + guards::CONTACT_ZERO_AT) as *const u8, guards::CONTACT_ZERO.len()) };
+    if empty_contact == guards::CONTACT_EMPTY_BYTES
+        && contact_args == guards::CONTACT_ARGS && contact_zero == guards::CONTACT_ZERO {
+        patch(m, "vehicle contact surface", base + guards::CONTACT_AT,
+            &guards::CONTACT_BYTES, guards::CONTACT_BYTES.len(),
+            &guards::contact(base + guards::CONTACT_AT + guards::CONTACT_BYTES.len(),
+                base + guards::CONTACT_EMPTY, base + 0x26_E850));
+    } else {
+        m.log("crashfix: vehicle contact surface: context changed; no guard");
+    }
 }
 
 /// A stub for a function at `at` that returns 0 when its part has no pointer

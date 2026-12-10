@@ -1,6 +1,28 @@
 //! Position-independent guards for the b99f876b74d4a77f title. The failure
 //! targets belong to the original functions, including their cleanup/unwind.
 
+// A vehicle-part contact pass reloads the surface after testing its handle.
+// That slot can already be empty; the sampler dereferences RDX at +38h after
+// entering its TLS lock bookkeeping (the 26EA7A crash on 2026-12-10).
+pub(super) const CONTACT_AT: usize = 0x2C_7B4C;
+pub(super) const CONTACT_ARGS_AT: usize = 0x2C_7B38;
+pub(super) const CONTACT_ARGS: [u8; 20] = [
+    0x48, 0x8B, 0x14, 0x08, // mov rdx,[rax+rcx]
+    0x8B, 0x4C, 0x24, 0x30, 0x89, 0x4C, 0x24, 0x20,
+    0x48, 0x8D, 0x8C, 0x24, 0xC0, 0, 0, 0,
+];
+pub(super) const CONTACT_ZERO_AT: usize = 0x2C_75AE;
+pub(super) const CONTACT_ZERO: [u8; 4] = [0xC5, 0xC8, 0x57, 0xF6];
+pub(super) const CONTACT_BYTES: [u8; 14] = [
+    0xE8, 0xFF, 0x6C, 0xFA, 0xFF, // call 26E850
+    0xC5, 0xF8, 0x28, 0x84, 0x24, 0xC0, 0, 0, 0, // vmovaps xmm0,[rsp+C0h]
+];
+pub(super) const CONTACT_EMPTY: usize = 0x2C_7808;
+pub(super) const CONTACT_EMPTY_BYTES: [u8; 18] = [
+    0xC4, 0xC1, 0x78, 0x29, 0xB4, 0x3E, 0x50, 0x24, 0, 0, // zero current contact vector
+    0x4D, 0x8D, 0x8C, 0x3E, 0x10, 0x1C, 0, 0, // normal per-part continuation
+];
+
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
 pub(super) const COLLISION_AT: usize = 0x505_AC22;
 pub(super) const COLLISION_BYTES: [u8; 19] = [
@@ -87,6 +109,22 @@ fn call(to: usize) -> [u8; 16] {
     let mut bytes = [0xFF, 0x15, 2, 0, 0, 0, 0xEB, 8, 0, 0, 0, 0, 0, 0, 0, 0];
     bytes[8..].copy_from_slice(&(to as u64).to_le_bytes());
     bytes
+}
+
+/// Missing contact surfaces take the caller's existing zero-contact path.
+/// Check before the sampler acquires its TLS locks, and leave its output
+/// scratch unread on failure. Valid calls retain all five original arguments,
+/// shadow space, stack alignment, and the subsequent SIMD load/store.
+pub(super) fn contact(resume: usize, empty: usize, sampler: usize) -> Vec<u8> {
+    let mut code = vec![0x48, 0x85, 0xD2]; // test rdx,rdx
+    let absent = conditional(&mut code, 0x84);
+    code.extend_from_slice(&call(sampler));
+    code.extend_from_slice(&CONTACT_BYTES[5..]);
+    code.extend_from_slice(&jump(resume));
+    let fallback = code.len();
+    near_target(&mut code, absent, fallback);
+    code.extend_from_slice(&jump(empty));
+    code
 }
 
 /// The collision target can be another, retiring vehicle, even while the
@@ -423,6 +461,59 @@ mod tests {
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
+        }
+    }
+
+    static CONTACT_CALLS: AtomicUsize = AtomicUsize::new(0);
+    extern "system" fn sample_contact(
+        out: *mut [u32; 4], surface: *const u32, handle: u64, point: *const [u32; 4], mask: u32,
+    ) -> u64 {
+        CONTACT_CALLS.fetch_add(1, Ordering::SeqCst);
+        // A null surface reaching this function would recreate the crash.
+        unsafe { out.write([surface.read(), handle as u32, (*point)[2], mask]); }
+        0xABCD
+    }
+
+    #[test]
+    fn missing_contact_surface_uses_zero_fallback_before_locks_and_preserves_valid_samples() {
+        // Model the real caller's aligned stack scratch at +C0h and its fifth
+        // stack argument at +20h. Preserve RSI/XMM6 across the harness itself.
+        let wrapper = [
+            0x56, 0x48, 0x81, 0xEC, 0, 1, 0, 0,
+            0xC5, 0xF8, 0x29, 0xB4, 0x24, 0xE0, 0, 0, 0,
+            0x48, 0x89, 0xCE, // rsi = destination
+            0x48, 0x8D, 0x8C, 0x24, 0xC0, 0, 0, 0, // rcx = scratch
+            0x8B, 0x84, 0x24, 0x30, 1, 0, 0, // fifth incoming argument
+            0x89, 0x44, 0x24, 0x20,
+            0xC5, 0xC8, 0x57, 0xF6, // xmm6 = zero, as in the real loop
+        ];
+        let unwind = [
+            0xC5, 0xF8, 0x28, 0xB4, 0x24, 0xE0, 0, 0, 0,
+            0x48, 0x81, 0xC4, 0, 1, 0, 0, 0x5E, 0xC3,
+        ];
+        let mut valid = vec![0xC5, 0xF8, 0x29, 0x06, 0xB8, 1, 0, 0, 0];
+        valid.extend_from_slice(&unwind);
+        let mut empty = vec![0xC5, 0xF8, 0x29, 0x36, 0xB8, 2, 0, 0, 0];
+        empty.extend_from_slice(&unwind);
+        let h = Harness::new(&wrapper, &valid, &empty, |resume, fail| {
+            contact(resume, fail, sample_contact as *const () as usize)
+        });
+        let f: extern "system" fn(*mut [u32; 4], *const u32, u64, *const [u32; 4], u32) -> u64 =
+            unsafe { std::mem::transmute(h.0) };
+        #[repr(align(16))]
+        struct Vector([u32; 4]);
+        let mut out = Vector([0xDEAD; 4]);
+        let point = Vector([11, 22, 33, 44]);
+        let surface = 0x12345678;
+        CONTACT_CALLS.store(0, Ordering::SeqCst);
+        for present in [false, true, false, true] {
+            out.0 = [0xDEAD; 4];
+            let before = CONTACT_CALLS.load(Ordering::SeqCst);
+            let result = f(&mut out.0, if present { &surface } else { std::ptr::null() },
+                0x98765432, &point.0, 0xAABBCCDD);
+            assert_eq!(result, if present { 1 } else { 2 });
+            assert_eq!(out.0, if present { [surface, 0x98765432, 33, 0xAABBCCDD] } else { [0; 4] });
+            assert_eq!(CONTACT_CALLS.load(Ordering::SeqCst), before + usize::from(present));
         }
     }
 
