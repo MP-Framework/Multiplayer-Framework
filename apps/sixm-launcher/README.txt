@@ -27,6 +27,16 @@ Use the same launcher.bat to play. It checks for the latest signed SixM
 build before starting. You don't need to download a new ZIP every time.
 Your existing saves and shader cache are left alone.
 
+ADDING EXTRA LARP MODS
+---------------------
+Double-click Open Mods Folder.bat (or run launcher.bat --open-mods).
+Copy trusted, compatible LARP mod DLLs directly into the folder that opens,
+next to sixm.dll. Don't put ZIPs or nested mod folders there. Then run
+launcher.bat again with the game closed. It enables that folder for LARP.
+If you use a custom profile, pass the same --profile to both commands.
+To use your own folder for a launch, pass --mods-dir "C:\path\to\mods"
+to both commands. This doesn't move your existing mods or change saves.
+
 IF IT DOESN'T WORK
 ------------------
 - "Extract the full ZIP": use Extract All first; don't run it from the ZIP.
@@ -44,6 +54,7 @@ If your ZIP contains sixm.dll instead of launcher.bat, that's the manual
 package. With the game closed, back up your old sixm.dll if you have one,
 then copy the new sixm.dll into the mods folder used by your LARP runner.
 Don't copy the entire extracted folder. Launch with that same runner
-and press F7. Not sure which mods folder to use? Use the launcher above.
+with mods enabled and press F7. A plain LARP launch may ignore the folder
+unless LARP_MODS is set. If unsure, use the SixM launcher above.
 
 Official releases: https://github.com/traidy2222/sixm/releases

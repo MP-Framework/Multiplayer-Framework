@@ -406,22 +406,50 @@ fn game_running() -> Result<bool, String> {
     Err("This launcher requires Windows.".into())
 }
 
+#[cfg(windows)]
+fn open_mods_folder(folder: &Path) -> Result<(), String> {
+    fs::create_dir_all(folder)
+        .map_err(|e| format!("Could not create mods folder {}: {e}", folder.display()))?;
+    let windows = env_path("SystemRoot").ok_or("Windows SystemRoot is unavailable.")?;
+    Command::new(windows.join("explorer.exe"))
+        .arg(folder)
+        .spawn()
+        .map_err(|e| format!("Could not open mods folder {}: {e}", folder.display()))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn open_mods_folder(_: &Path) -> Result<(), String> {
+    Err("Opening the mods folder requires Windows.".into())
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let mut check = false;
     let mut install_only = false;
     let mut setup = false;
+    let mut open_mods = false;
+    let mut mods_arg = None;
     let mut profile_arg = None;
     let mut americas_arg = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h" | "/?") => {
-                println!("launcher.bat [--check | --install-only | --setup] [--profile FILE]");
+                println!(
+                    "launcher.bat [--check | --install-only | --setup | --open-mods] [--profile FILE] [--mods-dir FOLDER]"
+                );
                 return Ok(());
             }
             Some("--check") => check = true,
             Some("--install-only") => install_only = true,
             Some("--setup") => setup = true,
+            Some("--open-mods") => open_mods = true,
+            Some("--mods-dir") => {
+                let arg = args.next().ok_or("--mods-dir requires a folder")?;
+                let mut folder = env::current_dir().map_err(|e| e.to_string())?;
+                folder.push(arg);
+                mods_arg = Some(folder);
+            }
             Some("--profile") => {
                 profile_arg = Some(PathBuf::from(
                     args.next().ok_or("--profile requires a file")?,
@@ -435,6 +463,11 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("Unknown option: {}", arg.to_string_lossy())),
         }
     }
+    if open_mods && (check || setup || install_only) {
+        return Err(
+            "--open-mods cannot be combined with --check, --setup or --install-only.".into(),
+        );
+    }
     if check && setup {
         return Err("--check and --setup cannot be combined.".into());
     }
@@ -445,6 +478,10 @@ fn run() -> Result<(), String> {
         None if default_profile.exists() => json(&default_profile)?,
         None => Profile::default(),
     };
+    let saved_mods = p.mods.clone();
+    if let Some(folder) = mods_arg {
+        p.mods = Some(folder);
+    }
     let a = Americas::load(americas_arg.unwrap_or_else(|| local.join("AmericasLauncher")));
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let adjacent = exe.parent().ok_or("Missing launcher folder")?;
@@ -459,6 +496,8 @@ fn run() -> Result<(), String> {
         p.larp = Some(parse_input("LARP runner (larp.exe)")?);
         p.game = Some(parse_input("Game executable")?);
         let selected = plan(p.clone(), &a, &local, adjacent)?;
+        // A per-launch override must not replace the saved mods preference.
+        p.mods = saved_mods;
         save_profile(&p, &default_profile)?;
         selected
     } else {
@@ -475,6 +514,9 @@ fn run() -> Result<(), String> {
         selected.data.display(),
         selected.cache.display()
     );
+    if open_mods {
+        return open_mods_folder(&selected.mods);
+    }
     if check {
         return Ok(());
     }
@@ -505,11 +547,17 @@ fn run() -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         let logs = selected.local.join("larp/logs");
         fs::create_dir_all(&logs).map_err(|e| format!("Could not prepare the game log: {e}"))?;
-        let log = OpenOptions::new()
+        let mut log = OpenOptions::new()
             .create(true)
             .append(true)
             .open(logs.join("sixm-launcher.log"))
             .map_err(|e| format!("Could not open the game log: {e}"))?;
+        writeln!(
+            log,
+            "\n[SixM Launcher] Startup mod folder: {}",
+            selected.mods.display()
+        )
+        .map_err(|e| format!("Could not write the game log: {e}"))?;
         child
             .creation_flags(0x08000000)
             .stdin(std::process::Stdio::null())
