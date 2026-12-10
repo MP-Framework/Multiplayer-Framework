@@ -6,7 +6,8 @@ mod wire;
 #[cfg(windows)]
 fn main() {
     if let Err(e) = host::run() {
-        eprintln!("{e}");
+        let event = serde_json::json!({ "op": "fatal", "message": e });
+        let _ = wire::write_frame(&mut std::io::stdout().lock(), &event, wire::MAX_EVENT);
         std::process::exit(1)
     }
 }

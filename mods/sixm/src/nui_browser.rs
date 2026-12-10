@@ -76,6 +76,12 @@ impl Browser {
                 let resource = v["name"].as_str().unwrap_or("").to_owned();
                 let generation = v["gen"].as_u64().unwrap_or(0);
                 let ev = match kind {
+                    "fatal" => Event::Exited {
+                        message: v["message"]
+                            .as_str()
+                            .unwrap_or("Browser helper could not start")
+                            .to_owned(),
+                    },
                     "release_focus" => Event::ReleaseFocus,
                     "ready" => Event::Ready {
                         resource,

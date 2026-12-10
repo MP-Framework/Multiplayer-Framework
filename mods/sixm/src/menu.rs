@@ -91,6 +91,7 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 struct State {
     open: bool,
     classic: bool,
+    directory_ready: bool,
     /// It has opened by itself, or must not (a server was joined first).
     offered: bool,
     /// The chosen server's key, so a new read keeps the choice.
@@ -258,6 +259,9 @@ fn set_open(m: &Mod, open: bool) {
             s.classic = false;
         }
         s.open = open;
+        if !open {
+            s.directory_ready = false;
+        }
         s.offered = true;
         s.confirm = None;
         if !open {
@@ -585,6 +589,9 @@ pub fn tick(m: &Mod) {
     if !with(|s| s.classic) && !m.data_dir().join("no-nui-browser.txt").exists() {
         match crate::directory::present(directory_model(m, &servers, reading, error.is_some())) {
             crate::directory::Visible::Active => {
+                if !with(|s| std::mem::replace(&mut s.directory_ready, true)) {
+                    m.log("menu: NUI directory ready on the game window");
+                }
                 hide(m);
                 directory_pad(m, chord);
                 return;

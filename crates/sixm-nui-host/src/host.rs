@@ -91,6 +91,16 @@ fn window(parent: HWND, class: &[u16]) -> Result<Owned, String> {
         Ok(Owned(Window(h)))
     }
 }
+fn game_window_class(class: &[u16]) -> bool {
+    // The desktop title owns this window; LARP does not create a "larp"
+    // class for it. Keep the legacy class for standalone development hosts.
+    const TITLE: &[u16] = &[
+        115, 103, 97, 87, 105, 110, 100, 111, 119, 67, 108, 97, 115, 115,
+    ];
+    const LEGACY: &[u16] = &[108, 97, 114, 112];
+    class == TITLE || class == LEGACY
+}
+
 unsafe extern "system" fn find_game(h: HWND, arg: LPARAM) -> i32 {
     let state = unsafe { &mut *(arg as *mut (u32, HWND)) };
     let mut pid = 0;
@@ -98,11 +108,11 @@ unsafe extern "system" fn find_game(h: HWND, arg: LPARAM) -> i32 {
     unsafe {
         GetWindowThreadProcessId(h, &mut pid);
     }
-    if pid == state.0
-        && unsafe { GetClassNameW(h, class.as_mut_ptr(), 48) } == 4
-        && class[..4] == [108, 97, 114, 112]
-        && unsafe { GetAncestor(h, GA_ROOT) } == h
-    {
+    if pid != state.0 || unsafe { GetAncestor(h, GA_ROOT) } != h {
+        return 1;
+    }
+    let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) };
+    if n > 0 && game_window_class(&class[..n as usize]) {
         state.1 = h;
         return 0;
     }
@@ -112,7 +122,7 @@ fn game(pid: u32) -> Result<HWND, String> {
     let mut p: (u32, HWND) = (pid, null_mut());
     unsafe { EnumWindows(Some(find_game), &mut p as *mut _ as isize) };
     if p.1.is_null() {
-        Err("No LARP game window in specified PID".into())
+        Err("No supported SixM game window in the parent process".into())
     } else {
         Ok(p.1)
     }
@@ -401,11 +411,18 @@ fn pump() {
 }
 pub fn run() -> Result<(), String> {
     let args = std::env::args().collect::<Vec<_>>();
-    if args.len() != 3 || args[1] != "--game-pid" {
+    let probe = args.len() == 4 && args[3] == "--probe";
+    if (args.len() != 3 && !probe) || args[1] != "--game-pid" {
         return Err("expected --game-pid".into());
     }
     let pid = args[2].parse().map_err(|_| "bad PID")?;
     let parent = game(pid)?;
+    if probe {
+        let report = json!({ "op": "probe", "window": parent as usize });
+        wire::write_frame(&mut std::io::stdout().lock(), &report, wire::MAX_EVENT)
+            .map_err(|error| error.to_string())?;
+        return Ok(());
+    }
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
@@ -546,4 +563,23 @@ pub fn run() -> Result<(), String> {
         thread::sleep(Duration::from_millis(8));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod game_window_tests {
+    use super::*;
+    #[test]
+    fn accepts_the_game_class_without_matching_foreign_window_classes() {
+        for name in ["sgaWindowClass", "larp"] {
+            assert!(game_window_class(&name.encode_utf16().collect::<Vec<_>>()));
+        }
+        for name in [
+            "larp-unrelated",
+            "Chrome_WidgetWin_1",
+            "",
+            "sgaWindowClass2",
+        ] {
+            assert!(!game_window_class(&name.encode_utf16().collect::<Vec<_>>()));
+        }
+    }
 }

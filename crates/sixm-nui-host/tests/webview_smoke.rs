@@ -21,7 +21,7 @@ use windows_sys::Win32::{
 struct Fixture(HWND);
 impl Fixture {
     fn new() -> Self {
-        let class: Vec<_> = "larp".encode_utf16().chain([0]).collect();
+        let class: Vec<_> = "sgaWindowClass".encode_utf16().chain([0]).collect();
         // Only this test process registers the synthetic class. It is never shown.
         unsafe {
             let module = GetModuleHandleW(null());
