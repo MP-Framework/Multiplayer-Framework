@@ -61,7 +61,7 @@ end
 -- The server's car resource makes it: one each, everyone sees it.
 local vehicles = read("vehicles.txt", function(name, model)
 	execute("car " .. model)
-	ui.notify("Spawning " .. name, 3000)
+	ui.notify("Requested " .. name, 3000)
 	show(false)
 end)
 

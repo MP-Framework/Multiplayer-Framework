@@ -30,18 +30,19 @@ register_command("car", function(src, args)
 		return say(src, "wait a moment before another car")
 	end
 	local wanted = (args[1] or "tulip"):lower()
-	local model = MODELS[wanted] or wanted:match("^0?x?(%x+)$")
-	if not model then
-		return say(src, "no car called `" .. wanted .. "`: try /car, or a model hash")
+	local model = MODELS[wanted] or wanted:gsub("^0x", "")
+	if #model == 0 or #model > 16 or not model:match("^%x+$") or model:match("^0+$") then
+		return say(src, "Unknown vehicle. Use F3, /car tulip, or /car with a valid model hash.")
 	end
 	last[src] = now()
-	take_away(src)
 	local car = spawn_car(src, model)
 	if not car then
-		return say(src, "no car: move a little first, or that is not a model hash")
+		print("spawn rejected player=" .. src .. " model=" .. model)
+		return say(src, "Server could not register your car. Move a little, or remove an old car with /dv and try again.")
 	end
+	take_away(src)
 	cars[src] = car
-	say(src, "your car is in front of you")
+	say(src, "Car #" .. car .. " registered. Waiting for the game to create it.")
 end, { help = "a car in front of you: /car [model hash]" })
 
 register_command("dv", function(src)

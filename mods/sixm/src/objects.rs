@@ -21,6 +21,26 @@ use crate::world;
 
 const SEND_EVERY: Duration = Duration::from_millis(50);
 const TAKE_EVERY: Duration = Duration::from_secs(1);
+const SPAWN_NOTICE: Duration = Duration::from_secs(8);
+
+fn manual(n: &larp_net::NetObject) -> bool {
+    n.kind == larp_net::ObjectKind::Vehicle && n.tag == 0
+}
+
+fn ordered_vehicles(objects: &BTreeMap<u32, larp_net::NetObject>) -> impl Iterator<Item = (&u32, &larp_net::NetObject)> {
+    // Parked cars and owner-driven replicas can share the same native
+    // creation throttle. Give explicit spawn requests first use of it.
+    objects.iter().filter(|(_, n)| manual(n)).chain(objects.iter().filter(|(_, n)| {
+        n.kind == larp_net::ObjectKind::Vehicle && !manual(n)
+    }))
+}
+
+fn spawn_event(m: &Mod, id: u32, mine: bool, phase: u8, model: u64) {
+    let event = match phase { 0 => "received", 1 => "ready", 2 => "waiting", _ => "unconfirmed" };
+    let data = format!("ev=carspawn_{event} id={id} own={} model={model:016x}", u8::from(mine));
+    m.log(&data);
+    crate::stats::event(data);
+}
 
 struct Local {
     slot: Slot,
@@ -34,6 +54,10 @@ struct Local {
     steered: Option<Instant>,
     /// For steering another's (see [`puppets::steer_copy`]).
     copied: puppets::Copied,
+    received: Instant,
+    waited: bool,
+    unconfirmed: bool,
+    bound: bool,
 }
 
 struct Objects {
@@ -119,11 +143,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     }
     let player = game::player_ped(m);
     let start = *objects().start.get_or_insert_with(Instant::now);
-    for (id, net) in &view.objects {
-        // NPCs are crate::npcs' and the puppets'.
-        if net.kind != larp_net::ObjectKind::Vehicle {
-            continue;
-        }
+    for (id, net) in ordered_vehicles(&view.objects) {
         let kept = objects().by_id.remove(id);
         // An empty car we shared and no longer know (answered too late): taken
         // off the list. Making it would put a second one on top of the first.
@@ -135,7 +155,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // One we shared ourselves is already here.
             let own = (net.owner == me).then(|| crate::parked::claim(net.tag)).flatten();
             let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
-            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default() }
+            if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
+            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default(),
+                received: Instant::now(), waited: false, unconfirmed: false, bound: false }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
@@ -155,10 +177,25 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         puppets::drive_slot(m, &mut l.slot, Some(puppets::VehicleKey::Shared(*id)), net.model, at, heading, None);
         let Some(veh) = l.slot.guid() else {
-            l.doing = "spawning";
+            let held = matches!(l.slot, Slot::HeldVehicle { .. });
+            l.doing = if held { "creation could not be confirmed" } else { "waiting for local creation" };
+            if manual(net) && !l.bound && ((held && !l.unconfirmed)
+                || (!held && !l.waited && l.received.elapsed() >= SPAWN_NOTICE)) {
+                spawn_event(m, *id, net.owner == me, if held { 3 } else { 2 }, net.model);
+                if net.owner == me {
+                    m.notify(if held { "SixM: car creation could not be confirmed. Try a different model." }
+                        else { "SixM: the server accepted your car. Waiting for it to appear locally." }, 5400);
+                }
+                if held { l.unconfirmed = true; } else { l.waited = true; }
+            }
             objects().by_id.insert(*id, l);
             continue;
         };
+        if manual(net) && !l.bound {
+            spawn_event(m, *id, net.owner == me, 1, net.model);
+            if net.owner == me { m.notify("SixM: your car is ready.", 3000); }
+            l.bound = true;
+        }
         if net.owner == me {
             l.doing = "ours";
             // A parked car standing still says so once a second.
@@ -240,7 +277,7 @@ pub fn report(view: Option<&View>) -> String {
     let mut o = objects();
     let ours = view.objects.values().filter(|n| view.id == Some(n.owner)).count();
     let mut lines = vec![format!("{} shared objects, {ours} ours", view.objects.len())];
-    for (id, n) in view.objects.iter().filter(|(_, n)| n.kind == larp_net::ObjectKind::Vehicle && view.id != Some(n.owner)) {
+    for (id, n) in ordered_vehicles(&view.objects).filter(|(_, n)| manual(n) || view.id != Some(n.owner)) {
         let here = o.by_id.get_mut(id).map_or("not here yet".to_owned(), |l| {
             let veh = l.slot.guid().map_or("no vehicle".to_owned(), |g| g.to_string());
             format!("{veh}, {}; {}", l.doing, l.copied.report())
@@ -249,4 +286,25 @@ pub fn report(view: Option<&View>) -> String {
         lines.push(format!("{id}: {:?} {:x}, {whose}; {here}", n.kind, n.model));
     }
     lines.join("\n")
+}
+
+
+#[cfg(test)]
+mod spawn_tests {
+    use super::*;
+    use larp_net::{NetObject, ObjectKind, PARKED_TAG};
+
+    #[test]
+    fn manual_vehicles_run_before_parked_traffic() {
+        let entry = |id, kind, tag| NetObject { id, kind, tag, owner: 1, model: 123,
+            pos: [0.0; 3], heading: 0.0 };
+        let objects = BTreeMap::from([
+            (1, entry(1, ObjectKind::Vehicle, PARKED_TAG | 1)),
+            (2, entry(2, ObjectKind::Ped, 0)),
+            (3, entry(3, ObjectKind::Vehicle, 0)),
+            (4, entry(4, ObjectKind::Vehicle, 0)),
+            (5, entry(5, ObjectKind::Vehicle, PARKED_TAG | 2)),
+        ]);
+        assert_eq!(ordered_vehicles(&objects).map(|(id, _)| *id).collect::<Vec<_>>(), [3, 4, 1, 5]);
+    }
 }

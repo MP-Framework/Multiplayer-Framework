@@ -177,3 +177,76 @@ fn chat_keeps_user_commands_server_messages_and_fallback() {
     assert!(failed.native.get() > 0);
     assert!(!failed.focus.get());
 }
+
+#[test]
+fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on_failure() {
+    let vm = Vm::new("car-test", Limits::SERVER, |_| {}).unwrap();
+    let now = Rc::new(Cell::new(5.0_f64));
+    let time = now.clone();
+    vm.function("", "now", move |_, (): ()| Ok(time.get()))
+        .unwrap();
+    let next = Rc::new(Cell::new(Some(10u32)));
+    let spawn = next.clone();
+    vm.function("", "spawn_car", move |_, (id, model): (u32, String)| {
+        assert_eq!(id, 2);
+        assert_eq!(model, "3d45e1e69ec09232");
+        Ok(spawn.get())
+    })
+    .unwrap();
+    let deleted = Rc::new(RefCell::new(Vec::new()));
+    let removed = deleted.clone();
+    vm.function("", "remove_object", move |_, id: u32| {
+        removed.borrow_mut().push(id);
+        Ok(true)
+    })
+    .unwrap();
+    let notices = Rc::new(RefCell::new(Vec::<String>::new()));
+    let out = notices.clone();
+    vm.function(
+        "net",
+        "emit",
+        move |_, (to, route, packet): (u32, String, mlua::Table)| {
+            assert_eq!(to, 2);
+            assert_eq!(route, "chat:add");
+            out.borrow_mut().push(packet.get("text")?);
+            Ok(())
+        },
+    )
+    .unwrap();
+    vm.load(
+        "car",
+        include_str!("../../../apps/sixm-server/resources/car/server.luau"),
+    )
+    .unwrap();
+    let car = || vm.command("car", 2, &[], "car").unwrap().unwrap();
+    car();
+    assert!(
+        notices
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("Car #10 registered")
+    );
+    now.set(10.0);
+    next.set(None);
+    car();
+    assert!(
+        notices
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("could not register")
+    );
+    assert!(deleted.borrow().is_empty());
+    now.set(15.0);
+    next.set(Some(11));
+    car();
+    assert_eq!(*deleted.borrow(), [10]);
+    assert!(
+        notices
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("Car #11 registered")
+    );
+}
