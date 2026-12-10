@@ -25,7 +25,11 @@ try {
     if ($Offline) { $args_ += '--offline' }
     & cargo @args_
     if ($LASTEXITCODE) { throw "Launcher build failed ($LASTEXITCODE)" }
-    & (Join-Path $target 'release/sixm-launcher.exe') --verify-host-package
+    $exe = Join-Path $target 'release/sixm-launcher.exe'
+    # Rust remapping does not cover native TLS/crypto __FILE__ diagnostics.
+    & python (Join-Path $root 'tools/scrub_build_paths.py') $exe
+    if ($LASTEXITCODE) { throw 'Could not remove native diagnostic build paths.' }
+    & $exe --verify-host-package
     if ($LASTEXITCODE) { throw 'Built launcher did not verify its embedded host.' }
 } finally {
     if ($null -ne $prior) { $env:SIXM_HOST_DLL = $prior } else { Remove-Item Env:SIXM_HOST_DLL -ErrorAction SilentlyContinue }
