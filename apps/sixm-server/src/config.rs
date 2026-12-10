@@ -33,6 +33,12 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("peds/ui/index.html", include_str!("../resources/peds/ui/index.html")),
     ("peds/ui/menu.css", include_str!("../resources/peds/ui/menu.css")),
     ("peds/ui/menu.js", include_str!("../resources/peds/ui/menu.js")),
+    ("roster/resource.toml", include_str!("../resources/roster/resource.toml")),
+    ("roster/client.luau", include_str!("../resources/roster/client.luau")),
+    ("roster/ui/index.html", include_str!("../resources/roster/ui/index.html")),
+    ("roster/ui/roster.css", include_str!("../resources/roster/ui/roster.css")),
+    ("roster/ui/roster.js", include_str!("../resources/roster/ui/roster.js")),
+    ("roster/ui/coast.svg", include_str!("../resources/roster/ui/coast.svg")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 
@@ -234,6 +240,8 @@ mod tests {
         let did = init(&dir).unwrap();
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
+        assert!(dir.join("resources/roster/client.luau").exists());
+        assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
 
         let admins = dir.join("admins.txt");

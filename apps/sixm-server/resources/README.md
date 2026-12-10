@@ -121,7 +121,7 @@ rest dropped and is told.
 | `ui.hide(surface)`, `ui.notify(text, ms)` | |
 | `input.capture(on)` | the game gets no keys while on |
 | `input.text(on)`, `input.typed()` | keys type, in the player's keyboard layout. Gives the text since the last call; `"\r"` is Enter, `"\b"` Backspace, `"\27"` Escape |
-| `input.pressed(key)`, `input.down(key)` | `"t"`, `"5"`, `"enter"`, `"escape"`, `"tab"`, `"space"`, `"backspace"`, `"up"`, `"down"`, `"left"`, `"right"`, `"pageup"`, `"pagedown"`, `"home"`, `"end"`, `"slash"`, `"f1"`..`"f12"` |
+| `input.pressed(key)`, `input.down(key)` | `"t"`, `"5"`, `"enter"`, `"escape"`, `"tab"`, `"space"`, `"backspace"`, `"up"`, `"down"`, `"left"`, `"right"`, `"pageup"`, `"pagedown"`, `"home"`, `"end"`, `"slash"`, `"grave"` (backtick), `"f1"`..`"f12"` |
 | `me()` | `{id, name}` |
 | `players()`, `player(id)` | `{id, name, pos}` |
 | `skin.set(hex)`, `skin.reset()`, `skin.current()` | play as another ped |

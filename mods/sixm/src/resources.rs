@@ -293,6 +293,7 @@ fn key(name: &str) -> Option<u32> {
         "shift" => vk::SHIFT,
         "ctrl" => vk::CTRL,
         "slash" | "/" => 0xBF,
+        "grave" | "backquote" | "`" => 0xC0,
         _ if n.len() == 1 && n.chars().all(|c| c.is_ascii_alphanumeric()) => vk::key(n.chars().next()?),
         _ if n.starts_with('f') => {
             let f: u32 = n[1..].parse().ok()?;
@@ -714,6 +715,11 @@ impl Runtime {
                 && !crate::nui::captures_game_input() && crate::controller::pressed(&mm, &name))
         })?;
         let mm = m.clone();
+        vm.function("input", "has_key", |_, key_name: String| Ok(key(&key_name).is_some()))?;
+        vm.function("input", "overlay_busy", |_, ()| {
+            Ok(holding_input() || console::is_open() || crate::menu::is_open()
+                || crate::nui::captures_game_input())
+        })?;
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
             Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && mm.key_pressed(vk))
@@ -725,6 +731,14 @@ impl Runtime {
         })?;
 
         let shared = self.shared.clone();
+        let session = self.shared.clone();
+        let mode = if crate::story::active(m) { "story" } else { "free" };
+        vm.function("", "roster_session", move |lua, ()| {
+            let s = session.borrow();
+            let latency = s.view.as_ref().and_then(|v| v.server_rtt)
+                .map(|r| r.as_millis().min(99_999) as u32);
+            to_lua(lua, &serde_json::json!({ "mode": mode, "latency": latency }))
+        })?;
         vm.function("", "me", move |lua, ()| match &shared.borrow().me {
             Some((id, name)) => to_lua(lua, &serde_json::json!({"id": id, "name": name})),
             None => Ok(Value::Nil),

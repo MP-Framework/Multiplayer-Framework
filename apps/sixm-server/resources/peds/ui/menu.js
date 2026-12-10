@@ -65,8 +65,14 @@ function render(next){
       const wrap=document.createElement('form'), save=document.createElement('button');wrap.className='field text-field';
       control.type='text';control.maxLength=r.maxLength;control.placeholder=r.placeholder||'';control.value=r.value||'';
       control.autocomplete='off';control.spellcheck=false;
-      save.type='submit';save.textContent='Save';save.disabled=control.disabled;save.dataset.disabled=control.dataset.disabled;
-      wrap.onsubmit=e=>{e.preventDefault();if(!control.disabled)void send('select',r.id,control.value);};
+      save.type='button';save.textContent='Save';save.disabled=control.disabled;save.dataset.disabled=control.dataset.disabled;
+      const commit=()=>{if(!control.disabled)void send('select',r.id,control.value);};
+      save.onclick=commit;
+      wrap.onsubmit=e=>{e.preventDefault();commit();};
+      control.addEventListener('sixm-save-text',commit);
+      control.addEventListener('keydown',e=>{
+        if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)commit();}
+      });
       wrap.append(control,save);entry.append(wrap);
     }else{
       control.type='button';
@@ -105,7 +111,7 @@ window.addEventListener('keydown',e=>{
 window.SixMPad?.bind(panel,{
   preferred:()=>inputs()[0]||$('close'),
   back:()=>void send('back'),
-  keyboard:el=>({done:()=>el.form?.requestSubmit()}),
+  keyboard:el=>({done:()=>el.dispatchEvent(new Event('sixm-save-text'))}),
   handle(action,active){
     if(!model)return true;
     if(action==='back')return false;

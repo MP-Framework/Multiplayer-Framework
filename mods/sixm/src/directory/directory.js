@@ -140,8 +140,7 @@ $('character').oninput=()=>{
   $('character').setAttribute('aria-invalid','false');
   txt('nameFeedback','');
 };
-$('nameForm').onsubmit=e=>{
-  e.preventDefault();
+function submitName(){
   const input=$('character');
   if(!ui.model?.setup || ui.model.joining || ui.pending)return;
   if(!validCharacterName(input.value)){
@@ -150,7 +149,12 @@ $('nameForm').onsubmit=e=>{
   }
   ui.nameError='';nameFeedback();
   void action('name',{name:input.value.trim()});
-};
+}
+$('nameForm').onsubmit=e=>{e.preventDefault();submitName();};
+$('saveName').onclick=submitName;
+$('character').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)submitName();}
+});
 window.addEventListener('keydown',e=>{
   if(!ui.model||e.repeat)return;
   if(e.key==='Escape'){e.preventDefault();back();return;}

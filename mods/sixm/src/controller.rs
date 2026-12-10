@@ -28,7 +28,7 @@ pub fn pressed(m: &Mod, name: &str) -> bool {
         "x" => pad::X,
         "y" => pad::Y,
         "up" | "rb+up" => pad::UP,
-        "down" => pad::DOWN,
+        "down" | "rb+down" => pad::DOWN,
         "left" | "lb+left" => pad::LEFT,
         "right" | "lb+right" => pad::RIGHT,
         "lb" => pad::LEFT_SHOULDER,
@@ -37,7 +37,7 @@ pub fn pressed(m: &Mod, name: &str) -> bool {
     };
     let modifier = match name {
         "lb+left" | "lb+right" => pad::LEFT_SHOULDER,
-        "rb+up" => pad::RIGHT_SHOULDER,
+        "rb+up" | "rb+down" => pad::RIGHT_SHOULDER,
         _ => 0,
     };
     m.pad_pressed(button) && (modifier == 0 || m.pad_down(modifier)) && foreground()
@@ -98,8 +98,8 @@ impl Navigation {
             active &= !(pad::LEFT | pad::RIGHT);
         }
         if raw.buttons & pad::RIGHT_SHOULDER != 0 {
-            self.blocked |= physical & pad::UP;
-            active &= !pad::UP;
+            self.blocked |= physical & (pad::UP | pad::DOWN);
+            active &= !(pad::UP | pad::DOWN);
         }
         let new = active & !self.held;
         self.held = active;
@@ -194,5 +194,7 @@ mod tests {
         assert_eq!(nav.tick(Some(1), Some(raw), t), Some("right"));
         assert_eq!(nav.tick(Some(1), p(pad::UP | pad::RIGHT_SHOULDER), t), None);
         assert_eq!(nav.tick(Some(1), p(pad::UP), t), None);
+        assert_eq!(nav.tick(Some(1), p(pad::DOWN | pad::RIGHT_SHOULDER), t), None);
+        assert_eq!(nav.tick(Some(1), p(pad::DOWN), t), None);
     }
 }
