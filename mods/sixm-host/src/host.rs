@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_IMAGE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
 
 pub(crate) fn run(module: usize) {
     let mut name = [0u16; 1024];
@@ -82,6 +82,7 @@ fn start(mods: PathBuf) -> Result<bool, String> {
     let pe = u32_at(0x3C).ok_or("not a PE file")? as usize;
     let stamp = u32_at(pe + 8).ok_or("not a PE file")?;
     let size = u32_at(pe + 24 + 56).ok_or("not a PE file")?;
+    tracing::info!(title=%exe.display(), timestamp=stamp, image_size=size, "host: title verified; looking for its executable image");
 
     let since = Instant::now();
     let (base, index) = loop {
@@ -89,17 +90,17 @@ fn start(mods: PathBuf) -> Result<bool, String> {
             tracing::info!("host: existing mod API v4 runner owns SixM initialization; no bridge title hooks installed");
             return Ok(false);
         }
-        if let Some(base) = find_image(stamp, size)
-            && let Some(index) = tls_index(base)
-        {
-            break (base, index);
+        if let Some(base) = find_image(stamp, size) {
+            if let Some(index) = tls_index(base) {
+                break (base, index);
+            }
         }
         if since.elapsed() > Duration::from_secs(300) {
-            return Err("the title was not mapped within five minutes".into());
+            return Err("the executable title image and TLS patches were not ready within five minutes".into());
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    tracing::info!("host: the title is at {base:#x}");
+    tracing::info!(tls_index=index, "host: executable title image found at {base:#x}");
     crate::hooks::TLS_INDEX.store(index, Ordering::Relaxed);
     // SAFETY: set before `mods` reads it, on the only thread of ours.
     unsafe { std::env::set_var("LARP_MODS", &mods) };
@@ -138,6 +139,25 @@ mod tests {
         std::fs::remove_dir(dir.join("sixm")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
+
+    #[test]
+    fn raw_pe_buffer_cannot_shadow_the_loaded_executable() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::System::Memory::{VirtualAlloc, VirtualFree, MEM_RESERVE, MEM_RELEASE, PAGE_READWRITE};
+        // SAFETY: the current executable remains loaded for the test's lifetime.
+        let image = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        let pe = image + word(image + 0x3c) as usize;
+        let stamp = word(pe + 8);
+        let size = word(pe + 80);
+        let raw = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!raw.is_null());
+        // A read() buffer contains an identical PE header but no executable
+        // mapping or TLS patches. Previously it could win the address scan.
+        unsafe { std::ptr::copy_nonoverlapping(image as *const u8, raw.cast::<u8>(), 0x400) };
+        let found = find_image(stamp, size);
+        unsafe { VirtualFree(raw, 0, MEM_RELEASE) };
+        assert_eq!(found, Some(image));
+    }
 }
 
 /// Whether `len` bytes at `at` can be read.
@@ -163,7 +183,10 @@ fn find_image(stamp: u32, size: u32) -> Option<usize> {
     // SAFETY: walks the address space by asking about it.
     while unsafe { VirtualQuery(at as _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
         let base = info.BaseAddress as usize;
-        if base == info.AllocationBase as usize && readable(base, 0x400) && word(base) & 0xFFFF == 0x5A4D {
+        // Reading the original exe also creates committed MEM_PRIVATE memory
+        // beginning with the same MZ/PE header. Only a loaded executable image
+        // can contain the loader's TLS patches; a raw file buffer must not win.
+        if info.Type == MEM_IMAGE && base == info.AllocationBase as usize && readable(base, 0x400) && word(base) & 0xFFFF == 0x5A4D {
             let pe = base + (word(base + 0x3C) as usize).min(0x300);
             if word(pe) == 0x4550 && word(pe + 8) == stamp && word(pe + 24 + 56) == size {
                 return Some(base);
