@@ -373,9 +373,14 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
         p.sz = dims;
     }
     if visible != p.shown {
+        // Remove the native pane from the compositor before asking WebView
+        // to stop drawing. A slow renderer must not delay removing stale pixels.
+        if !visible {
+            unsafe { ShowWindow(p.container.0.0, SW_HIDE); }
+        }
         let _ = p.view.set_visible(visible);
-        unsafe {
-            ShowWindow(p.container.0.0, if visible { SW_SHOWNA } else { SW_HIDE });
+        if visible {
+            unsafe { ShowWindow(p.container.0.0, SW_SHOWNA); }
         }
         p.shown = visible;
     }
@@ -549,11 +554,13 @@ pub fn run() -> Result<(), String> {
                 _ => {}
             }
         }
-        let active =
-            !suspended && unsafe { GetForegroundWindow() == parent && IsIconic(parent) == 0 };
+        let present = !suspended && unsafe { IsIconic(parent) == 0 };
+        // Losing foreground disables browser input, but the pane remains
+        // part of the game window and follows its z-order during Alt-Tab.
+        let active = present && unsafe { GetForegroundWindow() == parent };
         if last.elapsed() >= Duration::from_millis(50) || update || previously_active != active {
             for (n, p) in &mut pages {
-                resize(p, parent, active && p.visible);
+                resize(p, parent, present && p.visible);
                 if update || active != previously_active {
                     apply_focus(p, parent, active && p.visible && *n == focus);
                 }

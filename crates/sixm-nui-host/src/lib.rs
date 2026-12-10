@@ -592,7 +592,9 @@ mod runtime {
                             _ => {}
                         }
                     }
-                    let active = GetForegroundWindow() == hwnd.0 && IsIconic(hwnd.0) == 0;
+                    let minimized = IsIconic(hwnd.0) != 0;
+                    let active =
+                        !minimized && GetAncestor(GetForegroundWindow(), GA_ROOT) == hwnd.0;
                     let mut bounds = RECT::default();
                     if GetClientRect(hwnd.0, &mut bounds) != 0
                         && (bounds.right, bounds.bottom) != size
@@ -603,21 +605,23 @@ mod runtime {
                     let show = visible
                         && !suspended
                         && ready.load(Ordering::Acquire)
-                        && active
+                        && !minimized
                         && size.0 > 0
                         && size.1 > 0;
+                    let input = show && active;
+                    accepting.store(input, Ordering::Release);
                     if shown != show {
-                        if !show {
-                            pointer.clear(&surface)?;
-                        }
-                        accepting.store(show, Ordering::Release);
                         surface.show(show)?;
                         shown = show;
                     }
-                    if show {
+                    if input {
                         pointer.sample(hwnd, size, &surface)?;
+                    } else {
+                        // Drop any mouse-down state on blur. The menu still
+                        // tracks the host z-order without stealing focus.
+                        let _ = pointer.clear(&surface);
                     }
-                    let focus = show && keyboard;
+                    let focus = input && keyboard;
                     if focus != focused {
                         if focus {
                             surface

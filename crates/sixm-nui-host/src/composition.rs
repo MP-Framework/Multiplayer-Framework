@@ -44,7 +44,8 @@ impl Surface {
                 controller,
                 composition,
             };
-            surface.target.SetRoot(&surface.visual)?;
+            // Prewarm the browser against a detached visual. It is attached
+            // to the window only while the pane is logically open.
             surface.composition.SetRootVisualTarget(&surface.visual)?;
             surface.device.Commit()?;
             Ok(surface)
@@ -64,8 +65,17 @@ impl Surface {
 
     pub fn show(&self, visible: bool) -> Result<()> {
         unsafe {
-            self.controller.SetIsVisible(visible)?;
-            self.device.Commit()
+            if visible {
+                self.controller.SetIsVisible(true)?;
+                self.target.SetRoot(&self.visual)?;
+                self.device.Commit()
+            } else {
+                // Detach the whole pane atomically at the next compositor
+                // commit; don't wait for the WebView renderer to repaint.
+                self.target.SetRoot(None)?;
+                self.device.Commit()?;
+                self.controller.SetIsVisible(false)
+            }
         }
     }
 
@@ -83,10 +93,10 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {
-            let _ = self.controller.SetIsVisible(false);
-            let _ = self.composition.SetRootVisualTarget(None);
             let _ = self.target.SetRoot(None);
             let _ = self.device.Commit();
+            let _ = self.controller.SetIsVisible(false);
+            let _ = self.composition.SetRootVisualTarget(None);
             let _ = self.controller.Close();
         }
     }
