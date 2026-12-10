@@ -229,7 +229,41 @@ pub struct NetObject {
     /// with this tag), so it makes none; the others make a clone.
     #[serde(default)]
     pub tag: u32,
+    /// Also advertises paint support. Advances on every ownership handoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paint: Option<VehiclePaint>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VehiclePaint {
+    pub kit: u32,
+    pub slots: [u32; 4],
+}
+
+impl NetObject {
+    pub(crate) fn assign_owner(&mut self, next: u32) {
+        if self.owner != next {
+            self.owner = next;
+            self.paint_epoch = self.paint_epoch.map(|v| v.wrapping_add(1).max(1));
+        }
+    }
+
+    pub(crate) fn cache_paint(&mut self, owner: u32, epoch: u64, model: u64, paint: VehiclePaint) -> bool {
+        if self.kind != ObjectKind::Vehicle || self.tag != 0 || self.owner != owner
+            || self.paint_epoch != Some(epoch) || self.model != model
+            || paint.kit == 0 || paint.kit == u32::MAX
+            || paint.slots.iter().any(|v| *v == 0 || *v == u32::MAX)
+            || self.paint.is_some()
+        {
+            return false;
+        }
+        self.paint = Some(paint);
+        true
+    }
+}
+
 
 /// Optional appearance keys keyed to a full model ID; never an engine memory image.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +338,7 @@ pub enum ClientMsg {
     Share { kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32, tag: u32 },
     /// Hand object `object` to us (we are at it, say in its driver's seat).
     Take { object: u32 },
+    VehiclePaint { object: u32, epoch: u64, model: u64, paint: VehiclePaint },
     /// Our object goes, for everyone.
     Remove { object: u32 },
     Bye,
@@ -726,3 +761,45 @@ mod tests {
 /// In a shared vehicle's tag: a parked car of its owner's world. It goes as
 /// an NPC does (not kept far from everyone) until a driver takes it.
 pub const PARKED_TAG: u32 = 1 << 31;
+
+#[cfg(test)]
+mod vehicle_paint_tests {
+    use super::*;
+
+    #[test]
+    fn old_object_has_no_paint_capability_and_old_readers_can_ignore_paint() {
+        let old = r#"{"id":8,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0}"#;
+        let mut object: NetObject = serde_json::from_str(old).unwrap();
+        assert_eq!(object.paint_epoch, None);
+        assert_eq!(object.paint, None);
+        let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
+        assert!(!object.cache_paint(2, 0, 77, paint));
+        object.paint_epoch = Some(1);
+        assert!(object.cache_paint(2, 1, 77, paint));
+        let data = serde_json::to_value(&object).unwrap();
+        #[derive(Deserialize)]
+        struct LegacyObject { id: u32, owner: u32 }
+        let legacy: LegacyObject = serde_json::from_value(data).unwrap();
+        assert_eq!((legacy.id, legacy.owner), (8, 2));
+    }
+
+    #[test]
+    fn paint_is_intact_on_handoff_and_late_packets_cannot_overwrite_it() {
+        let mut o = NetObject { id: 8, owner: 2, kind: ObjectKind::Vehicle, model: 77,
+            pos: [0.0; 3], heading: 0.0, tag: 0, paint_epoch: Some(1), paint: None };
+        let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
+        assert!(!o.cache_paint(1, 1, 77, paint));
+        assert!(!o.cache_paint(2, 1, 78, paint));
+        assert!(!o.cache_paint(2, 1, 77, VehiclePaint { kit: 19, slots: [2, 3, 0, 5] }));
+        assert!(o.cache_paint(2, 1, 77, paint));
+        assert!(!o.cache_paint(2, 1, 77, paint));
+        o.assign_owner(3);
+        o.assign_owner(2);
+        assert_eq!(o.paint, Some(paint));
+        assert_eq!(o.paint_epoch, Some(3));
+        let updated = VehiclePaint { kit: 19, slots: [2, 3, 4, 8] };
+        assert!(!o.cache_paint(2, 1, 77, updated));
+        assert!(!o.cache_paint(2, 3, 77, updated));
+        assert_eq!(o.paint, Some(paint));
+    }
+}

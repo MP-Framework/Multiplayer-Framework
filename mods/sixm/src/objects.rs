@@ -65,6 +65,8 @@ struct Local {
     bound: bool,
     // A blocked spawn retries without scanning every frame.
     blocked_until: Option<Instant>,
+    next_paint_read: Instant,
+    paint_playback: crate::vehicle_paint::Playback,
 }
 
 struct Objects {
@@ -82,6 +84,16 @@ fn objects() -> std::sync::MutexGuard<'static, Objects> {
 /// Whether `g` is a shared object's vehicle here.
 pub fn is_object(g: Guid) -> bool {
     objects().by_id.values().any(|l| l.slot.guid() == Some(g))
+}
+
+/// A bound shared car by exact server object ID, never by proximity or model alone.
+pub fn paint_vehicle(view: &View, id: u32) -> Option<(Guid, u64)> {
+    let n = view.objects.get(&id)?;
+    if n.kind != larp_net::ObjectKind::Vehicle { return None; }
+    let local = objects();
+    let l = local.by_id.get(&id)?;
+    if !l.bound { return None; }
+    Some((l.slot.guid()?, n.model))
 }
 
 /// Shared objects' vehicles here with their owners and models, for puppets
@@ -164,7 +176,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             let slot = own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model });
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, steered: None, copied: Default::default(),
-                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None }
+                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default() }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
@@ -227,6 +239,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         if net.owner == me {
             l.doing = "ours";
+            // Capture on initial ownership only for now. Do not overwrite the
+            // retained owner appearance with a newly generated local copy.
+            let now = Instant::now();
+            if let Some(epoch) = net.paint_epoch
+                && net.paint.is_none() && l.bound && now >= l.next_paint_read
+            {
+                l.next_paint_read = now + Duration::from_secs(3);
+                if let Some(paint) = crate::vehicle_paint::capture(m, veh, net.model) {
+                    client.vehicle_paint(*id, epoch, net.model, paint);
+                }
+            }
             // A parked car standing still says so once a second.
             let every = if l.parked && world::speed(m, veh) < 0.3 { Duration::from_secs(1) } else { SEND_EVERY };
             if l.last_sent.is_none_or(|t| t.elapsed() >= every)
@@ -257,6 +280,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 l.last_sent = Some(Instant::now());
             }
         } else {
+            if manual(net) && let Some(paint) = net.paint {
+                l.paint_playback.apply(m, veh, net.model, paint);
+            }
             if let Some(s) = &state {
                 // What we did to it goes to its owner; then it is as theirs.
                 if let Some(damage) = crate::damage::taken(m, veh) {
@@ -334,7 +360,7 @@ mod spawn_tests {
     #[test]
     fn manual_vehicles_run_before_parked_traffic() {
         let entry = |id, kind, tag| NetObject { id, kind, tag, owner: 1, model: 123,
-            pos: [0.0; 3], heading: 0.0 };
+            pos: [0.0; 3], heading: 0.0, paint_epoch: None, paint: None };
         let objects = BTreeMap::from([
             (1, entry(1, ObjectKind::Vehicle, PARKED_TAG | 1)),
             (2, entry(2, ObjectKind::Ped, 0)),

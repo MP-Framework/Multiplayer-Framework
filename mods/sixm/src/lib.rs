@@ -30,6 +30,8 @@ mod code_patch;
 mod native_guards;
 mod native_task_order;
 mod damage;
+mod paint_factory;
+mod vehicle_paint;
 mod directory;
 mod drive;
 mod console;
@@ -454,6 +456,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),
         "vehicles" => Ok(parked::report(m)),
+        "paint" => vehicle_paint::report(m, w.next()),
         "drop" => {
             let id: u32 = w.next().and_then(|v| v.parse().ok()).ok_or("drop <object id>")?;
             net::with_client(|c| c.remove_object(id)).ok_or("not connected")?;

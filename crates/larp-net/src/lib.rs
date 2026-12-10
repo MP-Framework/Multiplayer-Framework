@@ -22,7 +22,7 @@ pub mod tls;
 
 pub use client::{Client, Event, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, MAX_POSE, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, ObjectKind, PlayerInfo, PlayerState, World, flags};
+pub use proto::{Bundle, MAX_POSE, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, VehiclePaint, ObjectKind, PlayerInfo, PlayerState, World, flags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -748,6 +748,26 @@ mod tests {
         a.look_with_variants(Vec::new(), Some(LookVariants { model: v(32).model, pairs: Vec::new(), preset: Some(0) }));
         let read = wait_for(&later, |x| !x.look_variants.contains_key(&id));
         assert!(!read.look_variants.contains_key(&id));
+    }
+
+    #[test]
+    fn manual_vehicle_paint_relays_and_replays_to_late_joiner() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let a = join("Paint owner");
+        let b = join("Paint observer");
+        let owner = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        wait_for(&a, |v| v.players.len() == 1);
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45, [0.0; 3], 0.0);
+        let car = wait_for(&b, |v| !v.objects.is_empty()).objects.into_values().next().unwrap();
+        assert_eq!(car.owner, owner);
+        let paint = VehiclePaint { kit: 42, slots: [10, 11, 12, 13] };
+        a.vehicle_paint(car.id, car.paint_epoch.unwrap(), car.model, paint);
+        assert_eq!(wait_for(&b, |v| v.objects.get(&car.id).is_some_and(|o| o.paint == Some(paint)))
+            .objects[&car.id].paint, Some(paint));
+        let c = join("Late paint observer");
+        assert_eq!(wait_for(&c, |v| v.objects.get(&car.id).is_some_and(|o| o.paint == Some(paint)))
+            .objects[&car.id].paint, Some(paint));
     }
 
     #[test]

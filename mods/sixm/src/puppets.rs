@@ -1159,6 +1159,12 @@ pub(crate) fn plate_guids() -> Vec<(u32, Guid)> {
     p.by_player.iter().filter_map(|(&id, actor)| actor.ped.guid().map(|guid| (id, guid))).collect()
 }
 
+pub(super) fn player_car(id: u32) -> Option<Guid> {
+    let puppets = puppets();
+    let p = puppets.by_player.get(&id)?;
+    p.riding.or_else(|| p.vehicle.guid())
+}
+
 /// The vehicles of other players' puppets here.
 pub fn vehicles() -> Vec<Guid> {
     puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()

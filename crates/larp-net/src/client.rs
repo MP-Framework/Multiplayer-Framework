@@ -298,6 +298,11 @@ impl Client {
     }
 
     /// Asks for object `object` to be ours.
+    /// Send only after an object from the server advertised a paint epoch.
+    pub fn vehicle_paint(&self, object: u32, epoch: u64, model: u64, paint: crate::VehiclePaint) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::VehiclePaint { object, epoch, model, paint }));
+    }
+
     pub fn take(&self, object: u32) {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Take { object }));
     }

@@ -292,7 +292,7 @@ impl Hub {
             match self.nearest(at, id, zone).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = self.objects.get_mut(&oid).expect("object");
-                    o.owner = n;
+                    o.assign_owner(n);
                     handed.push(o.clone());
                     let kind = o.kind;
                     bump(&mut self.object_window.transferred, kind);
@@ -746,7 +746,7 @@ async fn keep(shared: Shared, log: Log) {
                         match near {
                             Some(n) => {
                                 let o = h.objects.get_mut(&id).expect("object");
-                                o.owner = n;
+                                o.assign_owner(n);
                                 moved.push(o.clone());
                             }
                             None => {
@@ -768,7 +768,7 @@ async fn keep(shared: Shared, log: Log) {
                 let near = h.nearest(at, o.owner, h.zone_of(o.owner)).filter(|n| h.peers[n].pos.is_some_and(|p| dist(p, at) <= HANDOVER_NEAR));
                 if let Some(n) = near {
                     let o = h.objects.get_mut(&id).expect("object");
-                    o.owner = n;
+                    o.assign_owner(n);
                     moved.push(o.clone());
                 }
             }
@@ -902,7 +902,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0 };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None };
             h.objects.insert(oid, object.clone());
             bump(&mut h.object_window.spawn_ok, kind);
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
@@ -920,7 +920,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, paint_epoch: None, paint: None };
             h.objects.insert(oid, object.clone());
             bump(&mut h.object_window.share_ok, kind);
             // Shared NPCs come and go by the dozen: not logged.
@@ -939,7 +939,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if near.is_some_and(|p| dist(p, o.pos) > TAKE_WITHIN) {
                 return (format!("#{id} asked for object {object} from too far"), None);
             }
-            o.owner = id;
+            o.assign_owner(id);
             // A driver's now: kept like any car.
             o.tag &= !PARKED_TAG;
             let updated = o.clone();
@@ -1096,6 +1096,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
+    let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let ended = loop {
         tokio::select! {
@@ -1185,6 +1186,17 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 let _ = tx.send(ServerMsg::Look { from: other, items: theirs.clone(), variants: variants.clone() });
                             }
                         }
+                    }
+                    ClientMsg::VehiclePaint { object, epoch, model, paint } => {
+                        if !vehicle_paint.take() { continue; }
+                        let mut h = hub(&shared);
+                        let Some(me) = h.peers.get(&id) else { continue };
+                        if me.conn.stable_id() != conn.stable_id() { continue; }
+                        let zone = me.zone;
+                        let Some(o) = h.objects.get_mut(&object) else { continue };
+                        if !o.cache_paint(id, epoch, model, paint) { continue; }
+                        let update = ServerMsg::Object { object: o.clone() };
+                        h.tell_zone(zone, 0, &update);
                     }
                     ClientMsg::Died { killer, weapon } => {
                         let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));
