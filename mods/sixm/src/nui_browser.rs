@@ -178,7 +178,7 @@ impl Browser {
             .into_iter()
             .map(|(k, v)| (k, STANDARD.encode(v)))
             .collect::<BTreeMap<_, _>>();
-        let mount = json!({"op":"mount","name":name,"hidden":name == crate::directory::OWNER,"gen":generation,"entry":entry,"files":files});
+        let mount = json!({"op":"mount","name":name,"hidden":matches!(name, crate::directory::OWNER | "sixm-system-console"),"gen":generation,"entry":entry,"files":files});
         if name == crate::directory::OWNER && self.comp.is_some() {
             self.comp_fallback = Some(mount);
             Ok(())

@@ -1,0 +1,21 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:dark;--ink:#f8eef2;--muted:#beaebe;--accent:#ffab94;--edge:#af819884;--head:#242131}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent;color:var(--ink);pointer-events:none}
+.console{width:100%;height:100%;display:flex;flex-direction:column;background:#15131feb;border-bottom:2px solid var(--edge);font:clamp(12px,4.9dvh,17px)/1.35 "Cascadia Mono",Consolas,monospace}
+header{display:flex;align-items:center;gap:10px;flex:none;min-height:22px;padding:3px clamp(10px,2vw,24px);background:var(--head);font:600 clamp(11px,3dvh,15px)/1.35 "Segoe UI Variable","Segoe UI",sans-serif;border-bottom:1px solid #f2b39c3c}
+.mark{color:var(--accent);font:700 1em Consolas,monospace}
+.scrolled{color:var(--accent);margin-left:10px;font-size:.85em}
+.keys{margin-left:auto;color:var(--muted);white-space:nowrap;font-size:.82em}
+kbd{font:inherit;color:var(--ink);margin-left:8px}
+.output{min-height:0;flex:1;overflow:hidden;padding:4px clamp(10px,2vw,24px);display:flex}
+.stack{margin-top:auto;min-width:0;width:100%}
+.row{white-space:pre-wrap;overflow-wrap:anywhere;min-height:1.35em}
+.prompt{display:flex;align-items:center;gap:9px;flex:none;min-height:23px;padding:3px clamp(10px,2vw,24px);background:#271f31;border-top:1px solid #c898b848;white-space:nowrap;overflow:hidden}
+.prompt>span:first-child{color:var(--accent);font-weight:800}
+#typed{white-space:pre;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.prompt i{width:.55em;height:1em;flex:none;background:#ffd5c7;animation:blink 1s step-end infinite}
+#hint{color:var(--muted);margin-left:auto;font-size:.82em}
+@keyframes blink{50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.prompt i{animation:none}}
+@media(max-width:550px){.keys{font-size:.72em}.keys kbd{margin-left:3px}#hint{display:none}}

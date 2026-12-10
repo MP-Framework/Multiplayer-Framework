@@ -172,6 +172,11 @@ fn asset(
     Response::builder().status(if data.is_some(){200}else{404}).header("content-type",mime(p)).header("content-security-policy",CSP).header("cache-control","no-store").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("permissions-policy","camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), usb=(), serial=()").body(Cow::Owned(data.cloned().unwrap_or_default())).unwrap()
 }
 type Emitter = SyncSender<Value>;
+// Native-owned passive F8 console. No server resource can claim this name.
+const CONSOLE_PANE: &str = "sixm-system-console";
+fn pane_height(game_height: i32, top_console: bool) -> i32 {
+    if top_console {(game_height / 4).max(1)} else {game_height.max(1)}
+}
 struct Page {
     view: WebView,
     container: Owned,
@@ -181,6 +186,7 @@ struct Page {
     cursor: bool,
     visible: bool,
     shown: bool,
+    top_console: bool,
     sz: (i32, i32),
 }
 fn harden(
@@ -345,6 +351,7 @@ fn make_page(
         cursor: false,
         visible: v["hidden"] != true,
         shown: false,
+        top_console: name == CONSOLE_PANE,
         sz: (-1, -1),
     })
 }
@@ -353,7 +360,7 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
     if unsafe { GetClientRect(game, &mut rect) } == 0 {
         return;
     }
-    let dims = (rect.right.max(1), rect.bottom.max(1));
+    let dims = (rect.right.max(1), pane_height(rect.bottom,p.top_console));
     if p.sz != dims {
         unsafe {
             SetWindowPos(
@@ -554,15 +561,16 @@ pub fn run() -> Result<(), String> {
                 _ => {}
             }
         }
-        let present = !suspended && unsafe { IsIconic(parent) == 0 };
+        let restored = unsafe { IsIconic(parent) == 0 };
+        let present = !suspended && restored;
         // Losing foreground disables browser input, but the pane remains
         // part of the game window and follows its z-order during Alt-Tab.
         let active = present && unsafe { GetForegroundWindow() == parent };
         if last.elapsed() >= Duration::from_millis(50) || update || previously_active != active {
             for (n, p) in &mut pages {
-                resize(p, parent, present && p.visible);
+                resize(p, parent, (present || (restored && p.top_console)) && p.visible);
                 if update || active != previously_active {
-                    apply_focus(p, parent, active && p.visible && *n == focus);
+                    apply_focus(p, parent, !p.top_console && active && p.visible && *n == focus);
                 }
             }
             let browser_focused = active && pages.get(&focus).is_some_and(|p| p.visible);

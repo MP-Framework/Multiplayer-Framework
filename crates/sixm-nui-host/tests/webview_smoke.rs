@@ -15,7 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::HWND, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+    Foundation::{HWND, RECT},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::*,
 };
 
 struct Fixture(HWND);
@@ -128,6 +130,7 @@ window.addEventListener('message', async ({data}) => {
     let mut ready = false;
     let mut echo = false;
     let mut chat_live = false;
+    let mut console_live = false;
     while Instant::now() < end {
         fixture.pump();
         while let Ok(event) = rx.try_recv() {
@@ -135,6 +138,41 @@ window.addEventListener('message', async ({data}) => {
                 event["op"], "error",
                 "WebView initialization failed: {event}"
             );
+            if console_live && event["name"] == "sixm-system-console" {
+                match (event["op"].as_str(), event["route"].as_str()) {
+                    (Some("ready"), _) => {
+                        for op in [
+                            json!({"op":"suspend","value":true}),
+                            json!({"op":"visibility","name":"sixm-system-console","value":true}),
+                            json!({"op":"msg","name":"sixm-system-console","data":{"type":"sixm-console-frame",
+                                "rows":[[{"text":"<b>literal console line</b>","tone":"warn"}]],"input":"help","scroll":0,"closeKey":"F8"}}),
+                        ] {
+                            wire::write_frame(&mut input, &op, wire::MAX_FRAME).unwrap();
+                        }
+                    }
+                    (Some("call"), Some("fixture-seen")) => {
+                        let mut client = RECT::default();
+                        assert_ne!(unsafe { GetClientRect(fixture.0, &mut client) }, 0);
+                        let expected_h = (client.bottom - client.top) / 4;
+                        let expected_w = client.right - client.left;
+                        assert_eq!(event["data"]["text"], "<b>literal console line</b>");
+                        assert_eq!(event["data"]["draft"], "help");
+                        assert!(
+                            (event["data"]["height"].as_f64().unwrap() - f64::from(expected_h))
+                                .abs()
+                                <= 3.0
+                        );
+                        assert!(
+                            (event["data"]["width"].as_f64().unwrap() - f64::from(expected_w))
+                                .abs()
+                                <= 3.0
+                        );
+                        return;
+                    }
+                    _ => panic!("unexpected console IPC event: {event}"),
+                }
+                continue;
+            }
             if chat_live && event["name"] == "chat" {
                 match (event["op"].as_str(), event["route"].as_str()) {
                     (Some("ready"), _) => {
@@ -143,13 +181,35 @@ window.addEventListener('message', async ({data}) => {
                                 "lines":[],"history":[],"commands":[]}),
                             json!({"type":"chat-test-key","key":"Enter"}),
                         ] {
-                            wire::write_frame(&mut input, &json!({"op":"msg","name":"chat","data":data}), wire::MAX_FRAME).unwrap();
+                            wire::write_frame(
+                                &mut input,
+                                &json!({"op":"msg","name":"chat","data":data}),
+                                wire::MAX_FRAME,
+                            )
+                            .unwrap();
                         }
                     }
                     (Some("call"), Some("server-chat")) => {
                         assert_eq!(event["data"]["action"], "send");
                         assert_eq!(event["data"]["text"], "typed draft");
-                        return;
+                        console_live = true;
+                        let html = include_str!("../../../mods/sixm/src/console_ui/index.html");
+                        let css = include_str!("../../../mods/sixm/src/console_ui/console.css");
+                        let script = concat!(
+                            include_str!("../../../mods/sixm/src/console_ui/console.js"),
+                            r#"
+window.addEventListener('message',({data})=>{
+    if(data?.type!=='sixm-console-frame')return;
+    setTimeout(()=>fetch('/fixture-seen',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({width:innerWidth*devicePixelRatio,height:innerHeight*devicePixelRatio,
+        text:document.querySelector('.row')?.textContent,draft:document.getElementById('typed')?.textContent})}),250);
+});
+"#
+                        );
+                        wire::write_frame(&mut input,&json!({
+                            "op":"mount","name":"sixm-system-console","gen":44,"entry":"index.html","hidden":true,
+                            "files":{"index.html":STANDARD.encode(html),"console.css":STANDARD.encode(css),"console.js":STANDARD.encode(script)}
+                        }),wire::MAX_FRAME).unwrap();
                     }
                     _ => panic!("unexpected chat IPC event: {event}"),
                 }
@@ -180,8 +240,11 @@ window.addEventListener('message', async ({data}) => {
                     assert!(ready && echo, "must finish handshake before echo");
                     assert_eq!(event["data"]["ok"], true);
                     chat_live = true;
-                    let html = include_str!("../../../apps/sixm-server/resources/chat/ui/index.html");
-                    let script = concat!(include_str!("../../../apps/sixm-server/resources/chat/ui/chat.js"), r#"
+                    let html =
+                        include_str!("../../../apps/sixm-server/resources/chat/ui/index.html");
+                    let script = concat!(
+                        include_str!("../../../apps/sixm-server/resources/chat/ui/chat.js"),
+                        r#"
 window.addEventListener('message', ({data}) => {
     if(data?.type === 'chat-test-key'){
         document.getElementById('line').dispatchEvent(new KeyboardEvent('keydown',{
@@ -189,9 +252,11 @@ window.addEventListener('message', ({data}) => {
         }));
     }
 });
-"#);
+"#
+                    );
                     let css = include_str!("../../../apps/sixm-server/resources/chat/ui/chat.css");
-                    let theme = include_str!("../../../apps/sixm-server/resources/chat/ui/menu.css");
+                    let theme =
+                        include_str!("../../../apps/sixm-server/resources/chat/ui/menu.css");
                     wire::write_frame(&mut input, &json!({
                         "op":"mount","hidden":true,"name":"chat","gen":43,"entry":"ui/index.html",
                         "files":{"ui/index.html":STANDARD.encode(html),"ui/chat.js":STANDARD.encode(script),
@@ -206,5 +271,7 @@ window.addEventListener('message', ({data}) => {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    panic!("Browser round trip timed out (ready={ready}, echo={echo}, chat_live={chat_live})");
+    panic!(
+        "Browser round trip timed out (ready={ready}, echo={echo}, chat_live={chat_live}, console_live={console_live})"
+    );
 }

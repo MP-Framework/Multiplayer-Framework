@@ -33,6 +33,7 @@ mod damage;
 mod directory;
 mod drive;
 mod console;
+mod console_ui;
 mod controller;
 mod focus_release;
 mod menu;

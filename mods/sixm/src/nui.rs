@@ -154,9 +154,9 @@ mod platform {
     ) -> Result<(), String> {
         with_state(|s| {
             s.drop_pane(resource);
-            let reserved = resource != crate::directory::OWNER
-                && !s.panes.contains_key(crate::directory::OWNER);
-            if s.panes.len() >= MAX_PANES - usize::from(reserved) {
+            let reserved = [crate::directory::OWNER, crate::console_ui::OWNER]
+                .into_iter().filter(|&owner| owner != resource && !s.panes.contains_key(owner)).count();
+            if s.panes.len() >= MAX_PANES - reserved {
                 return Err("SixM's NUI page limit was reached.".into());
             }
             if s.engine.is_none() {
@@ -229,6 +229,7 @@ mod platform {
     }
 
     pub fn focus(resource: &str, keyboard: bool, cursor: bool) -> Result<(), String> {
+        if resource == crate::console_ui::OWNER { return Err("The console uses native input.".into()); }
         with_state(|s| {
             if !s.panes.contains_key(resource) {
                 return Err("No browser page for this resource.".into());

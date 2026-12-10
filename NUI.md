@@ -183,3 +183,11 @@ SixM does not change the base game's driving or movement bindings. Standard
 text-entry keys, the left stick for menu navigation and Ctrl+Shift+F8 recovery
 remain available. Editable controls apply to SixM's supplied UI and server
 resources; third-party scripts can opt in via input.action_pressed(action).
+
+### F8 console
+
+F8 paints the regular SixM console across the top quarter of the game window.
+Input and command execution still run in the native console. Page Up and Page
+Down scroll back; Up and Down recall commands. Esc closes. Ctrl+Shift+F8 opens
+the native recovery panel without needing the browser. You can place
+no-nui-console.txt in SixM's data directory to always use the native panel.

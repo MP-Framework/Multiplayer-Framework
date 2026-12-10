@@ -451,7 +451,7 @@ impl Runtime {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
         let mut s = self.shared.borrow_mut();
-        if !name.eq_ignore_ascii_case(crate::directory::OWNER) {
+        if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
             crate::nui::unmount(name);
         }
         s.capture.remove(name);
@@ -475,7 +475,7 @@ impl Runtime {
                 console::line(&log_m, &l, Tone::Text);
             })?;
             self.api(m, &vm, &b)?;
-            if name.eq_ignore_ascii_case(crate::directory::OWNER) {
+            if name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER) {
                 return Err("Reserved SixM system UI resource name".into());
             }
             if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
@@ -534,7 +534,7 @@ impl Runtime {
                 self.running.insert(name, Running { vm, hash: b.hash });
             }
             Err(e) => {
-                if !name.eq_ignore_ascii_case(crate::directory::OWNER) {
+                if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
                     crate::nui::unmount(&name);
                 }
                 say(m, &format!("resource {name} not run: {e}"), Tone::Warn);
