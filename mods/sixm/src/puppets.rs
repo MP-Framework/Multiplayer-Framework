@@ -185,6 +185,7 @@ const SWING_WAIT: Duration = Duration::from_millis(600);
 /// The least time between two clears of a fight the game started itself.
 const FIGHT_CLEAR_EVERY: Duration = Duration::from_millis(500);
 const SPAWN_WAIT: Duration = Duration::from_secs(5);
+const PLAYER_SPAWN_PROOF: Duration = Duration::from_secs(14);
 /// How long a new puppet ped stands before its first task.
 const FRESH: Duration = Duration::from_millis(1000);
 const FIND_RADIUS: f32 = 4.0;
@@ -325,6 +326,7 @@ struct PlayerSpawnProof {
     next_probe: Option<Instant>,
     ambiguous: bool,
     retried_here: bool,
+    waiting_reported: bool,
 }
 
 impl PlayerSpawnProof {
@@ -354,13 +356,13 @@ impl PlayerSpawnProof {
     }
 }
 fn stationary_retry(age:Duration,retried:bool,ambiguous:bool)->bool {
-    !retried && !ambiguous && age>=SPAWN_WAIT*2
+    !retried && !ambiguous && age>=PLAYER_SPAWN_PROOF
 }
 /// An expected player replica must not be exported or retired as ambient
 /// traffic between asynchronous creation and its first successful bind probe.
 pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
     puppets().by_player.values().any(|p| matches!(p.ped,
-        Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=SPAWN_WAIT &&
+        Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=PLAYER_SPAWN_PROOF &&
         !p.player_spawn.before.contains(&g) && there.distance(at)<FIND_RADIUS))
 }
 #[cfg(test)]
@@ -368,15 +370,25 @@ mod player_spawn_recovery_tests {
     use super::*;
     #[test] fn stationary_retry_is_bounded_and_never_resolves_ambiguity_by_respawning(){
         assert!(!stationary_retry(SPAWN_WAIT,false,false));
-        assert!(stationary_retry(SPAWN_WAIT*2,false,false));
+        assert!(!stationary_retry(SPAWN_WAIT*2,false,false));
+        assert!(stationary_retry(PLAYER_SPAWN_PROOF,false,false));
+        assert_eq!(player_spawn_preset(Some(17), false), Some(17));
+        assert_eq!(player_spawn_preset(Some(17), true), None);
         assert!(!stationary_retry(SPAWN_WAIT*10,true,false));
         assert!(!stationary_retry(SPAWN_WAIT*10,false,true));
     }
 }
+fn player_spawn_preset(preset: Option<u32>, retry: bool) -> Option<u32> {
+    // Keep the exact actor model. If the inline outfit never became visible,
+    // don't repeat the same creation-only selector; ordinary gear applies later.
+    if retry { None } else { preset }
+}
 fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
-    all.by_player.values().chain(all.by_object.values()).any(|p|matches!(
-        p.ped, Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=SPAWN_WAIT && there.distance(at)<2.0*FIND_RADIUS))
+    let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
+        if m==model && since.elapsed()<=limit && there.distance(at)<2.0*FIND_RADIUS);
+    all.by_player.values().any(|p| near(p, PLAYER_SPAWN_PROOF))
+        || all.by_object.values().any(|p| near(p, SPAWN_WAIT))
 }
 #[derive(Debug)]
 struct Puppet {
@@ -1381,6 +1393,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 state.before=full.into_iter().collect();
                 state.next_probe=None;
                 state.ambiguous=false;
+                state.waiting_reported=false;
             }
             let before = if vehicle || proof.is_some() {None} else {closest(m, at)};
             if let Some(key)=key {
@@ -1419,7 +1432,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 world::request_vehicle(m, model, at, heading)
             } else {
                 let result=if let Some((state,preset))=proof.as_mut(){
-                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,*preset);
+                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retried_here));
                     if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
                     ok
                 }else{world::request_ped(m, model, at, heading)};
@@ -1439,19 +1452,28 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             }
             // Keep one bounded stationary recovery; every resubmission takes a
             // new complete baseline, so earlier, already-present actors are excluded.
-            if let Some((state,_))=proof.as_mut() && since.elapsed() > SPAWN_WAIT {
-                if !state.before.is_empty() {
-                    state.before.clear();
-                    crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
+            if let Some((state,_))=proof.as_mut() {
+                let age = since.elapsed();
+                if age >= SPAWN_WAIT && !state.waiting_reported {
+                    state.waiting_reported = true;
+                    crate::stats::event(format!("ev=player_spawn phase=awaiting_confirmation model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
                 }
-                if asked_at.distance(at)>2.0*FIND_RADIUS {
-                    state.retried_here=false;
-                    *slot=Slot::None;
-                } else if stationary_retry(since.elapsed(),state.retried_here,state.ambiguous) {
-                    state.retried_here=true;
-                    *slot=Slot::None;
+                // Keep the original baseline and continue probing after the
+                // first warning; clearing it made late arrivals unbindable.
+                if age >= PLAYER_SPAWN_PROOF {
+                    if !state.before.is_empty() {
+                        state.before.clear();
+                        crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
+                    }
+                    if asked_at.distance(at)>2.0*FIND_RADIUS {
+                        state.retried_here=false;
+                        *slot=Slot::None;
+                    } else if stationary_retry(age,state.retried_here,state.ambiguous) {
+                        state.retried_here=true;
+                        *slot=Slot::None;
+                    }
+                    return;
                 }
-                return;
             }
             let player = game::player_ped(m);
             let candidate=if let Some(key)=key {
