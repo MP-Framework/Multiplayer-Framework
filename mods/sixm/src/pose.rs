@@ -612,6 +612,7 @@ fn send_npcs(m: &Mod, client: &Client, view: &View) {
 
 /// Every tick while connected: our pose out, others' onto their puppets.
 pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
+    crate::anim::tidy(m);
     if OFF.load(Ordering::Acquire) {
         return;
     }
@@ -626,7 +627,12 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         {
             let motion = s.rigs.entry(print).or_default();
             motion.observe(locals, &reach);
-            let packet = encode(model, print, motion, larp_net::MAX_POSE);
+            // The clips we run go after the bones (crate::anim).
+            let clips = crate::anim::own(me);
+            let mut packet = encode(model, print, motion, larp_net::MAX_POSE - (16 * crate::anim::MOST + 3));
+            if !clips.is_empty() {
+                packet.extend(crate::anim::encode(&clips));
+            }
             s.bytes = Some(packet.len());
             s.last = Some(Instant::now());
             s.seq = crate::net::rising_seq(s.seq);
@@ -651,6 +657,15 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let Some(skeleton) = pool::with_skeleton(ped, |s| s) else { continue };
         let now = Instant::now();
         let Some((model, shared, print, body)) = unwire(bytes) else { continue };
+        // Clips after the bones (a sender since build 158): the puppet plays
+        // them at the sender's time.
+        let (body, clips) = match crate::anim::decode(body) {
+            Some((bones, clips)) if unpack(bones, shared).is_some() => (bones, clips),
+            _ => (body, Vec::new()),
+        };
+        if !npc {
+            crate::anim::drive(m, id, ped, &clips, *at);
+        }
         let rig = (model, shared, print);
         if !same_rig(m, ped, model, shared, print) { continue }
         let before = old.get(&skeleton).filter(|b| b.player == id && b.npc == npc && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
@@ -724,7 +739,7 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
                     if ped.is_none() { "no puppet".into() }
                     else if their_model != Some(model) { format!("model {model:x} but puppet is {their_model:x?}") }
                     else if mine != Some((shared, print)) { format!("rig {shared}/{print:08x} but puppet is {mine:?}") }
-                    else if unpack(body, shared).is_none() { "bones unreadable".into() }
+                    else if unpack(body, shared).is_none() && crate::anim::decode(body).is_none_or(|(bones, _)| unpack(bones, shared).is_none()) { "bones unreadable".into() }
                     else { "fits".into() }
                 }
             };

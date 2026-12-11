@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod, Vector3, game};
 
+mod anim;
 mod browse;
 mod combat;
 mod crash;
@@ -228,6 +229,7 @@ fn main(m: Mod) {
     m.on_unload(update::stop);
     m.on_unload(titlecrash::stop);
     m.on_unload(pose::unhook);
+    m.on_unload(anim::unhook);
     let replier = m.clone();
     m.on_command("sixm", move |line| {
         let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
@@ -504,6 +506,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(format!("flight log {}", if on { "on" } else { "off" }))
         }
         "boats" => Ok(flight::boats(m)),
+        "clips" => Ok(match w.next() {
+            Some("off") => anim::set_on(false),
+            Some("on") => anim::set_on(true),
+            _ => anim::report(),
+        }),
         "poses" => Ok(match w.next() {
             Some("off") => pose::set_on(false),
             Some("on") => pose::set_on(true),

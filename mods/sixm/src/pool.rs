@@ -222,3 +222,46 @@ fn all(which: usize, strict: bool) -> Option<Vec<Guid>> {
     }
     (!strict || complete).then_some(found)
 }
+
+/// Runs `f` on `ped`'s pool item (its entity), under the lock natives take.
+pub fn with_item<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
+    let base = title()?;
+    // SAFETY: as `with_skeleton`: this build's functions, the pool walked
+    // under the lock natives take, and bounded.
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        lock(base + NATIVE_LOCK);
+        let mut found = None;
+        let pool = *((base + POOLS + PEDS * 8) as *const usize);
+        if pool != 0 {
+            let items = *(pool as *const usize);
+            let size = *((pool + 8) as *const u32) as usize;
+            let capacity = (*((pool + 12) as *const u32) as usize).min(MOST);
+            let flags = *((pool + 40) as *const *const u32);
+            let mask = *((pool + 48) as *const u32);
+            for i in 0..capacity {
+                if *flags.add(i) & mask != mask {
+                    continue;
+                }
+                let mut guid = [0u64; 2];
+                guid_of(items + i * size, guid.as_mut_ptr(), 2);
+                if guid[0] == ped.low && guid[1] == ped.high {
+                    found = Some(items + i * size);
+                    break;
+                }
+            }
+        }
+        let out = found.map(f);
+        unlock(base + NATIVE_LOCK);
+        out
+    }
+}
+
+/// Whether `n` bytes at `at` can be read (committed, not guarded).
+pub fn readable(at: usize, n: usize) -> bool {
+    at > 0x1_0000
+        && at < 0x7FFF_FFFF_0000
+        && query(at).is_some_and(|r| r.state == 0x1000 && r.protect & 0x101 == 0 && r.protect & 0x66 != 0 && at + n <= r.base + r.size)
+}
