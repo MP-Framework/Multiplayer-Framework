@@ -1,0 +1,10 @@
+description = "Optional proximity voice: whisper, normal, and shout"
+version = "1.0"
+autostart = true
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
+
+[voice]
+whisper_m = 8.0
+normal_m = 30.0
+shout_m = 60.0

@@ -120,6 +120,12 @@ fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 
 /// A network event for the resources (from `net`'s tick, which holds the
 /// connection's lock: they run at [`tick`]).
+static VOICE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn voice_running() -> bool {
+    VOICE_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn queue(e: &Event) {
     if matches!(
         e,
@@ -465,6 +471,9 @@ impl Runtime {
 
     fn stop(&mut self, m: &Mod, name: &str) {
         let Some(r) = self.running.remove(name) else { return };
+        if name == larp_net::server::VOICE_RESOURCE {
+            VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+        }
         for e in r.vm.fire("resource_stopping", &[]) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
@@ -553,7 +562,9 @@ impl Runtime {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
                 }
                 say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
+                let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
+                if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
             }
             Err(e) => {
                 if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
@@ -687,6 +698,14 @@ impl Runtime {
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
         let name = b.name.clone();
+        #[cfg(windows)]
+        if name == larp_net::server::VOICE_RESOURCE {
+            let settings = m.clone();
+            vm.function("voice", "settings", move |_, ()| {
+                crate::menu::open_rebinds(&settings, false);
+                Ok(())
+            })?;
+        }
         if name == crate::playerblips::RESOURCE {
             let shared = self.shared.clone();
             let supported = crate::playerblips::supported(m);

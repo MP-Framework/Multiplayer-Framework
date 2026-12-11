@@ -16,6 +16,9 @@ pub const TEMPLATE: &str = include_str!("../server.toml");
 
 /// The resources every server starts with (`init` writes them).
 const DEFAULT_RESOURCES: &[(&str, &str)] = &[
+    ("voice/resource.toml", include_str!("../resources/voice/resource.toml")),
+    ("voice/server.luau", include_str!("../resources/voice/server.luau")),
+    ("voice/client.luau", include_str!("../resources/voice/client.luau")),
     ("car/resource.toml", include_str!("../resources/car/resource.toml")),
     ("car/server.luau", include_str!("../resources/car/server.luau")),
     ("chat/resource.toml", include_str!("../resources/chat/resource.toml")),
@@ -240,6 +243,7 @@ mod tests {
         let did = init(&dir).unwrap();
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
+        assert!(dir.join("resources/voice/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");

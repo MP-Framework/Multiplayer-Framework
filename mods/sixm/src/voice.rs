@@ -64,10 +64,12 @@ fn decode(v: &serde_json::Value) -> Option<Preferences> {
 }
 
 pub fn settings_model() -> serde_json::Value {
+    if !crate::resources::voice_running() { return serde_json::Value::Null; }
     serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default())})
 }
 
 pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
+    if !crate::resources::voice_running() { return Err("This server isn't running the voice resource.".into()); }
     let p = decode(body).ok_or("Invalid or out-of-range voice settings.")?;
     save_preferences(&m.data_dir(), p).map_err(|err|format!("Could not save voice settings: {err}"))?;
     apply(p);
@@ -456,7 +458,7 @@ pub fn tick(m: &Mod, client: Option<&Client>) {
 }
 
 fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCounts>) -> u8 {
-    let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined()) else {
+    let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined() && crate::resources::voice_running()) else {
         if let Some(c) = client { drop(c.take_voice()); }
         stop();
         return 0;

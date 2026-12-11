@@ -173,12 +173,30 @@ struct Peer {
     zone: u32,
     /// Voice frames taken from them in the second that began then.
     voice_sent: Option<(Instant, u32)>,
+    voice_mode: u8,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
 }
 
 /// How far (m) a voice carries.
 pub const VOICE_RANGE: f32 = 30.0;
+pub const VOICE_RESOURCE: &str = "voice";
+
+/// Policy installed by the optional server resource. No policy means no relay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoicePolicy { ranges: [f32; 3] }
+
+impl VoicePolicy {
+    pub fn new(whisper: f32, normal: f32, shout: f32) -> Option<Self> {
+        let ranges = [whisper, normal, shout];
+        (ranges.into_iter().all(|d| (1.0..=120.0).contains(&d))
+            && whisper <= normal && normal <= shout).then_some(Self { ranges })
+    }
+
+    fn range(self, mode: u8) -> Option<f32> {
+        self.ranges.get(usize::from(mode)).copied()
+    }
+}
 /// The most voice frames a player may send in a second (20 ms each is 50).
 const VOICE_PER_SECOND: u32 = 60;
 /// The most talkers a player is sent at once: the nearest.
@@ -258,6 +276,7 @@ struct Hub {
     character_names: Option<Claims>,
     /// The resources players run: their client bundles, by name.
     resources: BTreeMap<String, Bundle>,
+    voice_policy: Option<VoicePolicy>,
     scripts: Option<Arc<dyn Scripts>>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
@@ -397,6 +416,7 @@ impl Hub {
     /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
     /// None for one who sends too fast or has not said where they are.
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<quinn::Connection> {
+        let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
         let (since, count) = match talker.voice_sent {
             Some((since, count)) if now.duration_since(since).as_secs() < 1 => (since, count + 1),
@@ -404,13 +424,14 @@ impl Hub {
         };
         talker.voice_sent = Some((since, count));
         let (Some(at), zone) = (talker.pos, talker.zone) else { return Vec::new() };
+        let Some(range) = policy.range(talker.voice_mode) else { return Vec::new() };
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
             let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
-            if *other == id || p.zone != zone || far > VOICE_RANGE {
+            if *other == id || p.zone != zone || !far.is_finite() || far > range {
                 continue;
             }
             let heard = &mut p.voice_heard;
@@ -593,6 +614,25 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// Change voice policy and reset session modes on resource start/stop.
+    pub fn set_voice_policy(&self, policy: Option<VoicePolicy>) {
+        let mut h = hub(&self.hub);
+        h.voice_policy = policy;
+        for peer in h.peers.values_mut() {
+            peer.voice_mode = 1;
+            peer.voice_sent = None;
+            peer.voice_heard.clear();
+        }
+    }
+
+    /// Players may select a mode, never supply their own distance.
+    pub fn set_voice_mode(&self, id: u32, mode: u8) -> Option<f32> {
+        let mut h = hub(&self.hub);
+        let range = h.voice_policy?.range(mode)?;
+        h.peers.get_mut(&id)?.voice_mode = mode;
+        Some(range)
+    }
+
     /// Sends event `name` to the client scripts of `to`.
     pub fn emit(&self, to: Target, name: &str, args: Vec<serde_json::Value>) {
         let msg = ServerMsg::Event { name: name.to_owned(), args };
@@ -717,6 +757,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
+        voice_policy: None,
         scripts: None,
     }));
     let log: Log = Arc::new(log);
@@ -1185,7 +1226,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))

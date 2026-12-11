@@ -1,0 +1,27 @@
+# SixM Voice
+
+A native SixM port of pma-voice's optional-resource model, not a drop-in
+FiveM script or a TeamSpeak plugin. No extra client install or voice port.
+
+- On a new server, init installs voice alongside the other default resources.
+- On an existing server, upgrade the server executable and copy this folder
+  to the server's configured resources directory. Do not overwrite a custom policy.
+- In the server console: start voice, stop voice, or restart voice.
+- Set autostart = false in resource.toml to leave voice off at boot.
+- Players hold N to talk, use /voice for settings and
+  /voicerange whisper, /voicerange normal, or /voicerange shout.
+- The default ranges are 8, 30 and 60 metres. Edit the [voice] table and
+  restart the resource to configure them. Each new session starts in normal mode.
+
+The server owns range, same-zone routing, rate limits, and switching the
+relay on and off. SixM's native backend owns capture, playback, and player
+preferences; Luau has no raw audio access and no way to re-enable a muted
+microphone. Nothing records audio. Clients older than 129 that already
+support SixM voice keep normal push-to-talk on upgraded servers. Build 129+
+does not open audio on a server that does not advertise this resource.
+
+This first port implements proximity modes; it does not yet implement
+pma-voice's radio channels, calls, or FiveM scripting API. The voice wire
+format is unchanged during migration.
+
+Reference: https://github.com/AvarianKnight/pma-voice

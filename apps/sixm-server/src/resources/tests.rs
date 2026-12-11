@@ -121,6 +121,47 @@ fn the_chat_resource_routes_lines() {
     drop((a, b, server));
 }
 
+#[test]
+fn voice_resource_controls_range_and_live_start_stop() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
+    let server = rt.block_on(start(opts, |_| {})).unwrap();
+    let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
+    assert!(host.console("resources").contains("voice 1.0: running, sent to players"));
+    let join = |name, x| {
+        let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
+        let events = wait(&c, 350);
+        assert!(events.iter().any(|e|matches!(e, Event::Resources(r) if r.iter().any(|r|r.name=="voice"))));
+        c.send_state(PlayerState { seq:1, pos:[x,0.0,0.0], ..PlayerState::default() });
+        c
+    };
+    let (a, b) = (join("voice talker", 0.0), join("voice listener", 10.0));
+    let _ = wait(&b, 350);
+    a.command("voicerange whisper");
+    let notices = wait(&a, 350);
+    assert!(notices.iter().any(|e|matches!(e, Event::Notice(t) if t.contains("whisper (8 m)"))));
+    a.send_voice(1, vec![0x61, 128]);
+    let _ = wait(&b, 250);
+    assert!(b.take_voice().is_empty());
+    a.command("voicerange shout");
+    let notices = wait(&a, 350);
+    assert!(notices.iter().any(|e|matches!(e, Event::Notice(t) if t.contains("shout (60 m)"))));
+    a.send_voice(2, vec![0x61, 128]);
+    let _ = wait(&b, 350);
+    assert_eq!(b.take_voice().len(), 1);
+    assert!(host.console("stop voice").contains("stopped"));
+    a.send_voice(3, vec![0x61, 128]);
+    let events = wait(&b, 350);
+    assert!(events.contains(&Event::Stopped("voice".into())));
+    assert!(b.take_voice().is_empty());
+    assert!(host.console("start voice").contains("started"));
+    let events = wait(&b, 350);
+    assert!(events.iter().any(|e|matches!(e, Event::Started(r) if r.name=="voice")));
+    a.send_voice(4, vec![0x61, 128]);
+    let _ = wait(&b, 350);
+    assert_eq!(b.take_voice().len(), 1);
+}
+
 /// The client script with the game's functions stood in for: what it drew
 /// and sent.
 #[derive(Default)]

@@ -46,7 +46,7 @@ use std::sync::{Arc, RwLock};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use larp_net::server::{Handle, Scripts, Target};
+use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy};
 use larp_net::{Bundle, Impact, PlayerInfo};
 use mlua::{Lua, Value, Variadic};
 use serde::Deserialize;
@@ -69,6 +69,26 @@ struct Manifest {
     ui_page: Option<String>,
     #[serde(default = "yes")]
     autostart: bool,
+    #[serde(default)]
+    voice: Option<VoiceManifest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VoiceManifest { whisper_m: f32, normal_m: f32, shout_m: f32 }
+
+impl Manifest {
+    fn voice_policy(&self, name: &str) -> Result<Option<VoicePolicy>, String> {
+        match (name == VOICE_RESOURCE, &self.voice) {
+            (true, Some(v)) if !self.client_scripts.is_empty() => {
+                VoicePolicy::new(v.whisper_m, v.normal_m, v.shout_m).map(Some)
+                    .ok_or_else(|| "voice distances must be ordered and between 1 and 120 m".into())
+            }
+            (true, _) => Err("voice needs a [voice] policy and a client script".into()),
+            (false, Some(_)) => Err("[voice] is reserved for the voice resource".into()),
+            (false, None) => Ok(None),
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -482,6 +502,7 @@ impl Host {
     fn stop(&mut self, name: &str) -> String {
         match self.running.remove(name) {
             Some(r) => {
+                if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
                 r.vm.fire("resource_stopping", &[]);
                 if r.has_client {
                     self.handle.stop_resource(name);
@@ -502,6 +523,7 @@ impl Host {
         let loaded = (|| -> Result<Running, String> {
             let text = std::fs::read_to_string(dir.join("resource.toml")).map_err(|e| format!("resource.toml: {e}"))?;
             let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("resource.toml: {e}"))?;
+            let voice = manifest.voice_policy(name)?;
             // The client's files, checked before anything runs.
             let bundle = client_bundle(name, &dir, &manifest)?;
             let log = self.log.clone();
@@ -512,6 +534,7 @@ impl Host {
                 vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
             }
             let has_client = manifest.ui_page.is_some() || !manifest.client_scripts.is_empty();
+            if name == VOICE_RESOURCE { self.handle.set_voice_policy(voice); }
             if has_client {
                 self.handle.start_resource(bundle);
             }
@@ -559,6 +582,12 @@ impl Host {
 
     /// The server's functions for a resource's scripts.
     fn api(&self, vm: &Vm) -> Result<(), String> {
+        if vm.name() == VOICE_RESOURCE {
+            let h = self.handle.clone();
+            vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
+                Ok(h.set_voice_mode(id, mode))
+            })?;
+        }
         let h = self.handle.clone();
         vm.function("net", "emit", move |lua, (target, name, args): (i64, String, Variadic<Value>)| {
             let to = if target < 0 { Target::All } else { Target::Player(target as u32) };

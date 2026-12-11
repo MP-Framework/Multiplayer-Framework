@@ -401,7 +401,8 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "join" => browse::join(m, &w.collect::<Vec<_>>()),
         "disconnect" => Ok(if net::disconnect_and_clear(m) { "disconnected".into() } else { "was not connected".into() }),
         "players" => Ok(net::players()),
-        "voice" => voice::command(m, w.next(), w.next()),
+        "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),
+        "voice" => Err("This server isn't running the voice resource.".into()),
         "tp" => tp::go(m, &w.collect::<Vec<_>>().join(" ")),
         "puppets" => match w.next() {
             Some("on") => {

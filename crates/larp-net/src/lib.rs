@@ -200,6 +200,17 @@ mod tests {
         let (a, near, far) = (join("a", 0.0), join("near", 10.0), join("far", 100.0));
         // Their places reach the server.
         wait_for(&a, |v| v.states.len() == 2);
+        let handle = server.handle();
+        a.send_voice(900, vec![1, 2, 3]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(near.take_voice().is_empty(), "relay defaults off");
+        assert!(server::VoicePolicy::new(30.0, 8.0, 60.0).is_none());
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 0), Some(8.0));
+        a.send_voice(901, vec![1, 2, 3]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(near.take_voice().is_empty(), "10 m peer outside whisper range");
+        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 1), Some(30.0));
         a.send_voice(1, vec![1, 2, 3]);
         let heard = wait_for(&near, |v| !v.voice.is_empty());
         assert_eq!(heard.voice.len(), 1);
@@ -213,6 +224,11 @@ mod tests {
         let got = near.take_voice().len();
         assert!(got > 0 && got <= 120, "{got} of a flood got through");
         assert!(far.take_voice().is_empty() && a.take_voice().is_empty());
+        handle.set_voice_policy(None);
+        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 2), None);
+        a.send_voice(902, vec![1, 2, 3]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(near.take_voice().is_empty(), "stop silences connected clients");
         drop(server);
     }
 
