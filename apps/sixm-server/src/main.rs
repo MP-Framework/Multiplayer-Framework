@@ -21,7 +21,7 @@
 //! `--minute-ms` real ms a game minute; 0 stops it), `--weather <name|hex>`
 //! (a weather type, hashed as the game hashes names) and `--no-ambient` (no
 //! game people or traffic). Lines typed into a running server change it:
-//! `time HH:MM`, `weather <name|hex|none>`, `ambient on|off`, `players`,
+//! `time HH:MM`, `weather [cycle|<name|hex>|none]`, `ambient on|off`, `players`,
 //! `objects`, `remove <object id>`, `world`.
 //!
 //! Resources make the server's game (chat and the rest): folders in
@@ -60,6 +60,7 @@ use std::time::{Duration, Instant};
 mod config;
 mod links;
 mod resources;
+mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use larp_net::server::{ServerOptions, start};
@@ -82,7 +83,7 @@ struct Args {
     /// Real milliseconds a game minute (0: the clock stands still).
     #[arg(long, default_value_t = 2000)]
     minute_ms: u32,
-    /// The weather: a weather type's name (hashed as the game does) or hash (hex); none leaves each game's own.
+    /// The weather: `cycle` (the default: one changing weather for everyone, see `weather.rs`), a weather type's name (hashed as the game does) or hash (hex), or `none` (each game's own).
     #[arg(long)]
     weather: Option<String>,
     /// No game people or traffic.
@@ -264,11 +265,14 @@ fn main() {
             if let Err(e) = set_time(&mut world, &args.time) {
                 return eprintln!("--time: {e}");
             }
-            if let Some(w) = &args.weather {
-                match weather_hash(w) {
+            // One weather for everyone: the cycle unless one is named
+            // (`none`: each game's own).
+            match args.weather.as_deref().map(str::trim) {
+                None | Some("cycle") => world.weather = joaat(weather::start()),
+                Some(w) => match weather_hash(w) {
                     Ok(h) => world.weather = h,
                     Err(e) => return eprintln!("--weather: {e}"),
-                }
+                },
             }
             let listed = match &args.list {
                 None => None,
@@ -416,8 +420,16 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             let w = server.set_world(|w| bad = set_time(w, rest).err());
             bad.unwrap_or_else(|| show(&w))
         }
+        "weather" if rest.is_empty() => weather::report(),
+        "weather" if rest == "cycle" => {
+            let h = joaat(weather::start());
+            format!("{}; {}", show(&server.set_world(|w| w.weather = h)), weather::report())
+        }
         "weather" => match weather_hash(rest) {
-            Ok(h) => show(&server.set_world(|w| w.weather = h)),
+            Ok(h) => {
+                weather::stop();
+                show(&server.set_world(|w| w.weather = h))
+            }
             Err(e) => e,
         },
         "ambient" => match rest {
@@ -555,6 +567,7 @@ fn serve(
         });
         let mut listed = listed;
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
+        let mut weather_beat = tokio::time::interval(Duration::from_secs(15));
         let mut console = true;
         // Typed lines, read on a thread of their own (stdin blocks).
         let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -568,6 +581,12 @@ fn serve(
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
+                _ = weather_beat.tick() => {
+                    if let Some(name) = weather::due() {
+                        let w = server.set_world(|w| w.weather = joaat(name));
+                        println!("{} weather now {name}: {}", stamp(), show(&w));
+                    }
+                }
                 _ = beats.tick(), if !listed.is_empty() => {
                     for (site, to, last, mode) in &mut listed {
                         let mut listing = to.listing.clone();
@@ -863,8 +882,15 @@ fn bot(
     let mut car: Option<(u32, PlayerState)> = None;
     let mut car_asked = false;
     let mut last_said = Instant::now();
+    let mut player_pose_seen: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut player_pose_updates = 0u32;
     loop {
         let v = client.view();
+        for (&id, &(seq, _, _)) in &v.poses {
+            if player_pose_seen.insert(id, seq) != Some(seq) {
+                player_pose_updates += 1;
+            }
+        }
         pose_seen.retain(|id, _| v.object_poses.contains_key(id));
         for (&id, &(_, _, at)) in &v.object_poses {
             if pose_seen.insert(id, at) != Some(at) {
@@ -873,7 +899,8 @@ fn bot(
             }
         }
         if pose_logged.elapsed() >= Duration::from_secs(10) {
-            println!("object poses heard: {pose_updates} (from {} objects)", pose_objects.len());
+            println!("object poses heard: {pose_updates} (from {} objects); player poses heard: {player_pose_updates}", pose_objects.len());
+            player_pose_updates = 0;
             pose_logged = Instant::now();
             pose_updates = 0;
             pose_objects.clear();

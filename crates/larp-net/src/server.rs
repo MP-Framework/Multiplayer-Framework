@@ -87,6 +87,23 @@ pub trait Scripts: Send + Sync {
 pub const IMPACT_WAIT: Duration = Duration::from_millis(25);
 /// A player gets the states of entities this near (m) them, and of no others.
 pub const RELEVANT: f32 = 400.0;
+/// A body pose goes to everyone within this (m) each time, to those within
+/// [`POSE_FAR`] one time in [`POSE_FAR_EVERY`], and further not at all: a
+/// pose is ~1 KB at ~22 Hz, and ten players together cost the server ~2 MB/s
+/// sent to all. Far off the puppet's own animation does as well.
+pub const POSE_NEAR: f32 = 40.0;
+pub const POSE_FAR: f32 = 150.0;
+pub const POSE_FAR_EVERY: u32 = 3;
+
+/// Whether the `count`th pose from someone goes to a player `d` m away
+/// (`None`: we don't know where they are yet).
+fn pose_due(d: Option<f32>, count: u32) -> bool {
+    match d {
+        Some(d) if d <= POSE_NEAR => true,
+        Some(d) if d > POSE_FAR => false,
+        _ => count % POSE_FAR_EVERY == 0,
+    }
+}
 /// Players farther than that get a player's state this often all the same,
 /// so their games know where everyone is (`/tp`).
 pub const FAR_EVERY: Duration = Duration::from_secs(1);
@@ -182,6 +199,8 @@ struct Peer {
     voice_wideband: bool,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
+    /// Body poses passed on from this player (for [`pose_due`]).
+    poses_sent: u32,
 }
 
 /// How far (m) a voice carries.
@@ -433,6 +452,18 @@ impl Hub {
 
     /// The connections of the players other than `but` in its zone and within
     /// [`RELEVANT`] of `at` (and of those whose place isn't known yet).
+    /// Who gets the `count`th body pose of something at `at` (a player or a
+    /// ped `but` runs): see [`pose_due`].
+    fn pose_audience(&self, at: Option<[f32; 3]>, but: u32, count: u32) -> Vec<quinn::Connection> {
+        let zone = self.zone_of(but);
+        self.peers
+            .iter()
+            .filter(|(id, peer)| **id != but && peer.zone == zone
+                && pose_due(at.zip(peer.pos).map(|(a, q)| dist(a, q)), count))
+            .map(|(_, p)| p.conn.clone())
+            .collect()
+    }
+
     fn near(&self, at: [f32; 3], but: u32) -> Vec<quinn::Connection> {
         self.near_for(at, but, false, None)
     }
@@ -1312,7 +1343,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), poses_sent: 0 });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1524,11 +1555,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
                         let out = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
-                        // To those who hear this player's state.
+                        // By distance (`pose_audience`). This used `hearing`, which
+                        // also spent the state's once-a-second far send.
                         let others: Vec<quinn::Connection> = {
                             let mut h = hub(&shared);
-                            let at = h.peers.get(&id).and_then(|p| p.pos);
-                            at.map(|at| h.hearing(at, id)).unwrap_or_default()
+                            let Some(peer) = h.peers.get_mut(&id) else { continue };
+                            peer.poses_sent = peer.poses_sent.wrapping_add(1);
+                            let (at, count) = (peer.pos, peer.poses_sent);
+                            if at.is_none() { continue }
+                            h.pose_audience(at, id, count)
                         };
                         for c in others {
                             let _ = c.send_datagram(out.clone());
@@ -1536,7 +1571,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                 }
                 Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
-                    if let Some((oid, _, _)) = crate::proto::decode_object_pose(&bytes) {
+                    if let Some((oid, seq, _)) = crate::proto::decode_object_pose(&bytes) {
                         let others = {
                             let h = hub(&shared);
                             if !h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id()) {
@@ -1545,7 +1580,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let Some(o) = h.objects.get(&oid).filter(|o| o.kind == ObjectKind::Ped && o.owner == id)
                                 else { continue };
                             // A far ped's body pose isn't worth sending.
-                            h.near(o.pos, id)
+                            // (Its seq counts up in 10 ms steps: a third of them.)
+                            h.pose_audience(Some(o.pos), id, seq as u32)
                         };
                         for c in others {
                             let _ = c.send_datagram(bytes.clone());
@@ -1769,5 +1805,20 @@ mod object_window_tests {
         bump(&mut pair, ObjectKind::Ped);
         bump(&mut pair, ObjectKind::Vehicle);
         assert_eq!(pair, [u64::MAX, 1]);
+    }
+}
+
+#[cfg(test)]
+mod pose_audience_tests {
+    use super::*;
+
+    #[test]
+    fn near_get_every_pose_middle_a_third_far_none() {
+        let got = |d: Option<f32>| (0..30).filter(|&c| pose_due(d, c)).count();
+        assert_eq!(got(Some(5.0)), 30);
+        assert_eq!(got(Some(POSE_NEAR)), 30);
+        assert_eq!(got(Some(100.0)), 10);
+        assert_eq!(got(None), 10);
+        assert_eq!(got(Some(POSE_FAR + 1.0)), 0);
     }
 }
