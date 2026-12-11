@@ -2418,6 +2418,16 @@ fn cabin_target_bias(desired:(f32,f32), gap:f32) -> (f32,f32) {
     let scale=(cap/desired.0.hypot(desired.1).max(0.001)).min(1.0);
     (desired.0*scale,desired.1*scale)
 }
+/// Only a shared, real passenger cabin may be released from a local physics latch.
+fn cabin_release_allowed(shared:bool, seat:Option<i8>, retired_or_travelling:bool, braking:Option<bool>) -> bool {
+    shared && seat.is_some_and(|s|s>=0) && !retired_or_travelling && braking == Some(false)
+}
+// Flag bits: frozen, static, halted. Unknown query results are not proof of a latch.
+fn cabin_latches(f:Option<bool>, s:Option<bool>, h:Option<bool>) -> (u8,u8) {
+    let vals=[f,s,h]; let mut known=0; let mut active=0;
+    for (bit,val) in vals.into_iter().enumerate() { if let Some(on)=val {known |= 1<<bit; if on {active |= 1<<bit;}} }
+    (known,active)
+}
 fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f32 {
     // Match a rising/falling trajectory early, not the height of a different road or deck.
     if flat_gap > 8.0 || dz.abs() > 2.5 || owner.abs() < 0.4 || dz * owner <= 0.0 { return local; }
@@ -2584,8 +2594,27 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.cabin_probe = Some((veh, now));
         let stalled = grounded && measured.is_some_and(|r| r.x.hypot(r.y)<1.0) && travel.is_some_and(|r| r.x.hypot(r.y)<1.0)
             && m.call(larp_mod_api::natives::IS_ENTITY_IN_AIR, &larp_mod_api::Args::new().guid(veh)).is_some_and(|r| !r.bool());
-        let woke = stalled && m.call(larp_mod_api::natives::ACTIVATE_PHYSICS, &larp_mod_api::Args::new().guid(veh)).is_some();
-        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke)));
+        use larp_mod_api::{Args, natives as n};
+        let mut latch=(0u8,0u8); let mut released=0u8;
+        if stalled {
+            let args=Args::new().guid(veh);
+            let get=|native|m.call(native,&args).map(|r|r.bool());
+            latch=cabin_latches(get(n::_IS_ENTITY_FROZEN),get(n::IS_ENTITY_STATIC),get(n::_IS_VEHICLE_BROUGHT_TO_HALT));
+            let braking=crate::drive::unpack(s).map(|(_,b)|b);
+            let seat=game::player_ped(m).and_then(|me|world::seat_of(m,me,veh));
+            if cabin_release_allowed(source=="shared" && car_id!=0,seat,retired(veh)||crate::tp::busy(),braking) && world::screen_faded_in(m) {
+                // The velocity native alone cannot transition a frozen/static/halted body.
+                // Restore only the state actually read as set; never detach or move the cabin.
+                if latch.1&1!=0 && m.call(n::FREEZE_ENTITY_POSITION,&Args::new().guid(veh).bool(false)).is_some(){released|=1;}
+                if latch.1&2!=0 && m.call(n::SET_ENTITY_DYNAMIC,&Args::new().guid(veh).bool(true)).is_some(){released|=2;}
+                if latch.1&4!=0 && m.call(n::STOP_BRINGING_VEHICLE_TO_HALT,&args).is_some(){released|=4;}
+                // SixM normally writes the brake only on edges; the engine can engage
+                // its own parking brake after our last edge. Owner explicitly sent OFF.
+                if m.call(n::SET_VEHICLE_HANDBRAKE,&Args::new().guid(veh).bool(false)).is_some(){released|=8;}
+            }
+        }
+        let woke = stalled && m.call(n::ACTIVATE_PHYSICS, &Args::new().guid(veh)).is_some();
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={} latch={} release={}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),latch.0,latch.1,released));
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
     if !parked && (!protect || reliable_velocity.is_some()) {
@@ -2919,6 +2948,15 @@ mod tests {
         assert!(w.sample(car,now+Duration::from_millis(45),at(0.)).is_none());
         assert!((w.sample(car,now+Duration::from_millis(400),at(12.)).unwrap().x-30.).abs()<0.01);
         assert!(w.sample(car,now+Duration::from_secs(4),at(12.)).is_none());
+    }
+    #[test]
+    fn cabin_latch_release_fails_closed() {
+        assert!(cabin_release_allowed(true,Some(0),false,Some(false)));
+        for seat in [Some(-1),None] {assert!(!cabin_release_allowed(true,seat,false,Some(false)));}
+        assert!(!cabin_release_allowed(false,Some(0),false,Some(false)));
+        assert!(!cabin_release_allowed(true,Some(1),true,Some(false)));
+        for brake in [None,Some(true)] {assert!(!cabin_release_allowed(true,Some(1),false,brake));}
+        assert_eq!(cabin_latches(None,Some(false),Some(true)),(6,4));
     }
     #[test]
     fn cabin_bias_does_not_jump_when_correction_reverses() {

@@ -203,3 +203,22 @@ read and sustained evidence of little displacement. Near the desired pose,
 reconciliation should taper the added catch-up speed; leave bounded capacity
 for a larger confirmed error. Keep the same single physical writer and do
 not reposition an occupied vehicle.
+
+## Build 98: verified seated, exact replica stationary
+
+The public passenger ride at 01:45–01:46 UTC used one registered car and one
+recorded owner throughout the stall. There were no ownership changes during
+the incident. The client remained physically seated; both native velocity
+and measured travel were zero for 14 consecutive diagnostic events despite
+fresh authoritative motion and requests up to 38.8 m/s. Seven calls to the
+physics wake API did not move the replica. Local error reached 463.76 m with
+a 28 ms owner frame. This is a confirmed local physical stall, not a
+missing packet, mistaken vehicle, steering gain, or a repeat of the earlier
+ownership oscillation.
+
+The exact build's generic velocity path can decline to apply a write when
+its entity/physics lookup is unavailable. Native dispatch acknowledgement
+does not mean the engine applied motion. Diagnose explicit frozen, static,
+or scripted halt conditions separately; change such state only for a
+verified remote-driven cabin that is actually stalled, outside teleport
+and retirement. Keep positional correction disabled for the occupant.
