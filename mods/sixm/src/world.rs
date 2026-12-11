@@ -192,9 +192,43 @@ pub fn closest_vehicle(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<
 }
 
 /// A failed vehicle query is not proof the area is clear.
+///
+/// When larp refuses the search (it blocks a native for the rest of a run
+/// once it faulted in it), the game's own vehicle list answers instead: in a
+/// friend's game the search was refused every time and no car copy of any
+/// kind was ever made (2026-12-11).
 pub fn closest_vehicle_read(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<Option<Guid>> {
-    let g = m.call(n::GET_CLOSEST_VEHICLE, &Args::new().vector(at).float(radius).u64(model).int(70))?.guid();
-    return Some(g.is_some().then_some(g));
+    if let Some(r) = m.call(n::GET_CLOSEST_VEHICLE, &Args::new().vector(at).float(radius).u64(model).int(70)) {
+        let g = r.guid();
+        return Some(g.is_some().then_some(g));
+    }
+    closest_vehicle_listed(m, at, radius, model)
+}
+
+/// The nearest vehicle within `radius` of `at` (of `model` unless 0) from the
+/// game's vehicle pool, its places read at most every 250 ms. `None` when the
+/// pool cannot be read either.
+fn closest_vehicle_listed(m: &Mod, at: Vector3, radius: f32, model: u64) -> Option<Option<Guid>> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LISTED: Mutex<Option<(Instant, Vec<(Guid, Vector3)>)>> = Mutex::new(None);
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::stats::event("ev=native_refused name=GET_CLOSEST_VEHICLE fallback=pool".into());
+    }
+    let mut listed = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+    if listed.as_ref().is_none_or(|(t, _)| t.elapsed() >= Duration::from_millis(250)) {
+        let cars = crate::pool::vehicles()?;
+        let places = cars.into_iter().filter_map(|g| Some((g, larp_mod_api::game::coords(m, g)?))).collect();
+        *listed = Some((Instant::now(), places));
+    }
+    let (_, places) = listed.as_ref()?;
+    let near = places.iter()
+        .filter(|(_, c)| c.distance(at) <= radius)
+        .filter(|(g, _)| model == 0 || model_of(m, *g) == Some(model))
+        .min_by(|a, b| a.1.distance(at).total_cmp(&b.1.distance(at)))
+        .map(|(g, _)| *g);
+    Some(near)
 }
 
 pub fn set_coords(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {

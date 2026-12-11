@@ -422,6 +422,7 @@ pub fn tick(m: &Mod) {
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
                 crate::stats::event(format!("ev=join build={}", crate::update::BUILD));
+                crate::titlecrash::watch_native_faults();
                 if let Some((name, line)) = crate::titlecrash::pending() {
                     crate::stats::event(line);
                     crate::titlecrash::mark_sent(&name);

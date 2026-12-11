@@ -147,3 +147,79 @@ mod tests {
         std::fs::remove_dir_all(&dir)
     }
 }
+
+/// Starts a thread that reads this run's larp log as it grows and reports
+/// each native larp blocked after it faulted: its name and where in the
+/// title (`ev=native_fault name=GET_CLOSEST_VEHICLE at=0x... blocked=1`),
+/// nothing else from the log. A blocked native answers nothing for the rest
+/// of the run, and a friend's game made no car copies for that reason.
+pub fn watch_native_faults() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("sixm-faults".into()).spawn(|| {
+            let started = std::time::SystemTime::now();
+            let Some(logs) = crate::crash::logs() else { return };
+            // This run's log: the newest one already there when the mod loaded.
+            let Some(log) = newest_run(&logs, started) else { return };
+            let mut at = 0u64;
+            let mut rest = String::new();
+            loop {
+                if crate::crash::enabled() {
+                    use std::io::{Read, Seek, SeekFrom};
+                    if let Ok(mut f) = std::fs::File::open(&log)
+                        && f.seek(SeekFrom::Start(at)).is_ok()
+                    {
+                        let mut bytes = Vec::new();
+                        if let Ok(n) = f.take(8 << 20).read_to_end(&mut bytes) {
+                            at += n as u64;
+                            rest.push_str(&String::from_utf8_lossy(&bytes));
+                            let keep = rest.rfind('\n').map_or(0, |i| i + 1);
+                            for l in rest[..keep].lines() {
+                                if let Some(line) = fault_line(l) {
+                                    crate::stats::event(line);
+                                }
+                            }
+                            rest.drain(..keep);
+                            if n == 8 << 20 { continue; }
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_secs(15));
+            }
+        });
+    });
+}
+
+fn newest_run(logs: &Path, before: std::time::SystemTime) -> Option<PathBuf> {
+    std::fs::read_dir(logs).ok()?.flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("run-") && n.ends_with(".log")))
+        .filter(|e| e.metadata().ok().and_then(|m| m.created().ok()).is_some_and(|c| c <= before))
+        .max_by_key(|e| e.file_name())
+        .map(|e| e.path())
+}
+
+/// `ev=native_fault ...` for a larp line about a mod's native that faulted.
+fn fault_line(l: &str) -> Option<String> {
+    let (before, after) = l.split_once(" faulted: ")?;
+    if !before.contains("mods: ") { return None; }
+    // The word just before " faulted": `... larp::mods: mods: NAME faulted: ...`.
+    let name = before.rsplit(' ').next()?.trim();
+    // Native names are upper case, or a hash (0x...).
+    if name.is_empty() || !(name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        || (name.starts_with("0x") && name[2..].bytes().all(|b| b.is_ascii_hexdigit()))) {
+        return None;
+    }
+    let at = after.split_once("title+0x").map(|(_, h)| h.chars().take_while(|c| c.is_ascii_hexdigit()).collect::<String>()).filter(|h| !h.is_empty());
+    Some(format!("ev=native_fault name={name} at=0x{} blocked={}", at.as_deref().unwrap_or("0"), u8::from(after.contains("blocked for the rest"))))
+}
+
+#[cfg(test)]
+mod fault_tests {
+    #[test]
+    fn a_native_fault_line_becomes_name_and_place_only() {
+        let l = "2026-12-11T10:18:17.1Z  WARN larp::mods: mods: SET_PED_INTO_VEHICLE faulted: access violation (0xc0000005) at title+0x12fc83d reading 0x0; blocked for the rest of this run (mod 3)";
+        assert_eq!(super::fault_line(l).as_deref(), Some("ev=native_fault name=SET_PED_INTO_VEHICLE at=0x12fc83d blocked=1"));
+        assert!(super::fault_line("INFO mod: [sixm] mods: something else").is_none());
+        assert!(super::fault_line("mods: the fader faulted: x").is_none());
+    }
+}
