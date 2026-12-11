@@ -372,6 +372,24 @@ fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Re
 const GATES:[&str;10]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused","site_noread","site_nocoords"];
 static GATE:[std::sync::atomic::AtomicU32;10]=[const {std::sync::atomic::AtomicU32::new(0)};10];
 fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+
+/// The shared car-request budget: (last request, last background one, a
+/// priority car last held back).
+static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>, Option<Instant>)> = Mutex::new((None, None, None));
+
+/// Whether the request budget would let `key` ask for a car now, read
+/// without taking a turn. Checked before a waiting car's spot is searched:
+/// every waiting car searched its spot every tick only to be turned away
+/// by the budget, and 100+ of another player's traffic copies waiting at
+/// once took 550 ms a tick, 1 fps for 25 s (2026-12-12).
+pub(crate) fn vehicle_turn_open(key: VehicleKey, background: bool) -> bool {
+    let pending = awaited().iter().filter(|w| w.before.is_some()).count();
+    let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
+    let waiting = last.2.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+    let open = vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed()), waiting);
+    if !open && priority(key) { last.2 = Some(Instant::now()); }
+    open
+}
 /// The gates counted since the last call, `gate_name=count` for each that
 /// held (the server's stats resource takes only `[A-Za-z0-9_=. -]`).
 fn gates_line()->String{
@@ -1780,6 +1798,8 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             // pushes them aside), and a plain local car of this game's own
             // there gives way. A friend's game held back every spawned car
             // for a car or a person on its spot (2026-12-11).
+            // The budget first: it costs nothing, the searches below do.
+            if vehicle && let Some(key) = key && !vehicle_turn_open(key, background) { gate(5); return; }
             let overdue = vehicle && manual_overdue(key);
             if vehicle && !overdue && someone_at(m, at, 3.0, driver) { gate(1); return; }
             let site = if vehicle { world::closest_vehicle_read(m, at, 2.5, 0) } else { Some(None) };
@@ -1837,7 +1857,6 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 // Share a process-wide budget across all network replica paths.
                 // Keep spare slots for player and explicitly spawned cars.
                 // (last request, last background one, a priority car last held back)
-                static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>, Option<Instant>)> = Mutex::new((None, None, None));
                 {
                     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
