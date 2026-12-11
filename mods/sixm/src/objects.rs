@@ -289,6 +289,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // Honor existing handle proofs and ownership first. A distant new
             // parked replica must not compete with requested and occupied cars.
             if parked && net.owner != me && !continuing && !parked_spawn_near(distance) { continue; }
+            // Moored boats stay each game's own (parked.rs): an older
+            // client's share of one is not copied here.
+            if parked && net.owner != me && !continuing && crate::flight::floats(m, net.model) { continue; }
             let outer = parked && net.owner != me && distance.is_some_and(|d| d > PARKED_INNER);
             if outer && continuing { outer_parked += 1; }
             queue.push((priority, distance.unwrap_or(f32::INFINITY), id, net, outer && !continuing));

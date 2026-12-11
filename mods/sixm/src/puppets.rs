@@ -3404,7 +3404,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // sender's (a jump, a roll-over): the whole rotation is put then.
     let wrap = |d: f32| ((d + 540.0) % 360.0) - 180.0;
     match world::rotation(m, veh) {
-        Some(r) if tilted_off(wrap(s.pitch - r.x), wrap(s.roll - r.y), protect) => {
+        // On water each game's waves pitch and roll a boat their own way: a
+        // boat is put back only when capsized against its owner's, as a
+        // rotation write stops the copy for that frame.
+        Some(r) if tilted_off(wrap(s.pitch - r.x), wrap(s.roll - r.y), protect || crate::flight::floats(m, s.vehicle)) => {
             world::set_rotation(m, veh, Vector3::new(
                 r.x + vehicle_turn(wrap(s.pitch - r.x), dt),
                 r.y + vehicle_turn(wrap(s.roll - r.y), dt),

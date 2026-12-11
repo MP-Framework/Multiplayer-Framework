@@ -259,7 +259,7 @@
 | A48BC4EA86630383 | IS_THIS_MODEL_A_BOAT | bool IS_THIS_MODEL_A_BOAT(Any p0) | db | title+0x4a897e0 |
 | 53852E42645E00E9 | IS_THIS_MODEL_A_CAR | bool IS_THIS_MODEL_A_CAR(uint64_t model) | ours | title+0x4A89840. True when the 64-bit model is a car. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
 | 6241EB3F464A92E9 | IS_THIS_MODEL_A_HELI | bool IS_THIS_MODEL_A_HELI(uint64_t model) | ours | title+0x4A898A0. True when the 64-bit model is a helicopter. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
-| B9874E62FB539C94 |  | slots `q` -> `q` |  | title+0x4a89900 |
+| B9874E62FB539C94 | IS_THIS_MODEL_A_JETSKI | bool IS_THIS_MODEL_A_JETSKI(uint64_t model) | ours | title+0x4A89900. True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11 (seashark true, dodo false). |
 | 535078529427C5E3 | IS_THIS_MODEL_A_PLANE | bool IS_THIS_MODEL_A_PLANE(uint64_t model) | ours | title+0x4A89960. True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car). |
 | EAFCEB0E8164EABF |  | slots `q` -> `q` |  | title+0x4a899c0 |
 | 3E120E8B03F73707 | IS_THIS_MODEL_A_TRAIN | bool IS_THIS_MODEL_A_TRAIN(Any p0) | db | title+0x4a89a20 |

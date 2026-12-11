@@ -22,6 +22,8 @@ pub enum Kind {
     Ground,
     Heli,
     Plane,
+    /// Boats, jetskis and kayaks.
+    Boat,
 }
 
 static KINDS: Mutex<Option<HashMap<u64, Kind>>> = Mutex::new(None);
@@ -35,11 +37,12 @@ pub fn kind(m: &Mod, model: u64) -> Kind {
         return k;
     }
     let ask = |native| m.call(native, &Args::new().u64(model)).map(|r| r.bool());
-    let (heli, plane) = (ask(n::IS_THIS_MODEL_A_HELI), ask(n::IS_THIS_MODEL_A_PLANE));
-    let k = match (heli, plane) {
-        (Some(true), _) => Kind::Heli,
-        (_, Some(true)) => Kind::Plane,
-        (Some(false), Some(false)) => Kind::Ground,
+    let (heli, plane, boat) = (ask(n::IS_THIS_MODEL_A_HELI), ask(n::IS_THIS_MODEL_A_PLANE), ask(n::IS_THIS_MODEL_A_BOAT));
+    let k = match (heli, plane, boat) {
+        (Some(true), _, _) => Kind::Heli,
+        (_, Some(true), _) => Kind::Plane,
+        (_, _, Some(true)) => Kind::Boat,
+        (Some(false), Some(false), Some(false)) => Kind::Ground,
         // Not answered (refused): asked again next time.
         _ => return Kind::Ground,
     };
@@ -48,7 +51,11 @@ pub fn kind(m: &Mod, model: u64) -> Kind {
 }
 
 pub fn flies(m: &Mod, model: u64) -> bool {
-    kind(m, model) != Kind::Ground
+    matches!(kind(m, model), Kind::Heli | Kind::Plane)
+}
+
+pub fn floats(m: &Mod, model: u64) -> bool {
+    kind(m, model) == Kind::Boat
 }
 
 /// Further off than this, the copy is put where the owner is.

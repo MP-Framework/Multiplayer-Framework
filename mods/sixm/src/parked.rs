@@ -140,6 +140,16 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (far, g, c) in all {
         if far > SHARE { break; }
+        // Moored boats stay each game's own: neither shared nor retired as
+        // a duplicate. A boat spot makes a new boat as soon as its boat is
+        // deleted, so a follower's retired duplicate came straight back, was
+        // shared in turn, and the leader's went the same way: kayaks and
+        // cruisers were shared ~100 times in 3 minutes, back and forth, and
+        // piled up as duplicates (2026-12-11). A boat someone drives goes
+        // with its driver like any vehicle.
+        if world::model_of(m, g).is_some_and(|model| crate::flight::floats(m, model)) {
+            continue;
+        }
         if !empty_car(m, g) || world::model_of(m, g).is_some_and(|model| puppets::on_its_way(model, c)) {
             continue;
         }

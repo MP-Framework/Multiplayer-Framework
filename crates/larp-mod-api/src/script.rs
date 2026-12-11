@@ -7278,6 +7278,10 @@ pub mod vehicle {
     pub fn is_this_model_a_plane(m: &Mod, model: u64) -> Option<bool> {
         m.call(crate::natives::vehicle::IS_THIS_MODEL_A_PLANE, &Args::new().u64(model)).map(|r| r.bool())
     }
+    /// `bool IS_THIS_MODEL_A_JETSKI(uint64_t model)`
+    pub fn is_this_model_a_jetski(m: &Mod, model: u64) -> Option<bool> {
+        m.call(crate::natives::vehicle::IS_THIS_MODEL_A_JETSKI, &Args::new().u64(model)).map(|r| r.bool())
+    }
 }
 
 /// The `VOLUME` namespace.

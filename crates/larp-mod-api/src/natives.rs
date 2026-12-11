@@ -4073,6 +4073,12 @@ pub mod vehicle {
     /// and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat,
     /// default car).
     pub const IS_THIS_MODEL_A_PLANE: u64 = 0x535078529427c5e3;
+    /// `bool IS_THIS_MODEL_A_JETSKI(uint64_t model)`
+    ///
+    /// title+0x4A89900. True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis
+    /// too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11
+    /// (seashark true, dodo false).
+    pub const IS_THIS_MODEL_A_JETSKI: u64 = 0xb9874e62fb539c94;
 }
 
 /// The `VOLUME` namespace.
@@ -4927,6 +4933,7 @@ pub use draw::IS_TEXTURE_IN_DICT;
 pub use vehicle::IS_THIS_MODEL_A_BOAT;
 pub use vehicle::IS_THIS_MODEL_A_CAR;
 pub use vehicle::IS_THIS_MODEL_A_HELI;
+pub use vehicle::IS_THIS_MODEL_A_JETSKI;
 pub use vehicle::IS_THIS_MODEL_A_PLANE;
 pub use vehicle::IS_THIS_MODEL_A_TRAIN;
 pub use script::IS_THREAD_ACTIVE;
@@ -7927,6 +7934,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_THIS_MODEL_A_CAR", 0x53852e42645e00e9),
     ("VEHICLE", "IS_THIS_MODEL_A_HELI", 0x6241eb3f464a92e9),
     ("VEHICLE", "IS_THIS_MODEL_A_PLANE", 0x535078529427c5e3),
+    ("VEHICLE", "IS_THIS_MODEL_A_JETSKI", 0xb9874e62fb539c94),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

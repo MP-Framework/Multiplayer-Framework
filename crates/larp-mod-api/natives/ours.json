@@ -531,6 +531,19 @@
    ],
    "comment": "title+0x4A89960. True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car).",
    "tested": true
+  },
+  {
+   "name": "IS_THIS_MODEL_A_JETSKI",
+   "hash": "0xb9874e62fb539c94",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    }
+   ],
+   "comment": "title+0x4A89900. True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11 (seashark true, dodo false).",
+   "tested": true
   }
  ],
  "OBJECT": [
