@@ -2642,14 +2642,11 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
     let dispatched = !parked && (!protect || reliable_velocity.is_some()) && world::set_velocity(m, veh, v);
-    if let Some((woke, known, latch, released)) = cabin_report {
-        // Sample only for the existing rate-limited anomaly probe. Immediate readback
-        // may still be buffered; the next physics-frame sample distinguishes that.
-        let applied = if dispatched { world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y)) } else { -1.0 };
-        if dispatched { p.cabin_write_probe = Some((veh, now)); }
-        let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
-        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
-    }
+    // At probe cadence only, bracket the last transform as well as the next
+    // frame. The old immediate read was taken before our own yaw correction.
+    let probe_velocity = || world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y));
+    let applied = if dispatched && cabin_report.is_some() { probe_velocity() } else { -1.0 };
+    let mut yaw_delta = None;
     // Heading eased by elapsed time. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the
     // sender's (a jump, a roll-over): the whole rotation is put then.
@@ -2674,6 +2671,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
                     let cap = 40.0 * dt.clamp(0.0, 0.10);
                     let delta = if protect { yaw.clamp(-cap, cap) } else { yaw };
                     let next = (h + delta + 360.0) % 360.0;
+                    yaw_delta = Some(delta);
                     match world::rotation(m, veh) {
                         Some(r) => world::set_rotation(m, veh, Vector3::new(r.x, r.y, next)),
                         None => {
@@ -2683,6 +2681,13 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
                 }
             }
         }
+    }
+    if let Some((woke, known, latch, released)) = cabin_report {
+        let angle = yaw_delta.unwrap_or(0.0);
+        let after_yaw = if dispatched && yaw_delta.is_some() { probe_velocity() } else { applied };
+        if dispatched { p.cabin_write_probe = Some((veh, now)); }
+        let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} after_yaw_mps={after_yaw:.1} yaw_deg={angle:.2}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
     }
     p.doing = "driving";
 }

@@ -790,6 +790,8 @@ mod tests {
             assert_eq!(v.object_states[&o.id].0.pos,pos(x)); v.object_states[&o.id].0.seq
         };
         move_car(&a,90_000,2.); let old=saw(2.);
+        b.send_state(PlayerState{seq:2,seat:-1,seat_parent:o.id,vehicle:o.model,pos:pos(2.),flags:flags::DRIVER|flags::IN_VEHICLE,..Default::default()});
+        assert_eq!(wait_for(&c,|v|v.states.get(&ib).is_some_and(|s|s.0.seat_parent==o.id)).states[&ib].0.seat_parent,o.id);
         b.take(o.id);
         assert_eq!(wait_for(&c,|v|v.objects[&o.id].owner==ib).objects[&o.id].owner,ib);
         move_car(&b,2,3.); assert_eq!(saw(3.),old.wrapping_add(1));
@@ -797,6 +799,42 @@ mod tests {
         move_car(&b,1,6.);      // reordered new-owner state
         move_car(&b,3,4.); assert_eq!(saw(4.),old.wrapping_add(2));
         assert!(c.view().object_history[&o.id].iter().all(|(s,_)| s.pos!=pos(5.) && s.pos!=pos(6.)));
+    }
+
+    #[test]
+    fn corrected_passenger_pose_and_distant_driver_cannot_transfer_vehicle() {
+        let (_rt,_server,addr)=serve();
+        let join=|n|Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();
+        let (a,b,c)=(join("owner"),join("rider"),join("witness"));
+        let aid=wait_for(&a,|v|v.players.len()==2).id.unwrap();
+        let bid=b.view().id.unwrap();
+        a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
+        let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        a.send_object_state(car.id,PlayerState{seq:1,..Default::default()});
+        assert!(wait_for(&c,|v|v.object_states.contains_key(&car.id)).object_states.contains_key(&car.id));
+        let rider=PlayerState{seq:1,seat:0,seat_parent:car.id,vehicle:99,flags:flags::IN_VEHICLE,..Default::default()};
+        let sample=|s:PlayerState|{
+            b.send_state(s);
+            let v=wait_for(&c,|v|v.states.get(&bid).is_some_and(|p|p.0.seq==s.seq));
+            assert_eq!(v.states[&bid].0.seq,s.seq); v.states[&bid].0
+        };
+        let rejected=|count|{
+            b.take(car.id);
+            // Reliable command from the same sender is the ordering barrier.
+            b.spawn_object(ObjectKind::Vehicle,101,[0.;3],0.);
+            let v=wait_for(&c,|v|v.objects.len()==count);
+            assert_eq!(v.objects.len(),count); assert_eq!(v.objects[&car.id].owner,aid);
+        };
+        assert_eq!(sample(rider).seat_parent,car.id);
+        let divergent=PlayerState{seq:2,pos:[41.,0.,0.],..rider};
+        assert_eq!(sample(divergent).pos,[0.;3]); // Interest follows owner, not physical proof.
+        rejected(2);
+        let driver=PlayerState{seq:3,seat:-1,flags:flags::IN_VEHICLE|flags::DRIVER,..divergent};
+        assert_eq!(sample(driver).seat_parent,car.id);
+        rejected(3); // Seat alone also insufficient: raw position still 41m distant.
+        sample(PlayerState{seq:4,pos:[2.,0.,0.],..driver});
+        b.take(car.id);
+        assert_eq!(wait_for(&c,|v|v.objects[&car.id].owner==bid).objects[&car.id].owner,bid);
     }
 
     #[test]
@@ -814,13 +852,16 @@ mod tests {
         b.send_state(driving);
         let v=wait_for(&c,|v|[aid,bid].iter().all(|id|v.states.get(id).is_some_and(|(s,_)|s.seat_parent==car.id)));
         assert_eq!(v.objects[&car.id].owner,aid);
+        // One unresolved snapshot must not release an active owner.
+        a.send_state(PlayerState{seq:2,seat_parent:u32::MAX,..driving});
+        assert_eq!(wait_for(&c,|v|v.states[&aid].0.seq==2).states[&aid].0.seat_parent,u32::MAX);
         for _ in 0..4 {b.take(car.id);a.take(car.id);}
         // A reliable command on B's same ordered stream is the processing barrier.
         b.spawn_object(ObjectKind::Vehicle,100,[0.;3],0.);
         let v=wait_for(&c,|v|v.objects.len()==2);
         assert_eq!(v.objects[&car.id].owner,aid);
-        a.send_state(PlayerState{seq:2,..Default::default()});
-        assert_eq!(wait_for(&c,|v|v.states[&aid].0.seq==2).states[&aid].0.seat_parent,0);
+        a.send_state(PlayerState{seq:3,..Default::default()});
+        assert_eq!(wait_for(&c,|v|v.states[&aid].0.seq==3).states[&aid].0.seat_parent,0);
         b.take(car.id);
         assert_eq!(wait_for(&c,|v|v.objects[&car.id].owner==bid).objects[&car.id].owner,bid);
     }
@@ -969,7 +1010,7 @@ mod tests {
         a.close();
         let Some(Event::Object(o)) = event(&c, |e| matches!(e, Event::Object(o) if o.owner != ia)) else { panic!("handed on") };
         assert_eq!(o.owner, ib, "the nearest player got it");
-        c.send_state(PlayerState { seq: 2, pos: [14.0, 0.0, 0.0], ..PlayerState::default() });
+        c.send_state(PlayerState { seq: 2, pos: [14.0, 0.0, 0.0], seat:-1,seat_parent:o.id,vehicle:o.model,flags:flags::DRIVER|flags::IN_VEHICLE, ..PlayerState::default() });
         std::thread::sleep(Duration::from_millis(200));
         c.take(o.id);
         let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(o) if o.owner == ic)) else { panic!("c took it") };

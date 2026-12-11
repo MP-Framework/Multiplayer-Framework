@@ -156,6 +156,9 @@ struct Peer {
     last_enroll:u32,
     /// Accepted monotonic Share tags, separate for ped, vehicle and parked vehicle.
     last_share: [Option<u32>; 3],
+    // Never use the relay-corrected passenger pose to authorize a takeover.
+    raw_pose: Option<([f32;3], Instant)>,
+    driver_hold: Option<(u32, Instant)>,
     seat_parent: Option<u32>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
@@ -347,6 +350,8 @@ impl Hub {
         }
         if let Some(p) = self.peers.get_mut(&id) {
             p.zone = zone;
+            p.raw_pose=None;
+            p.driver_hold=None;
             p.seat_parent=None;
             p.passenger_at=None;
             p.driver_at=None;
@@ -468,7 +473,7 @@ fn subscribed_passenger(vehicle: Option<u32>, parent: Option<u32>, reported_at: 
 // must not displace the current network owner while it is actually driving.
 fn owner_driving(h: &Hub, o: &NetObject) -> bool {
     o.kind == ObjectKind::Vehicle && h.peers.get(&o.owner).is_some_and(|p|
-        p.seat_parent == Some(o.id) && p.driver_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2)))
+        p.driver_hold.is_some_and(|(id,at)| id == o.id && at.elapsed() < Duration::from_secs(2)))
 }
 
 // A parked tag describes creation, not current occupancy. A fresh exact
@@ -1003,12 +1008,20 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if h.objects.get(&object).is_some_and(|o| owner_driving(&h, o)) {
                 return (String::new(), None);
             }
-            let near = h.peers.get(&id).and_then(|p| p.pos);
+            let Some(claimant) = h.peers.get(&id) else { return (String::new(), None) };
+            let Some((near,stamp))=claimant.raw_pose else {return (String::new(),None)};
+            if stamp.elapsed() >= Duration::from_secs(2) {return (String::new(),None)}
+            // Older peers did not send seat_parent. Still require their own recent
+            // raw proximity. New peers must also have an admitted driver seat.
+            if h.objects.get(&object).is_some_and(|o|o.kind==ObjectKind::Vehicle)
+                && claimant.street_session.is_some()
+                && !(claimant.seat_parent==Some(object) && claimant.driver_at.is_some_and(|t|t.elapsed()<Duration::from_secs(2)))
+            {return (String::new(),None)}
             let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
             if o.owner == id {
                 return (String::new(), None);
             }
-            if near.is_some_and(|p| dist(p, o.pos) > TAKE_WITHIN) {
+            if dist(near, o.pos) > TAKE_WITHIN {
                 return (format!("#{id} asked for object {object} from too far"), None);
             }
             o.assign_owner(id);
@@ -1146,7 +1159,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1375,6 +1388,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             // A passenger's independent world pose is not the authority on
                             // where the car is. Admit new links near the car; maintain an
                             // already-admitted link using the owner's accepted pose when fresh.
+                            let raw=state.pos;
                             let mut admitted=None;
                             if state.seat_parent!=0 {
                                 let parent=h.objects.get(&state.seat_parent).filter(|o|
@@ -1396,10 +1410,17 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 }
                             }
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
+                            peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
+                            if let (Some(car),Some(at))=(admitted,peer.driver_at) {
+                                peer.driver_hold=Some((car,at));
+                            } else if (state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0)
+                                || (admitted.is_some() && state.seat>=0) {
+                                peer.driver_hold=None;
+                            } // An unresolved link is not proof the previous driver exited.
                             peer.passenger_at=(admitted.is_some() && state.seat>=0).then(Instant::now);
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
