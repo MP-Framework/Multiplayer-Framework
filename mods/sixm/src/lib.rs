@@ -496,6 +496,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             puppets::FLIGHTLOG.store(on, std::sync::atomic::Ordering::Relaxed);
             Ok(format!("flight log {}", if on { "on" } else { "off" }))
         }
+        "boats" => Ok(flight::boats(m)),
         "poses" => Ok(pose::command(w.next()).into()),
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),

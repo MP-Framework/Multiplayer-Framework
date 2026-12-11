@@ -599,6 +599,8 @@ struct Puppet {
     /// When its weapon was last asked for.
     armed_at: Option<Instant>,
     seated_check: Option<Instant>,
+    /// The boat copy whose anchor was let go (see `steer_vehicle`).
+    boat_freed: Option<Guid>,
     /// The doors last set on its vehicle.
     doors: u8,
     /// The engine state last set on its vehicle.
@@ -716,7 +718,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, boat_freed: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -3115,6 +3117,16 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if prior.is_none() || !protect { p.cabin_bias = (0.0, 0.0); }
     let dt = prior.map_or(1.0 / 30.0, |(_, t)| now.saturating_duration_since(t).as_secs_f32());
     let driver = p.ped.guid();
+    // A boat with nobody at its helm, or far from the camera, is anchored by
+    // the game: velocity writes read back 0 and the copy sat in place while
+    // its owner went on (2026-12-11: 45 s, put in place every 3 s).
+    if p.boat_freed != Some(veh) && crate::flight::floats(m, s.vehicle) {
+        use larp_mod_api::{Args, natives as n};
+        p.boat_freed = Some(veh);
+        m.call(n::SET_BOAT_ANCHOR, &Args::new().guid(veh).bool(false));
+        m.call(n::SET_BOAT_LOW_LOD_ANCHOR_DISTANCE, &Args::new().guid(veh).float(9999.0));
+        if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) { m.log(&format!("boat: anchor let go car={car_id}")); }
+    }
     // Helicopters and planes fly the owner's path on all three axes, with
     // the owner's whole rotation (flight.rs); the road follower below would
     // let one sink and tip in level flight.
@@ -3398,6 +3410,17 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // changing player-driven shared vehicles or any passenger correction.
     let write_last = velocity_after_rotation(local_rider, ambient, protect);
     let mut dispatched = !write_last && write_velocity && world::set_velocity(m, veh, v);
+    if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) && crate::flight::floats(m, s.vehicle) {
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if l.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+            *l = Some(now);
+            let sub = m.call(larp_mod_api::natives::GET_ENTITY_SUBMERGED_LEVEL, &larp_mod_api::Args::new().guid(veh)).map_or(-1.0, |r| r.float());
+            let r = world::rotation(m, veh);
+            m.log(&format!("boat: car={car_id} src={source} err={error:.1} dz={:.2} z={:.2} sub={sub:.2} grounded={grounded} protect={protect} write={write_velocity} last={write_last} cmd=({:.1},{:.1},{:.1}) read={:?} owner_v=({:.1},{:.1},{:.1}) rot={:?} owner=({:.0},{:.0},{:.0}) seat_driver={:?}",
+                target.z - at.z, at.z, v.x, v.y, v.z, measured.map(|v| (v.x, v.y, v.z)), s.velocity[0], s.velocity[1], s.velocity[2], r.map(|r| (r.x, r.y, r.z)), s.pitch, s.roll, s.heading, world::seat_occupant(m, veh, -1)));
+        }
+    }
     let mut yaw_delta = None;
     // Heading eased by elapsed time. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the
@@ -4063,3 +4086,4 @@ mod tests {
         }
     }
 }
+

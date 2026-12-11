@@ -269,3 +269,27 @@ mod tests {
         assert!(v[0] == 0.0 && v[1] == 0.0 && v[2] > 0.3, "{v:?}");
     }
 }
+
+/// Every boat near the player: where, how deep, how fast, whose.
+pub fn boats(m: &Mod) -> String {
+    let here = crate::game::player_ped(m).and_then(|p| crate::game::coords(m, p)).unwrap_or_default();
+    let mut out = Vec::new();
+    for g in crate::pool::vehicles().unwrap_or_default() {
+        let Some(model) = crate::world::model_of(m, g) else { continue };
+        if !floats(m, model) { continue; }
+        let Some(c) = crate::game::coords(m, g) else { continue };
+        let far = c.distance(here);
+        if far > 400.0 { continue; }
+        let a = Args::new().guid(g);
+        let sub = m.call(n::GET_ENTITY_SUBMERGED_LEVEL, &a).map_or(-1.0, |r| r.float());
+        let wet = m.call(n::IS_ENTITY_IN_WATER, &a).is_some_and(|r| r.bool());
+        let v = crate::world::velocity_read(m, g).unwrap_or_default();
+        let r = crate::world::rotation(m, g).unwrap_or_default();
+        let whose = if crate::puppets::is_puppet(g) { "puppet" } else if crate::objects::is_object(g) { "object" } else { "local" };
+        let driver = crate::world::ped_in_seat(m, g, -1).map_or("none".to_string(), |d| format!("{d}"));
+        out.push((far, format!("{model:016x} {whose} far {far:.0} at ({:.1},{:.1},{:.2}) sub {sub:.2} water {wet} v ({:.1},{:.1},{:.1}) rot ({:.0},{:.0},{:.0}) driver {driver}", c.x, c.y, c.z, v.x, v.y, v.z, r.x, r.y, r.z)));
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if out.is_empty() { return "no boats within 400 m".into(); }
+    out.into_iter().map(|(_, l)| l).collect::<Vec<_>>().join("\n")
+}
