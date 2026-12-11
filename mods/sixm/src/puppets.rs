@@ -518,6 +518,7 @@ struct Puppet {
     last_rtt_ms: f32,
     still_since: Option<Instant>,
     freed_at: Option<Instant>,
+    ambient_wake_at: Option<Instant>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
     yields: u32,
     /// Whether the last state had [`flags::JUMPING`]: a jump starts when it turns on.
@@ -596,7 +597,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -2535,6 +2536,46 @@ fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: b
     error > 35.0 && speed.abs() < 1.0 && still_for >= Duration::from_secs(1) && cooldown
 }
 
+fn velocity_after_rotation(local_rider: bool, npc_copy: bool, protected: bool) -> bool {
+    local_rider || (npc_copy && !protected)
+}
+
+fn npc_wake_due(fresh: bool, grounded: bool, gap: f32, speed: f32, local_speed: Option<f32>, still: Duration, cooldown: bool) -> bool {
+    fresh && grounded && gap.is_finite() && gap >= 8.0
+        && speed.is_finite() && speed >= 5.0
+        && local_speed.is_some_and(|v| (0.0..1.0).contains(&v))
+        && still >= Duration::from_millis(450) && cooldown
+}
+
+fn npc_is_only_driver(m: &Mod, car: Guid, driver: Guid) -> bool {
+    use larp_mod_api::{Args, natives as n};
+    let args = Args::new().guid(car);
+    let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).map(|r| r.int());
+    count.is_some_and(|n| (0..=15).contains(&n)
+        && world::seat_occupant(m, car, -1) == Some(Some(driver))
+        && (0..n).all(|i| world::seat_occupant(m, car, i) == Some(None)))
+}
+
+#[test]
+fn moving_npc_wake_requires_a_measured_stall_and_fresh_motion() {
+    let still = Duration::from_millis(500);
+    assert!(npc_wake_due(true, true, 30., 16., Some(0.2), still, true));
+    assert!(!npc_wake_due(false, true, 30., 16., Some(0.2), still, true));
+    assert!(!npc_wake_due(true, false, 30., 16., Some(0.2), still, true));
+    assert!(!npc_wake_due(true, true, 30., 0., Some(0.2), still, true));
+    assert!(!npc_wake_due(true, true, 30., 16., None, still, true));
+    assert!(!npc_wake_due(true, true, 30., 16., Some(2.0), still, true));
+    assert!(!npc_wake_due(true, true, 30., 16., Some(0.2), still, false));
+}
+
+#[test]
+fn npc_velocity_follows_heading_without_changing_other_replica_order() {
+    assert!(velocity_after_rotation(true, false, true));
+    assert!(velocity_after_rotation(false, true, false));
+    assert!(!velocity_after_rotation(false, true, true));
+    assert!(!velocity_after_rotation(false, false, false));
+}
+
 fn cabin_correction(previous: (f32, f32), desired: (f32, f32), dt: f32) -> (f32, f32) {
     let (dx, dy) = (desired.0 - previous.0, desired.1 - previous.1);
     let f = (7.0 * dt.clamp(0.0, 0.10) / dx.hypot(dy).max(0.001)).min(1.0);
@@ -2849,12 +2890,28 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         cabin_report = Some((woke, latch.0, latch.1, released));
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
+    let npc_copy = source == "npc_copy";
+    if npc_copy && !protect
+        && npc_wake_due(fresh_owner, grounded, error, s.speed, measured.map(|v| v.x.hypot(v.y)),
+            still_for, p.ambient_wake_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(3)))
+    {
+        use larp_mod_api::{Args, natives as n};
+        p.ambient_wake_at = Some(now);
+        let args = Args::new().guid(veh);
+        if !retired(veh) && !crate::tp::busy() && world::model_of(m, veh) == Some(s.vehicle)
+            && driver.is_some_and(|d| npc_is_only_driver(m, veh, d))
+            && m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
+            && m.call(n::ACTIVATE_PHYSICS, &args).is_some()
+        {
+            crate::stats::event(format!("ev=npc_car_wake gap_m={error:.1} owner_mps={:.1}", s.speed));
+        }
+    }
     let write_velocity = !parked && (!protect || reliable_velocity.is_some());
-    // A public scripted turn reproduced SET_ENTITY_ROTATION zeroing the
-    // replica's velocity in the same frame. For our occupied passenger car,
-    // correct heading first and apply velocity last; other replicas keep
-    // their existing write order. Do not add another velocity writer.
-    let mut dispatched = !local_rider && write_velocity && world::set_velocity(m, veh, v);
+    // Heading writes can zero velocity within the same frame. NPC copies use
+    // the same one-write ordering already used for local passengers, without
+    // changing player-driven shared vehicles or any passenger correction.
+    let write_last = velocity_after_rotation(local_rider, npc_copy, protect);
+    let mut dispatched = !write_last && write_velocity && world::set_velocity(m, veh, v);
     let mut yaw_delta = None;
     // Heading eased by elapsed time. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the
@@ -2893,7 +2950,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     }
     let probe_velocity = || world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y));
     let before_write = if cabin_report.is_some() && yaw_delta.is_some() && write_velocity { probe_velocity() } else { -1.0 };
-    if local_rider && write_velocity { dispatched = world::set_velocity(m, veh, v); }
+    if write_last && write_velocity { dispatched = world::set_velocity(m, veh, v); }
     if let Some((woke, known, latch, released)) = cabin_report {
         let angle = yaw_delta.unwrap_or(0.0);
         let applied = if dispatched { probe_velocity() } else { -1.0 };
