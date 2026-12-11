@@ -406,7 +406,7 @@ fn pending_ped_at(model:u64,at:Vector3)->bool{
     let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
         if m==model && since.elapsed()<=limit && there.distance(at)<2.0*FIND_RADIUS);
     all.by_player.values().any(|p| near(p, PLAYER_SPAWN_PROOF))
-        || all.by_object.values().any(|p| near(p, SPAWN_WAIT))
+        || all.by_object.values().any(|p| near(p, NPC_PROOF_WINDOW))
 }
 #[derive(Debug)]
 struct Puppet {
@@ -1649,9 +1649,12 @@ struct NpcSpawnProof {
     before: std::collections::HashSet<Guid>,
     checked: Option<Instant>,
     failed: Option<(u64, Vector3)>,
+    // A successful dispatch with an unknown outcome must not be repeated for a moving owner.
+    unresolved_model: Option<u64>,
 }
 
 const NPC_PENDING_LIMIT: usize = 3;
+const NPC_PROOF_WINDOW: Duration = Duration::from_secs(12);
 const NPC_DISCOVERY_EVERY: Duration = Duration::from_millis(180);
 
 type NpcPoolSample = (Instant, std::sync::Arc<[Guid]>);
@@ -1665,15 +1668,15 @@ fn npc_pool_sample(now: Instant) -> Option<NpcPoolSample> {
     cached.as_ref().and_then(|(when, all)| Some((*when, all.clone()?)))
 }
 
-fn npc_can_submit(failed: Option<(u64, Vector3)>, model: u64, target: Vector3) -> bool {
-    failed.is_none_or(|(old_model, old)| old_model != model || old.distance(target) > 2.0 * FIND_RADIUS)
+fn npc_can_submit(unresolved: Option<u64>, failed: Option<(u64, Vector3)>, model: u64, target: Vector3) -> bool {
+    unresolved != Some(model) && failed.is_none_or(|(old_model, old)| old_model != model || old.distance(target) > 2.0 * FIND_RADIUS)
 }
 
 /// A moving owner does not invalidate the original spawn proof. Keep
 /// probing at the submitted position; only reuse a proven replica within
 /// a bounded distance of its present target.
 fn npc_keep_probing(asked: u64, model: u64, elapsed: Duration) -> bool {
-    model == asked && elapsed <= SPAWN_WAIT
+    model == asked && elapsed <= NPC_PROOF_WINDOW
 }
 
 fn npc_can_place(target_drift: f32) -> bool {
@@ -1702,7 +1705,7 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
         }
         Slot::None => {
             let now = Instant::now();
-            if !npc_can_submit(p.npc_spawn.failed, model, at) || pending_ped_at(model, at) {
+            if !npc_can_submit(p.npc_spawn.unresolved_model, p.npc_spawn.failed, model, at) || pending_ped_at(model, at) {
                 return;
             }
             let active = puppets().by_object.values().filter(|p| matches!(
@@ -1717,6 +1720,7 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             let asked = world::request_ped(m, model, at, heading);
             ped_admission::returned(asked);
             if asked {
+                p.npc_spawn.unresolved_model = Some(model);
                 p.ped = Slot::Asked { model, at, before: None, since: Instant::now() };
             } else {
                 p.npc_spawn.failed = Some((model, at));
@@ -1743,18 +1747,20 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
                 let live = world::model_of(m, g).filter(|v| *v != 0);
                 if live.is_some_and(|candidate| candidate != asked) {return Ok(None)}
                 let loc = game::coords(m, g);
-                let Some(g) = vehicle_binding::candidate(g, asked, live, loc.map(|v| v.distance(origin)), FIND_RADIUS)? else {return Ok(None)};
+                let candidate = vehicle_binding::candidate(g, asked, live, loc.map(|v| v.distance(origin)), FIND_RADIUS);
+                if matches!(candidate, Ok(None)) { return Ok(None) }
                 if loc.is_some_and(|at| pending_player_ped(g, asked, at)) {return Ok(None)}
                 use larp_mod_api::{Args, natives as n};
                 // Ambient, including a new unrelated one, is not ours.
                 match m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int()) {
-                    Some(8) => Ok(Some(g)),
+                    Some(8) => candidate,
                     Some(_) => Ok(None),
                     None => Err(()),
                 }
             });
             match vehicle_binding::resolve(candidates) {
                 Choice::Unique(guid) => {
+                    p.npc_spawn.unresolved_model = None;
                     p.npc_spawn.before.clear();
                     if !npc_can_place(origin.distance(at)) {
                         // The original body was identified, but its owner
@@ -1789,7 +1795,8 @@ mod npc_discovery_tests {
     fn movement_does_not_cancel_inflight_discovery_or_authorize_an_unbounded_jump() {
         assert!(npc_keep_probing(7, 7, Duration::from_secs(1)));
         assert!(!npc_keep_probing(7, 8, Duration::from_secs(1)));
-        assert!(!npc_keep_probing(7, 7, SPAWN_WAIT + Duration::from_millis(1)));
+        assert!(npc_keep_probing(7, 7, SPAWN_WAIT + Duration::from_millis(1)));
+        assert!(!npc_keep_probing(7, 7, NPC_PROOF_WINDOW + Duration::from_millis(1)));
         assert!(npc_can_place(9.0));
         assert!(!npc_can_place(20.0));
         assert!(!npc_can_place(f32::NAN));
@@ -1798,10 +1805,12 @@ mod npc_discovery_tests {
     fn retry_requires_disjoint_site_or_changed_model() {
         let origin = Vector3::new(0., 0., 0.);
         let failed = Some((7, origin));
-        assert!(!npc_can_submit(failed, 7, origin));
-        assert!(!npc_can_submit(failed, 7, Vector3::new(FIND_RADIUS, 0., 0.)));
-        assert!(npc_can_submit(failed, 7, Vector3::new(2. * FIND_RADIUS + 1., 0., 0.)));
-        assert!(npc_can_submit(failed, 8, origin));
+        assert!(!npc_can_submit(None, failed, 7, origin));
+        assert!(!npc_can_submit(None, failed, 7, Vector3::new(FIND_RADIUS, 0., 0.)));
+        assert!(npc_can_submit(None, failed, 7, Vector3::new(2. * FIND_RADIUS + 1., 0., 0.)));
+        assert!(npc_can_submit(None, failed, 8, origin));
+        assert!(!npc_can_submit(Some(7), failed, 7, Vector3::new(300., 0., 0.)));
+        assert!(npc_can_submit(Some(7), failed, 8, origin));
     }
     #[test]
     fn probe_requires_an_unseen_post_submit_pool_sample() {

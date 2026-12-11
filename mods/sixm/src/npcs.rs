@@ -395,6 +395,10 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation
     RealizedPopulation { foot, cars, by_id }
 }
 
+fn parked_at_authoritative_spot(here: Vector3, expected: Vector3, actual: Vector3) -> bool {
+    actual.distance(here) < COVERAGE_RADIUS && actual.distance(expected) <= 8.0
+}
+
 /// Count coverage by matching server object IDs in each lane, not by
 /// nearby lookalikes or parked cars masquerading as moving traffic.
 fn leader_coverage(m: &Mod, view: &View, replicas: &RealizedPopulation, leader: u32, here: Vector3, now: Instant) -> ([usize; LANES], [usize; LANES]) {
@@ -419,10 +423,12 @@ fn leader_coverage(m: &Mod, view: &View, replicas: &RealizedPopulation, leader: 
         if !nearby(at) { continue; }
         expected[lane] += 1;
         let realized = if lane == PARKED {
-            crate::objects::paint_vehicle(view, o.id).is_some_and(|(g, model)| {
-                model == o.model && world::existence(m, g) == Some(true)
-                    && world::model_of(m, g) == Some(model)
-                    && game::coords(m, g).is_some_and(nearby)
+            // paint_vehicle deliberately covers explicit spawns only: its
+            // UI-notification flag is never set on parked ambient replicas.
+            crate::objects::seat_vehicle(o.id).is_some_and(|g| {
+                world::existence(m, g) == Some(true)
+                    && world::model_of(m, g) == Some(o.model)
+                    && game::coords(m, g).is_some_and(|p| parked_at_authoritative_spot(here, at, p))
             })
         } else {
             replicas.by_id.get(&o.id).is_some_and(|&(actual, p)| actual == lane && nearby(p))
@@ -821,6 +827,15 @@ mod tests {
         assert!(!lane_covered(1, 1));
     }
 
+    #[test]
+    fn parked_coverage_requires_nearby_proven_position() {
+        let here = Vector3::new(0.0, 0.0, 0.0);
+        let at = Vector3::new(32.0, 0.0, 0.0);
+        assert!(parked_at_authoritative_spot(here, at, Vector3::new(36.0, 0.0, 0.0)));
+        assert!(!parked_at_authoritative_spot(here, at, Vector3::new(47.0, 0.0, 0.0)));
+        let far = Vector3::new(60.0, 0.0, 0.0);
+        assert!(!parked_at_authoritative_spot(here, far, far));
+    }
     #[test]
     fn cleanup_requires_a_realized_replica_at_the_same_spot() {
         let here = Vector3::new(0.0, 0.0, 0.0);
