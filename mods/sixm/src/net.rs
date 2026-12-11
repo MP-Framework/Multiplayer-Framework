@@ -623,6 +623,7 @@ pub fn tick(m: &Mod) {
     let mut hits = puppets::tick(m, &view, local, &shared);
     crate::nameplates::draw(m, &view);
     crate::recorder::sample(m, &view);
+    crate::vehtrace::report();
     if view.id.is_some() {
         if !crate::story::active(m) {
             hits.extend(puppets::tick_npcs(m, &view));

@@ -76,6 +76,7 @@ mod story;
 mod resources;
 mod tp;
 mod update;
+mod vehtrace;
 mod spawn_trace;
 mod world;
 mod nameplates;

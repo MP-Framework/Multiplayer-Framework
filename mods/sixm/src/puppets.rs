@@ -665,6 +665,16 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
     let trim = steady(&mut kept.0.clock, &history, now);
     let compensation = steady_lead(&mut kept.0.motion_lead, motion_lead(rtt, true, &history), now);
     let s = sample_at(&history, now, compensation, trim)?;
+    // What moment of the owner's run that was, as `sample_at` worked it out.
+    let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (offset_of(&history, now) + trim);
+    let role = if ambient {
+        crate::vehtrace::Role::Traffic
+    } else if game::player_ped(m).is_some_and(|p| world::vehicle_of(m, p) == Some(veh)) {
+        crate::vehtrace::Role::Rider
+    } else {
+        crate::vehtrace::Role::Watch
+    };
+    crate::vehtrace::note(id, role, &history, cursor, game::coords(m, veh), s.pos, rtt);
     kept.0.last_rtt_ms = rtt.map_or(-1.0, |d| d.as_secs_f32() * 1000.0);
     let close_timing = rtt.is_some_and(|r| r <= Duration::from_millis(120))
         && history.len() >= 3
@@ -3653,10 +3663,16 @@ mod tests {
     /// Replay the recorded path against the real netcode sampler, not game physics.
     #[test]
     fn carries_a_recorded_drive() {
-        let Ok(file) = std::env::var("SIXM_PATH") else { return };
-        let points = recorded_points(&std::fs::read_to_string(file).unwrap()).unwrap();
+        // A route of your own with SIXM_PATH; else the bundled city drive,
+        // so the test always runs and always checks something.
+        let bundled = std::env::var("SIXM_PATH").is_err();
+        let csv = std::env::var("SIXM_PATH").map_or_else(|_| include_str!("testdata/city-drive.csv").to_owned(), |file| std::fs::read_to_string(file).unwrap());
+        let points = recorded_points(&csv).unwrap();
         let span = points.last().unwrap()[0];
         assert!(span >= 3.0, "recorded replay needs at least 3 seconds");
+        if bundled {
+            assert!(span >= 100.0 && points.len() > 2000, "the bundled drive is 120 s");
+        }
         let distance: f32 = points.windows(2).map(|p| (p[1][1]-p[0][1]).hypot(p[1][2]-p[0][2])).sum();
         println!("recorded path: {:.1} m, {:.1} s, {} samples", distance, span, points.len());
         let path = |t: f32| {
@@ -3673,6 +3689,12 @@ mod tests {
                 let [straight, curved] = errors_jittery(path, points.last().unwrap()[0] - 0.5, delay, jitter);
                 assert!(curved.0.is_finite() && curved.1.is_finite());
                 println!("drive, {delay} s one way, +-{jitter} ms and loss: straight {straight:?}, curved {curved:?}");
+                // The bundled drive's baseline (2026-12-11): mean 0.14 / 0.59 m,
+                // worst 3.8 / 8.6 m. About double that is a regression.
+                if bundled {
+                    let (mean, worst) = if delay < 0.2 { (0.3, 8.0) } else { (1.2, 17.0) };
+                    assert!(curved.0 < mean && curved.1 < worst, "{delay} s, +-{jitter} ms: {curved:?} against {mean} / {worst} m");
+                }
             }
         }
     }
