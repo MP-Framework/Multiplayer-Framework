@@ -457,6 +457,7 @@ struct Puppet {
     vehicle_tick: Option<(Guid, Instant)>,
     cabin_bias: (f32, f32),
     cabin_probe: Option<(Guid, Instant)>,
+    cabin_write_probe: Option<(Guid, Instant)>,
     cabin_travel: CabinTravel,
     /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
     last_at: Option<Vector3>,
@@ -552,7 +553,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -637,12 +638,10 @@ pub fn player_of(ped: Guid) -> Option<u32> {
 /// connected); the hit, if it lands in their game, comes as a hit event.
 pub fn swing(m: &Mod, player: u32, target: Option<Guid>) -> Result<(), String> {
     let ped = ped_of(player).ok_or("no puppet")?;
-    if !world::can_take_task(m, ped) {
-        return Err("the puppet can't take a task now".into());
-    }
-    // No target: at whoever is in front of it within reach, else nothing.
+    // TASK_MELEE requires a real target. Never redirect an untargeted hit at a bystander.
     let target = target.ok_or("no target")?;
-    if world::melee(m, ped, target).is_some() {
+    let ready = world::can_take_task(m, ped) && world::exists(m, target);
+    if ready && world::melee(m, ped, target).is_some() {
         if let Some(p) = puppets().by_player.get_mut(&player) {
             swung(p);
         }
@@ -651,8 +650,8 @@ pub fn swing(m: &Mod, player: u32, target: Option<Guid>) -> Result<(), String> {
     // Refused just now: the puppet's ticks try again for a moment.
     let mut all = puppets();
     let p = all.by_player.get_mut(&player).ok_or("no puppet")?;
-    p.swing_queued = Some((target, Instant::now(), 1));
-    Err("TASK_MELEE refused; trying again".into())
+    p.swing_queued = Some((target, Instant::now(), if ready { 1 } else { 0 }));
+    Err("swing queued for retry".into())
 }
 
 fn swung(p: &mut Puppet) {
@@ -673,7 +672,7 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
         m.log(&format!("puppet: a swing given up after {tries} tries"));
         return;
     }
-    if !world::can_take_task(m, ped) {
+    if !world::can_take_task(m, ped) || !world::exists(m, target) {
         return;
     }
     if world::melee(m, ped, target).is_some() {
@@ -774,6 +773,7 @@ fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool) {
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
 pub(crate) fn retire_car(m: &Mod, car: Guid) {
+    crate::drive::forget_brake(car);
     if retired(car) || !world::exists(m, car) { return; }
     let hidden = if car_is_clear(m, car) {
         hide_car(m, car);
@@ -2439,6 +2439,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let occupied = occupied_by_us(m);
     let local_rider = occupied == Some(Some(veh));
     if local_rider && game::player_ped(m).is_some_and(|me| world::seat_occupant(m, veh, -1) == Some(Some(me))) {
+        crate::drive::forget_brake(veh);
         p.doing = "holding for local driver authority";
         return;
     }
@@ -2494,6 +2495,16 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let travel = if local_rider && fresh_owner { p.cabin_travel.sample(veh,now,at) } else { p.cabin_travel=Default::default(); None };
     let at = if fresh || s.speed < 3.0 { at } else { Vector3::new(at.x + s.velocity[0] * ahead, at.y + s.velocity[1] * ahead, at.z) };
     let measured = world::velocity_read(m, veh);
+    if let Some((g, written)) = p.cabin_write_probe {
+        let elapsed = now.saturating_duration_since(written);
+        if !local_rider || g != veh || elapsed > Duration::from_millis(250) {
+            p.cabin_write_probe = None;
+        } else if elapsed >= Duration::from_millis(30) {
+            p.cabin_write_probe = None;
+            let next = measured.map_or(-1.0, |r| r.x.hypot(r.y));
+            crate::stats::event(format!("ev=cabin_next src={source} car={car_id} ms={} read_mps={next:.1}", elapsed.as_millis()));
+        }
+    }
     let reliable_velocity = measured.or(travel);
     let moving = reliable_velocity.unwrap_or(Vector3::new(0.0,0.0,0.0));
     if s.speed > 8.0 && CARDEBUG.load(std::sync::atomic::Ordering::Relaxed) > 0 {
@@ -2573,10 +2584,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let guessed = wheel_angle(&mut p.steering, s, Instant::now());
     let angle = match crate::drive::unpack(s) {
         Some((steer, handbrake)) => {
-            crate::drive::handbrake(m, veh, handbrake);
+            crate::drive::apply_brake(m, veh, Some(handbrake));
             crate::drive::angle(steer, s.speed)
         }
-        None => { crate::drive::handbrake(m, veh, false); guessed },
+        None => { crate::drive::apply_brake(m, veh, None); guessed },
     };
     // A small heading error is left to the wheels: a car that is moving is
     // turned by its steering, and only a larger one by writing its rotation
@@ -2589,6 +2600,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     world::steer(m, veh, angle);
     // A parked car that is where it should be is left alone.
     let parked = s.speed < 0.3 && grounded && (target.x - at.x).hypot(target.y - at.y) < 0.35;
+    let mut cabin_report = None;
     if fresh_owner && local_rider && s.speed >= 5.0 && error >= 3.0
         && p.cabin_probe.is_none_or(|(g, t)| g != veh || now.saturating_duration_since(t) >= Duration::from_secs(2)) {
         p.cabin_probe = Some((veh, now));
@@ -2610,15 +2622,22 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
                 if latch.1&4!=0 && m.call(n::STOP_BRINGING_VEHICLE_TO_HALT,&args).is_some(){released|=4;}
                 // SixM normally writes the brake only on edges; the engine can engage
                 // its own parking brake after our last edge. Owner explicitly sent OFF.
+                crate::drive::forget_brake(veh);
                 if m.call(n::SET_VEHICLE_HANDBRAKE,&Args::new().guid(veh).bool(false)).is_some(){released|=8;}
             }
         }
         let woke = stalled && m.call(n::ACTIVATE_PHYSICS, &Args::new().guid(veh)).is_some();
-        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={} latch={} release={}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),latch.0,latch.1,released));
+        cabin_report = Some((woke, latch.0, latch.1, released));
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
-    if !parked && (!protect || reliable_velocity.is_some()) {
-        world::set_velocity(m, veh, v);
+    let dispatched = !parked && (!protect || reliable_velocity.is_some()) && world::set_velocity(m, veh, v);
+    if let Some((woke, known, latch, released)) = cabin_report {
+        // Sample only for the existing rate-limited anomaly probe. Immediate readback
+        // may still be buffered; the next physics-frame sample distinguishes that.
+        let applied = if dispatched { world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y)) } else { -1.0 };
+        if dispatched { p.cabin_write_probe = Some((veh, now)); }
+        let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
     }
     // Heading eased by elapsed time. Pitch and roll are left to the
     // vehicle's own physics on the ground, and set only when far off the

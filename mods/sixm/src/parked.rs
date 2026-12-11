@@ -24,7 +24,7 @@ const PENDING_WAIT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct Parked {
     next_tag: u32,
-    pending: HashMap<u32, (Guid, Instant)>,
+    pending: HashMap<u32, (Guid, Instant, u64, [f32;3])>,
     /// Cars our player has sat in: never cleared.
     used: HashSet<String>,
 }
@@ -35,18 +35,32 @@ fn with<R>(f: impl FnOnce(&mut Parked) -> R) -> R {
     f(PARKED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Parked::default))
 }
 
-/// The car we shared as `tag`, once the server has made it an object.
-pub fn claim(tag: u32) -> Option<Guid> {
-    with(|s| s.pending.remove(&tag)).map(|(g, _)| g)
+/// Drop connection-scoped handle claims. Preserve the tag counter across reconnects.
+pub fn clear() {
+    with(|s| { s.pending.clear(); s.used.clear(); });
 }
 
-pub fn pending_car(g:Guid)->bool { with(|s|s.pending.values().any(|(car,_)|*car==g)) }
-
-/// Whether `tag` is a share of ours still to be claimed.
-pub fn awaits(tag: u32) -> bool {
-    with(|s| s.pending.contains_key(&tag))
+pub enum Claim { Bound(Guid), Defer, Reject }
+fn matches_request(model:u64, pos:[f32;3], grant_model:u64, grant_pos:[f32;3]) -> bool {
+    model != 0 && model == grant_model && pos == grant_pos
 }
-
+pub fn claim(m:&Mod, tag:u32, model:u64, pos:[f32;3]) -> Claim {
+    let Some((g,_,asked,at))=with(|s| s.pending.get(&tag).copied()) else {return Claim::Reject};
+    // Compare original request metadata, not the car's current position:
+    // a player may already have entered and driven it away.
+    if !matches_request(asked,at,model,pos) { return Claim::Reject }
+    match world::existence(m,g) {
+        Some(false)=>return Claim::Reject,
+        None=>return Claim::Defer,
+        Some(true)=>{}
+    }
+    match world::model_of(m,g) {
+        None|Some(0)=>Claim::Defer,
+        Some(actual) if actual==model=>{with(|s|s.pending.remove(&tag));Claim::Bound(g)}
+        _=>Claim::Reject,
+    }
+}
+pub fn pending_car(g:Guid)->bool { with(|s|s.pending.values().any(|(car,..)|*car==g)) }
 /// Every tick: remembers what our player sits in.
 pub fn note_used(m: &Mod, player: Guid) {
     if let Some(v) = world::vehicle_of(m, player) {
@@ -61,7 +75,7 @@ fn empty_car(m: &Mod, g: Guid) -> bool {
     !objects::is_object(g)
         && !puppets::is_puppet(g)
         && !crate::is_ours(g)
-        && !with(|s| s.used.contains(&g.to_string()) || s.pending.values().any(|(p, _)| *p == g))
+        && !with(|s| s.used.contains(&g.to_string()) || s.pending.values().any(|(p, ..)| *p == g))
         && world::exists(m, g)
         // A clone on its way or a mission vehicle is not ours to take.
         && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| !r.bool())
@@ -87,7 +101,7 @@ fn parked_and_empty(
 /// with; `ours_at`: whether a spot is in our charge; `seen`: whether another
 /// player is near enough to see it.
 pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn Fn(Vector3) -> bool, seen: &dyn Fn(Vector3) -> bool, covered: &dyn Fn(u64, Vector3) -> bool) {
-    with(|s| s.pending.retain(|_, (_, at)| at.elapsed() < PENDING_WAIT));
+    with(|s| s.pending.retain(|_, (_, at, ..)| at.elapsed() < PENDING_WAIT));
     let mine: Vec<(u32, [f32; 3])> = view
         .objects
         .values()
@@ -131,7 +145,7 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         let tag = with(|s| {
             s.next_tag = (s.next_tag + 1) & !PARKED_TAG;
             let tag = s.next_tag | PARKED_TAG;
-            s.pending.insert(tag, (g, Instant::now()));
+            s.pending.insert(tag, (g, Instant::now(),model,[c.x,c.y,c.z]));
             tag
         });
         client.share(ObjectKind::Vehicle, model, [c.x, c.y, c.z], world::heading(m, g).unwrap_or(0.0), tag);
@@ -169,6 +183,14 @@ pub fn report(m: &Mod) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn same_tag_is_not_proof_of_the_same_vehicle() {
+        let a=[10.0,20.0,30.0];
+        assert!(matches_request(4,a,4,a));
+        assert!(!matches_request(4,a,5,a));
+        assert!(!matches_request(4,a,4,[11.0,20.0,30.0]));
+        assert!(!matches_request(0,a,0,a));
+    }
     #[test]
     fn moving_unknown_or_occupied_cars_are_not_parked_candidates() {
         assert!(parked_and_empty(Some(0.1), Some(6), |_| Some(None)));

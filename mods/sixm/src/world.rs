@@ -456,8 +456,9 @@ pub fn velocity_read(m: &Mod, entity: Guid) -> Option<Vector3> {
     m.call(n::GET_ENTITY_VELOCITY, &Args::new().guid(entity).int(0)).map(|r| r.vector()).filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
 }
 
-pub fn set_velocity(m: &Mod, entity: Guid, v: Vector3) {
-    m.call(n::SET_ENTITY_VELOCITY, &Args::new().guid(entity).vector(v));
+/// True means the native dispatch ran, not that the physics body moved.
+pub fn set_velocity(m: &Mod, entity: Guid, v: Vector3) -> bool {
+    m.call(n::SET_ENTITY_VELOCITY, &Args::new().guid(entity).vector(v)).is_some()
 }
 
 /// The vehicle `ped` is in or getting into (`GET_VEHICLE_PED_IS_USING(ped, 0)`).

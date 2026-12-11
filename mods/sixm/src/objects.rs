@@ -177,7 +177,7 @@ pub fn unbound_cars(view: &View) -> BTreeMap<u32, Vec<(u64, Vector3)>> {
 
 /// Deletes every object's vehicle here (disconnected, or the mod going).
 pub fn clear(m: &Mod) {
-    *street_book()=StreetBook::default();
+    *street_book()=StreetBook::default(); crate::parked::clear();
     let all: Vec<Local> = std::mem::take(&mut objects().by_id).into_values().collect();
     for l in all {
         // A parked car we run is the game's own: it stays.
@@ -225,11 +225,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let kept = objects().by_id.remove(id);
         // An empty car we shared and no longer know (answered too late): taken
         // off the list. Making it would put a second one on top of the first.
-        if kept.is_none() && net.owner == me && net.tag & larp_net::PARKED_TAG != 0 && !crate::parked::awaits(net.tag) {
-            client.remove_object(*id);
-            continue;
-        }
         let mut original=None;
+        let mut parked_original=None;
+        if kept.is_none() && net.owner == me && net.tag & larp_net::PARKED_TAG != 0 {
+            match crate::parked::claim(m,net.tag,net.model,net.pos) {
+                crate::parked::Claim::Bound(g)=>parked_original=Some(g),
+                crate::parked::Claim::Defer=>continue,
+                crate::parked::Claim::Reject=>{client.remove_object(*id);continue;}
+            }
+        }
         let mut promoted=None;
         if let Some((origin,session,ticket))=net.street && kept.is_none() {
             if net.owner==me && origin==me {
@@ -260,7 +264,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         let mut l = kept.unwrap_or_else(|| {
             // One we shared ourselves is already here.
-            let own = original.or_else(|| (net.owner == me && net.street.is_none()).then(|| crate::parked::claim(net.tag)).flatten());
+            let own = original.or(parked_original);
             let slot = promoted.unwrap_or_else(||own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model }));
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, street_native:original.is_some(), steered: None, copied: Default::default(),
@@ -331,6 +335,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             l.bound = true;
         }
         if net.owner == me {
+            crate::drive::forget_brake(veh);
             l.doing = "ours";
             // Capture on initial ownership only for now. Do not overwrite the
             // retained owner appearance with a newly generated local copy.
@@ -389,6 +394,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // its owner's states.
             let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
             if driving {
+                crate::drive::forget_brake(veh);
                 l.doing = "asked for (we drive it)";
                 if l.asked_take.is_none_or(|t| t.elapsed() >= TAKE_EVERY) {
                     client.take(*id);

@@ -890,6 +890,28 @@ mod tests {
         assert_eq!(wait_for(&driver,|v|v.street_denied==Some(1)).street_denied,Some(1));assert!(driver.view().objects.is_empty());
     }
     #[test]
+    fn ambient_share_replay_cannot_duplicate_or_revive_vehicle() {
+        let (_rt, _server, addr)=serve();
+        let a=Client::connect(&addr,"owner",Identity::generate().unwrap()).unwrap();
+        let b=Client::connect(&addr,"observer",Identity::generate().unwrap()).unwrap();
+        let share=|tag| a.share(ObjectKind::Vehicle,99,[1.0,2.0,3.0],0.0,crate::proto::PARKED_TAG|tag);
+        share(1);
+        let first=wait_for(&b,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        share(1);
+        // The fresh command is the ordering barrier on the reliable stream.
+        share(2);
+        let v=wait_for(&b,|v|v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|2));
+        assert_eq!(v.objects.len(),2);
+        a.remove_object(first.id);
+        wait_for(&b,|v|!v.objects.contains_key(&first.id));
+        share(1);
+        share(3);
+        let v=wait_for(&b,|v|v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|3));
+        assert_eq!(v.objects.len(),2);
+        assert!(!v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|1));
+    }
+
+    #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

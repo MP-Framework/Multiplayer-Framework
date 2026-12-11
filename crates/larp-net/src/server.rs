@@ -154,6 +154,8 @@ struct Peer {
     last_state_seq: Option<u32>,
     street_session:Option<u64>,
     last_enroll:u32,
+    /// Accepted monotonic Share tags, separate for ped, vehicle and parked vehicle.
+    last_share: [Option<u32>; 3],
     seat_parent: Option<u32>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
@@ -467,6 +469,16 @@ fn subscribed_passenger(vehicle: Option<u32>, parent: Option<u32>, reported_at: 
 fn owner_driving(h: &Hub, o: &NetObject) -> bool {
     o.kind == ObjectKind::Vehicle && h.peers.get(&o.owner).is_some_and(|p|
         p.seat_parent == Some(o.id) && p.driver_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2)))
+}
+
+fn share_class(kind: ObjectKind, tag: u32) -> usize {
+    if kind == ObjectKind::Ped { 0 } else if tag & PARKED_TAG != 0 { 2 } else { 1 }
+}
+
+fn newer_share_tag(class: usize, last: Option<u32>, tag: u32) -> bool {
+    let mask = if class == 2 { !PARKED_TAG } else { u32::MAX };
+    let delta = last.map_or(1, |old| tag.wrapping_sub(old) & mask);
+    delta != 0 && delta <= (mask >> 1)
 }
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -947,6 +959,13 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
         }
         ClientMsg::Share { kind, model, pos, heading, tag } => {
+            // Reliable Share commands carry a client-generated serial, not a
+            // model-based identity. A retry/replay must not allocate another
+            // object, even after the first object was handed off or removed.
+            let class = share_class(kind, tag);
+            if !h.peers.get(&id).is_some_and(|p| newer_share_tag(class, p.last_share[class], tag)) {
+                return (String::new(), None);
+            }
             let parked = kind == ObjectKind::Vehicle && tag & PARKED_TAG != 0;
             let have = h.objects.values().filter(|o| o.owner == id && o.kind == kind && (kind == ObjectKind::Ped || ambient(o) == parked)).count();
             let most = match kind {
@@ -961,6 +980,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             h.next_object += 1;
             let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, street:None, paint_epoch: None, paint: None };
             h.objects.insert(oid, object.clone());
+            if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
             // Shared NPCs come and go by the dozen: not logged.
             (String::new(), Some(ServerMsg::Object { object }))
@@ -1118,7 +1138,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))

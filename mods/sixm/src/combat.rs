@@ -55,7 +55,7 @@ struct Combat {
     kills: u32,
     /// Whether our player was in a melee action last tick, and swings
     /// thrown and replayed (sent by others) since the connection.
-    in_melee: bool,
+    swing_edge: SwingEdge,
     swings_thrown: u32,
     swings_replayed: u32,
     swings_missed: u32,
@@ -79,7 +79,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     damage_taken: 0,
     deaths: 0,
     kills: 0,
-    in_melee: false,
+    swing_edge: SwingEdge { active: false, pending: None },
     swings_thrown: 0,
     swings_replayed: 0,
     swings_missed: 0,
@@ -102,7 +102,7 @@ pub fn reset() {
     c.applied = None;
     c.clock_checked = None;
     c.last_hit = None;
-    c.in_melee = false;
+    c.swing_edge = SwingEdge::default();
     c.ai_damage_off_at = None;
 }
 
@@ -278,17 +278,68 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
 
 /// Sends our player's swings: the start of each melee action, with the
 /// player whose puppet it is aimed at.
+#[derive(Default)]
+struct SwingEdge {
+    active: bool,
+    pending: Option<Instant>,
+}
+
+impl SwingEdge {
+    fn sample(&mut self, now: Instant, active: bool, target: Option<u32>) -> Option<Option<u32>> {
+        if active && !self.active {
+            self.pending = Some(now);
+        }
+        self.active = active;
+        let since = self.pending?;
+        // The action flag can rise before the engine resolves its target.
+        // Never guess a victim: flush an untargeted event if none resolves.
+        if active && target.is_none() && now.duration_since(since) < Duration::from_millis(200) {
+            return None;
+        }
+        self.pending = None;
+        Some(if active { target } else { None })
+    }
+}
+
+#[test]
+fn melee_edge_waits_for_target_and_never_duplicates() {
+    let t = Instant::now();
+    let mut edge = SwingEdge::default();
+    assert_eq!(edge.sample(t, true, None), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(33), true, Some(4)), Some(Some(4)));
+    assert_eq!(edge.sample(t + Duration::from_millis(50), true, Some(4)), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(60), false, None), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(70), true, Some(5)), Some(Some(5)));
+}
+
+#[test]
+fn melee_edge_expires_without_inventing_a_target() {
+    let t = Instant::now();
+    let mut edge = SwingEdge::default();
+    assert_eq!(edge.sample(t, true, None), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(250), true, None), Some(None));
+    assert_eq!(edge.sample(t + Duration::from_millis(300), true, Some(3)), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(310), false, None), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(330), true, None), None);
+    assert_eq!(edge.sample(t + Duration::from_millis(350), false, Some(9)), Some(None));
+}
+
 fn swings(m: &Mod, client: &Client, player: larp_mod_api::Guid) {
-    let now = world::in_melee_action(m, player);
+    let active = world::in_melee_action(m, player);
     let mut c = combat();
-    let started = now && !c.in_melee;
-    c.in_melee = now;
-    if !started || c.dead.is_some() {
+    if c.dead.is_some() {
+        c.swing_edge = SwingEdge::default();
         return;
     }
+    if !active && !c.swing_edge.active { return; }
+    let target = if active && (!c.swing_edge.active || c.swing_edge.pending.is_some()) {
+        world::melee_target(m, player).and_then(puppets::player_of)
+    } else {
+        None
+    };
+    let Some(target) = c.swing_edge.sample(Instant::now(), active, target) else { return };
     c.swings_thrown += 1;
     drop(c);
-    let target = world::melee_target(m, player).and_then(puppets::player_of);
     client.melee(target);
 }
 
