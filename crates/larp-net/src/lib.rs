@@ -798,6 +798,65 @@ mod tests {
     }
 
     #[test]
+    fn seated_passenger_relay_tracks_car_past_two_hundred_metres_and_survives_invalid_parent() {
+        let (_rt, _server, addr)=serve();
+        let join=|name| Client::connect(&addr,name,Identity::generate().unwrap()).unwrap();
+        let (driver,rider,observer)=(join("driver"),join("rider"),join("observer"));
+        let rid=wait_for(&rider,|v|v.players.len()==2).id.unwrap();
+        driver.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
+        let car=wait_for(&observer,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        let ride=|seq,parent,x|rider.send_state(PlayerState{seq,seat:0,vehicle:99,seat_parent:parent,
+            pos:[x,0.,0.],flags:flags::IN_VEHICLE,..Default::default()});
+        let seen=|seq|wait_for(&observer,|v|v.states.get(&rid).is_some_and(|(s,_)|s.seq==seq)).states[&rid].0;
+        ride(1,car.id,0.); assert_eq!(seen(1).seat_parent,car.id);
+        driver.send_object_state(car.id,PlayerState{seq:1,pos:[205.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&observer,|v|v.object_states.contains_key(&car.id)).object_states[&car.id].0.pos[0],205.);
+        ride(2,car.id,0.); assert_eq!(seen(2).pos[0],205.);
+        // The next move puts the rider's last interest centre >400m from the owner.
+        // Object packets (unlike players) have no periodic far broadcast.
+        let observer_id=observer.view().id.unwrap();
+        observer.send_state(PlayerState{seq:1,pos:[350.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&driver,|v|v.states.contains_key(&observer_id)).states[&observer_id].0.pos[0],350.);
+        driver.send_object_state(car.id,PlayerState{seq:2,pos:[615.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&observer,|v|v.object_states[&car.id].0.pos[0]==615.).object_states[&car.id].0.pos[0],615.);
+        ride(3,car.id,0.); assert_eq!(seen(3).pos[0],615.);
+        driver.send_object_state(car.id,PlayerState{seq:3,pos:[616.,0.,0.],..Default::default()});
+        assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==616.)).object_states[&car.id].0.pos[0],616.);
+        ride(4,car.id+1,11.); let unresolved=seen(4);
+        assert_eq!((unresolved.seat_parent,unresolved.pos[0]),(proto::UNRESOLVED_SEAT_PARENT,11.));
+        rider.send_state(PlayerState{seq:5,pos:[12.,0.,0.],..Default::default()});
+        assert_eq!(seen(5).seat_parent,0);
+    }
+
+    #[test]
+    fn enrolled_street_vehicle_is_singleton_and_legacy_observers_never_get_a_second_car() {
+        let (_rt, server, addr)=serve();
+        let join=|name|Client::connect(&addr,name,Identity::generate().unwrap()).unwrap();
+        let old=|name|Client::connect_caps(&addr,name,Identity::generate().unwrap(),None,Some(true),false).unwrap();
+        let (driver,observer,legacy)=(join("driver"),join("observer"),old("legacy"));
+        let dv=wait_for(&driver,|v|v.players.len()==2); let did=dv.id.unwrap(); let session=dv.street_session.unwrap();
+        assert_eq!(legacy.enrollment_session(),None);
+        driver.enroll_street(session,1,99,[0.;3],0.);
+        let grant=wait_for(&driver,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        driver.enroll_street(session,1,99,[0.;3],0.);
+        let early=join("earlyjoin"); assert!(wait_for(&early,|v|v.id.is_some()).objects.is_empty());
+        assert!(observer.view().objects.is_empty()); assert!(legacy.view().objects.is_empty());
+        let sample=PlayerState{seq:1,vehicle:99,seat:-1,seat_parent:grant.id,flags:flags::IN_VEHICLE|flags::DRIVER,..Default::default()};
+        driver.send_object_state(grant.id,sample); driver.send_state(sample);
+        let v=wait_for(&observer,|v|v.objects.contains_key(&grant.id)); assert_eq!(v.objects.len(),1);
+        assert_eq!(v.objects[&grant.id].street,Some((did,session,1)));
+        assert!(wait_for(&early,|v|v.objects.contains_key(&grant.id)).objects.contains_key(&grant.id));
+        assert!(wait_for(&legacy,|v|v.states.contains_key(&did)).objects.is_empty()); assert!(legacy.view().object_states.is_empty());
+        let modern_late=join("latemodern"); let modern=wait_for(&modern_late,|v|v.id.is_some());
+        assert_eq!(modern.objects[&grant.id].street,Some((did,session,1)));
+        let late=old("latelegacy"); let lv=wait_for(&late,|v|v.id.is_some());assert!(lv.objects.is_empty());
+        let lid=lv.id.unwrap();server.handle().set_zone(lid,1);server.handle().set_zone(lid,0);
+        driver.send_state(PlayerState{seq:2,..sample});assert!(wait_for(&late,|v|v.states.get(&did).is_some_and(|s|s.0.seq==2)).objects.is_empty());
+        driver.remove_object(grant.id);assert!(wait_for(&observer,|v|v.objects.is_empty()).objects.is_empty());
+        driver.enroll_street(session,1,99,[0.;3],0.);
+        assert_eq!(wait_for(&driver,|v|v.street_denied==Some(1)).street_denied,Some(1));assert!(driver.view().objects.is_empty());
+    }
+    #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

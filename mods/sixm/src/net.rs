@@ -196,7 +196,7 @@ pub fn disconnect() -> bool {
 
 /// The player's state as larp-net sends it: the vehicle's place and
 /// motion when in one.
-fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
+fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerState> {
     let player = game::player_ped(m)?;
     let dead = combat::dead();
     // An unreadable health native is not a report of zero health.
@@ -212,7 +212,8 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
             s.heading = world::heading(m, v)?;
             s.speed = world::speed(m, v);
             s.velocity = [vel.x, vel.y, vel.z];
-            s.vehicle = world::model_of(m, v).unwrap_or(0);
+            s.vehicle = world::model_of(m, v)?;
+            s.seat_parent = objects::object_id_for_vehicle(v).unwrap_or(0);
             s.flags = flags::IN_VEHICLE;
             // A transient seat lookup miss during boarding is not proof of driver authority.
             let seat = world::seat_of(m, player, v);
@@ -226,11 +227,19 @@ fn player_state(m: &Mod, time: u32) -> Option<PlayerState> {
                     s.flags |= flags::ENGINE;
                 }
             }
+            if let Some(c)=enrolling {
+                if s.seat==-1 && s.seat_parent==0 && objects::enroll_driver(m,c,player,v,&s) {
+                    // Old clients ignore the extension; capable peers must not start a private request.
+                    s.seat_parent=u32::MAX;
+                } else if s.seat!=-1 || s.seat_parent!=0 { objects::left_street_driver(); }
+            }
             if let Some(r) = world::rotation(m, v) {
                 (s.pitch, s.roll) = (r.x, r.y);
             }
         }
         None => {
+            if game::in_any_vehicle(m, player) != Some(false) { return None; }
+            if enrolling.is_some(){objects::left_street_driver();}
             *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             let at = game::coords(m, player)?;
             s.pos = [at.x, at.y, at.z];
@@ -346,7 +355,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
             }
             l.src.and_then(|g| vehicle_sample(m, g, time))
         } else {
-            player_state(m, time)
+            player_state(m, time,None)
         };
         if let Some(mut s) = sample {
             l.seq += 1;
@@ -552,7 +561,7 @@ pub fn tick(m: &Mod) {
     // unreadable-state diagnostic must inspect this sample, not take another.
     let snapshot = if due && (connected || n.record.is_some()) {
         let start = *n.start.get_or_insert_with(Instant::now);
-        player_state(m, start.elapsed().as_millis() as u32)
+        player_state(m, start.elapsed().as_millis() as u32, n.client.as_ref())
     } else { None };
     if due && connected && snapshot.is_none() {
         let mut said = UNREAD.lock().unwrap_or_else(|e| e.into_inner());

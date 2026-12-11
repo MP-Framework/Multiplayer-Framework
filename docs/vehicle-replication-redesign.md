@@ -1,0 +1,138 @@
+# SixM vehicle replication redesign
+
+Status: architecture and test gates, not live behavior. Build 93 is the
+pre-redesign baseline.
+
+## What SixM does now
+
+Protocol 11 player state carries a vehicle model and seat, not a vehicle
+instance ID. A remote passenger hunts for the same model within 8 m and keeps
+a previous match within 40 m. The player's car, a shared object and a car
+created for an NPC driver are separate representations. Losing a match is not
+proof of a bad network link. Neither local matching threshold establishes why
+the reported ride goes wrong after roughly 200 m.
+
+Player-State relaying uses the reported position for interest, even for a
+passenger on a drifting local copy. That can worsen divergence. Unlike Object
+relaying, the legacy player-State branch does not check the sending connection
+or a server-side sequence before updating interest. While passenger protection
+already prevents hard warps and vertical correction, horizontal velocity and
+yaw writes can still fight local contacts and suspension. These are code-level
+failure paths; no trace yet attributes this particular drive to one of them.
+
+## What the reference projects establish
+
+- [MTA:SA syncer](https://wiki.multitheftauto.com/wiki/SetElementSyncer):
+  one designated vehicle/ped reporter. [Client vehicle code](https://github.com/multitheftauto/mtasa-blue/blob/master/Client/mods/deathmatch/logic/CClientVehicle.cpp#L3476-L3618)
+  excludes local authority from interpolation and corrects pose against the
+  actual replica, with bounded extrapolation and separate rotation.
+- [open.mp vehicle packets](https://github.com/openmultiplayer/open.mp/blob/master/Shared/NetCode/vehicle.hpp):
+  SA:MP-compatible driver, passenger and unoccupied updates are distinct and
+  refer to vehicle identity. This does not establish the closed SA:MP
+  client's smoothing implementation.
+- [GTA Connected](https://wiki.gtaconnected.com/Element.setSyncer):
+  this GTA IV-capable project documents why the driver should sync a driven
+  car, not a second client adding a relay. This does not establish every IV
+  multiplayer project's internals.
+- [FiveM network IDs](https://docs.fivem.net/docs/scripting-manual/networking/ids/)
+  separate machine-local handles from shared network IDs.
+  [OneSync](https://docs.fivem.net/docs/scripting-reference/onesync/) documents
+  scope, migration and routing buckets.
+
+## Target contract and migration
+
+1. Allocate one stable server vehicle ID per instance. Retain it across
+   parking, boarding, driver changes and scope. Create at most one local
+   replica via a generation-fenced spawn ticket; account for late callbacks.
+2. The server controls the reciprocal seat map and leases motion authority
+   to one client. Prefer the driver, otherwise a stable nearby owner for
+   ambient simulation. Validate connection, generation and sequence first.
+   Handoff uses a last-good baseline with a bounded readiness window; never
+   let two writers publish at once.
+3. Use reliable revisions for spawn/retire, seat, owner and discrete changes.
+   An occupant names an exact vehicle ID and seat rather than matching a model
+   or contributing independent physics. A short motion outage is not an exit.
+4. Use sequenced snapshots for time, pose, linear/angular motion and verified
+   driving state. Version appearance and damage separately: model, paint,
+   mods/livery, lights, doors, wheels, engine and wreck as supported. Test
+   native reads and writes on each supported build; don't guess an ABI or
+   replay engine explosions onto physical replicas.
+5. Derive seated scope from the car's authoritative position, stream the
+   vehicle and occupants together, and send a full baseline on join/re-entry.
+   Use scoped nearby replication and hysteresis for moving and parked
+   traffic including NPC drivers/passengers, not map-wide snapshots.
+6. Separate a time-buffered trajectory from engine correction. Bound
+   extrapolation and recover from fresh authority state. Never hard-warp
+   an occupied car to correct ordinary error. Check sustained error and
+   contact effects in engine before adding new steering/transform writes.
+7. Negotiate the new capability explicitly; don't let two formats duplicate
+   the same car. Enable by cohort/mode and preserve rollback. Keep protocol
+   11 behavior live until the new path can pass a real ride.
+
+## Release gates
+
+- Automated: two identical cars, seat swap, loss/reorder, reconnect and old
+  generation, driver departure, parked-to-driven, late join without a new
+  motion packet, crossing scope twice, and delayed native spawn.
+- Replay at least 1 km under low latency and long-haul RTT/jitter/loss, including
+  turns, hills, stops and a loss burst. Snapshot receipt must resume; position
+  error must converge after link recovery without a growing distance trend.
+- In game: driver, passenger and ideally an on-foot observer. Check at 200 m,
+  500 m and 1 km, with traffic and two same-model cars. Repeat in Free Roam
+  and Story. Check one car per ID, one writer, no spurious reseats or occupied
+  warps, and smooth recovery after a missed update.
+- Correlate anonymous ID, owner generation, seat revision, sequence, age,
+  authority/replica position, yaw residual, local native binding and correction
+  outcome. Compare p95 residual and overshoot after loss; count duplicates,
+  rebinds and hard warps. First distinguish missing snapshots from fresh
+  snapshots with rising error. Aggregate traffic counts alone cannot show that.
+
+
+## Build 93 sampler baseline
+
+The existing sampler benchmark was run against a synthetic 90-second route
+(about 1.35 km of forward travel, alternating bends and periodic braking).
+At 225 ms one-way test delay with up to 60 ms timing variation and about 5%
+periodic loss, current curved extrapolation measured 0.084 m mean / 0.438 m
+max target error on the samples scored by that harness. Straight-line
+extrapolation measured 0.056 m mean / 0.251 m max in the same case.
+The benchmark supplies the correct state stream and does not run the real
+engine; it says nothing about seat binding, scope loss, collisions, ride
+quality or the reported 200 m failure. It is not a reason to globally switch
+predictors.
+
+
+## First migration slice
+
+Keep the v11 prefix readable while developing an optional exact seat reference
+for registered vehicle objects. An old server strips the new reference; an old
+client ignores it. That bridge is not independent capability negotiation and
+does not solve identity for cars outside the object registry. Test mixed peers,
+including an old client following a new driver's registered car.
+
+To promote a newly driven car, correlate one allocation request to the exact
+live local handle and local vehicle lifetime, with duplicate request handling
+on the server. Do not match a grant to stock traffic by model/distance.
+Observers must transfer an already confirmed driver-car copy to the granted ID
+or wait for safe materialization; never run the old puppet spawn and the new
+object spawn concurrently. Confirm the next owner has bound the same instance
+before migrating. If materialization or lifetime cannot be verified on a runner,
+do not change authority based on a guessed native read.
+
+
+## Street-car enrollment gate
+
+- Mixed version: a legacy server must never receive a new enrollment command
+  by default. An incompatible observer needs one replica path, not a delayed
+  private driver car plus a shared object. Verify both join orders.
+- Start with a world car, not a menu-spawned vehicle. Let the driver be seen
+  before and during enrollment and delay the object grant and first motion
+  packet independently. Check one car across all three views, passenger seat
+  preserved, and no stale grant after exit, destruction or disconnect.
+- Repeat with two of the same model side by side, a rejected enrollment or
+  capped owner, and a pending native spawn on the observer. Do not retire a
+  locally occupied or unverified candidate to make room.
+- Verify the origin drives the same existing engine handle after grant.
+  After the network tests, run the 1 km driver/passenger route and compare
+  both game recordings at 200 m, 500 m and 1 km. Distinguish lost snapshots
+  from correct snapshots with excessive position or yaw error.

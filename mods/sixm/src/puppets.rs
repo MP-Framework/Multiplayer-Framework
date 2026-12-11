@@ -472,6 +472,7 @@ struct Puppet {
     ducked_at: Option<Instant>,
     /// The vehicle it rides in as a passenger: another puppet's.
     riding: Option<Guid>,
+    last_ride_seat: Option<i8>,
     /// Whether its health was raised to the buffer; whether it was killed
     /// for its player's death; health the player took off it, not yet sent.
     /// The health it was topped up to (the game caps what can be set, so
@@ -530,7 +531,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -888,7 +889,7 @@ fn steady_lead(kept: &mut Option<(Instant, Duration)>, desired: Duration, now: I
 }
 
 fn same_motion(a: &PlayerState, b: &PlayerState) -> bool {
-    a.model == b.model && a.vehicle == b.vehicle
+    a.model == b.model && a.vehicle == b.vehicle && a.seat_parent == b.seat_parent
         && (a.vehicle == 0 || (a.seat == b.seat && (a.flags ^ b.flags) & flags::DRIVER == 0))
 }
 
@@ -1163,6 +1164,37 @@ pub(super) fn player_car(id: u32) -> Option<Guid> {
     let puppets = puppets();
     let p = puppets.by_player.get(&id)?;
     p.riding.or_else(|| p.vehicle.guid())
+}
+
+/// Migrate only an already managed driver's replica. No world search, native
+/// creation, ejection or move is performed by this handoff. A live cabin is
+/// admissible only when the exact driver puppet is observed in its wheel.
+pub(crate) fn promote_driver_car(m:&Mod,id:u32,object:u32,model:u64,declared:bool)->Result<Option<Slot>,()>{
+    let mut ps=puppets();
+    let mut aw=awaited();
+    let mut ticket=aw.iter_mut().find(|w|w.key==VehicleKey::Player(id));
+    let Some(p)=ps.by_player.get_mut(&id) else{return if ticket.is_none(){Ok(None)}else{Err(())}};
+    if matches!(p.vehicle,Slot::None|Slot::Failed{..}) && ticket.is_none(){return Ok(None)}
+    if !declared{return Err(())}
+    match p.vehicle {
+        Slot::Have{guid,model:had}|Slot::VerifyVehicle{guid,model:had,..} => {
+            if world::existence(m,guid)==Some(false){
+                p.vehicle=Slot::None;return Ok(None)
+            }
+            if had!=model || world::model_of(m,guid)!=Some(model) || !p.ped.guid().is_some_and(|d|
+                world::seat_occupant(m,guid,-1)==Some(Some(d))) {return Err(())}
+            if ticket.is_some(){return Err(())}
+            p.vehicle=Slot::None;p.riding=Some(guid);
+            return Ok(Some(Slot::Have{guid,model}))
+        }
+        Slot::Asked{model:had,..}|Slot::HeldVehicle{model:had} if had==model => {
+            let w=ticket.as_mut().filter(|w|w.model==model).ok_or(())?;
+            w.key=VehicleKey::Shared(object);
+            return Ok(Some(std::mem::take(&mut p.vehicle)))
+        }
+        _=>{}
+    }
+    Err(())
 }
 
 /// The vehicles of other players' puppets here.
@@ -1776,7 +1808,20 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     // they are in is kept, and a driver takes one with a free wheel before it
     // is theirs.
     let passenger = in_vehicle && s.seat >= 0;
+    // If the sender supplied an exact network object, do not search by
+    // proximity or create a private driver copy while that object streams in.
+    let exact = if player_replica && in_vehicle && s.seat_parent != 0 {
+        let Some(host)=crate::objects::seat_vehicle(s.seat_parent) else {
+            p.doing="waiting for registered seat vehicle"; return;
+        };
+        if !hosts.iter().any(|h|h.shared && h.vehicle==host && h.model==s.vehicle)
+            || world::model_of(m,host)!=Some(s.vehicle) {
+            p.doing="waiting for verified seat vehicle"; return;
+        }
+        Some(host)
+    } else { None };
     let ride = |h: &&Host| {
+        if let Some(host)=exact { return h.shared && h.vehicle==host && h.model==s.vehicle; }
         if h.model != s.vehicle || !(passenger || h.shared) {
             return false;
         }
@@ -1787,7 +1832,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             && (passenger || theirs || kept || world::ped_in_seat(m, h.vehicle, -1).is_none_or(|at| at == ped))
     };
     let key=match entity {EntityRef::Player(id)=>VehicleKey::Player(id),EntityRef::Object(id)=>VehicleKey::Npc(id)};
-    if in_vehicle && pending_host && !hosts.iter().any(|h| p.riding==Some(h.vehicle) && ride(&h)){
+    if exact.is_none() && in_vehicle && pending_host && !hosts.iter().any(|h| p.riding==Some(h.vehicle) && ride(&h)){
         key.diag(m,9);p.doing="waiting for shared vehicle";return
     }
     let found=if !in_vehicle {None} else if let Some(kept)=hosts.iter().find(|h|p.riding==Some(h.vehicle) && ride(h)){Some(kept)}else{
@@ -1803,9 +1848,10 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             if own != host.vehicle { retire_car(m, own); }
             p.vehicle = Slot::None;
         }
-        let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle);
+        let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle) || p.last_ride_seat != Some(s.seat);
         if check_due {
             p.seated_check = Some(Instant::now());
+            p.last_ride_seat = Some(s.seat);
             let observed = world::seat_occupant(m, host.vehicle, i32::from(s.seat));
             if observed == Some(Some(ped)) {
                 p.boarding = None;

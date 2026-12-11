@@ -118,6 +118,23 @@ pub fn sample(m: &Mod, view: &View) {
         view.server_rtt.map_or(-1, |r| r.as_millis() as i64),
         view.players.len()
     ));
+
+    if let Some((player, vehicle)) = me.zip(veh) {
+        if let Some(id) = crate::objects::object_id_for_vehicle(vehicle) {
+            let seat = crate::world::seat_of(m, player, vehicle);
+            let owner = view.objects.get(&id).map(|object| object.owner).unwrap_or(0);
+            let latest = view.object_states.get(&id).map(|(state, received)| {
+                (state.seq, received.elapsed().as_millis(), state.pos)
+            });
+            let local = game::coords(m, vehicle).map(|c| [c.x, c.y, c.z]);
+            if view.id == Some(owner) {
+                let seat = seat.map_or("unknown".into(), |n| n.to_string());
+                lines.push(format!("car id={id} owner={owner} seat={seat} frame=local"));
+            } else {
+                lines.push(vehicle_line(id, owner, seat, latest, local));
+            }
+        }
+    }
     lines.extend(crate::puppets::flight(m, view, at));
     let mut s = state();
     for l in lines {
@@ -160,4 +177,44 @@ fn clip(line: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() || " _=.-,:|".contains(c) { c } else { '_' })
         .take(WIDTH)
         .collect()
+}
+
+
+fn vehicle_line(
+    id: u32,
+    owner: u32,
+    seat: Option<i8>,
+    latest: Option<(u32, u128, [f32; 3])>,
+    local: Option<[f32; 3]>,
+) -> String {
+    let seat = seat.map_or("unknown".into(), |n| n.to_string());
+    let mut line = format!("car id={id} owner={owner} seat={seat}");
+    let Some((seq, age, pos)) = latest else {
+        line.push_str(" frame=missing");
+        return line;
+    };
+    line.push_str(&format!(" seq={seq} age_ms={age}"));
+    match local.filter(|at| at.iter().chain(pos.iter()).all(|v| v.is_finite())) {
+        Some(at) => {
+            let metres = (at[0] - pos[0]).hypot(at[1] - pos[1]).hypot(at[2] - pos[2]);
+            line.push_str(&format!(" raw_err_m={metres:.2}"));
+        }
+        None => line.push_str(" raw_err_m=unknown"),
+    }
+    line
+}
+
+#[cfg(test)]
+mod vehicle_tests {
+    use super::vehicle_line;
+
+    #[test]
+    fn vehicle_trace_distinguishes_missing_frames_from_replica_error() {
+        assert_eq!(vehicle_line(4, 9, Some(0), None, None),
+            "car id=4 owner=9 seat=0 frame=missing");
+        assert_eq!(vehicle_line(4, 9, Some(0), Some((21, 54, [0.0; 3])), Some([3.0, 4.0, 12.0])),
+            "car id=4 owner=9 seat=0 seq=21 age_ms=54 raw_err_m=13.00");
+        assert_eq!(vehicle_line(4, 9, None, Some((21, 54, [0.0; 3])), Some([f32::NAN; 3])),
+            "car id=4 owner=9 seat=unknown seq=21 age_ms=54 raw_err_m=unknown");
+    }
 }

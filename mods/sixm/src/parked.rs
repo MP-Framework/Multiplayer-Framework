@@ -40,6 +40,8 @@ pub fn claim(tag: u32) -> Option<Guid> {
     with(|s| s.pending.remove(&tag)).map(|(g, _)| g)
 }
 
+pub fn pending_car(g:Guid)->bool { with(|s|s.pending.values().any(|(car,_)|*car==g)) }
+
 /// Whether `tag` is a share of ours still to be claimed.
 pub fn awaits(tag: u32) -> bool {
     with(|s| s.pending.contains_key(&tag))
