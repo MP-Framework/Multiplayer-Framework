@@ -12,6 +12,8 @@
 //! The transport is QUIC (quinn): a server makes itself a certificate at each
 //! start and clients take it as it is ([`tls`]).
 
+#[allow(dead_code)]
+mod ambient_registry;
 pub mod client;
 pub mod identity;
 pub mod list;
