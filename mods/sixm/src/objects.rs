@@ -131,6 +131,13 @@ pub fn is_object(g: Guid) -> bool {
 }
 
 /// Never bind a relay-rejected seat claim even if a lookup key could collide.
+pub(crate) fn cabin_track(id: u32, veh: Guid) -> Option<(f32, bool)> {
+    let state = objects();
+    let local = state.by_id.get(&id)?;
+    (local.slot.guid() == Some(veh)).then_some(())?;
+    local.copied.cabin_track(veh, Instant::now())
+}
+
 pub fn seat_vehicle(id:u32)->Option<Guid>{
     if id == u32::MAX { return None; }
     objects().by_id.get(&id)?.slot.guid()

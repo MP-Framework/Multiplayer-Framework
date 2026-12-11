@@ -131,7 +131,12 @@ pub fn sample(m: &Mod, view: &View) {
                 let seat = seat.map_or("unknown".into(), |n| n.to_string());
                 lines.push(format!("car id={id} owner={owner} seat={seat} frame=local"));
             } else {
-                lines.push(vehicle_line(id, owner, seat, latest, local));
+                let mut line = vehicle_line(id, owner, seat, latest, local);
+                if seat.is_some_and(|n| n >= 0)
+                    && let Some((metres, precise)) = crate::objects::cabin_track(id, vehicle) {
+                    line.push_str(&format!(" track_err_m={metres:.3} tight={}", u8::from(precise)));
+                }
+                lines.push(line);
             }
         }
     }
