@@ -1,10 +1,12 @@
-//! Opt-in nearby voice on Windows. Device I/O stays off the game thread.
+//! Nearby push-to-talk voice on Windows. Device I/O stays off the game thread.
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, traits::{DeviceTrait, HostTrait, StreamTrait}};
 use larp_mod_api::{Mod, vk};
 use larp_net::Client;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}, mpsc::{self, Receiver, SyncSender}},
+    io::{self, ErrorKind},
+    path::Path,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -16,6 +18,7 @@ const WIRE: usize = SAMPLES + 1;
 const STALE: Duration = Duration::from_millis(180);
 const HOLD: Duration = Duration::from_millis(140);
 const MAX_SPEAKERS: usize = 8;
+const OFF_FILE: &str = "voice-off.txt";
 type Frame = [u8; WIRE];
 type Capture = (Instant, Frame);
 type Play = (u32, u32, Arc<[u8]>, Instant);
@@ -227,6 +230,31 @@ impl Audio {
     }
 }
 
+fn voice_default(data: &Path) -> io::Result<bool> {
+    data.join(OFF_FILE).try_exists().map(|off| !off)
+}
+
+fn save_voice_enabled(data: &Path, enabled: bool) -> io::Result<()> {
+    let path = data.join(OFF_FILE);
+    if enabled {
+        match std::fs::remove_file(path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    } else {
+        std::fs::create_dir_all(data)?;
+        std::fs::write(path, b"Voice disabled by player.\n")
+    }
+}
+
+pub fn start(m: &Mod) {
+    let enabled = voice_default(&m.data_dir()).unwrap_or_else(|err| {
+        m.log(&format!("SixM voice: could not read preference; starting disabled: {err}"));
+        false
+    });
+    ENABLED.store(enabled, Ordering::Release);
+}
+
 pub fn stop() {
     let old = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(a) = old {
@@ -266,13 +294,23 @@ pub fn tick(m: &Mod, client: Option<&Client>) {
     }
 }
 
-pub fn command(arg: Option<&str>, id: Option<&str>) -> Result<String, String> {
+pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, String> {
     match arg {
         Some("on") => {
             ENABLED.store(true, Ordering::Release);
-            Ok("Proximity voice on. Close F8 and hold N to talk.".into())
+            match save_voice_enabled(&m.data_dir(), true) {
+                Ok(()) => Ok("Proximity voice on. Close F8 and hold N to talk.".into()),
+                Err(err) => Err(format!("Voice on for this session, but could not save the preference: {err}")),
+            }
         }
-        Some("off") => { ENABLED.store(false, Ordering::Release); stop(); Ok("Voice off.".into()) }
+        Some("off") => {
+            ENABLED.store(false, Ordering::Release);
+            stop();
+            match save_voice_enabled(&m.data_dir(), false) {
+                Ok(()) => Ok("Voice off. This setting is saved.".into()),
+                Err(err) => Err(format!("Voice off for this session, but could not save the preference: {err}")),
+            }
+        }
         Some(op @ ("mute" | "unmute")) => {
             let id: u32 = id.and_then(|s| s.trim_start_matches('#').parse().ok()).ok_or("voice mute/unmute <player ID>")?;
             let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -295,6 +333,19 @@ pub fn command(arg: Option<&str>, id: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn voice_defaults_on_and_remembers_explicit_opt_out() -> io::Result<()> {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sixm-voice-{}-{nonce}", std::process::id()));
+        assert!(voice_default(&dir)?);
+        save_voice_enabled(&dir, false)?;
+        assert!(!voice_default(&dir)?);
+        save_voice_enabled(&dir, true)?;
+        assert!(voice_default(&dir)?);
+        save_voice_enabled(&dir, true)?;
+        std::fs::remove_dir(dir)
+    }
+
     #[test]
     fn exact_20ms_companded_frames_fit_the_relay() {
         let mut enc = Encoder::new();
