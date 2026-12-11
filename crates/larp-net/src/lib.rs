@@ -1202,4 +1202,32 @@ mod tests {
         assert_eq!(after[&2], None);
         assert_eq!(after[&4], Some(2));
     }
+
+    #[test]
+    fn a_passenger_shows_their_drivers_population() {
+        use crate::server::{populations_riding, rides};
+        let none = std::collections::BTreeMap::new();
+        // #1 joined first and rides with #2 (a player's own car: no shared
+        // object, the same model 12 m away); #3 is nearby on foot.
+        let cars = [(1, [0.0, 12.0, 0.0], 7u64, false, 0i8, None), (2, [0.0, 0.0, 0.0], 7, true, -1, None)];
+        let r = rides(&cars);
+        assert_eq!(r.get(&1), Some(&2));
+        let at = [(1, [0.0, 12.0, 0.0]), (2, [0.0, 0.0, 0.0]), (3, [30.0, 0.0, 0.0])];
+        let p = populations_riding(&at, &none, &r);
+        assert_eq!(p[&2], None, "the driver runs their own");
+        assert_eq!(p[&1], Some(2), "the passenger shows the driver's");
+        assert_eq!(p[&3], Some(2), "others nearby too, not a passenger's");
+        // A driver who shows another's: the passenger shows that one too.
+        let at = [(1, [0.0, 12.0, 0.0]), (2, [0.0, 0.0, 0.0]), (0, [50.0, 0.0, 0.0])];
+        let p = populations_riding(&at, &none, &r);
+        assert_eq!((p[&2], p[&1]), (Some(0), Some(0)));
+        // Another model, or too far, is no ride; nor is a driver who left.
+        assert!(rides(&[(1, [0.0, 12.0, 0.0], 8, false, 0, None), (2, [0.0; 3], 7, true, -1, None)]).is_empty());
+        assert!(rides(&[(1, [0.0, 90.0, 0.0], 7, false, 0, None), (2, [0.0; 3], 7, true, -1, None)]).is_empty());
+        let p = populations_riding(&[(1, [0.0; 3]), (3, [30.0, 0.0, 0.0])], &none, &r);
+        assert_eq!((p[&1], p[&3]), (None, Some(1)));
+        // The same shared car wins over a nearer driver of the same model.
+        let r = rides(&[(1, [0.0; 3], 7, false, 1, Some(9)), (2, [1.0, 0.0, 0.0], 7, true, -1, None), (4, [20.0, 0.0, 0.0], 7, true, -1, Some(9))]);
+        assert_eq!(r.get(&1), Some(&4));
+    }
 }

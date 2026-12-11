@@ -164,6 +164,9 @@ struct Peer {
     driver_at: Option<Instant>,
     /// The seat of their last admitted link ([`crate::proto::NO_SEAT`] if none).
     seat: i8,
+    /// The car their last state had them in: model, driving, seat, when.
+    /// Any car, a shared one or a player's own (see [`rides`]).
+    car: Option<(u64, bool, i8, Instant)>,
     /// And which way it faced them (degrees).
     heading: f32,
     /// The population they were last told of: leader, followers.
@@ -833,13 +836,18 @@ async fn keep(shared: Shared, log: Log) {
             let mut h = hub(&shared);
             let at: Vec<(u32, [f32; 3])> = h.peers.iter().filter_map(|(id, p)| p.pos.map(|q| (*id, q))).collect();
             let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
+            let cars: Vec<RideCar> = h.peers.iter().filter_map(|(id, p)| {
+                let (model, driving, seat, at) = p.car?;
+                (at.elapsed() < Duration::from_secs(2)).then_some((*id, p.pos?, model, driving, seat, p.seat_parent))
+            }).collect();
+            let riding = rides(&cars);
             let mut now = BTreeMap::new();
             let zones: std::collections::BTreeSet<u32> = h.peers.values().map(|p| p.zone).collect();
             // No groups: every leader None, no followers.
             let zones = if h.own_peds { Default::default() } else { zones };
             for zone in zones {
                 let there: Vec<(u32, [f32; 3])> = at.iter().copied().filter(|(id, _)| h.zone_of(*id) == zone).collect();
-                now.extend(populations(&there, &before));
+                now.extend(populations_riding(&there, &before, &riding));
             }
             let mut told = Vec::new();
             for (id, p) in h.peers.iter_mut() {
@@ -949,6 +957,50 @@ async fn keep(shared: Shared, log: Log) {
 /// in id order the earliest first; `before` the last answer, kept while the
 /// leader stays within [`POPULATION_LEAVE`] and still leads.
 pub fn populations(at: &[(u32, [f32; 3])], before: &BTreeMap<u32, Option<u32>>) -> BTreeMap<u32, Option<u32>> {
+    populations_riding(at, before, &BTreeMap::new())
+}
+
+/// A player in a car: id, place, model, driving, seat, shared car.
+pub type RideCar = (u32, [f32; 3], u64, bool, i8, Option<u32>);
+
+/// How far (m) a passenger's place may be from their driver's: a
+/// passenger is placed by their own copy of the car, which can lag.
+pub const RIDE_REACH: f32 = 40.0;
+
+/// Who each passenger rides with: passenger -> driver. The driver of the
+/// same shared car if there is one, else the nearest player driving the
+/// same model within [`RIDE_REACH`] (a player's own car is no shared object).
+pub fn rides(cars: &[RideCar]) -> BTreeMap<u32, u32> {
+    let mut out = BTreeMap::new();
+    for &(id, pos, model, driving, seat, parent) in cars {
+        if driving || seat < 0 { continue; }
+        let drivers = cars.iter().filter(|c| c.0 != id && c.3 && c.2 == model);
+        let same_car = parent.and_then(|p| drivers.clone().find(|c| c.5 == Some(p)));
+        let nearest = drivers.filter(|c| dist(c.1, pos) <= RIDE_REACH).min_by(|a, b| dist(a.1, pos).total_cmp(&dist(b.1, pos)));
+        if let Some(d) = same_car.or(nearest) {
+            out.insert(id, d.0);
+        }
+    }
+    out
+}
+
+/// [`populations`], with passengers (`rides`: passenger -> driver) showing
+/// their driver's population: the driver drives through it first hand, so
+/// the cars a passenger sees are the ones their driver saw. A passenger who
+/// joined first used to lead, and the shared car then met traffic on the
+/// passenger's screen that its driver never had (2026-12-11).
+pub fn populations_riding(at: &[(u32, [f32; 3])], before: &BTreeMap<u32, Option<u32>>, rides: &BTreeMap<u32, u32>) -> BTreeMap<u32, Option<u32>> {
+    let here = |id: &u32| at.iter().any(|(p, _)| p == id);
+    let riding = |id: &u32| rides.get(id).is_some_and(here);
+    let mut out = populations_of(&at.iter().copied().filter(|(id, _)| !riding(id)).collect::<Vec<_>>(), before);
+    for (id, _) in at.iter().filter(|(id, _)| riding(id)) {
+        let driver = rides[id];
+        out.insert(*id, Some(out.get(&driver).copied().flatten().unwrap_or(driver)));
+    }
+    out
+}
+
+fn populations_of(at: &[(u32, [f32; 3])], before: &BTreeMap<u32, Option<u32>>) -> BTreeMap<u32, Option<u32>> {
     let mut sorted = at.to_vec();
     sorted.sort_by_key(|(id, _)| *id);
     let mut leaders: Vec<(u32, [f32; 3])> = Vec::new();
@@ -1260,7 +1312,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1537,6 +1589,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 peer.driver_hold=None;
                             } // An unresolved link is not proof the previous driver exited.
                             peer.passenger_at=(admitted.is_some() && state.seat>=0).then(Instant::now);
+                            peer.car=(state.vehicle!=0 && state.flags & crate::proto::flags::IN_VEHICLE!=0)
+                                .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
                             h.hearing(state.pos,id)

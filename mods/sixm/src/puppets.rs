@@ -527,6 +527,8 @@ struct Puppet {
     last_rtt_ms: f32,
     still_since: Option<Instant>,
     freed_at: Option<Instant>,
+    /// Since when a car copy has been more than [`DESYNC_M`] off its owner's.
+    far_since: Option<Instant>,
     ambient_wake_at: Option<Instant>,
     ambient_burst: Option<TrafficBurst>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
@@ -607,7 +609,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -2692,6 +2694,17 @@ fn fell_under(below: f32, flat: f32, vz: f32) -> bool {
     below > 4.0 && flat < 15.0 && vz < -5.0
 }
 
+/// How far (m, across) a car copy may be off its owner's before it is put
+/// there: past what following by speed closes (a few metres a second).
+const DESYNC_M: f32 = 12.0;
+
+/// Whether a car copy `far` metres off, for `for_` so far, is put on its
+/// owner's place: only one a player rides in or a player's own car
+/// (`eligible`), after a second, and not again within the cooldown.
+fn desync_due(far: f32, for_: Option<Duration>, eligible: bool, cooldown: bool) -> bool {
+    eligible && cooldown && far > DESYNC_M && for_.is_some_and(|d| d >= Duration::from_secs(1))
+}
+
 fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: bool) -> bool {
     error > 35.0 && speed.abs() < 1.0 && still_for >= Duration::from_secs(1) && cooldown
 }
@@ -3069,6 +3082,28 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         world::set_coords(m, veh, target);
         world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
         p.doing = "put back on the road";
+        return;
+    }
+    // Desynced: a copy that crashed here (on something the owner never
+    // met) chased 30-48 m behind for 15 s and crashed again (2026-12-11).
+    // A copy a player rides in, or a player's own car, that stays more than
+    // DESYNC_M off is put on the owner's place, heading and velocity, the
+    // way FiveM puts a far-off entity where it is. Shared traffic keeps
+    // closing in by speed (a jump there shows to everyone on the street).
+    let far = (target.x - at.x).hypot(target.y - at.y);
+    p.far_since = (far > DESYNC_M).then(|| p.far_since.unwrap_or(now));
+    if desync_due(far, p.far_since.map(|t| now.saturating_duration_since(t)), local_rider || source == "player_copy",
+        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
+        && !someone_at(m, target, 2.5, driver) {
+        p.freed_at = Some(now);
+        p.far_since = None;
+        p.snaps += 1;
+        p.window.snapped();
+        crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=desync err_m={error:.1} rider={} rtt_ms={:.0}", u8::from(local_rider), p.last_rtt_ms));
+        world::set_coords(m, veh, target);
+        world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
+        world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
+        p.doing = "put back where its owner is";
         return;
     }
     // Never teleport normal moving traffic as a correction. Only allow a
@@ -3587,6 +3622,14 @@ mod tests {
         assert!(vz >= -2.0);
         // Through the road and falling: put back. Under a bridge, level: not.
         assert!(fell_under(6.0, 3.0, -23.0));
+        // 30 m behind after a crash for over a second: put back. Briefly,
+        // closer, shared traffic, or straight after the last time: not.
+        let s1 = Some(Duration::from_millis(1200));
+        assert!(desync_due(30.0, s1, true, true));
+        assert!(!desync_due(30.0, Some(Duration::from_millis(400)), true, true));
+        assert!(!desync_due(8.0, s1, true, true));
+        assert!(!desync_due(30.0, s1, false, true));
+        assert!(!desync_due(30.0, s1, true, false));
         assert!(!fell_under(6.0, 3.0, -0.2));
         assert!(!fell_under(1.0, 3.0, -9.0));
         assert!(!fell_under(6.0, 40.0, -23.0));
