@@ -3607,19 +3607,46 @@ mod tests {
         assert!(curved.0 < straight.0 * 0.4);
     }
 
-    /// `SIXM_PATH=<a recorded drive's csv>`.
+    fn recorded_points(csv: &str) -> Result<Vec<[f32; 3]>, String> {
+        let mut points = Vec::new();
+        for (line, text) in csv.lines().enumerate() {
+            let text = text.trim().trim_start_matches('\u{feff}').trim();
+            if text.is_empty() || text.starts_with('#') { continue; }
+            let mut fields = text.split(',').map(str::trim);
+            let (Some(ms), Some(x), Some(y)) = (fields.next(), fields.next(), fields.next()) else {
+                return Err(format!("route row {} needs time, x and y", line + 1));
+            };
+            let parse = |cell: &str| cell.parse::<f32>().ok().filter(|f| f.is_finite())
+                .ok_or_else(|| format!("route row {} has an invalid number", line + 1));
+            let ms = parse(ms)?;
+            let point = [ms / 1000.0, parse(x)?, parse(y)?];
+            if ms < 0.0 || points.last().is_some_and(|p: &[f32; 3]| p[0] >= point[0]) {
+                return Err(format!("route row {} has a duplicate or reversed timestamp", line + 1));
+            }
+            points.push(point);
+        }
+        if points.len() < 2 { return Err("route requires at least two samples".into()); }
+        Ok(points)
+    }
+
+    #[test]
+    fn recorded_csv_supports_launcher_output_and_rejects_bad_samples() {
+        let points = recorded_points("\u{feff}0, 1, 2, 3, 4\n\n  # checkpoint\n50, 4, 5, 6, 7\n").unwrap();
+        assert_eq!(points, vec![[0., 1., 2.], [0.05, 4., 5.]]);
+        assert!(recorded_points("0,1,2\n0,3,4").is_err());
+        assert!(recorded_points("0,1,2\n1,NaN,4").is_err());
+        assert!(recorded_points("0,1,2\n1,4").is_err());
+    }
+
+    /// Replay the recorded path against the real netcode sampler, not game physics.
     #[test]
     fn carries_a_recorded_drive() {
         let Ok(file) = std::env::var("SIXM_PATH") else { return };
-        let points: Vec<[f32; 3]> = std::fs::read_to_string(file)
-            .unwrap()
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .map(|l| {
-                let f: Vec<f32> = l.split(',').take(3).map(|v| v.parse().unwrap()).collect();
-                [f[0] / 1000.0, f[1], f[2]]
-            })
-            .collect();
+        let points = recorded_points(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let span = points.last().unwrap()[0];
+        assert!(span >= 3.0, "recorded replay needs at least 3 seconds");
+        let distance: f32 = points.windows(2).map(|p| (p[1][1]-p[0][1]).hypot(p[1][2]-p[0][2])).sum();
+        println!("recorded path: {:.1} m, {:.1} s, {} samples", distance, span, points.len());
         let path = |t: f32| {
             let i = points.partition_point(|p| p[0] <= t).clamp(1, points.len() - 1);
             let (a, b) = (points[i - 1], points[i]);
@@ -3628,9 +3655,11 @@ mod tests {
         };
         for delay in [0.1, 0.225] {
             let [straight, curved] = errors(path, points.last().unwrap()[0] - 0.5, delay);
+            assert!(curved.0.is_finite() && curved.1.is_finite());
             println!("drive, {delay} s one way: straight {straight:?}, curved {curved:?}");
             for jitter in [20, 60] {
                 let [straight, curved] = errors_jittery(path, points.last().unwrap()[0] - 0.5, delay, jitter);
+                assert!(curved.0.is_finite() && curved.1.is_finite());
                 println!("drive, {delay} s one way, +-{jitter} ms and loss: straight {straight:?}, curved {curved:?}");
             }
         }

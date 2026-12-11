@@ -932,6 +932,64 @@ mod tests {
         driver.enroll_street(session,1,99,[0.;3],0.);
         assert_eq!(wait_for(&driver,|v|v.street_denied==Some(1)).street_denied,Some(1));assert!(driver.view().objects.is_empty());
     }
+    /// Headless end-to-end transport smoke test: no game or public server.
+    /// This proves identity and delivered moves, not native vehicle physics.
+    #[test]
+    fn traffic_replay_observers_share_same_cars_over_350_metres() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "replay-source", Identity::generate().unwrap()).unwrap();
+        let aid = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = Client::connect(&addr, "replay-left", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "replay-right", Identity::generate().unwrap()).unwrap();
+        for observer in [&b, &c] {
+            assert!(wait_for(observer, |v| v.id.is_some()).id.is_some());
+        }
+        for (peer, x) in [(&a, 0.0), (&b, -1.0), (&c, 1.0)] {
+            peer.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+        }
+        for observer in [&b, &c] {
+            assert_eq!(wait_for(observer, |v| v.population_leader == Some(aid)).population_leader, Some(aid));
+        }
+        a.share(ObjectKind::Ped, 99, [0.0, 1.0, 0.0], 0.0, 1);
+        a.share(ObjectKind::Vehicle, 77, [-8.0, 1.0, 0.0], 0.0, crate::proto::PARKED_TAG | 2);
+        let initial = wait_for(&b, |v| v.objects.len() == 2);
+        let moving = initial.objects.values().find(|o| o.kind == ObjectKind::Ped).unwrap().id;
+        let parked = initial.objects.values().find(|o| o.kind == ObjectKind::Vehicle).unwrap().id;
+        assert_ne!(moving, parked);
+        a.send_object_state(parked, PlayerState { seq: 1, pos: [-8.0, 1.0, 0.0], vehicle: 77, ..PlayerState::default() });
+        for seq in 1..=36 {
+            // Follow the same source through a turn and stop across 350m.
+            let y = (seq-1) as f32 * 10.0;
+            let x = if seq < 20 { 0.0 } else { (seq-20) as f32 * 1.25 };
+            let (speed, vx) = if seq == 36 { (0.0, 0.0) } else if seq < 20 { (14.0, 0.0) } else { (14.0, 1.75) };
+            for (peer, offset) in [(&a, 0.0), (&b, -1.0), (&c, 1.0)] {
+                peer.send_state(PlayerState { seq: seq+1, pos: [x+offset, y, 0.0], ..PlayerState::default() });
+            }
+            let s = PlayerState { seq, time: seq*720, pos: [x,y,0.0], speed, seat: -1, vehicle: 77,
+                flags: flags::IN_VEHICLE|flags::DRIVER, velocity: [vx,speed,0.0], ..PlayerState::default() };
+            for _ in 0..2 {
+                a.send_object_state(moving, s);
+            }
+            for observer in [&b, &c] {
+                let v = wait_for(observer, |v| v.object_states.get(&moving).is_some_and(|(q,_)| q.time == s.time));
+                assert_eq!(v.objects.len(), 2);
+                assert_eq!(v.objects[&moving].owner, aid);
+                assert_eq!(v.objects[&parked].pos, [-8.0,1.0,0.0]);
+                let received = &v.object_states[&moving].0;
+                assert_eq!(received.time, s.time);
+                assert_eq!(received.pos, s.pos);
+                assert_eq!(received.velocity, s.velocity);
+                assert_eq!(received.speed, s.speed);
+            }
+        }
+        a.remove_object(moving);
+        for observer in [&b, &c] {
+            let v = wait_for(observer, |v| !v.objects.contains_key(&moving));
+            assert_eq!(v.objects.keys().copied().collect::<Vec<_>>(), vec![parked]);
+            assert!(!v.object_history.contains_key(&moving));
+        }
+    }
+
     #[test]
     fn ambient_share_replay_cannot_duplicate_or_revive_vehicle() {
         let (_rt, _server, addr)=serve();
