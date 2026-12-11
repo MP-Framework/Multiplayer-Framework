@@ -2442,6 +2442,25 @@ fn cabin_target_bias(desired:(f32,f32), gap:f32, precise:bool) -> (f32,f32) {
     let scale=(cap/desired.0.hypot(desired.1).max(0.001)).min(1.0);
     (desired.0*scale,desired.1*scale)
 }
+/// Correct extra longitudinal lag only when the replica is demonstrably
+/// rolling in the same direction as its driver. A speed write alone is not
+/// proof of motion. Never boost a stop, an obstruction, or a lateral slide.
+fn cabin_forward_assist(delta:(f32,f32), owner:(f32,f32), travel:(f32,f32)) -> (f32,f32) {
+    if ![delta.0,delta.1,owner.0,owner.1,travel.0,travel.1].iter().all(|v|v.is_finite()) { return (0.0,0.0); }
+    let speed=owner.0.hypot(owner.1);
+    if speed < 8.0 { return (0.0,0.0); }
+    let axis=(owner.0/speed,owner.1/speed);
+    let along=delta.0*axis.0+delta.1*axis.1;
+    let cross=delta.0*axis.1-delta.1*axis.0;
+    let pace=travel.0*axis.0+travel.1*axis.1;
+    let side=travel.0*axis.1-travel.1*axis.0;
+    if along <= 0.65 || cross.abs() > 2.0 || pace < speed*0.55 || side.abs() > speed*0.35 {
+        return (0.0,0.0);
+    }
+    let amount=(along-0.65).min((speed-pace-0.5).max(0.0)*0.65).min(2.0);
+    (axis.0*amount,axis.1*amount)
+}
+
 /// Only a shared, real passenger cabin may be released from a local physics latch.
 fn cabin_release_allowed(shared:bool, seat:Option<i8>, retired_or_travelling:bool, braking:Option<bool>) -> bool {
     shared && seat.is_some_and(|s|s>=0) && !retired_or_travelling && braking == Some(false)
@@ -2569,8 +2588,16 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.cabin_track = Some((veh, now, error, precise));
     }
     let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
+    let assist = if precise && (target.z-at.z).abs() <= 0.85
+        && crate::drive::unpack(s).is_some_and(|(_,braking)| !braking)
+        && let Some(real)=travel {
+        cabin_forward_assist((target.x-at.x,target.y-at.y),(s.velocity[0],s.velocity[1]),(real.x,real.y))
+    } else { (0.0,0.0) };
     let (cx, cy) = if protect {
-        p.cabin_bias = cabin_correction(p.cabin_bias, cabin_target_bias(correction,(target.x-at.x).hypot(target.y-at.y),precise), dt);
+        let base=cabin_target_bias(correction,(target.x-at.x).hypot(target.y-at.y),precise);
+        let desired=(base.0+assist.0,base.1+assist.1);
+        let cap=(7.0/desired.0.hypot(desired.1).max(0.001)).min(1.0);
+        p.cabin_bias = cabin_correction(p.cabin_bias, (desired.0*cap,desired.1*cap), dt);
         p.cabin_bias
     } else { correction };
     let v = Vector3::new(
@@ -2710,7 +2737,8 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         let applied = if dispatched { probe_velocity() } else { -1.0 };
         if dispatched { p.cabin_write_probe = Some((veh, now)); }
         let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
-        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} before_write_mps={before_write:.1} yaw_deg={angle:.2}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
+        let assist_mps=assist.0.hypot(assist.1);
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} before_write_mps={before_write:.1} yaw_deg={angle:.2} assist_mps={assist_mps:.2}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
     }
     p.doing = "driving";
 }
@@ -3016,6 +3044,20 @@ mod tests {
         for brake in [None,Some(true)] {assert!(!cabin_release_allowed(true,Some(1),false,brake));}
         assert_eq!(cabin_latches(None,Some(false),Some(true)),(6,4));
     }
+    #[test]
+    fn cabin_forward_assist_uses_displacement_and_declines_unsafe_cases() {
+        assert_eq!(cabin_forward_assist((5.,1.),(22.,0.),(16.,0.)),(2.,0.));
+        assert_eq!(cabin_forward_assist((0.7,0.),(22.,0.),(16.,0.)).0,0.7_f32-0.65_f32);
+        for (delta, owner, travel) in [
+            ((5.,1.),(22.,0.),(0.,0.)), ((5.,1.),(22.,0.),(22.,0.)),
+            ((-5.,1.),(22.,0.),(16.,0.)), ((5.,3.),(22.,0.),(16.,0.)),
+            ((5.,1.),(22.,0.),(16.,9.)), ((5.,1.),(3.,0.),(2.,0.)),
+            ((f32::NAN,1.),(22.,0.),(16.,0.))] {
+            assert_eq!(cabin_forward_assist(delta,owner,travel),(0.,0.));
+        }
+        assert_eq!(cabin_forward_assist((-6.,0.),(-22.,0.),(-16.,0.)),(-2.,0.));
+    }
+
     #[test]
     fn precise_cabin_corrects_below_old_dead_band_and_respects_cap() {
         assert_eq!(cabin_target_bias((0.2,0.0),0.1,false),(0.0,0.0));
