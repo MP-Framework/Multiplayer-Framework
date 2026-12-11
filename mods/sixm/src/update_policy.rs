@@ -1,5 +1,6 @@
 use std::time::Duration;
 pub const MANUAL_GAP: Duration = Duration::from_secs(15);
+const TRANSIENT_MANUAL_GAP: Duration = Duration::from_secs(30);
 pub fn delay(interval: Option<u64>, roll: u64, failures: u32, retry: Duration) -> Duration {
     let healthy = interval.unwrap_or(45 + roll % 31).max(1);
     let seconds = if failures == 0 {
@@ -47,7 +48,7 @@ pub fn manual(
     busy: bool,
     elapsed: Option<Duration>,
     failures: u32,
-    interval: Duration,
+    server_wait: Duration,
 ) -> Manual {
     if off {
         return Manual::Disabled;
@@ -55,7 +56,8 @@ pub fn manual(
     if busy {
         return Manual::InFlight;
     }
-    let floor = if failures > 0 { interval } else { MANUAL_GAP };
+    let local_floor = if failures > 0 { TRANSIENT_MANUAL_GAP } else { MANUAL_GAP };
+    let floor = local_floor.max(server_wait);
     if let Some(t) = elapsed
         && t < floor
     {
@@ -82,6 +84,15 @@ mod gates {
             Manual::Start
         );
     }
+    #[test]
+    fn manual_retry_uses_short_transient_gap_but_respects_server() {
+        let zero = Duration::ZERO;
+        assert_eq!(manual(false, false, Some(Duration::from_secs(15)), 2, zero), Manual::Wait(Duration::from_secs(15)));
+        assert_eq!(manual(false, false, Some(Duration::from_secs(30)), 5, zero), Manual::Start);
+        assert_eq!(manual(false, false, Some(Duration::from_secs(30)), 5, Duration::from_secs(900)), Manual::Wait(Duration::from_secs(870)));
+        assert!(delay(None, 0, 5, zero) > Duration::from_secs(30));
+    }
+
     #[test]
     fn automatic_install_waits_during_play_or_another_check() {
         assert!(!auto_install(true, false, true));

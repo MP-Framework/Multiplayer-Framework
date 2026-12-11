@@ -3,7 +3,7 @@
 //! the one in the mods' folder (which is loaded from a copy), and larp loads
 //! it as it does any changed mod. Every automatic install waits while connected.
 //! F8: `update check` checks without applying during play; `update now` explicitly
-//! applies an already verified, staged build. `LARP_SIXM_UPDATE_EVERY` overrides
+//! requests a check and applies the verified result. `LARP_SIXM_UPDATE_EVERY` overrides
 //! the normal 45?75 second interval; errors and rate limits lengthen it.
 //! `no-update.txt` in the mod's data folder turns it off.
 
@@ -18,7 +18,7 @@ use larp_net::update::{Checked, FROM, Failure, Validator, check};
 mod policy;
 
 /// This build. Raised for every release: only a higher one replaces it.
-pub const BUILD: u32 = 105;
+pub const BUILD: u32 = 106;
 /// The release key's public half.
 const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 
@@ -29,6 +29,9 @@ struct State {
     interval: Duration,
     failures: u32,
     manual: bool,
+    apply_requested: bool,
+    server_wait: Duration,
+    install_failed: bool,
     validator: Option<Validator>,
     waiting: Option<(u32, Vec<u8>)>,
     said: String,
@@ -39,6 +42,9 @@ static STATE: Mutex<State> = Mutex::new(State {
     interval: Duration::ZERO,
     failures: 0,
     manual: false,
+    apply_requested: false,
+    server_wait: Duration::ZERO,
+    install_failed: false,
     validator: None,
     waiting: None,
     said: String::new(),
@@ -128,6 +134,9 @@ pub fn tick(m: &Mod, playing: bool) {
         s.finished = Some(Instant::now());
         if disabled {
             s.waiting = None;
+            s.apply_requested = false;
+            s.install_failed = false;
+            s.server_wait = Duration::ZERO;
             s.validator = None;
             s.failures = 0;
             s.interval = policy::delay(interval(), roll(), 0, Duration::ZERO);
@@ -137,6 +146,7 @@ pub fn tick(m: &Mod, playing: bool) {
         let (mut note, notify) = match result {
             Ok(got) => {
                 s.failures = 0;
+                s.server_wait = Duration::ZERO;
                 s.interval = policy::delay(interval(), roll(), 0, Duration::ZERO);
                 s.validator = got.validator;
                 let mut new = false;
@@ -145,7 +155,8 @@ pub fn tick(m: &Mod, playing: bool) {
                     && s.waiting.as_ref().is_none_or(|(had, _)| b > *had)
                 {
                     s.waiting = Some((b, dll));
-                    new = true
+                    s.install_failed = false;
+                    new = true;
                 }
                 (
                     s.waiting.as_ref().map_or_else(
@@ -157,6 +168,7 @@ pub fn tick(m: &Mod, playing: bool) {
             }
             Err(e) => {
                 s.failures = s.failures.saturating_add(1);
+                s.server_wait = e.retry;
                 s.interval = policy::delay(interval(), roll(), s.failures, e.retry);
                 (
                     format!(
@@ -175,6 +187,7 @@ pub fn tick(m: &Mod, playing: bool) {
         }
         let changed = s.said != note;
         s.said = note.clone();
+        let apply = std::mem::take(&mut s.apply_requested) && s.waiting.is_some();
         drop(s);
         if changed || manual {
             m.log(&format!("update: {note}"));
@@ -182,17 +195,21 @@ pub fn tick(m: &Mod, playing: bool) {
         if notify {
             m.notify(&note, 8000);
         }
+        if apply {
+            install_waiting(m);
+            return;
+        }
     }
     // Never auto-swap while connected, including a check started before joining.
     let (ready, due) = {
         let s = state();
         (
-            policy::auto_install(s.waiting.is_some(), s.check.is_some(), playing),
+            policy::auto_install(s.waiting.is_some() && !s.install_failed, s.check.is_some(), playing),
             s.check.is_none() && s.finished.is_some_and(|t| t.elapsed() >= s.interval),
         )
     };
     if ready && quiet(m) {
-        now(m);
+        install_waiting(m);
         return;
     }
     if due {
@@ -220,35 +237,60 @@ fn quiet(m: &Mod) -> bool {
     crate::world::screen_faded_in(m) && LOADED.elapsed() > Duration::from_secs(60)
 }
 
-fn apply(m: &Mod, build: u32, dll: &[u8]) {
-    match install(dll) {
-        Ok(()) => {
-            say(
-                m,
-                format!("build {build} installed over {BUILD}; loading it"),
-            );
-            m.notify(&format!("sixm updated to build {build}"), 6000);
-        }
-        Err(e) => say(m, format!("build {build} not installed: {e}")),
-    }
-}
-
-/// Installs the build waiting, if one is and no check is running.
-pub fn now(m: &Mod) {
+fn install_waiting(m: &Mod) {
     if off(m) {
-        state().waiting = None;
+        let mut s=state();
+        s.waiting=None;
+        s.apply_requested=false;
+        drop(s);
         return say(m, "updates are off (no-update.txt)".into());
     }
     let waiting = {
         let mut s = state();
-        if s.check.is_some() {
-            None
-        } else {
-            s.waiting.take()
-        }
+        if s.check.is_some() { None } else { s.waiting.take() }
     };
-    if let Some((build, dll)) = waiting {
-        apply(m, build, &dll);
+    let Some((build, dll))=waiting else { return };
+    match install(&dll) {
+        Ok(()) => {
+            state().install_failed=false;
+            say(m, format!("build {build} written to disk; waiting for the game to reload it"));
+            m.notify(&format!("SixM build {build} installed; reloading"), 6000);
+        }
+        Err(e) => {
+            let mut s=state();
+            s.waiting=Some((build,dll));
+            s.install_failed=true;
+            drop(s);
+            say(m, format!("build {build} still staged; could not replace files: {e}. F8: update now to retry"));
+        }
+    }
+}
+
+fn manual(m: &Mod, apply: bool) -> String {
+    let disabled = off(m);
+    let mut s = state();
+    if !disabled && apply && s.waiting.is_some() && s.check.is_none() {
+        drop(s);
+        install_waiting(m);
+        return format!("sixm build {BUILD}: {}", state().said);
+    }
+    match policy::manual(disabled, s.check.is_some(), s.finished.map(|t| t.elapsed()), s.failures, s.server_wait) {
+        policy::Manual::Disabled => {
+            s.apply_requested=false;
+            "updates are off (no-update.txt)".into()
+        }
+        policy::Manual::InFlight => {
+            s.manual=true;
+            s.apply_requested |= apply;
+            if apply { "check running; will apply the verified update when ready".into() }
+            else { "update check already running; result will be shown".into() }
+        }
+        policy::Manual::Wait(t) => format!("next manual check in {}s: {}", t.as_secs().saturating_add(1), s.said),
+        policy::Manual::Start => {
+            let note=ask(&mut s,true);
+            s.apply_requested |= apply && s.check.is_some();
+            if s.apply_requested { "checking now; will apply the verified update when ready".into() } else { note }
+        }
     }
 }
 
@@ -269,36 +311,11 @@ fn install(dll: &[u8]) -> Result<(), String> {
     std::fs::rename(&new, &file).map_err(|e| e.to_string())
 }
 
-/// Query status, explicitly check now, or apply an already verified update.
+/// Query status, check only, or explicitly request check and apply.
 pub fn command(m: &Mod, arg: Option<&str>) -> String {
     match arg {
-        Some("now") => {
-            now(m);
-        }
-        Some("check") => {
-            let disabled = off(m);
-            let mut s = state();
-            return match policy::manual(
-                disabled,
-                s.check.is_some(),
-                s.finished.map(|t| t.elapsed()),
-                s.failures,
-                s.interval,
-            ) {
-                policy::Manual::Disabled => "updates are off (no-update.txt)".into(),
-                policy::Manual::InFlight => {
-                    s.manual = true;
-                    "update check already running; result will be shown".into()
-                }
-                policy::Manual::Wait(t) => format!(
-                    "checked recently; next manual check in {}s: {}",
-                    t.as_secs().saturating_add(1),
-                    s.said
-                ),
-                policy::Manual::Start => ask(&mut s, true),
-            };
-        }
-        _ => {}
+        Some("now") => manual(m, true),
+        Some("check") => manual(m, false),
+        _ => format!("sixm build {BUILD}: {}", state().said),
     }
-    format!("sixm build {BUILD}: {}", state().said)
 }
