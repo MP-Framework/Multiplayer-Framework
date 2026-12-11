@@ -365,8 +365,10 @@ fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Re
 /// Why a car copy was not asked for this tick (counts only): model not in,
 /// someone on the spot, a car on the spot, our own car there, another
 /// request for the spot, over the request budget, no pool read, refused.
-const GATES:[&str;8]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused"];
-static GATE:[std::sync::atomic::AtomicU32;8]=[const {std::sync::atomic::AtomicU32::new(0)};8];
+/// `site` is a car read on the spot; `site_noread` no answer to the search,
+/// `site_nocoords` a car found whose place could not be read.
+const GATES:[&str;10]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused","site_noread","site_nocoords"];
+static GATE:[std::sync::atomic::AtomicU32;10]=[const {std::sync::atomic::AtomicU32::new(0)};10];
 fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
 /// The gates counted since the last call, `gate_name=count` for each that
 /// held (the server's stats resource takes only `[A-Za-z0-9_=. -]`).
@@ -1747,13 +1749,22 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             let overdue = vehicle && manual_overdue(key);
             if vehicle && !overdue && someone_at(m, at, 3.0, driver) { gate(1); return; }
             let site = if vehicle { world::closest_vehicle_read(m, at, 2.5, 0) } else { Some(None) };
-            if vehicle && !spawn_site_clear(at, site.map(|maybe| maybe.map(|car| game::coords(m, car)))) {
-                if overdue && let Some(Some(local)) = site && plain_local_car(m, local) {
-                    crate::stats::event(format!("ev=spawn_site_cleared model={model:016x}"));
-                    crate::npcs::delete_car(m, local);
+            let read = site.map(|maybe| maybe.map(|car| game::coords(m, car)));
+            if vehicle && !spawn_site_clear(at, read) {
+                // No answer, or a car whose place cannot be read, is no car
+                // seen on the spot: a spawned car goes ahead after its wait.
+                // In a friend's game every spot read as taken, every car of
+                // every kind, ~90,000 times in 10 s (2026-12-11).
+                let unknown = matches!(read, None | Some(Some(None)));
+                if !(overdue && unknown) {
+                    if overdue && let Some(Some(local)) = site && plain_local_car(m, local) {
+                        crate::stats::event(format!("ev=spawn_site_cleared model={model:016x}"));
+                        crate::npcs::delete_car(m, local);
+                    }
+                    gate(match read { None => 8, Some(Some(None)) => 9, _ => 2 });
+                    return;
                 }
-                gate(2);
-                return;
+                crate::stats::event(format!("ev=spawn_site_unknown model={model:016x} noread={}", u8::from(read.is_none())));
             }
             // A streamed-out replica may now be the player's car. Never replace that
             // protected, still-physical car with another copy at the same site.
