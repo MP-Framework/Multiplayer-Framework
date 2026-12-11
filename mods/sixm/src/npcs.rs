@@ -125,6 +125,7 @@ struct Npcs {
     taken: u32,
     shared: u32,
     coverage: Option<Coverage>,
+    vehicle_source: Option<u32>,
     last_coverage_report: Option<Instant>,
 }
 
@@ -307,6 +308,20 @@ const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
 const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
 const COVERAGE_HOLD: Duration = Duration::from_secs(2);
 const LEADER_MAX_DISTANCE: f32 = 85.0;
+const VEHICLE_SOURCE_LEAVE_DISTANCE: f32 = 105.0;
+const VEHICLE_SOURCE_GRACE: Duration = Duration::from_secs(4);
+
+// A server-assigned source is independent of what replicas have finished
+// loading or how far we moved since our last coverage sample. Keep an
+// established source through brief packet gaps and boundary jitter.
+fn vehicle_source(previous: Option<u32>, assigned: Option<u32>, sample: Option<(f32, Duration)>) -> Option<u32> {
+    let id = assigned?;
+    let (distance, age) = sample?;
+    let retained = previous == Some(id);
+    let (range, freshness) = if retained { (VEHICLE_SOURCE_LEAVE_DISTANCE, VEHICLE_SOURCE_GRACE) }
+        else { (LEADER_MAX_DISTANCE, REPLICA_MAX_AGE) };
+    ((0.0..range).contains(&distance) && age <= freshness).then_some(id)
+}
 const LANES: usize = 3;
 const FOOT: usize = 0;
 const MOVING: usize = 1;
@@ -316,8 +331,7 @@ struct Coverage {
     sampled: Instant,
     here: Vector3,
     leader: Option<u32>,
-    since: [Option<Instant>; LANES],
-    leader_since: Option<Instant>,
+    foot_since: Option<Instant>,
 }
 
 fn lane_covered(expected: usize, ready: usize) -> bool {
@@ -331,18 +345,15 @@ impl Coverage {
             && self.here.distance(here) < 20.0
     }
 
-    fn lanes(&self, now: Instant) -> [bool; LANES] {
-        self.since.map(|s| s.is_some_and(|t| now.saturating_duration_since(t) >= COVERAGE_HOLD))
+    fn foot(&self, now: Instant) -> bool {
+        self.foot_since.is_some_and(|t| now.saturating_duration_since(t) >= COVERAGE_HOLD)
     }
 
     fn next(previous: Option<&Self>, now: Instant, here: Vector3, leader: Option<u32>, expected: [usize; LANES], ready: [usize; LANES]) -> Self {
         let previous = previous.filter(|p| p.usable(now, here, leader));
-        // Deliberately allow an empty authoritative road. Letting coverage
-        // decide whether native traffic comes back makes two worlds again.
-        let leader_since = leader.map(|_| previous.and_then(|p| p.leader_since).unwrap_or(now));
-        let foot = (leader.is_some() && lane_covered(expected[FOOT], ready[FOOT]))
-            .then(|| previous.and_then(|p| p.since[FOOT]).unwrap_or(now));
-        Self { sampled: now, here, leader, since: [foot, leader_since, leader_since], leader_since }
+        let foot_since = (leader.is_some() && lane_covered(expected[FOOT], ready[FOOT]))
+            .then(|| previous.and_then(|p| p.foot_since).unwrap_or(now));
+        Self { sampled: now, here, leader, foot_since }
     }
 }
 
@@ -402,7 +413,7 @@ fn in_authoritative_vehicle_scope(here: Vector3, leader: Vector3, at: Vector3) -
         && (here.z - at.z).abs() < 6.0
 }
 
-fn parked_at_authoritative_spot(here: Vector3, expected: Vector3, actual: Vector3) -> bool {
+fn replica_at_authoritative_spot(here: Vector3, expected: Vector3, actual: Vector3) -> bool {
     actual.distance(here) < COVERAGE_RADIUS && actual.distance(expected) <= 8.0
 }
 
@@ -435,10 +446,12 @@ fn leader_coverage(m: &Mod, view: &View, replicas: &RealizedPopulation, leader: 
             crate::objects::seat_vehicle(o.id).is_some_and(|g| {
                 world::existence(m, g) == Some(true)
                     && world::model_of(m, g) == Some(o.model)
-                    && game::coords(m, g).is_some_and(|p| parked_at_authoritative_spot(here, at, p))
+                    && game::coords(m, g).is_some_and(|p| replica_at_authoritative_spot(here, at, p))
             })
         } else {
-            replicas.by_id.get(&o.id).is_some_and(|&(actual, p)| actual == lane && nearby(p))
+            replicas.by_id.get(&o.id).is_some_and(|&(actual, p)| actual == lane && if lane == MOVING {
+                replica_at_authoritative_spot(here, at, p)
+            } else { nearby(p) })
         };
         ready[lane] += usize::from(realized);
     }
@@ -463,17 +476,22 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         .map(|(id, (s, _))| (*id, s.pos))
         .collect();
     players.push((me, [here.x, here.y, here.z]));
-    let leader = view.population_leader.filter(|id| {
+    let assigned = view.population_leader.filter(|_| {
         clearing() && !crate::story::active(m) && view.world_now().is_some_and(|w| w.ambient)
-            && view.states.get(id).is_some_and(|(s, received)| {
-                let [x, y, z] = s.pos;
-                now.saturating_duration_since(*received) <= REPLICA_MAX_AGE
-                    && here.distance(Vector3::new(x, y, z)) < LEADER_MAX_DISTANCE
-            })
     });
-    let lanes = with(|s| s.coverage.as_ref()
-        .filter(|c| c.usable(now, here, leader))
-        .map_or([false; LANES], |c| c.lanes(now)));
+    let source_pose = assigned.and_then(|id| view.states.get(&id)).map(|(state, received)| {
+        let [x, y, z] = state.pos;
+        (Vector3::new(x, y, z), now.saturating_duration_since(*received))
+    });
+    let sample = source_pose.map(|(at, age)| (here.distance(at), age));
+    let leader = vehicle_source(None, assigned, sample);
+    let (traffic_source, old_source, foot) = with(|s| {
+        let old_source = s.vehicle_source;
+        s.vehicle_source = vehicle_source(old_source, assigned, sample);
+        let foot = s.coverage.as_ref().is_some_and(|c| c.usable(now, here, leader) && c.foot(now));
+        (s.vehicle_source, old_source, foot)
+    });
+    let lanes = [foot, traffic_source.is_some(), traffic_source.is_some()];
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
@@ -590,10 +608,10 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let replicas = if together && clearing() {
         realized_population(m, view, now)
     } else { RealizedPopulation::default() };
-    let (expected, ready) = leader.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
+    let (expected, ready) = traffic_source.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
     let next = with(|s| Coverage::next(s.coverage.as_ref(), now, here, leader, expected, ready));
-    let new_lanes = next.lanes(now);
-    if new_lanes != lanes || (leader.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
+    let new_lanes = [next.foot(now), lanes[MOVING], lanes[PARKED]];
+    if new_lanes != lanes || old_source != traffic_source || (traffic_source.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
         with(|s| s.last_coverage_report = Some(now));
         let status = format!("ev=population_coverage foot_ready={} foot_expected={} moving_ready={} moving_expected={} parked_ready={} parked_expected={} suppress={:03b}",
             ready[FOOT], expected[FOOT], ready[MOVING], expected[MOVING], ready[PARKED], expected[PARKED],
@@ -602,10 +620,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if crate::crash::enabled() { client.emit("sixm:stats", vec![status.into()]); }
     }
     with(|s| s.coverage = Some(next));
-    let vehicle_leader_at = leader.and_then(|id| view.states.get(&id)).map(|(s, _)| {
-        let [x, y, z] = s.pos;
-        Vector3::new(x, y, z)
-    });
+    // The extra grace prevents new local traffic, but never authorizes
+    // cleanup using an old position.
+    let vehicle_leader_at = source_pose.filter(|(_, age)| *age <= REPLICA_MAX_AGE).map(|(at, _)| at);
     // Clear only inside the actual overlap, not on a separate road or deck.
     let shared_vehicle_spot = |at| new_lanes[MOVING]
         && vehicle_leader_at.is_some_and(|p| in_authoritative_vehicle_scope(here, p, at));
@@ -827,24 +844,17 @@ mod tests {
     }
 
     #[test]
-    fn stable_leader_suppresses_local_cars_without_waiting_for_replica_quorum() {
-        let now = Instant::now();
-        let here = Vector3::new(0.0, 0.0, 0.0);
-        let gate = Coverage::next(None, now, here, Some(1), [4, 4, 3], [3, 0, 0]);
-        assert_eq!(gate.lanes(now), [false; LANES]);
-        let t = now + Duration::from_secs(1);
-        let gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 0]);
-        let t = now + Duration::from_secs(2);
-        let gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 0]);
-        assert_eq!(gate.lanes(t), [true, true, true]);
-        let t = t + Duration::from_millis(200);
-        let empty = Coverage::next(Some(&gate), t, here, Some(1), [0; LANES], [0; LANES]);
-        assert_eq!(empty.lanes(t), [false, true, true]);
-        for leader in [None, Some(2)] {
-            assert_eq!(Coverage::next(Some(&gate), t, here, leader, [0; LANES], [0; LANES]).lanes(t), [false; LANES]);
-        }
-        assert!(!gate.usable(t, Vector3::new(21., 0., 0.), Some(1)));
-        assert!(!gate.usable(t + COVERAGE_MAX_AGE, here, Some(1)));
+    fn assigned_vehicle_source_survives_jitter_but_not_unassignment_or_stale_pose() {
+        let fresh = Duration::from_millis(50);
+        assert_eq!(vehicle_source(None, Some(1), Some((80., fresh))), Some(1));
+        assert_eq!(vehicle_source(None, Some(1), Some((95., fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((95., Duration::from_secs(3)))), Some(1));
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((106., fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((80., Duration::from_secs(5)))), None);
+        assert_eq!(vehicle_source(Some(1), Some(2), Some((95., fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(2), Some((80., fresh))), Some(2));
+        assert_eq!(vehicle_source(Some(1), None, Some((80., fresh))), None);
+        assert_eq!(vehicle_source(Some(1), Some(1), Some((f32::NAN, fresh))), None);
     }
 
     #[test]
@@ -861,10 +871,10 @@ mod tests {
     fn parked_coverage_requires_nearby_proven_position() {
         let here = Vector3::new(0.0, 0.0, 0.0);
         let at = Vector3::new(32.0, 0.0, 0.0);
-        assert!(parked_at_authoritative_spot(here, at, Vector3::new(36.0, 0.0, 0.0)));
-        assert!(!parked_at_authoritative_spot(here, at, Vector3::new(47.0, 0.0, 0.0)));
+        assert!(replica_at_authoritative_spot(here, at, Vector3::new(36.0, 0.0, 0.0)));
+        assert!(!replica_at_authoritative_spot(here, at, Vector3::new(47.0, 0.0, 0.0)));
         let far = Vector3::new(60.0, 0.0, 0.0);
-        assert!(!parked_at_authoritative_spot(here, far, far));
+        assert!(!replica_at_authoritative_spot(here, far, far));
     }
     #[test]
     fn cleanup_requires_a_realized_replica_at_the_same_spot() {
