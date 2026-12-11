@@ -589,7 +589,7 @@ pub fn tick(m: &Mod) {
             let s = state;
             let _ = writeln!(
                 file,
-                "{},{:.3},{:.3},{:.3},{:.2},{:.3},{},{:x},{:.2},{:.2},{}",
+                "{},{:.3},{:.3},{:.3},{:.2},{:.3},{},{:x},{:.2},{:.2},{},{:.3},{:.3},{:.3}",
                 began.elapsed().as_millis(),
                 s.pos[0],
                 s.pos[1],
@@ -600,7 +600,10 @@ pub fn tick(m: &Mod) {
                 s.vehicle,
                 s.pitch,
                 s.roll,
-                s.seat
+                s.seat,
+                s.velocity[0],
+                s.velocity[1],
+                s.velocity[2]
             );
             *points += 1;
         }

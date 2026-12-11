@@ -11,7 +11,7 @@
 //! seconds and, with `--walk`, sends a state 20 times a second walking a
 //! circle around `--at x,y,z`. With `--path <csv>` it plays a recorded path
 //! instead, over and over: what `mod sixm record <name>` writes in the
-//! game (lines `ms,x,y,z,heading,speed,flags,vehicle[,pitch,roll,seat]`, ms
+//! game (lines `ms,x,y,z,heading,speed,flags,vehicle[,pitch,roll,seat[,vx,vy,vz]]`, ms
 //! since the start). `--seat N` plays a vehicle path from passenger seat N
 //! (a second bot on the same path as a driver gives a car with a
 //! passenger); `--jump-every S` jumps every S seconds and `--crouch-every S`
@@ -693,10 +693,53 @@ struct PathPoint {
     state: PlayerState,
 }
 
+/// Paths recorded without the game's velocity (columns 11-13) get one: a
+/// recorded line's time is when sixm's tick ran, not the game frame its
+/// place is from, so the difference of two lines 18 ms apart said 74 m/s
+/// for a car at 21. Places are evened over about 100 ms either side, and
+/// the velocity is the direction travelled over about 150 ms either side at
+/// the speed the game read.
+fn smooth_path(points: &mut [PathPoint], recorded_velocity: bool) {
+    let at = |i: usize| points[i].state.pos;
+    let window = |i: usize, ms: u64| {
+        let t = points[i].ms;
+        let lo = points.partition_point(|p| p.ms + ms < t);
+        let hi = points.partition_point(|p| p.ms <= t + ms).max(lo + 1);
+        (lo, hi)
+    };
+    let even: Vec<[f32; 3]> = (0..points.len()).map(|i| {
+        // A car only: on foot the place is fine as it is, and a stop
+        // or a door is no place to average.
+        if points[i].state.flags & larp_net::flags::IN_VEHICLE == 0 { return at(i); }
+        let (lo, hi) = window(i, 100);
+        let n = (hi - lo) as f32;
+        let mut sum = [0.0f32; 3];
+        for p in &points[lo..hi] { for (s, v) in sum.iter_mut().zip(p.state.pos) { *s += v; } }
+        [sum[0] / n, sum[1] / n, sum[2] / n]
+    }).collect();
+    let velocity: Vec<[f32; 3]> = (0..points.len()).map(|i| {
+        if recorded_velocity { return points[i].state.velocity; }
+        let (lo, hi) = window(i, 150);
+        let (a, b) = (lo, hi - 1);
+        let dt = points[b].ms.saturating_sub(points[a].ms) as f32 / 1000.0;
+        if dt <= 0.0 { return [0.0; 3]; }
+        let d = [even[b][0] - even[a][0], even[b][1] - even[a][1], even[b][2] - even[a][2]];
+        let flat = d[0].hypot(d[1]) / dt;
+        // The game's own speed for how fast, the places for which way.
+        let scale = if flat > 0.5 { points[i].state.speed / flat } else { 1.0 };
+        [d[0] / dt * scale, d[1] / dt * scale, d[2] / dt]
+    }).collect();
+    for (p, (pos, v)) in points.iter_mut().zip(even.into_iter().zip(velocity)) {
+        p.state.pos = pos;
+        p.state.velocity = v;
+    }
+}
+
 /// Reads `ms,x,y,z,heading,speed,flags[,vehicle hex]` lines; `#` comments.
 fn read_path(file: &str) -> Result<Vec<PathPoint>, String> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     let mut points = Vec::new();
+    let mut recorded_velocity = true;
     for (n, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -718,13 +761,16 @@ fn read_path(file: &str) -> Result<Vec<PathPoint>, String> {
             roll: opt(9).unwrap_or(0.0),
             // Paths recorded before seats were: in a vehicle, the driver.
             seat: opt(10).map_or(if in_vehicle { -1 } else { larp_net::NO_SEAT }, |v| v as i8),
+            velocity: [opt(11).unwrap_or(0.0), opt(12).unwrap_or(0.0), opt(13).unwrap_or(0.0)],
             ..PlayerState::default()
         };
+        recorded_velocity &= f.len() >= 14;
         points.push(PathPoint { ms: num(0)? as u64, state });
     }
     if points.is_empty() {
         return Err(format!("{file}: no points"));
     }
+    smooth_path(&mut points, recorded_velocity);
     Ok(points)
 }
 
@@ -741,12 +787,9 @@ fn path_state(points: &[PathPoint], at_ms: u64) -> PlayerState {
     let turn = ((b.state.heading - a.state.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.state.heading + turn * k + 360.0) % 360.0;
     s.speed = lerp(a.state.speed, b.state.speed);
-    // The motion between the two points: a vehicle's velocity, which its
-    // receivers drive the vehicle by.
-    if b.ms > a.ms {
-        let dt = (b.ms - a.ms) as f32 / 1000.0;
-        s.velocity = [(b.state.pos[0] - a.state.pos[0]) / dt, (b.state.pos[1] - a.state.pos[1]) / dt, (b.state.pos[2] - a.state.pos[2]) / dt];
-    }
+    // A vehicle's velocity, which its receivers drive the vehicle by: the
+    // game's (or smooth_path's) between the two points, as a game sends it.
+    s.velocity = [lerp(a.state.velocity[0], b.state.velocity[0]), lerp(a.state.velocity[1], b.state.velocity[1]), lerp(a.state.velocity[2], b.state.velocity[2])];
     s
 }
 
@@ -1065,5 +1108,43 @@ fn bot(
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    /// A car at 20 m/s whose lines were written off its frames' times (18 ms
+    /// then 48 ms apart, as sixm's tick lands): the bot sends 20 m/s, not
+    /// the 30-55 m/s the bare differences say.
+    #[test]
+    fn a_recorded_drive_sends_the_speed_it_was_driven_at() {
+        let mut points: Vec<PathPoint> = (0..120u64).map(|i| {
+            let frame_ms = i * 33;
+            let written = frame_ms + if i % 2 == 0 { 0 } else { 15 };
+            let state = PlayerState {
+                pos: [20.0 * frame_ms as f32 / 1000.0, 5.0, 1.0],
+                speed: 20.0,
+                flags: larp_net::flags::IN_VEHICLE,
+                ..PlayerState::default()
+            };
+            PathPoint { ms: written, state }
+        }).collect();
+        let raw_worst = points.windows(2).map(|w| (w[1].state.pos[0] - w[0].state.pos[0]) / ((w[1].ms - w[0].ms) as f32 / 1000.0)).fold(0.0f32, f32::max);
+        assert!(raw_worst > 30.0, "the case: {raw_worst}");
+        smooth_path(&mut points, false);
+        for p in &points[10..110] {
+            let v = p.state.velocity[0].hypot(p.state.velocity[1]);
+            assert!((v - 20.0).abs() < 0.5, "{} m/s at {} ms", v, p.ms);
+        }
+        for t in (500..3000).step_by(7) {
+            let s = path_state(&points, t);
+            assert!((s.velocity[0] - 20.0).abs() < 0.5, "{:?} at {t}", s.velocity);
+        }
+        // A game's own velocity, when recorded, is sent as it was.
+        let mut kept: Vec<PathPoint> = points.iter().map(|p| PathPoint { ms: p.ms, state: PlayerState { velocity: [7.0, 0.0, 0.0], ..p.state } }).collect();
+        smooth_path(&mut kept, true);
+        assert!(kept.iter().all(|p| p.state.velocity == [7.0, 0.0, 0.0]));
     }
 }
