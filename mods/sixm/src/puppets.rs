@@ -358,6 +358,8 @@ fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
 pub fn on_its_way(model:u64, at:Vector3)->bool {
     awaited().iter().any(|w|w.model==model && w.since.elapsed()<w.key.bind_window() && w.at.distance(at)<MADE_WITHIN)
 }
+/// Drops the request held for `key`'s `model`, so a new one may go out.
+fn forget_held(key:VehicleKey,model:u64){awaited().retain(|w|!(w.key==key && w.model==model && w.before.is_none()));}
 fn hold_vehicle(key:VehicleKey,model:u64){if let Some(w)=awaited().iter_mut().find(|w|w.key==key && w.model==model){w.before=None;}}
 // Counts only, never coordinates; sent to the server with the gates below.
 static WORK:[std::sync::atomic::AtomicU32;6]=[const {std::sync::atomic::AtomicU32::new(0)};6];
@@ -601,6 +603,8 @@ struct Puppet {
     seated_check: Option<Instant>,
     /// When a vehicle copy that died here, not in its owner's game, was last replaced.
     copy_renewed: Option<Instant>,
+    /// Since when this puppet's aircraft request has been held unbound.
+    held_since: Option<Instant>,
     /// The boat copy whose anchor was let go, and when (see `steer_vehicle`).
     boat_freed: Option<(Guid, Instant)>,
     /// Seat tries in a row that left the ped out of its seat, and on which
@@ -727,7 +731,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -967,6 +971,8 @@ static RETIRED: Mutex<Vec<(Guid, Option<Instant>, bool)>> = Mutex::new(Vec::new(
 const RETIRE_FOR: Duration = Duration::from_secs(2);
 /// A dead vehicle copy is made again at most this often per player.
 const COPY_RENEW_EVERY: Duration = Duration::from_secs(5);
+/// An aircraft copy's request held unbound this long is asked for again.
+const AIRCRAFT_HOLD: Duration = Duration::from_secs(8);
 
 /// Takes a puppet's ped out of simulation; it remains visible until deleted a
 /// little later. Deleted at once while walking, the game went on reading what
@@ -2376,6 +2382,21 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             retire_car(m, old);
             p.vehicle = Slot::None;
         }
+        // An aircraft copy made in the air drops out of the spot it is
+        // looked for at before it is told apart, and its request was held
+        // for good: a hovering player's helicopter never showed after a
+        // reload (2026-12-12). After a while it is asked for again; a copy
+        // that turns up late is swept as a double of the new one.
+        if matches!(p.vehicle, Slot::HeldVehicle { .. }) && crate::flight::flies(m, s.vehicle) {
+            if p.held_since.get_or_insert_with(Instant::now).elapsed() > AIRCRAFT_HOLD {
+                crate::stats::event(format!("ev=aircraft_hold_retry model={:016x}", s.vehicle));
+                forget_held(key, s.vehicle);
+                p.vehicle = Slot::None;
+                p.held_since = None;
+            }
+        } else {
+            p.held_since = None;
+        }
         // Only the confirmed driver may create and steer a private replica.
         if p.vehicle.guid().is_none() {
             p.doors = 0;
@@ -3177,8 +3198,11 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // the game: velocity writes read back 0 and the copy sat in place while
     // its owner went on (2026-12-11: 45 s, put in place every 3 s). It anchors
     // again whenever it comes to a stop (6 s stuck after its owner stopped
-    // to turn), so it is let go again every half second.
-    if crate::flight::floats(m, s.vehicle)
+    // to turn), so it is let go again every half second. A helicopter on
+    // floats is anchored the same way when it rests on water: a copy made
+    // there while its owner hovered sat on the sea 18 m under them with its
+    // velocity set (2026-12-12); let go, it climbed at once.
+    if (crate::flight::floats(m, s.vehicle) || crate::flight::flies(m, s.vehicle))
         && p.boat_freed.is_none_or(|(g, t)| g != veh || t.elapsed() >= Duration::from_millis(500)) {
         use larp_mod_api::{Args, natives as n};
         let first = p.boat_freed.is_none_or(|(g, _)| g != veh);
