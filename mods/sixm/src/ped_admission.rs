@@ -11,6 +11,7 @@ struct Counts {
     no_result: u32,
     timeout: u32,
     deferred_ticks: u32,
+    npc_proof: [u32; 6],
 }
 #[derive(Default)]
 struct Meter {
@@ -39,7 +40,7 @@ impl Meter {
         }
         self.since = None;
         let n = std::mem::take(&mut self.n);
-        (n.begin != 0 || n.timeout != 0 || n.ok != 0 || n.no_result != 0 || n.deferred_ticks != 0)
+        (n.begin != 0 || n.timeout != 0 || n.ok != 0 || n.no_result != 0 || n.deferred_ticks != 0 || n.npc_proof.iter().any(|&n| n != 0))
             .then_some(n)
     }
 }
@@ -52,6 +53,7 @@ static M: Mutex<Meter> = Mutex::new(Meter {
         no_result: 0,
         timeout: 0,
         deferred_ticks: 0,
+        npc_proof: [0; 6],
     },
 });
 pub(crate) fn admit() -> bool {
@@ -70,6 +72,12 @@ pub(crate) fn timeout() {
         m.n.timeout = m.n.timeout.saturating_add(1);
     }
 }
+pub(crate) fn npc_evidence(reason: usize) {
+    if let Ok(mut m) = M.try_lock() {
+        m.since.get_or_insert_with(Instant::now);
+        if let Some(n) = m.n.npc_proof.get_mut(reason) { *n = n.saturating_add(1); }
+    }
+}
 pub(crate) fn reset() {
     if let Ok(mut m) = M.lock() {
         *m = Meter::default();
@@ -80,8 +88,9 @@ pub(crate) fn report(allowed: impl FnOnce() -> bool) -> Option<String> {
     // Discard the window if reporting is off. Check immediately before send, never on each ped.
     allowed().then(|| {
         format!(
-            "ev=pedspawn begin={} native_ok={} native_no={} discover_timeout={} deferred_ticks={}",
-            n.begin, n.ok, n.no_result, n.timeout, n.deferred_ticks
+            "ev=pedspawn begin={} native_ok={} native_no={} discover_timeout={} deferred_ticks={} pool_unavailable={} no_match={} non_script={} unreadable={} matched={} ambiguous={}",
+            n.begin, n.ok, n.no_result, n.timeout, n.deferred_ticks,
+            n.npc_proof[0], n.npc_proof[1], n.npc_proof[2], n.npc_proof[3], n.npc_proof[4], n.npc_proof[5]
         )
     })
 }

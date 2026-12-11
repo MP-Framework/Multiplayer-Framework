@@ -347,6 +347,29 @@ struct PlayerSpawnProof {
     waiting_reported: bool,
 }
 
+/// The game's creation native may ground-snap peds below the request.
+/// Admit a narrowly bounded downward offset, never an actor on a floor
+/// above the request. Expanded matches must also be script-created.
+fn ped_spawn_distance(origin: Vector3, actual: Vector3) -> Option<(f32, bool)> {
+    let d = origin.distance(actual);
+    if !d.is_finite() { return None; }
+    if d < FIND_RADIUS { return Some((d, false)); }
+    let down = origin.z - actual.z;
+    let flat = (origin.x - actual.x).hypot(origin.y - actual.y);
+    if (0.0..=8.0).contains(&down) && flat < 2.0 { Some((flat, true)) }
+    else { Some((d, false)) }
+}
+
+fn ped_spawn_sites_overlap(a: Vector3, b: Vector3) -> bool {
+    (a.x - b.x).hypot(a.y - b.y) < 2.0 * FIND_RADIUS
+        && (a.z - b.z).abs() < 8.0 + FIND_RADIUS
+}
+
+fn is_script_spawn(m: &Mod, g: Guid) -> Option<bool> {
+    use larp_mod_api::{Args, natives as n};
+    m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int() == 8)
+}
+
 impl PlayerSpawnProof {
     fn claim(&mut self,m:&Mod,model:u64,at:Vector3)->Option<Guid>{
         let now=Instant::now();
@@ -358,8 +381,15 @@ impl PlayerSpawnProof {
             if local==g || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g) {return Ok(None);}
             let live=world::model_of(m,g).filter(|v| *v!=0);
             if live.is_some_and(|v|v!=model) {return Ok(None);}
-            let d=game::coords(m,g).map(|v|v.distance(at));
-            vehicle_binding::candidate(g,model,live,d,FIND_RADIUS)
+            let site=game::coords(m,g).and_then(|v| ped_spawn_distance(at, v));
+            let evidence=vehicle_binding::candidate(g,model,live,site.map(|(d,_)|d),FIND_RADIUS);
+            if site.is_some_and(|(_, grounded)| grounded) && !matches!(evidence, Ok(None)) {
+                match is_script_spawn(m, g) {
+                    Some(true) => evidence,
+                    Some(false) => Ok(None),
+                    None => Err(()),
+                }
+            } else { evidence }
         });
         match vehicle_binding::resolve(eligible) {
             Choice::Unique(g) => Some(g),
@@ -381,7 +411,7 @@ fn stationary_retry(age:Duration,retried:bool,ambiguous:bool)->bool {
 pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
     puppets().by_player.values().any(|p| matches!(p.ped,
         Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=PLAYER_SPAWN_PROOF &&
-        !p.player_spawn.before.contains(&g) && there.distance(at)<FIND_RADIUS))
+        !p.player_spawn.before.contains(&g) && ped_spawn_distance(there, at).is_some_and(|(d,_)| d < FIND_RADIUS)))
 }
 #[cfg(test)]
 mod player_spawn_recovery_tests {
@@ -404,7 +434,7 @@ fn player_spawn_preset(preset: Option<u32>, retry: bool) -> Option<u32> {
 fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
     let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
-        if m==model && since.elapsed()<=limit && there.distance(at)<2.0*FIND_RADIUS);
+        if m==model && since.elapsed()<=limit && ped_spawn_sites_overlap(there, at));
     all.by_player.values().any(|p| near(p, PLAYER_SPAWN_PROOF))
         || all.by_object.values().any(|p| near(p, NPC_PROOF_WINDOW))
 }
@@ -1735,10 +1765,11 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
                 p.ped = Slot::None;
                 return;
             }
-            let Some((sampled, all)) = npc_pool_sample(Instant::now()) else { return };
+            let Some((sampled, all)) = npc_pool_sample(Instant::now()) else { ped_admission::npc_evidence(0); return };
             if !npc_probe_due(sampled, since, p.npc_spawn.checked) { return }
             p.npc_spawn.checked = Some(sampled);
             let Some(local) = game::player_ped(m) else { return };
+            let mut issue = 1;
             let candidates = ped_identity::new_handles(&p.npc_spawn.before, all.iter().copied()).map(|g| {
                 if g == local || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g)
                     || crate::skin::is_own(g) || crate::npcs::is_shared(g) {
@@ -1747,19 +1778,20 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
                 let live = world::model_of(m, g).filter(|v| *v != 0);
                 if live.is_some_and(|candidate| candidate != asked) {return Ok(None)}
                 let loc = game::coords(m, g);
-                let candidate = vehicle_binding::candidate(g, asked, live, loc.map(|v| v.distance(origin)), FIND_RADIUS);
+                let site = loc.and_then(|v| ped_spawn_distance(origin, v));
+                let candidate = vehicle_binding::candidate(g, asked, live, site.map(|(d,_)| d), FIND_RADIUS);
                 if matches!(candidate, Ok(None)) { return Ok(None) }
                 if loc.is_some_and(|at| pending_player_ped(g, asked, at)) {return Ok(None)}
-                use larp_mod_api::{Args, natives as n};
                 // Ambient, including a new unrelated one, is not ours.
-                match m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int()) {
-                    Some(8) => candidate,
-                    Some(_) => Ok(None),
-                    None => Err(()),
+                match is_script_spawn(m, g) {
+                    Some(true) => { if candidate.is_err() { issue = issue.max(3); } candidate }
+                    Some(false) => { issue = issue.max(2); Ok(None) }
+                    None => { issue = issue.max(3); Err(()) }
                 }
             });
             match vehicle_binding::resolve(candidates) {
                 Choice::Unique(guid) => {
+                    ped_admission::npc_evidence(4);
                     p.npc_spawn.unresolved_model = None;
                     p.npc_spawn.before.clear();
                     if !npc_can_place(origin.distance(at)) {
@@ -1780,8 +1812,9 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
                     p.npc_spawn.before.clear();
                     p.npc_spawn.failed = Some((asked, origin));
                     p.ped = Slot::None;
+                    ped_admission::npc_evidence(5);
                 }
-                Choice::Wait => {}
+                Choice::Wait => { ped_admission::npc_evidence(issue); }
             }
         }
         _ => {}
@@ -1791,6 +1824,16 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
 #[cfg(test)]
 mod npc_discovery_tests {
     use super::*;
+    #[test]
+    fn ground_snap_match_stays_local_and_below_request() {
+        let at = Vector3::new(0., 0., 10.);
+        assert_eq!(ped_spawn_distance(at, Vector3::new(1., 0., 4.)), Some((1., true)));
+        for other in [Vector3::new(0., 0., 16.), Vector3::new(0., 0., 1.), Vector3::new(3., 0., 4.)] {
+            assert!(ped_spawn_distance(at, other).is_some_and(|(d, ground)| d >= FIND_RADIUS && !ground));
+        }
+        assert!(ped_spawn_sites_overlap(at, Vector3::new(0., 0., 20.)));
+        assert!(!ped_spawn_sites_overlap(at, Vector3::new(0., 0., 22.)));
+    }
     #[test]
     fn movement_does_not_cancel_inflight_discovery_or_authorize_an_unbounded_jump() {
         assert!(npc_keep_probing(7, 7, Duration::from_secs(1)));
