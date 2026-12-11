@@ -103,7 +103,7 @@
 | 05EF7715930F2528 | _GET_ENTITY_PROOFS | Any _GET_ENTITY_PROOFS(Entity p0) | db | title+0x3c0a600 |
 | 2EDAE1E0ED4ED0A7 |  | slots `v q q q q` -> `-` |  | title+0x3c0a660 |
 | 7704EFEB6CA5CF55 | _GET_ENTITY_FORWARD_VECTOR_YX | Vector3 _GET_ENTITY_FORWARD_VECTOR_YX(Entity p0) | db | title+0x3c0a6d0 |
-| 9749C5EA51F1FB46 |  | slots `v` -> `v` |  | title+0x3c0a740 |
+| 9749C5EA51F1FB46 | _GET_ENTITY_ANGULAR_VELOCITY | Vector3 _GET_ENTITY_ANGULAR_VELOCITY(Entity entity) | ours | title+0x3C0A740. World axes, rad/s. Live 2026-12-11: reads small live values on parked cars. |
 | 3CD34B701F635079 | GET_ENTITY_ROTATION | Vector3 GET_ENTITY_ROTATION(Entity entity, int rotationOrder) | ours | title+0x3C0A7B0. RADIANS in this build (x pitch, y roll, z yaw; order 2): a heading of 1.0 set read back 1.0. |
 | 5B4D4934A2E49B9E |  | slots `v` -> `q` |  | title+0x3c0a820 |
 | 95BE623A0D24F67E | GET_ENTITY_SPEED_VECTOR | Vector3 GET_ENTITY_SPEED_VECTOR(Entity p0, bool p1) | db | title+0x3c0a880 |
@@ -287,7 +287,7 @@
 | E333698E8BDBB680 |  | slots `i f` -> `-` |  | title+0x3c12c70 |
 | 7E61DEB7D20A1709 |  | slots `q q i` -> `-` |  | title+0x3c12cc0 |
 | E2618458F20896D4 | SET_ENTITY_ALPHA | void SET_ENTITY_ALPHA(Entity p0, int p1, bool p2) | db | title+0x3c12e30 |
-| 6C024422F1CAC1EA |  | slots `v v` -> `-` |  | title+0x3c12e90 |
+| 6C024422F1CAC1EA | _SET_ENTITY_ANGULAR_VELOCITY | void _SET_ENTITY_ANGULAR_VELOCITY(Entity entity, Vector3 angularVelocity) | ours | title+0x3C12E90, component vtable +0x150 (linear velocity is +0x148). World axes, rad/s; z is yaw, + turns the heading up (counter-clockwise). Live 2026-12-11 on a parked car: +1 -> +0.02 rad, -3 -> -0.13 rad before tyre friction stopped it, so set it every tick. |
 | F7D1A79123E63D77 | SET_ENTITY_AS_MISSION_ENTITY | void SET_ENTITY_AS_MISSION_ENTITY(Entity p0, bool p1, bool p2) | db | title+0x3c12f00 |
 | C9AB631CDA6A22BD | SET_PED_AS_NO_LONGER_NEEDED | void SET_PED_AS_NO_LONGER_NEEDED(Any p0) | db | title+0x3c12f70 |
 | A45A5C19C51DD214 | SET_OBJECT_AS_NO_LONGER_NEEDED | void SET_OBJECT_AS_NO_LONGER_NEEDED(Any p0) | db | title+0x3c12fc0 |

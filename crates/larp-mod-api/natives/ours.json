@@ -787,6 +787,36 @@
     }
    ],
    "comment": "Works; the blast hurts people near. Entity health then 0 and IS_ENTITY_DEAD true."
+  },
+  {
+   "name": "_SET_ENTITY_ANGULAR_VELOCITY",
+   "hash": "0x6c024422f1cac1ea",
+   "tested": true,
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "angularVelocity"
+    }
+   ],
+   "comment": "title+0x3C12E90, component vtable +0x150 (linear velocity is +0x148). World axes, rad/s; z is yaw, + turns the heading up (counter-clockwise). Live 2026-12-11 on a parked car: +1 -> +0.02 rad, -3 -> -0.13 rad before tyre friction stopped it, so set it every tick."
+  },
+  {
+   "name": "_GET_ENTITY_ANGULAR_VELOCITY",
+   "hash": "0x9749c5ea51f1fb46",
+   "tested": true,
+   "return_type": "Vector3",
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    }
+   ],
+   "comment": "title+0x3C0A740. World axes, rad/s. Live 2026-12-11: reads small live values on parked cars."
   }
  ],
  "TASK": [

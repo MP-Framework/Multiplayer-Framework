@@ -1488,6 +1488,14 @@ pub mod entity {
     pub fn unpin_map_entity(m: &Mod, p0: i32) -> Option<()> {
         m.call(crate::natives::entity::_UNPIN_MAP_ENTITY, &Args::new().int(p0)).map(|_| ())
     }
+    /// `void _SET_ENTITY_ANGULAR_VELOCITY(Entity entity, Vector3 angularVelocity)`
+    pub fn set_entity_angular_velocity(m: &Mod, entity: Guid, angularvelocity: Vector3) -> Option<()> {
+        m.call(crate::natives::entity::_SET_ENTITY_ANGULAR_VELOCITY, &Args::new().guid(entity).vector(angularvelocity)).map(|_| ())
+    }
+    /// `Vector3 _GET_ENTITY_ANGULAR_VELOCITY(Entity entity)`
+    pub fn get_entity_angular_velocity(m: &Mod, entity: Guid) -> Option<Vector3> {
+        m.call(crate::natives::entity::_GET_ENTITY_ANGULAR_VELOCITY, &Args::new().guid(entity)).map(|r| r.vector())
+    }
 }
 
 /// The `EVENT` namespace.

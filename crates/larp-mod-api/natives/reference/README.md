@@ -21,7 +21,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [DECORATOR](DECORATOR.md) | 21 | 16 | 16 | 0 |
 | [DLC](DLC.md) | 12 | 1 | 0 | 0 |
 | [DRAW](DRAW.md) | 86 | 19 | 0 | 0 |
-| [ENTITY](ENTITY.md) | 514 | 158 | 7 | 5 |
+| [ENTITY](ENTITY.md) | 514 | 160 | 9 | 5 |
 | [EVENT](EVENT.md) | 43 | 14 | 0 | 0 |
 | [FIRE](FIRE.md) | 38 | 16 | 0 | 0 |
 | [FLOCK](FLOCK.md) | 7 | 4 | 0 | 0 |

@@ -851,6 +851,16 @@ pub mod entity {
     pub const _SET_MATERIAL_FILL_LEVEL_FOR_ENTITY: u64 = 0x4d610e569969aa00;
     /// `void _UNPIN_MAP_ENTITY(int p0)`
     pub const _UNPIN_MAP_ENTITY: u64 = 0xc812a8a62d46387a;
+    /// `void _SET_ENTITY_ANGULAR_VELOCITY(Entity entity, Vector3 angularVelocity)`
+    ///
+    /// title+0x3C12E90, component vtable +0x150 (linear velocity is +0x148). World axes, rad/s; z is yaw, +
+    /// turns the heading up (counter-clockwise). Live 2026-12-11 on a parked car: +1 -> +0.02 rad, -3 ->
+    /// -0.13 rad before tyre friction stopped it, so set it every tick.
+    pub const _SET_ENTITY_ANGULAR_VELOCITY: u64 = 0x6c024422f1cac1ea;
+    /// `Vector3 _GET_ENTITY_ANGULAR_VELOCITY(Entity entity)`
+    ///
+    /// title+0x3C0A740. World axes, rad/s. Live 2026-12-11: reads small live values on parked cars.
+    pub const _GET_ENTITY_ANGULAR_VELOCITY: u64 = 0x9749c5ea51f1fb46;
 }
 
 /// The `EVENT` namespace.
@@ -5680,6 +5690,7 @@ pub use weapon::_GET_DEFAULT_UNARMED_WEAPON_HASH;
 pub use propset::_GET_ENTITIES_FROM_PROP_SET;
 pub use entity::_GET_ENTITIES_IN_VOLUME;
 pub use entity::_GET_ENTITIES_NEAR_POINT;
+pub use entity::_GET_ENTITY_ANGULAR_VELOCITY;
 pub use entity::_GET_ENTITY_ANIM_CURRENT_TIME;
 pub use entity::_GET_ENTITY_CAN_BE_DAMAGED;
 pub use entity::_GET_ENTITY_CARRYING_FLAG;
@@ -5969,6 +5980,7 @@ pub use entity::_SET_CARRIABLE_PICKUP_LIGHT;
 pub use ped::_SET_CURRENT_DEFENSE_AGAINST_PLAYERS_MODIFIER;
 pub use law::_SET_CUSTOM_LAW_DISPATCH_RESPONSE;
 pub use player::_SET_DISABLE_PLAYER_WANTED_LEVEL;
+pub use entity::_SET_ENTITY_ANGULAR_VELOCITY;
 pub use entity::_SET_ENTITY_CARRYING_FLAG;
 pub use entity::_SET_ENTITY_COORDS_AND_HEADING;
 pub use entity::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET;
@@ -6492,6 +6504,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("ENTITY", "_SET_ENTITY_THREAT_TIER", 0x734164f8b4bc9453),
     ("ENTITY", "_SET_MATERIAL_FILL_LEVEL_FOR_ENTITY", 0x4d610e569969aa00),
     ("ENTITY", "_UNPIN_MAP_ENTITY", 0xc812a8a62d46387a),
+    ("ENTITY", "_SET_ENTITY_ANGULAR_VELOCITY", 0x6c024422f1cac1ea),
+    ("ENTITY", "_GET_ENTITY_ANGULAR_VELOCITY", 0x9749c5ea51f1fb46),
     ("EVENT", "IS_SHOCKING_EVENT_IN_SPHERE", 0xf9f29cab624b81e9),
     ("EVENT", "REMOVE_ALL_SHOCKING_EVENTS_OF_TYPE", 0xac7b6f4bee778c22),
     ("EVENT", "REMOVE_ALL_SHOCKING_EVENTS", 0xd546f23b2b85e973),
