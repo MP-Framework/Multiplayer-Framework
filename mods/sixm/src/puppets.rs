@@ -279,17 +279,32 @@ pub fn on_its_way(model:u64, at:Vector3)->bool {
     awaited().iter().any(|w|w.model==model && w.since.elapsed()<w.key.bind_window() && w.at.distance(at)<MADE_WITHIN)
 }
 fn hold_vehicle(key:VehicleKey,model:u64){if let Some(w)=awaited().iter_mut().find(|w|w.key==key && w.model==model){w.before=None;}}
-// Process only local counters. No network transmission or live coordinates.
+// Counts only, never coordinates; sent to the server with the gates below.
 static WORK:[std::sync::atomic::AtomicU32;6]=[const {std::sync::atomic::AtomicU32::new(0)};6];
 fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+/// Why a car copy was not asked for this tick (counts only): model not in,
+/// someone on the spot, a car on the spot, our own car there, another
+/// request for the spot, over the request budget, no pool read, refused.
+const GATES:[&str;8]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused"];
+static GATE:[std::sync::atomic::AtomicU32;8]=[const {std::sync::atomic::AtomicU32::new(0)};8];
+fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
+/// The gates counted since the last call, `name=count` for each that held.
+fn gates_line()->String{
+    GATE.iter().zip(GATES).filter_map(|(n,name)|{let v=n.swap(0,std::sync::atomic::Ordering::Relaxed);(v>0).then(||format!("{name}={v}"))}).collect::<Vec<_>>().join(" ")
+}
 fn report_work(m:&Mod,now:Instant) {
     static LAST:Mutex<Option<Instant>>=Mutex::new(None);
     let mut t=LAST.lock().unwrap_or_else(|e|e.into_inner());
     if t.get_or_insert(now).elapsed()<Duration::from_secs(10){return}
     *t=Some(now);drop(t);
     let [requested,probes,ambiguous,timed_out,held,at_peak]=std::array::from_fn(|i|WORK[i].swap(0,std::sync::atomic::Ordering::Relaxed));
-    if requested|probes|ambiguous|timed_out|held!=0{
-        m.log(&format!("vehicle_window requested={requested} probes={probes} ambiguous={ambiguous} timed_out={timed_out} deferred={held} pending_peak={at_peak}"));
+    let gates=gates_line();
+    if requested|probes|ambiguous|timed_out|held!=0 || !gates.is_empty(){
+        // To the server too: a game that makes no cars (a friend saw none of
+        // the cars spawned beside him, 2026-12-11) says which gate held them.
+        let line=format!("ev=vehicle_window requested={requested} probes={probes} ambiguous={ambiguous} timed_out={timed_out} deferred={held} pending_peak={at_peak} held_by=[{gates}]");
+        m.log(&line);
+        crate::stats::event(line);
     }
 }
 fn can_probe(key:VehicleKey,model:u64)->bool{
@@ -1629,13 +1644,15 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
         }
         Slot::None => {
             if !world::load_model(m, model) {
+                if vehicle { gate(0); }
                 return;
             }
             // A vehicle is not made on top of someone: it waits until the
             // spot is clear.
-            if vehicle && (someone_at(m, at, 3.0, driver)
-                || !spawn_site_clear(at, world::closest_vehicle_read(m, at, 2.5, 0)
-                    .map(|maybe| maybe.map(|car| game::coords(m, car))))) {
+            if vehicle && someone_at(m, at, 3.0, driver) { gate(1); return; }
+            if vehicle && !spawn_site_clear(at, world::closest_vehicle_read(m, at, 2.5, 0)
+                    .map(|maybe| maybe.map(|car| game::coords(m, car)))) {
+                gate(2);
                 return;
             }
             // A streamed-out replica may now be the player's car. Never replace that
@@ -1643,6 +1660,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             if vehicle && let Some(Some(local)) = occupied_by_us(m)
                 && retired(local) && world::model_of(m, local) == Some(model)
                 && game::coords(m, local).is_none_or(|here| here.distance(at) <= MADE_WITHIN) {
+                gate(3);
                 return;
             }
             if !vehicle && !ped_admission::admit() {return;}
@@ -1665,9 +1683,9 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     pending = waits.iter().filter(|w|w.before.is_some()).count();
                     let overlap=waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
                     match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,false){
-                        Admission::Resume=>{if let Some(w)=existing{*slot=Slot::Asked{model,at:w.at,before:None,since:w.since};}return}
-                        Admission::Hold=>{*slot=Slot::HeldVehicle{model};return}
-                        Admission::Wait=>{workload(4);key.diag(m,1);*slot=Slot::Failed{since:Instant::now()};return}
+                        Admission::Resume=>{gate(4);if let Some(w)=existing{*slot=Slot::Asked{model,at:w.at,before:None,since:w.since};}return}
+                        Admission::Hold=>{gate(4);*slot=Slot::HeldVehicle{model};return}
+                        Admission::Wait=>{gate(4);workload(4);key.diag(m,1);*slot=Slot::Failed{since:Instant::now()};return}
                         Admission::Issue=>{}
                     }
                 }
@@ -1678,13 +1696,14 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
                     if !vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed())) {
+                        gate(5);
                         return;
                     }
                     last.0 = Some(now);
                     if background { last.1 = Some(now); }
                 }
                 let Some(pool)=crate::pool::vehicle_snapshot() else {
-                    workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
+                    gate(6); workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
                 };
                 let there=pool.into_iter().map(|g|(g.low,g.high)).collect();
                 awaited().push(Awaited { probe:vehicle_binding::ProbeState::new(Instant::now()),key,model,at,since:Instant::now(),before:Some(there) });
@@ -1702,7 +1721,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 result
             };
             *slot = if asked { Slot::Asked { model, at, before, since: Instant::now() } }
-                else if let Some(key)=key {hold_vehicle(key,model);key.diag(m,4);Slot::HeldVehicle{model}}
+                else if let Some(key)=key {gate(7);hold_vehicle(key,model);key.diag(m,4);Slot::HeldVehicle{model}}
                 else { Slot::Failed { since: Instant::now() } };
         }
         Slot::Asked { model: asked_model, at: asked_at, before, since } => {
