@@ -243,9 +243,12 @@ fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_
         (true, VehicleKey::Shared(_)) => BACKGROUND_MAX_REQUESTS - 1,
         (true, _) => BACKGROUND_MAX_REQUESTS,
     };
+    // Drive-by traffic has a shorter useful window than a parked car.
+    // Keep the global cooldown and all in-flight limits intact.
+    let room = if matches!(key, VehicleKey::Npc(_)) { Duration::from_millis(600) } else { Duration::from_secs(1) };
     pending < cap
         && since_any.is_none_or(|age| age >= Duration::from_millis(400))
-        && (!background || since_background.is_none_or(|age| age >= Duration::from_secs(1)))
+        && (!background || since_background.is_none_or(|age| age >= room))
 }
 
 #[test]
@@ -259,7 +262,10 @@ fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     assert!(!vehicle_spawn_ready(parked, true, 2, ready, ready));
     assert!(vehicle_spawn_ready(moving, true, 2, ready, ready));
     assert!(!vehicle_spawn_ready(moving, true, 3, ready, ready));
-    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(999))));
+    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(599))));
+    assert!(vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(600))));
+    assert!(!vehicle_spawn_ready(moving, true, 2, Some(D::from_millis(399)), ready));
+    assert!(!vehicle_spawn_ready(parked, true, 0, ready, Some(D::from_millis(999))));
     assert!(vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(400)), Some(D::from_millis(400))));
     assert!(!vehicle_spawn_ready(manual, false, 8, None, None));
 }
@@ -1308,6 +1314,26 @@ fn ambient_admission_prioritizes_fresh_nearby_replicas_without_abandoning_pendin
     assert_eq!(ambient_replica_rank(true, None, false, Duration::from_secs(10)), Some(-1.0));
 }
 
+fn traffic_warm_model(state: &PlayerState, distance: f32, age: Duration) -> Option<u64> {
+    let driving = flags::IN_VEHICLE | flags::DRIVER;
+    (state.vehicle != 0 && state.seat == -1 && state.flags & driving == driving
+        && state.flags & flags::DEAD == 0 && (0.0..=180.0).contains(&distance)
+        && age <= Duration::from_millis(700)).then_some(state.vehicle)
+}
+
+#[test]
+fn preloads_models_only_for_nearby_fresh_living_drivers() {
+    let mut s = PlayerState { vehicle: 9, seat: -1, flags: flags::IN_VEHICLE | flags::DRIVER, ..PlayerState::default() };
+    assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(600)), Some(9));
+    assert_eq!(traffic_warm_model(&s, 181.0, Duration::ZERO), None);
+    assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(701)), None);
+    s.seat = 0;
+    assert_eq!(traffic_warm_model(&s, 150.0, Duration::ZERO), None);
+    s.seat = -1;
+    s.flags |= flags::DEAD;
+    assert_eq!(traffic_warm_model(&s, 150.0, Duration::ZERO), None);
+}
+
 /// Clones of other games' NPCs: made, steered and removed to match `view`'s
 /// [`ObjectKind::Ped`] objects not ours. Gives back the impacts the player
 /// gave them, for their owners.
@@ -1349,6 +1375,34 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         }
     }
     candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+    // Warm the model before waiting for the driver replica to materialize.
+    // Limit this to two distinct, nearby models per window, and never create
+    // a vehicle until drive_slot can prove identity and a clear spawn site.
+    static LAST_TRAFFIC_WARM: Mutex<Option<Instant>> = Mutex::new(None);
+    let warm = if here.is_some() {
+        let mut last = LAST_TRAFFIC_WARM.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_millis(250)) {
+            *last = Some(now);
+            true
+        } else { false }
+    } else { false };
+    if warm && let Some(here) = here {
+        let mut upcoming: Vec<_> = candidates.iter().filter_map(|(_, _, _, history)| {
+            let (s, received) = history.back()?;
+            let distance = here.distance(v3(s.pos));
+            traffic_warm_model(s, distance, now.saturating_duration_since(*received)).map(|model| (distance, model))
+        }).collect();
+        upcoming.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut previous = [0; 2];
+        let mut warmed = 0;
+        for (_, model) in upcoming {
+            if previous.contains(&model) { continue; }
+            previous[warmed] = model;
+            if world::model_valid(m, model) { let _ = world::load_model(m, model); }
+            warmed += 1;
+            if warmed == previous.len() { break; }
+        }
+    }
     for (_, id, o, history) in candidates {
         let Some(s) = sample(history, now, lead(view.player_rtt.get(&o.owner).copied(), history.back().is_some_and(|(s, _)| s.vehicle != 0))) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
