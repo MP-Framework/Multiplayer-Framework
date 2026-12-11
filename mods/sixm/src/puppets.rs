@@ -599,8 +599,13 @@ struct Puppet {
     /// When its weapon was last asked for.
     armed_at: Option<Instant>,
     seated_check: Option<Instant>,
-    /// The boat copy whose anchor was let go (see `steer_vehicle`).
-    boat_freed: Option<Guid>,
+    /// The boat copy whose anchor was let go, and when (see `steer_vehicle`).
+    boat_freed: Option<(Guid, Instant)>,
+    /// Seat tries in a row that left the ped out of its seat, and on which
+    /// car (see [`seat_or_keep_aboard`]).
+    seat_fails: (Option<Guid>, u8),
+    /// The boat copy and when it was first steered.
+    boat_born: Option<(Guid, Instant)>,
     /// The doors last set on its vehicle.
     doors: u8,
     /// The engine state last set on its vehicle.
@@ -718,7 +723,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, boat_freed: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -2268,6 +2273,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             p.last_ride_seat = Some(s.seat);
             let observed = world::seat_occupant(m, host.vehicle, i32::from(s.seat));
             if observed == Some(Some(ped)) {
+                p.seat_fails = (Some(host.vehicle), 0);
                 p.ride_status="riding (seat verified)";
                 p.boarding = None;
                 p.seat_miss = None;
@@ -2308,7 +2314,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                         p.boarding = Some((host.vehicle, Instant::now()));
                     }
                     _ => {
-                        if world::put_in(m, ped, host.vehicle, i32::from(s.seat)) {
+                        if seat_or_keep_aboard(m, p, ped, host.vehicle, i32::from(s.seat)) {
                             p.boarding=Some((host.vehicle,Instant::now()));
                         }
                     }
@@ -2317,6 +2323,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         }
         p.riding = Some(host.vehicle);
         let _ = host.player;
+        keep_aboard(m, p, ped, host.vehicle);
         p.doing=p.ride_status;
         return;
     }
@@ -2350,8 +2357,10 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             p.seated_check = Some(Instant::now());
             // A private replica can become locally occupied between snapshots.
             // Do not evict its driver or trust a failed seat lookup.
-            if crate::ride::may_board(world::seat_occupant(m, veh, -1)) {
-                let _ = world::put_in(m, ped, veh, -1);
+            match world::seat_occupant(m, veh, -1) {
+                Some(Some(at)) if at == ped => p.seat_fails = (Some(veh), 0),
+                observed if crate::ride::may_board(observed) => { seat_or_keep_aboard(m, p, ped, veh, -1); }
+                _ => {}
             }
         }
         let (source, object_id) = match entity {
@@ -2359,6 +2368,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             _ => ("player_copy", 0),
         };
         steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, false, source, object_id);
+        keep_aboard(m, p, ped, veh);
         return;
     }
     if p.vehicle.guid().is_none() && game::in_any_vehicle(m, ped).unwrap_or(false) {
@@ -3119,13 +3129,20 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let driver = p.ped.guid();
     // A boat with nobody at its helm, or far from the camera, is anchored by
     // the game: velocity writes read back 0 and the copy sat in place while
-    // its owner went on (2026-12-11: 45 s, put in place every 3 s).
-    if p.boat_freed != Some(veh) && crate::flight::floats(m, s.vehicle) {
+    // its owner went on (2026-12-11: 45 s, put in place every 3 s). It anchors
+    // again whenever it comes to a stop (6 s stuck after its owner stopped
+    // to turn), so it is let go again every half second.
+    if crate::flight::floats(m, s.vehicle)
+        && p.boat_freed.is_none_or(|(g, t)| g != veh || t.elapsed() >= Duration::from_millis(500)) {
         use larp_mod_api::{Args, natives as n};
-        p.boat_freed = Some(veh);
+        let first = p.boat_freed.is_none_or(|(g, _)| g != veh);
+        if p.boat_born.is_none_or(|(g, _)| g != veh) { p.boat_born = Some((veh, Instant::now())); }
+        p.boat_freed = Some((veh, Instant::now()));
         m.call(n::SET_BOAT_ANCHOR, &Args::new().guid(veh).bool(false));
-        m.call(n::SET_BOAT_LOW_LOD_ANCHOR_DISTANCE, &Args::new().guid(veh).float(9999.0));
-        if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) { m.log(&format!("boat: anchor let go car={car_id}")); }
+        if first {
+            m.call(n::SET_BOAT_LOW_LOD_ANCHOR_DISTANCE, &Args::new().guid(veh).float(9999.0));
+            if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) { m.log(&format!("boat: anchor let go car={car_id}")); }
+        }
     }
     // Helicopters and planes fly the owner's path on all three axes, with
     // the owner's whole rotation (flight.rs); the road follower below would
@@ -3200,6 +3217,29 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         }
     }
     let reliable_velocity = measured.or(travel);
+    // A boat copy that came to rest sleeps: velocity writes read back 0 and
+    // it stayed put for 6-8 s after its owner set off again (2026-12-12,
+    // river jetski). Neither the anchor nor waking its physics moved it;
+    // SET_VEHICLE_FORWARD_SPEED does, at once. Waking a copy made a frame
+    // before crashed the game (2026-12-12), so a copy is left alone in its
+    // first second and while we teleport. SET_VEHICLE_FORWARD_SPEED pushes
+    // along the nose, so only a copy that faces its owner's way of travel
+    // is pushed: after a turn on the spot it pushed one backwards.
+    if crate::flight::floats(m, s.vehicle) && s.speed > 1.0
+        && measured.is_some_and(|r| r.x.hypot(r.y) < 0.3)
+        && p.boat_born.is_some_and(|(g, t)| g == veh && t.elapsed() >= Duration::from_secs(1))
+        && world::heading(m, veh).is_some_and(|h| boat_may_push(h, s.heading, s.velocity, s.speed))
+        && p.ambient_wake_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(500))
+        && !retired(veh) && !crate::tp::busy()
+    {
+        use larp_mod_api::{Args, natives as n};
+        p.ambient_wake_at = Some(now);
+        m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(s.speed));
+        if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) {
+            m.log(&format!("boat: woken car={car_id} owner_mps={:.1} after={:?}", s.speed,
+                m.call(n::GET_ENTITY_SPEED, &Args::new().guid(veh)).map(|r| r.float())));
+        }
+    }
     let moving = reliable_velocity.unwrap_or(Vector3::new(0.0,0.0,0.0));
     if s.speed > 8.0 && CARDEBUG.load(std::sync::atomic::Ordering::Relaxed) > 0 {
         static LAST: Mutex<Option<(Instant, Vector3)>> = Mutex::new(None);
@@ -3443,7 +3483,18 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
                 // Small steps often: a 2 degree dead band with half-way
                 // jumps showed as twitching in every bend.
                 let rate = owner_yaw_rate(&mut p.yaw_track, s.heading, now);
-                if !parked {
+                let still = measured.is_none_or(|r| r.x.hypot(r.y) < 1.0);
+                if !parked && crate::flight::floats(m, s.vehicle) && still && turn.abs() > 30.0 {
+                    // A boat at rest sleeps: spin writes read back 0 as
+                    // velocity writes do, so its owner's turn on the spot
+                    // left it facing the other way (2026-12-12). Put, with
+                    // its pitch and roll kept as the water has them.
+                    let next = (h + vehicle_turn(turn, dt) + 360.0) % 360.0;
+                    yaw_delta = Some(wrap(next - h));
+                    if let Some(r) = world::rotation(m, veh) {
+                        world::set_rotation(m, veh, Vector3::new(r.x, r.y, next));
+                    }
+                } else if !parked {
                     // A moving copy is turned the way its wheels would turn
                     // it: by how fast it spins, never by writing where it
                     // points. A rotation written every tick fought the
@@ -4087,3 +4138,101 @@ mod tests {
     }
 }
 
+
+/// After this many seat tries in a row that left the ped out, the ped is
+/// placed aboard first; after `ABOARD_AFTER`, kept aboard between tries.
+/// A copy facing `copy_heading` may be pushed along its nose when its owner,
+/// facing `owner_heading`, travels forwards and the two face within 45°.
+fn boat_may_push(copy_heading: f32, owner_heading: f32, owner_velocity: [f32; 3], speed: f32) -> bool {
+    let off = ((owner_heading - copy_heading + 540.0) % 360.0) - 180.0;
+    let h = owner_heading.to_radians();
+    let ahead = -h.sin() * owner_velocity[0] + h.cos() * owner_velocity[1];
+    off.abs() < 45.0 && ahead > 0.7 * speed
+}
+
+const PLACE_AFTER: u8 = 2;
+const ABOARD_AFTER: u8 = 4;
+
+/// What a ped that is out of its seat gets, by tries in a row that failed:
+/// the seat; the seat after its task is cleared and it is put on the car;
+/// then, while the seat keeps failing, kept standing aboard the car (put
+/// back on it when more than 2.5 m off), with the seat tried every third
+/// time. A rider thrown off a boat was left swimming where it fell while
+/// its player went on (2026-12-11): the seat call alone does nothing for
+/// some peds, and nothing else moved it. True when the seat was tried.
+fn seat_or_keep_aboard(m: &Mod, p: &mut Puppet, ped: Guid, veh: Guid, seat: i32) -> bool {
+    use larp_mod_api::{Args, natives as n};
+    if p.seat_fails.0 != Some(veh) { p.seat_fails = (Some(veh), 0); }
+    let fails = p.seat_fails.1;
+    let onto = |m: &Mod| game::coords(m, veh).map(|c| Vector3::new(c.x, c.y, c.z + 1.0));
+    let (try_seat, place) = seat_plan(fails);
+    if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) {
+        m.log(&format!("seat: fails={fails} try={try_seat} place={place} seat={seat} ped_off={:.1}",
+            game::coords(m, veh).zip(game::coords(m, ped)).map_or(-1.0, |(a, b)| a.distance(b))));
+    }
+    let tried = if try_seat {
+        if place {
+            m.call(n::CLEAR_PED_TASKS_IMMEDIATELY, &Args::new().guid(ped));
+            if let Some(at) = onto(m) { world::set_coords(m, ped, at); }
+        }
+        world::put_in(m, ped, veh, seat)
+    } else { false };
+    if world::seat_occupant(m, veh, seat) == Some(Some(ped)) {
+        if fails >= PLACE_AFTER { crate::stats::event(format!("ev=seat_recovered seat={seat} tries={fails}")); }
+        p.seat_fails.1 = 0;
+        return tried;
+    }
+    p.seat_fails.1 = fails.saturating_add(1);
+    if p.seat_fails.1 == ABOARD_AFTER {
+        crate::stats::event(format!("ev=seat_fallback seat={seat} boat={}", u8::from(world::model_of(m, veh).is_some_and(|mo| crate::flight::floats(m, mo)))));
+    }
+    tried
+}
+
+/// Every tick while a ped keeps failing its seat on `veh`: kept with the
+/// car where its player is, moving at the car's velocity and put back on
+/// it when more than a metre off. Placed once a second, a ped fell off a
+/// jetski at 7 m/s and was 7 m behind each time (2026-12-12).
+fn keep_aboard(m: &Mod, p: &Puppet, ped: Guid, veh: Guid) {
+    if p.seat_fails != (Some(veh), p.seat_fails.1) || p.seat_fails.1 < ABOARD_AFTER { return; }
+    if world::seat_occupant(m, veh, -1) == Some(Some(ped)) || world::vehicle_of(m, ped).is_some() { return; }
+    let (Some(c), Some(at)) = (game::coords(m, veh), game::coords(m, ped)) else { return };
+    let to = Vector3::new(c.x, c.y, c.z + 1.0);
+    if at.distance(to) > 1.0 {
+        world::set_coords(m, ped, to);
+    }
+    if let Some(v) = world::velocity_read(m, veh) {
+        world::set_velocity(m, ped, v);
+    }
+}
+
+/// Whether this try (after `fails` in a row) asks for the seat, and whether
+/// the ped is put on the car first.
+fn seat_plan(fails: u8) -> (bool, bool) {
+    let seat = fails < ABOARD_AFTER || fails % 3 == 0;
+    (seat, seat && fails >= PLACE_AFTER)
+}
+
+#[cfg(test)]
+#[test]
+fn a_boat_is_pushed_only_along_its_owners_way() {
+    // Seen 2026-12-12: owner 107° going (-6.7,-2.1); copy left at 277°.
+    assert!(boat_may_push(107.0, 107.0, [-6.7, -2.1, 0.0], 7.0));
+    assert!(!boat_may_push(277.0, 107.0, [-6.7, -2.1, 0.0], 7.0));
+    assert!(boat_may_push(350.0, 10.0, [-0.17 * 7.0, 0.98 * 7.0, 0.0], 7.0));
+    // Owner reversing: never pushed nose first.
+    assert!(!boat_may_push(107.0, 107.0, [6.7, 2.1, 0.0], 7.0));
+}
+
+#[cfg(test)]
+#[test]
+fn a_ped_that_will_not_sit_is_placed_then_kept_aboard() {
+    assert_eq!(seat_plan(0), (true, false));
+    assert_eq!(seat_plan(1), (true, false));
+    assert_eq!(seat_plan(2), (true, true));
+    assert_eq!(seat_plan(3), (true, true));
+    assert_eq!(seat_plan(4), (false, false));
+    assert_eq!(seat_plan(5), (false, false));
+    assert_eq!(seat_plan(6), (true, true));
+    assert_eq!(seat_plan(255), (true, true));
+}
