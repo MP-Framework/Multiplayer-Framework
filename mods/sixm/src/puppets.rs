@@ -660,6 +660,7 @@ impl Copied {
 /// puppet's is pushed: played back on the owner's clock and carried on over
 /// the network's delay (`rtt` to the owner). What it did, in words.
 pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, ambient: bool, kept: &mut Copied) -> Option<&'static str> {
+    let _freeze = crate::Freeze(m, "steer_copy", Instant::now());
     let now = Instant::now();
     let history = one_sender(history);
     let trim = steady(&mut kept.0.clock, &history, now);
@@ -811,6 +812,7 @@ fn remove_object(m: &Mod, p: &Puppet) {
 }
 
 fn remove_player(m: &Mod, p: &Puppet) {
+    let _freeze = crate::Freeze(m, "remove_player", Instant::now());
     // Stream-out/disconnect can happen before the next identity check in step().
     if let Slot::Have { guid, model } = p.ped
         && world::existence(m, guid) == Some(true)
@@ -925,6 +927,7 @@ pub(crate) fn collect_retired(m: &Mod) {
 pub(crate) fn finish_unload(m: &Mod) { bury(m, true); }
 
 fn bury(m: &Mod, unloading: bool) {
+    let _freeze = crate::Freeze(m, "bury", Instant::now());
     let old = std::mem::take(&mut *RETIRED.lock().unwrap_or_else(|e| e.into_inner()));
     if old.is_empty() { return; }
     let occupied = occupied_by_us(m);
@@ -1579,6 +1582,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
     drive_slot_with_player(m,slot,key,model,at,heading,driver,None,background)
 }
 fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>,background:bool){
+    let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
@@ -2870,6 +2874,7 @@ fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f3
 }
 
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool, close_timing: bool, source:&str, car_id:u32) {
+    let _freeze = crate::Freeze(m, "steer_vehicle", Instant::now());
     p.cabin_track = None;
     let occupied = occupied_by_us(m);
     let local_rider = occupied == Some(Some(veh));

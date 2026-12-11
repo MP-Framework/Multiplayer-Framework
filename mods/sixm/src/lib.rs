@@ -163,6 +163,18 @@ const FIND_RADIUS: f32 = 4.0;
 
 /// Runs one part of the tick, and says when it held the game up (at most
 /// once a second for all parts): a stutter's cause is then in the log.
+/// Says how long the scope it lives in took, when that is a freeze (a
+/// second or more): put at the top of a function suspected of one.
+pub(crate) struct Freeze<'a>(pub &'a Mod, pub &'static str, pub Instant);
+impl Drop for Freeze<'_> {
+    fn drop(&mut self) {
+        let took = self.2.elapsed();
+        if took >= Duration::from_secs(1) {
+            self.0.log(&format!("slow: {} took {} ms", self.1, took.as_millis()));
+        }
+    }
+}
+
 pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
     static SAID: Mutex<Option<Instant>> = Mutex::new(None);
     let began = Instant::now();
@@ -170,7 +182,8 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
     let took = began.elapsed();
     if took >= Duration::from_millis(25) {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-        if said.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+        // A freeze (a second or more) is always said, inner parts and all.
+        if took >= Duration::from_secs(1) || said.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
             *said = Some(Instant::now());
             m.log(&format!("slow: {what} took {} ms", took.as_millis()));
         }

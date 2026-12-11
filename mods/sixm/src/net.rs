@@ -620,18 +620,19 @@ pub fn tick(m: &Mod) {
     let view = loopback(m, client.view());
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
-    let mut hits = puppets::tick(m, &view, local, &shared);
-    crate::nameplates::draw(m, &view);
+    // Each part timed: a 7 s tick (2026-12-11) could not say which part.
+    let mut hits = crate::timed(m, "net/puppets", || puppets::tick(m, &view, local, &shared));
+    crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
     crate::recorder::sample(m, &view);
-    crate::vehtrace::report();
+    crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {
         if !crate::story::active(m) {
-            hits.extend(puppets::tick_npcs(m, &view));
+            hits.extend(crate::timed(m, "net/npc_clones", || puppets::tick_npcs(m, &view)));
         }
         combat::hits_given(client, &hits);
-        combat::tick(m, client, &view);
-        objects::tick(m, client, &view);
-        npcs::tick(m, client, &view);
+        crate::timed(m, "net/combat", || combat::tick(m, client, &view));
+        crate::timed(m, "net/objects", || objects::tick(m, client, &view));
+        crate::timed(m, "net/npcs", || npcs::tick(m, client, &view));
         // puppets::tick already drives engine-native animation. Do not send or
         // apply protocol 11 raw bone frames: no rig identity travels with them.
     }
