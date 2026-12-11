@@ -397,7 +397,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             } else if let Some(s) = state {
                 if !l.parked || s.speed >= 0.3 || l.steered.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
                     let rtt = view.player_rtt.get(&net.owner).copied();
-                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, h, rtt, &mut l.copied)) {
+                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, *id, h, rtt, &mut l.copied)) {
                         l.doing = doing;
                         l.steered = Some(Instant::now());
                     }

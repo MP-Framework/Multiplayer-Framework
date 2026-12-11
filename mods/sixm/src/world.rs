@@ -449,7 +449,11 @@ pub fn speed(m: &Mod, entity: Guid) -> f32 {
 
 /// `GET_ENTITY_VELOCITY(entity, 0)`.
 pub fn velocity(m: &Mod, entity: Guid) -> Vector3 {
-    m.call(n::GET_ENTITY_VELOCITY, &Args::new().guid(entity).int(0)).map_or(Vector3::new(0.0, 0.0, 0.0), |r| r.vector())
+    velocity_read(m, entity).unwrap_or(Vector3::new(0.0, 0.0, 0.0))
+}
+
+pub fn velocity_read(m: &Mod, entity: Guid) -> Option<Vector3> {
+    m.call(n::GET_ENTITY_VELOCITY, &Args::new().guid(entity).int(0)).map(|r| r.vector()).filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
 }
 
 pub fn set_velocity(m: &Mod, entity: Guid, v: Vector3) {

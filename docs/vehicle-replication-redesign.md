@@ -186,3 +186,20 @@ without increasing their old rate. All replica pathways share a cap of eight
 in-flight requests and retain existing tickets. Bound local creation records
 now include origin, model and prior backlog. This is a load mitigation and
 instrumentation change, not a verified repair of the engine fault.
+
+## Build 96 follow-up: smaller gaps, stop-and-surge
+
+During the 01:34–01:35 UTC public ride, passenger cabin diagnostics showed
+several 3–19 m residuals. In one sample the local read was zero while the
+driver was moving at 34 m/s and the client requested 41 m/s. During catch-up,
+the local read reached 42.4 m/s against a 35.6 m/s owner sample. These are
+sampled telemetry, not a maximum over the entire run. Another replica logged
+a 381.8 m stationary recovery; its event did not identify the car or prove
+that the tested cabin suffered that recovery.
+
+The old velocity helper returned zero on a failed read, so a zero in these
+logs did not necessarily prove a stopped car. A wake should require a valid
+read and sustained evidence of little displacement. Near the desired pose,
+reconciliation should taper the added catch-up speed; leave bounded capacity
+for a larger confirmed error. Keep the same single physical writer and do
+not reposition an occupied vehicle.

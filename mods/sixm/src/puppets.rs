@@ -457,6 +457,7 @@ struct Puppet {
     vehicle_tick: Option<(Guid, Instant)>,
     cabin_bias: (f32, f32),
     cabin_probe: Option<(Guid, Instant)>,
+    cabin_travel: CabinTravel,
     /// Where the car was last read when that changed, since when it has not moved, and when it was last freed.
     last_at: Option<Vector3>,
     /// When the car's place last read differently.
@@ -551,7 +552,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_probe: None, last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -599,14 +600,14 @@ impl Copied {
 /// Pushes a copy of someone's vehicle along its owner's states the way a
 /// puppet's is pushed: played back on the owner's clock and carried on over
 /// the network's delay (`rtt` to the owner). What it did, in words.
-pub(crate) fn steer_copy(m: &Mod, veh: Guid, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied) -> Option<&'static str> {
+pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied) -> Option<&'static str> {
     let now = Instant::now();
     let history = one_sender(history);
     let trim = steady(&mut kept.0.clock, &history, now);
     let compensation = steady_lead(&mut kept.0.motion_lead, motion_lead(rtt, true, &history), now);
     let s = sample_at(&history, now, compensation, trim)?;
     kept.0.last_rtt_ms = rtt.map_or(-1.0, |d| d.as_secs_f32() * 1000.0);
-    steer_vehicle(m, &mut kept.0, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now));
+    steer_vehicle(m, &mut kept.0, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now), "shared", id);
     Some(kept.0.doing)
 }
 
@@ -1967,7 +1968,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                 world::put_in(m, ped, veh, -1);
             }
         }
-        steer_vehicle(m, p, veh, s, authority_parked, fresh_owner);
+        steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, match entity { EntityRef::Player(_) => "player_copy", _ => "npc_copy" }, 0);
         return;
     }
     if p.vehicle.guid().is_none() && game::in_any_vehicle(m, ped).unwrap_or(false) {
@@ -2393,6 +2394,30 @@ fn cabin_correction(previous: (f32, f32), desired: (f32, f32), dt: f32) -> (f32,
     (previous.0 + dx * f, previous.1 + dy * f)
 }
 
+/// Average displacement over real physics frames, not the value just written to velocity.
+#[derive(Debug,Default)]
+struct CabinTravel {
+    anchor: Option<(Guid, Instant, Vector3)>,
+    last: Option<Vector3>,
+}
+impl CabinTravel {
+    fn sample(&mut self, car: Guid, now: Instant, pos: Vector3) -> Option<Vector3> {
+        if let Some((g, t, origin)) = self.anchor {
+            let dt = now.saturating_duration_since(t).as_secs_f32();
+            if g == car && dt < 0.75 {
+                if dt < 0.35 { return self.last; }
+                self.last = Some(Vector3::new((pos.x-origin.x)/dt,(pos.y-origin.y)/dt,(pos.z-origin.z)/dt));
+                self.anchor = Some((car,now,pos)); return self.last;
+            }
+        }
+        self.anchor=Some((car,now,pos)); self.last=None; None
+    }
+}
+fn cabin_target_bias(desired:(f32,f32), gap:f32) -> (f32,f32) {
+    let cap=(0.55 * (gap-0.25).max(0.0)).min(7.0);
+    let scale=(cap/desired.0.hypot(desired.1).max(0.001)).min(1.0);
+    (desired.0*scale,desired.1*scale)
+}
 fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f32 {
     // Match a rising/falling trajectory early, not the height of a different road or deck.
     if flat_gap > 8.0 || dz.abs() > 2.5 || owner.abs() < 0.4 || dz * owner <= 0.0 { return local; }
@@ -2400,7 +2425,7 @@ fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f3
     local + (owner - local).clamp(-step, step)
 }
 
-fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool) {
+fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool, source:&str, car_id:u32) {
     let occupied = occupied_by_us(m);
     let local_rider = occupied == Some(Some(veh));
     if local_rider && game::player_ped(m).is_some_and(|me| world::seat_occupant(m, veh, -1) == Some(Some(me))) {
@@ -2456,8 +2481,11 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // times a second): carried on by the time since it last changed, so the gap
     // the velocity closes does not swing from tick to tick.
     let ahead = p.fresh_time.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.05));
+    let travel = if local_rider && fresh_owner { p.cabin_travel.sample(veh,now,at) } else { p.cabin_travel=Default::default(); None };
     let at = if fresh || s.speed < 3.0 { at } else { Vector3::new(at.x + s.velocity[0] * ahead, at.y + s.velocity[1] * ahead, at.z) };
-    let moving = world::velocity(m, veh);
+    let measured = world::velocity_read(m, veh);
+    let reliable_velocity = measured.or(travel);
+    let moving = reliable_velocity.unwrap_or(Vector3::new(0.0,0.0,0.0));
     if s.speed > 8.0 && CARDEBUG.load(std::sync::atomic::Ordering::Relaxed) > 0 {
         static LAST: Mutex<Option<(Instant, Vector3)>> = Mutex::new(None);
         let now = Instant::now();
@@ -2491,7 +2519,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let grounded = (target.z - at.z).abs() < 2.0 && s.velocity[2].abs() < climb;
     let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
     let (cx, cy) = if protect {
-        p.cabin_bias = cabin_correction(p.cabin_bias, correction, dt);
+        p.cabin_bias = cabin_correction(p.cabin_bias, cabin_target_bias(correction,(target.x-at.x).hypot(target.y-at.y)), dt);
         p.cabin_bias
     } else { correction };
     let v = Vector3::new(
@@ -2523,7 +2551,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             p.snaps += 1;
             p.window.snapped();
             p.still_since = None;
-            crate::stats::event(format!("ev=vehicle_recover err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
+            crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
             world::set_coords(m, veh, target);
             world::set_heading(m, veh, s.heading);
             p.doing = "stationary vehicle recovered";
@@ -2554,12 +2582,13 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if fresh_owner && local_rider && s.speed >= 5.0 && error >= 3.0
         && p.cabin_probe.is_none_or(|(g, t)| g != veh || now.saturating_duration_since(t) >= Duration::from_secs(2)) {
         p.cabin_probe = Some((veh, now));
-        let stalled = moving.x.hypot(moving.y) < 1.0;
+        let stalled = grounded && measured.is_some_and(|r| r.x.hypot(r.y)<1.0) && travel.is_some_and(|r| r.x.hypot(r.y)<1.0)
+            && m.call(larp_mod_api::natives::IS_ENTITY_IN_AIR, &larp_mod_api::Args::new().guid(veh)).is_some_and(|r| !r.bool());
         let woke = stalled && m.call(larp_mod_api::natives::ACTIVATE_PHYSICS, &larp_mod_api::Args::new().guid(veh)).is_some();
-        crate::stats::event(format!("ev=cabin_motion gap_m={error:.1} dz={:.1} actual_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={}",target.z-at.z,moving.x.hypot(moving.y),v.x.hypot(v.y),s.speed,u8::from(woke)));
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke)));
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
-    if !parked {
+    if !parked && (!protect || reliable_velocity.is_some()) {
         world::set_velocity(m, veh, v);
     }
     // Heading eased by elapsed time. Pitch and roll are left to the
@@ -2876,6 +2905,20 @@ mod tests {
         assert!((18.0-height).abs()<0.3);
         assert_eq!(cabin_vertical(-0.1,1.2,18.0,2.0,dt),-0.1);
         assert_eq!(cabin_vertical(-0.1,1.2,1.0,150.0,dt),-0.1);
+    }
+    #[test]
+    fn passenger_correction_tapers_close_but_can_still_recover_distance() {
+        assert_eq!(cabin_target_bias((7.0,0.0),0.2),(0.0,0.0));
+        assert!(cabin_target_bias((7.0,0.0),3.0).0 < 1.6);
+        assert_eq!(cabin_target_bias((7.0,0.0),300.0),(7.0,0.0));
+    }
+    #[test]
+    fn cabin_displacement_survives_repeated_native_frames_and_resets_on_gaps() {
+        let mut w=CabinTravel::default(); let now=Instant::now(); let car=Guid{low:1,high:0}; let at=|x|Vector3::new(x,0.,0.);
+        assert!(w.sample(car,now,at(0.)).is_none());
+        assert!(w.sample(car,now+Duration::from_millis(45),at(0.)).is_none());
+        assert!((w.sample(car,now+Duration::from_millis(400),at(12.)).unwrap().x-30.).abs()<0.01);
+        assert!(w.sample(car,now+Duration::from_secs(4),at(12.)).is_none());
     }
     #[test]
     fn cabin_bias_does_not_jump_when_correction_reverses() {
