@@ -642,6 +642,7 @@ pub fn tick(m: &Mod) {
         && let Some(c) = n.client.as_ref()
     {
         m.log(&format!("net: sending our clothes: {} items", items.len()));
+        crate::pose::LOOK_SENT.store(!items.is_empty(), std::sync::atomic::Ordering::Relaxed);
         c.look_with_variants(items, variants);
     }
     let due = n.last_state.is_none_or(|at| at.elapsed() >= SEND_EVERY);

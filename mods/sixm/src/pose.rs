@@ -108,6 +108,40 @@ fn unpack_quat(p: &[u8]) -> [f32; 4] {
 struct Pose {
     q: Vec<Option<[f32; 4]>>,
     t: Vec<(usize, [f32; 3])>,
+    /// Per bone, how many poses ago its turn was sent (0: in this one). A
+    /// sender sends a rotating share of the minor bones each time (see
+    /// [`turns_to_send`]); the receiver holds each for a few poses. Empty:
+    /// every bone with a turn is fresh.
+    age: Vec<u8>,
+}
+
+/// Poses a held bone turn lasts: longer than a full rotation of the minor
+/// bones (a few poses), shorter than a stale pose.
+const HOLD_POSES: u8 = 12;
+/// Whether our clothes went out non-empty (crate::net). Only then are the
+/// minor bones rotated in: many are garment bones, shaped by what is worn,
+/// and on a puppet in other clothes they cropped and tore its shirt
+/// (2026-12-12, a puppet in a T-shirt posed by a tank top).
+pub static LOOK_SENT: AtomicBool = AtomicBool::new(false);
+
+impl Pose {
+    /// This pose with the bones it lacks taken from `before`, where those
+    /// were sent recently enough.
+    fn held_over(mut self, before: &Pose) -> Pose {
+        if before.q.len() != self.q.len() {
+            return self;
+        }
+        self.age = self.q.iter().map(|q| if q.is_some() { 0 } else { u8::MAX }).collect();
+        for i in 0..self.q.len() {
+            if self.q[i].is_some() { continue }
+            let was = before.age.get(i).copied().unwrap_or(0);
+            if let Some(q) = before.q[i] && was < HOLD_POSES {
+                self.q[i] = Some(q);
+                self.age[i] = was + 1;
+            }
+        }
+        self
+    }
 }
 
 impl Pose {
@@ -145,7 +179,7 @@ fn unpack(b: &[u8], shared: usize) -> Option<Pose> {
         t.push((i, std::array::from_fn(|k| f32::from(i16::from_le_bytes([entry[2+2*k], entry[3+2*k]])) * 0.001)));
     }
     if !(0..shared.min(2)).all(|i| t.iter().any(|v| v.0 == i)) { return None }
-    Some(Pose { q, t })
+    Some(Pose { q, t, age: Vec::new() })
 }
 
 /// What a puppet's skeleton is to show: the pose before and the newest, to
@@ -182,6 +216,7 @@ impl Target {
         let t = self.progress(now);
         if t >= 1.0 { return self.to.clone(); }
         Arc::new(Pose {
+            age: self.to.age.clone(),
             q: (0..self.to.q.len()).map(|i| self.to.rotation(&self.from, i, t)).collect(),
             t: self.to.t.iter().filter_map(|&(i, _)| Some((i, self.to.position(&self.from, i, t)?))).collect(),
         })
@@ -497,14 +532,44 @@ fn select(in_play: &[bool], reach: &[f32], recent: &[f32], roots: usize, cap: us
 }
 
 /// A pose of at most `most` bytes (`larp_net::MAX_POSE` for a player).
+/// The bone turns to send: the first `roots`, then two thirds of `cap` by
+/// [`select`] (the furthest reaching and most moving), then a window of the
+/// rest that moves on with `turn`, so every bone is sent every few poses
+/// and the receiver holds it in between ([`Pose::held_over`]). A skeleton
+/// has ~560 shared bones and a pose fits ~150 (2026-12-12): before this the
+/// same ~150 went every time and the rest showed the puppet's own animation.
+fn turns_to_send(reach: &[f32], recent: &[f32], roots: usize, cap: usize, turn: usize) -> Vec<usize> {
+    let n = reach.len();
+    if cap >= n {
+        return (0..n).collect();
+    }
+    let mut chosen = select(&vec![true; n], reach, recent, roots, cap * 2 / 3);
+    let rest: Vec<usize> = (0..n).filter(|i| chosen.binary_search(i).is_err()).collect();
+    let window = cap.saturating_sub(chosen.len()).min(rest.len());
+    if window > 0 {
+        let start = turn.wrapping_mul(window) % rest.len();
+        chosen.extend((0..window).map(|k| rest[(start + k) % rest.len()]));
+        chosen.sort_unstable();
+    }
+    chosen
+}
+
 fn encode(model: u64, print: u32, m: &Motion, most: usize) -> Vec<u8> {
+    encode_turn(model, print, m, most, None)
+}
+
+/// `turn`: None sends the same bones each time (by reach and motion).
+fn encode_turn(model: u64, print: u32, m: &Motion, most: usize, turn: Option<usize>) -> Vec<u8> {
     let shared = m.previous.len();
     let placed = select(&m.shifted, &m.reach, &m.translation, 2, 6);
     let mask = shared.div_ceil(8);
     let budget = most.min(larp_net::MAX_POSE).saturating_sub(HEADER + mask + 1 + 8 * placed.len());
     // Every bone may be sent, moved or not: the puppet's own animation
     // bends what ours holds still (a knee held straight here knelt there).
-    let turns = select(&vec![true; m.reach.len()], &m.reach, &m.rotation, 4, budget / 6);
+    let turns = match turn {
+        Some(turn) => turns_to_send(&m.reach, &m.rotation, 4, budget / 6, turn),
+        None => select(&vec![true; m.reach.len()], &m.reach, &m.rotation, 4, budget / 6),
+    };
     let mut body = vec![0u8; mask];
     for i in turns {
         body[i / 8] |= 1 << (i % 8);
@@ -625,11 +690,14 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             && let Some(model) = crate::world::model_of(m, me)
             && let Some((print, locals, _, reach)) = sample(me)
         {
+            let turn = LOOK_SENT.load(Ordering::Relaxed).then_some(s.seq as usize);
             let motion = s.rigs.entry(print).or_default();
             motion.observe(locals, &reach);
             // The clips we run go after the bones (crate::anim).
             let clips = crate::anim::own(me);
-            let mut packet = encode(model, print, motion, larp_net::MAX_POSE - (16 * crate::anim::MOST + 3));
+            // A rotating share of the minor bones each pose (NPC poses keep
+            // one fixed set: theirs are too small to cycle in time).
+            let mut packet = encode_turn(model, print, motion, larp_net::MAX_POSE - (16 * crate::anim::MOST + 3), turn);
             if !clips.is_empty() {
                 packet.extend(crate::anim::encode(&clips));
             }
@@ -672,7 +740,11 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
-                let Some(to) = unpack(body, shared).map(Arc::new) else { continue };
+                let Some(to) = unpack(body, shared) else { continue };
+                let to = Arc::new(match before {
+                    Some(b) => to.held_over(&b.to),
+                    None => to,
+                });
                 let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
                 let gap = before.map_or(0.05, |b| at.saturating_duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
                 Target { player: id, npc, rig, seq: *seq, from, to, at: *at, started: now, gap }
@@ -781,7 +853,7 @@ mod tests {
     #[test]
     fn early_pose_arrival_blends_from_the_displayed_frame() {
         let now = Instant::now();
-        let pose = |x| Arc::new(Pose { q: vec![Some(ID); 4], t: vec![(0, [x, 0., 0.])] });
+        let pose = |x| Arc::new(Pose { q: vec![Some(ID); 4], t: vec![(0, [x, 0., 0.])], age: Vec::new() });
         let mut target = Target { player: 4, npc: false, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
         let mid = now + std::time::Duration::from_millis(25);
         target.from = target.displayed(mid);
@@ -850,8 +922,8 @@ mod tests {
     fn blend_changes_masks_immediately() {
         let now = Instant::now();
         let half_turn = [0., 0., 1., 0.];
-        let from = Arc::new(Pose { q: vec![Some(ID), Some(ID), None], t: vec![(0,[0.;3]), (1,[1.;3])] });
-        let to = Arc::new(Pose { q: vec![Some(half_turn), None, Some(ID)], t: vec![(0,[1.;3]), (2,[2.;3])] });
+        let from = Arc::new(Pose { q: vec![Some(ID), Some(ID), None], t: vec![(0,[0.;3]), (1,[1.;3])], age: Vec::new() });
+        let to = Arc::new(Pose { q: vec![Some(half_turn), None, Some(ID)], t: vec![(0,[1.;3]), (2,[2.;3])], age: Vec::new() });
         let target = Target { player: 1, npc: false, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to };
         let start = target.displayed(now);
         assert_eq!(start.q, vec![Some(ID), None, Some(ID)]);
@@ -859,5 +931,36 @@ mod tests {
         let mid = target.displayed(now + std::time::Duration::from_millis(50));
         assert!((mid.q[0].unwrap()[2] - 0.5_f32.sqrt()).abs() < 0.0001);
         assert!((mid.t[0].1[0] - 0.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn rotating_turns_cover_every_bone_within_the_hold() {
+        let n = 560;
+        let reach: Vec<f32> = (0..n).map(|i| (n - i) as f32).collect();
+        let recent = vec![0.; n];
+        let cap = 150;
+        let mut seen = vec![usize::MAX; n];
+        for turn in 0..usize::from(HOLD_POSES) {
+            let t = turns_to_send(&reach, &recent, 4, cap, turn);
+            assert!(t.len() <= cap && t.windows(2).all(|w| w[0] < w[1]));
+            assert!((0..4).all(|i| t.contains(&i)));
+            for i in t { seen[i] = seen[i].min(turn); }
+        }
+        assert!(seen.iter().all(|&s| s != usize::MAX), "a bone was never sent within the hold");
+        // The furthest reaching go every time.
+        assert!((0..90).all(|i| (0..3).all(|turn| turns_to_send(&reach, &recent, 4, cap, turn).contains(&i))));
+    }
+
+    #[test]
+    fn a_missing_bone_is_held_from_the_last_pose_then_let_go() {
+        let id = Some([0., 0., 0., 1.]);
+        let mut held = Pose { q: vec![id, id, Some([0., 0., 1., 0.])], t: vec![], age: Vec::new() };
+        for k in 0..usize::from(HOLD_POSES) + 2 {
+            held = Pose { q: vec![id, id, None], t: vec![], age: Vec::new() }.held_over(&held);
+            assert_eq!(held.q[2].is_some(), k < usize::from(HOLD_POSES), "pose {k}");
+        }
+        // A rig change takes nothing over.
+        let other = Pose { q: vec![id; 2], t: vec![], age: Vec::new() };
+        assert!(Pose { q: vec![id, None, None], t: vec![], age: Vec::new() }.held_over(&other).q[1].is_none());
     }
 }
