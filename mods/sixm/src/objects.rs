@@ -160,6 +160,16 @@ fn objects() -> std::sync::MutexGuard<'static, Objects> {
     OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Registry audit (vehicle design step 2): game cars bound to two shared
+/// objects here, and shared cars that are also a player's puppet car (two
+/// identities, one body). Both should stay 0.
+pub(crate) fn binding_audit() -> (usize, usize) {
+    let bound: Vec<Guid> = objects().by_id.values().filter_map(|l| l.slot.guid()).collect();
+    let twice = bound.iter().enumerate().filter(|(i, g)| bound[..*i].contains(g)).count();
+    let players = crate::puppets::player_cars();
+    (twice, bound.iter().filter(|g| players.contains(g)).count())
+}
+
 /// Whether `g` is a shared object's vehicle here.
 pub fn is_object(g: Guid) -> bool {
     objects().by_id.values().any(|l| l.slot.guid() == Some(g))

@@ -15,6 +15,11 @@ shared traffic car), over every five-second window reported:
 - gap: time between this car's samples arriving (ms);
 - speed: the copy's actual travel against the owner's speed (m/s).
 
+Also the registry audit (step 2), which should be all zeros: the server's
+`object registry:` lines (seat and driver conflicts, states for cars owned by
+someone else or no longer registered) and the games' `ev=veh_registry` lines
+(one car bound twice, or as both a shared car and a player's car).
+
 Prints only numbers and roles: no player names, keys or addresses.
 """
 import os
@@ -25,15 +30,37 @@ import sys
 FIELD = re.compile(r"(\w+)=(-?[\d.]+|\w+)")
 
 
-def lines(paths):
+AUDIT = ("seat_conflict_states", "driver_conflict_states", "foreign_publish", "unknown_publish")
+
+
+def all_lines(paths):
     for p in paths:
         names = [os.path.join(p, n) for n in sorted(os.listdir(p))] if os.path.isdir(p) else [p]
         for n in names:
             if os.path.isfile(n) and n.endswith(".log"):
                 with open(n, encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        if "ev=veh_trace" in line:
-                            yield line
+                    yield from f
+
+
+def lines(paths):
+    return (line for line in all_lines(paths) if "ev=veh_trace" in line)
+
+
+def audit(paths):
+    totals = dict.fromkeys(AUDIT, 0)
+    games = {"bound_twice": 0, "object_and_player_car": 0}
+    windows = 0
+    for line in all_lines(paths):
+        if "object registry:" in line:
+            windows += 1
+            for k in AUDIT:
+                m = re.search(k + r": (\d+)", line)
+                totals[k] += int(m.group(1)) if m else 0
+        elif "ev=veh_registry" in line:
+            for k in games:
+                m = re.search(k + r"=(\d+)", line)
+                games[k] += int(m.group(1)) if m else 0
+    print(f"== registry audit over {windows} server windows: " + ", ".join(f"{k}={v}" for k, v in {**totals, **games}.items()))
 
 
 def q(values, k):
@@ -53,6 +80,7 @@ def main():
         if int(f.get("scored", "0")) == 0 and int(f.get("ticks", "0")) == 0:
             continue
         by_role.setdefault(f.get("role", "?"), []).append({k: float(v) for k, v in f.items() if k != "role" and re.match(r"-?[\d.]+$", v)})
+    audit(sys.argv[1:])
     if not by_role:
         print("no ev=veh_trace lines")
         return 1

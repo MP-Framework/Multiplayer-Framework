@@ -1,0 +1,29 @@
+# Contact queries, pair exclusions and damage authority
+
+**Proven:** SixM's target has an entity-wide collision toggle, a keyed per-pair exclusion list, and a generation-checked collision-event reader. They are different mechanisms. **Not proven:** an overlap-only pair mode that still reports manifolds without impulses, a pre-solve filter callback, the complete point/normal/impulse schema or an authoritative damage callback.
+
+Evidence: `target/re/body2/body-wrappers.txt`, `target/re/body2/body-deep.txt`, `docs/collision-retirement-followup.md`. Function labels are descriptive; all RVAs are for the analyzed build.
+
+### Per-pair list, not a query mask
+
+SET_ENTITY_NO_COLLISION_ENTITY `title+0x3C14850 → title+0x3C262E0` resolves both GUIDs with `title+0x7BA630`, looks up the **first** entity's component via **entity+0x9C → title+0x50BB780**, and calls `title+0x13B7360(componentA,entityB,2*bool,3886599665)`. This is asymmetric storage. It does not prove the solver processes the pair in only one direction.
+
+The insert/update at `title+0x13B7360` contains **capacity +0x148, count +0x14C, array pointer +0x150** on component A. Dynamic entries are **12 bytes**: +0x00 packed B handle incorporating pool/slot/generation, +0x04 source key, +0x08 mode byte, +0x09 set to 1 on insert/update. Matching revalidates the pool generation and live entity identity rather than comparing an address only. Buffer grows and can be reallocated. This proves neither mode lifetime nor that +0x09 means “active for one frame”. Do not cache the entries or write them directly. Check whether the game still reports raycasts, support or touch events for excluded pairs before interpreting it as a network proxy filter.
+
+The broader SET_ENTITY_COLLISION `title+0x3C134D0 → title+0x3C27BA0` dispatches the non-type-3 branch to `title+0x20833E0`; this invokes entity **vtable+0x140/+0x148** based on enable/disable and on some types uses additional callbacks. The type-3 branch takes a separate state path. These vtable offsets are on the **entity**, not the component vtable cited in the body page. No evidence that the global toggle preserves query shape or seats.
+
+### Collision event capture
+
+HAS_ENTITY_COLLIDED_WITH_ANYTHING `title+0x3C0D360 → title+0x2084460` resolves the entity, constructs a query with `title+0x4EE9D60` (reads **[entity+0x38]**, class at **+0x30**) and tests it via `title+0x4EE9DE0`. The test compares stamp **record+0x3C** to global `title+0x9DD71A8` using low 31 bits, with a separate preceding-generation path. This stamp is not proved to be milliseconds or a network tick.
+
+`title+0x505AB70` independently consumes the same query: `title+0xACC3F0` reads an indexed entry under interlocked synchronization with global `title+0x9DD7190`; there is a record-level lock/counter at **+0x30/+0x38** on one level. `title+0x51F53E0` resolves the *other* entity. For another vehicle (class byte +0x30 == 2, not self) it reads the other entity's +0x9C and consults `title+0x4DA0DF0` result +0x28 mask 6. The engine then calls event-selector `title+0x505A950` and common continuation `title+0x19BD50`. Prior crash evidence places the job upstream at `title+0x3D42980 → title+0x505A3A0`. The other entity can disappear **after** validating the first. Do not hold a record pointer across callbacks/frames.
+
+This establishes a way to ask whether an entity had a collision and a route to identify the counterpart. It does **not** establish a cancellable pre-solve callback, a collision impulse, or that event selector 6 or 9 means damage. No verified mapping from one impact to final deformation/health; do not apply a second damage operation on receipt of a speculative contact.
+
+### Exact in-game gates (not run)
+
+- With an empty car, a pedestrian and a stationary second car, record baseline sweep/raycast hits, physical deflection and contact events. Repeat with only the A→B native, B→A, both directions, and after two physics steps without refreshing; repeat after despawning/reusing B. Record ray hits, overlaps, event IDs, contact response, persistence and whether the unrelated third entity still collides. An absent event makes this an exclusion, not an overlap-only contact provider.
+- Test low-speed bumper/concrete wall, angled contact, sideswipe, sustained scrape and car/ped touch. Capture both owners' pre/post velocities and health, overlap interval, raw contact records and simulation-step serial. A candidate point must follow translated contact; a normal must rotate with geometry and reverse consistently when pair order is swapped. An impulse must match direction/magnitude of measured momentum change within acquisition error, not just correlate with speed. Use multiple materials and independently verified chassis masses.
+- Compare contact generation, event publication, health change and deformation in tick order with handles and terms. A single event ID may publish on both owners but must change authoritative health once. A scrape is one episode until separation; two separated impacts must not be merged. Keep the feature gated if suppressing solver response also suppresses all queries.
+
+**Record layout anchor.** The helper `title+0x4EEA0B0` used by the event query literally returns input **+0xB0**. For this branch the compared epoch field is therefore **physics-link target+0xEC** (+0xB0 + 0x3C). `title+0xACC3F0` copies a record snapshot under synchronization: e.g. source +0x5E0/+0x5E8 go to destination +0x90/+0x98, source +0x610/+0x618 to +0xC0/+0xC8, and source +0x640..+0x64F to +0xF0..+0xFF. These are concrete payload anchors, **not identified point/normal/impulse offsets**. Compare multiple contacts with known plane/orientation and timestamps; many floats can correlate with speed without measuring impulse. Additional evidence: `target/re/body2/body-last.txt`.

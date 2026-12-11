@@ -162,6 +162,8 @@ struct Peer {
     seat_parent: Option<u32>,
     passenger_at: Option<Instant>,
     driver_at: Option<Instant>,
+    /// The seat of their last admitted link ([`crate::proto::NO_SEAT`] if none).
+    seat: i8,
     /// And which way it faced them (degrees).
     heading: f32,
     /// The population they were last told of: leader, followers.
@@ -218,6 +220,37 @@ struct ObjectWindow {
     // Accepted object-state packets, not counts of unique entities.
     pedestrian_updates: u64,
     traffic_driver_updates: u64,
+    // Vehicle registry audit (docs/vehicle-replication-system.md, step 2).
+    // Accepted player states that put a second player in a seat another
+    // player holds (passenger seats) or in a car another player drives.
+    seat_conflict_states: u64,
+    driver_conflict_states: u64,
+    // Object states from a connected player for a car someone else owns
+    // (a few right after a handoff are the old owner's in-flight packets;
+    // more is a double publisher), and for an object the registry no
+    // longer has (stale: a removed object still being driven).
+    foreign_publish: u64,
+    unknown_publish: u64,
+}
+
+/// What the seat audit needs of a player: who, the car they are linked to,
+/// their seat, and when they last drove it or sat in it as a passenger.
+type SeatHolder = (u32, Option<u32>, i8, Option<Instant>, Option<Instant>);
+
+/// Whether player `id`'s seat in `car` is held by another player right now:
+/// `Some(true)` another driver, `Some(false)` another passenger in the same
+/// seat, `None` no clash. A link older than 2 s no longer holds the seat.
+fn seat_clash(holders: impl IntoIterator<Item = SeatHolder>, id: u32, car: u32, seat: i8, flags: u16) -> Option<bool> {
+    use crate::proto::flags::{DRIVER, IN_VEHICLE};
+    let fresh = |t: Option<Instant>| t.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+    let driving = seat == -1 && flags & (DRIVER | IN_VEHICLE) == (DRIVER | IN_VEHICLE);
+    let held = |(other, parent, theirs, driver_at, passenger_at): SeatHolder| other != id && parent == Some(car)
+        && if driving { fresh(driver_at) } else { seat >= 0 && theirs == seat && fresh(passenger_at) };
+    holders.into_iter().any(held).then_some(driving)
+}
+
+fn seat_holders(peers: &BTreeMap<u32, Peer>) -> impl Iterator<Item = SeatHolder> + '_ {
+    peers.iter().map(|(id, p)| (*id, p.seat_parent, p.seat, p.driver_at, p.passenger_at))
 }
 
 fn bump(pair: &mut [u64; 2], kind: ObjectKind) {
@@ -1227,7 +1260,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1484,7 +1517,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                     state.seat_parent=crate::proto::UNRESOLVED_SEAT_PARENT;
                                 }
                             }
+                            if let Some(car)=admitted {
+                                if let Some(clash)=seat_clash(seat_holders(&h.peers),id,car,state.seat,state.flags) {
+                                    let n=if clash { &mut h.object_window.driver_conflict_states } else { &mut h.object_window.seat_conflict_states };
+                                    *n=n.saturating_add(1);
+                                }
+                            }
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
+                            peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;
@@ -1511,6 +1551,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let mut h = hub(&shared);
                             let connection = conn.stable_id();
                             let first=!h.object_relays.contains_key(&oid);
+                            if h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == connection) {
+                                let owner=h.objects.get(&oid).map(|o| o.owner);
+                                let w=&mut h.object_window;
+                                match owner {
+                                    None => w.unknown_publish=w.unknown_publish.saturating_add(1),
+                                    Some(owner) if owner != id => w.foreign_publish=w.foreign_publish.saturating_add(1),
+                                    _ => {}
+                                }
+                            }
                             // An old connection for the same player must not reset
                             // the sequence filter of its live replacement.
                             if !h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == connection)
@@ -1623,6 +1672,24 @@ mod object_window_tests {
         assert!(!follower_ambient_overlap(f, l, [1.0, 0.0, 6.0]));
         assert!(!follower_ambient_overlap(f, [10.0, 0.0, 6.0], [1.0, 0.0, 0.0]));
         assert!(!follower_ambient_overlap(f, [85.0, 0.0, 0.0], [10.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_seat_is_held_by_one_player() {
+        use crate::proto::flags::{DRIVER, IN_VEHICLE};
+        let now = Some(Instant::now());
+        let old = Instant::now().checked_sub(Duration::from_secs(3));
+        let drive = DRIVER | IN_VEHICLE;
+        // Player 1 drives car 9, player 2 sits in seat 0.
+        let holders = [(1, Some(9), -1, now, None), (2, Some(9), 0, None, now)];
+        assert_eq!(seat_clash(holders, 3, 9, -1, drive), Some(true));
+        assert_eq!(seat_clash(holders, 3, 9, 0, IN_VEHICLE), Some(false));
+        assert_eq!(seat_clash(holders, 3, 9, 1, IN_VEHICLE), None);
+        // Your own link and another car never clash.
+        assert_eq!(seat_clash(holders, 1, 9, -1, drive), None);
+        assert_eq!(seat_clash(holders, 3, 8, -1, drive), None);
+        // A link 3 s old has let the seat go (a driver swap).
+        assert_eq!(seat_clash([(1, Some(9), -1, old, None)], 3, 9, -1, drive), None);
     }
 
     #[test]

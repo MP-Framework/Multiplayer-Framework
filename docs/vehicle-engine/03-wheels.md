@@ -1,0 +1,43 @@
+# Wheels, drivetrain and tyre presentation
+
+**Scope.** Static work on the project-local database copy. RVAs below are for this title build only. A native name in the catalog is not evidence of a documented field, a safe update phase or a render-only setter. No game was run.
+
+## What the existing packet controls
+
+`mods/sixm/src/drive.rs:25-58,77-80` packs the driver's input (signed steering and held handbrake) and derives a steering angle from the stick and translational speed. `mods/sixm/src/world.rs:484-486` calls the steer-bias native. Neither is a sample of an actual wheel. A stationary vehicle with driven wheels spinning and an idling stationary vehicle can produce identical current snapshots.
+
+| Catalog entry | Static wrapper → worker | Evidence |
+|---|---|---|
+| SET_VEHICLE_STEER_BIAS | title+0x4A94900 → title+0x4A9C210 | Call at title+0x4A94933. Copies a 16-byte vehicle GUID to temporary storage (RCX), loads the scalar at argument block +0x10 into XMM1. This is one float per vehicle, not a wheel readback. |
+| SET_VEHICLE_HANDBRAKE | title+0x4A93540 → title+0x5E8B6B0 | Call at title+0x4A93575. In addition to the GUID it passes the nonzero test of a dword at argument block +0x10 in DL. This is a control command, not independent brake rotation, contact or smoke state. |
+| IS_VEHICLE_IN_BURNOUT | title+0x4A8A220 → title+0x4AA76A0 | Call at title+0x4A8A24E; wrapper copies a GUID and zero-extends the returned low byte into its native result. Does not expose which axle spins or how fast. |
+| IS_VEHICLE_ON_ALL_WHEELS | title+0x4A8A420 | Catalog gives a single boolean for the vehicle; do not interpret it as a per-wheel contact mask. |
+
+No verified presentation-only application follows from any of these wrappers. Do not use handbrake or drive inputs on a replica as a substitute for wheel visuals. See the worker and verification notes below.
+
+## Verified worker fields and their limits
+
+- **Burnout boolean:** title+0x4AA76A0 resolves the 16-byte GUID with title+0xD35050 (call title+0x4AA76BF). Passes `u32(entity+0x9C)` to title+0x4EC2D10 (call title+0x4AA76CF). Returns 1 exactly when a component exists and `u8(component+0xFC) & 0x04` is nonzero; missing GUID/entity/component returns 0. There is **no setter** in this chain. This bit's presence alone does not prove that writing it will make a wheel rotate, emit smoke or create a skid.
+- **Input routing:** handbrake worker title+0x5E8B6B0 resolves the same component and delegates to title+0x5299B00(component, bool). Steer title+0x4A9C210 does the same lookup, packs its scalar via title+0x4EC2E30, dispatches at title+0x4A9C28E to title+0x5299A50 with selector 0 and mask 0x1002. This is an input stack, not proof of an axle visual buffer. This worker's decompiler truncates pointer-shaped temporaries; use disassembly for the calling convention rather than copying its prototype.
+- **Part state is not wheel state:** title+0x518D3C0 is the specialized part update with a nullable physics/configuration path, not an established wheel enumeration API. title+0x5136380 contains steering-related reads; `docs/vehicle-part-physics-followup.md` documents part +0x1168 configuration, +0x1180 nullable physics, +0x1198 flags and +0x930 displacement. A missing +0x1180 has actually crashed prior builds. Neither the part count nor these offsets identify wheel order, spin or travel. Never persist these pointers across a tick/lease.
+- **Rendering:** `crates/larp-mod-api/natives/ours.json:1371-1374` marks the looped particle-on-bone native untested. It does not identify a tyre-smoke asset, the game's own skid path or wheel-force isolation.
+
+## What to validate, with observable pass/fail
+
+1. **Burnout and presence:** on the owner, correlate the native result, +0xFC bit and component presence for idle, launch, standstill burnout, burnout release, rolling slide and reversed rolling. Repeat brakes-only and on a bike. Require exact bit/native agreement on valid frames; absent is unknown, not false on the wire.
+2. **Wheel identity/units:** capture driven, undriven and airborne wheels separately. Track a visible spoke through one revolution. In steady forward and reverse, integrated angular velocity in radians/sec must give ±2π per revolution. In a stationary burnout the driven wheels must have nonzero speed with the cabin fixed. Roll just one wheel over a kerb to distinguish that wheel's travel and contact from chassis height and global contact count. Compare flat and low-grip surfaces to distinguish slip from speed. Repeat with a bike, steering axle and different drive layouts; do not assume four wheels or a constant array stride.
+3. **RPM/gear:** idle stationary, rev in neutral, change gear at constant road speed and reverse. RPM must change with the engine independently of wheel/ground speed; encode unknown until the field's range and gear numbering are measured. Distinguish actual gear from target gear.
+4. **Replica presentation:** replay the same tick sequence with and without wheel/FX visualization. Captured body pose, velocities, contacts and damage/seat events must remain identical; A/B must visibly change wheel rotation/steer/travel and correctly start/stop smoke/skids. Affects forces, wakes AI or moves the cabin = not suitable. Run a stationary burnout followed by release and an ownership handoff; verify no stale smoke, one continuous phase and no duplicate skid emission.
+5. **Unknown:** per-model axle mapping, phase/rate/angle units, suspension/slip layout and contact-to-axle mapping, authoritative gear/RPM sample and a verified force-independent animator/effect sink. The wrappers above do not prove these. Trace from actual model bone/part render transforms back to their per-wheel writer, and from the burnout state's producers to that frame's emitter/tyre contact. Correlate each candidate against tests 2–4 before making it a wire field.
+
+## Wheel contact: a real per-wheel enumeration
+
+The all-wheels wrapper calls title+0x4AA74A0 at title+0x4A8A44E. From resolved entity +0x9C, title+0x515D910 checks pool tag 0x40000 under mask 0x3E0000, rejects component index 0xFFFF and returns the registered component for slot 50. With a component, the worker compares title+0x519BFF0(component,0) against its dword +0x94. With an otherwise valid entity but a missing component, **the worker returns true**; invalid GUID instead returns false. Do not treat that boolean as a presence test.
+
+**Verified layout for this contact path:** signed count at component+0x94; pointer to pointer array at +0x98; entry is `*(u64*)(array+8*i)`. title+0x519BFF0 calls title+0x4FBCFC0 with entry +0xA0 (u32), +0x110 (qword), and the filter argument at title+0x519C045. It conditionally tests entry +0x220 and +0x290 at title+0x519C077, with an additional component-level condition involving title+0x4EE9DB0. The counter increments at most once per entry. Do not simplify the fallback to an unconditional OR, call either qword a spin rate, or treat count 0 as a vehicle on solid ground. Re-resolve the currently valid component in the engine's safe phase; IDs/axles and concurrent-read safety still need proof.
+
+**Burnout has engine writers:** title+0x49981FC and title+0x499840C clear bit 2 at drive component+0xFC after resolving that same component. title+0x26A7AFF and title+0x54C12AE test it independently of the script getter. This makes force-writing it even less suitable as a display operation. No activation path or dependency on tyre rendering was proven by the clears.
+
+**Control packet inside the engine:** title+0x4EC2E30 writes the scalar at +0 and zero at +4 of an 8-byte argument. Handbrake helper title+0x5299B00 conditionally routes a zero/one scalar via title+0x5299A50 (call title+0x5299B66, selector 0, flags 0); the steering worker calls the same helper with flags 0x1002. title+0x5299A50 copies the 8 bytes and calls shared control dispatcher title+0x5299CA0 at title+0x5299A6B. Neither wrapper sets a presentation bone.
+
+At title+0x4FBCFC0 the filter-zero case used by the all-wheels native tests just whether its first 32-bit argument is nonzero. Thus entry+0xA0 is a concrete primary contact indicator for this query, and entry+0x220 is the alternate one under the fallback gates; the pointed-to object is only consulted for an enabled filter. They are not confirmed force, impulse or slip values. Correlate each slot with the one-wheel kerb/airborne test before sending its index.

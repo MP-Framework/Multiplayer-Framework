@@ -201,9 +201,20 @@ pub fn note(car: u32, role: Role, history: &VecDeque<(PlayerState, Instant)>, cu
 }
 
 /// The car's line, when its window is over: the rider's car first, one line
-/// a second in all.
+/// a second in all. Also the registry audit, when it finds anything.
 pub fn report() {
     let now = Instant::now();
+    {
+        static AUDITED: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut at = AUDITED.lock().unwrap_or_else(|e| e.into_inner());
+        if at.is_none_or(|t| now.saturating_duration_since(t) >= WINDOW) {
+            *at = Some(now);
+            let (twice, both) = crate::objects::binding_audit();
+            if twice + both > 0 {
+                crate::stats::event(format!("ev=veh_registry bound_twice={twice} object_and_player_car={both}"));
+            }
+        }
+    }
     let line = {
         let mut all = TRACES.lock().unwrap_or_else(|e| e.into_inner());
         let Some(all) = all.as_mut() else { return };

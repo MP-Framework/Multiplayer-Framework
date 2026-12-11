@@ -760,6 +760,11 @@ fn retired(g: Guid) -> bool {
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _, _)| *r == g)
 }
 
+/// The cars of players' puppets here (not NPC clones'), for the registry audit.
+pub(crate) fn player_cars() -> Vec<Guid> {
+    puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()
+}
+
 pub fn is_puppet(g: Guid) -> bool {
     if retired(g) {
         return true;
