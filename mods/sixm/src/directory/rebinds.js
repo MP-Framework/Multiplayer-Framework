@@ -2,7 +2,7 @@
 'use strict';
 const $=id=>document.getElementById(id), root=$('rebinds'), body=$('bindRows'), status=$('bindStatus');
 let model=null,draft=[],saved=[],pending=false,epoch=0,voiceSaved=null,section='voice';
-const voiceFields=['voiceEnabled','voiceMic','voiceOutput'];
+const voiceFields=['voiceEnabled','voiceNoise','voiceMic','voiceOutput'];
 function fill(id,min,max,defaultValue){
   const picker=$(id);picker.replaceChildren();
   for(let n=min;n<=max;n+=25){
@@ -10,10 +10,10 @@ function fill(id,min,max,defaultValue){
     picker.append(option);
   }
 }
-const voiceSnapshot=()=>({enabled:$('voiceEnabled').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
-const voiceDirty=()=>!!voiceSaved&&JSON.stringify(voiceSnapshot())!==JSON.stringify(voiceSaved);
+const voiceSnapshot=()=>({enabled:$('voiceEnabled').value==='on',noiseSuppression:$('voiceNoise').value==='on',mic:Number($('voiceMic').value),output:Number($('voiceOutput').value)});
+const voiceDirty=()=>!!voiceSaved&&Object.entries(voiceSnapshot()).some(([key,value])=>value!==voiceSaved[key]);
 function loadVoice(p){
-  $('voiceEnabled').value=p.enabled?'on':'off';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
+  $('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
 }
 function selectSection(next){
   section=next;

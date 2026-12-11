@@ -17,6 +17,7 @@ try {
         'sixm.dll' = (Resolve-Path -LiteralPath $ClientDll).Path
         'sixm_host.dll' = (Resolve-Path -LiteralPath $HostDll).Path
         'README.txt' = (Join-Path $root 'mods/sixm/INSTALL.txt')
+        'RNNOISE-LICENSE.txt' = (Join-Path $root 'mods/sixm/RNNOISE-LICENSE.txt')
         'LICENSE.txt' = (Join-Path $root 'LICENSE')
         'host-source.json' = (Join-Path $root 'apps/sixm-launcher/host-source.json')
     }

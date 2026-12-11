@@ -13,6 +13,9 @@ use std::{
 };
 
 const RATE: u32 = 16000;
+const MIC_RATE: u32 = 48000;
+const MIC_SAMPLES: usize = MIC_RATE as usize / 50;
+const MODEL_FRAME: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
 const SAMPLES: usize = 320;
 const MARKER: u8 = 0x61;
 const WIRE: usize = LEGACY_VOICE_LEN;
@@ -23,18 +26,20 @@ const OFF_FILE: &str = "voice-off.txt";
 const PREF_FILE: &str = "voice-settings.json";
 const DEFAULT_MIC: u16 = 250;
 const DEFAULT_OUTPUT: u16 = 150;
+static NOISE_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static MIC_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_MIC as u32);
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT as u32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Preferences {
     enabled: bool,
+    noise_suppression: bool,
     mic: u16,
     output: u16,
 }
 
 impl Default for Preferences {
-    fn default() -> Self { Self { enabled: true, mic: DEFAULT_MIC, output: DEFAULT_OUTPUT } }
+    fn default() -> Self { Self { enabled: true, noise_suppression: true, mic: DEFAULT_MIC, output: DEFAULT_OUTPUT } }
 }
 
 fn valid(p: Preferences) -> bool {
@@ -43,22 +48,26 @@ fn valid(p: Preferences) -> bool {
 
 fn preferences() -> Preferences {
     Preferences { enabled: ENABLED.load(Ordering::Acquire),
+        noise_suppression: NOISE_SUPPRESSION.load(Ordering::Relaxed),
         mic: MIC_GAIN.load(Ordering::Relaxed) as u16,
         output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16 }
 }
 
 fn apply(p: Preferences) {
+    NOISE_SUPPRESSION.store(p.noise_suppression, Ordering::Relaxed);
     MIC_GAIN.store(p.mic.into(), Ordering::Relaxed);
     OUTPUT_GAIN.store(p.output.into(), Ordering::Relaxed);
     ENABLED.store(p.enabled, Ordering::Release);
 }
 
 fn encode(p: Preferences) -> serde_json::Value {
-    serde_json::json!({"enabled":p.enabled,"mic":p.mic,"output":p.output})
+    serde_json::json!({"enabled":p.enabled,"noiseSuppression":p.noise_suppression,"mic":p.mic,"output":p.output})
 }
 
 fn decode(v: &serde_json::Value) -> Option<Preferences> {
     let p = Preferences { enabled:v["enabled"].as_bool()?,
+        // Older settings did not store this flag. Preserve their other preferences.
+        noise_suppression: match v.get("noiseSuppression") { Some(x) => x.as_bool()?, None => true },
         mic:u16::try_from(v["mic"].as_u64()?).ok()?,
         output:u16::try_from(v["output"].as_u64()?).ok()? };
     valid(p).then_some(p)
@@ -79,7 +88,8 @@ pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
 }
 
 type Pcm = [f32; SAMPLES];
-type Capture = (Instant, Pcm);
+type MicPcm = [f32; MIC_SAMPLES];
+type Capture = (Instant, MicPcm);
 type Encoded = (Instant, Vec<u8>);
 type Play = (u32, u32, Arc<[u8]>, Instant);
 
@@ -181,21 +191,19 @@ struct Resampler {
     phase: u32,
     sum: f32,
     n: u32,
-    frame: Pcm,
+    frame: MicPcm,
     index: usize,
-    previous: f32,
-    high_pass: f32,
 }
 
 impl Resampler {
     fn new() -> Self {
-        Self { phase:0, sum:0.0, n:0, frame:[0.0; SAMPLES], index:0, previous:0.0, high_pass:0.0 }
+        Self { phase:0, sum:0.0, n:0, frame:[0.0; MIC_SAMPLES], index:0 }
     }
 
-    fn push(&mut self, sample: f32, device_rate: u32, gain: u32) -> Option<Pcm> {
+    fn push(&mut self, sample: f32, device_rate: u32) -> Option<MicPcm> {
         self.sum += if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
         self.n += 1;
-        self.phase += RATE;
+        self.phase += MIC_RATE;
         if self.phase < device_rate { return None; }
         let sample = self.sum / self.n as f32;
         self.sum = 0.0;
@@ -203,13 +211,61 @@ impl Resampler {
         let mut frame = None;
         while self.phase >= device_rate {
             self.phase -= device_rate;
-            self.high_pass = sample - self.previous + 0.98 * self.high_pass;
-            self.previous = sample;
-            self.frame[self.index] = boosted(self.high_pass, gain);
+            self.frame[self.index] = sample;
             self.index += 1;
-            if self.index == SAMPLES { self.index = 0; frame = Some(self.frame); }
+            if self.index == MIC_SAMPLES { self.index = 0; frame = Some(self.frame); }
         }
         frame
+    }
+}
+
+// Denoise before mic gain and normalization so quiet room noise isn't boosted.
+// The model and its scratch buffers live on the voice worker, never the audio callback.
+struct CaptureFilter {
+    model: Option<Box<nnnoiseless::DenoiseState<'static>>>,
+    residual_gain: f32,
+    previous: f32,
+    high_pass: f32,
+}
+
+impl Default for CaptureFilter {
+    fn default() -> Self {
+        Self { model: None, residual_gain: 1.0, previous: 0.0, high_pass: 0.0 }
+    }
+}
+
+impl CaptureFilter {
+    fn process(&mut self, mut frame: MicPcm, suppress: bool, gain: u32) -> Pcm {
+        if suppress {
+            let model = self.model.get_or_insert_with(nnnoiseless::DenoiseState::new);
+            let mut input = [0.0; MODEL_FRAME];
+            let mut clean = [0.0; MODEL_FRAME];
+            for chunk in frame.chunks_exact_mut(MODEL_FRAME) {
+                for (out, &sample) in input.iter_mut().zip(chunk.iter()) {
+                    *out = sample * 32767.0;
+                }
+                let speech = model.process_frame(&mut clean, &input);
+                // Taper residual noise between words, not a hard gate. Open quickly
+                // for speech and close slowly enough to keep word endings intact.
+                let target = 0.24 + 0.76 * ((speech - 0.08) / 0.36).clamp(0.0, 1.0);
+                let speed = if target > self.residual_gain { 0.90 } else { 0.10 };
+                self.residual_gain += (target - self.residual_gain) * speed;
+                for (out, sample) in chunk.iter_mut().zip(clean) {
+                    *out = sample * self.residual_gain / 32767.0;
+                }
+            }
+        } else {
+            self.model = None;
+            self.residual_gain = 1.0;
+        }
+        // 48 kHz capture becomes the existing 16 kHz, 20 ms network frame.
+        let ratio = (MIC_RATE / RATE) as usize;
+        std::array::from_fn(|i| {
+            let sample = frame[i*ratio..(i+1)*ratio].iter().sum::<f32>() / ratio as f32;
+            self.high_pass = sample - self.previous + 0.98 * self.high_pass;
+            self.previous = sample;
+            boosted(self.high_pass, gain)
+        })
     }
 }
 
@@ -357,7 +413,6 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
         let mut levels = vec![0.0_f32; ch];
         device.build_input_stream(config, move |buf: &[T], _| {
             if !gate.load(Ordering::Acquire) { enc = Resampler::new(); return; }
-            let gain = MIC_GAIN.load(Ordering::Relaxed);
             if ch > 1 {
                 levels.fill(0.0);
                 for channels in buf.chunks_exact(ch) {
@@ -370,7 +425,7 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
             }
             for channels in buf.chunks_exact(ch) {
                 let mono = f32::from_sample(channels[channel]);
-                if let Some(frame) = enc.push(mono, rate, gain) {
+                if let Some(frame) = enc.push(mono, rate) {
                     CAPTURED.fetch_add(1, Ordering::Relaxed);
                     let _ = send.try_send((Instant::now(), frame));
                 }
@@ -451,6 +506,7 @@ impl Audio {
             let mut codec = None;
             let mut decoders = Decoders::default();
             let mut mic_level = VoiceLevel::default();
+            let mut capture_filter = CaptureFilter::default();
             while !stopped.load(Ordering::Acquire) {
                 let now = Instant::now();
                 let wanted = active.lock().ok().and_then(|lease| *lease).is_some_and(|until| now <= until);
@@ -459,6 +515,7 @@ impl Audio {
                     codec = OpusEncoder::new(RATE as i32, 1, Application::Voip).ok();
                     if let Some(c) = &mut codec { c.bitrate_bps = 24_000; }
                     mic_level = VoiceLevel::default();
+                    capture_filter = CaptureFilter::default();
                     gate.store(true, Ordering::Release);
                     stream = mic(send.clone(), gate.clone(), ins.clone());
                     if stream.is_some() { MIC_OPENED.fetch_add(1, Ordering::Relaxed); }
@@ -472,8 +529,9 @@ impl Audio {
                     attempted = false;
                     ins.store(0, Ordering::Release);
                 }
-                for (at, mut pcm) in captured.try_iter().take(8) {
+                for (at, frame) in captured.try_iter().take(8) {
                     if wanted && now.saturating_duration_since(at) <= HOLD {
+                        let mut pcm = capture_filter.process(frame, NOISE_SUPPRESSION.load(Ordering::Relaxed), MIC_GAIN.load(Ordering::Relaxed));
                         mic_level.frame(&mut pcm);
                         let enc = if crate::resources::wideband_voice() { codec.as_mut() } else { None };
                         let _ = wire.try_send((at, encode_frame(&pcm, enc)));
@@ -674,7 +732,7 @@ mod tests {
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(OFF_FILE), b"legacy")?;
         assert!(!load_preferences(&dir)?.enabled);
-        let p = Preferences { enabled:true, mic:325, output:175 };
+        let p = Preferences { enabled:true, noise_suppression:false, mic:325, output:175 };
         save_preferences(&dir, p)?;
         assert_eq!(load_preferences(&dir)?, p);
         save_preferences(&dir, Preferences { enabled:false, ..p })?;
@@ -700,14 +758,55 @@ mod tests {
     fn exact_20ms_companded_frames_fit_the_relay() {
         let mut enc = Resampler::new();
         let mut frames = Vec::new();
-        for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000, 100) { frames.push(frame); } }
+        for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000) { frames.push(frame); } }
         assert_eq!(frames.len(), 1);
-        let bytes=encode_frame(&frames[0],None);
+        let pcm = CaptureFilter::default().process(frames[0], false, 100);
+        let bytes=encode_frame(&pcm,None);
         assert_eq!(bytes[0], MARKER);
         assert_eq!(bytes.len(), WIRE);
         assert_eq!(expand(compand(0.0)), 0.0);
         assert!(bytes[1] > 128);
         assert!(WIRE < 400);
+    }
+
+    #[test]
+    fn capture_keeps_cadence_at_common_device_rates() {
+        for rate in [8000, 16000, 44100, 48000, 96000] {
+            let mut capture = Resampler::new();
+            let frames = (0..(rate / 5)).filter_map(|_| capture.push(0.0, rate)).count();
+            assert_eq!(frames, 10, "device rate {rate}");
+        }
+    }
+
+    #[test]
+    fn legacy_preferences_enable_suppression_without_changing_levels() {
+        let old = serde_json::json!({"enabled": false, "mic": 400, "output": 125});
+        assert_eq!(decode(&old), Some(Preferences {
+            enabled: false, noise_suppression: true, mic: 400, output: 125
+        }));
+    }
+
+    #[test]
+    fn suppression_reduces_background_before_mic_boost() {
+        let mut seed = 12345_u32;
+        let mut total_clean = 0.0_f32;
+        let mut total_raw = 0.0_f32;
+        let (mut denoise, mut bypass) = (CaptureFilter::default(), CaptureFilter::default());
+        for frame_no in 0..75 {
+            let noise = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 0.025
+            });
+            let clean = denoise.process(noise, true, 250);
+            let raw = bypass.process(noise, false, 250);
+            assert!(clean.iter().all(|x| x.is_finite()));
+            if frame_no >= 25 {
+                total_clean += clean.iter().map(|x| x*x).sum::<f32>();
+                total_raw += raw.iter().map(|x| x*x).sum::<f32>();
+            }
+        }
+        // Require at least 5 dB of suppression, without aiming for silent gaps.
+        assert!(total_clean < total_raw * 0.316, "{total_clean} vs {total_raw}");
     }
 
     #[test]
