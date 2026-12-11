@@ -79,7 +79,9 @@ def main():
         f = dict(FIELD.findall(line.split("ev=veh_trace", 1)[1]))
         if int(f.get("scored", "0")) == 0 and int(f.get("ticks", "0")) == 0:
             continue
-        by_role.setdefault(f.get("role", "?"), []).append({k: float(v) for k, v in f.items() if k != "role" and re.match(r"-?[\d.]+$", v)})
+        w = {k: float(v) for k, v in f.items() if k not in ("role", "car") and re.match(r"-?[\d.]+$", v)}
+        w["car"] = f.get("car", "?")  # a number (shared car) or p<id> (a player's car)
+        by_role.setdefault(f.get("role", "?"), []).append(w)
     audit(sys.argv[1:])
     if not by_role:
         print("no ev=veh_trace lines")

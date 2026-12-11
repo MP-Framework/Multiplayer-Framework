@@ -1210,6 +1210,16 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         let compensation = puppets().by_player.get_mut(id)
             .map_or(desired, |p| steady_lead(&mut p.motion_lead, desired, now));
         let Some(s) = sample_at(history, now, compensation, trim) else { continue };
+        if driving {
+            // The same measurement as a shared car's (vehtrace), for the car
+            // a player's puppet drives here.
+            let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (offset_of(history, now) + trim);
+            if let Some(car) = puppets().by_player.get(id).and_then(|p| p.vehicle.guid()) {
+                let rider = game::player_ped(m).is_some_and(|me| world::vehicle_of(m, me) == Some(car));
+                let role = if rider { crate::vehtrace::Role::Rider } else { crate::vehtrace::Role::Watch };
+                crate::vehtrace::note(crate::vehtrace::PLAYER_CAR | *id, role, history, cursor, game::coords(m, car), s.pos, rtt);
+            }
+        }
         // Other puppets' vehicles: a passenger's puppet rides in its driver's.
         let mut hosts: Vec<Host> = puppets()
             .by_player

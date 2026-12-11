@@ -24,6 +24,10 @@ use std::time::{Duration, Instant};
 use larp_mod_api::Vector3;
 use larp_net::PlayerState;
 
+/// A player's puppet car: its key is this bit with the player's id (shared
+/// cars use their object id).
+pub const PLAYER_CAR: u32 = 1 << 31;
+
 /// A car's report window.
 const WINDOW: Duration = Duration::from_secs(5);
 /// What is kept unscored at most (at 60 fps, two seconds).
@@ -235,6 +239,7 @@ pub fn report() {
         t.since = now;
         all.emitted = Some(now);
         let scored = w.err.len();
+        let car = if car & PLAYER_CAR != 0 { format!("p{}", car & !PLAYER_CAR) } else { car.to_string() };
         format!(
             "ev=veh_trace car={car} role={} secs={secs:.1} ticks={} scored={scored} unscored={} err_p50={:.2} err_p95={:.2} err_max={:.2} tgt_p50={:.2} tgt_p95={:.2} behind_ms_p50={:.0} behind_ms_min={:.0} extrap_pct={:.0} gaps={} gap_ms_p50={:.0} gap_ms_p95={:.0} gap_ms_max={:.0} actual_mps={:.1} owner_mps={:.1} rtt_ms={:.0}",
             t.role.name(),
