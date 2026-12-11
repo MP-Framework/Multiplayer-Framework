@@ -235,8 +235,14 @@ struct Awaited {
 const MAX_REQUESTS: usize = 8;
 const BACKGROUND_MAX_REQUESTS: usize = 3;
 
-fn vehicle_spawn_ready(background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>) -> bool {
-    let cap = if background { BACKGROUND_MAX_REQUESTS } else { MAX_REQUESTS };
+fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>) -> bool {
+    // Reserve a slot for moving NPC traffic without increasing the native
+    // request ceiling or weakening site and identity checks.
+    let cap = match (background, key) {
+        (false, _) => MAX_REQUESTS,
+        (true, VehicleKey::Shared(_)) => BACKGROUND_MAX_REQUESTS - 1,
+        (true, _) => BACKGROUND_MAX_REQUESTS,
+    };
     pending < cap
         && since_any.is_none_or(|age| age >= Duration::from_millis(400))
         && (!background || since_background.is_none_or(|age| age >= Duration::from_secs(1)))
@@ -245,11 +251,17 @@ fn vehicle_spawn_ready(background: bool, pending: usize, since_any: Option<Durat
 #[test]
 fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     use std::time::Duration as D;
-    assert!(!vehicle_spawn_ready(true, 3, None, None));
-    assert!(vehicle_spawn_ready(false, 3, Some(D::from_millis(400)), Some(D::from_millis(400))));
-    assert!(!vehicle_spawn_ready(true, 2, Some(D::from_millis(999)), Some(D::from_millis(999))));
-    assert!(vehicle_spawn_ready(true, 2, Some(D::from_secs(1)), Some(D::from_secs(1))));
-    assert!(!vehicle_spawn_ready(false, 8, None, None));
+    let moving = VehicleKey::Npc(1);
+    let parked = VehicleKey::Shared(2);
+    let manual = VehicleKey::Manual(3);
+    let ready = Some(D::from_secs(1));
+    assert!(vehicle_spawn_ready(parked, true, 1, ready, ready));
+    assert!(!vehicle_spawn_ready(parked, true, 2, ready, ready));
+    assert!(vehicle_spawn_ready(moving, true, 2, ready, ready));
+    assert!(!vehicle_spawn_ready(moving, true, 3, ready, ready));
+    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(999))));
+    assert!(vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(400)), Some(D::from_millis(400))));
+    assert!(!vehicle_spawn_ready(manual, false, 8, None, None));
 }
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
@@ -1563,7 +1575,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 {
                     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
-                    if !vehicle_spawn_ready(background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed())) {
+                    if !vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed())) {
                         return;
                     }
                     last.0 = Some(now);

@@ -306,6 +306,7 @@ const COVERAGE_RADIUS: f32 = 55.0;
 const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
 const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
 const COVERAGE_HOLD: Duration = Duration::from_secs(2);
+const MOVING_DIP_GRACE: Duration = Duration::from_secs(2);
 const LEADER_MAX_DISTANCE: f32 = 85.0;
 const LANES: usize = 3;
 const FOOT: usize = 0;
@@ -317,6 +318,7 @@ struct Coverage {
     here: Vector3,
     leader: Option<u32>,
     since: [Option<Instant>; LANES],
+    moving_quorum: Option<Instant>,
 }
 
 fn lane_covered(expected: usize, ready: usize) -> bool {
@@ -336,11 +338,23 @@ impl Coverage {
 
     fn next(previous: Option<&Self>, now: Instant, here: Vector3, leader: Option<u32>, expected: [usize; LANES], ready: [usize; LANES]) -> Self {
         let previous = previous.filter(|p| p.usable(now, here, leader));
-        let since = std::array::from_fn(|i| {
+        let mut since = std::array::from_fn(|i| {
             (leader.is_some() && lane_covered(expected[i], ready[i]))
                 .then(|| previous.and_then(|p| p.since[i]).unwrap_or(now))
         });
-        Self { sampled: now, here, leader, since }
+        let moving_quorum = if since[MOVING].is_some() { Some(now) }
+            else { previous.and_then(|p| p.moving_quorum) };
+        // New cars crossing the interest boundary can briefly lower coverage.
+        // Keep an already-active gate through a short dip only while a majority
+        // of the moving population is still physically present. No leader,
+        // expired observations or sustained loss must restore local traffic.
+        if since[MOVING].is_none() && ready[MOVING] >= 2 && ready[MOVING] > expected[MOVING] / 2
+            && moving_quorum.is_some_and(|t| now.saturating_duration_since(t) <= MOVING_DIP_GRACE)
+        {
+            since[MOVING] = previous.and_then(|p| p.since[MOVING])
+                .filter(|t| now.saturating_duration_since(*t) >= COVERAGE_HOLD);
+        }
+        Self { sampled: now, here, leader, since, moving_quorum }
     }
 }
 
@@ -827,6 +841,26 @@ mod tests {
         assert!(!lane_covered(1, 1));
     }
 
+    #[test]
+    fn moving_coverage_bridges_short_dips_without_hiding_a_missing_population() {
+        let t = Instant::now();
+        let here = Vector3::new(0., 0., 0.);
+        let healthy = |previous: Option<&Coverage>, at: Instant| Coverage::next(previous, at, here, Some(1), [0, 11, 0], [0, 9, 0]);
+        let coverage = healthy(None, t);
+        let coverage = healthy(Some(&coverage), t + Duration::from_secs(1));
+        let coverage = healthy(Some(&coverage), t + Duration::from_secs(2));
+        assert!(coverage.lanes(coverage.sampled)[MOVING]);
+        let brief = coverage.sampled + Duration::from_millis(500);
+        let dip = Coverage::next(Some(&coverage), brief, here, Some(1), [0, 11, 0], [0, 6, 0]);
+        assert!(dip.lanes(brief)[MOVING]);
+        let gone = Coverage::next(Some(&coverage), brief, here, Some(1), [0, 11, 0], [0, 5, 0]);
+        assert!(!gone.lanes(brief)[MOVING]);
+        let next = Coverage::next(Some(&dip), brief + Duration::from_secs(1), here, Some(1), [0, 11, 0], [0, 6, 0]);
+        let expired = Coverage::next(Some(&next), brief + Duration::from_secs(2), here, Some(1), [0, 11, 0], [0, 6, 0]);
+        assert!(!expired.lanes(expired.sampled)[MOVING]);
+        let changed = Coverage::next(Some(&coverage), brief, here, Some(2), [0, 11, 0], [0, 6, 0]);
+        assert!(!changed.lanes(brief)[MOVING]);
+    }
     #[test]
     fn parked_coverage_requires_nearby_proven_position() {
         let here = Vector3::new(0.0, 0.0, 0.0);
