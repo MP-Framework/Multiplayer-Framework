@@ -2167,8 +2167,9 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                         p.boarding = Some((host.vehicle, Instant::now()));
                     }
                     _ => {
-                        world::put_in(m, ped, host.vehicle, i32::from(s.seat));
-                        p.boarding=Some((host.vehicle,Instant::now()));
+                        if world::put_in(m, ped, host.vehicle, i32::from(s.seat)) {
+                            p.boarding=Some((host.vehicle,Instant::now()));
+                        }
                     }
                 }
             }
@@ -2209,7 +2210,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             // A private replica can become locally occupied between snapshots.
             // Do not evict its driver or trust a failed seat lookup.
             if crate::ride::may_board(world::seat_occupant(m, veh, -1)) {
-                world::put_in(m, ped, veh, -1);
+                let _ = world::put_in(m, ped, veh, -1);
             }
         }
         let (source, object_id) = match entity {

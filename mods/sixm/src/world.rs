@@ -498,8 +498,34 @@ pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
 }
 
 /// `SET_PED_INTO_VEHICLE(ped, vehicle, seat)`: at once, no animation.
-pub fn put_in(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
+/// Never for a ped that is ragdolled or dead, or into a wrecked car: a copy
+/// that crashed threw its driver out, and seating the ped mid-fall faulted
+/// in the title and took the game down (2026-12-11). Such a ped is put back
+/// on a later try, once it is up. False when it was not tried.
+pub fn put_in(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) -> bool {
+    // Gone (or queued for destruction) counts as dead: its guid is stale.
+    let dead = |e: Guid| existence(m, e) != Some(true)
+        || m.call(n::IS_ENTITY_DEAD, &Args::new().guid(e)).is_none_or(|r| r.bool());
+    if !seatable(is_ragdoll(m, ped), dead(ped), dead(vehicle)) {
+        return false;
+    }
     m.call(n::SET_PED_INTO_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(seat));
+    true
+}
+
+/// A ped may be put in a seat only while up and alive, into a car that is
+/// not wrecked (an unreadable answer counts as dead).
+fn seatable(ragdoll: bool, ped_dead: bool, car_dead: bool) -> bool {
+    !ragdoll && !ped_dead && !car_dead
+}
+
+#[cfg(test)]
+#[test]
+fn a_falling_or_dead_ped_is_never_seated() {
+    assert!(seatable(false, false, false));
+    assert!(!seatable(true, false, false));
+    assert!(!seatable(false, true, false));
+    assert!(!seatable(false, false, true));
 }
 
 /// The weapon in `ped`'s hand: `GET_CURRENT_PED_WEAPON(ped, &hash, 0, true)`
