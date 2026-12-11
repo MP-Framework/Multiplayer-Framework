@@ -304,7 +304,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             l.blocked_until = None;
         }
         let key = if manual(net) { puppets::VehicleKey::Manual(*id) } else { puppets::VehicleKey::Shared(*id) };
-        puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None);
+        let owner_driving = view.states.get(&net.owner).is_some_and(|(s, seen)| {
+            seen.elapsed() <= Duration::from_secs(2) && s.seat_parent == *id
+                && s.seat == -1 && s.flags & larp_net::flags::DRIVER != 0
+        });
+        let background = !manual(net) && net.street.is_none() && !owner_driving;
+        puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None, background);
         let Some(veh) = l.slot.guid() else {
             let held = matches!(l.slot, Slot::HeldVehicle { .. });
             l.doing = if held { "creation could not be confirmed" } else { "waiting for local creation" };

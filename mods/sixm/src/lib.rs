@@ -279,7 +279,7 @@ fn ask(m: &Mod, p: Pending) -> Result<(), String> {
     };
     let asked = match p.kind {
         Kind::Ped => world::request_ped(m, p.model, at, heading),
-        Kind::Vehicle => world::request_vehicle(m, p.model, at, heading),
+        Kind::Vehicle => world::request_vehicle(m, p.model, at, heading, "manual_local", 0),
     };
     if !asked {
         return Err("the create native was not called".into());

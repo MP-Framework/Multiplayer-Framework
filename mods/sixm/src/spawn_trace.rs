@@ -1,5 +1,5 @@
 //! Brackets SixM native creation requests in the local log, at the call boundary.
-//! No entity, location, model, or player identifiers enter these records.
+//! No entity handles, game locations, or player identifiers enter these records.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -23,20 +23,24 @@ pub(super) fn observe(call: impl FnOnce() -> bool, mut emit: impl FnMut(u64, Pha
 pub(super) enum Operation {
     Ped,
     Clone,
-    Vehicle,
+    Vehicle { origin: &'static str, model: u64, pending: usize },
 }
 impl Operation {
     fn name(self) -> &'static str {
-        match self { Self::Ped => "ped", Self::Clone => "clone", Self::Vehicle => "vehicle" }
+        match self { Self::Ped => "ped", Self::Clone => "clone", Self::Vehicle { .. } => "vehicle" }
     }
 }
 
 fn line(operation: Operation, id: u64, phase: Phase) -> String {
     let op = operation.name();
+    let context = match operation {
+        Operation::Vehicle { origin, model, pending } => format!(" origin={origin} model={model:016x} pending={pending}"),
+        _ => String::new(),
+    };
     match phase {
-        Phase::Begin => format!("spawn_call begin req={id} op={op}"),
+        Phase::Begin => format!("spawn_call begin req={id} op={op}{context}"),
         Phase::Returned { call_ok, ms } => format!(
-            "spawn_call return req={id} call_ok={} ms={} op={op}",
+            "spawn_call return req={id} call_ok={} ms={} op={op}{context}",
             u8::from(call_ok), ms.min(60_000)
         ),
     }
@@ -113,7 +117,10 @@ mod tests {
 
     #[test]
     fn local_lines_contain_only_type_request_number_result_and_bounded_duration() {
-        for (op, name) in [(Operation::Ped, "ped"), (Operation::Clone, "clone"), (Operation::Vehicle, "vehicle")] {
+        let op = Operation::Vehicle { origin: "ambient", model: 0x42, pending: 2 };
+        assert_eq!(line(op, 1, Phase::Begin),
+            "spawn_call begin req=1 op=vehicle origin=ambient model=0000000000000042 pending=2");
+        for (op, name) in [(Operation::Ped, "ped"), (Operation::Clone, "clone")] {
             assert_eq!(line(op, 7, Phase::Begin), format!("spawn_call begin req=7 op={name}"));
             assert_eq!(line(op, 7, Phase::Returned { call_ok: false, ms: u128::MAX }),
                 format!("spawn_call return req=7 call_ok=0 ms=60000 op={name}"));

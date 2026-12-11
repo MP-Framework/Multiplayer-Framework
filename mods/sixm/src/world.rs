@@ -216,7 +216,7 @@ pub fn heading(m: &Mod, entity: Guid) -> Option<f32> {
 /// `CREATE_VEHICLE(struct)`: a 60h-byte creation struct (+0 model, +20h
 /// position, +30h heading in radians, +3Ah a flag the story sets), then a
 /// u64 and a u32 (zero).
-pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -> bool {
+pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32, origin: &'static str, pending: usize) -> bool {
     let mut s = Packed::new(14);
     s.u64(0, model)
         .u64(0x18, 0xffff_ffff_0000_0000)
@@ -225,7 +225,7 @@ pub fn request_vehicle(m: &Mod, model: u64, at: Vector3, heading_degrees: f32) -
         .u64(0x38, 0xffff_ffff_0001_0000);
     s.u64(0x68, ID_BOX);
     let args = s.onto(Args::new());
-    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Vehicle, || m.call(n::CREATE_VEHICLE, &args).is_some())
+    crate::spawn_trace::trace(m, crate::spawn_trace::Operation::Vehicle { origin, model, pending }, || m.call(n::CREATE_VEHICLE, &args).is_some())
 }
 
 /// `SET_VEHICLE_ON_GROUND_PROPERLY(vehicle, false, 0, false)` (this build's

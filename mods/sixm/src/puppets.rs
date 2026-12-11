@@ -232,7 +232,25 @@ struct Awaited {
     key: VehicleKey, model: u64, at: Vector3, since: Instant,
     before: Option<std::collections::HashSet<(u64,u64)>>,
 }
-const MAX_REQUESTS:usize=128;
+const MAX_REQUESTS: usize = 8;
+const BACKGROUND_MAX_REQUESTS: usize = 3;
+
+fn vehicle_spawn_ready(background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>) -> bool {
+    let cap = if background { BACKGROUND_MAX_REQUESTS } else { MAX_REQUESTS };
+    pending < cap
+        && since_any.is_none_or(|age| age >= Duration::from_millis(400))
+        && (!background || since_background.is_none_or(|age| age >= Duration::from_secs(1)))
+}
+
+#[test]
+fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
+    use std::time::Duration as D;
+    assert!(!vehicle_spawn_ready(true, 3, None, None));
+    assert!(vehicle_spawn_ready(false, 3, Some(D::from_millis(400)), Some(D::from_millis(400))));
+    assert!(!vehicle_spawn_ready(true, 2, Some(D::from_millis(999)), Some(D::from_millis(999))));
+    assert!(vehicle_spawn_ready(true, 2, Some(D::from_secs(1)), Some(D::from_secs(1))));
+    assert!(!vehicle_spawn_ready(false, 8, None, None));
+}
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
     let mut a=AWAITED.lock().unwrap_or_else(|e|e.into_inner());
@@ -1366,10 +1384,10 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
 }
 
 /// Moves `slot` on toward having an entity of `model` near `at`.
-pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, model: u64, at: Vector3, heading: f32, driver: Option<Guid>) {
-    drive_slot_with_player(m,slot,key,model,at,heading,driver,None)
+pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, model: u64, at: Vector3, heading: f32, driver: Option<Guid>, background: bool) {
+    drive_slot_with_player(m,slot,key,model,at,heading,driver,None,background)
 }
-fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>){
+fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>,background:bool){
     let vehicle = key.is_some();
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
@@ -1437,30 +1455,33 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 state.waiting_reported=false;
             }
             let before = if vehicle || proof.is_some() {None} else {closest(m, at)};
+            let mut pending = 0;
             if let Some(key)=key {
                 // One request for a spot at a time: two could not be told apart.
                 {
                     let waits=awaited();
                     use vehicle_binding::Admission;
                     let existing=waits.iter().find(|w|w.key==key && w.model==model);
+                    pending = waits.iter().filter(|w|w.before.is_some()).count();
                     let overlap=waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
-                    match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,waits.iter().filter(|w| w.before.is_some()).count()>=MAX_REQUESTS){
+                    match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,false){
                         Admission::Resume=>{if let Some(w)=existing{*slot=Slot::Asked{model,at:w.at,before:None,since:w.since};}return}
                         Admission::Hold=>{*slot=Slot::HeldVehicle{model};return}
                         Admission::Wait=>{workload(4);key.diag(m,1);*slot=Slot::Failed{since:Instant::now()};return}
                         Admission::Issue=>{}
                     }
                 }
-                // Not a crowd at once: joining a server with its traffic
-                // shared asked for 50 to 60 cars in a minute and the game
-                // stuttered all the while. One every 0.4 s; the rest wait.
-                static LAST_CAR: Mutex<Option<Instant>> = Mutex::new(None);
+                // Share a process-wide budget across all network replica paths.
+                // Keep spare slots for player and explicitly spawned cars.
+                static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
                 {
-                    let mut last = LAST_CAR.lock().unwrap();
-                    if last.is_some_and(|at| at.elapsed() < Duration::from_millis(400)) {
+                    let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = Instant::now();
+                    if !vehicle_spawn_ready(background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed())) {
                         return;
                     }
-                    *last = Some(Instant::now());
+                    last.0 = Some(now);
+                    if background { last.1 = Some(now); }
                 }
                 let Some(pool)=crate::pool::vehicle_snapshot() else {
                     workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
@@ -1470,7 +1491,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 workload(0);
             }
             let asked = if vehicle {
-                world::request_vehicle(m, model, at, heading)
+                world::request_vehicle(m, model, at, heading, if background { "ambient" } else { "priority" }, pending)
             } else {
                 let result=if let Some((state,preset))=proof.as_mut(){
                     let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retried_here));
@@ -1756,7 +1777,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.ped_missing_since = None;
         if player_replica {
             let proof = Some((&mut p.player_spawn,p.look_preset));
-            drive_slot_with_player(m, &mut p.ped, None, model, target, s.heading, None,proof);
+            drive_slot_with_player(m, &mut p.ped, None, model, target, s.heading, None,proof,false);
         } else {
             drive_npc_ped(m, p, model, target, s.heading);
             if let Slot::Have { guid, model: had } = p.ped
@@ -1932,7 +1953,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             p.doors = 0;
             p.engine = None;
         }
-        drive_slot(m, &mut p.vehicle, Some(key), s.vehicle, target, s.heading, Some(ped));
+        drive_slot(m, &mut p.vehicle, Some(key), s.vehicle, target, s.heading, Some(ped), matches!(entity, EntityRef::Object(_)));
         let Some(veh) = p.vehicle.guid() else {
             p.doing = "vehicle spawning";
             return;

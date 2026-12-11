@@ -170,3 +170,19 @@ transition plus physical motion that falls behind while the local passenger
 remains seated. Confirm no occupied-car position warp, no second car writer,
 no control latch across missing input, and no upward correction across an
 unverified large height gap. Validate on the same public route.
+
+## Build 96 engine crash follow-up
+
+The public test client crashed on foot at 01:31:27 UTC, in native game update
+code reading through a null table. Six asynchronous vehicle creation calls
+had returned in the preceding four seconds; the last two returned about one
+second before the fault. The old trace did not record their origins or models.
+That temporal connection is not proof of the trigger and does not justify
+patching an unclassified game evaluator.
+
+Limit outstanding background vehicle creation to three, space background calls
+at least a second apart, and leave room for player and explicit shared spawns
+without increasing their old rate. All replica pathways share a cap of eight
+in-flight requests and retain existing tickets. Bound local creation records
+now include origin, model and prior backlog. This is a load mitigation and
+instrumentation change, not a verified repair of the engine fault.
