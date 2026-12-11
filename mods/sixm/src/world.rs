@@ -497,6 +497,20 @@ pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
     m.call(n::TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
 }
 
+/// How fast `entity` spins (`_GET_ENTITY_ANGULAR_VELOCITY`): world axes,
+/// rad/s, z is yaw (+ turns the heading up).
+pub fn angular_velocity(m: &Mod, entity: Guid) -> Option<Vector3> {
+    m.call(n::_GET_ENTITY_ANGULAR_VELOCITY, &Args::new().guid(entity)).map(|r| r.vector())
+        .filter(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
+}
+
+/// Sets how fast `entity` spins (`_SET_ENTITY_ANGULAR_VELOCITY`): world
+/// axes, rad/s. Like a velocity it lasts a physics step or two against the
+/// tyres, so a follower sets it every tick.
+pub fn set_angular_velocity(m: &Mod, entity: Guid, w: Vector3) -> bool {
+    m.call(n::_SET_ENTITY_ANGULAR_VELOCITY, &Args::new().guid(entity).vector(w)).is_some()
+}
+
 /// `SET_PED_INTO_VEHICLE(ped, vehicle, seat)`: at once, no animation.
 /// Never for a ped that is ragdolled or dead, or into a wrecked car: a copy
 /// that crashed threw its driver out, and seating the ped mid-fall faulted

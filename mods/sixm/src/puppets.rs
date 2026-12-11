@@ -465,6 +465,9 @@ struct Puppet {
     window: crate::stats::Window,
     /// For its car's front wheels (see [`wheel_angle`]).
     steering: Option<(f32, Instant, f32)>,
+    /// The owner's heading (degrees), when, and their yaw rate (rad/s), for
+    /// turning a copy with the owner: see [`owner_yaw_rate`].
+    yaw_track: Option<(f32, Instant, f32)>,
     /// Its player's clock against ours, steadied (see [`steady`]).
     clock: Option<f64>,
     motion_lead: Option<(Instant, Duration)>,
@@ -604,7 +607,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, window: Default::default() }
     }
 }
 
@@ -2597,6 +2600,35 @@ fn tilted_off(pitch_off: f32, roll_off: f32, protect: bool) -> bool {
     pitch_off.abs() > limit || roll_off.abs() > limit
 }
 
+/// The owner's yaw rate (rad/s, + turns the heading up) from their sampled
+/// heading (degrees) over at least 50 ms, eased: one frame's change is
+/// mostly noise. `kept` is the heading, when, and the rate last time.
+fn owner_yaw_rate(kept: &mut Option<(f32, Instant, f32)>, heading: f32, now: Instant) -> f32 {
+    let Some((last, at, rate)) = *kept else {
+        *kept = Some((heading, now, 0.0));
+        return 0.0;
+    };
+    let dt = now.saturating_duration_since(at).as_secs_f32();
+    if dt < 0.05 {
+        return rate;
+    }
+    // Over a long gap (a pause, a teleport) there is no rate to speak of.
+    let seen = if dt > 0.5 { 0.0 } else { (((heading - last + 540.0) % 360.0) - 180.0).to_radians() / dt };
+    let rate = rate + (seen - rate) * 0.5;
+    *kept = Some((heading, now, rate));
+    rate
+}
+
+/// The yaw rate (rad/s) to give a moving copy: the owner's own (`owner`),
+/// plus what closes the heading error `off` (degrees, owner's minus the
+/// copy's) in about a quarter of a second. Capped, lower with a rider
+/// aboard (`protect`), so a big error turns it round smoothly.
+fn yaw_command(owner: f32, off: f32, protect: bool) -> f32 {
+    let close = (off.to_radians() * 4.0).clamp(-1.5, 1.5);
+    let cap = if protect { 2.5 } else { 4.0 };
+    (owner + close).clamp(-cap, cap)
+}
+
 fn vehicle_turn(turn: f32, dt: f32) -> f32 {
     let dt = dt.clamp(0.0, 0.10);
     (turn * (1.0 - (-8.0 * dt).exp())).clamp(-155.0 * dt, 155.0 * dt)
@@ -3175,14 +3207,24 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
                 let turn = wrap(s.heading - h);
                 // Small steps often: a 2 degree dead band with half-way
                 // jumps showed as twitching in every bend.
-                if turn.abs() > if parked { 2.0 } else if moving_fast { HEADING_DEAD_BAND } else { 0.4 } {
-                    // Turned with its pitch and roll kept, so it stays as it
-                    // lies on the road.
-                    let yaw = vehicle_turn(turn, dt);
-                    let cap = 40.0 * dt.clamp(0.0, 0.10);
-                    let delta = if protect { yaw.clamp(-cap, cap) } else { yaw };
-                    let next = (h + delta + 360.0) % 360.0;
-                    yaw_delta = Some(delta);
+                let rate = owner_yaw_rate(&mut p.yaw_track, s.heading, now);
+                if !parked {
+                    // A moving copy is turned the way its wheels would turn
+                    // it: by how fast it spins, never by writing where it
+                    // points. A rotation written every tick fought the
+                    // tyres (the copy swung back and forth) and pressed the
+                    // body into the road (crunching).
+                    let w = yaw_command(rate, turn, protect);
+                    // Its pitch and roll rates are its own (suspension),
+                    // eased so a read a frame old is never fed back whole.
+                    let spin = world::angular_velocity(m, veh).unwrap_or(Vector3::new(0.0, 0.0, 0.0));
+                    world::set_angular_velocity(m, veh, Vector3::new(spin.x * 0.8, spin.y * 0.8, w));
+                    yaw_delta = Some(w.to_degrees() * dt);
+                } else if turn.abs() > 2.0 {
+                    // Parked, nothing turns it: put, with its pitch and roll
+                    // kept so it stays as it lies on the road.
+                    let next = (h + vehicle_turn(turn, dt) + 360.0) % 360.0;
+                    yaw_delta = Some(wrap(next - h));
                     match world::rotation(m, veh) {
                         Some(r) => world::set_rotation(m, veh, Vector3::new(r.x, r.y, next)),
                         None => {
@@ -3516,6 +3558,27 @@ mod tests {
         assert_eq!(cabin_vertical(-0.1,1.2,18.0,2.0,dt),-0.1);
         // A copy's own falling speed is never fed back past the owner's.
         assert_eq!(own_vertical(-23.3, 0.0), -2.0);
+        // Turned with the owner: their rate passes through, an error closes
+        // toward the owner, and the command is capped.
+        assert_eq!(yaw_command(0.3, 0.0, true), 0.3);
+        assert!(yaw_command(0.0, 10.0, true) > 0.0 && yaw_command(0.0, -10.0, true) < 0.0);
+        assert_eq!(yaw_command(0.0, 170.0, true), 1.5);
+        assert_eq!(yaw_command(5.0, 0.0, true), 2.5);
+        assert_eq!(yaw_command(5.0, 0.0, false), 4.0);
+        // A copy turned by this command follows a steady turn and settles
+        // on the owner's heading: within a degree after 2 s from 30 off.
+        let (mut owner_h, mut copy_h, mut kept) = (0.0f32, -30.0f32, None);
+        let t0 = Instant::now();
+        let mut rate = 0.0;
+        for i in 1..=60 {
+            let now = t0 + Duration::from_millis(i * 33);
+            owner_h += 20.0 * 0.033;
+            rate = owner_yaw_rate(&mut kept, owner_h, now);
+            let off = ((owner_h - copy_h + 540.0) % 360.0) - 180.0;
+            copy_h += yaw_command(rate, off, true).to_degrees() * 0.033;
+        }
+        assert!((rate - 20f32.to_radians()).abs() < 0.02, "rate {rate}");
+        assert!((((owner_h - copy_h + 540.0) % 360.0) - 180.0).abs() < 1.0, "off {}", owner_h - copy_h);
         assert_eq!(own_vertical(-0.4, 0.1), -0.4);
         assert_eq!(own_vertical(9.0, 0.0), 2.0);
         // Read back, written, and pulled by gravity each tick, it stays bounded.
