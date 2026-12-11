@@ -83,6 +83,7 @@ mod world;
 mod nameplates;
 mod playerblips;
 mod unload_release;
+mod leftovers;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
@@ -261,10 +262,13 @@ fn main(m: Mod) {
             let clear = if s.kind != Kind::Vehicle { true }
                 else { observed_model == Some(s.model) && puppets::car_is_clear(&unloader, s.guid) };
             if unload_release::allowed(s.model, observed_model, clear) {
+                leftovers::note(&unloader, s.guid, s.kind == Kind::Vehicle);
                 world::release(&unloader, s.guid);
             }
         }
+        leftovers::save(&unloader);
     });
+    leftovers::load(&m);
     net::rejoin(&m);
     m.log("on: `mod sixm help`");
 }
@@ -278,6 +282,7 @@ fn tick(m: &Mod) {
     if !world::screen_faded_in(m) {
         return;
     }
+    leftovers::tick(m);
     let pending: Vec<Pending> = std::mem::take(&mut state().pending);
     let mut keep = Vec::new();
     for p in pending {

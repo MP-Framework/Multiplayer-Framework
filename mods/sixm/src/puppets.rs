@@ -892,7 +892,7 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
 }
 
 /// Whether `g` is a puppet's ped or vehicle (an NPC clone's too).
-fn retired(g: Guid) -> bool {
+pub(crate) fn retired(g: Guid) -> bool {
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _, _)| *r == g)
 }
 
@@ -1083,6 +1083,7 @@ fn bury(m: &Mod, unloading: bool) {
                 retired_hidden(m, g, false);
                 if unloading && clear == Some(true) {
                     if !car { world::block_events(m, g, false); }
+                    crate::leftovers::note(m, g, car);
                     world::release(m, g);
                 }
                 hidden = None;

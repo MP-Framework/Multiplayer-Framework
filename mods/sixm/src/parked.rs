@@ -227,6 +227,47 @@ pub fn sweep_doubles(m: &Mod) {
     if swept > 0 {
         let all = SWEPT.fetch_add(swept, std::sync::atomic::Ordering::Relaxed) + swept;
         m.log(&format!("parked: {swept} cars standing in shared cars taken away ({all} in all)"));
+    }    sweep_people(m);
+}
+
+static PEOPLE_SWEPT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// People the same way: a person of one of our copies' model standing in it
+/// (within half a metre), nobody's and on foot, is a copy an earlier load
+/// left behind. It is taken back and retired; the copy stays.
+fn sweep_people(m: &Mod) {
+    let player = game::player_ped(m);
+    let mut ours: Vec<(u64, Vector3)> = Vec::new();
+    let mut others: Vec<(Guid, u64, Vector3)> = Vec::new();
+    for g in crate::pool::peds().unwrap_or_default() {
+        if Some(g) == player || puppets::retired(g) {
+            continue;
+        }
+        let (Some(model), Some(at)) = (world::model_of(m, g), game::coords(m, g)) else { continue };
+        if puppets::is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) {
+            ours.push((model, at));
+        } else {
+            others.push((g, model, at));
+        }
+    }
+    let mut swept = 0u32;
+    for (g, model, at) in others {
+        if swept as usize >= SWEEP_MOST {
+            break;
+        }
+        if !ours.iter().any(|(md, c)| *md == model && c.distance(at) < 0.5)
+            || m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| r.bool())
+            || game::in_any_vehicle(m, g) != Some(false)
+        {
+            continue;
+        }
+        m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(g).bool(true).bool(true));
+        puppets::retire(m, g);
+        swept += 1;
+    }
+    if swept > 0 {
+        let all = PEOPLE_SWEPT.fetch_add(swept, std::sync::atomic::Ordering::Relaxed) + swept;
+        m.log(&format!("parked: {swept} people standing in our copies taken away ({all} in all)"));
     }
 }
 
@@ -237,7 +278,7 @@ pub fn peds_report(m: &Mod) -> String {
     let (mut total, mut puppets_n, mut mission) = (0, 0, 0);
     let mut seen: Vec<(u64, Vector3, Guid)> = Vec::new();
     let mut pairs = Vec::new();
-    let what = |g: Guid| format!("{}{}",
+    let what = |g: Guid| format!("{:08x} {}{}", g.high as u32,
         if puppets::is_puppet(g) { "p" } else { "-" },
         if m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| r.bool()) { " m" } else { "" });
     for g in crate::pool::peds().unwrap_or_default() {
@@ -255,8 +296,8 @@ pub fn peds_report(m: &Mod) -> String {
     }
     let doubled = pairs.len();
     pairs.truncate(6);
-    format!("{total} people, {puppets_n} puppets or clones, {mission} a script's; {doubled} doubled (same model within 0.5 m){}{}",
-        if pairs.is_empty() { "" } else { ": " }, pairs.join(" "))
+    format!("{total} people, {puppets_n} puppets or clones, {mission} a script's; {doubled} doubled (same model within 0.5 m){}{}\n{}",
+        if pairs.is_empty() { "" } else { ": " }, pairs.join(" "), crate::leftovers::report())
 }
 
 /// `mod sixm vehicles`: what the game's vehicles are to us.
