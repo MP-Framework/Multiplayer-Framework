@@ -2600,14 +2600,14 @@ fn velocity_after_rotation(local_rider: bool, npc_copy: bool, protected: bool) -
 }
 
 fn npc_wake_due(fresh: bool, grounded: bool, gap: f32, speed: f32, local_speed: Option<f32>, still: Duration, cooldown: bool) -> bool {
-    fresh && grounded && gap.is_finite() && gap >= 8.0
+    fresh && grounded && gap.is_finite() && gap >= 3.0
         && speed.is_finite() && speed >= 5.0
         && local_speed.is_some_and(|v| (0.0..1.0).contains(&v))
-        && still >= Duration::from_millis(450) && cooldown
+        && still >= Duration::from_millis(300) && cooldown
 }
 
-// Only a short, forward kick on the same stretch of road. Ordinary
-// vector steering takes over afterward; never catch up by teleporting.
+// Vehicle-native longitudinal recovery on the same stretch of road.
+// Use real source speed rather than a slow kick that guarantees a growing gap.
 fn traffic_forward_nudge(delta: Vector3, velocity: [f32; 3], heading: f32, readback: f32) -> Option<(Vector3, f32)> {
     if !heading.is_finite() || !(0.0..0.5).contains(&readback)
         || delta.z.abs() > 1.0 || !delta.z.is_finite()
@@ -2618,16 +2618,18 @@ fn traffic_forward_nudge(delta: Vector3, velocity: [f32; 3], heading: f32, readb
     let side = velocity[0] * fy - velocity[1] * fx;
     let ahead = delta.x * fx + delta.y * fy;
     let across = delta.x * fy - delta.y * fx;
-    ((4.0..=24.0).contains(&ahead) && across.abs() <= 2.0
-        && (4.0..=25.0).contains(&forward) && side.abs() <= forward * 0.25)
-        .then_some((Vector3::new(fx, fy, 0.0), forward.min(4.0)))
+    ((3.0..=28.0).contains(&ahead) && across.abs() <= 2.0
+        && (4.0..=18.0).contains(&forward) && side.abs() <= forward * 0.25)
+        .then_some((Vector3::new(fx, fy, 0.0), (forward + (ahead * 0.15).min(2.0)).min(18.0)))
 }
 
 #[test]
 fn stalled_traffic_nudge_never_chases_across_a_lane_or_deck() {
     let forward = [0., 10., 0.];
     let at = Vector3::new(0., 10., 0.);
-    assert_eq!(traffic_forward_nudge(at, forward, 0., 0.).map(|(_, speed)| speed), Some(4.0));
+    assert_eq!(traffic_forward_nudge(at, forward, 0., 0.).map(|(_, speed)| speed), Some(11.5));
+    assert_eq!(traffic_forward_nudge(at, [0., 17.5, 0.], 0., 0.).map(|(_, speed)| speed), Some(18.0));
+    assert!(traffic_forward_nudge(at, [0., 23., 0.], 0., 0.).is_none());
     assert!(traffic_forward_nudge(at, forward, 0., 1.).is_none());
     assert!(traffic_forward_nudge(at, forward, 180., 0.).is_none());
     assert!(traffic_forward_nudge(at, [-10., 4., 0.], 0., 0.).is_none());
@@ -2646,24 +2648,26 @@ struct TrafficBurst {
     attempts: u8,
 }
 
+const TRAFFIC_RECOVERY_WINDOW: Duration = Duration::from_millis(1500);
+const TRAFFIC_RECOVERY_ATTEMPTS: u8 = 10;
 fn traffic_burst_due(age: Duration, since_call: Duration, attempts: u8) -> bool {
-    age < Duration::from_millis(800) && since_call >= Duration::from_millis(120) && attempts < 5
+    age < TRAFFIC_RECOVERY_WINDOW && since_call >= Duration::from_millis(120) && attempts < TRAFFIC_RECOVERY_ATTEMPTS
 }
 
 #[test]
 fn traffic_follow_through_has_a_fixed_end_and_rate() {
     use std::time::Duration as D;
-    assert!(traffic_burst_due(D::from_millis(700), D::from_millis(120), 4));
-    assert!(!traffic_burst_due(D::from_millis(800), D::from_millis(120), 4));
-    assert!(!traffic_burst_due(D::from_millis(700), D::from_millis(119), 4));
-    assert!(!traffic_burst_due(D::from_millis(700), D::from_millis(120), 5));
+    assert!(traffic_burst_due(D::from_millis(1400), D::from_millis(120), 9));
+    assert!(!traffic_burst_due(D::from_millis(1500), D::from_millis(120), 9));
+    assert!(!traffic_burst_due(D::from_millis(1400), D::from_millis(119), 9));
+    assert!(!traffic_burst_due(D::from_millis(1400), D::from_millis(120), 10));
 }
 
 fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: Vector3,
-    s: &PlayerState, readback: f32, attempts: u8) -> bool {
+    s: &PlayerState, readback: f32) -> bool {
     use larp_mod_api::{Args, natives as n};
     let Some(h) = world::heading(m, veh) else { return false; };
-    let Some((dir, first)) = traffic_forward_nudge(
+    let Some((dir, speed)) = traffic_forward_nudge(
         Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, readback)
     else { return false; };
     let args = Args::new().guid(veh);
@@ -2674,13 +2678,15 @@ fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: V
         || !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
         || !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
     { return false; }
-    let clear = [3.5, 6.0, 8.0].into_iter().all(|d| {
+    // Expand the clearance check with the commanded speed instead of
+    // pushing faster into the old short check. Unknown queries block it.
+    let checks = ((speed + 3.0) / 2.5).ceil() as u32;
+    let clear = (0..checks).all(|i| {
+        let d = 3.5 + i as f32 * 2.5;
         let point = Vector3::new(at.x + dir.x*d, at.y + dir.y*d, at.z);
         !someone_at(m, point, 2.5, driver)
-            && world::closest_vehicle_read(m, point, 2.0, 0) == Some(None)
+            && world::closest_vehicle_read(m, point, 2.5, 0) == Some(None)
     });
-    let forward = s.velocity[0]*dir.x + s.velocity[1]*dir.y;
-    let speed = (first + f32::from(attempts)).min(8.0).min(forward);
     clear && m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false)).is_some()
 }
 
@@ -3111,10 +3117,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         let age = now.saturating_duration_since(burst.start);
         // Never carry a burst between vehicle handles or through occupancy,
         // stale authority, or braking. Read actual travel even if speed lies.
-        if burst.guid == veh && can_push && age < Duration::from_millis(800) && burst.attempts < 5 {
+        if burst.guid == veh && can_push && age < TRAFFIC_RECOVERY_WINDOW && burst.attempts < TRAFFIC_RECOVERY_ATTEMPTS {
             if traffic_burst_due(age, now.saturating_duration_since(burst.last), burst.attempts) {
                 burst.last = now;
-                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity(), burst.attempts) {
+                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity()) {
                     burst.attempts += 1;
                 }
             }
@@ -3127,7 +3133,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if let Some((known, active, released, woke)) = ambient_latches {
         let after = if dispatched { probe_velocity() } else { -1.0 };
         let pushed = known == 7 && active == 0 && can_push
-            && p.ambient_burst.is_none() && traffic_push(m, veh, driver, observed_at, target, s, after, 0);
+            && p.ambient_burst.is_none() && traffic_push(m, veh, driver, observed_at, target, s, after);
         if pushed {
             p.ambient_burst = Some(TrafficBurst { guid: veh, start: now, last: now, origin: observed_at, gap: error, attempts: 1 });
         }
