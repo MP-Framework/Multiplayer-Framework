@@ -79,7 +79,11 @@ fn empty_car(m: &Mod, g: Guid) -> bool {
         && world::exists(m, g)
         // A clone on its way or a mission vehicle is not ours to take.
         && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| !r.bool())
-        && parked_and_empty(
+        && stationary_and_unoccupied(m, g)
+}
+
+fn stationary_and_unoccupied(m: &Mod, g: Guid) -> bool {
+    parked_and_empty(
             m.call(n::GET_ENTITY_SPEED, &Args::new().guid(g)).map(|r| r.float()),
             m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(g)).map(|r| r.int()),
             |seat| world::seat_occupant(m, g, seat),
@@ -110,7 +114,12 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         .collect();
     // Ours that no one needs: off the list, the car staying here.
     for (id, p) in &mine {
-        if !seen(Vector3::new(p[0], p[1], p[2])) {
+        // Scope loss alone is not retirement: the original owner can still be
+        // driving a car marked PARKED_TAG. Absence of a local handle is not
+        // evidence that the car is empty, either; objects::tick handles loss.
+        if !seen(Vector3::new(p[0], p[1], p[2]))
+            && objects::seat_vehicle(*id).is_some_and(|g| world::existence(m, g) == Some(true) && stationary_and_unoccupied(m, g))
+        {
             client.remove_object(*id);
         }
     }

@@ -914,6 +914,34 @@ mod tests {
     }
 
     #[test]
+    fn occupied_parked_identity_survives_retirement_until_exit() {
+        let (_rt,_server,addr)=serve();
+        let a=Client::connect(&addr,"owner",Identity::generate().unwrap()).unwrap();
+        let b=Client::connect(&addr,"observer",Identity::generate().unwrap()).unwrap();
+        let aid=wait_for(&a,|v|v.players.len()==1).id.unwrap();
+        let share=|i|a.share(ObjectKind::Vehicle,99,[1.,2.,3.],0.,crate::proto::PARKED_TAG|i);
+        share(1);
+        let oid=wait_for(&b,|v|!v.objects.is_empty()).objects.into_values().next().unwrap().id;
+        let seat=PlayerState{seq:1,seat:-1,seat_parent:oid,vehicle:99,pos:[1.,2.,3.],
+            flags:flags::IN_VEHICLE|flags::DRIVER,..Default::default()};
+        a.send_state(seat);
+        assert_eq!(wait_for(&b,|v|v.states.get(&aid).is_some_and(|s|s.0.seat_parent==oid)).states[&aid].0.seat_parent,oid);
+        a.remove_object(oid); share(2);
+        let v=wait_for(&b,|v|v.objects.values().any(|o|o.tag==crate::proto::PARKED_TAG|2));
+        assert!(v.objects.contains_key(&oid));
+        a.send_state(PlayerState{seq:2,pos:seat.pos,..Default::default()});
+        assert_eq!(wait_for(&b,|v|v.states.get(&aid).is_some_and(|s|s.0.seq==2)).states[&aid].0.seat_parent,0);
+        // Production scans retry periodically; the client coalesces identical
+        // removals for five seconds, including ones declined while occupied.
+        let until=Instant::now()+Duration::from_secs(8);
+        while b.view().objects.contains_key(&oid) && Instant::now()<until {
+            a.remove_object(oid);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(!wait_for(&b,|v|!v.objects.contains_key(&oid)).objects.contains_key(&oid));
+    }
+
+    #[test]
     fn objects_change_hands() {
         let (_rt, server, addr) = serve();
         let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();

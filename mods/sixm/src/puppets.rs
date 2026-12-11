@@ -751,7 +751,7 @@ fn remove_player(m: &Mod, p: &Puppet) {
 static RETIRED: Mutex<Vec<(Guid, Option<Instant>, bool)>> = Mutex::new(Vec::new());
 const RETIRE_FOR: Duration = Duration::from_secs(2);
 
-/// Takes a puppet's ped away: its tasks ended and it is hidden now, deleted a
+/// Takes a puppet's ped out of simulation; it remains visible until deleted a
 /// little later. Deleted at once while walking, the game went on reading what
 /// it had and faulted (shared people coming and going, 2026-12-09).
 pub(crate) fn retire(m: &Mod, ped: Guid) {
@@ -760,10 +760,18 @@ pub(crate) fn retire(m: &Mod, ped: Guid) {
 
 fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool) {
     use larp_mod_api::{Args, natives as n};
-    if retired(ped) || !world::exists(m, ped) { return; }
+    if retired(ped) || game::player_ped(m) == Some(ped) || crate::skin::is_own(ped) || !world::exists(m, ped) { return; }
     let _ = world::detach_for_retirement(m, ped, false);
-    if interrupt_tasks { world::stop(m, ped); }
-    m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
+    // The native may leave a combat task alive while the removal is pending.
+    // Never make that actor invisible. A busy deletion queue or failed delete
+    // can extend the grace well beyond RETIRE_FOR. Retired handles remain
+    // excluded from adoption; they are not a second simulation authority.
+    world::block_events(m, ped, true);
+    if interrupt_tasks && !world::in_combat(m, ped) {
+        world::stop(m, ped);
+    } else {
+        world::end_tasks(m, ped);
+    }
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Some(Instant::now()), false));
@@ -859,7 +867,10 @@ fn bury(m: &Mod, unloading: bool) {
             }
             Disposal::Restore => {
                 retired_hidden(m, g, false);
-                if unloading && clear == Some(true) { world::release(m, g); }
+                if unloading && clear == Some(true) {
+                    if !car { world::block_events(m, g, false); }
+                    world::release(m, g);
+                }
                 hidden = None;
             }
             Disposal::Hide => { hide_car(m, g); hidden = Some(Instant::now()); }

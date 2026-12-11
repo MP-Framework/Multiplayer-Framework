@@ -24,7 +24,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use larp_mod_api::{Mod, Vector3, game};
+use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 use larp_net::{Client, EntityRef, Event, Impact, View, World};
 
 use crate::{puppets, world};
@@ -63,6 +63,7 @@ struct Combat {
     ai_damage_off_at: Option<Instant>,
     /// The game's max wanted level before we set it to 0 (put back on disconnect).
     wanted_before: Option<i32>,
+    health_trace: HealthTrace,
 }
 
 static COMBAT: Mutex<Combat> = Mutex::new(Combat {
@@ -85,6 +86,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     swings_missed: 0,
     ai_damage_off_at: None,
     wanted_before: None,
+    health_trace: HealthTrace { previous: None, last_logged: None },
 });
 
 fn combat() -> std::sync::MutexGuard<'static, Combat> {
@@ -104,6 +106,7 @@ pub fn reset() {
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
     c.ai_damage_off_at = None;
+    c.health_trace = HealthTrace::default();
 }
 
 /// Disconnected: the game's AI does melee damage again, and the police
@@ -161,7 +164,7 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             c.hits_taken += 1;
             c.damage_taken += damage;
             drop(c);
-            m.log(&format!("combat: {} hit us for {damage}; health now {:?}", name(from), game::health(m, player)));
+            m.log(&format!("combat: {} hit us for {damage}; attacker_replica={} health now {:?}", name(from), u8::from(source.is_some()), game::health(m, player)));
         }
         Event::Died { id, killer, .. } => {
             let line = match killer {
@@ -212,9 +215,43 @@ fn owner_dead(dead: Option<bool>, health: Option<i32>) -> Option<bool> {
     }
 }
 
-fn life_sample(m: &Mod, player: larp_mod_api::Guid) -> Option<bool> {
-    let dead = m.call(larp_mod_api::natives::IS_ENTITY_DEAD, &larp_mod_api::Args::new().guid(player)).map(|r| r.bool());
-    owner_dead(dead, game::health(m, player))
+fn life_sample(m: &Mod, player: Guid, health: Option<i32>) -> Option<bool> {
+    let dead = m.call(n::IS_ENTITY_DEAD, &Args::new().guid(player)).map(|r| r.bool());
+    owner_dead(dead, health)
+}
+
+#[derive(Default)]
+struct HealthTrace {
+    previous: Option<(Guid, i32, u32)>,
+    last_logged: Option<Instant>,
+}
+
+impl HealthTrace {
+    fn sample(&mut self, now: Instant, player: Guid, hp: Option<i32>, impacts: u32) -> Option<(i32, bool)> {
+        let previous = std::mem::replace(&mut self.previous, hp.map(|hp| (player, hp, impacts)));
+        let (old_player, old_hp, old_impacts) = previous?;
+        let loss = old_hp.saturating_sub(hp?);
+        if old_player != player || loss <= 0 || self.last_logged.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1)) {
+            return None;
+        }
+        self.last_logged = Some(now);
+        Some((loss, impacts != old_impacts))
+    }
+}
+
+#[test]
+fn health_trace_does_not_cross_guids_or_unreadable_samples() {
+    let t = Instant::now();
+    let mut trace = HealthTrace::default();
+    let a = Guid { low: 1, high: 0 };
+    let b = Guid { low: 2, high: 0 };
+    assert_eq!(trace.sample(t, a, Some(100), 0), None);
+    assert_eq!(trace.sample(t, b, Some(50), 0), None);
+    assert_eq!(trace.sample(t, b, None, 0), None);
+    assert_eq!(trace.sample(t, b, Some(45), 0), None);
+    assert_eq!(trace.sample(t, b, Some(40), 1), Some((5, true)));
+    assert_eq!(trace.sample(t, b, Some(30), 1), None);
+    assert_eq!(trace.sample(t + Duration::from_secs(1), b, Some(25), 1), Some((5, false)));
 }
 
 #[cfg(test)]
@@ -230,8 +267,11 @@ fn owner_death_requires_positive_evidence() {
 /// Every tick while connected: deaths, respawns, the world.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
-    let life = life_sample(m, player);
+    let hp = game::health(m, player);
+    let life = life_sample(m, player, hp);
     let mut c = combat();
+    let impacts = c.hits_taken;
+    let health_loss = c.health_trace.sample(Instant::now(), player, hp, impacts);
     let dead_now = life.unwrap_or(c.dead.is_some());
     match (c.dead, dead_now) {
         (None, true) => {
@@ -257,7 +297,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if let Some(max) = world::max_health(m, player).filter(|h| *h > 0) {
                 world::set_health(m, player, max);
             }
-            let back = life_sample(m, player) == Some(false);
+            let back = life_sample(m, player, game::health(m, player)) == Some(false);
             m.log(&format!("combat: resurrect at {at}: called {ok}, alive {back}"));
             c = combat();
             if back {
@@ -272,6 +312,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         _ => {}
     }
     drop(c);
+    if let Some((loss, impact_seen)) = health_loss {
+        // Engine damage flags persist; they are hints, not per-hit attribution.
+        let flag = |native| m.call(native, &Args::new().guid(player)).map_or(-1, |r| i32::from(r.bool()));
+        let ped_flag = flag(n::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED);
+        let vehicle_flag = flag(n::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE);
+        let line = format!("ev=local_hp_loss loss={loss} network_impact_since_sample={} ped_flag={ped_flag} vehicle_flag={vehicle_flag} peers_in_view={}", u8::from(impact_seen), view.players.len());
+        m.log(&line);
+        crate::stats::event(line);
+    }
     swings(m, client, player);
     apply_world(m, view);
 }

@@ -471,6 +471,14 @@ fn owner_driving(h: &Hub, o: &NetObject) -> bool {
         p.seat_parent == Some(o.id) && p.driver_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2)))
 }
 
+// A parked tag describes creation, not current occupancy. A fresh exact
+// seat receipt must beat ambient retirement (including cross-channel races).
+fn occupied_parked(h: &Hub, o: &NetObject) -> bool {
+    o.kind == ObjectKind::Vehicle && o.tag & PARKED_TAG != 0 && h.peers.values().any(|p|
+        h.zone_of(o.owner) == p.zone && p.seat_parent == Some(o.id)
+            && p.driver_at.into_iter().chain(p.passenger_at).any(|t| t.elapsed() < Duration::from_secs(2)))
+}
+
 fn share_class(kind: ObjectKind, tag: u32) -> usize {
     if kind == ObjectKind::Ped { 0 } else if tag & PARKED_TAG != 0 { 2 } else { 1 }
 }
@@ -789,7 +797,7 @@ async fn keep(shared: Shared, log: Log) {
                 if due { registry[class] += 1; }
                 let owner_at = h.peers.get(&o.owner).and_then(|p| p.pos);
                 if ambient(o) {
-                    if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) {
+                    if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) && !occupied_parked(&h, o) {
                         let (owner, at, ped) = (o.owner, o.pos, o.kind == ObjectKind::Ped);
                         // A person goes on in the game of whoever is still by them.
                         let near = h.nearest(at, owner, h.zone_of(owner)).filter(|n| ped && h.peers[n].pos.is_some_and(|p| dist(p, at) <= PED_HANDOVER));
@@ -1011,7 +1019,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: updated }))
         }
         ClientMsg::Remove { object } => {
-            if h.objects.get(&object).is_some_and(|o| o.owner == id) {
+            if h.objects.get(&object).is_some_and(|o| o.owner == id && !occupied_parked(&h, o)) {
                 let o = h.remove_object(object).expect("object");
                 bump(&mut h.object_window.removed, o.kind);
                 let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
