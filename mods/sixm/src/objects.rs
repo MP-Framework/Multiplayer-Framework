@@ -22,15 +22,18 @@ use crate::world;
 const SEND_EVERY: Duration = Duration::from_millis(50);
 const TAKE_EVERY: Duration = Duration::from_secs(1);
 const SPAWN_NOTICE: Duration = Duration::from_secs(8);
+const PARKED_INNER: f32 = 160.0;
+const PARKED_OUTER_SLOTS: usize = 8;
 
 fn parked_spawn_near(distance: Option<f32>) -> bool {
-    distance.is_some_and(|d| (0.0..=160.0).contains(&d))
+    distance.is_some_and(|d| (0.0..=larp_net::server::RELEVANT).contains(&d))
 }
 
 #[test]
 fn new_parked_replicas_require_a_known_near_position() {
     assert!(parked_spawn_near(Some(160.0)));
-    assert!(!parked_spawn_near(Some(160.1)));
+    assert!(parked_spawn_near(Some(400.0)));
+    assert!(!parked_spawn_near(Some(400.1)));
     assert!(!parked_spawn_near(Some(f32::NAN)));
     assert!(!parked_spawn_near(None));
 }
@@ -262,6 +265,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let here = player.and_then(|p| game::coords(m, p));
     let start = *objects().start.get_or_insert_with(Instant::now);
     let mut queue = Vec::new();
+    let mut outer_parked = 0;
     {
         let locals = objects();
         for (id, net) in ordered_vehicles(&view.objects) {
@@ -275,11 +279,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // Honor existing handle proofs and ownership first. A distant new
             // parked replica must not compete with requested and occupied cars.
             if parked && net.owner != me && !continuing && !parked_spawn_near(distance) { continue; }
-            queue.push((priority, distance.unwrap_or(f32::INFINITY), id, net));
+            let outer = parked && net.owner != me && distance.is_some_and(|d| d > PARKED_INNER);
+            if outer && continuing { outer_parked += 1; }
+            queue.push((priority, distance.unwrap_or(f32::INFINITY), id, net, outer && !continuing));
         }
     }
     queue.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then(a.2.cmp(b.2)));
-    for (_, _, id, net) in queue {
+    for (_, _, id, net, outer_new) in queue {
+        if outer_new {
+            if outer_parked >= PARKED_OUTER_SLOTS { continue; }
+            outer_parked += 1;
+        }
         let kept = objects().by_id.remove(id);
         // An empty car we shared and no longer know (answered too late): taken
         // off the list. Making it would put a second one on top of the first.

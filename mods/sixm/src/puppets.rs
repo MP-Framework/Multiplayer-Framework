@@ -1298,7 +1298,7 @@ pub fn vehicles() -> Vec<Guid> {
 /// New ambient replicas should not consume spawn slots outside the local scene.
 fn ambient_replica_rank(continuing: bool, distance: Option<f32>, driving: bool, age: Duration) -> Option<f32> {
     if continuing { return Some(-1.0); }
-    let reach = if driving { 180.0 } else { 120.0 };
+    let reach = if driving { larp_net::server::RELEVANT } else { 120.0 };
     distance.filter(|d| (0.0..=reach).contains(d) && age <= Duration::from_secs(2))
 }
 
@@ -1309,7 +1309,8 @@ fn ambient_admission_prioritizes_fresh_nearby_replicas_without_abandoning_pendin
         < ambient_replica_rank(false, Some(90.0), false, fresh).unwrap());
     assert_eq!(ambient_replica_rank(false, Some(135.0), false, fresh), None);
     assert_eq!(ambient_replica_rank(false, Some(135.0), true, fresh), Some(135.0));
-    assert_eq!(ambient_replica_rank(false, Some(181.0), true, fresh), None);
+    assert_eq!(ambient_replica_rank(false, Some(400.0), true, fresh), Some(400.0));
+    assert_eq!(ambient_replica_rank(false, Some(400.1), true, fresh), None);
     assert_eq!(ambient_replica_rank(false, Some(10.0), true, Duration::from_secs(3)), None);
     assert_eq!(ambient_replica_rank(false, Some(f32::NAN), true, fresh), None);
     assert_eq!(ambient_replica_rank(true, None, false, Duration::from_secs(10)), Some(-1.0));
@@ -1318,7 +1319,7 @@ fn ambient_admission_prioritizes_fresh_nearby_replicas_without_abandoning_pendin
 fn traffic_warm_model(state: &PlayerState, distance: f32, age: Duration) -> Option<u64> {
     let driving = flags::IN_VEHICLE | flags::DRIVER;
     (state.vehicle != 0 && state.seat == -1 && state.flags & driving == driving
-        && state.flags & flags::DEAD == 0 && (0.0..=180.0).contains(&distance)
+        && state.flags & flags::DEAD == 0 && (0.0..=larp_net::server::RELEVANT).contains(&distance)
         && age <= Duration::from_millis(700)).then_some(state.vehicle)
 }
 
@@ -1326,7 +1327,8 @@ fn traffic_warm_model(state: &PlayerState, distance: f32, age: Duration) -> Opti
 fn preloads_models_only_for_nearby_fresh_living_drivers() {
     let mut s = PlayerState { vehicle: 9, seat: -1, flags: flags::IN_VEHICLE | flags::DRIVER, ..PlayerState::default() };
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(600)), Some(9));
-    assert_eq!(traffic_warm_model(&s, 181.0, Duration::ZERO), None);
+    assert_eq!(traffic_warm_model(&s, 400.0, Duration::ZERO), Some(9));
+    assert_eq!(traffic_warm_model(&s, 400.1, Duration::ZERO), None);
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::from_millis(701)), None);
     s.seat = 0;
     assert_eq!(traffic_warm_model(&s, 150.0, Duration::ZERO), None);
@@ -1360,6 +1362,10 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     let now = Instant::now();
     let here = game::player_ped(m).and_then(|g| game::coords(m, g));
     let mut candidates = Vec::new();
+    // Bound the extra streaming ring without taking slots from close traffic.
+    const OUTER_TRAFFIC_SLOTS: usize = 8;
+    const INNER_TRAFFIC_RING: f32 = 180.0;
+    let mut outer_live = 0;
     {
         let p = puppets();
         for (id, object) in &view.objects {
@@ -1372,10 +1378,12 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             let continuing = p.by_object.get(id).is_some_and(|p| !matches!(p.ped, Slot::None));
             let distance = here.map(|pos| pos.distance(v3(latest.pos)));
             let Some(rank) = ambient_replica_rank(continuing, distance, latest.vehicle != 0, now.saturating_duration_since(*received)) else { continue; };
-            candidates.push((rank, id, object, history));
+            let outer = latest.vehicle != 0 && distance.is_some_and(|d| d > INNER_TRAFFIC_RING);
+            if outer && continuing { outer_live += 1; }
+            candidates.push((rank, outer && !continuing, id, object, history));
         }
     }
-    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
     // Warm the model before waiting for the driver replica to materialize.
     // Limit this to two distinct, nearby models per window, and never create
     // a vehicle until drive_slot can prove identity and a clear spawn site.
@@ -1388,7 +1396,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         } else { false }
     } else { false };
     if warm && let Some(here) = here {
-        let mut upcoming: Vec<_> = candidates.iter().filter_map(|(_, _, _, history)| {
+        let mut upcoming: Vec<_> = candidates.iter().filter_map(|(_, _, _, _, history)| {
             let (s, received) = history.back()?;
             let distance = here.distance(v3(s.pos));
             traffic_warm_model(s, distance, now.saturating_duration_since(*received)).map(|model| (distance, model))
@@ -1404,7 +1412,11 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             if warmed == previous.len() { break; }
         }
     }
-    for (_, id, o, history) in candidates {
+    for (_, outer_new, id, o, history) in candidates {
+        if outer_new {
+            if outer_live >= OUTER_TRAFFIC_SLOTS { continue; }
+            outer_live += 1;
+        }
         let Some(s) = sample(history, now, lead(view.player_rtt.get(&o.owner).copied(), history.back().is_some_and(|(s, _)| s.vehicle != 0))) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);

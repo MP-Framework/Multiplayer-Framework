@@ -16,7 +16,8 @@ use crate::{objects, puppets, world};
 /// The most parked cars we share at once.
 const MOST: usize = 80;
 /// Shared within this (m) of our player.
-const SHARE: f32 = 180.0;
+const SHARE: f32 = larp_net::server::RELEVANT;
+const NEW_PER_SCAN: usize = 4;
 /// The most of our own cleared in one look.
 const CLEAR_MOST: usize = 10;
 const PENDING_WAIT: Duration = Duration::from_secs(5);
@@ -131,31 +132,34 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         return;
     }
     let mut have = mine.len() + with(|s| s.pending.len());
+    let mut added = 0;
     let mut cleared = 0;
     // Nearest first: what the cap leaves out is the farthest.
     let here = game::player_ped(m).and_then(|p| game::coords(m, p)).unwrap_or_default();
     let mut all: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|g| game::coords(m, g).map(|c| (c.distance(here), g, c))).collect();
     all.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (far, g, c) in all {
+        if far > SHARE { break; }
         if !empty_car(m, g) || world::model_of(m, g).is_some_and(|model| puppets::on_its_way(model, c)) {
             continue;
         }
         let Some(model) = world::model_of(m, g) else { continue };
         let duplicate = covered(model, c);
         let strict_follower = shared_vehicle_spot(c);
-        if strict_follower || !ours_at(c) {
+        let ours = ours_at(c);
+        if strict_follower || !ours {
             // No model substitution. This path handles only fully verified
             // empty, non-mission cars with no local use or replication claim.
-            if (duplicate || strict_follower) && cleared < CLEAR_MOST && crate::npcs::clearing() {
+            if crate::npcs::can_retire_duplicate(strict_follower, ours, duplicate) && cleared < CLEAR_MOST && crate::npcs::clearing() {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
             }
             continue;
         }
-        if far > SHARE || !seen(c) {
+        if !seen(c) {
             continue;
         }
-        if have >= MOST {
+        if have >= MOST || added >= NEW_PER_SCAN {
             continue;
         }
         let tag = with(|s| {
@@ -166,6 +170,7 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         });
         client.share(ObjectKind::Vehicle, model, [c.x, c.y, c.z], world::heading(m, g).unwrap_or(0.0), tag);
         have += 1;
+        added += 1;
     }
 }
 

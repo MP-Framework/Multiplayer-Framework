@@ -13,7 +13,10 @@ pub(super) fn unique<T>(mut fresh: impl Iterator<Item = T>) -> Choice<T> {
         _ => Choice::Ambiguous,
     }
 }
+/// Even different models can physically spawn inside each other. The
+/// larger same-model exclusion also protects async handle attribution.
 pub(super) fn overlaps(same_model: bool, distance: f32, radius: f32) -> bool {
+    if (0.0..3.0).contains(&distance) { return true; }
     same_model && distance.is_finite() && distance < radius * 2.0
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +45,8 @@ mod tests {
     #[test]
     fn intersecting_search_disks() {
         assert!(overlaps(true, 12., 8.));
-        assert!(!overlaps(false, 1., 8.));
+        assert!(overlaps(false, 1., 8.));
+        assert!(!overlaps(false, 3.1, 8.));
         assert!(!overlaps(true, 16., 8.))
     }
     #[test]

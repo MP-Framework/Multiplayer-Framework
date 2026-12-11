@@ -51,6 +51,24 @@ const DEAD_KEEP: Duration = Duration::from_secs(20);
 const MAX_TRAFFIC: usize = 40;
 const MAX_ALL: usize = 90;
 const TRAFFIC_SHARE_RADIUS: f32 = 200.0;
+const MOVING_SHARE_RADIUS: f32 = larp_net::server::RELEVANT;
+const MAX_NEW_FOOT_PER_SCAN: usize = 6;
+const MAX_NEW_MOVING_PER_SCAN: usize = 4;
+
+/// Suppression is not proof of replacement. Keep a native car until a
+/// same-model shared replica is actually present, even on a follower.
+pub(crate) fn can_retire_duplicate(following: bool, ours: bool, matched: bool) -> bool {
+    (following || !ours) && matched
+}
+
+#[test]
+fn followed_area_does_not_retire_unreplaced_traffic() {
+    assert!(!can_retire_duplicate(true, false, false));
+    assert!(!can_retire_duplicate(false, false, false));
+    assert!(can_retire_duplicate(true, true, true));
+    assert!(can_retire_duplicate(false, false, true));
+    assert!(!can_retire_duplicate(false, true, true));
+}
 /// A driver's state goes out as often as a player's.
 const SEND_CAR_EVERY: Duration = Duration::from_millis(50);
 /// With no other player within this (m) of it, an entity is sent less often.
@@ -633,6 +651,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     }
     // People on foot.
     let mut cleared = 0;
+    let mut new_foot = 0;
     for g in people_around(m, here, turn) {
         if !ambient(m, g, player) {
             continue;
@@ -656,11 +675,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if !seen_by_others(c) || c.distance(here) > share_radius() || world::is_dead(m, g) {
             continue;
         }
-        if full {
+        if full || new_foot >= MAX_NEW_FOOT_PER_SCAN {
             // The replication budget is not a reason to clear local scenery.
             continue;
         }
         share(client, g, model, c, world::heading(m, g).unwrap_or(0.0), now);
+        new_foot += 1;
     }
     if !traffic() {
         return;
@@ -670,7 +690,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // Nearest first: what the caps leave out is the farthest.
     cars.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut cleared = 0;
+    let mut new_moving = 0;
     for (far, car, c) in cars {
+        if far > MOVING_SHARE_RADIUS { continue; }
         let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
         let Some(model) = world::model_of(m, driver) else { continue };
         if game::coords(m, driver).is_some_and(|at| puppets::pending_player_ped(driver, model, at)) {
@@ -678,14 +700,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         let duplicate = world::model_of(m, car).is_some_and(|model| near_replica(&replicas.cars, model, c, SAME_SPOT));
         let strict_follower = shared_vehicle_spot(c);
-        if strict_follower || !ours_at(c) {
+        let ours = ours_at(c);
+        if strict_follower || !ours {
             // Do not clear a native traffic group with unresolved seats,
             // passengers, or a vehicle that the local player has used.
             let verified_native = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(driver))
                 .is_some_and(|r| matches!(r.int(), 4 | 6))
                 && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).is_some_and(|r| !r.bool())
                 && !crate::parked::protected_car(car);
-            if (duplicate || strict_follower) && verified_native && clearing() && cleared < CLEAR_CARS_MOST
+            if can_retire_duplicate(strict_follower, ours, duplicate) && verified_native && clearing() && cleared < CLEAR_CARS_MOST
                 && traffic_group_is_driver_only(
                     driver,
                     m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int()),
@@ -700,13 +723,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         let (driving, all) = with(|s| (s.mine.values().filter(|x| x.driving).count(), s.mine.len() + s.pending.len()));
-        if far > share_radius() || !seen_by_others(c) || world::is_dead(m, driver) {
+        if !seen_by_others(c) || world::is_dead(m, driver) {
             continue;
         }
-        if driving >= MAX_TRAFFIC || all >= MAX_ALL {
+        if driving >= MAX_TRAFFIC || all >= MAX_ALL || new_moving >= MAX_NEW_MOVING_PER_SCAN {
             continue;
         }
         share(client, driver, model, c, world::heading(m, car).unwrap_or(0.0), now);
+        new_moving += 1;
     }
 }
 
