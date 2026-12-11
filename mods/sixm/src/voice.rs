@@ -28,6 +28,63 @@ static SEQ: AtomicU32 = AtomicU32::new(1);
 static AUDIO: Mutex<Option<Audio>> = Mutex::new(None);
 static MUTED: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 
+// An explicitly requested, bounded test. Only counts and device states
+// leave the client; no samples, level values, names, or device identifiers.
+static DIAG: Mutex<Option<Diagnostic>> = Mutex::new(None);
+static CAPTURED: AtomicU32 = AtomicU32::new(0);
+static MIC_ERRORS: AtomicU32 = AtomicU32::new(0);
+static MIC_OPENED: AtomicU32 = AtomicU32::new(0);
+static MIXED: AtomicU32 = AtomicU32::new(0);
+static AUDIBLE_CALLBACKS: AtomicU32 = AtomicU32::new(0);
+const DIAG_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct TickCounts {
+    key: u32,
+    focus_block: u32,
+    ui_block: u32,
+    talk: u32,
+    tx: u32,
+    signal: u32,
+    rx: u32,
+    queued: u32,
+    muted: u32,
+}
+
+struct Diagnostic {
+    until: Instant,
+    next: Instant,
+    before: [u32; 5],
+    ticks: TickCounts,
+}
+
+fn audio_counts() -> [u32; 5] {
+    [&CAPTURED, &MIC_OPENED, &MIC_ERRORS, &MIXED, &AUDIBLE_CALLBACKS]
+        .map(|count| count.load(Ordering::Relaxed))
+}
+
+impl Diagnostic {
+    fn new(now: Instant) -> Self {
+        Self { until: now + Duration::from_secs(30), next: now + DIAG_INTERVAL,
+            before: audio_counts(), ticks: TickCounts::default() }
+    }
+
+    fn report(&mut self, now: Instant, joined: bool, output: u8) -> Option<String> {
+        if now < self.next { return None; }
+        self.next = now + DIAG_INTERVAL;
+        let current = audio_counts();
+        let [captured, opened, mic_errors, mixed, play] =
+            std::array::from_fn(|i| current[i].wrapping_sub(self.before[i]));
+        self.before = current;
+        let t = std::mem::take(&mut self.ticks);
+        let enabled = u8::from(ENABLED.load(Ordering::Acquire));
+        let joined = u8::from(joined);
+        Some(format!(
+            "ev=voice_diag build={} enabled={enabled} joined={joined} key={} focus_block={} ui_block={} talk={} mic_open={opened} mic_err={mic_errors} capture={captured} tx={} signal={} rx={} queued={} muted={} mixed={mixed} speaker={output} play={play}",
+            crate::update::BUILD, t.key, t.focus_block, t.ui_block, t.talk, t.tx, t.signal, t.rx, t.queued, t.muted))
+    }
+}
+
 struct Audio {
     stop: Arc<AtomicBool>,
     capture: Arc<AtomicBool>,
@@ -102,6 +159,7 @@ impl Mixer {
         t.last = arrived;
         while t.samples.len() > 3*SAMPLES { t.samples.pop_front(); }
         t.samples.extend(frame[1..].iter().map(|&x| expand(x)));
+        MIXED.fetch_add(1, Ordering::Relaxed);
     }
     fn next(&mut self, now: Instant) -> f32 {
         let mut sample = 0.0;
@@ -135,9 +193,15 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
             if !gate.load(Ordering::Acquire) { enc = Encoder::new(); return; }
             for channels in buf.chunks_exact(ch) {
                 let mono = channels.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / ch as f32;
-                if let Some(frame) = enc.push(mono, rate) { let _ = send.try_send((Instant::now(), frame)); }
+                if let Some(frame) = enc.push(mono, rate) {
+                    CAPTURED.fetch_add(1, Ordering::Relaxed);
+                    let _ = send.try_send((Instant::now(), frame));
+                }
             }
-        }, move |_| { status.store(2, Ordering::Release); }, None).ok()
+        }, move |_| {
+            status.store(2, Ordering::Release);
+            MIC_ERRORS.fetch_add(1, Ordering::Relaxed);
+        }, None).ok()
     }
     let stream = match supported.sample_format() {
         SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, send, gate, status),
@@ -163,6 +227,7 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
         let mut current = 0.0;
         device.build_output_stream(config, move |buf: &mut [T], _| {
             let mut mix = shared.try_lock().ok();
+            let mut audible = false;
             let now = Instant::now();
             for channels in buf.chunks_mut(ch) {
                 if phase >= rate {
@@ -170,8 +235,11 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
                     current = mix.as_mut().map_or(0.0, |m| m.next(now));
                 }
                 phase += RATE;
-                channels.fill(T::from_sample(if mix.is_some() { current } else { 0.0 }));
+                let out = if mix.is_some() { current } else { 0.0 };
+                audible |= out.abs() >= 0.001;
+                channels.fill(T::from_sample(out));
             }
+            if audible { AUDIBLE_CALLBACKS.fetch_add(1, Ordering::Relaxed); }
         }, move |_| { status.store(2, Ordering::Release); }, None).ok()
     }
     let stream = match supported.sample_format() {
@@ -208,6 +276,8 @@ impl Audio {
                     attempted = true;
                     gate.store(true, Ordering::Release);
                     stream = mic(send.clone(), gate.clone(), ins.clone());
+                    if stream.is_some() { MIC_OPENED.fetch_add(1, Ordering::Relaxed); }
+                    else { MIC_ERRORS.fetch_add(1, Ordering::Relaxed); }
                     ins.store(if stream.is_some() { 1 } else { 2 }, Ordering::Release);
                 } else if wanted && stream.is_some() {
                     gate.store(true, Ordering::Release);
@@ -265,37 +335,79 @@ pub fn stop() {
 }
 
 pub fn tick(m: &Mod, client: Option<&Client>) {
+    let mut guard = DIAG.lock().unwrap_or_else(|e| e.into_inner());
+    let diagnostic = guard.as_mut();
+    match diagnostic {
+        Some(d) => {
+            let now = Instant::now();
+            let output = voice_tick(m, client, Some(&mut d.ticks));
+            if let Some(line) = d.report(now, client.is_some_and(Client::joined), output) {
+                m.log(&line);
+                if let Some(c) = client.filter(|c| c.joined()) {
+                    c.emit("sixm:stats", vec![line.into()]);
+                }
+            }
+            if now >= d.until { *guard = None; }
+        }
+        None => { drop(guard); voice_tick(m, client, None); }
+    }
+}
+
+fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCounts>) -> u8 {
     let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined()) else {
         if let Some(c) = client { drop(c.take_voice()); }
         stop();
-        return;
+        return 0;
     };
     let now = Instant::now();
-    let want = m.key_down(vk::key('N')) && crate::controller::foreground() && !crate::console::is_open()
+    let key = m.key_down(vk::key('N'));
+    let front = key && crate::controller::foreground();
+    let want = front && !crate::console::is_open()
         && !crate::resources::holding_input() && !crate::menu::is_open() && !crate::nui::captures_game_input();
+    if let Some(d) = counts.as_deref_mut() {
+        d.key += u32::from(key);
+        d.focus_block += u32::from(key && !front);
+        d.ui_block += u32::from(front && !want);
+        d.talk += u32::from(want);
+    }
     let mut lock = AUDIO.lock().unwrap_or_else(|e| e.into_inner());
     if lock.is_none() {
         match Audio::new() {
             Ok(a) => *lock = Some(a),
-            Err(_) => { ENABLED.store(false, Ordering::Release); m.log("SixM voice: no audio worker available"); return; }
+            Err(_) => { ENABLED.store(false, Ordering::Release); m.log("SixM voice: no audio worker available"); return 2; }
         }
     }
-    let Some(a) = lock.as_mut() else { return };
+    let Some(a) = lock.as_mut() else { return 0 };
     if !want { a.capture.store(false, Ordering::Release); }
     if let Ok(mut lease) = a.lease.lock() { *lease = want.then_some(now + HOLD); }
     for (at, frame) in a.heard.try_iter().take(8) {
         if want && now.saturating_duration_since(at) <= HOLD {
+            if let Some(d) = counts.as_deref_mut() {
+                d.tx += 1;
+                d.signal += u32::from(frame[1..].iter().any(|x| x.abs_diff(128) > 10));
+            }
             c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame.to_vec());
         }
     }
     let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
     for frame in c.take_voice() {
-        if !muted.as_ref().is_some_and(|m| m.contains(&frame.0)) { let _ = a.play.try_send(frame); }
+        let is_muted = muted.as_ref().is_some_and(|m| m.contains(&frame.0));
+        let queued = !is_muted && a.play.try_send(frame).is_ok();
+        if let Some(d) = counts.as_deref_mut() {
+            d.rx += 1;
+            d.muted += u32::from(is_muted);
+            d.queued += u32::from(queued);
+        }
     }
+    a.output.load(Ordering::Acquire)
 }
 
 pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, String> {
     match arg {
+        Some("diag") => {
+            *DIAG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Diagnostic::new(Instant::now()));
+            Ok("Voice test runs for 30 seconds. Counts go to the server log, not audio. Close F8, then hold N and speak.".into())
+        }
         Some("on") => {
             ENABLED.store(true, Ordering::Release);
             match save_voice_enabled(&m.data_dir(), true) {
@@ -326,13 +438,31 @@ pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, S
                 "Voice on (nearby). Mic: {}; output: {}. Hold N to talk.",
                 device(a.input.load(Ordering::Acquire)), device(a.output.load(Ordering::Acquire)))))
         }
-        _ => Err("voice [on|off|status|mute <id>|unmute <id>]".into()),
+        _ => Err("voice [on|off|status|diag|mute <id>|unmute <id>]".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostic_reports_window_deltas() {
+        let now = Instant::now();
+        let mut d = Diagnostic::new(now);
+        d.ticks.key = 17;
+        d.ticks.ui_block = 7;
+        d.ticks.talk = 10;
+        d.ticks.tx = 5;
+        assert!(d.report(now, true, 1).is_none());
+        let line = d.report(now + DIAG_INTERVAL, true, 1).unwrap();
+        assert!(line.starts_with("ev=voice_diag "));
+        for expected in ["joined=1", "key=17", "ui_block=7", "talk=10", "tx=5", "speaker=1"] {
+            assert!(line.split_whitespace().any(|field| field == expected), "{line}");
+        }
+        let line = d.report(now + DIAG_INTERVAL * 2, false, 0).unwrap();
+        assert!(line.split_whitespace().any(|field| field == "key=0"));
+    }
+
     #[test]
     fn voice_defaults_on_and_remembers_explicit_opt_out() -> io::Result<()> {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
