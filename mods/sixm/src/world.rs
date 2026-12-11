@@ -169,12 +169,17 @@ pub fn set_engine(m: &Mod, vehicle: Guid, on: bool) {
 }
 
 /// Keeps a copy of someone's car in one piece: what breaks off it is its
-/// owner's game's to say (damage is not shared), and pieces broken off here
-/// only differ from theirs. Parts torn off copies also faulted the game.
+/// owner's game's to say (only body health and broken parts are shared, in
+/// `damage`), and pieces broken off here only differ from theirs. Parts torn off copies also faulted the game.
 pub fn keep_whole(m: &Mod, vehicle: Guid) {
     m.call(n::SET_VEHICLE_CAN_BREAK, &Args::new().guid(vehicle).bool(false));
     m.call(n::SET_VEHICLE_STRONG, &Args::new().guid(vehicle).bool(true));
     m.call(n::SET_VEHICLE_WHEELS_CAN_BREAK, &Args::new().guid(vehicle).bool(false));
+    // Nor does a copy burn or blow up of itself: a helicopter copy that
+    // brushed a tree here burned on while its owner's flew on whole
+    // (2026-12-12). Its owner's wreck still reaches it (damage::follow).
+    m.call(n::SET_DISABLE_VEHICLE_ENGINE_FIRES, &Args::new().guid(vehicle).bool(true));
+    m.call(n::SET_DISABLE_VEHICLE_PETROL_TANK_DAMAGE, &Args::new().guid(vehicle).bool(true));
 }
 
 pub fn set_door(m: &Mod, vehicle: Guid, door: u8, open: bool) {
