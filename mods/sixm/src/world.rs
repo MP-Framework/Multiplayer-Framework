@@ -793,11 +793,19 @@ pub(crate) fn ambient_ped_density(m: &Mod, value: f32) {
     m.call(n::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
 }
 
-pub(crate) fn ambient_traffic_density(m: &Mod, value: f32) {
+fn ambient_traffic_density(m: &Mod, value: f32) {
+    ambient_moving_density(m, value);
+    ambient_parked_density(m, value);
+}
+
+pub(crate) fn ambient_moving_density(m: &Mod, value: f32) {
     let args = Args::new().float(value);
     m.call(n::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
     m.call(n::SET_RANDOM_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
-    m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &args);
+}
+
+pub(crate) fn ambient_parked_density(m: &Mod, value: f32) {
+    m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &Args::new().float(value));
 }
 
 #[path = "ped_task_gate.rs"]

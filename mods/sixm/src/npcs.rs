@@ -125,6 +125,7 @@ struct Npcs {
     taken: u32,
     shared: u32,
     coverage: Option<Coverage>,
+    last_coverage_report: Option<Instant>,
 }
 
 static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
@@ -304,19 +305,43 @@ const SAME_SPOT: f32 = 3.5;
 const COVERAGE_RADIUS: f32 = 55.0;
 const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
 const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
-const COVER_PEDS: usize = 5;
-const COVER_CARS: usize = 4;
-const FALLBACK_DENSITY: f32 = 0.35;
+const COVERAGE_HOLD: Duration = Duration::from_secs(2);
+const LEADER_MAX_DISTANCE: f32 = 85.0;
+const LANES: usize = 3;
+const FOOT: usize = 0;
+const MOVING: usize = 1;
+const PARKED: usize = 2;
 
 struct Coverage {
     sampled: Instant,
     here: Vector3,
-    foot: usize,
-    cars: usize,
+    leader: Option<u32>,
+    since: [Option<Instant>; LANES],
 }
 
-fn density(ready: usize, min: usize) -> Option<f32> {
-    (ready >= min).then_some(FALLBACK_DENSITY)
+fn lane_covered(expected: usize, ready: usize) -> bool {
+    expected >= 2 && ready >= 2 && ready >= expected - expected / 4
+}
+
+impl Coverage {
+    fn usable(&self, now: Instant, here: Vector3, leader: Option<u32>) -> bool {
+        leader.is_some() && self.leader == leader
+            && now.saturating_duration_since(self.sampled) <= COVERAGE_MAX_AGE
+            && self.here.distance(here) < 20.0
+    }
+
+    fn lanes(&self, now: Instant) -> [bool; LANES] {
+        self.since.map(|s| s.is_some_and(|t| now.saturating_duration_since(t) >= COVERAGE_HOLD))
+    }
+
+    fn next(previous: Option<&Self>, now: Instant, here: Vector3, leader: Option<u32>, expected: [usize; LANES], ready: [usize; LANES]) -> Self {
+        let previous = previous.filter(|p| p.usable(now, here, leader));
+        let since = std::array::from_fn(|i| {
+            (leader.is_some() && lane_covered(expected[i], ready[i]))
+                .then(|| previous.and_then(|p| p.since[i]).unwrap_or(now))
+        });
+        Self { sampled: now, here, leader, since }
+    }
 }
 
 type Replica = (u64, Vector3);
@@ -329,19 +354,13 @@ fn near_replica(points: &[Replica], model: u64, at: Vector3, range: f32) -> bool
 struct RealizedPopulation {
     foot: Vec<Replica>,
     cars: Vec<Replica>,
-    drivers: Vec<Replica>,
-}
-
-impl RealizedPopulation {
-    fn traffic_near(&self, here: Vector3) -> usize {
-        self.drivers.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count()
-    }
+    by_id: HashMap<u32, (usize, Vector3)>,
 }
 
 fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation {
     let mut foot = Vec::new();
     let mut cars = Vec::new();
-    let mut drivers = Vec::new();
+    let mut by_id = HashMap::new();
     let mut seen_cars = std::collections::HashSet::new();
     for (id, ped, vehicle) in puppets::bound_npc_guids() {
         let Some(object) = view.objects.get(&id).filter(|o| Some(o.owner) != view.id && o.kind == ObjectKind::Ped) else {continue};
@@ -359,11 +378,11 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation
                 if state.flags & flags::DRIVER != 0
                     && world::seat_occupant(m, car, -1) == Some(Some(ped))
                 {
-                    drivers.push((model, at));
+                    by_id.insert(id, (MOVING, at));
                 }
             }
         } else if let Some(at) = game::coords(m, ped) {
-            foot.push((object.model, at));
+            foot.push((object.model, at)); by_id.insert(id, (FOOT, at));
         }
     }
     for (owner, car, model) in crate::objects::vehicles(view) {
@@ -373,7 +392,44 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation
             cars.push((model, at));
         }
     }
-    RealizedPopulation { foot, cars, drivers }
+    RealizedPopulation { foot, cars, by_id }
+}
+
+/// Count coverage by matching server object IDs in each lane, not by
+/// nearby lookalikes or parked cars masquerading as moving traffic.
+fn leader_coverage(m: &Mod, view: &View, replicas: &RealizedPopulation, leader: u32, here: Vector3, now: Instant) -> ([usize; LANES], [usize; LANES]) {
+    let mut expected = [0; LANES];
+    let mut ready = [0; LANES];
+    let nearby = |p: Vector3| p.distance(here) < COVERAGE_RADIUS;
+    for o in view.objects.values().filter(|o| o.owner == leader) {
+        let state = view.object_states.get(&o.id);
+        let lane = match o.kind {
+            ObjectKind::Ped => {
+                let Some((s, received)) = state else { continue; };
+                if now.saturating_duration_since(*received) > REPLICA_MAX_AGE || s.flags & flags::DEAD != 0 { continue; }
+                if s.flags & flags::IN_VEHICLE == 0 { FOOT }
+                else if s.flags & flags::DRIVER != 0 && s.vehicle != 0 { MOVING }
+                else { continue; }
+            }
+            ObjectKind::Vehicle if o.tag & larp_net::PARKED_TAG != 0 && o.street.is_none() => PARKED,
+            _ => continue,
+        };
+        let [x, y, z] = state.map_or(o.pos, |(s, _)| s.pos);
+        let at = Vector3::new(x, y, z);
+        if !nearby(at) { continue; }
+        expected[lane] += 1;
+        let realized = if lane == PARKED {
+            crate::objects::paint_vehicle(view, o.id).is_some_and(|(g, model)| {
+                model == o.model && world::existence(m, g) == Some(true)
+                    && world::model_of(m, g) == Some(model)
+                    && game::coords(m, g).is_some_and(nearby)
+            })
+        } else {
+            replicas.by_id.get(&o.id).is_some_and(|&(actual, p)| actual == lane && nearby(p))
+        };
+        ready[lane] += usize::from(realized);
+    }
+    (expected, ready)
 }
 
 /// Every tick while connected.
@@ -394,15 +450,20 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         .map(|(id, (s, _))| (*id, s.pos))
         .collect();
     players.push((me, [here.x, here.y, here.z]));
-    if together && clearing() && authority(&players, [here.x, here.y, here.z]) != Some(me) {
-        // Registered remote objects are not necessarily visible here yet.
-        // Keep independent native fallbacks for the foot and traffic lanes.
-        let (foot, cars) = with(|s| s.coverage.as_ref()
-            .filter(|c| now.saturating_duration_since(c.sampled) <= COVERAGE_MAX_AGE && c.here.distance(here) < 20.0)
-            .map_or((0, 0), |c| (c.foot, c.cars)));
-        if let Some(value) = density(foot, COVER_PEDS) { world::ambient_ped_density(m, value); }
-        if let Some(value) = density(cars, COVER_CARS) { world::ambient_traffic_density(m, value); }
-    }
+    let leader = view.population_leader.filter(|id| {
+        clearing() && !crate::story::active(m) && view.world_now().is_some_and(|w| w.ambient)
+            && view.states.get(id).is_some_and(|(s, received)| {
+                let [x, y, z] = s.pos;
+                now.saturating_duration_since(*received) <= REPLICA_MAX_AGE
+                    && here.distance(Vector3::new(x, y, z)) < LEADER_MAX_DISTANCE
+            })
+    });
+    let lanes = with(|s| s.coverage.as_ref()
+        .filter(|c| c.usable(now, here, leader))
+        .map_or([false; LANES], |c| c.lanes(now)));
+    if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
+    if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
+    if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
 
     // Our objects: shares answered, NPCs handed to us, and what went.
     let ours: Vec<(u32, u32)> = view.objects.values().filter(|o| o.kind == ObjectKind::Ped && o.owner == me).map(|o| (o.id, o.tag)).collect();
@@ -516,11 +577,18 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let replicas = if together && clearing() {
         realized_population(m, view, now)
     } else { RealizedPopulation::default() };
-    with(|s| s.coverage = Some(Coverage {
-        sampled: now, here,
-        foot: replicas.foot.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
-        cars: replicas.traffic_near(here),
-    }));
+    let (expected, ready) = leader.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
+    let next = with(|s| Coverage::next(s.coverage.as_ref(), now, here, leader, expected, ready));
+    let new_lanes = next.lanes(now);
+    if new_lanes != lanes || (leader.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
+        with(|s| s.last_coverage_report = Some(now));
+        let status = format!("ev=population_coverage foot={}/{} moving={}/{} parked={}/{} suppress={:03b}",
+            ready[FOOT], expected[FOOT], ready[MOVING], expected[MOVING], ready[PARKED], expected[PARKED],
+            u8::from(new_lanes[FOOT]) | (u8::from(new_lanes[MOVING]) << 1) | (u8::from(new_lanes[PARKED]) << 2));
+        m.log(&status);
+        if crate::crash::enabled() { client.emit("sixm:stats", vec![status.into()]); }
+    }
+    with(|s| s.coverage = Some(next));
     crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others, &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT));
     if !together {
         return;
@@ -733,20 +801,24 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_native_population_until_replicas_are_ready() {
-        assert_eq!(density(0, COVER_PEDS), None);
-        assert_eq!(density(COVER_PEDS - 1, COVER_PEDS), None);
-        assert_eq!(density(COVER_PEDS, COVER_PEDS), Some(FALLBACK_DENSITY));
-        assert!(FALLBACK_DENSITY > 0.0 && FALLBACK_DENSITY < 1.0);
-    }
-
-    #[test]
-    fn parked_cars_do_not_authorize_suppressing_moving_traffic() {
+    fn suppression_requires_sustained_leader_coverage_in_each_lane() {
+        let now = Instant::now();
         let here = Vector3::new(0.0, 0.0, 0.0);
-        let mut replicas = RealizedPopulation { cars: vec![(11, here); COVER_CARS], ..Default::default() };
-        assert_eq!(density(replicas.traffic_near(here), COVER_CARS), None);
-        replicas.drivers = vec![(11, here); COVER_CARS];
-        assert_eq!(density(replicas.traffic_near(here), COVER_CARS), Some(FALLBACK_DENSITY));
+        let mut gate = Coverage::next(None, now, here, Some(1), [4, 4, 3], [3, 0, 2]);
+        assert_eq!(gate.lanes(now), [false; LANES]);
+        for seconds in 1..=2 {
+            let t = now + Duration::from_secs(seconds);
+            gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 2]);
+        }
+        assert_eq!(gate.lanes(gate.sampled), [true, false, false]);
+        let t = gate.sampled + Duration::from_millis(100);
+        assert!(!gate.usable(t, here, Some(2)));
+        assert!(!gate.usable(t, Vector3::new(21.0, 0.0, 0.0), Some(1)));
+        assert!(!gate.usable(t + COVERAGE_MAX_AGE, here, Some(1)));
+        let lost = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [2, 0, 3]);
+        assert_eq!(lost.lanes(t), [false; LANES]);
+        assert!(!lane_covered(0, 0));
+        assert!(!lane_covered(1, 1));
     }
 
     #[test]
