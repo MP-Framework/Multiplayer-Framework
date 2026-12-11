@@ -652,7 +652,7 @@ impl Copied {
 /// Pushes a copy of someone's vehicle along its owner's states the way a
 /// puppet's is pushed: played back on the owner's clock and carried on over
 /// the network's delay (`rtt` to the owner). What it did, in words.
-pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, kept: &mut Copied) -> Option<&'static str> {
+pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerState, Instant)>, rtt: Option<Duration>, ambient: bool, kept: &mut Copied) -> Option<&'static str> {
     let now = Instant::now();
     let history = one_sender(history);
     let trim = steady(&mut kept.0.clock, &history, now);
@@ -662,7 +662,7 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
     let close_timing = rtt.is_some_and(|r| r <= Duration::from_millis(120))
         && history.len() >= 3
         && history.back().is_some_and(|(_, rx)| now.saturating_duration_since(*rx) <= Duration::from_millis(125));
-    steer_vehicle(m, &mut kept.0, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now), close_timing, "shared", id);
+    steer_vehicle(m, &mut kept.0, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now), close_timing, if ambient { "ambient_shared" } else { "shared" }, id);
     Some(kept.0.doing)
 }
 
@@ -2547,12 +2547,12 @@ fn npc_wake_due(fresh: bool, grounded: bool, gap: f32, speed: f32, local_speed: 
         && still >= Duration::from_millis(450) && cooldown
 }
 
-fn npc_is_only_driver(m: &Mod, car: Guid, driver: Guid) -> bool {
+fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
     use larp_mod_api::{Args, natives as n};
     let args = Args::new().guid(car);
     let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).map(|r| r.int());
     count.is_some_and(|n| (0..=15).contains(&n)
-        && world::seat_occupant(m, car, -1) == Some(Some(driver))
+        && world::seat_occupant(m, car, -1) == Some(driver)
         && (0..n).all(|i| world::seat_occupant(m, car, i) == Some(None)))
 }
 
@@ -2787,7 +2787,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let grounded = (target.z - at.z).abs() < 2.0 && s.velocity[2].abs() < climb;
     let precise = close_timing && local_rider && grounded && s.speed >= 1.0 && measured.is_some()
         && game::player_ped(m).and_then(|ped| world::seat_of(m, ped, veh)).is_some_and(|seat| seat >= 0);
-    if local_rider && fresh_owner && source == "shared" {
+    if local_rider && fresh_owner && matches!(source, "shared" | "ambient_shared") {
         p.cabin_track = Some((veh, now, error, precise));
     }
     let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
@@ -2874,7 +2874,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             latch=cabin_latches(get(n::_IS_ENTITY_FROZEN),get(n::IS_ENTITY_STATIC),get(n::_IS_VEHICLE_BROUGHT_TO_HALT));
             let braking=crate::drive::unpack(s).map(|(_,b)|b);
             let seat=game::player_ped(m).and_then(|me|world::seat_of(m,me,veh));
-            if cabin_release_allowed(source=="shared" && car_id!=0,seat,retired(veh)||crate::tp::busy(),braking) && world::screen_faded_in(m) {
+            if cabin_release_allowed(matches!(source, "shared" | "ambient_shared") && car_id!=0,seat,retired(veh)||crate::tp::busy(),braking) && world::screen_faded_in(m) {
                 // The velocity native alone cannot transition a frozen/static/halted body.
                 // Restore only the state actually read as set; never detach or move the cabin.
                 if latch.1&1!=0 && m.call(n::FREEZE_ENTITY_POSITION,&Args::new().guid(veh).bool(false)).is_some(){released|=1;}
@@ -2891,7 +2891,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         m.log(&format!("cabin-motion: gap={error:.1} dz={:.1} actual={:.1},{:.1},{:.1} command={:.1},{:.1},{:.1} owner={:.1} wake={woke}", target.z-at.z, moving.x, moving.y, moving.z, v.x,v.y,v.z,s.speed));
     }
     let npc_copy = source == "npc_copy";
-    if npc_copy && !protect
+    let ambient = npc_copy || source == "ambient_shared";
+    let mut ambient_latches = None;
+    if ambient && !protect
         && npc_wake_due(fresh_owner, grounded, error, s.speed, measured.map(|v| v.x.hypot(v.y)),
             still_for, p.ambient_wake_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(3)))
     {
@@ -2899,18 +2901,29 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.ambient_wake_at = Some(now);
         let args = Args::new().guid(veh);
         if !retired(veh) && !crate::tp::busy() && world::model_of(m, veh) == Some(s.vehicle)
-            && driver.is_some_and(|d| npc_is_only_driver(m, veh, d))
+            && (!npc_copy || driver.is_some())
+            && replica_seats_match(m, veh, driver)
             && m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
-            && m.call(n::ACTIVATE_PHYSICS, &args).is_some()
         {
-            crate::stats::event(format!("ev=npc_car_wake gap_m={error:.1} owner_mps={:.1}", s.speed));
+            // ACTIVATE_PHYSICS doesn't clear a frozen/static/halt latch. Only
+            // repair one we can read as set on this verified ambient replica.
+            let get = |native| m.call(native, &args).map(|r| r.bool());
+            let (known, active) = cabin_latches(get(n::_IS_ENTITY_FROZEN), get(n::IS_ENTITY_STATIC),
+                get(n::_IS_VEHICLE_BROUGHT_TO_HALT));
+            let mut released = 0u8;
+            if active & 1 != 0 && m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(veh).bool(false)).is_some() { released |= 1; }
+            if active & 2 != 0 && m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(veh).bool(true)).is_some() { released |= 2; }
+            if active & 4 != 0 && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking)
+                && m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args).is_some() { released |= 4; }
+            let woke = m.call(n::ACTIVATE_PHYSICS, &args).is_some();
+            ambient_latches = Some((known, active, released, woke));
         }
     }
     let write_velocity = !parked && (!protect || reliable_velocity.is_some());
     // Heading writes can zero velocity within the same frame. NPC copies use
     // the same one-write ordering already used for local passengers, without
     // changing player-driven shared vehicles or any passenger correction.
-    let write_last = velocity_after_rotation(local_rider, npc_copy, protect);
+    let write_last = velocity_after_rotation(local_rider, ambient, protect);
     let mut dispatched = !write_last && write_velocity && world::set_velocity(m, veh, v);
     let mut yaw_delta = None;
     // Heading eased by elapsed time. Pitch and roll are left to the
@@ -2951,6 +2964,11 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let probe_velocity = || world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y));
     let before_write = if cabin_report.is_some() && yaw_delta.is_some() && write_velocity { probe_velocity() } else { -1.0 };
     if write_last && write_velocity { dispatched = world::set_velocity(m, veh, v); }
+    if let Some((known, active, released, woke)) = ambient_latches {
+        let after = if dispatched { probe_velocity() } else { -1.0 };
+        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1}",
+            s.speed, v.x.hypot(v.y), u8::from(woke)));
+    }
     if let Some((woke, known, latch, released)) = cabin_report {
         let angle = yaw_delta.unwrap_or(0.0);
         let applied = if dispatched { probe_velocity() } else { -1.0 };

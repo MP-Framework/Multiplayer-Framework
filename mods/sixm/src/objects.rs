@@ -35,6 +35,24 @@ fn new_parked_replicas_require_a_known_near_position() {
     assert!(!parked_spawn_near(None));
 }
 
+// Slow polling is only for an actually settled copy, not a stopped owner
+// whose replica still needs to catch up. Failed reads keep normal playback.
+fn parked_copy_settled(speed: f32, local_gap: Option<f32>, local_speed: Option<f32>) -> bool {
+    (0.0..0.3).contains(&speed)
+        && local_gap.is_some_and(|d| (0.0..=0.35).contains(&d))
+        && local_speed.is_some_and(|v| (0.0..0.3).contains(&v))
+}
+
+#[test]
+fn parked_copy_only_slows_when_both_ends_are_stopped_at_the_same_place() {
+    assert!(parked_copy_settled(0.0, Some(0.15), Some(0.1)));
+    assert!(!parked_copy_settled(0.0, Some(160.0), Some(0.1)));
+    assert!(!parked_copy_settled(0.0, Some(0.15), Some(3.0)));
+    assert!(!parked_copy_settled(5.0, Some(0.15), Some(0.1)));
+    assert!(!parked_copy_settled(0.0, None, Some(0.1)));
+    assert!(!parked_copy_settled(0.0, Some(0.15), None));
+}
+
 // A tight center test avoids blocking normal adjacent parking spaces.
 fn spawn_overlap(a: Vector3, b: Vector3) -> bool {
     (a.x - b.x).hypot(a.y - b.y) <= 1.8 && (a.z - b.z).abs() <= 1.5
@@ -441,9 +459,13 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     l.asked_take = Some(Instant::now());
                 }
             } else if let Some(s) = state {
-                if !l.parked || s.speed >= 0.3 || l.steered.is_none_or(|t| t.elapsed() >= Duration::from_millis(500)) {
+                let slow_window = l.parked && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                let settled = slow_window && s.speed < 0.3 && parked_copy_settled(
+                    s.speed, game::coords(m, veh).map(|c| c.distance(at)),
+                    world::velocity_read(m, veh).map(|v| v.x.hypot(v.y).hypot(v.z)));
+                if !settled {
                     let rtt = view.player_rtt.get(&net.owner).copied();
-                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, *id, h, rtt, &mut l.copied)) {
+                    if let Some(doing) = view.object_history.get(id).and_then(|h| puppets::steer_copy(m, veh, *id, h, rtt, l.parked, &mut l.copied)) {
                         l.doing = doing;
                         l.steered = Some(Instant::now());
                     }
