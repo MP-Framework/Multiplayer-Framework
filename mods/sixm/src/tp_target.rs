@@ -45,11 +45,18 @@ pub(super) fn resolve<'a>(
     Ok(first.0)
 }
 
-pub(super) fn destination(pos: [f32; 3], age: Duration) -> Result<[f32; 3], String> {
+/// How far beside a player (m) we arrive: on foot, by a car, or clear of an
+/// aircraft. 2 m from a helicopter's pilot was inside its turning rotor,
+/// which killed the arrival at once (2026-12-12).
+pub(super) const ON_FOOT: f32 = 2.0;
+pub(super) const BY_CAR: f32 = 4.0;
+pub(super) const BY_AIRCRAFT: f32 = 14.0;
+
+pub(super) fn destination(pos: [f32; 3], age: Duration, clearance: f32) -> Result<[f32; 3], String> {
     if age > Duration::from_secs(3) {
         return Err("Their position is stale. Wait for a fresh update or meet closer.".into());
     }
-    let offset = [pos[0] + 2.0, pos[1], pos[2] + 0.5];
+    let offset = [pos[0] + clearance, pos[1], pos[2] + 0.5];
     if !pos
         .iter()
         .chain(offset.iter())
@@ -104,13 +111,14 @@ mod tests {
     }
     #[test]
     fn stale_invalid_or_out_of_bounds_position_refused() {
-        assert!(destination([0.; 3], Duration::from_secs(4)).is_err());
+        assert!(destination([0.; 3], Duration::from_secs(4), ON_FOOT).is_err());
         for z in [f32::NAN, f32::INFINITY, 100_001.0] {
-            assert!(destination([0., 0., z], Duration::ZERO).is_err());
+            assert!(destination([0., 0., z], Duration::ZERO, ON_FOOT).is_err());
         }
-        assert!(destination([99_999., 0., 0.], Duration::ZERO).is_err());
+        assert!(destination([99_999., 0., 0.], Duration::ZERO, ON_FOOT).is_err());
+        assert_eq!(destination([0.; 3], Duration::ZERO, BY_AIRCRAFT).unwrap()[0], BY_AIRCRAFT);
         assert_eq!(
-            destination([0.; 3], Duration::from_secs(3)).unwrap(),
+            destination([0.; 3], Duration::from_secs(3), ON_FOOT).unwrap(),
             [2., 0., 0.5]
         );
     }

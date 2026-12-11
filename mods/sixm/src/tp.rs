@@ -78,7 +78,15 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Player is visible, but no position has arrived yet.")?;
     if busy() { return Err("still teleporting".into()); }
-    let [x,y,z]=target::destination(s.pos,received.elapsed())?;
+    // Clear of what they are in: a helicopter's rotor reaches past 2 m.
+    let clearance = if s.flags & larp_net::flags::IN_VEHICLE == 0 {
+        target::ON_FOOT
+    } else if crate::flight::flies(m, s.vehicle) {
+        target::BY_AIRCRAFT
+    } else {
+        target::BY_CAR
+    };
+    let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
     let to=Vector3::new(x,y,z);
     start(m, to, &format!("#{}", player.id))?;
     Ok(format!("teleporting to {} (#{})", player.name, player.id))
