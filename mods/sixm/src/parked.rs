@@ -71,11 +71,15 @@ pub fn note_used(m: &Mod, player: Guid) {
 /// A stationary car of the game's own with every seat confirmed empty,
 /// that nothing of ours claims. An unreadable native is not proof.
 /// Cars a save put there count too: another player's save differs.
+pub(crate) fn protected_car(g: Guid) -> bool {
+    with(|s| s.used.contains(&g.to_string()) || s.pending.values().any(|(p, ..)| *p == g))
+}
+
 fn empty_car(m: &Mod, g: Guid) -> bool {
     !objects::is_object(g)
         && !puppets::is_puppet(g)
         && !crate::is_ours(g)
-        && !with(|s| s.used.contains(&g.to_string()) || s.pending.values().any(|(p, ..)| *p == g))
+        && !protected_car(g)
         && world::exists(m, g)
         // A clone on its way or a mission vehicle is not ours to take.
         && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| !r.bool())
@@ -104,7 +108,7 @@ fn parked_and_empty(
 /// From the population's tick. `together`: someone is near enough to share
 /// with; `ours_at`: whether a spot is in our charge; `seen`: whether another
 /// player is near enough to see it.
-pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn Fn(Vector3) -> bool, seen: &dyn Fn(Vector3) -> bool, covered: &dyn Fn(u64, Vector3) -> bool) {
+pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn Fn(Vector3) -> bool, seen: &dyn Fn(Vector3) -> bool, covered: &dyn Fn(u64, Vector3) -> bool, shared_vehicle_spot: &dyn Fn(Vector3) -> bool) {
     with(|s| s.pending.retain(|_, (_, at, ..)| at.elapsed() < PENDING_WAIT));
     let mine: Vec<(u32, [f32; 3])> = view
         .objects
@@ -138,8 +142,11 @@ pub fn scan(m: &Mod, client: &Client, view: &View, together: bool, ours_at: &dyn
         }
         let Some(model) = world::model_of(m, g) else { continue };
         let duplicate = covered(model, c);
-        if !ours_at(c) || duplicate {
-            if duplicate && cleared < CLEAR_MOST && crate::npcs::clearing() {
+        let strict_follower = shared_vehicle_spot(c);
+        if strict_follower || !ours_at(c) {
+            // No model substitution. This path handles only fully verified
+            // empty, non-mission cars with no local use or replication claim.
+            if (duplicate || strict_follower) && cleared < CLEAR_MOST && crate::npcs::clearing() {
                 crate::npcs::delete_car(m, g);
                 cleared += 1;
             }

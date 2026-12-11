@@ -306,7 +306,6 @@ const COVERAGE_RADIUS: f32 = 55.0;
 const COVERAGE_MAX_AGE: Duration = Duration::from_secs(1);
 const REPLICA_MAX_AGE: Duration = Duration::from_secs(2);
 const COVERAGE_HOLD: Duration = Duration::from_secs(2);
-const MOVING_DIP_GRACE: Duration = Duration::from_secs(2);
 const LEADER_MAX_DISTANCE: f32 = 85.0;
 const LANES: usize = 3;
 const FOOT: usize = 0;
@@ -318,7 +317,7 @@ struct Coverage {
     here: Vector3,
     leader: Option<u32>,
     since: [Option<Instant>; LANES],
-    moving_quorum: Option<Instant>,
+    leader_since: Option<Instant>,
 }
 
 fn lane_covered(expected: usize, ready: usize) -> bool {
@@ -338,23 +337,12 @@ impl Coverage {
 
     fn next(previous: Option<&Self>, now: Instant, here: Vector3, leader: Option<u32>, expected: [usize; LANES], ready: [usize; LANES]) -> Self {
         let previous = previous.filter(|p| p.usable(now, here, leader));
-        let mut since = std::array::from_fn(|i| {
-            (leader.is_some() && lane_covered(expected[i], ready[i]))
-                .then(|| previous.and_then(|p| p.since[i]).unwrap_or(now))
-        });
-        let moving_quorum = if since[MOVING].is_some() { Some(now) }
-            else { previous.and_then(|p| p.moving_quorum) };
-        // New cars crossing the interest boundary can briefly lower coverage.
-        // Keep an already-active gate through a short dip only while a majority
-        // of the moving population is still physically present. No leader,
-        // expired observations or sustained loss must restore local traffic.
-        if since[MOVING].is_none() && ready[MOVING] >= 2 && ready[MOVING] > expected[MOVING] / 2
-            && moving_quorum.is_some_and(|t| now.saturating_duration_since(t) <= MOVING_DIP_GRACE)
-        {
-            since[MOVING] = previous.and_then(|p| p.since[MOVING])
-                .filter(|t| now.saturating_duration_since(*t) >= COVERAGE_HOLD);
-        }
-        Self { sampled: now, here, leader, since, moving_quorum }
+        // Deliberately allow an empty authoritative road. Letting coverage
+        // decide whether native traffic comes back makes two worlds again.
+        let leader_since = leader.map(|_| previous.and_then(|p| p.leader_since).unwrap_or(now));
+        let foot = (leader.is_some() && lane_covered(expected[FOOT], ready[FOOT]))
+            .then(|| previous.and_then(|p| p.since[FOOT]).unwrap_or(now));
+        Self { sampled: now, here, leader, since: [foot, leader_since, leader_since], leader_since }
     }
 }
 
@@ -407,6 +395,11 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation
         }
     }
     RealizedPopulation { foot, cars, by_id }
+}
+
+fn in_authoritative_vehicle_scope(here: Vector3, leader: Vector3, at: Vector3) -> bool {
+    here.distance(at) < COVERAGE_RADIUS && leader.distance(at) < 90.0
+        && (here.z - at.z).abs() < 6.0
 }
 
 fn parked_at_authoritative_spot(here: Vector3, expected: Vector3, actual: Vector3) -> bool {
@@ -609,7 +602,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if crate::crash::enabled() { client.emit("sixm:stats", vec![status.into()]); }
     }
     with(|s| s.coverage = Some(next));
-    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others, &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT));
+    let vehicle_leader_at = leader.and_then(|id| view.states.get(&id)).map(|(s, _)| {
+        let [x, y, z] = s.pos;
+        Vector3::new(x, y, z)
+    });
+    // Clear only inside the actual overlap, not on a separate road or deck.
+    let shared_vehicle_spot = |at| new_lanes[MOVING]
+        && vehicle_leader_at.is_some_and(|p| in_authoritative_vehicle_scope(here, p, at));
+    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others,
+        &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT), &shared_vehicle_spot);
     if !together {
         return;
     }
@@ -659,10 +660,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             continue;
         }
         let duplicate = world::model_of(m, car).is_some_and(|model| near_replica(&replicas.cars, model, c, SAME_SPOT));
-        if !ours_at(c) || duplicate {
-            // Do not clear a native traffic group with unresolved seats or
-            // passengers: our moving replica currently represents its driver only.
-            if duplicate && clearing() && cleared < CLEAR_CARS_MOST
+        let strict_follower = shared_vehicle_spot(c);
+        if strict_follower || !ours_at(c) {
+            // Do not clear a native traffic group with unresolved seats,
+            // passengers, or a vehicle that the local player has used.
+            let verified_native = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(driver))
+                .is_some_and(|r| matches!(r.int(), 4 | 6))
+                && m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).is_some_and(|r| !r.bool())
+                && !crate::parked::protected_car(car);
+            if (duplicate || strict_follower) && verified_native && clearing() && cleared < CLEAR_CARS_MOST
                 && traffic_group_is_driver_only(
                     driver,
                     m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int()),
@@ -821,46 +827,36 @@ mod tests {
     }
 
     #[test]
-    fn suppression_requires_sustained_leader_coverage_in_each_lane() {
+    fn stable_leader_suppresses_local_cars_without_waiting_for_replica_quorum() {
         let now = Instant::now();
         let here = Vector3::new(0.0, 0.0, 0.0);
-        let mut gate = Coverage::next(None, now, here, Some(1), [4, 4, 3], [3, 0, 2]);
+        let gate = Coverage::next(None, now, here, Some(1), [4, 4, 3], [3, 0, 0]);
         assert_eq!(gate.lanes(now), [false; LANES]);
-        for seconds in 1..=2 {
-            let t = now + Duration::from_secs(seconds);
-            gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 2]);
+        let t = now + Duration::from_secs(1);
+        let gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 0]);
+        let t = now + Duration::from_secs(2);
+        let gate = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [3, 0, 0]);
+        assert_eq!(gate.lanes(t), [true, true, true]);
+        let t = t + Duration::from_millis(200);
+        let empty = Coverage::next(Some(&gate), t, here, Some(1), [0; LANES], [0; LANES]);
+        assert_eq!(empty.lanes(t), [false, true, true]);
+        for leader in [None, Some(2)] {
+            assert_eq!(Coverage::next(Some(&gate), t, here, leader, [0; LANES], [0; LANES]).lanes(t), [false; LANES]);
         }
-        assert_eq!(gate.lanes(gate.sampled), [true, false, false]);
-        let t = gate.sampled + Duration::from_millis(100);
-        assert!(!gate.usable(t, here, Some(2)));
-        assert!(!gate.usable(t, Vector3::new(21.0, 0.0, 0.0), Some(1)));
+        assert!(!gate.usable(t, Vector3::new(21., 0., 0.), Some(1)));
         assert!(!gate.usable(t + COVERAGE_MAX_AGE, here, Some(1)));
-        let lost = Coverage::next(Some(&gate), t, here, Some(1), [4, 4, 3], [2, 0, 3]);
-        assert_eq!(lost.lanes(t), [false; LANES]);
-        assert!(!lane_covered(0, 0));
-        assert!(!lane_covered(1, 1));
     }
 
     #[test]
-    fn moving_coverage_bridges_short_dips_without_hiding_a_missing_population() {
-        let t = Instant::now();
+    fn only_the_shared_road_is_eligible_for_vehicle_cleanup() {
         let here = Vector3::new(0., 0., 0.);
-        let healthy = |previous: Option<&Coverage>, at: Instant| Coverage::next(previous, at, here, Some(1), [0, 11, 0], [0, 9, 0]);
-        let coverage = healthy(None, t);
-        let coverage = healthy(Some(&coverage), t + Duration::from_secs(1));
-        let coverage = healthy(Some(&coverage), t + Duration::from_secs(2));
-        assert!(coverage.lanes(coverage.sampled)[MOVING]);
-        let brief = coverage.sampled + Duration::from_millis(500);
-        let dip = Coverage::next(Some(&coverage), brief, here, Some(1), [0, 11, 0], [0, 6, 0]);
-        assert!(dip.lanes(brief)[MOVING]);
-        let gone = Coverage::next(Some(&coverage), brief, here, Some(1), [0, 11, 0], [0, 5, 0]);
-        assert!(!gone.lanes(brief)[MOVING]);
-        let next = Coverage::next(Some(&dip), brief + Duration::from_secs(1), here, Some(1), [0, 11, 0], [0, 6, 0]);
-        let expired = Coverage::next(Some(&next), brief + Duration::from_secs(2), here, Some(1), [0, 11, 0], [0, 6, 0]);
-        assert!(!expired.lanes(expired.sampled)[MOVING]);
-        let changed = Coverage::next(Some(&coverage), brief, here, Some(2), [0, 11, 0], [0, 6, 0]);
-        assert!(!changed.lanes(brief)[MOVING]);
+        let leader = Vector3::new(10., 0., 0.);
+        assert!(in_authoritative_vehicle_scope(here, leader, Vector3::new(12., 0., 0.)));
+        assert!(!in_authoritative_vehicle_scope(here, leader, Vector3::new(56., 0., 0.)));
+        assert!(!in_authoritative_vehicle_scope(here, leader, Vector3::new(12., 0., 6.)));
+        assert!(!in_authoritative_vehicle_scope(here, Vector3::new(85., 0., 0.), Vector3::new(-20., 0., 0.)));
     }
+
     #[test]
     fn parked_coverage_requires_nearby_proven_position() {
         let here = Vector3::new(0.0, 0.0, 0.0);
