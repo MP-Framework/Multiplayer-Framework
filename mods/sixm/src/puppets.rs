@@ -1553,6 +1553,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     }
     let now = Instant::now();
     let here = game::player_ped(m).and_then(|g| game::coords(m, g));
+    let motion = crate::arrival::observer(here, now);
     let mut candidates = Vec::new();
     // Bound the extra streaming ring without taking slots from close traffic.
     const OUTER_TRAFFIC_SLOTS: usize = 8;
@@ -1572,10 +1573,22 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             let Some(rank) = ambient_replica_rank(continuing, distance, latest.vehicle != 0, now.saturating_duration_since(*received)) else { continue; };
             let outer = latest.vehicle != 0 && distance.is_some_and(|d| d > INNER_TRAFFIC_RING);
             if outer && continuing { outer_live += 1; }
-            candidates.push((rank, outer && !continuing, id, object, history));
+            let car_waiting = latest.vehicle != 0 && p.by_object.get(id).is_some_and(|p|
+                matches!(p.ped, Slot::Have { .. }) && matches!(p.vehicle, Slot::None));
+            let car_bound = p.by_object.get(id).is_some_and(|p| p.vehicle.guid().is_some());
+            // Retain submitted proofs and live work before *all* new work. Only
+            // reorder admissions, including a bound driver still waiting for a car.
+            let class = if !continuing { 2u8 } else if car_waiting { 1 } else { 0 };
+            let rank = if class == 0 { rank } else {
+                distance.zip(here).map_or(f32::INFINITY, |(d, at)| {
+                    if now.saturating_duration_since(*received) > Duration::from_millis(700) { d }
+                    else { crate::arrival::score(at, motion, latest.pos, latest.velocity, d) }
+                })
+            };
+            candidates.push((class, rank, outer && !continuing, id, object, history, car_bound));
         }
     }
-    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(b.2)));
+    candidates.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then(a.3.cmp(b.3)));
     // Warm the model before waiting for the driver replica to materialize.
     // Limit this to two distinct, nearby models per window, and never create
     // a vehicle until drive_slot can prove identity and a clear spawn site.
@@ -1588,23 +1601,22 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         } else { false }
     } else { false };
     if warm && let Some(here) = here {
-        let mut upcoming: Vec<_> = candidates.iter().filter_map(|(_, _, _, _, history)| {
+        let mut upcoming: Vec<_> = candidates.iter().filter_map(|(_, _, _, _, _, history, bound)| {
+            if *bound { return None; }
             let (s, received) = history.back()?;
             let distance = here.distance(v3(s.pos));
-            traffic_warm_model(s, distance, now.saturating_duration_since(*received)).map(|model| (distance, model))
+            traffic_warm_model(s, distance, now.saturating_duration_since(*received))
+                .map(|model| (crate::arrival::score(here, motion, s.pos, s.velocity, distance), model))
         }).collect();
         upcoming.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut previous = [0; 2];
-        let mut warmed = 0;
-        for (_, model) in upcoming {
-            if previous.contains(&model) { continue; }
-            previous[warmed] = model;
+        static RECENT: Mutex<crate::arrival::WarmHistory> = Mutex::new(crate::arrival::WarmHistory::new());
+        let models = RECENT.lock().unwrap_or_else(|e| e.into_inner())
+            .choose(now, upcoming.into_iter().map(|(_, model)| model));
+        for model in models.into_iter().flatten() {
             if world::model_valid(m, model) { let _ = world::load_model(m, model); }
-            warmed += 1;
-            if warmed == previous.len() { break; }
         }
     }
-    for (_, outer_new, id, o, history) in candidates {
+    for (_, _, outer_new, id, o, history, _) in candidates {
         if outer_new {
             if outer_live >= OUTER_TRAFFIC_SLOTS { continue; }
             outer_live += 1;

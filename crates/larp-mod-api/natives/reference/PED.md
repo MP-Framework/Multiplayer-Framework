@@ -664,7 +664,7 @@
 | AFD758C5B0C02604 |  | slots `q q i` -> `-` |  | title+0x4bd87b0 |
 | 762C1D88D60CAC6E |  | slots `q q i` -> `-` |  | title+0x4bd8830 |
 | 29C0E72B968EA831 | APPLY_DAMAGE_TO_PED | void APPLY_DAMAGE_TO_PED(Ped ped, int amount, int p2, Entity source, bool p4, int p5) | ours | title+0x4BD88B0. Takes amount off health exactly (20 took 20 off the player's 170); the source entity is credited (HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY sees it). |
-| 20E10293D13ADD21 |  | slots `f` -> `-` |  | title+0x4bd8960 |
+| 20E10293D13ADD21 | _SET_PED_DENSITY_MULTIPLIER_THIS_FRAME | void _SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(float density) | untested | title+0x4BD8960 -> 0x3B6D4F0. The main ambient ped density this frame (title+0x6DD5880, reset to 1 every frame); the wandering and scenario setters write its neighbours. |
 | D557018F55A58131 | SET_PED_DESIRED_HEADING | void SET_PED_DESIRED_HEADING(Ped p0, float p1) | db | title+0x4bd89b0 |
 | 13334B63760A1852 | _SET_PED_DESIRED_LOCO_MOTION_TYPE | void _SET_PED_DESIRED_LOCO_MOTION_TYPE(Ped p0, int p1) | db | title+0x4bd8a40 |
 | 3AF3ADE13DC2D490 |  | slots `q q i` -> `-` |  | title+0x4bd8ac0 |

@@ -180,6 +180,32 @@ fn no_observer(at: Vector3, positions: impl Iterator<Item = ([f32; 3], Duration)
     !positions.into_iter().any(|(p, age)| age <= OBSERVER_GRACE && (p[0] - at.x).hypot(p[1] - at.y) < SEEN)
 }
 
+/// The ambient caps last written: (people held, traffic held). `None` after a
+/// load, so the first tick writes the state whatever an earlier copy of the
+/// mod left.
+static HELD: Mutex<Option<(bool, bool)>> = Mutex::new(None);
+
+/// Keeps the game from making its own people or traffic where another
+/// player's world is shown instead ([`world::ambient_caps`]), and gives them
+/// back the moment it is not. The per-frame densities stay as well: they
+/// cover the frame the cap changes in.
+fn hold_population(m: &Mod, people: bool, traffic: bool) {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if *held == Some((people, traffic)) { return; }
+    *held = Some((people, traffic));
+    world::ambient_caps(m, if traffic { 0.0 } else { 1.0 }, if people { 0.0 } else { 1.0 });
+    m.log(&format!("npcs: the game's own people {}, traffic {}",
+        if people { "held" } else { "on" }, if traffic { "held" } else { "on" }));
+}
+
+/// Gives the game its own population back (disconnected or unloading).
+pub fn release_population(m: &Mod) {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_some_and(|h| h == (false, false)) { return; }
+    *held = Some((false, false));
+    world::ambient_caps(m, 1.0, 1.0);
+}
+
 /// Forgets every share (disconnected). The people stay: they are the game's.
 pub fn clear() {
     with(|s| *s = Npcs::default());
@@ -518,6 +544,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
+    hold_population(m, lanes[FOOT], lanes[MOVING] || lanes[PARKED]);
 
     // Our objects: shares answered, NPCs handed to us, and what went.
     let ours: Vec<(u32, u32)> = view.objects.values().filter(|o| o.kind == ObjectKind::Ped && o.owner == me).map(|o| (o.id, o.tag)).collect();

@@ -4994,6 +4994,12 @@ pub mod ped {
     pub fn create_ped_2(m: &Mod, model: u64, pos: Vector3, heading: f32, p3: bool, p4: bool, p5: u64, p6: Vector3, p7: bool, p8: Vector3, p9: i32) -> Option<u64> {
         m.call(crate::natives::ped::_CREATE_PED_2, &Args::new().u64(model).vector(pos).float(heading).bool(p3).bool(p4).u64(p5).vector(p6).bool(p7).vector(p8).int(p9)).map(|r| r.0[0])
     }
+    /// `void _SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(float density)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_ped_density_multiplier_this_frame(m: &Mod, density: f32) -> Option<()> {
+        m.call(crate::natives::ped::_SET_PED_DENSITY_MULTIPLIER_THIS_FRAME, &Args::new().float(density)).map(|_| ())
+    }
 }
 
 /// The `PERSCHAR` namespace.
@@ -5344,6 +5350,10 @@ pub mod player {
     /// `void _SPECIAL_ABILITY_SET_DISABLED(Entity p0, int p1, int p2)`
     pub fn special_ability_set_disabled(m: &Mod, p0: Guid, p1: i32, p2: i32) -> Option<()> {
         m.call(crate::natives::player::_SPECIAL_ABILITY_SET_DISABLED, &Args::new().guid(p0).int(p1).int(p2)).map(|_| ())
+    }
+    /// `void _SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER(float cap)`
+    pub fn set_max_ambient_ped_density_multiplier(m: &Mod, cap: f32) -> Option<()> {
+        m.call(crate::natives::player::_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER, &Args::new().float(cap)).map(|_| ())
     }
 }
 
@@ -7289,6 +7299,10 @@ pub mod vehicle {
     /// `void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed)`
     pub fn set_heli_blades_speed(m: &Mod, vehicle: Guid, speed: f32) -> Option<()> {
         m.call(crate::natives::vehicle::SET_HELI_BLADES_SPEED, &Args::new().guid(vehicle).float(speed)).map(|_| ())
+    }
+    /// `void _SET_VEHICLE_DENSITY_MULTIPLIER_CAP(float cap)`
+    pub fn set_vehicle_density_multiplier_cap(m: &Mod, cap: f32) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, &Args::new().float(cap)).map(|_| ())
     }
 }
 

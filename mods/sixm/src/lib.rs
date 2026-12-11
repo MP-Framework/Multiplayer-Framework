@@ -42,6 +42,7 @@ mod pad_source;
 mod focus_release;
 mod menu;
 mod net;
+mod arrival;
 mod npcs;
 mod nui;
 #[cfg(windows)]

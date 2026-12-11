@@ -228,6 +228,7 @@ fn clear_replicas(m: &Mod) {
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::damage::clear();
+    npcs::release_population(m);
     npcs::clear();
     combat::reset();
     combat::disconnected(m);

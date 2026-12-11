@@ -293,6 +293,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     phases[0] = began.elapsed();
     let player = game::player_ped(m);
     let here = player.and_then(|p| game::coords(m, p));
+    let motion = crate::arrival::observer(here, Instant::now());
     let start = *objects().start.get_or_insert_with(Instant::now);
     let mut queue = Vec::new();
     let mut outer_parked = 0;
@@ -301,10 +302,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         for (id, net) in ordered_vehicles(&view.objects) {
             let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none();
             let priority = if manual(net) { 0 } else if !parked { 1 } else { 2 };
-            let distance = here.map(|at| {
-                let [x, y, z] = view.object_states.get(id).map_or(net.pos, |(s, _)| s.pos);
-                at.distance(Vector3::new(x, y, z))
-            });
+            let pos = view.object_states.get(id).map_or(net.pos, |(s, _)| s.pos);
+            let distance = here.map(|at| at.distance(Vector3::new(pos[0], pos[1], pos[2])));
             let continuing = locals.by_id.get(id).is_some_and(|l| !matches!(l.slot, Slot::None));
             // Honor existing handle proofs and ownership first. A distant new
             // parked replica must not compete with requested and occupied cars.
@@ -314,13 +313,18 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if parked && net.owner != me && !continuing && crate::flight::floats(m, net.model) { continue; }
             let outer = parked && net.owner != me && distance.is_some_and(|d| d > PARKED_INNER);
             if outer && continuing { outer_parked += 1; }
-            queue.push((priority, distance.unwrap_or(f32::INFINITY), id, net, outer && !continuing));
+            let waiting = priority == 2 && net.owner != me && !continuing;
+            let rank = if waiting {
+                here.zip(distance).map(|(at, d)| crate::arrival::score(at, motion, pos, [0.; 3], d))
+            } else { distance };
+            queue.push((priority, waiting, rank.unwrap_or(f32::INFINITY), id, net, outer && !continuing));
         }
     }
-    queue.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then(a.2.cmp(b.2)));
+    queue.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1))
+        .then_with(|| a.2.total_cmp(&b.2)).then(a.3.cmp(b.3)));
     phases[1] = began.elapsed();
     let queued = queue.len();
-    for (_, _, id, net, outer_new) in queue {
+    for (_, _, _, id, net, outer_new) in queue {
         let _lap = Lap { at: Instant::now(), id: *id, laps: &laps };
         if outer_new {
             if outer_parked >= PARKED_OUTER_SLOTS { continue; }

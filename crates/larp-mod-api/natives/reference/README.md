@@ -40,10 +40,10 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [OBJECT](OBJECT.md) | 190 | 40 | 2 | 8 |
 | [PAD](PAD.md) | 46 | 13 | 0 | 1 |
 | [PATH](PATH.md) | 111 | 39 | 0 | 1 |
-| [PED](PED.md) | 877 | 355 | 12 | 5 |
+| [PED](PED.md) | 877 | 356 | 13 | 5 |
 | [PERSCHAR](PERSCHAR.md) | 55 | 15 | 4 | 0 |
 | [PHYSICS](PHYSICS.md) | 27 | 5 | 0 | 0 |
-| [PLAYER](PLAYER.md) | 515 | 62 | 1 | 4 |
+| [PLAYER](PLAYER.md) | 515 | 63 | 2 | 4 |
 | [POPULATION](POPULATION.md) | 91 | 7 | 0 | 0 |
 | [PROPSET](PROPSET.md) | 80 | 6 | 0 | 0 |
 | [SCRIPT](SCRIPT.md) | 85 | 13 | 0 | 0 |
@@ -55,7 +55,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [UIEVENTS](UIEVENTS.md) | 19 | 3 | 0 | 0 |
 | [UILOG](UILOG.md) | 6 | 2 | 0 | 0 |
 | [UNLOCK](UNLOCK.md) | 6 | 4 | 0 | 0 |
-| [VEHICLE](VEHICLE.md) | 618 | 143 | 16 | 4 |
+| [VEHICLE](VEHICLE.md) | 618 | 144 | 17 | 4 |
 | [VOLUME](VOLUME.md) | 99 | 19 | 0 | 1 |
 | [WATER](WATER.md) | 10 | 3 | 0 | 0 |
 | [WEAPON](WEAPON.md) | 217 | 64 | 6 | 0 |

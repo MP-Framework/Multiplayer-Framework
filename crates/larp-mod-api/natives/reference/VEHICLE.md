@@ -485,7 +485,7 @@
 | 10BB3CFC3250A9D5 |  | slots `v i i i i` -> `-` |  | title+0x4a927b0 |
 | DD0FC4180A6C4582 |  | slots `v i` -> `-` |  | title+0x4a92830 |
 | 900563B76B45FEF7 |  | slots `v f` -> `-` |  | title+0x4a92890 |
-| 5500241FDEFFE663 |  | slots `f` -> `-` |  | title+0x4a928f0 |
+| 5500241FDEFFE663 | _SET_VEHICLE_DENSITY_MULTIPLIER_CAP | void _SET_VEHICLE_DENSITY_MULTIPLIER_CAP(float cap) | ours | title+0x4A928F0 -> 0x3109200/0x3109210. Caps ambient traffic, moving (title+0xA4A7D1C) and parked (title+0xA4A7D24), until set again: unlike the *_THIS_FRAME multipliers the game never resets it. 0 = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0). Found by GotTwoApples' traffic notes. |
 | 48E24B3273B0167D |  | slots `f` -> `-` |  | title+0x4a92940 |
 | 03D84ECC9F9C8B14 | SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME | void SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME(float p0) | db | title+0x4a92990 |
 | 0EF09C0BCE05C4AD |  | slots `v i` -> `-` |  | title+0x4a929e0 |

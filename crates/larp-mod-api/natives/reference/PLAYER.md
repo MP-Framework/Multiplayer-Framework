@@ -377,7 +377,7 @@
 | 878AF648126F5AA0 |  | slots `i b` -> `-` |  | title+0x4506b90 |
 | E998671F8936516F |  | slots `i i` -> `-` |  | title+0x4506be0 |
 | E0550C30FFE276C6 |  | slots `b b i` -> `-` |  | title+0x4506c30 |
-| 370CEFE995818886 |  | slots `f` -> `-` |  | title+0x4506c90 |
+| 370CEFE995818886 | _SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER | void _SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER(float cap) | ours | title+0x4506C90 -> 0x3B6E490. Ceiling on ambient people density (title+0x6D31B58, 0..1, kept until set again). Checked live 2026-12-12 (0.5 then 1.0). |
 | 78EDA3613BACC1C1 |  | slots `f` -> `-` |  | title+0x4506ce0 |
 | 5C14911DCD0BCDF9 |  | slots `v f` -> `-` |  | title+0x4506d30 |
 | BC6E96708F707FD3 |  | slots `i` -> `-` |  | title+0x4506d90 |

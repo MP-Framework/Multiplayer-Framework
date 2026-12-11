@@ -868,6 +868,7 @@ pub fn no_ambient_this_frame(m: &Mod) {
 
 pub(crate) fn ambient_ped_density(m: &Mod, value: f32) {
     let args = Args::new().float(value);
+    m.call(n::_SET_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
     m.call(n::_SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
     m.call(n::SET_SCENARIO_PED_DENSITY_MULTIPLIER_THIS_FRAME, &args);
 }
@@ -885,6 +886,17 @@ pub(crate) fn ambient_moving_density(m: &Mod, value: f32) {
 
 pub(crate) fn ambient_parked_density(m: &Mod, value: f32) {
     m.call(n::SET_PARKED_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME, &Args::new().float(value));
+}
+
+/// The game's own ceilings on ambient population: traffic (moving and
+/// parked together) and people, 0..1. Unlike the `*_THIS_FRAME` multipliers,
+/// which the game puts back to 1 every frame (a call landing before that reset
+/// is lost, and the game spawned cars sixm then had to delete), these stay
+/// until set again. Set on change only, and always put back to 1 when sixm
+/// stops following another player's world.
+pub(crate) fn ambient_caps(m: &Mod, traffic: f32, people: f32) {
+    m.call(n::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, &Args::new().float(traffic));
+    m.call(n::_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER, &Args::new().float(people));
 }
 
 #[path = "ped_task_gate.rs"]

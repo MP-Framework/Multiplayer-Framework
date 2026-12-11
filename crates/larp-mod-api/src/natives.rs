@@ -2817,6 +2817,13 @@ pub mod ped {
     ///
     /// Checked live 2026-12-08 with the item hashes of the ped's inventory. title+0x3E8BF70. Made-up name.
     pub const _IS_PED_WEARING_CLOTHING_ITEM: u64 = 0xb9548c32bd16dc09;
+    /// `void _SET_PED_DENSITY_MULTIPLIER_THIS_FRAME(float density)`
+    ///
+    /// title+0x4BD8960 -> 0x3B6D4F0. The main ambient ped density this frame (title+0x6DD5880, reset to 1
+    /// every frame); the wandering and scenario setters write its neighbours.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_PED_DENSITY_MULTIPLIER_THIS_FRAME: u64 = 0x20e10293d13add21;
 }
 
 /// The `PERSCHAR` namespace.
@@ -3017,6 +3024,11 @@ pub mod player {
     pub const _SPECIAL_ABILITY_SET_ACTIVATE: u64 = 0xd4ea5753445ebff9;
     /// `void _SPECIAL_ABILITY_SET_DISABLED(Entity p0, int p1, int p2)`
     pub const _SPECIAL_ABILITY_SET_DISABLED: u64 = 0x10fe878a519c8447;
+    /// `void _SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER(float cap)`
+    ///
+    /// title+0x4506C90 -> 0x3B6E490. Ceiling on ambient people density (title+0x6D31B58, 0..1, kept until
+    /// set again). Checked live 2026-12-12 (0.5 then 1.0).
+    pub const _SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER: u64 = 0x370cefe995818886;
 }
 
 /// The `POPULATION` namespace.
@@ -4090,6 +4102,13 @@ pub mod vehicle {
     /// title+0x4A8FC60. Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in
     /// handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor.
     pub const SET_HELI_BLADES_SPEED: u64 = 0xa8495f4e84092cc4;
+    /// `void _SET_VEHICLE_DENSITY_MULTIPLIER_CAP(float cap)`
+    ///
+    /// title+0x4A928F0 -> 0x3109200/0x3109210. Caps ambient traffic, moving (title+0xA4A7D1C) and parked
+    /// (title+0xA4A7D24), until set again: unlike the *_THIS_FRAME multipliers the game never resets it. 0
+    /// = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0).
+    /// Found by GotTwoApples' traffic notes.
+    pub const _SET_VEHICLE_DENSITY_MULTIPLIER_CAP: u64 = 0x5500241fdeffe663;
 }
 
 /// The `VOLUME` namespace.
@@ -6041,6 +6060,7 @@ pub use inventory::_SET_ITEM_PROMPT_INFO_REQUEST;
 pub use graphics::_SET_LIGHTS_COLOR_FOR_ENTITY;
 pub use graphics::_SET_LIGHTS_INTENSITY_FOR_ENTITY;
 pub use entity::_SET_MATERIAL_FILL_LEVEL_FOR_ENTITY;
+pub use player::_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER;
 pub use player::_SET_MAX_WANTED_LEVEL_2;
 pub use clock::_SET_MILLISECONDS_PER_GAME_MINUTE;
 pub use map::_SET_MINIMAP_FOW_SHOULD_UPDATE;
@@ -6065,6 +6085,7 @@ pub use ped::_SET_PED_COMBAT_STYLE;
 pub use ped::_SET_PED_COMBAT_STYLE_MOD;
 pub use ped::_SET_PED_DAMAGE_CLEANLINESS;
 pub use ped::_SET_PED_DEFENSIVE_SPHERE_ATTACHED_TO_ENTITY;
+pub use ped::_SET_PED_DENSITY_MULTIPLIER_THIS_FRAME;
 pub use ped::_SET_PED_DESIRED_LOCO_MOTION_TYPE;
 pub use ped::_SET_PED_DESIRES_GROUP;
 pub use ped::_SET_PED_DRUNKNESS;
@@ -6103,6 +6124,7 @@ pub use ped::_SET_TOTAL_PED_DAMAGE_FROM_AI;
 pub use vehicle::_SET_TRAIN_DESTRUCTION_ENABLED;
 pub use vehicle::_SET_TRAIN_LEAVE_STATION;
 pub use vehicle::_SET_TRAIN_STOPS_FOR_STATIONS;
+pub use vehicle::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP;
 pub use vehicle::_SET_VEHICLE_MUD_LEVEL;
 pub use vehicle::_SET_VEHICLE_ROAD_LINK_FORCED;
 pub use vehicle::_SET_VEHICLE_WET_LEVEL;
@@ -7395,6 +7417,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("PED", "CLONE_PED", 0xf6bf758c39719d5a),
     ("PED", "_REMOVE_CLOTHING_ITEM_FROM_PED", 0xd91aa37e72b91618),
     ("PED", "_IS_PED_WEARING_CLOTHING_ITEM", 0xb9548c32bd16dc09),
+    ("PED", "_SET_PED_DENSITY_MULTIPLIER_THIS_FRAME", 0x20e10293d13add21),
     ("PERSCHAR", "_CREATE_PERSISTENT_CHARACTER", 0x9a7c26aeb0891c98),
     ("PERSCHAR", "_DELETE_PERSCHAR", 0xb2a0083f03883a4b),
     ("PERSCHAR", "_FORCE_DESPAWN_PERSCHAR", 0x093c2d7884dfb077),
@@ -7477,6 +7500,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("PLAYER", "_SET_SPECIAL_ABILITY_TYPE", 0x5fa523dcff45ccc2),
     ("PLAYER", "_SPECIAL_ABILITY_SET_ACTIVATE", 0xd4ea5753445ebff9),
     ("PLAYER", "_SPECIAL_ABILITY_SET_DISABLED", 0x10fe878a519c8447),
+    ("PLAYER", "_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER", 0x370cefe995818886),
     ("POPULATION", "DISABLE_AMBIENT_ROAD_POPULATION", 0x577da37a39233d5c),
     ("POPULATION", "ENABLE_AMBIENT_ROAD_POPULATION", 0x1add715e436f420b),
     ("POPULATION", "GET_NUM_MODELS_IN_POPULATION_SET", 0x2f1b8a9b5e1ce8e1),
@@ -7950,6 +7974,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_THIS_MODEL_A_JETSKI", 0xb9874e62fb539c94),
     ("VEHICLE", "SET_HELI_BLADES_FULL_SPEED", 0xef04cb3267a60b06),
     ("VEHICLE", "SET_HELI_BLADES_SPEED", 0xa8495f4e84092cc4),
+    ("VEHICLE", "_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", 0x5500241fdeffe663),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),
