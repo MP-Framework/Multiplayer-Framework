@@ -2170,7 +2170,11 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                 world::put_in(m, ped, veh, -1);
             }
         }
-        steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, false, match entity { EntityRef::Player(_) => "player_copy", _ => "npc_copy" }, 0);
+        let (source, object_id) = match entity {
+            EntityRef::Object(id) => ("npc_copy", id),
+            _ => ("player_copy", 0),
+        };
+        steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, false, source, object_id);
         return;
     }
     if p.vehicle.guid().is_none() && game::in_any_vehicle(m, ped).unwrap_or(false) {
@@ -2601,6 +2605,36 @@ fn npc_wake_due(fresh: bool, grounded: bool, gap: f32, speed: f32, local_speed: 
         && still >= Duration::from_millis(450) && cooldown
 }
 
+// Only a short, forward kick on the same stretch of road. Ordinary
+// vector steering takes over afterward; never catch up by teleporting.
+fn traffic_forward_nudge(delta: Vector3, velocity: [f32; 3], heading: f32, readback: f32) -> Option<(Vector3, f32)> {
+    if !heading.is_finite() || !(0.0..0.5).contains(&readback)
+        || delta.z.abs() > 1.0 || !delta.z.is_finite()
+        || !velocity.iter().all(|v| v.is_finite()) { return None; }
+    let (sin, cos) = heading.to_radians().sin_cos();
+    let (fx, fy) = (-sin, cos);
+    let forward = velocity[0] * fx + velocity[1] * fy;
+    let side = velocity[0] * fy - velocity[1] * fx;
+    let ahead = delta.x * fx + delta.y * fy;
+    let across = delta.x * fy - delta.y * fx;
+    ((4.0..=24.0).contains(&ahead) && across.abs() <= 2.0
+        && (4.0..=25.0).contains(&forward) && side.abs() <= forward * 0.25)
+        .then_some((Vector3::new(fx, fy, 0.0), forward.min(4.0)))
+}
+
+#[test]
+fn stalled_traffic_nudge_never_chases_across_a_lane_or_deck() {
+    let forward = [0., 10., 0.];
+    let at = Vector3::new(0., 10., 0.);
+    assert_eq!(traffic_forward_nudge(at, forward, 0., 0.).map(|(_, speed)| speed), Some(4.0));
+    assert!(traffic_forward_nudge(at, forward, 0., 1.).is_none());
+    assert!(traffic_forward_nudge(at, forward, 180., 0.).is_none());
+    assert!(traffic_forward_nudge(at, [-10., 4., 0.], 0., 0.).is_none());
+    assert!(traffic_forward_nudge(Vector3::new(3., 10., 0.), forward, 0., 0.).is_none());
+    assert!(traffic_forward_nudge(Vector3::new(0., 10., 2.), forward, 0., 0.).is_none());
+    assert!(traffic_forward_nudge(Vector3::new(0., 100., 0.), forward, 0., 0.).is_none());
+}
+
 fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
     use larp_mod_api::{Args, natives as n};
     let args = Args::new().guid(car);
@@ -3020,8 +3054,27 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if write_last && write_velocity { dispatched = world::set_velocity(m, veh, v); }
     if let Some((known, active, released, woke)) = ambient_latches {
         let after = if dispatched { probe_velocity() } else { -1.0 };
-        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1}",
-            s.speed, v.x.hypot(v.y), u8::from(woke)));
+        let mut pushed = false;
+        if known == 7 && active == 0 && fresh_owner && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking)
+            && let Some(h) = world::heading(m, veh)
+            && let Some((dir, kick)) = traffic_forward_nudge(
+                Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, after)
+        {
+            use larp_mod_api::{Args, natives as n};
+            let args = Args::new().guid(veh);
+            let clear = [3.5, 6.0].into_iter().all(|d| {
+                let point = Vector3::new(at.x + dir.x * d, at.y + dir.y * d, at.z);
+                !someone_at(m, point, 2.5, driver)
+                    && world::closest_vehicle_read(m, point, 2.0, 0) == Some(None)
+            });
+            if clear && m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
+                && replica_seats_match(m, veh, driver) {
+                pushed = m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(kick).bool(false)).is_some();
+            }
+        }
+        let kick_read = if pushed { probe_velocity() } else { -1.0 };
+        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1}",
+            s.speed, v.x.hypot(v.y), u8::from(woke), u8::from(pushed)));
     }
     if let Some((woke, known, latch, released)) = cabin_report {
         let angle = yaw_delta.unwrap_or(0.0);
