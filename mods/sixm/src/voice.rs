@@ -200,11 +200,40 @@ impl Encoder {
     }
 }
 
+/// Playback gain per remote speaker, after decoding and before mixing.
+struct VoiceLevel { gain: f32 }
+
+impl Default for VoiceLevel {
+    fn default() -> Self { Self { gain: 1.0 } }
+}
+
+impl VoiceLevel {
+    fn frame(&mut self, pcm: &mut [f32; SAMPLES]) {
+        const TARGET: f32 = 0.11;
+        const MAX_GAIN: f32 = 16.0;
+        let (energy, peak) = pcm.iter().fold((0.0_f32, 0.0_f32), |(energy, peak), &x|
+            (energy + x*x, peak.max(x.abs())));
+        let rms = (energy / SAMPLES as f32).sqrt();
+        // Do not boost digital silence or sub-threshold background hiss.
+        if rms < 0.0015 || peak < 0.003 { return; }
+        // Upward leveling only: already strong material keeps its dynamics.
+        // The first sample of a loud frame must not inherit a quiet frame's boost.
+        let ceiling = (0.64 / peak).clamp(1.0, MAX_GAIN);
+        let wanted = (TARGET / rms).clamp(1.0, ceiling);
+        let from = self.gain.min(wanted);
+        self.gain = from + (wanted - from) * 0.27;
+        for (i, x) in pcm.iter_mut().enumerate() {
+            *x *= from + (self.gain - from) * ((i + 1) as f32 / SAMPLES as f32);
+        }
+    }
+}
+
 struct Talker {
     seq: u32,
     last: Instant,
     samples: VecDeque<f32>,
     playing: bool,
+    level: VoiceLevel,
 }
 
 #[derive(Default)]
@@ -216,15 +245,17 @@ impl Mixer {
         self.0.retain(|_, t| now.saturating_duration_since(t.last) < Duration::from_millis(320));
         if !self.0.contains_key(&id) && self.0.len() >= MAX_SPEAKERS { return; }
         let t = self.0.entry(id).or_insert_with(|| Talker {
-            seq: seq.wrapping_sub(1), last: arrived, samples: VecDeque::with_capacity(4*SAMPLES), playing: false,
+            seq: seq.wrapping_sub(1), last: arrived, samples: VecDeque::with_capacity(4*SAMPLES), playing: false, level: VoiceLevel::default(),
         });
         let delta = seq.wrapping_sub(t.seq);
         if delta == 0 || delta >= 1 << 31 { return; }
-        if delta > 10 { t.samples.clear(); t.playing = false; }
+        if delta > 10 { t.samples.clear(); t.playing = false; t.level = VoiceLevel::default(); }
         t.seq = seq;
         t.last = arrived;
         while t.samples.len() > 3*SAMPLES { t.samples.pop_front(); }
-        t.samples.extend(frame[1..].iter().map(|&x| expand(x)));
+        let mut pcm = std::array::from_fn(|i| expand(frame[i + 1]));
+        t.level.frame(&mut pcm);
+        t.samples.extend(pcm);
         MIXED.fetch_add(1, Ordering::Relaxed);
     }
     fn next(&mut self, now: Instant) -> f32 {
@@ -576,6 +607,37 @@ mod tests {
         assert_eq!(expand(compand(0.0)), 0.0);
         assert!((expand(frames[0][1]) - 0.3).abs() < 0.01);
         assert!(WIRE < 400);
+    }
+
+    #[test]
+    fn receiver_levels_quiet_remote_voice_before_playback() {
+        let now = Instant::now();
+        let mut mix = Mixer::default();
+        let mut data = [compand(0.007); WIRE]; data[0] = MARKER;
+        for seq in 1..10 {
+            mix.push(1, seq, now, &data, now);
+        }
+        assert!(mix.next(now) > 0.065);
+        let quiet_gain = mix.0[&1].level.gain;
+        let mut loud = [compand(0.65); WIRE]; loud[0] = MARKER;
+        mix.push(2, 1, now, &loud, now);
+        assert_eq!(mix.0[&1].level.gain, quiet_gain);
+        assert_eq!(mix.0[&2].level.gain, 1.0);
+    }
+
+    #[test]
+    fn receiver_does_not_amplify_hiss_or_inherit_gain_on_peaks() {
+        let mut level = VoiceLevel { gain:16.0 };
+        let mut silence = [0.0; SAMPLES];
+        level.frame(&mut silence);
+        assert_eq!(silence, [0.0; SAMPLES]);
+        let mut noise = [0.0005; SAMPLES];
+        level.frame(&mut noise);
+        assert_eq!(noise, [0.0005; SAMPLES]);
+        let mut loud = [0.7; SAMPLES];
+        level.frame(&mut loud);
+        assert_eq!(loud, [0.7; SAMPLES]);
+        assert!(boosted(loud[0], 200) < 0.98);
     }
 
     #[test]
