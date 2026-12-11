@@ -252,6 +252,14 @@ fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_
 }
 
 #[test]
+fn gate_counts_pass_the_servers_stats_filter() {
+    gate(2); gate(5); gate(5);
+    let line = gates_line();
+    assert!(line.contains("gate_site=1") && line.contains("gate_budget=2"), "{line}");
+    assert!(line.chars().all(|c| c.is_ascii_alphanumeric() || "_=. -".contains(c)), "{line}");
+}
+
+#[test]
 fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     use std::time::Duration as D;
     let moving = VehicleKey::Npc(1);
@@ -288,9 +296,10 @@ fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Re
 const GATES:[&str;8]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused"];
 static GATE:[std::sync::atomic::AtomicU32;8]=[const {std::sync::atomic::AtomicU32::new(0)};8];
 fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
-/// The gates counted since the last call, `name=count` for each that held.
+/// The gates counted since the last call, `gate_name=count` for each that
+/// held (the server's stats resource takes only `[A-Za-z0-9_=. -]`).
 fn gates_line()->String{
-    GATE.iter().zip(GATES).filter_map(|(n,name)|{let v=n.swap(0,std::sync::atomic::Ordering::Relaxed);(v>0).then(||format!("{name}={v}"))}).collect::<Vec<_>>().join(" ")
+    GATE.iter().zip(GATES).filter_map(|(n,name)|{let v=n.swap(0,std::sync::atomic::Ordering::Relaxed);(v>0).then(||format!("gate_{name}={v}"))}).collect::<Vec<_>>().join(" ")
 }
 fn report_work(m:&Mod,now:Instant) {
     static LAST:Mutex<Option<Instant>>=Mutex::new(None);
@@ -302,7 +311,7 @@ fn report_work(m:&Mod,now:Instant) {
     if requested|probes|ambiguous|timed_out|held!=0 || !gates.is_empty(){
         // To the server too: a game that makes no cars (a friend saw none of
         // the cars spawned beside him, 2026-12-11) says which gate held them.
-        let line=format!("ev=vehicle_window requested={requested} probes={probes} ambiguous={ambiguous} timed_out={timed_out} deferred={held} pending_peak={at_peak} held_by=[{gates}]");
+        let line=format!("ev=vehicle_window requested={requested} probes={probes} ambiguous={ambiguous} timed_out={timed_out} deferred={held} pending_peak={at_peak} {gates}");
         m.log(&line);
         crate::stats::event(line);
     }
