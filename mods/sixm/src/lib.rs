@@ -70,6 +70,7 @@ mod voice {
     }
 }
 mod stats;
+mod titlecrash;
 mod scene;
 mod skin;
 mod story;

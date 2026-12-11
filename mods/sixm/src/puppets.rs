@@ -235,7 +235,23 @@ struct Awaited {
 const MAX_REQUESTS: usize = 8;
 const BACKGROUND_MAX_REQUESTS: usize = 3;
 
-fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>) -> bool {
+/// Whether a car copy may be asked for now. `pending`: requests in flight;
+/// `since_any`, `since_background`: since the last request, and the last
+/// background one; `priority_waiting`: a spawned car or a player's car was
+/// held back by this budget within the last second.
+///
+/// A player's spawned car and a player's own car go first: they have their own
+/// spacing, and while one waits nothing else is asked for. In a follower's
+/// game (2026-12-11) the leader's traffic drivers' cars, not marked as
+/// background, and its parked cars took every 0.4 s slot first in the frame
+/// (13,171 refusals in 10 s): a friend saw none of the cars spawned beside
+/// him, his own included.
+fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>, priority_waiting: bool) -> bool {
+    if priority(key) {
+        return pending < MAX_REQUESTS && since_any.is_none_or(|age| age >= Duration::from_millis(150));
+    }
+    // Everything else is background: copied traffic and parked cars.
+    let background = background || matches!(key, VehicleKey::Npc(_));
     // Reserve a slot for moving NPC traffic without increasing the native
     // request ceiling or weakening site and identity checks.
     let cap = match (background, key) {
@@ -246,9 +262,16 @@ fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_
     // Drive-by traffic has a shorter useful window than a parked car.
     // Keep the global cooldown and all in-flight limits intact.
     let room = if matches!(key, VehicleKey::Npc(_)) { Duration::from_millis(600) } else { Duration::from_secs(1) };
-    pending < cap
+    !priority_waiting
+        && pending < cap
         && since_any.is_none_or(|age| age >= Duration::from_millis(400))
         && (!background || since_background.is_none_or(|age| age >= room))
+}
+
+/// A car a player asked for or sits in: [`VehicleKey::Manual`] or
+/// [`VehicleKey::Player`].
+fn priority(key: VehicleKey) -> bool {
+    matches!(key, VehicleKey::Manual(_) | VehicleKey::Player(_))
 }
 
 #[test]
@@ -265,17 +288,27 @@ fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     let moving = VehicleKey::Npc(1);
     let parked = VehicleKey::Shared(2);
     let manual = VehicleKey::Manual(3);
+    let player = VehicleKey::Player(4);
     let ready = Some(D::from_secs(1));
-    assert!(vehicle_spawn_ready(parked, true, 1, ready, ready));
-    assert!(!vehicle_spawn_ready(parked, true, 2, ready, ready));
-    assert!(vehicle_spawn_ready(moving, true, 2, ready, ready));
-    assert!(!vehicle_spawn_ready(moving, true, 3, ready, ready));
-    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(599))));
-    assert!(vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(600))));
-    assert!(!vehicle_spawn_ready(moving, true, 2, Some(D::from_millis(399)), ready));
-    assert!(!vehicle_spawn_ready(parked, true, 0, ready, Some(D::from_millis(999))));
-    assert!(vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(400)), Some(D::from_millis(400))));
-    assert!(!vehicle_spawn_ready(manual, false, 8, None, None));
+    assert!(vehicle_spawn_ready(parked, true, 1, ready, ready, false));
+    assert!(!vehicle_spawn_ready(parked, true, 2, ready, ready, false));
+    assert!(vehicle_spawn_ready(moving, true, 2, ready, ready, false));
+    assert!(!vehicle_spawn_ready(moving, true, 3, ready, ready, false));
+    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(599)), false));
+    assert!(vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(600)), false));
+    assert!(!vehicle_spawn_ready(moving, true, 2, Some(D::from_millis(399)), ready, false));
+    assert!(!vehicle_spawn_ready(parked, true, 0, ready, Some(D::from_millis(999)), false));
+    // A traffic driver's car counts as background even when not marked so.
+    assert!(!vehicle_spawn_ready(moving, false, 0, ready, Some(D::from_millis(599)), false));
+    assert!(!vehicle_spawn_ready(moving, false, 3, ready, ready, false));
+    // Spawned and players' cars: their own 150 ms spacing, the full cap,
+    // and while one waits, nothing else goes.
+    assert!(vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(150)), Some(D::from_millis(10)), false));
+    assert!(!vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(149)), None, false));
+    assert!(vehicle_spawn_ready(player, false, 7, None, None, true));
+    assert!(!vehicle_spawn_ready(manual, false, 8, None, None, false));
+    assert!(!vehicle_spawn_ready(parked, true, 0, ready, ready, true));
+    assert!(!vehicle_spawn_ready(moving, true, 0, ready, ready, true));
 }
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
@@ -307,6 +340,15 @@ fn report_work(m:&Mod,now:Instant) {
     if t.get_or_insert(now).elapsed()<Duration::from_secs(10){return}
     *t=Some(now);drop(t);
     let [requested,probes,ambiguous,timed_out,held,at_peak]=std::array::from_fn(|i|WORK[i].swap(0,std::sync::atomic::Ordering::Relaxed));
+    // How full the game's pools are: a full vehicle pool makes no new car
+    // (its own spawns included) and is a crash risk. 700 vehicles, 600 peds.
+    static POOLS:Mutex<Option<Instant>>=Mutex::new(None);
+    let due={let mut p=POOLS.lock().unwrap_or_else(|e|e.into_inner());
+        let due=p.is_none_or(|t|now.duration_since(t)>=Duration::from_secs(30)); if due {*p=Some(now);} due};
+    if due {
+        let n=|v:Option<Vec<Guid>>|v.map_or(-1,|v|v.len() as i64);
+        crate::stats::event(format!("ev=pools vehicles={} peds={}",n(crate::pool::vehicle_snapshot()),n(crate::pool::ped_snapshot())));
+    }
     let gates=gates_line();
     if requested|probes|ambiguous|timed_out|held!=0 || !gates.is_empty(){
         // To the server too: a game that makes no cars (a friend saw none of
@@ -1700,16 +1742,20 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 }
                 // Share a process-wide budget across all network replica paths.
                 // Keep spare slots for player and explicitly spawned cars.
-                static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>)> = Mutex::new((None, None));
+                // (last request, last background one, a priority car last held back)
+                static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>, Option<Instant>)> = Mutex::new((None, None, None));
                 {
                     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
                     let now = Instant::now();
-                    if !vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed())) {
+                    let waiting = last.2.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+                    if !vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed()), waiting) {
+                        if priority(key) { last.2 = Some(now); }
                         gate(5);
                         return;
                     }
                     last.0 = Some(now);
-                    if background { last.1 = Some(now); }
+                    if priority(key) { last.2 = None; }
+                    if background || matches!(key, VehicleKey::Npc(_)) { last.1 = Some(now); }
                 }
                 let Some(pool)=crate::pool::vehicle_snapshot() else {
                     gate(6); workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
