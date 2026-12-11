@@ -247,8 +247,15 @@ const BACKGROUND_MAX_REQUESTS: usize = 3;
 /// (13,171 refusals in 10 s): a friend saw none of the cars spawned beside
 /// him, his own included.
 fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_any: Option<Duration>, since_background: Option<Duration>, priority_waiting: bool) -> bool {
+    // One request in flight at a time, for every kind: the game makes one
+    // asked-for car at a time. Of the spawned cars asked for while one or two
+    // other copies were still pending, none was ever found (2026-12-11); the
+    // ones asked for with none pending all were.
+    if pending > 0 {
+        return false;
+    }
     if priority(key) {
-        return pending < MAX_REQUESTS && since_any.is_none_or(|age| age >= Duration::from_millis(150));
+        return since_any.is_none_or(|age| age >= Duration::from_millis(150));
     }
     // Everything else is background: copied traffic and parked cars.
     let background = background || matches!(key, VehicleKey::Npc(_));
@@ -266,6 +273,29 @@ fn vehicle_spawn_ready(key: VehicleKey, background: bool, pending: usize, since_
         && pending < cap
         && since_any.is_none_or(|age| age >= Duration::from_millis(400))
         && (!background || since_background.is_none_or(|age| age >= room))
+}
+
+/// Whether the spawned car `key` has waited [`MANUAL_SITE_WAIT`] for its
+/// spot (counted from its first wait; forgotten a minute after).
+fn manual_overdue(key: Option<VehicleKey>) -> bool {
+    let Some(VehicleKey::Manual(id)) = key else { return false };
+    static SINCE: Mutex<Vec<(u32, Instant)>> = Mutex::new(Vec::new());
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    since.retain(|(_, t)| t.elapsed() < Duration::from_secs(60));
+    let t = match since.iter().find(|(i, _)| *i == id) { Some((_, t)) => *t, None => { since.push((id, Instant::now())); Instant::now() } };
+    t.elapsed() >= MANUAL_SITE_WAIT
+}
+const MANUAL_SITE_WAIT: Duration = Duration::from_secs(2);
+
+/// A car of this game's own that nobody claims: not ours, not shared, not a
+/// copy, not a mission or protected car, nobody at the wheel, not the
+/// player's.
+fn plain_local_car(m: &Mod, car: Guid) -> bool {
+    !is_puppet(car) && !retired(car) && !crate::objects::is_object(car) && !crate::is_ours(car)
+        && !crate::parked::protected_car(car)
+        && game::player_ped(m).is_some_and(|p| world::vehicle_of(m, p) != Some(car))
+        && world::seat_occupant(m, car, -1) == Some(None)
+        && m.call(larp_mod_api::natives::IS_ENTITY_A_MISSION_ENTITY, &larp_mod_api::Args::new().guid(car)).is_some_and(|r| !r.bool())
 }
 
 /// A car a player asked for or sits in: [`VehicleKey::Manual`] or
@@ -290,25 +320,34 @@ fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     let manual = VehicleKey::Manual(3);
     let player = VehicleKey::Player(4);
     let ready = Some(D::from_secs(1));
-    assert!(vehicle_spawn_ready(parked, true, 1, ready, ready, false));
-    assert!(!vehicle_spawn_ready(parked, true, 2, ready, ready, false));
-    assert!(vehicle_spawn_ready(moving, true, 2, ready, ready, false));
-    assert!(!vehicle_spawn_ready(moving, true, 3, ready, ready, false));
-    assert!(!vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(599)), false));
-    assert!(vehicle_spawn_ready(moving, true, 2, ready, Some(D::from_millis(600)), false));
-    assert!(!vehicle_spawn_ready(moving, true, 2, Some(D::from_millis(399)), ready, false));
+    assert!(vehicle_spawn_ready(parked, true, 0, ready, ready, false));
+    assert!(vehicle_spawn_ready(moving, true, 0, ready, ready, false));
+    // One in flight at a time, for every kind.
+    for key in [parked, moving, manual, player] {
+        assert!(!vehicle_spawn_ready(key, key == parked || key == moving, 1, ready, ready, false));
+    }
+    assert!(!vehicle_spawn_ready(moving, true, 0, ready, Some(D::from_millis(599)), false));
+    assert!(vehicle_spawn_ready(moving, true, 0, ready, Some(D::from_millis(600)), false));
+    assert!(!vehicle_spawn_ready(moving, true, 0, Some(D::from_millis(399)), ready, false));
     assert!(!vehicle_spawn_ready(parked, true, 0, ready, Some(D::from_millis(999)), false));
     // A traffic driver's car counts as background even when not marked so.
     assert!(!vehicle_spawn_ready(moving, false, 0, ready, Some(D::from_millis(599)), false));
-    assert!(!vehicle_spawn_ready(moving, false, 3, ready, ready, false));
-    // Spawned and players' cars: their own 150 ms spacing, the full cap,
-    // and while one waits, nothing else goes.
-    assert!(vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(150)), Some(D::from_millis(10)), false));
-    assert!(!vehicle_spawn_ready(manual, false, 3, Some(D::from_millis(149)), None, false));
-    assert!(vehicle_spawn_ready(player, false, 7, None, None, true));
-    assert!(!vehicle_spawn_ready(manual, false, 8, None, None, false));
+    // Spawned and players' cars: their own 150 ms spacing, and while one
+    // waits, nothing else goes.
+    assert!(vehicle_spawn_ready(manual, false, 0, Some(D::from_millis(150)), Some(D::from_millis(10)), false));
+    assert!(!vehicle_spawn_ready(manual, false, 0, Some(D::from_millis(149)), None, false));
+    assert!(vehicle_spawn_ready(player, false, 0, None, None, true));
     assert!(!vehicle_spawn_ready(parked, true, 0, ready, ready, true));
     assert!(!vehicle_spawn_ready(moving, true, 0, ready, ready, true));
+}
+
+#[test]
+fn a_spawned_car_is_overdue_for_its_spot_after_two_seconds_only() {
+    assert!(!manual_overdue(Some(VehicleKey::Manual(77))));
+    assert!(!manual_overdue(Some(VehicleKey::Npc(77))) && !manual_overdue(None));
+    std::thread::sleep(MANUAL_SITE_WAIT + Duration::from_millis(50));
+    assert!(manual_overdue(Some(VehicleKey::Manual(77))));
+    assert!(!manual_overdue(Some(VehicleKey::Manual(78))));
 }
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
@@ -1700,9 +1739,19 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             }
             // A vehicle is not made on top of someone: it waits until the
             // spot is clear.
-            if vehicle && someone_at(m, at, 3.0, driver) { gate(1); return; }
-            if vehicle && !spawn_site_clear(at, world::closest_vehicle_read(m, at, 2.5, 0)
-                    .map(|maybe| maybe.map(|car| game::coords(m, car)))) {
+            // A car a player spawned is the one everyone sees: after a wait,
+            // someone standing on its spot does not hold it back (the car
+            // pushes them aside), and a plain local car of this game's own
+            // there gives way. A friend's game held back every spawned car
+            // for a car or a person on its spot (2026-12-11).
+            let overdue = vehicle && manual_overdue(key);
+            if vehicle && !overdue && someone_at(m, at, 3.0, driver) { gate(1); return; }
+            let site = if vehicle { world::closest_vehicle_read(m, at, 2.5, 0) } else { Some(None) };
+            if vehicle && !spawn_site_clear(at, site.map(|maybe| maybe.map(|car| game::coords(m, car)))) {
+                if overdue && let Some(Some(local)) = site && plain_local_car(m, local) {
+                    crate::stats::event(format!("ev=spawn_site_cleared model={model:016x}"));
+                    crate::npcs::delete_car(m, local);
+                }
                 gate(2);
                 return;
             }
