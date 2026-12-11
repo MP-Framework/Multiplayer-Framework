@@ -1245,6 +1245,26 @@ pub fn vehicles() -> Vec<Guid> {
     puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()
 }
 
+/// New ambient replicas should not consume spawn slots outside the local scene.
+fn ambient_replica_rank(continuing: bool, distance: Option<f32>, driving: bool, age: Duration) -> Option<f32> {
+    if continuing { return Some(-1.0); }
+    let reach = if driving { 180.0 } else { 120.0 };
+    distance.filter(|d| (0.0..=reach).contains(d) && age <= Duration::from_secs(2))
+}
+
+#[test]
+fn ambient_admission_prioritizes_fresh_nearby_replicas_without_abandoning_pending() {
+    let fresh = Duration::from_millis(200);
+    assert!(ambient_replica_rank(false, Some(10.0), false, fresh).unwrap()
+        < ambient_replica_rank(false, Some(90.0), false, fresh).unwrap());
+    assert_eq!(ambient_replica_rank(false, Some(135.0), false, fresh), None);
+    assert_eq!(ambient_replica_rank(false, Some(135.0), true, fresh), Some(135.0));
+    assert_eq!(ambient_replica_rank(false, Some(181.0), true, fresh), None);
+    assert_eq!(ambient_replica_rank(false, Some(10.0), true, Duration::from_secs(3)), None);
+    assert_eq!(ambient_replica_rank(false, Some(f32::NAN), true, fresh), None);
+    assert_eq!(ambient_replica_rank(true, None, false, Duration::from_secs(10)), Some(-1.0));
+}
+
 /// Clones of other games' NPCs: made, steered and removed to match `view`'s
 /// [`ObjectKind::Ped`] objects not ours. Gives back the impacts the player
 /// gave them, for their owners.
@@ -1268,12 +1288,25 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         remove_object(m, p);
     }
     let now = Instant::now();
-    for (id, o) in &view.objects {
-        if !theirs(id) {
-            continue;
+    let here = game::player_ped(m).and_then(|g| game::coords(m, g));
+    let mut candidates = Vec::new();
+    {
+        let p = puppets();
+        for (id, object) in &view.objects {
+            if !theirs(id) { continue; }
+            let Some(history) = view.object_history.get(id) else { continue; };
+            let Some((latest, received)) = history.back() else { continue; };
+            // Do not abandon a submitted request: it still needs proof and may
+            // result in a live entity. New work competes for the same budget,
+            // so admit fresh local traffic first, not the oldest network IDs.
+            let continuing = p.by_object.get(id).is_some_and(|p| !matches!(p.ped, Slot::None));
+            let distance = here.map(|pos| pos.distance(v3(latest.pos)));
+            let Some(rank) = ambient_replica_rank(continuing, distance, latest.vehicle != 0, now.saturating_duration_since(*received)) else { continue; };
+            candidates.push((rank, id, object, history));
         }
-        // Not made before its first state (where it is now, how it stands).
-        let Some(history) = view.object_history.get(id) else { continue };
+    }
+    candidates.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(b.1)));
+    for (_, id, o, history) in candidates {
         let Some(s) = sample(history, now, lead(view.player_rtt.get(&o.owner).copied(), history.back().is_some_and(|(s, _)| s.vehicle != 0))) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);

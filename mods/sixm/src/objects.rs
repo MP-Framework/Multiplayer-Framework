@@ -23,6 +23,18 @@ const SEND_EVERY: Duration = Duration::from_millis(50);
 const TAKE_EVERY: Duration = Duration::from_secs(1);
 const SPAWN_NOTICE: Duration = Duration::from_secs(8);
 
+fn parked_spawn_near(distance: Option<f32>) -> bool {
+    distance.is_some_and(|d| (0.0..=160.0).contains(&d))
+}
+
+#[test]
+fn new_parked_replicas_require_a_known_near_position() {
+    assert!(parked_spawn_near(Some(160.0)));
+    assert!(!parked_spawn_near(Some(160.1)));
+    assert!(!parked_spawn_near(Some(f32::NAN)));
+    assert!(!parked_spawn_near(None));
+}
+
 // A tight center test avoids blocking normal adjacent parking spaces.
 fn spawn_overlap(a: Vector3, b: Vector3) -> bool {
     (a.x - b.x).hypot(a.y - b.y) <= 1.8 && (a.z - b.z).abs() <= 1.5
@@ -229,8 +241,27 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
     }
     let player = game::player_ped(m);
+    let here = player.and_then(|p| game::coords(m, p));
     let start = *objects().start.get_or_insert_with(Instant::now);
-    for (id, net) in ordered_vehicles(&view.objects) {
+    let mut queue = Vec::new();
+    {
+        let locals = objects();
+        for (id, net) in ordered_vehicles(&view.objects) {
+            let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none();
+            let priority = if manual(net) { 0 } else if !parked { 1 } else { 2 };
+            let distance = here.map(|at| {
+                let [x, y, z] = view.object_states.get(id).map_or(net.pos, |(s, _)| s.pos);
+                at.distance(Vector3::new(x, y, z))
+            });
+            let continuing = locals.by_id.get(id).is_some_and(|l| !matches!(l.slot, Slot::None));
+            // Honor existing handle proofs and ownership first. A distant new
+            // parked replica must not compete with requested and occupied cars.
+            if parked && net.owner != me && !continuing && !parked_spawn_near(distance) { continue; }
+            queue.push((priority, distance.unwrap_or(f32::INFINITY), id, net));
+        }
+    }
+    queue.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)).then(a.2.cmp(b.2)));
+    for (_, _, id, net) in queue {
         let kept = objects().by_id.remove(id);
         // An empty car we shared and no longer know (answered too late): taken
         // off the list. Making it would put a second one on top of the first.
