@@ -1012,11 +1012,19 @@ fn bot(
                 was_riding = riding;
                 println!("{} {}", stamp(), if riding { "a rider is in: driving" } else { "no rider: waiting" });
             }
-            if riding {
+            // With --wait-rider the drive ends parked at its last point: a
+            // jump back to the start would carry the rider's car off. Once
+            // they are out, it goes back to the start for the next ride.
+            let end = points.last().map_or(0, |p| p.ms).saturating_sub(1);
+            let parked = moves.wait_rider && path_ms >= end;
+            if riding && !parked {
                 path_ms += step;
+                if moves.wait_rider { path_ms = path_ms.min(end); }
+            } else if !riding && parked {
+                path_ms = 0;
             }
             let mut state = path_state(points, path_ms);
-            if !riding {
+            if !riding || parked {
                 (state.speed, state.velocity) = (0.0, [0.0; 3]);
             }
             let state = moves.apply(state, start.elapsed().as_secs_f32());
