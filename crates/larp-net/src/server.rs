@@ -184,6 +184,9 @@ struct ObjectWindow {
     share_nonfinite: [u64; 2],
     transferred: [u64; 2],
     removed: [u64; 2],
+    // Accepted object-state packets, not counts of unique entities.
+    pedestrian_updates: u64,
+    traffic_driver_updates: u64,
 }
 
 fn bump(pair: &mut [u64; 2], kind: ObjectKind) {
@@ -1280,6 +1283,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 let o = h.objects.get_mut(&oid).expect("registered object");
                                 o.pos = state.pos;
                                 o.heading = state.heading;
+                                if o.kind == ObjectKind::Ped {
+                                    use crate::proto::flags::{DRIVER, IN_VEHICLE};
+                                    let driving = state.vehicle != 0 && state.seat == -1
+                                        && state.flags & (DRIVER | IN_VEHICLE) == (DRIVER | IN_VEHICLE);
+                                    let n = if driving { &mut h.object_window.traffic_driver_updates }
+                                        else { &mut h.object_window.pedestrian_updates };
+                                    *n = n.saturating_add(1);
+                                }
                                 Some(h.near(state.pos, id))
                             } else { None }
                         };

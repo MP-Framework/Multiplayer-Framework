@@ -35,8 +35,6 @@ const SEEN: f32 = 450.0;
 const SEND_EVERY: Duration = Duration::from_millis(100);
 /// People within this (m) of our player are shared.
 const SHARE_RADIUS: f32 = 90.0;
-/// A shared NPC farther than this (m) from our player goes.
-const KEEP_RADIUS: f32 = 150.0;
 /// A share the server did not answer by then is given up.
 const PENDING_WAIT: Duration = Duration::from_secs(5);
 /// Retry only if the authoritative object list still owns the object after
@@ -53,7 +51,6 @@ const DEAD_KEEP: Duration = Duration::from_secs(20);
 const MAX_TRAFFIC: usize = 40;
 const MAX_ALL: usize = 90;
 const TRAFFIC_SHARE_RADIUS: f32 = 200.0;
-const TRAFFIC_KEEP_RADIUS: f32 = 250.0;
 /// A driver's state goes out as often as a player's.
 const SEND_CAR_EVERY: Duration = Duration::from_millis(50);
 /// With no other player within this (m) of it, an entity is sent less often.
@@ -62,10 +59,6 @@ const SEND_UNWATCHED_EVERY: Duration = Duration::from_millis(200);
 
 fn share_radius() -> f32 {
     if traffic() { TRAFFIC_SHARE_RADIUS } else { SHARE_RADIUS }
-}
-
-fn keep_radius() -> f32 {
-    if traffic() { TRAFFIC_KEEP_RADIUS } else { KEEP_RADIUS }
 }
 
 /// Whether another player is close enough to `at` to see it move.
@@ -270,7 +263,11 @@ fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {
         ..PlayerState::default()
     };
     // A driver is where its car is, as a player's state says it.
-    if let Some(car) = world::vehicle_of(m, g) {
+    if game::in_any_vehicle(m, g)? {
+        // A transient vehicle/seat lookup must not publish an on-foot sample
+        // or turn a passenger into another network driver.
+        let car = world::vehicle_of(m, g)?;
+        if world::seat_occupant(m, car, -1) != Some(Some(g)) { return None; }
         let at = game::coords(m, car)?;
         let v = world::velocity(m, car);
         s.pos = [at.x, at.y, at.z];
@@ -328,9 +325,23 @@ fn near_replica(points: &[Replica], model: u64, at: Vector3, range: f32) -> bool
     points.iter().any(|(other, p)| *other == model && p.distance(at) < range)
 }
 
-fn realized_population(m: &Mod, view: &View, now: Instant) -> (Vec<Replica>, Vec<Replica>) {
+#[derive(Default)]
+struct RealizedPopulation {
+    foot: Vec<Replica>,
+    cars: Vec<Replica>,
+    drivers: Vec<Replica>,
+}
+
+impl RealizedPopulation {
+    fn traffic_near(&self, here: Vector3) -> usize {
+        self.drivers.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count()
+    }
+}
+
+fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation {
     let mut foot = Vec::new();
     let mut cars = Vec::new();
+    let mut drivers = Vec::new();
     let mut seen_cars = std::collections::HashSet::new();
     for (id, ped, vehicle) in puppets::bound_npc_guids() {
         let Some(object) = view.objects.get(&id).filter(|o| Some(o.owner) != view.id && o.kind == ObjectKind::Ped) else {continue};
@@ -342,9 +353,14 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> (Vec<Replica>, Vec
         if state.flags & flags::IN_VEHICLE != 0 {
             if let Some(car) = vehicle.filter(|&car| world::vehicle_of(m, ped) == Some(car))
                 && let Some(at) = game::coords(m, car)
-                && let Some(model) = world::model_of(m, car)
+                && let Some(model) = world::model_of(m, car).filter(|&model| model == state.vehicle)
                 && seen_cars.insert(car) {
                 cars.push((model, at));
+                if state.flags & flags::DRIVER != 0
+                    && world::seat_occupant(m, car, -1) == Some(Some(ped))
+                {
+                    drivers.push((model, at));
+                }
             }
         } else if let Some(at) = game::coords(m, ped) {
             foot.push((object.model, at));
@@ -357,7 +373,7 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> (Vec<Replica>, Vec
             cars.push((model, at));
         }
     }
-    (foot, cars)
+    RealizedPopulation { foot, cars, drivers }
 }
 
 /// Every tick while connected.
@@ -452,7 +468,6 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             Some(true) => {}
         }
         let Some(at) = game::coords(m, g) else { continue };
-        let far = at.distance(here) > keep_radius();
         // Shared only while someone is near enough to show it. If their
         // state briefly stops arriving, keep the current object identity.
         let unwanted = no_observer(at, view.states.iter().filter(|(id, _)| **id != me).map(|(_, (s, seen))| {
@@ -463,7 +478,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let car = world::vehicle_of(m, g);
         // In a car it is shared only as its driver, with traffic on.
         let riding = car.is_some_and(|c| !traffic() || world::ped_in_seat(m, c, -1).is_some_and(|d| d != g));
-        if unwanted || far || stale || riding {
+        // Distance-based migration belongs to the server. Removing an NPC
+        // earlier here would also remove it for an observer right beside it.
+        if unwanted || stale || riding {
             request_remove(id);
             continue;
         }
@@ -496,15 +513,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let turn = (start.elapsed().as_secs() % 3) as f32 / 3.0;
     let ours_at = |c: Vector3| authority(&players, [c.x, c.y, c.z]) == Some(me);
     let seen_by_others = |c: Vector3| players.iter().any(|(p, q)| *p != me && (q[0] - c.x).hypot(q[1] - c.y) < SEEN);
-    let (replica_peds, replica_cars) = if together && clearing() {
+    let replicas = if together && clearing() {
         realized_population(m, view, now)
-    } else { (Vec::new(), Vec::new()) };
+    } else { RealizedPopulation::default() };
     with(|s| s.coverage = Some(Coverage {
         sampled: now, here,
-        foot: replica_peds.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
-        cars: replica_cars.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
+        foot: replicas.foot.iter().filter(|(_, p)| p.distance(here) < COVERAGE_RADIUS).count(),
+        cars: replicas.traffic_near(here),
     }));
-    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others, &|model, at| near_replica(&replica_cars, model, at, SAME_SPOT));
+    crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others, &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT));
     if !together {
         return;
     }
@@ -521,7 +538,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         if !ours_at(c) {
             // Never retire an actor for an unfulfilled remote spawn.
-            if cleared < CLEAR_MOST && clearing() && near_replica(&replica_peds, model, c, 1.8) {
+            if cleared < CLEAR_MOST && clearing() && near_replica(&replicas.foot, model, c, 1.8) {
                 delete_ambient(m, g);
                 with(|s| s.cleared += 1);
                 cleared += 1;
@@ -553,11 +570,17 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if game::coords(m, driver).is_some_and(|at| puppets::pending_player_ped(driver, model, at)) {
             continue;
         }
-        let duplicate = world::model_of(m, car).is_some_and(|model| near_replica(&replica_cars, model, c, SAME_SPOT));
+        let duplicate = world::model_of(m, car).is_some_and(|model| near_replica(&replicas.cars, model, c, SAME_SPOT));
         if !ours_at(c) || duplicate {
-            // Not one with our player or a puppet riding in it.
-            let ridden = (0..4).filter_map(|seat| world::ped_in_seat(m, car, seat)).any(|p| p == player || puppets::is_puppet(p));
-            if duplicate && clearing() && !ridden && cleared < CLEAR_CARS_MOST {
+            // Do not clear a native traffic group with unresolved seats or
+            // passengers: our moving replica currently represents its driver only.
+            if duplicate && clearing() && cleared < CLEAR_CARS_MOST
+                && traffic_group_is_driver_only(
+                    driver,
+                    m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int()),
+                    |seat| world::seat_occupant(m, car, seat),
+                )
+            {
                 delete_ambient(m, driver);
                 delete_car(m, car);
                 with(|s| s.cleared += 1);
@@ -584,6 +607,17 @@ fn share(client: &Client, g: Guid, model: u64, c: Vector3, heading: f32, now: In
         s.next_tag
     });
     client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], heading, tag);
+}
+
+/// The candidate still has exactly its verified driver. Unreadable seats,
+/// any passenger (including an unreplicated NPC), or an unknown size all defer.
+fn traffic_group_is_driver_only(
+    driver: Guid,
+    passenger_count: Option<i32>,
+    mut seat: impl FnMut(i32) -> Option<Option<Guid>>,
+) -> bool {
+    let Some(count) = passenger_count.filter(|v| (0..=15).contains(v)) else { return false; };
+    seat(-1) == Some(Some(driver)) && (0..count).all(|index| seat(index) == Some(None))
 }
 
 /// Retires traffic through the occupancy check before hiding or freezing it.
@@ -657,6 +691,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn traffic_cleanup_requires_every_passenger_seat_and_the_exact_driver() {
+        let driver = Guid { low: 11, high: 1 };
+        let passenger = Guid { low: 12, high: 1 };
+        assert!(traffic_group_is_driver_only(driver, Some(7), |s| Some((s == -1).then_some(driver))));
+        assert!(!traffic_group_is_driver_only(driver, Some(7), |s| {
+            if s == 6 { return Some(Some(passenger)); }
+            Some((s == -1).then_some(driver))
+        }));
+        assert!(!traffic_group_is_driver_only(driver, Some(7), |s| (s != 5).then_some((s == -1).then_some(driver))));
+        assert!(!traffic_group_is_driver_only(driver, Some(3), |s| Some((s == -1).then_some(passenger))));
+        assert!(!traffic_group_is_driver_only(driver, None, |_| Some(None)));
+    }
+
+    #[test]
     fn removing_keeps_guid_claimed_until_server_acknowledges() {
         let now = Instant::now();
         let guid = Guid { low: 123, high: 1 };
@@ -690,6 +738,15 @@ mod tests {
         assert_eq!(density(COVER_PEDS - 1, COVER_PEDS), None);
         assert_eq!(density(COVER_PEDS, COVER_PEDS), Some(FALLBACK_DENSITY));
         assert!(FALLBACK_DENSITY > 0.0 && FALLBACK_DENSITY < 1.0);
+    }
+
+    #[test]
+    fn parked_cars_do_not_authorize_suppressing_moving_traffic() {
+        let here = Vector3::new(0.0, 0.0, 0.0);
+        let mut replicas = RealizedPopulation { cars: vec![(11, here); COVER_CARS], ..Default::default() };
+        assert_eq!(density(replicas.traffic_near(here), COVER_CARS), None);
+        replicas.drivers = vec![(11, here); COVER_CARS];
+        assert_eq!(density(replicas.traffic_near(here), COVER_CARS), Some(FALLBACK_DENSITY));
     }
 
     #[test]
