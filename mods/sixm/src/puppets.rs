@@ -525,6 +525,7 @@ struct Puppet {
     still_since: Option<Instant>,
     freed_at: Option<Instant>,
     ambient_wake_at: Option<Instant>,
+    ambient_burst: Option<TrafficBurst>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
     yields: u32,
     /// Whether the last state had [`flags::JUMPING`]: a jump starts when it turns on.
@@ -603,7 +604,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -2635,6 +2636,54 @@ fn stalled_traffic_nudge_never_chases_across_a_lane_or_deck() {
     assert!(traffic_forward_nudge(Vector3::new(0., 100., 0.), forward, 0., 0.).is_none());
 }
 
+#[derive(Debug)]
+struct TrafficBurst {
+    guid: Guid,
+    start: Instant,
+    last: Instant,
+    origin: Vector3,
+    gap: f32,
+    attempts: u8,
+}
+
+fn traffic_burst_due(age: Duration, since_call: Duration, attempts: u8) -> bool {
+    age < Duration::from_millis(800) && since_call >= Duration::from_millis(120) && attempts < 5
+}
+
+#[test]
+fn traffic_follow_through_has_a_fixed_end_and_rate() {
+    use std::time::Duration as D;
+    assert!(traffic_burst_due(D::from_millis(700), D::from_millis(120), 4));
+    assert!(!traffic_burst_due(D::from_millis(800), D::from_millis(120), 4));
+    assert!(!traffic_burst_due(D::from_millis(700), D::from_millis(119), 4));
+    assert!(!traffic_burst_due(D::from_millis(700), D::from_millis(120), 5));
+}
+
+fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: Vector3,
+    s: &PlayerState, readback: f32, attempts: u8) -> bool {
+    use larp_mod_api::{Args, natives as n};
+    let Some(h) = world::heading(m, veh) else { return false; };
+    let Some((dir, first)) = traffic_forward_nudge(
+        Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, readback)
+    else { return false; };
+    let args = Args::new().guid(veh);
+    if retired(veh) || crate::tp::busy() || world::model_of(m, veh) != Some(s.vehicle)
+        || !replica_seats_match(m, veh, driver)
+        || [n::_IS_ENTITY_FROZEN, n::IS_ENTITY_STATIC, n::_IS_VEHICLE_BROUGHT_TO_HALT]
+            .into_iter().any(|native| !m.call(native, &args).is_some_and(|r| !r.bool()))
+        || !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
+        || !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
+    { return false; }
+    let clear = [3.5, 6.0, 8.0].into_iter().all(|d| {
+        let point = Vector3::new(at.x + dir.x*d, at.y + dir.y*d, at.z);
+        !someone_at(m, point, 2.5, driver)
+            && world::closest_vehicle_read(m, point, 2.0, 0) == Some(None)
+    });
+    let forward = s.velocity[0]*dir.x + s.velocity[1]*dir.y;
+    let speed = (first + f32::from(attempts)).min(8.0).min(forward);
+    clear && m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false)).is_some()
+}
+
 fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
     use larp_mod_api::{Args, natives as n};
     let args = Args::new().guid(car);
@@ -2772,6 +2821,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let local_rider = occupied == Some(Some(veh));
     if local_rider && game::player_ped(m).is_some_and(|me| world::seat_occupant(m, veh, -1) == Some(Some(me))) {
         crate::drive::forget_brake(veh);
+        p.ambient_burst = None;
         p.doing = "holding for local driver authority";
         return;
     }
@@ -2779,6 +2829,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     crate::damage::follow(m, veh, s);
     if crate::damage::wrecked(s) {
         if p.engine != Some(false) { world::set_engine(m, veh, false); p.engine = Some(false); }
+        p.ambient_burst = None;
         p.doing = "replica wreck (no blast)";
         return;
     }
@@ -2828,6 +2879,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.cabin_travel.sample(veh,now,at,(s.velocity[0],s.velocity[1]))
     } else { p.cabin_travel=Default::default(); None };
     let travel = travel_window.map(|w|w.actual);
+    let observed_at = at;
     let at = if fresh || s.speed < 3.0 { at } else { Vector3::new(at.x + s.velocity[0] * ahead, at.y + s.velocity[1] * ahead, at.z) };
     let measured = world::velocity_read(m, veh);
     if let Some((g, written)) = p.cabin_write_probe {
@@ -2904,6 +2956,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if let Some(why) = why {
         if p.yields == 0 { m.log(&format!("puppet: vehicle {why}")); }
         p.yields += 1;
+        p.ambient_burst = None;
         world::set_velocity(m, veh, Vector3::new(0.0, 0.0, 0.0));
         p.doing = why;
         return;
@@ -3052,25 +3105,31 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let probe_velocity = || world::velocity_read(m, veh).map_or(-1.0, |r| r.x.hypot(r.y));
     let before_write = if cabin_report.is_some() && yaw_delta.is_some() && write_velocity { probe_velocity() } else { -1.0 };
     if write_last && write_velocity { dispatched = world::set_velocity(m, veh, v); }
+    let can_push = ambient && !protect && fresh_owner && grounded
+        && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking);
+    if let Some(mut burst) = p.ambient_burst.take() {
+        let age = now.saturating_duration_since(burst.start);
+        // Never carry a burst between vehicle handles or through occupancy,
+        // stale authority, or braking. Read actual travel even if speed lies.
+        if burst.guid == veh && can_push && age < Duration::from_millis(800) && burst.attempts < 5 {
+            if traffic_burst_due(age, now.saturating_duration_since(burst.last), burst.attempts) {
+                burst.last = now;
+                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity(), burst.attempts) {
+                    burst.attempts += 1;
+                }
+            }
+            p.ambient_burst = Some(burst);
+        } else if burst.guid == veh {
+            crate::stats::event(format!("ev=traffic_burst_end car={car_id} pulses={} travel_m={:.1} gap_before_m={:.1} gap_after_m={error:.1}",
+                burst.attempts, burst.origin.distance(observed_at), burst.gap));
+        }
+    }
     if let Some((known, active, released, woke)) = ambient_latches {
         let after = if dispatched { probe_velocity() } else { -1.0 };
-        let mut pushed = false;
-        if known == 7 && active == 0 && fresh_owner && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking)
-            && let Some(h) = world::heading(m, veh)
-            && let Some((dir, kick)) = traffic_forward_nudge(
-                Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, after)
-        {
-            use larp_mod_api::{Args, natives as n};
-            let args = Args::new().guid(veh);
-            let clear = [3.5, 6.0].into_iter().all(|d| {
-                let point = Vector3::new(at.x + dir.x * d, at.y + dir.y * d, at.z);
-                !someone_at(m, point, 2.5, driver)
-                    && world::closest_vehicle_read(m, point, 2.0, 0) == Some(None)
-            });
-            if clear && m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
-                && replica_seats_match(m, veh, driver) {
-                pushed = m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(kick).bool(false)).is_some();
-            }
+        let pushed = known == 7 && active == 0 && can_push
+            && p.ambient_burst.is_none() && traffic_push(m, veh, driver, observed_at, target, s, after, 0);
+        if pushed {
+            p.ambient_burst = Some(TrafficBurst { guid: veh, start: now, last: now, origin: observed_at, gap: error, attempts: 1 });
         }
         let kick_read = if pushed { probe_velocity() } else { -1.0 };
         crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1}",
