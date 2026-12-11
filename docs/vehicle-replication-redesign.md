@@ -152,3 +152,21 @@ sample, before any intervening rider position report, and verifies that a
 seat exit stops this exact-car subscription. Unseated observers still follow
 the existing range rules. Pending real game drive remains the release test
 for the full player experience.
+
+## Build 95 passenger retest: fresh frames, divergent physics
+
+The live passenger recorder observed one exact registered vehicle for 122
+samples. Its owner sequence advanced from 119 to 661 over 31.7 seconds.
+Replica position error grew from 0.16 m to 490.5 m, with a six-millisecond-old
+owner sample at that peak and 84 sub-120 ms samples above 50 m of error. At
+one 445 m horizontal separation the replica was about 18 m below the owner
+and the owner was travelling at roughly 33 m/s. The seat was still verified
+during that part of the ride. This is not evidence of a 300 m server cutoff
+or a seat reference being lost first. The logs do not identify the native
+collision impulse or road geometry that started the divergence.
+
+A corrective test should cover active owner frames throughout a slope or deck
+transition plus physical motion that falls behind while the local passenger
+remains seated. Confirm no occupied-car position warp, no second car writer,
+no control latch across missing input, and no upward correction across an
+unverified large height gap. Validate on the same public route.

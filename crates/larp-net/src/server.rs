@@ -156,6 +156,7 @@ struct Peer {
     last_enroll:u32,
     seat_parent: Option<u32>,
     passenger_at: Option<Instant>,
+    driver_at: Option<Instant>,
     /// And which way it faced them (degrees).
     heading: f32,
     /// The population they were last told of: leader, followers.
@@ -346,6 +347,7 @@ impl Hub {
             p.zone = zone;
             p.seat_parent=None;
             p.passenger_at=None;
+            p.driver_at=None;
             p.population = None;
         }
         for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
@@ -458,6 +460,13 @@ impl Hub {
 fn subscribed_passenger(vehicle: Option<u32>, parent: Option<u32>, reported_at: Option<Instant>) -> bool {
     vehicle.is_some() && vehicle == parent
         && reported_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+}
+
+// A nearby peer may have put its replica into the driver seat locally. That
+// must not displace the current network owner while it is actually driving.
+fn owner_driving(h: &Hub, o: &NetObject) -> bool {
+    o.kind == ObjectKind::Vehicle && h.peers.get(&o.owner).is_some_and(|p|
+        p.seat_parent == Some(o.id) && p.driver_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2)))
 }
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -791,7 +800,7 @@ async fn keep(shared: Shared, log: Log) {
                 }
                 if o.street.is_some() && !h.object_relays.contains_key(&id) {continue}
                 let owner_far = owner_at.is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
-                if !owner_far {
+                if !owner_far || owner_driving(&h, o) {
                     continue;
                 }
                 let at = o.pos;
@@ -963,6 +972,9 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             if h.objects.get(&object).is_some_and(|o| h.zone_of(o.owner) != zone) {
                 return (String::new(), None);
             }
+            if h.objects.get(&object).is_some_and(|o| owner_driving(&h, o)) {
+                return (String::new(), None);
+            }
             let near = h.peers.get(&id).and_then(|p| p.pos);
             let Some(o) = h.objects.get_mut(&object) else { return (format!("#{id} asked for object {object}, gone"), None) };
             if o.owner == id {
@@ -1106,7 +1118,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, seat_parent: None, passenger_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1358,6 +1370,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;
+                            let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
+                            peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
                             peer.passenger_at=(admitted.is_some() && state.seat>=0).then(Instant::now);
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;

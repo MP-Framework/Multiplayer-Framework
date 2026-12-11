@@ -798,6 +798,32 @@ mod tests {
     }
 
     #[test]
+    fn active_driver_keeps_vehicle_against_repeated_takes_until_exit() {
+        let (_rt,_server,addr)=serve();
+        let join=|n| Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();
+        let (a,b,c)=(join("owner"),join("challenger"),join("observer"));
+        let aid=wait_for(&a,|v|v.players.len()==2).id.unwrap();
+        let bid=b.view().id.unwrap();
+        a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
+        let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        let driving=PlayerState{seq:1,seat:-1,vehicle:99,seat_parent:car.id,
+            flags:flags::DRIVER|flags::IN_VEHICLE,..Default::default()};
+        a.send_state(driving);
+        b.send_state(driving);
+        let v=wait_for(&c,|v|[aid,bid].iter().all(|id|v.states.get(id).is_some_and(|(s,_)|s.seat_parent==car.id)));
+        assert_eq!(v.objects[&car.id].owner,aid);
+        for _ in 0..4 {b.take(car.id);a.take(car.id);}
+        // A reliable command on B's same ordered stream is the processing barrier.
+        b.spawn_object(ObjectKind::Vehicle,100,[0.;3],0.);
+        let v=wait_for(&c,|v|v.objects.len()==2);
+        assert_eq!(v.objects[&car.id].owner,aid);
+        a.send_state(PlayerState{seq:2,..Default::default()});
+        assert_eq!(wait_for(&c,|v|v.states[&aid].0.seq==2).states[&aid].0.seat_parent,0);
+        b.take(car.id);
+        assert_eq!(wait_for(&c,|v|v.objects[&car.id].owner==bid).objects[&car.id].owner,bid);
+    }
+
+    #[test]
     fn seated_passenger_relay_tracks_car_past_two_hundred_metres_and_survives_invalid_parent() {
         let (_rt, _server, addr)=serve();
         let join=|name| Client::connect(&addr,name,Identity::generate().unwrap()).unwrap();
