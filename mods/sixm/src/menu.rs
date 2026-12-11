@@ -107,6 +107,8 @@ struct State {
     joining: Option<Join>,
     setup: Option<Setup>,
     refusal: Option<String>,
+    /// The connection dropped while joining (net's Disconnected): why.
+    join_error: Option<String>,
     /// A line about the last thing done.
     note: Option<(String, Tone)>,
     /// A mode switch asked for once: the server's key.
@@ -179,6 +181,11 @@ impl State {
         Some((self.joining.take()?.server, reason))
     }
 
+    fn take_join_error(&mut self) -> Option<(Listed, String)> {
+        let reason = self.join_error.take()?;
+        Some((self.joining.take()?.server, reason))
+    }
+
     fn join_result(&mut self, connected: bool, now: Instant) -> Option<(Join, bool)> {
         let at = self.joining.as_ref()?.since;
         if connected || now.saturating_duration_since(at) >= JOIN_WAIT {
@@ -197,6 +204,36 @@ pub fn refused(reason: &str) {
         }
     });
 }
+
+/// The connection dropped while joining: the join ends at once, with why,
+/// rather than after JOIN_WAIT. Called on the network tick, like [`refused`].
+pub fn join_dropped(reason: &str) {
+    with(|s| {
+        if s.joining.is_some() {
+            s.join_error = Some(reason.to_owned());
+        }
+    });
+}
+
+/// What a player sees when a join didn't get through: the real reason, on
+/// the server list. A network failure is not a name problem, so it never
+/// sends a player with a saved name back to the name screen (2026-12-12: a
+/// player whose network didn't reach the server was sent there every time,
+/// with "Try again", and took it for a name problem).
+fn join_failed(m: &Mod, server: &Listed, why: &str) {
+    let (_, name) = mode(&server.listing.name);
+    m.log(&format!("menu: join failed: {why}"));
+    let line = format!("Couldn't join {}: {}", cut(name, 24), cut(why, 60));
+    if named_join(server) && !valid_name(&net::name(m)) {
+        set_setup(m, Some(server), Some("Could not reach the server. Try again."));
+    } else {
+        with(|s| s.setup = None);
+    }
+    with(|s| s.note = Some((line, Tone::RED)));
+}
+
+/// Why a join got no answer: the likely causes, for the player.
+const NO_ANSWER: &str = "no answer in 15 s. Your network or firewall may block UDP, or the server is down.";
 
 pub fn join_from_console(m: &Mod, server: &Listed) -> Option<String> {
     if !named_join(server) {
@@ -608,6 +645,10 @@ pub fn tick(m: &Mod) {
             with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
         }
     }
+    if let Some((server, why)) = with(State::take_join_error) {
+        net::disconnect_and_clear(m);
+        join_failed(m, &server, &why);
+    }
     let connected = net::view().is_some_and(|v| v.id.is_some());
     if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
         let (_, name) = mode(&join.server.listing.name);
@@ -621,15 +662,9 @@ pub fn tick(m: &Mod) {
             );
             return set_open(m, false);
         }
+        let _ = name;
         net::disconnect_and_clear(m);
-        with(|s| s.note = Some((format!("Could not reach {}", cut(name, 30)), Tone::RED)));
-        if named_join(&join.server) {
-            set_setup(
-                m,
-                Some(&join.server),
-                Some("Could not reach the server. Try again."),
-            );
-        }
+        join_failed(m, &join.server, NO_ANSWER);
     }
     if console::is_open() {
         return hide(m);
@@ -789,19 +824,11 @@ fn begin_join(m: &Mod, server: &Listed) {
                 since: Instant::now(),
             });
             s.refusal = None;
+            s.join_error = None;
             s.setup = None;
             s.note = None;
         }),
-        Err(e) => {
-            with(|s| s.note = Some((cut(&e, 50), Tone::RED)));
-            if named_join(server) {
-                set_setup(
-                    m,
-                    Some(server),
-                    Some("Could not start the join. Try again."),
-                );
-            }
-        }
+        Err(e) => join_failed(m, server, &e),
     }
 }
 
@@ -1250,6 +1277,20 @@ mod tests {
         ] {
             assert!(!valid_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_dropped_join_ends_with_its_reason_once() {
+        let mut s = State::default();
+        let server = Listed { listing: larp_net::list::Listing { name: "x".into(), version: 11, ..Default::default() }, join: "a:1".into(), key: "k".into(), seen: 0 };
+        s.join_error = Some("stale".into());
+        assert!(s.take_join_error().is_none(), "no join: nothing to end");
+        assert!(s.join_error.is_none(), "and the stale reason is gone");
+        s.joining = Some(Join { server, since: Instant::now() });
+        s.join_error = Some("timed out".into());
+        let (_, why) = s.take_join_error().unwrap();
+        assert_eq!(why, "timed out");
+        assert!(s.joining.is_none() && s.take_join_error().is_none());
     }
 
     #[test]

@@ -558,6 +558,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Joined(_) | Event::Left(_) => console::line(m, &format!("{e}"), larp_mod_api::Tone::Dim),
                 Event::Disconnected(why) => {
+                    crate::menu::join_dropped(why);
                     console::line(m, &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                 }
