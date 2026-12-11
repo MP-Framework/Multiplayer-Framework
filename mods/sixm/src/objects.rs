@@ -443,6 +443,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 };
                 if let Some(r) = world::rotation(m, veh) {
                     (s.pitch, s.roll) = (r.x, r.y);
+                    if crate::flight::flies(m, s.vehicle) {
+                        s.heading = r.z.rem_euclid(360.0);
+                    }
                 }
                 s.aim = crate::damage::of(m, veh);
                 if player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)) {

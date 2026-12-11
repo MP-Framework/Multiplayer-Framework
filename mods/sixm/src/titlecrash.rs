@@ -153,10 +153,14 @@ mod tests {
 /// title (`ev=native_fault name=GET_CLOSEST_VEHICLE at=0x... blocked=1`),
 /// nothing else from the log. A blocked native answers nothing for the rest
 /// of the run, and a friend's game made no car copies for that reason.
+///
+/// The thread is stopped and waited for when the mod unloads ([`stop`]): one
+/// left running woke in a reloaded copy's code and crashed the game
+/// (build 146, 2026-12-11).
 pub fn watch_native_faults() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let _ = std::thread::Builder::new().name("sixm-faults".into()).spawn(|| {
+        let spawned = std::thread::Builder::new().name("sixm-faults".into()).spawn(|| {
             let started = std::time::SystemTime::now();
             let Some(logs) = crate::crash::logs() else { return };
             // This run's log: the newest one already there when the mod loaded.
@@ -164,6 +168,9 @@ pub fn watch_native_faults() {
             let mut at = 0u64;
             let mut rest = String::new();
             loop {
+                if STOP.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 if crate::crash::enabled() {
                     use std::io::{Read, Seek, SeekFrom};
                     if let Ok(mut f) = std::fs::File::open(&log)
@@ -184,10 +191,93 @@ pub fn watch_native_faults() {
                         }
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_secs(15));
+                for _ in 0..60 {
+                    if STOP.load(std::sync::atomic::Ordering::Acquire) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
             }
         });
+        if let Ok(t) = spawned {
+            *WATCHER.lock().unwrap_or_else(|e| e.into_inner()) = Some(t);
+        }
     });
+}
+
+static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WATCHER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+#[repr(C)]
+struct ThreadEntry {
+    size: u32,
+    usage: u32,
+    thread: u32,
+    process: u32,
+    base_pri: i32,
+    delta_pri: i32,
+    flags: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> isize;
+    fn Thread32First(snap: isize, entry: *mut ThreadEntry) -> i32;
+    fn Thread32Next(snap: isize, entry: *mut ThreadEntry) -> i32;
+    fn OpenThread(access: u32, inherit: i32, id: u32) -> isize;
+    fn GetThreadDescription(thread: isize, name: *mut *mut u16) -> i32;
+    fn TerminateThread(thread: isize, code: u32) -> i32;
+    fn CloseHandle(h: isize) -> i32;
+    fn LocalFree(p: *mut u16) -> *mut u16;
+    fn GetCurrentProcessId() -> u32;
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// When the mod loads: ends a log watcher an older copy left running.
+/// Build 146 never stopped its watcher, which sleeps 15 s at a time inside
+/// that copy's (now unloaded) code; woken, it crashed the game. It holds
+/// nothing while it sleeps, and this runs before it can wake.
+pub fn end_old_watchers() -> usize {
+    let mut ended = 0;
+    // SAFETY: Win32 calls on this process's own threads, handles closed.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(4, 0);
+        if snap == -1 {
+            return 0;
+        }
+        let (me, this) = (GetCurrentProcessId(), GetCurrentThreadId());
+        let mut e = ThreadEntry { size: std::mem::size_of::<ThreadEntry>() as u32, usage: 0, thread: 0, process: 0, base_pri: 0, delta_pri: 0, flags: 0 };
+        let mut ok = Thread32First(snap, &mut e);
+        while ok != 0 {
+            if e.process == me && e.thread != this {
+                let h = OpenThread(0x0001 | 0x0800, 0, e.thread);
+                if h != 0 {
+                    let mut name: *mut u16 = std::ptr::null_mut();
+                    if GetThreadDescription(h, &mut name) >= 0 && !name.is_null() {
+                        let len = (0..256).take_while(|&i| *name.add(i) != 0).count();
+                        if String::from_utf16_lossy(std::slice::from_raw_parts(name, len)) == "sixm-faults"
+                            && TerminateThread(h, 0) != 0
+                        {
+                            ended += 1;
+                        }
+                        LocalFree(name);
+                    }
+                    CloseHandle(h);
+                }
+            }
+            ok = Thread32Next(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    ended
+}
+
+/// Before the mod unloads: the log watcher out of our code.
+pub fn stop() {
+    STOP.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(t) = WATCHER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let _ = t.join();
+    }
 }
 
 fn newest_run(logs: &Path, before: std::time::SystemTime) -> Option<PathBuf> {

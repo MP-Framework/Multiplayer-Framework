@@ -4055,6 +4055,24 @@ pub mod vehicle {
     ///
     /// title+0x4A839C0. Live 2026-12-08: follows SET_VEHICLE_ENGINE_ON off and on.
     pub const _GET_IS_VEHICLE_ENGINE_RUNNING: u64 = 0xd33613cfe552cf8a;
+    /// `bool IS_THIS_MODEL_A_CAR(uint64_t model)`
+    ///
+    /// title+0x4A89840. True when the 64-bit model is a car. Alphabetical between IS_THIS_MODEL_A_BOAT and
+    /// IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default
+    /// car).
+    pub const IS_THIS_MODEL_A_CAR: u64 = 0x53852e42645e00e9;
+    /// `bool IS_THIS_MODEL_A_HELI(uint64_t model)`
+    ///
+    /// title+0x4A898A0. True when the 64-bit model is a helicopter. Alphabetical between
+    /// IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo
+    /// plane, bombora boat, default car).
+    pub const IS_THIS_MODEL_A_HELI: u64 = 0x6241eb3f464a92e9;
+    /// `bool IS_THIS_MODEL_A_PLANE(uint64_t model)`
+    ///
+    /// title+0x4A89960. True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT
+    /// and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat,
+    /// default car).
+    pub const IS_THIS_MODEL_A_PLANE: u64 = 0x535078529427c5e3;
 }
 
 /// The `VOLUME` namespace.
@@ -4907,6 +4925,9 @@ pub use event::IS_SHOCKING_EVENT_IN_SPHERE;
 pub use camera::IS_SPHERE_VISIBLE;
 pub use draw::IS_TEXTURE_IN_DICT;
 pub use vehicle::IS_THIS_MODEL_A_BOAT;
+pub use vehicle::IS_THIS_MODEL_A_CAR;
+pub use vehicle::IS_THIS_MODEL_A_HELI;
+pub use vehicle::IS_THIS_MODEL_A_PLANE;
 pub use vehicle::IS_THIS_MODEL_A_TRAIN;
 pub use script::IS_THREAD_ACTIVE;
 pub use script::IS_THREAD_EXIT_REQUESTED;
@@ -7903,6 +7924,9 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "CREATE_VEHICLE", 0xe964952958def7b3),
     ("VEHICLE", "_GET_VEHICLE_DOOR_ANGLE_RATIO", 0x098a5d55219febd4),
     ("VEHICLE", "_GET_IS_VEHICLE_ENGINE_RUNNING", 0xd33613cfe552cf8a),
+    ("VEHICLE", "IS_THIS_MODEL_A_CAR", 0x53852e42645e00e9),
+    ("VEHICLE", "IS_THIS_MODEL_A_HELI", 0x6241eb3f464a92e9),
+    ("VEHICLE", "IS_THIS_MODEL_A_PLANE", 0x535078529427c5e3),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

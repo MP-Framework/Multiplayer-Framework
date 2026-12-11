@@ -492,6 +492,45 @@
    ],
    "refines": true,
    "comment": "(vehicle, on, instantly, disableAutoStart). Live 2026-12-08: turning off needs disableAutoStart true, or a seated driver starts it again."
+  },
+  {
+   "name": "IS_THIS_MODEL_A_CAR",
+   "hash": "0x53852e42645e00e9",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    }
+   ],
+   "comment": "title+0x4A89840. True when the 64-bit model is a car. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car).",
+   "tested": true
+  },
+  {
+   "name": "IS_THIS_MODEL_A_HELI",
+   "hash": "0x6241eb3f464a92e9",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    }
+   ],
+   "comment": "title+0x4A898A0. True when the 64-bit model is a helicopter. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car).",
+   "tested": true
+  },
+  {
+   "name": "IS_THIS_MODEL_A_PLANE",
+   "hash": "0x535078529427c5e3",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "uint64_t",
+     "name": "model"
+    }
+   ],
+   "comment": "title+0x4A89960. True when the 64-bit model is a plane. Alphabetical between IS_THIS_MODEL_A_BOAT and IS_THIS_MODEL_A_TRAIN. Checked live 2026-12-11 (seasparrow heli, dodo plane, bombora boat, default car).",
+   "tested": true
   }
  ],
  "OBJECT": [

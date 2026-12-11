@@ -3069,6 +3069,9 @@ fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f3
     local + (owner - local).clamp(-step, step)
 }
 
+/// `mod sixm flightlog`: a line a second about a flying copy.
+pub static FLIGHTLOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool, close_timing: bool, source:&str, car_id:u32) {
     let _freeze = crate::Freeze(m, "steer_vehicle", Instant::now());
     p.cabin_track = None;
@@ -3112,6 +3115,43 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     if prior.is_none() || !protect { p.cabin_bias = (0.0, 0.0); }
     let dt = prior.map_or(1.0 / 30.0, |(_, t)| now.saturating_duration_since(t).as_secs_f32());
     let driver = p.ped.guid();
+    // Helicopters and planes fly the owner's path on all three axes, with
+    // the owner's whole rotation (flight.rs); the road follower below would
+    // let one sink and tip in level flight.
+    if crate::flight::flies(m, s.vehicle) {
+        let turned = world::rotation(m, veh).map_or([s.pitch, s.roll, s.heading], |r| [r.x, r.y, r.z]);
+        let step = crate::flight::step([at.x, at.y, at.z], turned, s.pos, [s.pitch, s.roll, s.heading], s.velocity, dt, fresh_owner);
+        if step.snap {
+            p.snaps += 1;
+            p.window.snapped();
+            crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=flight err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
+            world::set_coords(m, veh, target);
+        }
+        // Rotation first: writing it can zero the velocity in the same frame.
+        if let Some(r) = step.rotation {
+            world::set_rotation(m, veh, Vector3::new(r[0], r[1], r[2]));
+        }
+        if let Some(w) = step.spin {
+            world::set_angular_velocity(m, veh, Vector3::new(w[0], w[1], w[2]));
+        }
+        let read = world::velocity_read(m, veh);
+        if let Some(v) = step.velocity {
+            world::set_velocity(m, veh, Vector3::new(v[0], v[1], v[2]));
+        }
+        {
+            static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+            let mut l = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if FLIGHTLOG.load(std::sync::atomic::Ordering::Relaxed) && l.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                *l = Some(now);
+                let r = world::rotation(m, veh);
+                m.log(&format!("flight: car={car_id} err={error:.1} dz={:.1} read={:?} cmd={:?} owner_v=({:.1},{:.1},{:.1}) rot={:?} owner_rot=({:.0},{:.0},{:.0}) dt={:.3} fresh={fresh_owner}",
+                    target.z - at.z, read.map(|v| (v.x, v.y, v.z)), step.velocity, s.velocity[0], s.velocity[1], s.velocity[2], r.map(|r| (r.x, r.y, r.z)), s.pitch, s.roll, s.heading, dt));
+            }
+        }
+        p.ambient_burst = None;
+        p.doing = if step.snap { "put where its owner flies" } else { "flying the owner's path" };
+        return;
+    }
     // The game moves a car 30 times a second and our ticks come at the frame
     // rate: every other read shows the same place. Only a read that changed is
     // acted on, and a car that does not move at all for a quarter of a second

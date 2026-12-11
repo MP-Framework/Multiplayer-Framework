@@ -235,6 +235,11 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
             }
             if let Some(r) = world::rotation(m, v) {
                 (s.pitch, s.roll) = (r.x, r.y);
+                // An aircraft's heading is its rotation's yaw: the flat
+                // heading flips half round past straight up (a loop).
+                if crate::flight::flies(m, s.vehicle) {
+                    s.heading = r.z.rem_euclid(360.0);
+                }
             }
         }
         None => {
@@ -316,6 +321,9 @@ fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerSta
     s.seat = -1;
     if let Some(r) = world::rotation(m, v) {
         (s.pitch, s.roll) = (r.x, r.y);
+        if crate::flight::flies(m, s.vehicle) {
+            s.heading = r.z.rem_euclid(360.0);
+        }
     }
     Some(s)
 }

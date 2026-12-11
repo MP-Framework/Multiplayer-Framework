@@ -7266,6 +7266,18 @@ pub mod vehicle {
     pub fn get_vehicle_door_angle_ratio(m: &Mod, vehicle: Guid, door: i32) -> Option<f32> {
         m.call(crate::natives::vehicle::_GET_VEHICLE_DOOR_ANGLE_RATIO, &Args::new().guid(vehicle).int(door)).map(|r| r.float())
     }
+    /// `bool IS_THIS_MODEL_A_CAR(uint64_t model)`
+    pub fn is_this_model_a_car(m: &Mod, model: u64) -> Option<bool> {
+        m.call(crate::natives::vehicle::IS_THIS_MODEL_A_CAR, &Args::new().u64(model)).map(|r| r.bool())
+    }
+    /// `bool IS_THIS_MODEL_A_HELI(uint64_t model)`
+    pub fn is_this_model_a_heli(m: &Mod, model: u64) -> Option<bool> {
+        m.call(crate::natives::vehicle::IS_THIS_MODEL_A_HELI, &Args::new().u64(model)).map(|r| r.bool())
+    }
+    /// `bool IS_THIS_MODEL_A_PLANE(uint64_t model)`
+    pub fn is_this_model_a_plane(m: &Mod, model: u64) -> Option<bool> {
+        m.call(crate::natives::vehicle::IS_THIS_MODEL_A_PLANE, &Args::new().u64(model)).map(|r| r.bool())
+    }
 }
 
 /// The `VOLUME` namespace.

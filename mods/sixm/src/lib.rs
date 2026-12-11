@@ -47,6 +47,7 @@ mod nui;
 mod nui_browser;
 mod objects;
 mod outfit;
+mod flight;
 mod parked;
 mod pool;
 // Protocol 11 raw bones have no rig/bind-pose identity. Never compile the
@@ -193,6 +194,11 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
 }
 
 fn main(m: Mod) {
+    // First: a watcher thread an older copy left behind wakes in freed code.
+    let ended = titlecrash::end_old_watchers();
+    if ended > 0 {
+        m.log(&format!("ended {ended} log watcher(s) an older sixm left running"));
+    }
     pad_source::start();
     m.on_unload(pad_source::stop);
     voice::start(&m);
@@ -220,6 +226,7 @@ fn main(m: Mod) {
     });
     update::start(&m);
     m.on_unload(update::stop);
+    m.on_unload(titlecrash::stop);
     let replier = m.clone();
     m.on_command("sixm", move |line| {
         let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
@@ -484,6 +491,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "riders" => Ok(npcs::riders(m)),
+        "flightlog" => {
+            let on = w.next() != Some("off");
+            puppets::FLIGHTLOG.store(on, std::sync::atomic::Ordering::Relaxed);
+            Ok(format!("flight log {}", if on { "on" } else { "off" }))
+        }
         "poses" => Ok(pose::command(w.next()).into()),
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
