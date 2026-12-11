@@ -236,6 +236,11 @@ impl Client {
         let _ = self.cmd.send(Cmd::Ping(player));
     }
 
+    /// True only once the server has admitted this client.
+    pub fn joined(&self) -> bool {
+        lock(&self.view).id.is_some()
+    }
+
     /// A frame of our voice, counted by `seq`.
     pub fn send_voice(&self, seq: u32, frame: Vec<u8>) {
         let _ = self.cmd.send(Cmd::Voice(seq, frame));

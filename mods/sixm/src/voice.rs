@@ -1,0 +1,325 @@
+//! Opt-in nearby voice on Windows. Device I/O stays off the game thread.
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, traits::{DeviceTrait, HostTrait, StreamTrait}};
+use larp_mod_api::{Mod, vk};
+use larp_net::Client;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}, mpsc::{self, Receiver, SyncSender}},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const RATE: u32 = 8000;
+const SAMPLES: usize = 160;
+const MARKER: u8 = 0x61;
+const WIRE: usize = SAMPLES + 1;
+const STALE: Duration = Duration::from_millis(180);
+const HOLD: Duration = Duration::from_millis(140);
+const MAX_SPEAKERS: usize = 8;
+type Frame = [u8; WIRE];
+type Capture = (Instant, Frame);
+type Play = (u32, u32, Arc<[u8]>, Instant);
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static SEQ: AtomicU32 = AtomicU32::new(1);
+static AUDIO: Mutex<Option<Audio>> = Mutex::new(None);
+static MUTED: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+
+struct Audio {
+    stop: Arc<AtomicBool>,
+    capture: Arc<AtomicBool>,
+    lease: Arc<Mutex<Option<Instant>>>,
+    input: Arc<AtomicU8>,
+    output: Arc<AtomicU8>,
+    play: SyncSender<Play>,
+    heard: Receiver<Capture>,
+    worker: JoinHandle<()>,
+}
+
+fn compand(sample: f32) -> u8 {
+    let x = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
+    (128.0 + 127.0 * x.signum() * (255.0 * x.abs()).ln_1p() / 256.0_f32.ln()).round() as u8
+}
+
+fn expand(sample: u8) -> f32 {
+    let x = ((f32::from(sample) - 128.0) / 127.0).clamp(-1.0, 1.0);
+    x.signum() * (x.abs() * 256.0_f32.ln()).exp_m1() / 255.0
+}
+
+struct Encoder {
+    phase: u32,
+    sum: f32,
+    n: u32,
+    frame: Frame,
+    index: usize,
+}
+
+impl Encoder {
+    fn new() -> Self {
+        Self { phase: 0, sum: 0.0, n: 0, frame: [MARKER; WIRE], index: 1 }
+    }
+    fn push(&mut self, sample: f32, device_rate: u32) -> Option<Frame> {
+        self.sum += sample;
+        self.n += 1;
+        self.phase += RATE;
+        if self.phase < device_rate { return None; }
+        self.phase -= device_rate;
+        self.frame[self.index] = compand(self.sum / self.n as f32);
+        self.sum = 0.0;
+        self.n = 0;
+        self.index += 1;
+        if self.index < WIRE { return None; }
+        self.index = 1;
+        Some(self.frame)
+    }
+}
+
+struct Talker {
+    seq: u32,
+    last: Instant,
+    samples: VecDeque<f32>,
+    playing: bool,
+}
+
+#[derive(Default)]
+struct Mixer(HashMap<u32, Talker>);
+
+impl Mixer {
+    fn push(&mut self, id: u32, seq: u32, arrived: Instant, frame: &[u8], now: Instant) {
+        if frame.len() != WIRE || frame[0] != MARKER || now.saturating_duration_since(arrived) > STALE { return; }
+        self.0.retain(|_, t| now.saturating_duration_since(t.last) < Duration::from_millis(320));
+        if !self.0.contains_key(&id) && self.0.len() >= MAX_SPEAKERS { return; }
+        let t = self.0.entry(id).or_insert_with(|| Talker {
+            seq: seq.wrapping_sub(1), last: arrived, samples: VecDeque::with_capacity(4*SAMPLES), playing: false,
+        });
+        let delta = seq.wrapping_sub(t.seq);
+        if delta == 0 || delta >= 1 << 31 { return; }
+        if delta > 10 { t.samples.clear(); t.playing = false; }
+        t.seq = seq;
+        t.last = arrived;
+        while t.samples.len() > 3*SAMPLES { t.samples.pop_front(); }
+        t.samples.extend(frame[1..].iter().map(|&x| expand(x)));
+    }
+    fn next(&mut self, now: Instant) -> f32 {
+        let mut sample = 0.0;
+        let mut count: usize = 0;
+        for t in self.0.values_mut() {
+            if now.saturating_duration_since(t.last) > STALE { t.samples.clear(); t.playing = false; continue; }
+            if t.samples.len() >= 2*SAMPLES || now.saturating_duration_since(t.last) >= Duration::from_millis(45) {
+                t.playing = true;
+            }
+            if t.playing {
+                if let Some(x) = t.samples.pop_front() { sample += x; count += 1; }
+                else { t.playing = false; }
+            }
+        }
+        (0.8 * sample / (count.max(1) as f32).sqrt()).clamp(-0.95, 0.95)
+    }
+}
+
+fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+    let device = cpal::default_host().default_input_device()?;
+    let supported = device.default_input_config().ok()?;
+    let config = supported.config();
+    let ch = usize::from(config.channels);
+    let rate = config.sample_rate;
+    if ch == 0 || rate < RATE { return None; }
+    fn build<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig,
+        ch: usize, rate: u32, send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream>
+    where f32: FromSample<T> {
+        let mut enc = Encoder::new();
+        device.build_input_stream(config, move |buf: &[T], _| {
+            if !gate.load(Ordering::Acquire) { enc = Encoder::new(); return; }
+            for channels in buf.chunks_exact(ch) {
+                let mono = channels.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / ch as f32;
+                if let Some(frame) = enc.push(mono, rate) { let _ = send.try_send((Instant::now(), frame)); }
+            }
+        }, move |_| { status.store(2, Ordering::Release); }, None).ok()
+    }
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, send, gate, status),
+        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, send, gate, status),
+        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, send, gate, status),
+        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, send, gate, status),
+        _ => None,
+    }?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+    let device = cpal::default_host().default_output_device()?;
+    let supported = device.default_output_config().ok()?;
+    let config = supported.config();
+    let ch = usize::from(config.channels);
+    let rate = config.sample_rate;
+    if ch == 0 || rate < RATE { return None; }
+    fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig,
+        ch: usize, rate: u32, shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+        let mut phase = rate;
+        let mut current = 0.0;
+        device.build_output_stream(config, move |buf: &mut [T], _| {
+            let mut mix = shared.try_lock().ok();
+            let now = Instant::now();
+            for channels in buf.chunks_mut(ch) {
+                if phase >= rate {
+                    phase -= rate;
+                    current = mix.as_mut().map_or(0.0, |m| m.next(now));
+                }
+                phase += RATE;
+                channels.fill(T::from_sample(if mix.is_some() { current } else { 0.0 }));
+            }
+        }, move |_| { status.store(2, Ordering::Release); }, None).ok()
+    }
+    let stream = match supported.sample_format() {
+        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, shared, status),
+        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, shared, status),
+        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, shared, status),
+        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, shared, status),
+        _ => None,
+    }?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
+impl Audio {
+    fn new() -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let capture = Arc::new(AtomicBool::new(false));
+        let lease = Arc::new(Mutex::new(None::<Instant>));
+        let input = Arc::new(AtomicU8::new(0));
+        let output = Arc::new(AtomicU8::new(0));
+        let (send, heard) = mpsc::sync_channel(8);
+        let (play, inbound) = mpsc::sync_channel::<Play>(32);
+        let (stopped, gate, active, ins, outs) = (stop.clone(), capture.clone(), lease.clone(), input.clone(), output.clone());
+        let worker = thread::Builder::new().name("sixm-voice".into()).spawn(move || {
+            let mixer = Arc::new(Mutex::new(Mixer::default()));
+            let _out = speakers(mixer.clone(), outs.clone());
+            outs.store(if _out.is_some() { 1 } else { 2 }, Ordering::Release);
+            let mut stream = None;
+            let mut attempted = false;
+            while !stopped.load(Ordering::Acquire) {
+                let now = Instant::now();
+                let wanted = active.lock().ok().and_then(|lease| *lease).is_some_and(|until| now <= until);
+                if wanted && !attempted {
+                    attempted = true;
+                    gate.store(true, Ordering::Release);
+                    stream = mic(send.clone(), gate.clone(), ins.clone());
+                    ins.store(if stream.is_some() { 1 } else { 2 }, Ordering::Release);
+                } else if wanted && stream.is_some() {
+                    gate.store(true, Ordering::Release);
+                } else if !wanted && attempted {
+                    gate.store(false, Ordering::Release);
+                    drop(stream.take());
+                    attempted = false;
+                    ins.store(0, Ordering::Release);
+                }
+                if let Ok(mut mix) = mixer.lock() {
+                    for (id, seq, frame, at) in inbound.try_iter().take(32) {
+                        mix.push(id, seq, at, &frame, now);
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            gate.store(false, Ordering::Release);
+        })?;
+        Ok(Self { stop, capture, lease, input, output, play, heard, worker })
+    }
+}
+
+pub fn stop() {
+    let old = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(a) = old {
+        a.capture.store(false, Ordering::Release);
+        a.stop.store(true, Ordering::Release);
+        let _ = a.worker.join();
+    }
+}
+
+pub fn tick(m: &Mod, client: Option<&Client>) {
+    let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined()) else {
+        if let Some(c) = client { drop(c.take_voice()); }
+        stop();
+        return;
+    };
+    let now = Instant::now();
+    let want = m.key_down(vk::key('N')) && crate::controller::foreground() && !crate::console::is_open()
+        && !crate::resources::holding_input() && !crate::menu::is_open() && !crate::nui::captures_game_input();
+    let mut lock = AUDIO.lock().unwrap_or_else(|e| e.into_inner());
+    if lock.is_none() {
+        match Audio::new() {
+            Ok(a) => *lock = Some(a),
+            Err(_) => { ENABLED.store(false, Ordering::Release); m.log("SixM voice: no audio worker available"); return; }
+        }
+    }
+    let Some(a) = lock.as_mut() else { return };
+    if !want { a.capture.store(false, Ordering::Release); }
+    if let Ok(mut lease) = a.lease.lock() { *lease = want.then_some(now + HOLD); }
+    for (at, frame) in a.heard.try_iter().take(8) {
+        if want && now.saturating_duration_since(at) <= HOLD {
+            c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame.to_vec());
+        }
+    }
+    let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+    for frame in c.take_voice() {
+        if !muted.as_ref().is_some_and(|m| m.contains(&frame.0)) { let _ = a.play.try_send(frame); }
+    }
+}
+
+pub fn command(arg: Option<&str>, id: Option<&str>) -> Result<String, String> {
+    match arg {
+        Some("on") => {
+            ENABLED.store(true, Ordering::Release);
+            Ok("Proximity voice on. Close F8 and hold N to talk.".into())
+        }
+        Some("off") => { ENABLED.store(false, Ordering::Release); stop(); Ok("Voice off.".into()) }
+        Some(op @ ("mute" | "unmute")) => {
+            let id: u32 = id.and_then(|s| s.trim_start_matches('#').parse().ok()).ok_or("voice mute/unmute <player ID>")?;
+            let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+            let muted = muted.get_or_insert_with(HashSet::new);
+            if op == "mute" { muted.insert(id); } else { muted.remove(&id); }
+            Ok(format!("Player #{id} voice {}", if op == "mute" { "muted" } else { "unmuted" }))
+        }
+        None | Some("status") => {
+            let lock = AUDIO.lock().unwrap_or_else(|e| e.into_inner());
+            let device = |n| match n { 1 => "ready", 2 => "unavailable", _ => "idle" };
+            Ok(lock.as_ref().map_or_else(|| if ENABLED.load(Ordering::Acquire) { "Voice enabled; join a server to use it.".into() }
+                else { "Voice off. Use voice on, then hold N.".into() }, |a| format!(
+                "Voice on (nearby). Mic: {}; output: {}. Hold N to talk.",
+                device(a.input.load(Ordering::Acquire)), device(a.output.load(Ordering::Acquire)))))
+        }
+        _ => Err("voice [on|off|status|mute <id>|unmute <id>]".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_20ms_companded_frames_fit_the_relay() {
+        let mut enc = Encoder::new();
+        let mut frames = Vec::new();
+        for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000) { frames.push(frame); } }
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0][0], MARKER);
+        assert_eq!(expand(compand(0.0)), 0.0);
+        assert!((expand(frames[0][1]) - 0.3).abs() < 0.01);
+        assert!(WIRE < 400);
+    }
+
+    #[test]
+    fn mixer_disregards_late_duplicate_and_unrecognized_voice_frames() {
+        let mut mix = Mixer::default();
+        let now = Instant::now();
+        let mut data = [compand(0.5); WIRE]; data[0] = MARKER;
+        mix.push(1, 1, now, &data, now);
+        mix.push(1, 1, now, &data, now);
+        mix.push(2, 1, now, &data[1..], now);
+        assert_eq!(mix.0.len(), 1);
+        assert_eq!(mix.0[&1].samples.len(), SAMPLES);
+        assert_eq!(mix.next(now), 0.0);
+        mix.push(1, 2, now, &data, now);
+        assert!(mix.next(now) > 0.3);
+        assert_eq!(mix.next(now + STALE + Duration::from_millis(1)), 0.0);
+    }
+}
