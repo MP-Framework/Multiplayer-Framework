@@ -580,7 +580,7 @@ async fn run(
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((from, seq, pose)) = crate::proto::decode_pose(&bytes) {
                         let mut v = lock(&view);
-                        let newer = v.poses.get(&from).is_none_or(|p| seq > p.0 || p.0.wrapping_sub(seq) > u32::MAX / 2);
+                        let newer = v.poses.get(&from).is_none_or(|p| in_order(p.0, seq, p.2));
                         if newer {
                             v.poses.insert(from, (seq, pose.into(), Instant::now()));
                         }
@@ -589,7 +589,7 @@ async fn run(
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::State { from, state }) => {
                         let mut v = lock(&view);
-                        let newer = v.states.get(&from).is_none_or(|(s, _)| state.seq > s.seq || s.seq.wrapping_sub(state.seq) > u32::MAX / 2);
+                        let newer = v.states.get(&from).is_none_or(|(s, at)| in_order(s.seq, state.seq, *at));
                         if newer {
                             let now = Instant::now();
                             v.states.insert(from, (state, now));
@@ -602,7 +602,7 @@ async fn run(
                     }
                     Some(Datagram::Object { id, state }) => {
                         let mut v = lock(&view);
-                        let newer = v.object_states.get(&id).is_none_or(|(s, _)| state.seq > s.seq || s.seq.wrapping_sub(state.seq) > u32::MAX / 2);
+                        let newer = v.object_states.get(&id).is_none_or(|(s, at)| in_order(s.seq, state.seq, *at));
                         if newer {
                             let now = Instant::now();
                             v.object_states.insert(id, (state, now));
@@ -643,4 +643,30 @@ async fn run(
     conn.close(0u32.into(), b"bye");
     endpoint.wait_idle().await;
     Ok(why)
+}
+
+/// Whether `seq` comes after `last` (taken at `at`), counting round the
+/// wrap. A sender that started counting again (a reload, a restart) sends
+/// numbers that look old: once nothing newer has come for a second, its
+/// next one is taken, or its puppet froze until it caught up (2026-12-12).
+fn in_order(last: u32, seq: u32, at: Instant) -> bool {
+    seq.wrapping_sub(last).wrapping_sub(1) < u32::MAX / 2 || at.elapsed() >= RESTARTED_AFTER
+}
+const RESTARTED_AFTER: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    #[test]
+    fn numbers_round_the_wrap_and_a_restarted_sender() {
+        let fresh = Instant::now();
+        assert!(in_order(5, 6, fresh) && !in_order(6, 6, fresh) && !in_order(6, 5, fresh));
+        assert!(in_order(u32::MAX, 0, fresh));
+        // Counting from 1 again: refused while the old stream is fresh...
+        assert!(!in_order(1665, 1, fresh));
+        // ...taken once it has been quiet for a second.
+        let quiet = Instant::now() - Duration::from_millis(1100);
+        assert!(in_order(1665, 1, quiet));
+    }
 }

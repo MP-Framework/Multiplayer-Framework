@@ -7282,6 +7282,14 @@ pub mod vehicle {
     pub fn is_this_model_a_jetski(m: &Mod, model: u64) -> Option<bool> {
         m.call(crate::natives::vehicle::IS_THIS_MODEL_A_JETSKI, &Args::new().u64(model)).map(|r| r.bool())
     }
+    /// `void SET_HELI_BLADES_FULL_SPEED(Vehicle vehicle)`
+    pub fn set_heli_blades_full_speed(m: &Mod, vehicle: Guid) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_HELI_BLADES_FULL_SPEED, &Args::new().guid(vehicle)).map(|_| ())
+    }
+    /// `void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed)`
+    pub fn set_heli_blades_speed(m: &Mod, vehicle: Guid, speed: f32) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_HELI_BLADES_SPEED, &Args::new().guid(vehicle).float(speed)).map(|_| ())
+    }
 }
 
 /// The `VOLUME` namespace.

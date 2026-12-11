@@ -9,6 +9,13 @@
 //!
 //! The addresses are one build's; nothing is touched unless the code there
 //! is the code they were read from.
+//!
+//! Each pose names its rig: the sender's model, the skeleton's shared bone
+//! count and a print of those bones' parents. A puppet takes it only when its
+//! own model and skeleton are the same; otherwise it keeps the game's own
+//! animation. (Protocol 11 poses had no rig identity and were turned off on
+//! 2026-12-10; docs/animation/06-replication.md.) The world place stays the
+//! movement stream's: only bones against the ped are written.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,16 +27,12 @@ use larp_net::{Client, View};
 
 use crate::{pool, puppets};
 
-/// The bones sent: those that turned by more than a few degrees against
-/// their parent between standing, crouching and running (the face apart),
-/// and the hips and spine.
-const BONES: [u16; 151] = [0, 1, 2, 3, 4, 20, 24, 25, 27, 29, 30, 31, 34, 35, 38, 39, 40, 43, 52, 54, 56, 60, 61, 63, 70, 76, 80, 86, 90, 102, 103, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 123, 124, 125, 126, 131, 132, 134, 139, 141, 146, 147, 148, 154, 165, 169, 170, 171, 177, 178, 184, 186, 190, 194, 197, 199, 200, 202, 204, 205, 206, 207, 214, 215, 217, 218, 219, 323, 324, 325, 326, 339, 340, 341, 342, 343, 347, 348, 349, 350, 351, 356, 357, 358, 359, 363, 364, 365, 366, 371, 373, 379, 384, 386, 389, 390, 393, 394, 405, 406, 409, 410, 411, 415, 419, 422, 424, 425, 427, 429, 430, 431, 432, 439, 440, 442, 443, 444, 445, 446, 459, 460, 461, 462, 491, 492, 503, 539, 541, 548, 553, 567, 577, 578, 579, 580];
-/// The shared bones of the skeleton these indices are of (the player's);
-/// others are left to their own animation.
-const SHARED: usize = 596;
-/// The bones whose place against their parent is sent too (root and hips).
-const PLACED: [u16; 5] = [0, 1, 38, 106, 107];
-const BYTES: usize = BONES.len() * 6 + PLACED.len() * 6;
+const MAGIC: [u8; 4] = *b"SXR2";
+const MAX_SHARED: usize = 4095;
+type Local = ([f32; 4], [f32; 4]);
+const HEADER: usize = 4 + 8 + 2 + 4;
+/// No pose is sent with nobody this close (m).
+const AUDIENCE_M: f32 = 300.0;
 const EVERY_MS: u128 = 45;
 /// A pose older than this is dropped: the puppet animates itself again.
 const STALE_MS: u128 = 500;
@@ -103,25 +106,46 @@ fn unpack_quat(p: &[u8]) -> [f32; 4] {
 }
 
 struct Pose {
-    q: [[f32; 4]; BONES.len()],
-    t: [[f32; 3]; PLACED.len()],
+    q: Vec<Option<[f32; 4]>>,
+    t: Vec<(usize, [f32; 3])>,
 }
 
-fn unpack(b: &[u8]) -> Option<Pose> {
-    if b.len() != BYTES {
-        return None;
+impl Pose {
+    fn rotation(&self, from: &Pose, i: usize, t: f32) -> Option<[f32; 4]> {
+        self.q[i].map(|b| from.q[i].map_or(b, |a| blend_rotation(a, b, t)))
     }
-    let mut p = Pose { q: [[0.0; 4]; BONES.len()], t: [[0.0; 3]; PLACED.len()] };
-    for (i, q) in p.q.iter_mut().enumerate() {
-        *q = unpack_quat(&b[6 * i..]);
+
+    fn position(&self, from: &Pose, i: usize, t: f32) -> Option<[f32; 3]> {
+        let b = self.t.iter().find(|v| v.0 == i)?.1;
+        Some(from.t.iter().find(|v| v.0 == i).map_or(b, |(_, a)| {
+            std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t)
+        }))
     }
-    for (i, t) in p.t.iter_mut().enumerate() {
-        for (k, v) in t.iter_mut().enumerate() {
-            let at = BONES.len() * 6 + 6 * i + 2 * k;
-            *v = f32::from(i16::from_le_bytes([b[at], b[at + 1]])) / 1000.0;
-        }
+}
+
+fn unpack(b: &[u8], shared: usize) -> Option<Pose> {
+    if !(1..=MAX_SHARED).contains(&shared) || HEADER + b.len() > larp_net::MAX_POSE { return None }
+    let mask = b.get(..shared.div_ceil(8))?;
+    if shared % 8 != 0 && mask.last()? >> (shared % 8) != 0 { return None }
+    let mut cursor = mask.len();
+    let mut q = vec![None; shared];
+    for (i, slot) in q.iter_mut().enumerate() {
+        if mask[i / 8] & (1 << (i % 8)) != 0 {
+            *slot = Some(unpack_quat(b.get(cursor..cursor + 6)?));
+            cursor += 6;
+        } else if i < 4 { return None }
     }
-    Some(p)
+    let count = usize::from(*b.get(cursor)?);
+    cursor += 1;
+    if count > 6 || b.len() != cursor + 8 * count { return None }
+    let mut t = Vec::with_capacity(count);
+    for entry in b[cursor..].chunks_exact(8) {
+        let i = usize::from(u16::from_le_bytes([entry[0], entry[1]]));
+        if i >= shared || t.iter().any(|&(j, _)| j == i) { return None }
+        t.push((i, std::array::from_fn(|k| f32::from(i16::from_le_bytes([entry[2+2*k], entry[3+2*k]])) * 0.001)));
+    }
+    if !(0..shared.min(2)).all(|i| t.iter().any(|v| v.0 == i)) { return None }
+    Some(Pose { q, t })
 }
 
 /// What a puppet's skeleton is to show: the pose before and the newest, to
@@ -129,6 +153,7 @@ fn unpack(b: &[u8]) -> Option<Pose> {
 #[derive(Clone)]
 struct Target {
     player: u32,
+    rig: (u64, usize, u32),
     started: Instant,
     seq: u32,
     from: Arc<Pose>,
@@ -154,10 +179,9 @@ impl Target {
     fn displayed(&self, now: Instant) -> Arc<Pose> {
         let t = self.progress(now);
         if t >= 1.0 { return self.to.clone(); }
-        if t <= 0.0 { return self.from.clone(); }
         Arc::new(Pose {
-            q: std::array::from_fn(|i| blend_rotation(self.from.q[i], self.to.q[i], t)),
-            t: std::array::from_fn(|i| std::array::from_fn(|k| self.from.t[i][k] + (self.to.t[i][k] - self.from.t[i][k]) * t)),
+            q: (0..self.to.q.len()).map(|i| self.to.rotation(&self.from, i, t)).collect(),
+            t: self.to.t.iter().filter_map(|&(i, _)| Some((i, self.to.position(&self.from, i, t)?))).collect(),
         })
     }
 }
@@ -203,6 +227,60 @@ thread_local! {
     static OWN: std::cell::RefCell<Vec<Bone>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// A print of a skeleton's shared bones' parents (FNV-1a), with their count.
+///
+/// # Safety
+/// As [`shape`].
+unsafe fn rig_print(skeleton: usize, shared: usize) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    let mut eat = |b: u8| { h ^= u32::from(b); h = h.wrapping_mul(0x0100_0193); };
+    for b in (shared as u32).to_le_bytes() { eat(b); }
+    for i in 0..shared {
+        // SAFETY: by the caller's contract, `i` below the bone count.
+        let p = unsafe { parent(skeleton, shared, i) }.map_or(u16::MAX, |p| p as u16);
+        for b in p.to_le_bytes() { eat(b); }
+    }
+    h
+}
+
+/// A skeleton's rig: shared bone count and print.
+fn rig_of(ped: Guid) -> Option<(usize, u32)> {
+    pool::with_skeleton(ped, |skeleton| {
+        // SAFETY: a live ped's skeleton, under the native lock.
+        unsafe {
+            let (_, shared, _) = shape(skeleton)?;
+            Some((shared, rig_print(skeleton, shared)))
+        }
+    })?
+}
+
+/// A pose on the wire: the header and the bones.
+fn wire(model: u64, shared: usize, print: u32, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(HEADER + body.len());
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&model.to_le_bytes());
+    out.extend_from_slice(&(shared as u16).to_le_bytes());
+    out.extend_from_slice(&print.to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+/// `(model, shared, print, bones)` of a pose on the wire.
+fn unwire(b: &[u8]) -> Option<(u64, usize, u32, &[u8])> {
+    if b.len() < HEADER || b.len() > larp_net::MAX_POSE || b[..4] != MAGIC {
+        return None;
+    }
+    let model = u64::from_le_bytes(b[4..12].try_into().ok()?);
+    let shared = usize::from(u16::from_le_bytes(b[12..14].try_into().ok()?));
+    let print = u32::from_le_bytes(b[14..18].try_into().ok()?);
+    Some((model, shared, print, &b[HEADER..]))
+}
+
+/// Whether a pose of rig `(model, shared, print)` may go on `ped`.
+fn same_rig(m: &Mod, ped: Guid, model: u64, shared: usize, print: u32) -> bool {
+    crate::world::model_of(m, ped) == Some(model) && rig_of(ped) == Some((shared, print))
+}
+
 /// Puts `target`'s pose on the skeleton the title just built.
 ///
 /// # Safety
@@ -211,33 +289,30 @@ unsafe fn put(skeleton: usize, target: &Target) {
     // SAFETY: by the caller's contract; model space starts 48 * (n + 1) in.
     unsafe {
         let Some((buffer, shared, n)) = shape(skeleton) else { return };
-        if shared != SHARED {
+        if shared != target.rig.1 || rig_print(skeleton, shared) != target.rig.2 {
             return;
         }
         let bones = std::slice::from_raw_parts_mut((buffer + 48 * (n + 1)) as *mut Bone, n);
+        // The buffer starts with each bone's place under its parent (checked
+        // live: it matches the model-space bones to 6° over 59), what they
+        // were composed from. Written too, for what reads it. Cloth does
+        // not: a puppet kneeling while its own animation stands still wears
+        // its shirt where the standing body would be (2026-12-12).
+        let locals = std::slice::from_raw_parts_mut(buffer as *mut Bone, n);
         let t = target.progress(Instant::now());
         OWN.with_borrow_mut(|own| {
             own.clear();
             own.extend_from_slice(bones);
-            let mut next = 0;
-            let mut placed = 0;
             for i in 0..n {
+                let rot = (i < shared).then(|| target.to.rotation(&target.from, i, t)).flatten();
+                let pos = target.to.position(&target.from, i, t);
                 let p = parent(skeleton, shared, i);
                 let (mut q, mut at) = match p {
                     Some(p) => local(&own[p], &own[i]),
                     None => (own[i].q, own[i].t),
                 };
-                if next < BONES.len() && usize::from(BONES[next]) == i {
-                    let (a, b) = (target.from.q[next], target.to.q[next]);
-                    q = blend_rotation(a, b, t);
-                    next += 1;
-                }
-                if placed < PLACED.len() && usize::from(PLACED[placed]) == i {
-                    for k in 0..3 {
-                        at[k] = target.from.t[placed][k] * (1.0 - t) + target.to.t[placed][k] * t;
-                    }
-                    placed += 1;
-                }
+                if let Some(r) = rot { q = r; locals[i].q = r }
+                if let Some(v) = pos { at[..3].copy_from_slice(&v); locals[i].t[..3].copy_from_slice(&v) }
                 match p {
                     Some(p) => {
                         let moved = turn(bones[p].q, at);
@@ -328,54 +403,152 @@ pub fn set_on(on: bool) -> String {
 }
 
 /// Our ped's pose, as it is sent.
-fn sample(me: Guid) -> Option<Vec<u8>> {
+/// One sample of a rig: its print, each shared bone's place under its
+/// parent, the parents, and each bone's reach (how far its rotation moves
+/// what hangs from it: the furthest bone below it, metres).
+type Sample = (u32, Vec<Local>, Vec<Option<usize>>, Vec<f32>);
+
+fn sample(me: Guid) -> Option<Sample> {
     pool::with_skeleton(me, |skeleton| {
         // SAFETY: a live ped's skeleton, under the native lock.
         unsafe {
             let (buffer, shared, n) = shape(skeleton)?;
-            if shared != SHARED {
-                return None;
-            }
+            if shared == 0 { return None }
             let bones = std::slice::from_raw_parts((buffer + 48 * (n + 1)) as *const Bone, n);
-            let against = |i: usize| match parent(skeleton, shared, i) {
+            let parents: Vec<Option<usize>> = (0..shared).map(|i| parent(skeleton, shared, i)).collect();
+            let locals = (0..shared).map(|i| match parents[i] {
                 Some(p) => local(&bones[p], &bones[i]),
                 None => (bones[i].q, bones[i].t),
-            };
-            let mut out = Vec::with_capacity(BYTES);
-            for &i in &BONES {
-                out.extend_from_slice(&pack_quat(against(usize::from(i)).0));
-            }
-            for &i in &PLACED {
-                let at = against(usize::from(i)).1;
-                for v in &at[..3] {
-                    out.extend_from_slice(&((v * 1000.0).clamp(-32000.0, 32000.0) as i16).to_le_bytes());
+            }).collect();
+            let mut reach = vec![0f32; shared];
+            for i in 0..shared {
+                let mut a = parents[i];
+                let mut hops = 0;
+                while let Some(p) = a.filter(|_| hops < 64) {
+                    let d = (0..3).map(|k| (bones[i].t[k] - bones[p].t[k]).powi(2)).sum::<f32>().sqrt();
+                    if d.is_finite() { reach[p] = reach[p].max(d) }
+                    a = parents[p];
+                    hops += 1;
                 }
             }
-            Some(out)
+            Some((rig_print(skeleton, shared), locals, parents, reach))
         }
     })?
 }
 
+/// A bone shifted this much (metres) between samples has its place sent.
+const SHIFTED: f32 = 0.005;
+
+/// What our rig's bones have done, to choose those sent.
+///
+/// A bone that has moved stays sent, still or not: chosen by recent motion
+/// alone, an arm held up to aim stopped moving, dropped out and showed the
+/// puppet's own arm. Over the size cap, bones that move more of the body
+/// go first (thigh before toe, spine before face): ranked by bone count
+/// instead, the face's hundreds of bones beat the legs and a puppet knelt
+/// while its player stood (2026-12-12).
+#[derive(Default)]
+struct Motion {
+    previous: Vec<Local>,
+    rotation: Vec<f32>,
+    translation: Vec<f32>,
+    shifted: Vec<bool>,
+    /// How far each bone's turn moves the body (see `Sample`).
+    reach: Vec<f32>,
+}
+
+impl Motion {
+    fn observe(&mut self, locals: Vec<Local>, reach: &[f32]) {
+        if self.previous.len() != locals.len() {
+            let n = locals.len();
+            self.rotation = vec![0.; n];
+            self.translation = vec![0.; n];
+            self.shifted = vec![false; n];
+        } else {
+            for (i, ((a, p), (b, q))) in self.previous.iter().zip(&locals).enumerate() {
+                let dot = (0..4).map(|k| a[k] * b[k]).sum::<f32>();
+                let norm = (a.iter().map(|v| v*v).sum::<f32>() * b.iter().map(|v| v*v).sum::<f32>()).sqrt();
+                let angle = if norm > 0. { 2. * (dot.abs()/norm).min(1.).acos() } else { 0. };
+                let dist = (0..3).map(|k| (p[k]-q[k]).powi(2)).sum::<f32>().sqrt();
+                self.rotation[i] = (self.rotation[i] * 0.9).max(angle);
+                self.translation[i] = (self.translation[i] * 0.9).max(dist);
+                self.shifted[i] |= dist > SHIFTED;
+            }
+        }
+        // The rig's reach, kept at its largest: a curled limb is as long.
+        self.reach.resize(locals.len(), 0.);
+        for (r, &now) in self.reach.iter_mut().zip(reach) { *r = r.max(now) }
+        self.previous = locals;
+    }
+}
+
+/// The bones to send: the first `roots` always, then those in play, at
+/// most `cap`, the furthest reaching first and the most moving among equals.
+fn select(in_play: &[bool], reach: &[f32], recent: &[f32], roots: usize, cap: usize) -> Vec<usize> {
+    let roots = roots.min(in_play.len());
+    let mut chosen: Vec<_> = (roots..in_play.len()).filter(|&i| in_play[i]).collect();
+    chosen.sort_unstable_by(|&a, &b| reach[b].total_cmp(&reach[a]).then(recent[b].total_cmp(&recent[a])).then(a.cmp(&b)));
+    chosen.truncate(cap.saturating_sub(roots));
+    chosen.extend(0..roots);
+    chosen.sort_unstable();
+    chosen
+}
+
+fn encode(model: u64, print: u32, m: &Motion) -> Vec<u8> {
+    let shared = m.previous.len();
+    let placed = select(&m.shifted, &m.reach, &m.translation, 2, 6);
+    let mask = shared.div_ceil(8);
+    let budget = larp_net::MAX_POSE - HEADER - mask - 1 - 8 * placed.len();
+    // Every bone may be sent, moved or not: the puppet's own animation
+    // bends what ours holds still (a knee held straight here knelt there).
+    let turns = select(&vec![true; m.reach.len()], &m.reach, &m.rotation, 4, budget / 6);
+    let mut body = vec![0u8; mask];
+    for i in turns {
+        body[i / 8] |= 1 << (i % 8);
+        body.extend_from_slice(&pack_quat(m.previous[i].0));
+    }
+    body.push(placed.len() as u8);
+    for i in placed {
+        body.extend_from_slice(&(i as u16).to_le_bytes());
+        for &v in &m.previous[i].1[..3] {
+            body.extend_from_slice(&((v * 1000.).round() as i16).to_le_bytes());
+        }
+    }
+    wire(model, shared, print, &body)
+}
+
+#[derive(Default)]
 struct Sending {
     last: Option<Instant>,
     seq: u32,
+    rigs: HashMap<u32, Motion>,
+    bytes: Option<usize>,
 }
 
-static SENDING: std::sync::Mutex<Sending> = std::sync::Mutex::new(Sending { last: None, seq: 0 });
+static SENDING: std::sync::LazyLock<std::sync::Mutex<Sending>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Sending::default()));
 
 /// Every tick while connected: our pose out, others' onto their puppets.
-pub fn tick(me: Guid, client: &Client, view: &View) {
+pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
     if OFF.load(Ordering::Acquire) {
         return;
     }
     {
         let mut s = SENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if !view.players.is_empty() && s.last.is_none_or(|at| at.elapsed().as_millis() >= EVERY_MS)
-            && let Some(pose) = sample(me)
+        let here = larp_mod_api::game::coords(m, me);
+        let watched = here.is_some_and(|h| view.states.iter().any(|(id, (st, at))| Some(*id) != view.id
+            && at.elapsed().as_secs() < 3 && (st.pos[0] - h.x).hypot(st.pos[1] - h.y) < AUDIENCE_M));
+        if watched && s.last.is_none_or(|at| at.elapsed().as_millis() >= EVERY_MS)
+            && let Some(model) = crate::world::model_of(m, me)
+            && let Some((print, locals, _, reach)) = sample(me)
         {
+            let motion = s.rigs.entry(print).or_default();
+            motion.observe(locals, &reach);
+            let packet = encode(model, print, motion);
+            s.bytes = Some(packet.len());
             s.last = Some(Instant::now());
-            s.seq = s.seq.wrapping_add(1);
-            client.send_pose(s.seq, pose);
+            s.seq = crate::net::rising_seq(s.seq);
+            client.send_pose(s.seq, packet);
         }
     }
     let old = TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default();
@@ -384,16 +557,20 @@ pub fn tick(me: Guid, client: &Client, view: &View) {
         if at.elapsed().as_millis() > STALE_MS || !view.players.contains_key(&id) {
             continue;
         }
-        let Some(skeleton) = puppets::ped_of(id).and_then(|ped| pool::with_skeleton(ped, |s| s)) else { continue };
+        let Some(ped) = puppets::ped_of(id) else { continue };
+        let Some(skeleton) = pool::with_skeleton(ped, |s| s) else { continue };
         let now = Instant::now();
-        let before = old.get(&skeleton).filter(|b| b.player == id && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
+        let Some((model, shared, print, body)) = unwire(bytes) else { continue };
+        let rig = (model, shared, print);
+        if !same_rig(m, ped, model, shared, print) { continue }
+        let before = old.get(&skeleton).filter(|b| b.player == id && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
-                let Some(to) = unpack(bytes).map(Arc::new) else { continue };
+                let Some(to) = unpack(body, shared).map(Arc::new) else { continue };
                 let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
-                let gap = before.map_or(0.05, |b| at.duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
-                Target { player: id, seq: *seq, from, to, at: *at, started: now, gap }
+                let gap = before.map_or(0.05, |b| at.saturating_duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
+                Target { player: id, rig, seq: *seq, from, to, at: *at, started: now, gap }
             }
         };
         new.insert(skeleton, target);
@@ -406,13 +583,68 @@ pub fn tick(me: Guid, client: &Client, view: &View) {
     }
 }
 
+/// Whether player `id`'s puppet shows their own poses now: their body is
+/// theirs, frame by frame, and no task need act it out.
+pub fn posed(id: u32) -> bool {
+    TARGETS.read().ok().is_some_and(|t| t.as_ref().is_some_and(|t| t.values().any(|x| x.player == id && x.at.elapsed().as_millis() <= STALE_MS)))
+}
+
 /// `mod sixm poses`.
 pub fn report(m: &Mod, view: Option<&View>) -> String {
-    let own = larp_mod_api::game::player_ped(m).and_then(sample).map(|p| p.len());
+    let me = larp_mod_api::game::player_ped(m);
+    let own = SENDING.lock().ok().and_then(|s| s.bytes);
+    // SAFETY: a live ped's skeleton, under the native lock.
+    let shape = me.and_then(|p| pool::with_skeleton(p, |s| unsafe { shape(s) }.map(|(_, shared, n)| (shared, n))));
+    // How far each posed puppet's bones are from ours (a mirror bot sends
+    // our own pose back): mean and worst turn of shared bones, degrees.
+    let ours = me.and_then(sample);
+    let mut matches = Vec::new();
+    for (&skeleton, t) in TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default().iter() {
+        let Some(ped) = puppets::ped_of(t.player) else { continue };
+        let theirs = sample(ped);
+        if let (Some((pa, a, _, reach)), Some((pb, b, _, _))) = (&ours, &theirs)
+            && pa == pb && a.len() == b.len()
+        {
+            let sent = (0..a.len()).filter(|&i| t.to.q.get(i).copied().flatten().is_some()).count();
+            // Off by: each bone's turn from ours, times its reach (how far
+            // that moves the body), so a wrong thigh counts, a lip not.
+            let mut off: Vec<(f32, usize, f32)> = (0..a.len()).map(|i| {
+                let d = (0..4).map(|k| a[i].0[k] * b[i].0[k]).sum::<f32>().abs().min(1.0);
+                let angle = 2.0 * d.acos();
+                (angle * reach[i].max(0.02), i, angle.to_degrees())
+            }).collect();
+            off.sort_by(|x, y| y.0.total_cmp(&x.0));
+            let worst: Vec<String> = off.iter().take(5).map(|(cm, i, deg)| format!(
+                "{i}{} {deg:.0}°/{:.0} cm", if t.to.q.get(*i).copied().flatten().is_some() { "" } else { "*" }, cm * 100.)).collect();
+            let total: f32 = off.iter().map(|v| v.0).sum();
+            matches.push(format!("#{} ({skeleton:x}): {sent}/{} bones sent, body off {:.0} cm in all; worst (* = not sent): {}",
+                t.player, a.len(), total * 100., worst.join(", ")));
+        }
+    }
+    // Each heard pose, and why it is not shown if it is not.
+    if let Some(v) = view {
+        for (&id, (seq, bytes, at)) in &v.poses {
+            let ped = puppets::ped_of(id);
+            let why = match unwire(bytes) {
+                None => "not an SXR2 pose".to_owned(),
+                Some((model, shared, print, body)) => {
+                    let mine = ped.and_then(rig_of);
+                    let their_model = ped.and_then(|p| crate::world::model_of(m, p));
+                    if ped.is_none() { "no puppet".into() }
+                    else if their_model != Some(model) { format!("model {model:x} but puppet is {their_model:x?}") }
+                    else if mine != Some((shared, print)) { format!("rig {shared}/{print:08x} but puppet is {mine:?}") }
+                    else if unpack(body, shared).is_none() { "bones unreadable".into() }
+                    else { "fits".into() }
+                }
+            };
+            matches.push(format!("heard #{id} seq {seq}, {} ms old, {} bytes: {why}", at.elapsed().as_millis(), bytes.len()));
+        }
+    }
     format!(
-        "hooked {}, our pose {:?} bytes, {} poses heard, {} puppets posed, applied {} times",
+        "{}hooked {}, last sent {:?} bytes (skeleton shared/all {:?}, model {:?}), {} poses heard, {} puppets posed, applied {} times",
+        if matches.is_empty() { String::new() } else { format!("{}\n", matches.join("\n")) },
         HOOKED.load(Ordering::Relaxed),
-        own,
+        own, shape, me.and_then(|p| crate::world::model_of(m, p)).map(|v| format!("{v:x}")),
         view.map_or(0, |v| v.poses.len()),
         TARGETS.read().ok().and_then(|t| t.as_ref().map(HashMap::len)).unwrap_or(0),
         APPLIED.load(Ordering::Relaxed)
@@ -422,18 +654,6 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn early_pose_arrival_blends_from_the_displayed_frame() {
-        let now = Instant::now();
-        let pose = |x| Arc::new(Pose { q: [[0.,0.,0.,1.]; BONES.len()], t: [[x,0.,0.]; PLACED.len()] });
-        let prev = Target { player: 4, seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
-        let mid = now + std::time::Duration::from_millis(25);
-        let next = Target { player: 4, seq: 3, started: mid, at: mid, from: prev.displayed(mid), to: pose(2.), gap: 0.05 };
-        assert!((next.displayed(mid).t[0][0] - 0.25).abs() < 0.001);
-        assert_eq!(next.displayed(mid + std::time::Duration::from_millis(50)).t[0][0], 2.);
-        assert_eq!(blend_rotation([0.,0.,0.,-1.], [0.,0.,0.,1.], 0.5), [0.,0.,0.,1.]);
-    }
 
     #[test]
     fn rotations_survive_the_wire() {
@@ -446,9 +666,88 @@ mod tests {
         }
     }
 
+    const ID: [f32; 4] = [0., 0., 0., 1.];
+
     #[test]
-    fn a_pose_fits_a_datagram() {
-        assert!(BYTES <= larp_net::MAX_POSE);
-        assert!(BONES.is_sorted() && PLACED.iter().all(|p| BONES.contains(p)));
+    fn early_pose_arrival_blends_from_the_displayed_frame() {
+        let now = Instant::now();
+        let pose = |x| Arc::new(Pose { q: vec![Some(ID); 4], t: vec![(0, [x, 0., 0.])] });
+        let mut target = Target { player: 4, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
+        let mid = now + std::time::Duration::from_millis(25);
+        target.from = target.displayed(mid);
+        target.to = pose(2.);
+        target.started = mid;
+        target.gap = 0.05;
+        assert!((target.displayed(mid).t[0].1[0] - 0.25).abs() < 0.001);
+        assert_eq!(target.displayed(mid + std::time::Duration::from_millis(50)).t[0].1[0], 2.);
+        assert_eq!(blend_rotation([0., 0., 0., -1.], ID, 0.5), ID);
+    }
+
+    #[test]
+    fn wire_round_trip_and_non_aligned_mask() {
+        let mut m = Motion::default();
+        m.observe(vec![(ID, [0.125, -0.25, 0., 0.]); 11], &[0.; 11]);
+        m.shifted[8] = true;
+        let mut w = encode(99, 123, &m);
+        let (model, shared, print, body) = unwire(&w).unwrap();
+        assert_eq!((model, shared, print), (99, 11, 123));
+        assert_eq!(&body[..2], &[255, 7]);
+        let p = unpack(body, shared).unwrap();
+        assert!(p.q[6].is_some() && p.q[10].unwrap()[3] > 0.99999);
+        assert_eq!(p.t.len(), 3);
+        assert!((p.t[2].1[1] + 0.25).abs() < 0.00001);
+        assert_eq!(p.t[2].0, 8);
+        assert!(unpack(&body[..body.len()-1], shared).is_none());
+        w[HEADER+1] |= 128;
+        assert!(unpack(&w[HEADER..], shared).is_none());
+        w[..4].copy_from_slice(b"SXR1");
+        assert!(unwire(&w).is_none());
+    }
+
+    #[test]
+    fn cap_keeps_roots_then_the_furthest_reaching_bones() {
+        // Bone i reaches 560 - i: the nearer the root, the more it moves.
+        let reach: Vec<f32> = (0..560).map(|i| (560 - i) as f32).collect();
+        let mut m = Motion::default();
+        m.observe(vec![(ID, [0.; 4]); 560], &reach);
+        m.shifted = vec![true; 560];
+        let w = encode(1, 2, &m);
+        assert!(w.len() <= larp_net::MAX_POSE && w.len()+6 > larp_net::MAX_POSE);
+        let p = unpack(&w[HEADER..], 560).unwrap();
+        let kept = p.q.iter().flatten().count();
+        // Nearest the root weigh most: a prefix of the chain is kept.
+        for i in 0..560 { assert_eq!(p.q[i].is_some(), i < kept); }
+        assert_eq!(p.t.iter().map(|v| v.0).collect::<Vec<_>>(), [0,1,2,3,4,5]);
+    }
+
+    #[test]
+    fn far_reaching_bones_go_before_moving_near_ones() {
+        let n = 400;
+        // Bones 4..20 reach far but hold still; the rest twitch but reach
+        // a centimetre (a face).
+        let reach: Vec<f32> = (0..n).map(|i| if (4..20).contains(&i) { 0.5 } else { 0.01 }).collect();
+        let mut m = Motion::default();
+        m.observe(vec![(ID, [0.; 4]); n], &reach);
+        let twitch = [0.6f32, 0.8, 0., 0.];
+        let frame: Vec<Local> = (0..n).map(|i| if i >= 20 { (twitch, [0.; 4]) } else { (ID, [0.; 4]) }).collect();
+        m.observe(frame, &reach);
+        let p = unpack(&encode(1, 2, &m)[HEADER..], n).unwrap();
+        assert!((4..20).all(|i| p.q[i].is_some()));
+        assert!(p.q.iter().flatten().count() < n);
+    }
+
+    #[test]
+    fn blend_changes_masks_immediately() {
+        let now = Instant::now();
+        let half_turn = [0., 0., 1., 0.];
+        let from = Arc::new(Pose { q: vec![Some(ID), Some(ID), None], t: vec![(0,[0.;3]), (1,[1.;3])] });
+        let to = Arc::new(Pose { q: vec![Some(half_turn), None, Some(ID)], t: vec![(0,[1.;3]), (2,[2.;3])] });
+        let target = Target { player: 1, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to };
+        let start = target.displayed(now);
+        assert_eq!(start.q, vec![Some(ID), None, Some(ID)]);
+        assert_eq!(start.t, vec![(0,[0.;3]), (2,[2.;3])]);
+        let mid = target.displayed(now + std::time::Duration::from_millis(50));
+        assert!((mid.q[0].unwrap()[2] - 0.5_f32.sqrt()).abs() < 0.0001);
+        assert!((mid.t[0].1[0] - 0.5).abs() < 0.0001);
     }
 }

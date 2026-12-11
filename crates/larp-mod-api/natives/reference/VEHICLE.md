@@ -381,8 +381,8 @@
 | 0E6AB09603F21411 |  | slots `f` -> `-` |  | title+0x4a8faf0 |
 | 4F5D183C846CFE99 |  | slots `v i i i` -> `-` |  | title+0x4a8fb40 |
 | 214452E3787C9FCD |  | slots `v i` -> `-` |  | title+0x4a8fba0 |
-| EF04CB3267A60B06 |  | slots `v` -> `-` |  | title+0x4a8fc00 |
-| A8495F4E84092CC4 |  | slots `v f` -> `-` |  | title+0x4a8fc60 |
+| EF04CB3267A60B06 | SET_HELI_BLADES_FULL_SPEED | void SET_HELI_BLADES_FULL_SPEED(Vehicle vehicle) | ours | title+0x4A8FC00. Spins a helicopter's blades up to full speed at once. Between SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET and SET_MISSION_TRAIN_AS_NO_LONGER_NEEDED in handler order. Checked live 2026-12-12: a parked heli copy's still rotor turned. |
+| A8495F4E84092CC4 | SET_HELI_BLADES_SPEED | void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed) | ours | title+0x4A8FC60. Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor. |
 | C29302BCC12E9057 |  | slots `v i` -> `-` |  | title+0x4a8fcc0 |
 | FED1D54B28B0B6C3 |  | slots `v i` -> `-` |  | title+0x4a8fd20 |
 | 4234BF4A3F9303AB |  | slots `i i` -> `-` |  | title+0x4a8fd80 |

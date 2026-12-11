@@ -50,9 +50,8 @@ mod outfit;
 mod flight;
 mod parked;
 mod pool;
-// Protocol 11 raw bones have no rig/bind-pose identity. Never compile the
-// legacy renderer (pose.rs) until a compatible versioned format exists.
-#[path = "pose_policy.rs"]
+// Poses carry their rig (model, shared bones, parents print) and go only on
+// a puppet of the same rig.
 mod pose;
 mod puppets;
 mod keys;
@@ -227,6 +226,7 @@ fn main(m: Mod) {
     update::start(&m);
     m.on_unload(update::stop);
     m.on_unload(titlecrash::stop);
+    m.on_unload(pose::unhook);
     let replier = m.clone();
     m.on_command("sixm", move |line| {
         let answer = command(&replier, line).unwrap_or_else(|e| format!("error: {e}"));
@@ -415,6 +415,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             }
         }
         "connect" => net::connect(m, w.next().ok_or("connect <ip[:port]>")?),
+        "autojoin" => Ok(net::set_autojoin(m, match w.next() { Some("on") => Some(true), Some("off") => Some(false), _ => None })),
         "site" => match w.next() {
             Some(url) => browse::set_site(m, url),
             None => Ok(format!("server list: {}", browse::site(m))),
@@ -497,7 +498,11 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(format!("flight log {}", if on { "on" } else { "off" }))
         }
         "boats" => Ok(flight::boats(m)),
-        "poses" => Ok(pose::command(w.next()).into()),
+        "poses" => Ok(match w.next() {
+            Some("off") => pose::set_on(false),
+            Some("on") => pose::set_on(true),
+            _ => pose::report(m, net::view().as_ref()),
+        }),
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),

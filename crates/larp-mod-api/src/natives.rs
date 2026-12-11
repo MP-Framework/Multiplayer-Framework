@@ -4079,6 +4079,17 @@ pub mod vehicle {
     /// too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11
     /// (seashark true, dodo false).
     pub const IS_THIS_MODEL_A_JETSKI: u64 = 0xb9874e62fb539c94;
+    /// `void SET_HELI_BLADES_FULL_SPEED(Vehicle vehicle)`
+    ///
+    /// title+0x4A8FC00. Spins a helicopter's blades up to full speed at once. Between
+    /// SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET and SET_MISSION_TRAIN_AS_NO_LONGER_NEEDED in handler
+    /// order. Checked live 2026-12-12: a parked heli copy's still rotor turned.
+    pub const SET_HELI_BLADES_FULL_SPEED: u64 = 0xef04cb3267a60b06;
+    /// `void SET_HELI_BLADES_SPEED(Vehicle vehicle, float speed)`
+    ///
+    /// title+0x4A8FC60. Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in
+    /// handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor.
+    pub const SET_HELI_BLADES_SPEED: u64 = 0xa8495f4e84092cc4;
 }
 
 /// The `VOLUME` namespace.
@@ -5199,6 +5210,8 @@ pub use ped::SET_GROUP_FORMATION;
 pub use ped::SET_GROUP_FORMATION_SPACING;
 pub use ped::SET_GROUP_SEPARATION_RANGE;
 pub use streaming::SET_HD_AREA;
+pub use vehicle::SET_HELI_BLADES_FULL_SPEED;
+pub use vehicle::SET_HELI_BLADES_SPEED;
 pub use audio::SET_HORN_ENABLED;
 pub use ped::SET_IK_TARGET;
 pub use pad::SET_INPUT_EXCLUSIVE;
@@ -7935,6 +7948,8 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_THIS_MODEL_A_HELI", 0x6241eb3f464a92e9),
     ("VEHICLE", "IS_THIS_MODEL_A_PLANE", 0x535078529427c5e3),
     ("VEHICLE", "IS_THIS_MODEL_A_JETSKI", 0xb9874e62fb539c94),
+    ("VEHICLE", "SET_HELI_BLADES_FULL_SPEED", 0xef04cb3267a60b06),
+    ("VEHICLE", "SET_HELI_BLADES_SPEED", 0xa8495f4e84092cc4),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

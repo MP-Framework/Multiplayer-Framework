@@ -64,6 +64,15 @@ static SHOTS: AtomicU32 = AtomicU32::new(0);
 const RETRY_FIRST: Duration = Duration::from_secs(2);
 const RETRY_MOST: Duration = Duration::from_secs(30);
 
+/// The next number for something we send in order, after `prev`: the
+/// clock in 10 ms steps, so it goes on rising over a reload or a restart.
+/// Counted from 1 again, every other game took ours as old (it kept our
+/// last number) and froze our puppet until it caught up (2026-12-12).
+pub(crate) fn rising_seq(prev: u32) -> u32 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_millis() / 10) as u32);
+    if now.wrapping_sub(prev).wrapping_sub(1) < u32::MAX / 2 { now } else { prev.wrapping_add(1) }
+}
+
 pub fn name(m: &Mod) -> String {
     std::fs::read_to_string(m.data_dir().join("name.txt")).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "player".into())
 }
@@ -86,8 +95,11 @@ pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
 /// fingerprint (joined from the list).
 pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, String> {
     disconnect();
+    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     net().pin = pin.map(str::to_owned);
     let said = open(m, addr)?;
+    let _ = std::fs::create_dir_all(m.data_dir());
+    let _ = std::fs::write(m.data_dir().join(LAST_FILE), match pin { Some(p) => format!("{addr} {p}"), None => addr.to_owned() });
     let mut n = net();
     n.server = Some(addr.to_owned());
     n.retry = None;
@@ -133,12 +145,64 @@ pub fn away(m: &Mod) {
     }
 }
 
-/// At load: back into the server a reload left, with the same id.
+/// The server last joined, `addr [pin]`: joined again when the game starts.
+const LAST_FILE: &str = "last-server.txt";
+/// Present: no join at start (`mod sixm autojoin off`).
+const NO_AUTOJOIN_FILE: &str = "no-autojoin.txt";
+/// The server to join once our player is in the world.
+static AUTOJOIN: Mutex<Option<String>> = Mutex::new(None);
+
+/// `mod sixm autojoin [on|off]`.
+pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
+    let off = m.data_dir().join(NO_AUTOJOIN_FILE);
+    match on {
+        Some(true) => { let _ = std::fs::remove_file(&off); }
+        Some(false) => { let _ = std::fs::create_dir_all(m.data_dir()); let _ = std::fs::write(&off, "off"); }
+        None => {}
+    }
+    let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().and_then(|l| l.split_whitespace().next().map(str::to_owned));
+    format!("joining the last server at start: {}{}", if off.exists() { "off" } else { "on" },
+        last.map_or(String::new(), |a| format!(" (last: {a})")))
+}
+
+/// Once the world is up (our ped there, the screen faded in): into the
+/// last server, unless already in one.
+fn autojoin_tick(m: &Mod) {
+    let note = {
+        let a = AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner());
+        match a.as_ref() { Some(n) => n.clone(), None => return }
+    };
+    if net().client.is_some() {
+        *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    if game::player_ped(m).is_none() || !world::screen_faded_in(m) {
+        return;
+    }
+    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut parts = note.split_whitespace();
+    let addr = parts.next().unwrap_or_default().to_owned();
+    match connect_pinned(m, &addr, parts.next()) {
+        Ok(said) => m.log(&format!("net: joining the last server: {said}")),
+        Err(e) => m.log(&format!("net: no join of the last server {addr}: {e}")),
+    }
+}
+
+/// At load: back into the server a reload left, with the same id; else, at
+/// a game's start, the last server joined, once the world is up.
 pub fn rejoin(m: &Mod) {
     let path = m.data_dir().join(REJOIN_FILE);
     let fresh = std::fs::metadata(&path).and_then(|md| md.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REJOIN_WITHIN);
     let note = std::fs::read_to_string(&path).ok().map(|a| a.trim().to_owned());
     let _ = std::fs::remove_file(&path);
+    if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
+        let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+        if let Some(last) = last.filter(|_| !m.data_dir().join(NO_AUTOJOIN_FILE).exists()) {
+            m.log("net: will join the last server once the world is up");
+            *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
+        }
+        return;
+    }
     if let (true, Some(note)) = (fresh, note.filter(|a| !a.is_empty())) {
         let mut parts = note.split_whitespace();
         let addr = parts.next().unwrap_or_default().to_owned();
@@ -151,13 +215,22 @@ pub fn rejoin(m: &Mod) {
 
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
+    clear_replicas(m);
+    was
+}
+
+/// Everything the server's world put in ours goes: players' puppets, shared
+/// cars and people, damage and fight state. After a dropped connection the
+/// ids they were kept under mean nothing (a restarted server numbers them
+/// anew), so keeping them left each car and person twice once it sent them
+/// again (2026-12-12).
+fn clear_replicas(m: &Mod) {
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::damage::clear();
     npcs::clear();
     combat::reset();
     combat::disconnected(m);
-    was
 }
 
 /// `f` with the client, if there is one.
@@ -408,6 +481,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
 /// Logs the client's events, sends the player's state 20 times a second
 /// (and records it, if recording) and steers the puppets.
 pub fn tick(m: &Mod) {
+    autojoin_tick(m);
     let mut n = net();
     let mut dropped = None;
     if let Some(client) = n.client.as_ref() {
@@ -525,6 +599,10 @@ pub fn tick(m: &Mod) {
             m.notify(&format!("sixm: disconnected ({why}); trying again in {} s", wait.as_secs()), 5000);
             n.retry = Some((Instant::now() + wait, wait));
         }
+        drop(n);
+        clear_replicas(m);
+        m.log("net: connection dropped; the shared world's copies cleared");
+        n = net();
     }
     if let Some((at, wait)) = n.retry
         && Instant::now() >= at
@@ -590,11 +668,13 @@ pub fn tick(m: &Mod) {
         }
     }
     if let Some(mut state) = snapshot {
-        n.seq = n.seq.wrapping_add(1);
+        n.seq = rising_seq(n.seq);
         state.seq = n.seq;
+        static SENT: AtomicU32 = AtomicU32::new(0);
+        let sent = SENT.fetch_add(1, Ordering::Relaxed) + 1;
         if connected && let Some(c) = n.client.as_ref() {
-            if n.seq == 1 || n.seq % 600 == 0 {
-                m.log(&format!("net: sending our position, number {}: ({:.1}, {:.1}, {:.1})", n.seq, state.pos[0], state.pos[1], state.pos[2]));
+            if sent == 1 || sent % 600 == 0 {
+                m.log(&format!("net: sending our position, number {sent}: ({:.1}, {:.1}, {:.1})", state.pos[0], state.pos[1], state.pos[2]));
             }
             c.send_state(state);
         }
@@ -648,9 +728,13 @@ pub fn tick(m: &Mod) {
         combat::hits_given(client, &hits);
         crate::timed(m, "net/combat", || combat::tick(m, client, &view));
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
+        crate::timed(m, "net/doubles", || crate::parked::sweep_doubles(m));
         crate::timed(m, "net/npcs", || npcs::tick(m, client, &view));
-        // puppets::tick already drives engine-native animation. Do not send or
-        // apply protocol 11 raw bone frames: no rig identity travels with them.
+        // Bodies: each pose names its rig and goes only on a puppet of the
+        // same one; the others keep the engine's own animation.
+        if let Some(me) = game::player_ped(m) {
+            crate::pose::tick(m, me, client, &view);
+        }
     }
 }
 
@@ -748,4 +832,20 @@ pub fn report_now(m: &Mod) -> Result<String, String> {
     let count = lines.len();
     send_flight(m, client, "manual", lines, "report");
     Ok(format!("sent the last {count} lines of what this game saw to the server (game-world numbers only; a game sends one every 30 s)"))
+}
+
+#[cfg(test)]
+mod seq_tests {
+    use super::rising_seq;
+
+    #[test]
+    fn a_number_after_a_restart_is_still_newer() {
+        let first = rising_seq(0);
+        let next = rising_seq(first);
+        assert!(next.wrapping_sub(first) >= 1 && next.wrapping_sub(first) < u32::MAX / 2);
+        // A restarted sender (prev 0 again) still sends past the old one.
+        assert!(rising_seq(0).wrapping_sub(first) < u32::MAX / 2);
+        // Numbers from the future (another clock) are passed by one.
+        assert_eq!(rising_seq(first.wrapping_add(1000)), first.wrapping_add(1001));
+    }
 }

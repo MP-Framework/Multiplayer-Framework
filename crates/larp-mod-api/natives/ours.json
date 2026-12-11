@@ -544,6 +544,36 @@
    ],
    "comment": "title+0x4A89900. True when the 64-bit model is a jetski (IS_THIS_MODEL_A_BOAT is true for jetskis too). Alphabetical between IS_THIS_MODEL_A_HELI and IS_THIS_MODEL_A_PLANE. Checked live 2026-12-11 (seashark true, dodo false).",
    "tested": true
+  },
+  {
+   "name": "SET_HELI_BLADES_FULL_SPEED",
+   "hash": "0xef04cb3267a60b06",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    }
+   ],
+   "comment": "title+0x4A8FC00. Spins a helicopter's blades up to full speed at once. Between SET_FORCE_VEHICLE_ENGINE_DAMAGE_BY_BULLET and SET_MISSION_TRAIN_AS_NO_LONGER_NEEDED in handler order. Checked live 2026-12-12: a parked heli copy's still rotor turned.",
+   "tested": true
+  },
+  {
+   "name": "SET_HELI_BLADES_SPEED",
+   "hash": "0xa8495f4e84092cc4",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "float",
+     "name": "speed"
+    }
+   ],
+   "comment": "title+0x4A8FC60. Sets a helicopter's blade speed (0 to 1). Right after SET_HELI_BLADES_FULL_SPEED in handler order. Checked live 2026-12-12: 0.0 stopped a spinning rotor.",
+   "tested": true
   }
  ],
  "OBJECT": [

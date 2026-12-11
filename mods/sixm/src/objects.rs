@@ -171,6 +171,11 @@ pub(crate) fn binding_audit() -> (usize, usize) {
 }
 
 /// Whether `g` is a shared object's vehicle here.
+/// The game's vehicle bound to each shared object here.
+pub fn bound_vehicles() -> Vec<Guid> {
+    objects().by_id.values().filter_map(|l| l.slot.guid()).collect()
+}
+
 pub fn is_object(g: Guid) -> bool {
     objects().by_id.values().any(|l| l.slot.guid() == Some(g))
 }
