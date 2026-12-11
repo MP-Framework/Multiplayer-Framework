@@ -473,6 +473,7 @@ struct Puppet {
     /// The vehicle it rides in as a passenger: another puppet's.
     riding: Option<Guid>,
     last_ride_seat: Option<i8>,
+    ride_status: &'static str,
     /// Whether its health was raised to the buffer; whether it was killed
     /// for its player's death; health the player took off it, not yet sent.
     /// The health it was topped up to (the game caps what can be set, so
@@ -531,7 +532,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, window: Default::default() }
     }
 }
 
@@ -1848,19 +1849,25 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             if own != host.vehicle { retire_car(m, own); }
             p.vehicle = Slot::None;
         }
-        let check_due = p.seated_check.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) || p.riding != Some(host.vehicle) || p.last_ride_seat != Some(s.seat);
+        // Selecting the right object and being safe to board its current physical
+        // replica are separate facts. Keep reporting its real residual while
+        // the sole object motion writer catches up; never steer from here.
+        let residual=game::coords(m,host.vehicle).map(|c|c.distance(target)).filter(|d|d.is_finite());
+        p.error=residual.unwrap_or(-1.);
+        let check_due = p.seated_check.is_none_or(|at| at.elapsed() >= Duration::from_millis(if exact.is_some(){350}else{1000})) || p.riding != Some(host.vehicle) || p.last_ride_seat != Some(s.seat);
         if check_due {
             p.seated_check = Some(Instant::now());
             p.last_ride_seat = Some(s.seat);
             let observed = world::seat_occupant(m, host.vehicle, i32::from(s.seat));
             if observed == Some(Some(ped)) {
+                p.ride_status="riding (seat verified)";
                 p.boarding = None;
                 p.seat_miss = None;
             } else {
                 let since = *p.seat_miss.get_or_insert_with(Instant::now);
                 if since.elapsed() > Duration::from_secs(4) && p.seat_said.is_none_or(|at| at.elapsed() > Duration::from_secs(20)) {
                     p.seat_said = Some(Instant::now());
-                    let near = game::coords(m, host.vehicle).map_or(-1.0, |c| c.distance(target));
+                    let near=residual.unwrap_or(-1.);
                     let now_in = world::vehicle_of(m, ped) == Some(host.vehicle);
                     crate::stats::event(format!(
                         "ev=seat_stuck seat={} in_car={} boarding={} speed={:.0} car_m={:.1} secs={:.0}",
@@ -1872,24 +1879,36 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                 if !crate::ride::may_board(observed) {
                     p.boarding = None;
                     p.riding = Some(host.vehicle);
-                    p.doing = "waiting for free verified seat";
+                    p.ride_status="waiting for free verified seat";
+                    p.doing=p.ride_status;
                     return;
                 }
+                if exact.is_some() && !can_reseat(residual,s.speed,p.last_rtt_ms) {
+                    p.boarding=None;
+                    p.ride_status="waiting for host position";
+                    p.riding=Some(host.vehicle);
+                    p.doing=p.ride_status;
+                    return;
+                }
+                p.ride_status="boarding (seat unverified)";
                 // In by the door while the car stands; put in the seat if it
                 // moves off or the way in does not get there.
                 match p.boarding {
-                    Some((car, since)) if car == host.vehicle && since.elapsed() < BOARD_FOR && s.speed < 1.0 => {}
+                    Some((car, since)) if car == host.vehicle && since.elapsed() < if exact.is_some(){Duration::from_millis(650)}else{BOARD_FOR} && s.speed < 1.0 => {}
                     None if s.speed < 1.0 => {
                         world::board(m, ped, host.vehicle, i32::from(s.seat));
                         p.boarding = Some((host.vehicle, Instant::now()));
                     }
-                    _ => world::put_in(m, ped, host.vehicle, i32::from(s.seat)),
+                    _ => {
+                        world::put_in(m, ped, host.vehicle, i32::from(s.seat));
+                        p.boarding=Some((host.vehicle,Instant::now()));
+                    }
                 }
             }
         }
         p.riding = Some(host.vehicle);
         let _ = host.player;
-        p.doing = "riding";
+        p.doing=p.ride_status;
         return;
     }
     p.riding = None;
@@ -2322,6 +2341,21 @@ fn confirmed_stationary(history: &VecDeque<(PlayerState, Instant)>, now: Instant
         && latest.speed.abs() < 1.0 && before.speed.abs() < 1.0
         && latest.velocity.iter().chain(before.velocity.iter()).all(|v| v.abs() < 1.0)
         && v3(latest.pos).distance(v3(before.pos)) < 1.0
+}
+
+fn can_reseat(residual:Option<f32>,speed:f32,rtt_ms:f32)->bool {
+    // Account for a bounded fraction of travel over the link. Do not let high
+    // RTT, a corrupt speed report or a match on model authorize distant entry.
+    let reach=RIDE_NEAR+(speed.abs().min(70.)*(0.5*rtt_ms/1000.).clamp(0.,0.20)).min(8.);
+    residual.is_some_and(|d|d.is_finite() && (0.0..=reach).contains(&d))
+}
+#[cfg(test)]
+#[test]
+fn never_issue_seat_command_to_displaced_or_unreadable_host() {
+    assert!(can_reseat(Some(0.3),0.,250.));
+    assert!(can_reseat(Some(13.),45.,300.));
+    assert!(can_reseat(Some(RIDE_NEAR),0.,0.));
+    for miss in [Some(34.7),Some(314.),None,Some(f32::NAN),Some(-1.)]{assert!(!can_reseat(miss,70.,1800.));}
 }
 
 fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: bool) -> bool {

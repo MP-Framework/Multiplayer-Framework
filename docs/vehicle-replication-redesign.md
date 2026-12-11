@@ -136,3 +136,19 @@ do not change authority based on a guessed native read.
   After the network tests, run the 1 km driver/passenger route and compare
   both game recordings at 200 m, 500 m and 1 km. Distinguish lost snapshots
   from correct snapshots with excessive position or yaw error.
+
+## Build 94 public regression
+
+In a public drive, the receiver repeatedly saw a driver-seat replica outside
+the car, including a 314 m separation. The counterpart flight recorder also
+showed positions about 314 m apart while the remote player snapshots were
+under 100 ms old. The displayed steering error was old, not proof that the
+replica was aligned. A later recovery moved an unoccupied copy around 314 m.
+These logs demonstrate a replica continuity fault, not the start of the fault
+or proof that its own object datagrams were fresh at that point.
+
+The server regression now demands delivery on the first out-of-range object
+sample, before any intervening rider position report, and verifies that a
+seat exit stops this exact-car subscription. Unseated observers still follow
+the existing range rules. Pending real game drive remains the release test
+for the full player experience.

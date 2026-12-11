@@ -155,6 +155,7 @@ struct Peer {
     street_session:Option<u64>,
     last_enroll:u32,
     seat_parent: Option<u32>,
+    passenger_at: Option<Instant>,
     /// And which way it faced them (degrees).
     heading: f32,
     /// The population they were last told of: leader, followers.
@@ -344,6 +345,7 @@ impl Hub {
         if let Some(p) = self.peers.get_mut(&id) {
             p.zone = zone;
             p.seat_parent=None;
+            p.passenger_at=None;
             p.population = None;
         }
         for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
@@ -365,12 +367,18 @@ impl Hub {
 
     /// The connections of the players other than `but` in its zone and within
     /// [`RELEVANT`] of `at` (and of those whose place isn't known yet).
-    fn near(&self, at: [f32; 3], but: u32) -> Vec<quinn::Connection> {self.near_for(at,but,false)}
-    fn near_for(&self, at: [f32; 3], but: u32, street:bool) -> Vec<quinn::Connection> {
+    fn near(&self, at: [f32; 3], but: u32) -> Vec<quinn::Connection> {
+        self.near_for(at, but, false, None)
+    }
+    fn near_for(&self, at: [f32; 3], but: u32, street: bool, vehicle: Option<u32>) -> Vec<quinn::Connection> {
         let zone = self.zone_of(but);
         self.peers
             .iter()
-            .filter(|(id, p)| **id != but && p.zone == zone && (!street || p.street_session.is_some()) && p.pos.is_none_or(|q| dist(q, at) <= RELEVANT))
+            .filter(|(id, peer)| {
+                **id != but && peer.zone == zone && (!street || peer.street_session.is_some())
+                    && (peer.pos.is_none_or(|q| dist(q, at) <= RELEVANT)
+                        || subscribed_passenger(vehicle, peer.seat_parent, peer.passenger_at))
+            })
             .map(|(_, p)| p.conn.clone())
             .collect()
     }
@@ -443,6 +451,13 @@ impl Hub {
         }
         best.map(|(id, _)| id)
     }
+}
+
+/// An admitted, live occupant follows only its own car outside the normal
+/// world radius. A brief position discontinuity must not drop its next frame.
+fn subscribed_passenger(vehicle: Option<u32>, parent: Option<u32>, reported_at: Option<Instant>) -> bool {
+    vehicle.is_some() && vehicle == parent
+        && reported_at.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
 }
 
 fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -1091,7 +1106,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, seat_parent: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, seat_parent: None, passenger_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1343,6 +1358,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;
+                            peer.passenger_at=(admitted.is_some() && state.seat>=0).then(Instant::now);
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
                             h.hearing(state.pos,id)
@@ -1368,6 +1384,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 o.pos = state.pos;
                                 o.heading = state.heading;
                                 let street=o.street.is_some();
+                                let vehicle=(o.kind == ObjectKind::Vehicle).then_some(oid);
                                 if o.kind == ObjectKind::Ped {
                                     use crate::proto::flags::{DRIVER, IN_VEHICLE};
                                     let driving = state.vehicle != 0 && state.seat == -1
@@ -1377,7 +1394,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                     *n = n.saturating_add(1);
                                 }
                                 if street && first {h.tell_zone(h.zone_of(id),id,&ServerMsg::Object{object:h.objects[&oid].clone()});}
-                                Some(h.near_for(state.pos, id,street))
+                                Some(h.near_for(state.pos, id, street, vehicle))
                             } else { None }
                         };
                         if let Some(others) = relay {
