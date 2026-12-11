@@ -1002,7 +1002,9 @@ fn bot(
             let here = path_state(points, path_ms);
             let riding = !moves.wait_rider || v.history.iter().any(|(id, h)| *id != me && h.back().is_some_and(|(s, at)| {
                 at.elapsed() < Duration::from_secs(2) && s.seat >= 0 && s.vehicle != 0 && s.vehicle == here.vehicle
-                    && (s.pos[0] - here.pos[0]).hypot(s.pos[1] - here.pos[1]) < 15.0
+                    // 15 m to board; once riding, 60 m: a passenger's copy
+                    // of our car can fall behind, and that is not getting out.
+                    && (s.pos[0] - here.pos[0]).hypot(s.pos[1] - here.pos[1]) < if was_riding { 60.0 } else { 15.0 }
             }));
             if moves.wait_rider && riding != was_riding {
                 was_riding = riding;
