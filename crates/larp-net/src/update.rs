@@ -104,6 +104,14 @@ fn tagged_release(uri: &ureq::http::Uri) -> Option<String> {
     }
     Some(format!("https://github.com{root}{tag}"))
 }
+/// Limit how long a normal request can reuse an old latest-release redirect.
+/// Use a shared time bucket, not a unique URL per player, and keep conditional
+/// requests and explicit rate limits. Custom sources are left untouched.
+fn manifest_url(from: &str, epoch: u64) -> String {
+    if from == FROM { format!("{from}/update.json?release_check={}", epoch / 20) }
+    else { format!("{from}/update.json") }
+}
+
 pub fn check(
     from: &str,
     key: &str,
@@ -117,8 +125,9 @@ pub fn check(
         .build()
         .into();
     let prior = prior.filter(|v| v.from == from && v.build <= have);
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
     let mut req = agent
-        .get(format!("{from}/update.json"))
+        .get(manifest_url(from, epoch))
         .header("Cache-Control", "no-cache");
     if let Some(v) = prior {
         req = req.header("If-None-Match", v.tag.as_str());
@@ -249,6 +258,13 @@ mod tests {
             ("update.sig", signature),
             ("sixm.dll", served_dll.to_vec()),
         ])
+    }
+
+    #[test]
+    fn only_the_canonical_alias_rotates_cache_keys() {
+        assert_eq!(manifest_url(FROM,100),manifest_url(FROM,119));
+        assert_ne!(manifest_url(FROM,119),manifest_url(FROM,120));
+        assert_eq!(manifest_url("http://127.0.0.1:54321",120),"http://127.0.0.1:54321/update.json");
     }
 
     #[test]
