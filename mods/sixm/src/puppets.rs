@@ -2643,6 +2643,22 @@ fn never_issue_seat_command_to_displaced_or_unreadable_host() {
     for miss in [Some(34.7),Some(314.),None,Some(f32::NAN),Some(-1.)]{assert!(!can_reseat(miss,70.,1800.));}
 }
 
+/// The vertical speed written to a copy that keeps its own (`local`, read
+/// back from the game): its wheels and weight still move it, but never more
+/// than 2 m/s off the owner's (`owner`). Written back unbounded, a falling
+/// speed is fed again every tick, gravity adds to it, and the car goes
+/// through the road.
+fn own_vertical(local: f32, owner: f32) -> f32 {
+    local.clamp(owner - 2.0, owner + 2.0)
+}
+
+/// A copy `below` metres under the owner's place (`flat` metres from it
+/// across) and still falling at `vz` has gone through the road. A copy on
+/// a lower road (under a bridge) is not falling.
+fn fell_under(below: f32, flat: f32, vz: f32) -> bool {
+    below > 4.0 && flat < 15.0 && vz < -5.0
+}
+
 fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: bool) -> bool {
     error > 35.0 && speed.abs() < 1.0 && still_for >= Duration::from_secs(1) && cooldown
 }
@@ -3005,8 +3021,23 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let v = Vector3::new(
         s.velocity[0] + cx,
         s.velocity[1] + cy,
-        if protect && !fresh_owner { moving.z } else if protect { cabin_vertical(moving.z, s.velocity[2], target.z - at.z, (target.x-at.x).hypot(target.y-at.y), dt) } else if grounded { moving.z } else { s.velocity[2] + ((target.z - at.z) * gain).clamp(-3.0, 3.0) },
+        if protect && !fresh_owner { own_vertical(moving.z, s.velocity[2]) } else if protect { own_vertical(cabin_vertical(moving.z, s.velocity[2], target.z - at.z, (target.x-at.x).hypot(target.y-at.y), dt), s.velocity[2]) } else if grounded { own_vertical(moving.z, s.velocity[2]) } else { s.velocity[2] + ((target.z - at.z) * gain).clamp(-3.0, 3.0) },
     );
+    // Under the road: the copy fell through it (2026-12-11: twice on one
+    // downhill, at 23-25 m/s, freezing the game and killing the passenger).
+    // Nothing physical brings it back up, so it is put on the owner's road,
+    // rider and all, with the owner's velocity.
+    if fell_under(target.z - at.z, (target.x-at.x).hypot(target.y-at.y), moving.z)
+        && p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+        p.freed_at = Some(now);
+        p.snaps += 1;
+        p.window.snapped();
+        crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=fell_under err_m={error:.1} below_m={:.1} vz={:.1} rtt_ms={:.0}", target.z - at.z, moving.z, p.last_rtt_ms));
+        world::set_coords(m, veh, target);
+        world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
+        p.doing = "put back on the road";
+        return;
+    }
     // Never teleport normal moving traffic as a correction. Only allow a
     // settled, abandoned-location recovery into a clear destination.
     let why = if !protect && someone_ahead(m, v, at, driver) {
@@ -3482,6 +3513,19 @@ mod tests {
         for frame in 1..=450 { let z=frame as f32*dt*1.2; vz=cabin_vertical(vz,1.2,z-height,0.2,dt);height+=vz*dt; }
         assert!((18.0-height).abs()<0.3);
         assert_eq!(cabin_vertical(-0.1,1.2,18.0,2.0,dt),-0.1);
+        // A copy's own falling speed is never fed back past the owner's.
+        assert_eq!(own_vertical(-23.3, 0.0), -2.0);
+        assert_eq!(own_vertical(-0.4, 0.1), -0.4);
+        assert_eq!(own_vertical(9.0, 0.0), 2.0);
+        // Read back, written, and pulled by gravity each tick, it stays bounded.
+        let mut vz = 0.0f32;
+        for _ in 0..300 { vz = own_vertical(vz - 9.8 / 30.0, 0.0); }
+        assert!(vz >= -2.0);
+        // Through the road and falling: put back. Under a bridge, level: not.
+        assert!(fell_under(6.0, 3.0, -23.0));
+        assert!(!fell_under(6.0, 3.0, -0.2));
+        assert!(!fell_under(1.0, 3.0, -9.0));
+        assert!(!fell_under(6.0, 40.0, -23.0));
         assert_eq!(cabin_vertical(-0.1,1.2,1.0,150.0,dt),-0.1);
     }
     #[test]
