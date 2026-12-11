@@ -2581,6 +2581,17 @@ fn vehicle_correction(dx: f32, dy: f32, gain: f32, speed: f32) -> (f32, f32) {
     let scale = ((2.5 + 0.20 * speed.abs()).min(7.0) / x.hypot(y).max(0.001)).min(1.0);
     (x * scale, y * scale)
 }
+/// Whether a copy's pitch or roll (`pitch_off`, `roll_off`: degrees from the
+/// owner's) is far enough off to turn it back to the owner's. Which way a car
+/// faces is its owner's: a copy rolled onto its roof here while the owner's
+/// is upright is put back, with a rider aboard too. With a rider (or no one)
+/// aboard (`protect`) only a real roll-over counts, so bumps don't jolt the
+/// passenger's view.
+fn tilted_off(pitch_off: f32, roll_off: f32, protect: bool) -> bool {
+    let limit = if protect { 60.0 } else { 15.0 };
+    pitch_off.abs() > limit || roll_off.abs() > limit
+}
+
 fn vehicle_turn(turn: f32, dt: f32) -> f32 {
     let dt = dt.clamp(0.0, 0.10);
     (turn * (1.0 - (-8.0 * dt).exp())).clamp(-155.0 * dt, 155.0 * dt)
@@ -3115,7 +3126,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // sender's (a jump, a roll-over): the whole rotation is put then.
     let wrap = |d: f32| ((d + 540.0) % 360.0) - 180.0;
     match world::rotation(m, veh) {
-        Some(r) if !protect && (wrap(s.pitch - r.x).abs() > 15.0 || wrap(s.roll - r.y).abs() > 15.0) => {
+        Some(r) if tilted_off(wrap(s.pitch - r.x), wrap(s.roll - r.y), protect) => {
             world::set_rotation(m, veh, Vector3::new(
                 r.x + vehicle_turn(wrap(s.pitch - r.x), dt),
                 r.y + vehicle_turn(wrap(s.roll - r.y), dt),
@@ -3604,6 +3615,11 @@ mod tests {
         let (x, y) = vehicle_correction(6.0, 8.0, 2.0, 10.0);
         assert!((x.hypot(y) - 4.5).abs() < 0.001 && (x / y - 0.75).abs() < 0.001);
         assert_eq!(vehicle_correction(0.5, -0.5, 2.0, 25.0), (1.0, -1.0));
+        // A passenger's car on its roof is turned back; a bump is left be.
+        assert!(tilted_off(0.0, 178.0, true));
+        assert!(tilted_off(-90.0, 0.0, true));
+        assert!(!tilted_off(20.0, -20.0, true));
+        assert!(tilted_off(20.0, 0.0, false));
         assert!(!vehicle_recovery_due(18.1, 23.0, Duration::from_secs(1), true));
         assert!(!vehicle_recovery_due(50.0, 10.0, Duration::from_secs(2), true));
         assert!(!vehicle_recovery_due(50.0, 0.0, Duration::from_secs(2), false));

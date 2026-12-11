@@ -165,6 +165,11 @@ enum Command {
         /// In a vehicle, sit in this seat (0 and up: a passenger) instead of driving.
         #[arg(long, allow_hyphen_values = true)]
         seat: Option<i8>,
+        /// A path is played only while another player rides in the bot's car
+        /// (a passenger near it): it waits at the start, and pauses when they
+        /// get out. For passenger tests.
+        #[arg(long)]
+        wait_rider: bool,
         /// Jump every this many seconds (0: never).
         #[arg(long, default_value_t = 0.0)]
         jump_every: f32,
@@ -290,10 +295,10 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            server, name, key, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
-            let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon };
+            let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, wait_rider };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
             bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
@@ -636,6 +641,7 @@ struct Moves {
     aim_every: f32,
     weapon: u64,
     doors_every: f32,
+    wait_rider: bool,
 }
 
 impl Moves {
@@ -784,6 +790,7 @@ fn bot(
         Err(e) => return eprintln!("{e}"),
     };
     let start = Instant::now();
+    let (mut path_ms, mut path_at, mut was_riding) = (0u64, Instant::now(), false);
     let mut last_ping = Instant::now();
     let mut last_list = Instant::now();
     let mut seq = 0u32;
@@ -986,9 +993,28 @@ fn bot(
             let server_rtt = v.server_rtt.map_or("-".into(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
             println!("{} players: [{}]; server {server_rtt}", stamp(), others.join(", "));
         }
-        if let (Some(points), Some(_)) = (&points, v.id) {
+        if let (Some(points), Some(me)) = (&points, v.id) {
             seq += 1;
-            let state = path_state(points, start.elapsed().as_millis() as u64);
+            // The path's clock: real time, or with --wait-rider only the time
+            // someone rode with us.
+            let step = path_at.elapsed().as_millis() as u64;
+            path_at = Instant::now();
+            let here = path_state(points, path_ms);
+            let riding = !moves.wait_rider || v.history.iter().any(|(id, h)| *id != me && h.back().is_some_and(|(s, at)| {
+                at.elapsed() < Duration::from_secs(2) && s.seat >= 0 && s.vehicle != 0 && s.vehicle == here.vehicle
+                    && (s.pos[0] - here.pos[0]).hypot(s.pos[1] - here.pos[1]) < 15.0
+            }));
+            if moves.wait_rider && riding != was_riding {
+                was_riding = riding;
+                println!("{} {}", stamp(), if riding { "a rider is in: driving" } else { "no rider: waiting" });
+            }
+            if riding {
+                path_ms += step;
+            }
+            let mut state = path_state(points, path_ms);
+            if !riding {
+                (state.speed, state.velocity) = (0.0, [0.0; 3]);
+            }
             let state = moves.apply(state, start.elapsed().as_secs_f32());
             let mut state = PlayerState { seq, time: start.elapsed().as_millis() as u32, model, ..state };
             if dead_at.is_some() {
