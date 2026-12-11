@@ -86,7 +86,7 @@ static API: Api = Api {
 fn deletion_waits_after_detach_covers_rear_seats_and_consumes_each_request_once() {
     let m = Mod::new(&API, "retirement-test").unwrap();
     let entity = Guid { low: 10, high: 20 };
-    let reset = |host| HOST.with_borrow_mut(|h| *h = host);
+    let reset = |host| { super::DELETES.lock().unwrap_or_else(|e| e.into_inner()).asked.clear(); HOST.with_borrow_mut(|h| *h = host) };
     let deletions = || HOST.with_borrow(|h| h.calls.iter().filter(|&&n| n == n::DELETE_PED || n == n::DELETE_VEHICLE).count());
 
     reset(Host { occupied: None, ..Host::default() });

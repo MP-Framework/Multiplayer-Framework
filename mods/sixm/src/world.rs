@@ -455,9 +455,60 @@ pub(crate) fn detach_for_retirement(m: &Mod, entity: Guid, vehicle: bool) -> Opt
 /// Newly attached occupants restart the grace in the collector.
 pub fn delete(m: &Mod, entity: Guid, vehicle: bool) -> bool {
     if detach_for_retirement(m, entity, vehicle) != Some(false) { return false; }
+    if !DELETES.lock().unwrap_or_else(|e| e.into_inner()).may_ask(entity, std::time::Instant::now()) { return false; }
     let mut var = entity;
     let native = if vehicle { n::DELETE_VEHICLE } else { n::DELETE_PED };
     m.call(native, &Args::new().ptr(&raw mut var)).is_some() && var == Guid::NONE
+}
+
+/// Every delete sixm asks the game for, lately. The game removes an entity
+/// over several frames, and while it does the entity still exists, so a sweep
+/// can find it again. A second request for a car is refused by the game, but
+/// one for a person it is already tearing down crashes its delete drain
+/// (title+0x24A5EEE, as GotTwoApples' traffic notes found for this build). So
+/// nothing is asked twice within [`DeleteLedger::AGAIN_AFTER`].
+static DELETES: std::sync::Mutex<DeleteLedger> = std::sync::Mutex::new(DeleteLedger::new());
+
+pub(crate) struct DeleteLedger { asked: Vec<(Guid, std::time::Instant)> }
+impl DeleteLedger {
+    /// Long enough for the game to finish; a refused request is tried again after.
+    pub(crate) const AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+    /// Bounded: the oldest request is forgotten first.
+    const MAX: usize = 512;
+    pub(crate) const fn new() -> Self { Self { asked: Vec::new() } }
+    /// Whether `entity` may be asked for now, noting it if so.
+    pub(crate) fn may_ask(&mut self, entity: Guid, now: std::time::Instant) -> bool {
+        self.asked.retain(|(_, at)| now.saturating_duration_since(*at) < Self::AGAIN_AFTER);
+        if self.asked.iter().any(|(g, _)| *g == entity) { return false; }
+        if self.asked.len() >= Self::MAX { self.asked.remove(0); }
+        self.asked.push((entity, now));
+        true
+    }
+}
+
+#[cfg(test)]
+mod delete_ledger_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+    #[test]
+    fn an_entity_is_asked_for_once_until_the_wait_is_over() {
+        let mut l = DeleteLedger::new();
+        let t = Instant::now();
+        let a = Guid { low: 1, high: 2 };
+        let b = Guid { low: 3, high: 2 };
+        assert!(l.may_ask(a, t));
+        assert!(!l.may_ask(a, t + Duration::from_millis(500)));
+        assert!(l.may_ask(b, t + Duration::from_millis(500)));
+        assert!(!l.may_ask(a, t + Duration::from_secs(9)));
+        assert!(l.may_ask(a, t + DeleteLedger::AGAIN_AFTER));
+    }
+    #[test]
+    fn the_ledger_stays_bounded() {
+        let mut l = DeleteLedger::new();
+        let t = Instant::now();
+        for i in 0..2000u64 { assert!(l.may_ask(Guid { low: i, high: 1 }, t)); }
+        assert!(l.asked.len() <= DeleteLedger::MAX);
+    }
 }
 
 /// Return ownership to the engine when unloading cannot keep a retirement
