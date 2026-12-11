@@ -966,7 +966,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None };
             h.objects.insert(oid, object.clone());
             bump(&mut h.object_window.spawn_ok, kind);
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
@@ -991,7 +991,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, street:None, paint_epoch: None, paint: None };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None };
             h.objects.insert(oid, object.clone());
             if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
@@ -1307,7 +1307,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         let oid=h.next_object;
                         h.next_object+=1;
                         let object=NetObject{id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
-                            street:Some(receipt),paint_epoch:None,paint:None};
+                            parked_source:None,street:Some(receipt),paint_epoch:None,paint:None};
                         h.objects.insert(oid,object.clone());
                         // Nothing is visible to observers until the original handle has produced a real baseline.
                         let _=origin.send(ServerMsg::Object{object});

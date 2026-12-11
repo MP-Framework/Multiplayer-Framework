@@ -2416,23 +2416,57 @@ fn cabin_correction(previous: (f32, f32), desired: (f32, f32), dt: f32) -> (f32,
     (previous.0 + dx * f, previous.1 + dy * f)
 }
 
-/// Average displacement over real physics frames, not the value just written to velocity.
+/// Compare observed replica displacement with the integrated owner motion
+/// over the exact same local interval. A stale mean is not evidence that a
+/// passenger failed to keep up with the owner's instantaneous speed.
+#[derive(Clone,Copy,Debug)]
+struct CabinTravelSample {
+    actual: Vector3,
+    owner: (f32,f32),
+    at: Instant,
+}
+#[derive(Debug)]
+struct CabinTravelAnchor {
+    car: Guid,
+    from: Instant,
+    origin: Vector3,
+    last: Instant,
+    velocity: (f32,f32),
+    integrated: (f32,f32),
+}
 #[derive(Debug,Default)]
 struct CabinTravel {
-    anchor: Option<(Guid, Instant, Vector3)>,
-    last: Option<Vector3>,
+    anchor: Option<CabinTravelAnchor>,
+    last: Option<CabinTravelSample>,
 }
 impl CabinTravel {
-    fn sample(&mut self, car: Guid, now: Instant, pos: Vector3) -> Option<Vector3> {
-        if let Some((g, t, origin)) = self.anchor {
-            let dt = now.saturating_duration_since(t).as_secs_f32();
-            if g == car && dt < 0.75 {
-                if dt < 0.35 { return self.last; }
-                self.last = Some(Vector3::new((pos.x-origin.x)/dt,(pos.y-origin.y)/dt,(pos.z-origin.z)/dt));
-                self.anchor = Some((car,now,pos)); return self.last;
-            }
+    fn sample(&mut self, car: Guid, now: Instant, pos: Vector3, owner:(f32,f32)) -> Option<CabinTravelSample> {
+        if ![pos.x,pos.y,pos.z,owner.0,owner.1].iter().all(|v|v.is_finite()) {
+            *self=Self::default();
+            return None;
         }
-        self.anchor=Some((car,now,pos)); self.last=None; None
+        if let Some(a) = self.anchor.as_mut() && a.car==car
+            && now.saturating_duration_since(a.last)<=Duration::from_millis(175) {
+            let step=now.saturating_duration_since(a.last).as_secs_f32();
+            a.integrated.0+=(a.velocity.0+owner.0)*0.5*step;
+            a.integrated.1+=(a.velocity.1+owner.1)*0.5*step;
+            a.last=now;
+            a.velocity=owner;
+            let dt=now.saturating_duration_since(a.from).as_secs_f32();
+            if dt>=0.25 {
+                self.last=Some(CabinTravelSample{
+                    actual: Vector3::new((pos.x-a.origin.x)/dt,(pos.y-a.origin.y)/dt,(pos.z-a.origin.z)/dt),
+                    owner:(a.integrated.0/dt,a.integrated.1/dt),at:now,
+                });
+                a.from=now;
+                a.origin=pos;
+                a.integrated=(0.0,0.0);
+            }
+            return self.last.filter(|s| now.saturating_duration_since(s.at)<=Duration::from_millis(170));
+        }
+        self.anchor=Some(CabinTravelAnchor{car,from:now,origin:pos,last:now,velocity:owner,integrated:(0.0,0.0)});
+        self.last=None;
+        None
     }
 }
 fn cabin_target_bias(desired:(f32,f32), gap:f32, precise:bool) -> (f32,f32) {
@@ -2536,7 +2570,10 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     // times a second): carried on by the time since it last changed, so the gap
     // the velocity closes does not swing from tick to tick.
     let ahead = p.fresh_time.map_or(0.0, |t| t.elapsed().as_secs_f32().min(0.05));
-    let travel = if local_rider && fresh_owner { p.cabin_travel.sample(veh,now,at) } else { p.cabin_travel=Default::default(); None };
+    let travel_window = if local_rider && fresh_owner {
+        p.cabin_travel.sample(veh,now,at,(s.velocity[0],s.velocity[1]))
+    } else { p.cabin_travel=Default::default(); None };
+    let travel = travel_window.map(|w|w.actual);
     let at = if fresh || s.speed < 3.0 { at } else { Vector3::new(at.x + s.velocity[0] * ahead, at.y + s.velocity[1] * ahead, at.z) };
     let measured = world::velocity_read(m, veh);
     if let Some((g, written)) = p.cabin_write_probe {
@@ -2590,8 +2627,8 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
     let assist = if precise && (target.z-at.z).abs() <= 0.85
         && crate::drive::unpack(s).is_some_and(|(_,braking)| !braking)
-        && let Some(real)=travel {
-        cabin_forward_assist((target.x-at.x,target.y-at.y),(s.velocity[0],s.velocity[1]),(real.x,real.y))
+        && let Some(w)=travel_window {
+        cabin_forward_assist((target.x-at.x,target.y-at.y),w.owner,(w.actual.x,w.actual.y))
     } else { (0.0,0.0) };
     let (cx, cy) = if protect {
         let base=cabin_target_bias(correction,(target.x-at.x).hypot(target.y-at.y),precise);
@@ -2738,7 +2775,8 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         if dispatched { p.cabin_write_probe = Some((veh, now)); }
         let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
         let assist_mps=assist.0.hypot(assist.1);
-        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} before_write_mps={before_write:.1} yaw_deg={angle:.2} assist_mps={assist_mps:.2}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
+        let window_owner=travel_window.map_or(-1.0,|w|w.owner.0.hypot(w.owner.1));
+        crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} before_write_mps={before_write:.1} yaw_deg={angle:.2} assist_mps={assist_mps:.2} window_owner_mps={window_owner:.1}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
     }
     p.doing = "driving";
 }
@@ -3030,11 +3068,23 @@ mod tests {
     #[test]
     fn cabin_displacement_survives_repeated_native_frames_and_resets_on_gaps() {
         let mut w=CabinTravel::default(); let now=Instant::now(); let car=Guid{low:1,high:0}; let at=|x|Vector3::new(x,0.,0.);
-        assert!(w.sample(car,now,at(0.)).is_none());
-        assert!(w.sample(car,now+Duration::from_millis(45),at(0.)).is_none());
-        assert!((w.sample(car,now+Duration::from_millis(400),at(12.)).unwrap().x-30.).abs()<0.01);
-        assert!(w.sample(car,now+Duration::from_secs(4),at(12.)).is_none());
+        assert!(w.sample(car,now,at(0.),(30.,0.)).is_none());
+        assert!(w.sample(car,now+Duration::from_millis(45),at(0.),(30.,0.)).is_none());
+        assert!(w.sample(car,now+Duration::from_millis(145),at(4.35),(30.,0.)).is_none());
+        let got=w.sample(car,now+Duration::from_millis(300),at(9.),(30.,0.)).unwrap();
+        assert!((got.actual.x-30.).abs()<0.01 && (got.owner.0-30.).abs()<0.01);
+        assert!(w.sample(car,now+Duration::from_secs(4),at(12.),(0.,0.)).is_none());
     }
+    #[test]
+    fn cabin_travel_compares_acceleration_over_the_same_interval() {
+        let mut w=CabinTravel::default(); let t=Instant::now(); let car=Guid{low:2,high:0};
+        let _=w.sample(car,t,Vector3::new(0.,0.,0.),(10.,0.));
+        let _=w.sample(car,t+Duration::from_millis(150),Vector3::new(2.25,0.,0.),(20.,0.));
+        let w=w.sample(car,t+Duration::from_millis(300),Vector3::new(6.,0.,0.),(30.,0.)).unwrap();
+        assert!((w.actual.x-20.).abs()<0.01 && (w.owner.0-20.).abs()<0.01);
+        assert_eq!(cabin_forward_assist((3.,0.),w.owner,(w.actual.x,0.)),(0.,0.));
+    }
+
     #[test]
     fn cabin_latch_release_fails_closed() {
         assert!(cabin_release_allowed(true,Some(0),false,Some(false)));

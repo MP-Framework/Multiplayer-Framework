@@ -955,6 +955,48 @@ mod tests {
     }
 
     #[test]
+    fn inherited_parked_grant_never_redeems_the_new_owners_local_tag() {
+        for modern_origin in [true,false] {
+            let (_rt,_server,addr)=serve();
+            let a=Client::connect_caps(&addr,"source",Identity::generate().unwrap(),None,Some(true),modern_origin).unwrap();
+            let b=Client::connect(&addr,"successor",Identity::generate().unwrap()).unwrap();
+            let av=wait_for(&a,|v|v.players.len()==1);
+            let aid=av.id.unwrap(); let bid=wait_for(&b,|v|v.id.is_some()).id.unwrap();
+            a.share(ObjectKind::Vehicle,99,[1.,2.,3.],0.,crate::proto::PARKED_TAG|1);
+            let v=wait_for(&b,|v|!v.objects.is_empty());
+            let object=v.objects.values().next().unwrap();
+            let oid=object.id;
+            assert_eq!(object.parked_source,Some((aid,av.street_session.unwrap_or(0))));
+            assert!(object.claims_local_parked(aid,av.street_session));
+            a.close(); // successor game has not bound a single native handle
+            let v=wait_for(&b,|v|v.objects.get(&oid).is_some_and(|o|o.owner==bid));
+            let inherited=&v.objects[&oid];
+            assert_eq!(inherited.owner,bid); assert_eq!(v.objects.len(),1);
+            assert_eq!(inherited.parked_source,object.parked_source);
+            assert!(!inherited.claims_local_parked(bid,v.street_session));
+            // Same per-source serial is valid for another, distinct car.
+            b.share(ObjectKind::Vehicle,99,[12.,2.,3.],0.,crate::proto::PARKED_TAG|1);
+            let v=wait_for(&b,|v|v.objects.len()==2);
+            assert_eq!(v.objects.len(),2);
+            assert_eq!(v.objects.values().filter(|o|o.claims_local_parked(bid,v.street_session)).count(),1);
+        }
+    }
+    #[test]
+    fn reconnect_cannot_redeem_parked_tag_from_previous_connection() {
+        let (_rt,_server,addr)=serve();
+        let key=Identity::generate().unwrap();
+        let connect=||Client::connect(&addr,"owner",Identity::from_pkcs8(key.pkcs8()).unwrap()).unwrap();
+        let a=connect(); let av=wait_for(&a,|v|v.id.is_some());
+        a.share(ObjectKind::Vehicle,99,[1.,2.,3.],0.,crate::proto::PARKED_TAG|1);
+        let v=wait_for(&a,|v|!v.objects.is_empty()); let o=v.objects.values().next().unwrap();
+        assert!(o.claims_local_parked(av.id.unwrap(),av.street_session));
+        let b=connect(); let bv=wait_for(&b,|v|v.id.is_some());
+        assert_eq!(bv.id,av.id); assert_ne!(bv.street_session,av.street_session);
+        assert_eq!(bv.objects[&o.id].parked_source,o.parked_source);
+        assert!(!bv.objects[&o.id].claims_local_parked(bv.id.unwrap(),bv.street_session));
+    }
+
+    #[test]
     fn occupied_parked_identity_survives_retirement_until_exit() {
         let (_rt,_server,addr)=serve();
         let a=Client::connect(&addr,"owner",Identity::generate().unwrap()).unwrap();

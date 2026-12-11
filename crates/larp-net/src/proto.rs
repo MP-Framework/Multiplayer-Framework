@@ -229,6 +229,11 @@ pub struct NetObject {
     /// with this tag), so it makes none; the others make a clone.
     #[serde(default)]
     pub tag: u32,
+    /// Immutable source of a parked Share. A tag is local to the source
+    /// connection; inheriting simulation ownership never transfers that tag.
+    /// Zero session means an old source without session negotiation.
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub parked_source: Option<(u32,u64)>,
     /// Immutable (origin player, session, request) for enrolled street vehicles.
     #[serde(default, skip_serializing_if="Option::is_none")]
     pub street: Option<(u32,u64,u32)>,
@@ -246,6 +251,13 @@ pub struct VehiclePaint {
 }
 
 impl NetObject {
+    /// Only the source connection can redeem its local parked-handle receipt.
+    /// With older servers (no receipt field), retain their original behavior.
+    pub fn claims_local_parked(&self, me:u32, session:Option<u64>) -> bool {
+        self.kind==ObjectKind::Vehicle && self.tag & PARKED_TAG!=0 && self.owner==me
+            && self.parked_source.is_none_or(|source|source==(me,session.unwrap_or(0)))
+    }
+
     pub(crate) fn assign_owner(&mut self, next: u32) {
         if self.owner != next {
             self.owner = next;
@@ -822,9 +834,22 @@ mod vehicle_paint_tests {
     }
 
     #[test]
+    fn parked_receipt_is_optional_on_the_wire() {
+        let old=serde_json::json!({"id":11,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0,"tag":PARKED_TAG|1});
+        let mut o:NetObject=serde_json::from_value(old).unwrap();
+        assert!(o.claims_local_parked(2,Some(421)));
+        assert!(!o.claims_local_parked(1,Some(421)));
+        o.parked_source=Some((2,421));
+        #[derive(Deserialize)]
+        struct LegacyParked {id:u32,owner:u32,tag:u32}
+        let legacy:LegacyParked=serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
+        assert_eq!((legacy.id,legacy.owner,legacy.tag),(11,2,PARKED_TAG|1));
+    }
+
+    #[test]
     fn paint_is_intact_on_handoff_and_late_packets_cannot_overwrite_it() {
         let mut o = NetObject { id: 8, owner: 2, kind: ObjectKind::Vehicle, model: 77,
-            pos: [0.0; 3], heading: 0.0, tag: 0, street:None, paint_epoch: Some(1), paint: None };
+            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None };
         let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
         assert!(!o.cache_paint(1, 1, 77, paint));
         assert!(!o.cache_paint(2, 1, 78, paint));

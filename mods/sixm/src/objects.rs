@@ -56,6 +56,8 @@ struct Local {
     doing: &'static str,
     /// A parked car (`crate::parked`): ours stays when the object goes.
     parked: bool,
+    // True only when we bound our own source native (not an inherited clone).
+    parked_native: bool,
     /// Exact street vehicle originally belonging to this game (not a disposable clone).
     street_native:bool,
     steered: Option<Instant>,
@@ -189,7 +191,7 @@ pub fn clear(m: &Mod) {
     for l in all {
         // A parked car we run is the game's own: it stays.
         if let Some(g) = l.slot.guid()
-            && !l.street_native && !(l.parked && l.doing == "ours")
+            && !l.street_native && !(l.parked_native && l.parked && l.doing == "ours")
         {
             crate::puppets::retire_car(m, g);
         }
@@ -221,7 +223,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     };
     for l in gone {
         if let Some(g) = l.slot.guid()
-            && !l.street_native && !(l.parked && l.owner == me)
+            && !l.street_native && !(l.parked_native && l.parked && l.owner == me)
         {
             crate::puppets::retire_car(m, g);
         }
@@ -234,7 +236,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         // off the list. Making it would put a second one on top of the first.
         let mut original=None;
         let mut parked_original=None;
-        if kept.is_none() && net.owner == me && net.tag & larp_net::PARKED_TAG != 0 {
+        if kept.is_none() && net.claims_local_parked(me,view.street_session) {
             match crate::parked::claim(m,net.tag,net.model,net.pos) {
                 crate::parked::Claim::Bound(g)=>parked_original=Some(g),
                 crate::parked::Claim::Defer=>continue,
@@ -274,7 +276,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             let own = original.or(parked_original);
             let slot = promoted.unwrap_or_else(||own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model }));
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
-            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, street_native:original.is_some(), steered: None, copied: Default::default(),
+            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), steered: None, copied: Default::default(),
                 received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default() }
         });
         // Taken by a driver, it is parked no more.
@@ -289,7 +291,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         let (pos, heading) = state.map_or((net.pos, net.heading), |s| (s.pos, s.heading));
         let at = Vector3::new(pos[0], pos[1], pos[2]);
         // Ours that the game itself took away is gone, not to be made again.
-        if net.owner == me && (net.street.is_some() || net.tag & larp_net::PARKED_TAG != 0) && l.slot.guid().is_some_and(|g| world::existence(m, g)==Some(false)) {
+        if net.owner == me && (net.street.is_some() || (l.parked && l.parked_native)) && l.slot.guid().is_some_and(|g| world::existence(m, g)==Some(false)) {
             client.remove_object(*id);
             continue;
         }
@@ -476,7 +478,7 @@ mod spawn_tests {
     #[test]
     fn manual_vehicles_run_before_parked_traffic() {
         let entry = |id, kind, tag| NetObject { id, kind, tag, owner: 1, model: 123,
-            pos: [0.0; 3], heading: 0.0, street:None, paint_epoch: None, paint: None };
+            pos: [0.0; 3], heading: 0.0, parked_source:None,street:None, paint_epoch: None, paint: None };
         let objects = BTreeMap::from([
             (1, entry(1, ObjectKind::Vehicle, PARKED_TAG | 1)),
             (2, entry(2, ObjectKind::Ped, 0)),
