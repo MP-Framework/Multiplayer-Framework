@@ -21,3 +21,18 @@
 .bindRecovery{color:#c9b7c9;font-size:.74rem;margin:1px 20px 10px;flex:none}
 @media(max-width:620px){.bindHead,.bindRows,.bindFoot,.bindStatus{padding-inline:10px}.bindRow select{padding-inline:2px;font-size:.76rem}}
 @media(max-height:475px){.bindHero p,.bindRecovery{display:none}.bindRows h2{margin-top:5px}.bindRow{min-height:34px}}
+/* Voice and controls share the same overlay and controller focus order. */
+.settingsNav{display:flex;gap:8px;padding:8px 20px;border-bottom:1px solid #ffffff1e;flex:none}
+.settingsNav button{border-radius:7px;padding:6px 14px;border:1px solid transparent}
+.settingsNav [aria-pressed=true]{background:#34413e;border-color:#9ae6ca;color:#dbffef}
+#settingsClose{margin-left:auto}
+.settingsVoice{flex:1;min-height:0;overflow:auto;padding:0 20px 12px}
+.settingsControls{display:flex;flex-direction:column;min-height:0;flex:1}
+.settingsVoice[hidden],.settingsControls[hidden]{display:none}
+.voiceLead{color:#ddc5cf;margin:12px 0;line-height:1.4}
+.voiceSetting{display:grid;grid-template-columns:minmax(115px,1fr) minmax(95px,200px);gap:10px;align-items:center;padding:10px 0;border-block-end:1px solid #ffffff1c}
+.voiceSetting label{font-weight:750;font-size:.94rem}.voiceSetting small{display:block;color:#c9bacd;margin-top:2px}
+.voiceSetting select{width:100%;min-width:0;padding:7px 8px;color:#f7e6ed;background:#242031;border:1px solid #cdaad36e;border-radius:6px}
+.voiceSetting:focus-within{background:#8cebd711}
+.voiceFoot{display:flex;gap:8px;justify-content:space-between;align-items:center;padding-top:12px}
+@media(max-width:620px){.settingsNav,.settingsVoice{padding-inline:10px}.settingsNav button{padding-inline:9px}}

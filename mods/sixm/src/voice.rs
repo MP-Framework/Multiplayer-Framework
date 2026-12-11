@@ -19,6 +19,62 @@ const STALE: Duration = Duration::from_millis(180);
 const HOLD: Duration = Duration::from_millis(140);
 const MAX_SPEAKERS: usize = 8;
 const OFF_FILE: &str = "voice-off.txt";
+const PREF_FILE: &str = "voice-settings.json";
+const DEFAULT_MIC: u16 = 250;
+const DEFAULT_OUTPUT: u16 = 150;
+static MIC_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_MIC as u32);
+static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT as u32);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Preferences {
+    enabled: bool,
+    mic: u16,
+    output: u16,
+}
+
+impl Default for Preferences {
+    fn default() -> Self { Self { enabled: true, mic: DEFAULT_MIC, output: DEFAULT_OUTPUT } }
+}
+
+fn valid(p: Preferences) -> bool {
+    (50..=400).contains(&p.mic) && p.mic % 25 == 0 && p.output <= 200 && p.output % 25 == 0
+}
+
+fn preferences() -> Preferences {
+    Preferences { enabled: ENABLED.load(Ordering::Acquire),
+        mic: MIC_GAIN.load(Ordering::Relaxed) as u16,
+        output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16 }
+}
+
+fn apply(p: Preferences) {
+    MIC_GAIN.store(p.mic.into(), Ordering::Relaxed);
+    OUTPUT_GAIN.store(p.output.into(), Ordering::Relaxed);
+    ENABLED.store(p.enabled, Ordering::Release);
+}
+
+fn encode(p: Preferences) -> serde_json::Value {
+    serde_json::json!({"enabled":p.enabled,"mic":p.mic,"output":p.output})
+}
+
+fn decode(v: &serde_json::Value) -> Option<Preferences> {
+    let p = Preferences { enabled:v["enabled"].as_bool()?,
+        mic:u16::try_from(v["mic"].as_u64()?).ok()?,
+        output:u16::try_from(v["output"].as_u64()?).ok()? };
+    valid(p).then_some(p)
+}
+
+pub fn settings_model() -> serde_json::Value {
+    serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default())})
+}
+
+pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
+    let p = decode(body).ok_or("Invalid or out-of-range voice settings.")?;
+    save_preferences(&m.data_dir(), p).map_err(|err|format!("Could not save voice settings: {err}"))?;
+    apply(p);
+    if !p.enabled { stop(); }
+    Ok(())
+}
+
 type Frame = [u8; WIRE];
 type Capture = (Instant, Frame);
 type Play = (u32, u32, Arc<[u8]>, Instant);
@@ -96,6 +152,16 @@ struct Audio {
     worker: JoinHandle<()>,
 }
 
+// Keep quiet speech linear; roll off peaks instead of hard clipping.
+fn boosted(sample: f32, percent: u32) -> f32 {
+    if !sample.is_finite() { return 0.0; }
+    let scaled = sample * (percent as f32 * 0.01);
+    let a = scaled.abs();
+    if a <= 0.65 { return scaled; }
+    let peak = (a - 0.65).min(100.0);
+    scaled.signum() * (0.65 + 0.33 * peak / (0.33 + peak))
+}
+
 fn compand(sample: f32) -> u8 {
     let x = if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
     (128.0 + 127.0 * x.signum() * (255.0 * x.abs()).ln_1p() / 256.0_f32.ln()).round() as u8
@@ -118,13 +184,13 @@ impl Encoder {
     fn new() -> Self {
         Self { phase: 0, sum: 0.0, n: 0, frame: [MARKER; WIRE], index: 1 }
     }
-    fn push(&mut self, sample: f32, device_rate: u32) -> Option<Frame> {
+    fn push(&mut self, sample: f32, device_rate: u32, gain: u32) -> Option<Frame> {
         self.sum += sample;
         self.n += 1;
         self.phase += RATE;
         if self.phase < device_rate { return None; }
         self.phase -= device_rate;
-        self.frame[self.index] = compand(self.sum / self.n as f32);
+        self.frame[self.index] = compand(boosted(self.sum / self.n as f32, gain));
         self.sum = 0.0;
         self.n = 0;
         self.index += 1;
@@ -174,7 +240,7 @@ impl Mixer {
                 else { t.playing = false; }
             }
         }
-        (0.8 * sample / (count.max(1) as f32).sqrt()).clamp(-0.95, 0.95)
+        0.8 * sample / (count.max(1) as f32).sqrt()
     }
 }
 
@@ -191,9 +257,10 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
         let mut enc = Encoder::new();
         device.build_input_stream(config, move |buf: &[T], _| {
             if !gate.load(Ordering::Acquire) { enc = Encoder::new(); return; }
+            let gain = MIC_GAIN.load(Ordering::Relaxed);
             for channels in buf.chunks_exact(ch) {
                 let mono = channels.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / ch as f32;
-                if let Some(frame) = enc.push(mono, rate) {
+                if let Some(frame) = enc.push(mono, rate, gain) {
                     CAPTURED.fetch_add(1, Ordering::Relaxed);
                     let _ = send.try_send((Instant::now(), frame));
                 }
@@ -228,6 +295,7 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
         device.build_output_stream(config, move |buf: &mut [T], _| {
             let mut mix = shared.try_lock().ok();
             let mut audible = false;
+            let gain = OUTPUT_GAIN.load(Ordering::Relaxed);
             let now = Instant::now();
             for channels in buf.chunks_mut(ch) {
                 if phase >= rate {
@@ -235,7 +303,7 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
                     current = mix.as_mut().map_or(0.0, |m| m.next(now));
                 }
                 phase += RATE;
-                let out = if mix.is_some() { current } else { 0.0 };
+                let out = if mix.is_some() { boosted(current, gain) } else { 0.0 };
                 audible |= out.abs() >= 0.001;
                 channels.fill(T::from_sample(out));
             }
@@ -300,29 +368,32 @@ impl Audio {
     }
 }
 
-fn voice_default(data: &Path) -> io::Result<bool> {
-    data.join(OFF_FILE).try_exists().map(|off| !off)
-}
-
-fn save_voice_enabled(data: &Path, enabled: bool) -> io::Result<()> {
-    let path = data.join(OFF_FILE);
-    if enabled {
-        match std::fs::remove_file(path) {
-            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-            result => result,
+fn load_preferences(data: &Path) -> io::Result<Preferences> {
+    match std::fs::read(data.join(PREF_FILE)) {
+        Ok(bytes) => {
+            let v: serde_json::Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            decode(&v).ok_or_else(||io::Error::new(ErrorKind::InvalidData,"invalid voice settings"))
         }
-    } else {
-        std::fs::create_dir_all(data)?;
-        std::fs::write(path, b"Voice disabled by player.\n")
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            Ok(Preferences { enabled: !data.join(OFF_FILE).try_exists()?, ..Preferences::default() })
+        }
+        Err(err) => Err(err),
     }
 }
 
+fn save_preferences(data: &Path, p: Preferences) -> io::Result<()> {
+    std::fs::create_dir_all(data)?;
+    let staging = data.join(format!("voice-settings-{}.tmp", std::process::id()));
+    std::fs::write(&staging, serde_json::to_vec(&encode(p)).map_err(io::Error::other)?)?;
+    std::fs::rename(&staging, data.join(PREF_FILE))
+}
+
 pub fn start(m: &Mod) {
-    let enabled = voice_default(&m.data_dir()).unwrap_or_else(|err| {
+    let p = load_preferences(&m.data_dir()).unwrap_or_else(|err| {
         m.log(&format!("SixM voice: could not read preference; starting disabled: {err}"));
-        false
+        Preferences { enabled:false, ..Preferences::default() }
     });
-    ENABLED.store(enabled, Ordering::Release);
+    apply(p);
 }
 
 pub fn stop() {
@@ -409,16 +480,18 @@ pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, S
             Ok("Voice test runs for 30 seconds. Counts go to the server log, not audio. Close F8, then hold N and speak.".into())
         }
         Some("on") => {
-            ENABLED.store(true, Ordering::Release);
-            match save_voice_enabled(&m.data_dir(), true) {
+            let p = Preferences { enabled:true, ..preferences() };
+            apply(p);
+            match save_preferences(&m.data_dir(), p) {
                 Ok(()) => Ok("Proximity voice on. Close F8 and hold N to talk.".into()),
                 Err(err) => Err(format!("Voice on for this session, but could not save the preference: {err}")),
             }
         }
         Some("off") => {
-            ENABLED.store(false, Ordering::Release);
+            let p = Preferences { enabled:false, ..preferences() };
+            apply(p);
             stop();
-            match save_voice_enabled(&m.data_dir(), false) {
+            match save_preferences(&m.data_dir(), p) {
                 Ok(()) => Ok("Voice off. This setting is saved.".into()),
                 Err(err) => Err(format!("Voice off for this session, but could not save the preference: {err}")),
             }
@@ -467,20 +540,37 @@ mod tests {
     fn voice_defaults_on_and_remembers_explicit_opt_out() -> io::Result<()> {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("sixm-voice-{}-{nonce}", std::process::id()));
-        assert!(voice_default(&dir)?);
-        save_voice_enabled(&dir, false)?;
-        assert!(!voice_default(&dir)?);
-        save_voice_enabled(&dir, true)?;
-        assert!(voice_default(&dir)?);
-        save_voice_enabled(&dir, true)?;
+        assert_eq!(load_preferences(&dir)?, Preferences::default());
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(OFF_FILE), b"legacy")?;
+        assert!(!load_preferences(&dir)?.enabled);
+        let p = Preferences { enabled:true, mic:325, output:175 };
+        save_preferences(&dir, p)?;
+        assert_eq!(load_preferences(&dir)?, p);
+        save_preferences(&dir, Preferences { enabled:false, ..p })?;
+        assert!(!load_preferences(&dir)?.enabled);
+        std::fs::remove_file(dir.join(OFF_FILE))?;
+        std::fs::remove_file(dir.join(PREF_FILE))?;
         std::fs::remove_dir(dir)
+    }
+
+    #[test]
+    fn gain_raises_dialogue_but_bounds_peaks_and_keeps_silence() {
+        assert!(decode(&serde_json::json!({"enabled":true,"mic":425,"output":150})).is_none());
+        assert!(decode(&serde_json::json!({"enabled":true,"mic":250,"output":-1})).is_none());
+        assert!((boosted(0.05, 250) - 0.125).abs() < 0.0001);
+        assert_eq!(boosted(0.0, 400), 0.0);
+        assert_eq!(boosted(0.7, 0), 0.0);
+        assert!(boosted(1.0, 400) < 0.98);
+        assert!(boosted(-1.0, 400) > -0.98);
+        assert!(boosted(0.9, 400) > boosted(0.8, 400));
     }
 
     #[test]
     fn exact_20ms_companded_frames_fit_the_relay() {
         let mut enc = Encoder::new();
         let mut frames = Vec::new();
-        for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000) { frames.push(frame); } }
+        for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000, 100) { frames.push(frame); } }
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0][0], MARKER);
         assert_eq!(expand(compand(0.0)), 0.0);

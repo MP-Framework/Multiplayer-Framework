@@ -150,6 +150,7 @@ $('search').oninput=render;$('sort').onchange=render;
 $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>action('classic');
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>guide(shell.current()!=='guide');
+$('settingsOpen').onclick=()=>action('settings');
 $('guideBack').onclick=()=>guide(false);
 $('join').onclick=()=>{const s=active();if(s)void action('join',{id:s.id});};
 $('switchMode').onclick=()=>{const s=active();if(s)void action('switch',{id:s.id});};
@@ -202,7 +203,7 @@ window.SixMPad?.bind($('app'),{
       else if(control==='accept')guide(false);
       return true;
     }
-    if(control==='secondary'&&!ui.model.setup){$('refresh').click();return true;}
+    if(control==='secondary'&&!ui.model.setup){$('settingsOpen').click();return true;}
     if(!ui.model.setup&&(control==='up'||control==='down')&&
         (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
       const rows=Array.from($('list').children);

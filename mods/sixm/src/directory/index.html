@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
 <body><div id="app" class="shell" hidden>
-  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
+  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="settingsOpen" class="quiet" type="button">Settings</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
   <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
   <main class="split" id="directory" data-menu-screen="directory">
     <section class="catalog" aria-label="Server directory">
@@ -50,12 +50,22 @@
     </div>
   </main>
   <section id="rebinds" class="binds" data-menu-screen="rebinds" aria-labelledby="bindTitle" hidden>
-    <header class="bindHero"><div><span class="bindBrand">SixM settings</span><h1 id="bindTitle">Controls</h1><p>Set your SixM shortcuts. Your game controls stay unchanged.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
+    <header class="bindHero"><div><span class="bindBrand">SixM</span><h1 id="bindTitle">Settings</h1><p>Set how you sound and how you play. Changes stay on this PC.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
+    <div class="settingsNav" role="group" aria-label="Settings section"><button id="voiceTab" type="button" aria-pressed="true" aria-controls="voicePanel">Voice</button><button id="controlsTab" type="button" aria-pressed="false" aria-controls="controlsPanel">Controls</button><button id="settingsClose" class="quiet" type="button">Close <kbd>Esc</kbd></button></div>
+    <section id="voicePanel" class="settingsVoice" aria-label="Voice settings">
+      <p class="voiceLead">Hold <kbd>N</kbd> to talk to players within 30 m. Your microphone stays off until you press it.</p>
+      <div class="voiceSetting"><div><label for="voiceEnabled">Proximity voice</label><small>Turn nearby voice chat on or off.</small></div><select id="voiceEnabled"><option value="on">On</option><option value="off">Off</option></select></div>
+      <div class="voiceSetting"><div><label for="voiceMic">Microphone boost</label><small>How loud you sound to others.</small></div><select id="voiceMic"></select></div>
+      <div class="voiceSetting"><div><label for="voiceOutput">Voice playback</label><small>How loud nearby players sound to you.</small></div><select id="voiceOutput"></select></div>
+      <div class="voiceFoot"><button id="voiceReset" type="button" class="quiet">Reset defaults</button><button id="voiceSave" type="button" class="primary">Save voice settings</button></div>
+    </section>
+    <section id="controlsPanel" class="settingsControls" aria-label="Control settings" hidden>
     <div class="bindHead" aria-hidden="true"><span>Action</span><span>Keyboard</span><span>Controller</span></div>
     <div id="bindRows" class="bindRows"></div>
-    <div id="bindStatus" class="bindStatus" role="status">Choose a key or button for each action.</div>
     <footer class="bindFoot"><button type="button" class="quiet" id="bindReset">Reset defaults</button><span><button type="button" class="quiet" id="bindCancel">Close</button><button type="button" class="primary" id="bindSave">Save changes</button></span></footer>
-    <p class="bindRecovery">Esc closes this editor. Ctrl + Shift + F8 releases a stuck overlay.</p>
+    </section>
+    <div id="bindStatus" class="bindStatus" role="status">Voice and controls are saved separately.</div>
+    <p class="bindRecovery">Esc closes Settings. Ctrl + Shift + F8 releases a stuck overlay.</p>
   </section>
-  <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>Y</kbd> Guide</span></div></footer>
+  <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>X</kbd> Settings</span><span><kbd>Y</kbd> Guide</span></div></footer>
 </div></body></html>

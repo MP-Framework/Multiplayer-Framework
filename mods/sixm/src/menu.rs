@@ -91,6 +91,7 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 struct State {
     open: bool,
     rebinds: bool,
+    settings_controls: bool,
     classic: bool,
     directory_ready: bool,
     prewarm_checked: bool,
@@ -258,9 +259,9 @@ fn set_open_for_name(m: &Mod, open: bool) {
     }
 }
 
-pub fn open_rebinds(m:&Mod) {
+pub fn open_rebinds(m:&Mod, controls:bool) {
     set_open(m,true);
-    with(|s| {s.rebinds=true;s.setup=None;s.classic=false;});
+    with(|s| {s.rebinds=true;s.settings_controls=controls;s.setup=None;s.classic=false;});
 }
 
 fn set_open(m: &Mod, open: bool) {
@@ -456,6 +457,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
         };
         if with(|s|s.rebinds) {
             let result=match route.as_str() {
+                "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
                 "close"|"back"=>Ok(json!({"ok":true})),
                 _=>Err("Not available in SixM controls.".into()),
@@ -467,6 +469,10 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
         let result = match route.as_str() {
             "close" => {
                 set_open(m, false);
+                Ok(())
+            }
+            "settings" if !wants_text() => {
+                open_rebinds(m,false);
                 Ok(())
             }
             "classic" => {
@@ -632,12 +638,14 @@ pub fn tick(m: &Mod) {
     if with(|s|s.rebinds) {
         browser_calls(m,&[]);
         if !is_open(){return;}
-        match crate::directory::present(keys::model(m)) {
+        let mut payload=keys::model(m);
+        payload["controlsFirst"]=serde_json::Value::Bool(with(|s|s.settings_controls));
+        match crate::directory::present(payload) {
             crate::directory::Visible::Active => hide(m),
             crate::directory::Visible::Waiting => opening_directory(m),
             crate::directory::Visible::Released => set_open(m,false),
             crate::directory::Visible::Failed(_) => {
-                m.notify("SixM controls needs the browser. Use bind in F8 as a fallback.",5000);
+                m.notify("SixM settings needs the browser. Use voice or bind in F8 as a fallback.",5000);
                 set_open(m,false);
             }
         }

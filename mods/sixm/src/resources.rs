@@ -663,8 +663,8 @@ impl Runtime {
         let Some(name) = words.next() else { return };
         let args: Vec<String> = words.map(str::to_owned).collect();
         // sixm's own: client scripts cannot move the player.
-        if name.eq_ignore_ascii_case("rebinds") {
-            crate::menu::open_rebinds(m);
+        if name.eq_ignore_ascii_case("rebinds") || name.eq_ignore_ascii_case("settings") {
+            crate::menu::open_rebinds(m,name.eq_ignore_ascii_case("rebinds"));
             return;
         }
         if name.eq_ignore_ascii_case("tp") {

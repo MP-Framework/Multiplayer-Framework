@@ -419,7 +419,7 @@ pub fn model(m: &Mod) -> Value {
             }
         }
     }
-    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"pads":pads})
+    json!({"type":"sixm-rebinds","rows":rows,"keys":keys,"pads":pads,"voice":crate::voice::settings_model()})
 }
 fn parse_rows(body: &Value) -> Result<Profile, String> {
     let rows = body["rows"]
