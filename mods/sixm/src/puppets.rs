@@ -1669,6 +1669,17 @@ fn npc_can_submit(failed: Option<(u64, Vector3)>, model: u64, target: Vector3) -
     failed.is_none_or(|(old_model, old)| old_model != model || old.distance(target) > 2.0 * FIND_RADIUS)
 }
 
+/// A moving owner does not invalidate the original spawn proof. Keep
+/// probing at the submitted position; only reuse a proven replica within
+/// a bounded distance of its present target.
+fn npc_keep_probing(asked: u64, model: u64, elapsed: Duration) -> bool {
+    model == asked && elapsed <= SPAWN_WAIT
+}
+
+fn npc_can_place(target_drift: f32) -> bool {
+    (0.0..=4.0 * FIND_RADIUS).contains(&target_drift)
+}
+
 fn npc_probe_due(sampled: Instant, submitted: Instant, checked: Option<Instant>) -> bool {
     sampled > submitted && checked != Some(sampled)
 }
@@ -1713,7 +1724,7 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             }
         }
         Slot::Asked { model: asked, at: origin, since, .. } => {
-            if model != asked || origin.distance(at) > 2.0 * FIND_RADIUS || since.elapsed() > SPAWN_WAIT {
+            if !npc_keep_probing(asked, model, since.elapsed()) {
                 if since.elapsed() > SPAWN_WAIT { ped_admission::timeout(); }
                 p.npc_spawn.failed = Some((asked, origin));
                 p.npc_spawn.before.clear();
@@ -1745,6 +1756,14 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             match vehicle_binding::resolve(candidates) {
                 Choice::Unique(guid) => {
                     p.npc_spawn.before.clear();
+                    if !npc_can_place(origin.distance(at)) {
+                        // The original body was identified, but its owner
+                        // moved too far. Retire it before releasing this ticket.
+                        retire(m, guid);
+                        p.npc_spawn.failed = Some((asked, origin));
+                        p.ped = Slot::None;
+                        return;
+                    }
                     p.npc_spawn.failed = None;
                     world::set_coords(m, guid, at);
                     world::set_heading(m, guid, heading);
@@ -1766,6 +1785,15 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
 #[cfg(test)]
 mod npc_discovery_tests {
     use super::*;
+    #[test]
+    fn movement_does_not_cancel_inflight_discovery_or_authorize_an_unbounded_jump() {
+        assert!(npc_keep_probing(7, 7, Duration::from_secs(1)));
+        assert!(!npc_keep_probing(7, 8, Duration::from_secs(1)));
+        assert!(!npc_keep_probing(7, 7, SPAWN_WAIT + Duration::from_millis(1)));
+        assert!(npc_can_place(9.0));
+        assert!(!npc_can_place(20.0));
+        assert!(!npc_can_place(f32::NAN));
+    }
     #[test]
     fn retry_requires_disjoint_site_or_changed_model() {
         let origin = Vector3::new(0., 0., 0.);

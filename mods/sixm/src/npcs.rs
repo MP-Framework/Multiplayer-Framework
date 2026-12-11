@@ -582,7 +582,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let new_lanes = next.lanes(now);
     if new_lanes != lanes || (leader.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
         with(|s| s.last_coverage_report = Some(now));
-        let status = format!("ev=population_coverage foot={}/{} moving={}/{} parked={}/{} suppress={:03b}",
+        let status = format!("ev=population_coverage foot_ready={} foot_expected={} moving_ready={} moving_expected={} parked_ready={} parked_expected={} suppress={:03b}",
             ready[FOOT], expected[FOOT], ready[MOVING], expected[MOVING], ready[PARKED], expected[PARKED],
             u8::from(new_lanes[FOOT]) | (u8::from(new_lanes[MOVING]) << 1) | (u8::from(new_lanes[PARKED]) << 2));
         m.log(&status);
