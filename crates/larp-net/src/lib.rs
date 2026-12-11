@@ -991,6 +991,31 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_follower_does_not_publish_an_independent_ambient_population() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "population-source", Identity::generate().unwrap()).unwrap();
+        let aid = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = Client::connect(&addr, "population-follower", Identity::generate().unwrap()).unwrap();
+        let bid = wait_for(&b, |v| v.id.is_some()).id.unwrap();
+        a.send_state(PlayerState { seq: 1, pos: [0.0, 0.0, 0.0], ..Default::default() });
+        b.send_state(PlayerState { seq: 1, pos: [10.0, 0.0, 0.0], ..Default::default() });
+        assert_eq!(wait_for(&b, |v| v.population_leader == Some(aid)).population_leader, Some(aid));
+        a.send_state(PlayerState { seq: 2, pos: [0.0, 0.0, 0.0], ..Default::default() });
+        b.send_state(PlayerState { seq: 2, pos: [10.0, 0.0, 0.0], ..Default::default() });
+        wait_for(&b, |v| v.states.get(&aid).is_some_and(|(s, _)| s.seq == 2));
+        wait_for(&a, |v| v.states.get(&bid).is_some_and(|(s, _)| s.seq == 2));
+        b.share(ObjectKind::Ped, 50, [10.0, 5.0, 0.0], 0.0, 1);
+        b.share(ObjectKind::Vehicle, 51, [10.0, 6.0, 0.0], 0.0, PARKED_TAG | 1);
+        b.share(ObjectKind::Ped, 52, [10.0, 5.0, 9.0], 0.0, 2);
+        b.share(ObjectKind::Vehicle, 53, [75.0, 0.0, 0.0], 0.0, PARKED_TAG | 2);
+        b.spawn_object(ObjectKind::Vehicle, 54, [10.0, 7.0, 0.0], 0.0);
+        a.share(ObjectKind::Ped, 55, [10.0, 8.0, 0.0], 0.0, 1);
+        let v = wait_for(&b, |v| v.objects.values().any(|o| o.model == 54) && v.objects.values().any(|o| o.model == 55));
+        let models: std::collections::BTreeSet<_> = v.objects.values().map(|o| o.model).collect();
+        assert_eq!(models, [52, 53, 54, 55].into_iter().collect());
+    }
+
+    #[test]
     fn ambient_share_replay_cannot_duplicate_or_revive_vehicle() {
         let (_rt, _server, addr)=serve();
         let a=Client::connect(&addr,"owner",Identity::generate().unwrap()).unwrap();

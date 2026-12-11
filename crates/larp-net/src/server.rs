@@ -193,6 +193,7 @@ struct ObjectWindow {
     share_cap: [u64; 2],
     share_zero_tag: [u64; 2],
     share_nonfinite: [u64; 2],
+    share_follower_overlap: [u64; 2],
     transferred: [u64; 2],
     removed: [u64; 2],
     // Accepted object-state packets, not counts of unique entities.
@@ -954,6 +955,27 @@ async fn refuse_with(conn: &quinn::Connection, send: &mut quinn::SendStream, rea
     conn.close(1u32.into(), reason.as_bytes());
 }
 
+// Within the same nearby road/deck, the assigned leader is the only
+// source of new ambient entities. This is an admission gate, not deletion:
+// an existing shared entity may still move, change owners or be occupied.
+fn follower_ambient_overlap(follower: [f32; 3], leader: [f32; 3], at: [f32; 3]) -> bool {
+    dist(follower, leader) < 85.0
+        && dist(follower, at) < 55.0
+        && dist(leader, at) < 90.0
+        && (follower[2] - at[2]).abs() < 6.0
+        && (leader[2] - at[2]).abs() < 6.0
+}
+
+fn follows_ambient_at(h: &Hub, id: u32, at: [f32; 3]) -> bool {
+    if h.own_peds { return false; }
+    let Some(follower) = h.peers.get(&id) else { return false; };
+    let Some((Some(leader_id), _)) = follower.population else { return false; };
+    let Some(leader) = h.peers.get(&leader_id) else { return false; };
+    let fresh = |p: &Peer| p.raw_pose.is_some_and(|(_, t)| t.elapsed() <= Duration::from_secs(2));
+    leader.zone == follower.zone && fresh(follower) && fresh(leader)
+        && follower.pos.zip(leader.pos).is_some_and(|(pf, pl)| follower_ambient_overlap(pf, pl, at))
+}
+
 /// Player `id` asks for something with a shared object: an answer to log,
 /// and what to tell everyone.
 fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<ServerMsg>) {
@@ -987,6 +1009,10 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                 _ => MAX_OBJECTS_EACH,
             };
             if h.object_window.reject_share(kind, have >= most, tag, &pos) {
+                return (String::new(), None);
+            }
+            if (kind == ObjectKind::Ped || parked) && follows_ambient_at(&h, id, pos) {
+                bump(&mut h.object_window.share_follower_overlap, kind);
                 return (String::new(), None);
             }
             let oid = h.next_object;
@@ -1537,6 +1563,17 @@ mod object_window_tests {
         assert_eq!(snapshot.share_zero_tag, [0, 1]);
         assert_eq!(snapshot.share_nonfinite, [1, 0]);
         assert_eq!(w, ObjectWindow::default());
+    }
+
+    #[test]
+    fn follower_share_gate_only_covers_same_nearby_road_deck() {
+        let f = [0.0, 0.0, 0.0];
+        let l = [10.0, 0.0, 0.0];
+        assert!(follower_ambient_overlap(f, l, [40.0, 0.0, 0.0]));
+        assert!(!follower_ambient_overlap(f, l, [56.0, 0.0, 0.0]));
+        assert!(!follower_ambient_overlap(f, l, [1.0, 0.0, 6.0]));
+        assert!(!follower_ambient_overlap(f, [10.0, 0.0, 6.0], [1.0, 0.0, 0.0]));
+        assert!(!follower_ambient_overlap(f, [85.0, 0.0, 0.0], [10.0, 0.0, 0.0]));
     }
 
     #[test]
