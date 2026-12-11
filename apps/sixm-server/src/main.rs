@@ -812,6 +812,23 @@ fn bot(
 ) {
     // Ped models seen shared by real games.
     const PEOPLE: [u64; 1] = [0x1eb9_238f_686a_8ffc];
+    let people_model = match std::env::var("BOT_PEOPLE_MODEL") {
+        Ok(value) => {
+            let hex = value.trim().trim_start_matches("0x").trim_start_matches("0X");
+            match u64::from_str_radix(hex, 16) {
+                Ok(model) => model,
+                Err(e) => return eprintln!("BOT_PEOPLE_MODEL: {e}"),
+            }
+        }
+        Err(_) => if model != 0 { model } else { PEOPLE[0] },
+    };
+    let mirror = std::env::var_os("BOT_MIRROR").is_some();
+    let mut mirror_from = None;
+    let mut people_poses_sent = std::collections::HashMap::new();
+    let mut pose_seen = std::collections::HashMap::new();
+    let mut pose_objects = std::collections::HashSet::new();
+    let mut pose_updates = 0u64;
+    let mut pose_logged = Instant::now();
     let (mut asked, mut asked_at, mut churned, mut people_sent) = (0u32, Instant::now(), Instant::now(), Instant::now());
     let points = match path.map(read_path).transpose() {
         Ok(p) => p,
@@ -848,6 +865,19 @@ fn bot(
     let mut last_said = Instant::now();
     loop {
         let v = client.view();
+        pose_seen.retain(|id, _| v.object_poses.contains_key(id));
+        for (&id, &(_, _, at)) in &v.object_poses {
+            if pose_seen.insert(id, at) != Some(at) {
+                pose_updates += 1;
+                pose_objects.insert(id);
+            }
+        }
+        if pose_logged.elapsed() >= Duration::from_secs(10) {
+            println!("object poses heard: {pose_updates} (from {} objects)", pose_objects.len());
+            pose_logged = Instant::now();
+            pose_updates = 0;
+            pose_objects.clear();
+        }
         if let Some(line) = &talk.line
             && v.id.is_some()
             && last_said.elapsed().as_secs_f32() >= talk.every
@@ -883,7 +913,12 @@ fn bot(
         }
         let t = start.elapsed().as_secs_f32();
         // BOT_MIRROR=1: do what the first player heard does.
-        if std::env::var_os("BOT_MIRROR").is_some() && let Some((seq, pose, _)) = v.poses.values().next() {
+        if mirror && mirror_from.is_none_or(|id| !v.players.contains_key(&id)) {
+            mirror_from = v.poses.iter().filter(|(id, _)| v.players.contains_key(*id))
+                .min_by_key(|(id, (_, _, at))| (*at, **id)).map(|(&id, _)| id);
+        }
+        let mirror_pose = mirror_from.and_then(|id| v.poses.get(&id).map(|p| (id, p)));
+        if let Some((_, (seq, pose, _))) = mirror_pose {
             client.send_pose(*seq, pose.to_vec());
         }
         if v.id.is_some() {
@@ -948,12 +983,13 @@ fn bot(
             }
             if people > 0 {
                 let mine: Vec<u32> = v.objects.values().filter(|o| o.kind == ObjectKind::Ped && Some(o.owner) == v.id).map(|o| o.id).collect();
+                people_poses_sent.retain(|id, _| mine.contains(id));
                 // A few at a time, as a game finds them.
                 if mine.len() < people && asked_at.elapsed() >= Duration::from_millis(150) {
                     asked_at = Instant::now();
                     asked = asked.wrapping_add(1);
                     let pos = [centre[0] + 3.0 + (asked % 12) as f32, centre[1] + (asked % 7) as f32, centre[2]];
-                    client.share(ObjectKind::Ped, if model != 0 { model } else { PEOPLE[0] }, pos, 0.0, asked);
+                    client.share(ObjectKind::Ped, people_model, pos, 0.0, asked);
                 }
                 if churn > 0.0 && churned.elapsed().as_secs_f32() >= churn && mine.len() >= people {
                     churned = Instant::now();
@@ -973,7 +1009,7 @@ fn bot(
                             speed: 1.2,
                             health: 200,
                             flags: flags::WALKING,
-                            model: if model != 0 { model } else { PEOPLE[0] },
+                            model: v.objects[&id].model,
                             ..PlayerState::default()
                         };
                         if cars {
@@ -985,6 +1021,12 @@ fn bot(
                             state.velocity = [-r * 0.2 * a.sin(), r * 0.2 * a.cos(), 0.0];
                         }
                         client.send_object_state(id, state);
+                        if let Some((from, (_, pose, at))) = mirror_pose
+                            && people_poses_sent.insert(id, (from, *at)) != Some((from, *at))
+                        {
+                            // Use the bot's count so switching players can't rewind the pose.
+                            client.send_object_pose(id, seq, pose.to_vec());
+                        }
                     }
                 }
             }

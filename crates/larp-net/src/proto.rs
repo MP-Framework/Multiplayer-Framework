@@ -556,6 +556,28 @@ pub fn decode_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
     Some((u32_at(1)?, u32_at(5)?, &b[9..]))
 }
 
+/// A shared ped's pose, keyed by object id instead of player id.
+pub const OBJECT_POSE: u8 = 6;
+
+pub fn encode_object_pose(id: u32, seq: u32, pose: &[u8]) -> Vec<u8> {
+    assert!(pose.len() <= MAX_POSE);
+    let mut b = Vec::with_capacity(9 + pose.len());
+    b.push(OBJECT_POSE);
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.extend_from_slice(pose);
+    b
+}
+
+/// `(id, seq, pose)` of a shared ped's pose datagram.
+pub fn decode_object_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
+    if *b.first()? != OBJECT_POSE || b.len() > 9 + MAX_POSE {
+        return None;
+    }
+    let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    Some((u32_at(1)?, u32_at(5)?, &b[9..]))
+}
+
 /// A 20 ms frame of a player's voice, as a datagram of its own, laid out as a
 /// pose is: tag, who (0 from a client), a count, then the codec's bytes
 /// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
@@ -737,6 +759,27 @@ pub async fn read_msg<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_pose_round_trips_at_the_limit() {
+        let pose = vec![0x5a; MAX_POSE];
+        let mut b = encode_object_pose(0x1234_5678, 0x90ab_cdef, &pose);
+        assert_eq!(&b[..9], &[6, 0x78, 0x56, 0x34, 0x12, 0xef, 0xcd, 0xab, 0x90]);
+        assert_eq!(decode_object_pose(&b), Some((0x1234_5678, 0x90ab_cdef, pose.as_slice())));
+        assert!(decode_object_pose(&b[..8]).is_none());
+        b.push(0);
+        assert!(decode_object_pose(&b).is_none());
+    }
+
+    #[test]
+    fn object_pose_is_not_a_player_pose_or_state() {
+        let b = encode_object_pose(7, 9, b"pose");
+        assert!(decode_pose(&b).is_none());
+        assert!(Datagram::decode(&b).is_none());
+        assert!(decode_object_pose(&encode_pose(7, 9, b"pose")).is_none());
+        let state = Datagram::Object { id: 7, state: PlayerState::default() };
+        assert!(decode_object_pose(&state.encode()).is_none());
+    }
 
     #[test]
     fn datagrams_round_trip() {

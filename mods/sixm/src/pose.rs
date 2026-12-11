@@ -20,7 +20,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use larp_mod_api::{Guid, Mod};
 use larp_net::{Client, View};
@@ -152,7 +152,9 @@ fn unpack(b: &[u8], shared: usize) -> Option<Pose> {
 /// move between.
 #[derive(Clone)]
 struct Target {
+    /// A player's id, or a shared NPC's object id when `npc`.
     player: u32,
+    npc: bool,
     rig: (u64, usize, u32),
     started: Instant,
     seq: u32,
@@ -494,11 +496,12 @@ fn select(in_play: &[bool], reach: &[f32], recent: &[f32], roots: usize, cap: us
     chosen
 }
 
-fn encode(model: u64, print: u32, m: &Motion) -> Vec<u8> {
+/// A pose of at most `most` bytes (`larp_net::MAX_POSE` for a player).
+fn encode(model: u64, print: u32, m: &Motion, most: usize) -> Vec<u8> {
     let shared = m.previous.len();
     let placed = select(&m.shifted, &m.reach, &m.translation, 2, 6);
     let mask = shared.div_ceil(8);
-    let budget = larp_net::MAX_POSE - HEADER - mask - 1 - 8 * placed.len();
+    let budget = most.min(larp_net::MAX_POSE).saturating_sub(HEADER + mask + 1 + 8 * placed.len());
     // Every bone may be sent, moved or not: the puppet's own animation
     // bends what ours holds still (a knee held straight here knelt there).
     let turns = select(&vec![true; m.reach.len()], &m.reach, &m.rotation, 4, budget / 6);
@@ -528,6 +531,85 @@ struct Sending {
 static SENDING: std::sync::LazyLock<std::sync::Mutex<Sending>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Sending::default()));
 
+/// A shared NPC's pose: smaller and less often than a player's, and only for
+/// those near another player. Ten near NPCs cost ~40 KB/s of upload.
+const NPC_POSE_BYTES: usize = 400;
+const NPC_EVERY_MS: u128 = 100;
+const NPC_AUDIENCE_M: f32 = 60.0;
+/// The most NPC poses in one round (the nearest to someone first).
+const NPC_PER_ROUND: usize = 10;
+
+#[derive(Default)]
+struct NpcSending {
+    last: Option<Instant>,
+    /// Per NPC object: its rig's print, motion and last number sent.
+    rigs: HashMap<u32, (u32, Motion, u32)>,
+    sent: u64,
+    /// NPCs passed over: no model, no skeleton sample.
+    no_model: u64,
+    no_sample: u64,
+    /// NPCs not animated here (an empty pose buffer: out of view or of
+    /// detail), passed over until then: each look walks the ped pool.
+    resting: HashMap<u32, Instant>,
+    /// The last refused sample's skeleton: None (no skeleton), or its shape.
+    last_refusal: Option<String>,
+    /// Last round: NPCs we run, near another player, and why none went.
+    last_round: (usize, usize, &'static str),
+}
+
+static NPC_SENDING: std::sync::LazyLock<std::sync::Mutex<NpcSending>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(NpcSending::default()));
+
+/// The poses of the NPCs we run that another player is near enough to see,
+/// for their clones there (`larp_net` object poses: the server passes on
+/// only the owner's, to those near the NPC).
+fn send_npcs(m: &Mod, client: &Client, view: &View) {
+    let mut s = NPC_SENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if s.last.is_some_and(|at| at.elapsed().as_millis() < NPC_EVERY_MS) {
+        return;
+    }
+    s.last = Some(Instant::now());
+    let others: Vec<[f32; 3]> = view.states.iter()
+        .filter(|(id, (_, at))| Some(**id) != view.id && at.elapsed().as_secs() < 3)
+        .map(|(_, (st, _))| st.pos).collect();
+    let running = crate::npcs::running();
+    s.rigs.retain(|id, _| running.iter().any(|(r, _)| r == id));
+    s.last_round = (running.len(), 0, "no other player");
+    if others.is_empty() {
+        return;
+    }
+    let mut near: Vec<(f32, u32, Guid)> = running.into_iter().filter_map(|(id, g)| {
+        let c = larp_mod_api::game::coords(m, g)?;
+        let d = others.iter().map(|p| (p[0] - c.x).hypot(p[1] - c.y)).fold(f32::INFINITY, f32::min);
+        (d < NPC_AUDIENCE_M).then_some((d, id, g))
+    }).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s.last_round = (s.last_round.0, near.len(), "");
+    let now = Instant::now();
+    s.resting.retain(|_, until| *until > now);
+    let near: Vec<_> = near.into_iter().filter(|(_, id, _)| !s.resting.contains_key(id)).collect();
+    for (_, id, g) in near.into_iter().take(NPC_PER_ROUND) {
+        let Some(model) = crate::world::model_of(m, g) else { s.no_model += 1; continue };
+        let Some((print, locals, _, reach)) = sample(g) else {
+            s.no_sample += 1;
+            // SAFETY: a live ped's skeleton, under the native lock.
+            let why = pool::with_skeleton(g, |sk| unsafe { shape(sk) }.map(|(b, sh, n)| (b != 0, sh, n)));
+            s.last_refusal = Some(format!("{why:?}"));
+            s.resting.insert(id, now + Duration::from_secs(1));
+            continue
+        };
+        let entry = s.rigs.entry(id).or_insert_with(|| (print, Motion::default(), 0));
+        if entry.0 != print {
+            *entry = (print, Motion::default(), entry.2);
+        }
+        entry.1.observe(locals, &reach);
+        let packet = encode(model, print, &entry.1, NPC_POSE_BYTES);
+        entry.2 = crate::net::rising_seq(entry.2);
+        client.send_object_pose(id, entry.2, packet);
+        s.sent += 1;
+    }
+}
+
 /// Every tick while connected: our pose out, others' onto their puppets.
 pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
     if OFF.load(Ordering::Acquire) {
@@ -544,33 +626,41 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         {
             let motion = s.rigs.entry(print).or_default();
             motion.observe(locals, &reach);
-            let packet = encode(model, print, motion);
+            let packet = encode(model, print, motion, larp_net::MAX_POSE);
             s.bytes = Some(packet.len());
             s.last = Some(Instant::now());
             s.seq = crate::net::rising_seq(s.seq);
             client.send_pose(s.seq, packet);
         }
     }
+    send_npcs(m, client, view);
     let old = TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default();
     let mut new = HashMap::new();
-    for (&id, (seq, bytes, at)) in &view.poses {
-        if at.elapsed().as_millis() > STALE_MS || !view.players.contains_key(&id) {
+    let players = view.poses.iter().map(|(id, p)| (*id, p, false));
+    let npcs = view.object_poses.iter().map(|(id, p)| (*id, p, true));
+    for (id, (seq, bytes, at), npc) in players.chain(npcs) {
+        if at.elapsed().as_millis() > STALE_MS {
             continue;
         }
-        let Some(ped) = puppets::ped_of(id) else { continue };
+        let ped = if npc {
+            puppets::clone_of(id)
+        } else {
+            view.players.contains_key(&id).then(|| puppets::ped_of(id)).flatten()
+        };
+        let Some(ped) = ped else { continue };
         let Some(skeleton) = pool::with_skeleton(ped, |s| s) else { continue };
         let now = Instant::now();
         let Some((model, shared, print, body)) = unwire(bytes) else { continue };
         let rig = (model, shared, print);
         if !same_rig(m, ped, model, shared, print) { continue }
-        let before = old.get(&skeleton).filter(|b| b.player == id && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
+        let before = old.get(&skeleton).filter(|b| b.player == id && b.npc == npc && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
                 let Some(to) = unpack(body, shared).map(Arc::new) else { continue };
                 let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
                 let gap = before.map_or(0.05, |b| at.saturating_duration_since(b.at).as_secs_f32().clamp(0.02, 0.15));
-                Target { player: id, rig, seq: *seq, from, to, at: *at, started: now, gap }
+                Target { player: id, npc, rig, seq: *seq, from, to, at: *at, started: now, gap }
             }
         };
         new.insert(skeleton, target);
@@ -586,7 +676,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
 /// Whether player `id`'s puppet shows their own poses now: their body is
 /// theirs, frame by frame, and no task need act it out.
 pub fn posed(id: u32) -> bool {
-    TARGETS.read().ok().is_some_and(|t| t.as_ref().is_some_and(|t| t.values().any(|x| x.player == id && x.at.elapsed().as_millis() <= STALE_MS)))
+    TARGETS.read().ok().is_some_and(|t| t.as_ref().is_some_and(|t| t.values().any(|x| !x.npc && x.player == id && x.at.elapsed().as_millis() <= STALE_MS)))
 }
 
 /// `mod sixm poses`.
@@ -600,6 +690,7 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
     let ours = me.and_then(sample);
     let mut matches = Vec::new();
     for (&skeleton, t) in TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default().iter() {
+        if t.npc { continue }
         let Some(ped) = puppets::ped_of(t.player) else { continue };
         let theirs = sample(ped);
         if let (Some((pa, a, _, reach)), Some((pb, b, _, _))) = (&ours, &theirs)
@@ -641,8 +732,12 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
         }
     }
     format!(
-        "{}hooked {}, last sent {:?} bytes (skeleton shared/all {:?}, model {:?}), {} poses heard, {} puppets posed, applied {} times",
+        "{}NPC poses: {} sent (running, near, no model, no sample: {:?}), {} heard, {} clones posed\nhooked {}, last sent {:?} bytes (skeleton shared/all {:?}, model {:?}), {} poses heard, {} puppets posed, applied {} times",
         if matches.is_empty() { String::new() } else { format!("{}\n", matches.join("\n")) },
+        NPC_SENDING.lock().map_or(0, |s| s.sent),
+        NPC_SENDING.lock().map_or((0, 0, 0, 0, None), |s| (s.last_round.0, s.last_round.1, s.no_model, s.no_sample, s.last_refusal.clone())),
+        view.map_or(0, |v| v.object_poses.len()),
+        TARGETS.read().ok().and_then(|t| t.as_ref().map(|t| t.values().filter(|x| x.npc).count())).unwrap_or(0),
         HOOKED.load(Ordering::Relaxed),
         own, shape, me.and_then(|p| crate::world::model_of(m, p)).map(|v| format!("{v:x}")),
         view.map_or(0, |v| v.poses.len()),
@@ -672,7 +767,7 @@ mod tests {
     fn early_pose_arrival_blends_from_the_displayed_frame() {
         let now = Instant::now();
         let pose = |x| Arc::new(Pose { q: vec![Some(ID); 4], t: vec![(0, [x, 0., 0.])] });
-        let mut target = Target { player: 4, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
+        let mut target = Target { player: 4, npc: false, rig: (1, 4, 2), seq: 2, started: now, at: now, from: pose(0.), to: pose(1.), gap: 0.1 };
         let mid = now + std::time::Duration::from_millis(25);
         target.from = target.displayed(mid);
         target.to = pose(2.);
@@ -688,7 +783,7 @@ mod tests {
         let mut m = Motion::default();
         m.observe(vec![(ID, [0.125, -0.25, 0., 0.]); 11], &[0.; 11]);
         m.shifted[8] = true;
-        let mut w = encode(99, 123, &m);
+        let mut w = encode(99, 123, &m, larp_net::MAX_POSE);
         let (model, shared, print, body) = unwire(&w).unwrap();
         assert_eq!((model, shared, print), (99, 11, 123));
         assert_eq!(&body[..2], &[255, 7]);
@@ -711,7 +806,7 @@ mod tests {
         let mut m = Motion::default();
         m.observe(vec![(ID, [0.; 4]); 560], &reach);
         m.shifted = vec![true; 560];
-        let w = encode(1, 2, &m);
+        let w = encode(1, 2, &m, larp_net::MAX_POSE);
         assert!(w.len() <= larp_net::MAX_POSE && w.len()+6 > larp_net::MAX_POSE);
         let p = unpack(&w[HEADER..], 560).unwrap();
         let kept = p.q.iter().flatten().count();
@@ -731,7 +826,7 @@ mod tests {
         let twitch = [0.6f32, 0.8, 0., 0.];
         let frame: Vec<Local> = (0..n).map(|i| if i >= 20 { (twitch, [0.; 4]) } else { (ID, [0.; 4]) }).collect();
         m.observe(frame, &reach);
-        let p = unpack(&encode(1, 2, &m)[HEADER..], n).unwrap();
+        let p = unpack(&encode(1, 2, &m, larp_net::MAX_POSE)[HEADER..], n).unwrap();
         assert!((4..20).all(|i| p.q[i].is_some()));
         assert!(p.q.iter().flatten().count() < n);
     }
@@ -742,7 +837,7 @@ mod tests {
         let half_turn = [0., 0., 1., 0.];
         let from = Arc::new(Pose { q: vec![Some(ID), Some(ID), None], t: vec![(0,[0.;3]), (1,[1.;3])] });
         let to = Arc::new(Pose { q: vec![Some(half_turn), None, Some(ID)], t: vec![(0,[1.;3]), (2,[2.;3])] });
-        let target = Target { player: 1, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to };
+        let target = Target { player: 1, npc: false, rig: (1,3,2), started: now, at: now, gap: 0.1, seq: 3, from, to };
         let start = target.displayed(now);
         assert_eq!(start.q, vec![Some(ID), None, Some(ID)]);
         assert_eq!(start.t, vec![(0,[0.;3]), (2,[2.;3])]);

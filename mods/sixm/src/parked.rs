@@ -230,6 +230,35 @@ pub fn sweep_doubles(m: &Mod) {
     }
 }
 
+/// `mod sixm peds`: the game's people, and those shown twice (the same
+/// model within half a metre: one person twice).
+pub fn peds_report(m: &Mod) -> String {
+    let player = game::player_ped(m);
+    let (mut total, mut puppets_n, mut mission) = (0, 0, 0);
+    let mut seen: Vec<(u64, Vector3, Guid)> = Vec::new();
+    let mut pairs = Vec::new();
+    let what = |g: Guid| format!("{}{}",
+        if puppets::is_puppet(g) { "p" } else { "-" },
+        if m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| r.bool()) { " m" } else { "" });
+    for g in crate::pool::peds().unwrap_or_default() {
+        if Some(g) == player || !world::exists(m, g) {
+            continue;
+        }
+        total += 1;
+        if puppets::is_puppet(g) { puppets_n += 1; }
+        if m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(g)).is_some_and(|r| r.bool()) { mission += 1; }
+        let (Some(model), Some(at)) = (world::model_of(m, g), game::coords(m, g)) else { continue };
+        if let Some((_, _, other)) = seen.iter().find(|(md, c, _)| *md == model && c.distance(at) < 0.5) {
+            pairs.push(format!("[{} | {}]", what(*other), what(g)));
+        }
+        seen.push((model, at, g));
+    }
+    let doubled = pairs.len();
+    pairs.truncate(6);
+    format!("{total} people, {puppets_n} puppets or clones, {mission} a script's; {doubled} doubled (same model within 0.5 m){}{}",
+        if pairs.is_empty() { "" } else { ": " }, pairs.join(" "))
+}
+
 /// `mod sixm vehicles`: what the game's vehicles are to us.
 pub fn report(m: &Mod) -> String {
     let here = game::player_ped(m).and_then(|p| game::coords(m, p)).unwrap_or_default();

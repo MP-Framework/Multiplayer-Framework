@@ -491,6 +491,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
+        "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
         "flightlog" => {
             let on = w.next() != Some("off");

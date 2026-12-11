@@ -118,6 +118,8 @@ pub struct View {
     pub objects: BTreeMap<u32, NetObject>,
     /// Each object's latest state from its owner, and when it came.
     pub object_states: HashMap<u32, (PlayerState, Instant)>,
+    /// Each shared ped's latest body pose: its count, its bytes, when it came.
+    pub object_poses: HashMap<u32, (u32, std::sync::Arc<[u8]>, Instant)>,
     /// Each object's last [`HISTORY`] states, as [`View::history`] (NPC
     /// clones play them back the way puppets do).
     pub object_history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
@@ -141,6 +143,7 @@ enum Cmd {
     Ping(u32),
     State(PlayerState),
     Pose(u32, Vec<u8>),
+    ObjectPose(u32, u32, Vec<u8>),
     Voice(u32, Vec<u8>),
     Msg(ClientMsg),
     Object(u32, PlayerState),
@@ -254,6 +257,13 @@ impl Client {
     /// Our ped's body pose, counted by `seq`.
     pub fn send_pose(&self, seq: u32, pose: Vec<u8>) {
         let _ = self.cmd.send(Cmd::Pose(seq, pose));
+    }
+
+    /// The body pose of a shared ped we own.
+    pub fn send_object_pose(&self, id: u32, seq: u32, pose: Vec<u8>) {
+        if pose.len() <= crate::proto::MAX_POSE {
+            let _ = self.cmd.send(Cmd::ObjectPose(id, seq, pose));
+        }
     }
 
     pub fn send_state(&self, state: PlayerState) {
@@ -415,6 +425,7 @@ async fn run(
             v.world = Some((world, Instant::now()));
             v.street_session=street_session.filter(|_|street);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
+            v.object_poses.clear();
             drop(v);
             let _ = events.send(Event::World(world));
             for o in objects {
@@ -460,6 +471,9 @@ async fn run(
                 }
                 Some(Cmd::Pose(seq, pose)) => {
                     let _ = conn.send_datagram(crate::proto::encode_pose(0, seq, &pose).into());
+                }
+                Some(Cmd::ObjectPose(id, seq, pose)) => {
+                    let _ = conn.send_datagram(crate::proto::encode_object_pose(id, seq, &pose).into());
                 }
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
@@ -546,6 +560,10 @@ async fn run(
                 Some(ServerMsg::Object { mut object }) => {
                     let mut v=lock(&view);
                     let old=v.objects.get(&object.id).map(|o|(o.owner,o.tag));
+                    // The new owner has its own pose sequence.
+                    if old.is_some_and(|(owner, _)| owner != object.owner) {
+                        v.object_poses.remove(&object.id);
+                    }
                     object.tag=ped_tag::observed_tag(object.kind==ObjectKind::Ped,old,object.owner,object.tag);
                     v.objects.insert(object.id,object.clone());
                     drop(v);
@@ -555,6 +573,7 @@ async fn run(
                     let mut v = lock(&view);
                     v.objects.remove(&object);
                     v.object_states.remove(&object);
+                    v.object_poses.remove(&object);
                     v.object_history.remove(&object);
                     drop(v);
                     let _ = events.send(Event::Removed(object));
@@ -583,6 +602,17 @@ async fn run(
                         let newer = v.poses.get(&from).is_none_or(|p| in_order(p.0, seq, p.2));
                         if newer {
                             v.poses.insert(from, (seq, pose.into(), Instant::now()));
+                        }
+                    }
+                }
+                Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
+                    if let Some((id, seq, pose)) = crate::proto::decode_object_pose(&bytes) {
+                        let mut v = lock(&view);
+                        // A datagram can arrive before registration or after removal.
+                        let known = v.objects.get(&id).is_some_and(|o| o.kind == ObjectKind::Ped);
+                        let newer = v.object_poses.get(&id).is_none_or(|p| in_order(p.0, seq, p.2));
+                        if known && newer {
+                            v.object_poses.insert(id, (seq, pose.into(), Instant::now()));
                         }
                     }
                 }

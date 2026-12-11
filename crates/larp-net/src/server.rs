@@ -1535,6 +1535,23 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         }
                     }
                 }
+                Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
+                    if let Some((oid, _, _)) = crate::proto::decode_object_pose(&bytes) {
+                        let others = {
+                            let h = hub(&shared);
+                            if !h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id()) {
+                                continue;
+                            }
+                            let Some(o) = h.objects.get(&oid).filter(|o| o.kind == ObjectKind::Ped && o.owner == id)
+                                else { continue };
+                            // A far ped's body pose isn't worth sending.
+                            h.near(o.pos, id)
+                        };
+                        for c in others {
+                            let _ = c.send_datagram(bytes.clone());
+                        }
+                    }
+                }
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::Echo { .. }) => { let _ = conn.send_datagram(bytes); }
                     Some(Datagram::State { mut state, .. }) => {

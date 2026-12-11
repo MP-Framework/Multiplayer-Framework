@@ -108,6 +108,11 @@ fn traffic() -> bool {
     TRAFFIC.load(Ordering::Relaxed)
 }
 
+/// The shared NPCs this game runs: object id and ped, the living ones.
+pub fn running() -> Vec<(u32, Guid)> {
+    with(|s| s.mine.iter().filter(|(_, x)| x.dead_since.is_none() && x.remove_requested.is_none()).map(|(id, x)| (*id, x.guid)).collect())
+}
+
 struct Mine {
     /// It was driving when last sent.
     driving: bool,

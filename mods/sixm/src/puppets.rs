@@ -743,6 +743,11 @@ fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
 }
 
 /// Player `player`'s puppet ped here.
+/// The clone showing shared NPC `object` here.
+pub fn clone_of(object: u32) -> Option<Guid> {
+    puppets().by_object.get(&object).and_then(|p| p.ped.guid())
+}
+
 pub fn ped_of(player: u32) -> Option<Guid> {
     puppets().by_player.get(&player).and_then(|p| p.ped.guid())
 }
