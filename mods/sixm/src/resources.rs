@@ -120,6 +120,9 @@ fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 
 /// A network event for the resources (from `net`'s tick, which holds the
 /// connection's lock: they run at [`tick`]).
+static VOICE_WIDEBAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn wideband_voice() -> bool { VOICE_WIDEBAND.load(std::sync::atomic::Ordering::Acquire) }
+
 static VOICE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn voice_running() -> bool {
@@ -473,6 +476,7 @@ impl Runtime {
         let Some(r) = self.running.remove(name) else { return };
         if name == larp_net::server::VOICE_RESOURCE {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
+            VOICE_WIDEBAND.store(false, std::sync::atomic::Ordering::Release);
         }
         for e in r.vm.fire("resource_stopping", &[]) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
@@ -700,6 +704,10 @@ impl Runtime {
         let name = b.name.clone();
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
+            vm.function("voice", "wideband", move |_, ()| {
+                VOICE_WIDEBAND.store(true, std::sync::atomic::Ordering::Release);
+                Ok(())
+            })?;
             let settings = m.clone();
             vm.function("voice", "settings", move |_, ()| {
                 crate::menu::open_rebinds(&settings, false);

@@ -216,6 +216,19 @@ mod tests {
         assert_eq!(heard.voice.len(), 1);
         assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (a.view().id.unwrap(), 1, &[1u8, 2, 3][..]));
         assert_eq!(near.take_voice().len(), 1);
+        let mut dual = vec![128; proto::LEGACY_VOICE_LEN];
+        dual[0] = proto::LEGACY_VOICE_MARKER;
+        dual.extend([proto::OPUS_VOICE_MARKER, 50, 60]);
+        a.send_voice(2001, dual.clone());
+        let heard = wait_for(&near, |v| !v.voice.is_empty());
+        assert_eq!(&heard.voice[0].2[..], &dual[..proto::LEGACY_VOICE_LEN]);
+        near.take_voice();
+        near.emit("sixm:voice:wideband", Vec::new());
+        std::thread::sleep(Duration::from_millis(200));
+        a.send_voice(2002, dual.clone());
+        let heard = wait_for(&near, |v| !v.voice.is_empty());
+        assert_eq!(&heard.voice[0].2[..], dual.as_slice());
+        near.take_voice();
         std::thread::sleep(Duration::from_millis(1100));
         for seq in 2..202 {
             a.send_voice(seq, vec![0; 70]);

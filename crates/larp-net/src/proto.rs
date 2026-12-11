@@ -561,6 +561,17 @@ pub fn decode_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
 /// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
 const VOICE: u8 = 5;
 pub const MAX_VOICE: usize = 400;
+pub const LEGACY_VOICE_LEN: usize = 161;
+pub const LEGACY_VOICE_MARKER: u8 = 0x61;
+pub const OPUS_VOICE_MARKER: u8 = 0x62;
+pub const MAX_OPUS_VOICE: usize = 180;
+
+pub fn voice_extension(frame: &[u8]) -> Option<(&[u8], &[u8])> {
+    if frame.first() != Some(&LEGACY_VOICE_MARKER)
+        || frame.get(LEGACY_VOICE_LEN) != Some(&OPUS_VOICE_MARKER) { return None; }
+    let opus = &frame[LEGACY_VOICE_LEN + 1..];
+    (1..=MAX_OPUS_VOICE).contains(&opus.len()).then_some((&frame[..LEGACY_VOICE_LEN], opus))
+}
 
 pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     let mut b = vec![VOICE];

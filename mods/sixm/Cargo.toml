@@ -23,6 +23,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 
 [target.'cfg(windows)'.dependencies]
 cpal = "=0.17.3"
+opus-pure = "=0.2.4"
 tempfile = "3.27.0"
 base64 = "0.22"
 

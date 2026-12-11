@@ -174,6 +174,7 @@ struct Peer {
     /// Voice frames taken from them in the second that began then.
     voice_sent: Option<(Instant, u32)>,
     voice_mode: u8,
+    voice_wideband: bool,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
 }
@@ -415,7 +416,7 @@ impl Hub {
     /// Who gets a voice frame of player `id`: those in its zone within
     /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
     /// None for one who sends too fast or has not said where they are.
-    fn listeners(&mut self, id: u32, now: Instant) -> Vec<quinn::Connection> {
+    fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
         let (since, count) = match talker.voice_sent {
@@ -444,7 +445,7 @@ impl Hub {
                 heard.remove(farthest);
             }
             heard.push((id, now, far));
-            out.push(p.conn.clone());
+            out.push((p.conn.clone(), p.voice_wideband));
         }
         out
     }
@@ -1226,7 +1227,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_heard: Vec::new() });
+        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new() });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1273,6 +1274,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 Ok(Some(msg)) => match msg {
                     ClientMsg::Ping { to, nonce } => { send_to(&shared, to, ServerMsg::Ping { from: id, nonce }); }
                     ClientMsg::Pong { to, nonce } => { send_to(&shared, to, ServerMsg::Pong { from: id, nonce }); }
+                    ClientMsg::Event { name, args } if name == "sixm:voice:wideband" && args.is_empty() => {
+                        if let Some(peer) = hub(&shared).peers.get_mut(&id) { peer.voice_wideband = true; }
+                    }
                     m @ (ClientMsg::Event { .. } | ClientMsg::Command { .. }) => {
                         if !allowance.take() {
                             if allowance.tell() {
@@ -1421,10 +1425,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             datagram = conn.read_datagram() => match datagram {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
-                        let out = bytes::Bytes::from(crate::proto::encode_voice(id, seq, frame));
                         let others = hub(&shared).listeners(id, Instant::now());
-                        for c in others {
-                            let _ = c.send_datagram(out.clone());
+                        if others.is_empty() { continue; }
+                        let out = bytes::Bytes::from(crate::proto::encode_voice(id, seq, frame));
+                        let legacy = crate::proto::voice_extension(frame).map(|(prefix, _)|
+                            bytes::Bytes::from(crate::proto::encode_voice(id, seq, prefix)));
+                        for (c, wideband) in others {
+                            let packet = if wideband { &out } else { legacy.as_ref().unwrap_or(&out) };
+                            let _ = c.send_datagram(packet.clone());
                         }
                     }
                 }

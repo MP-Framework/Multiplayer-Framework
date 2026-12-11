@@ -21,7 +21,8 @@ support SixM voice keep normal push-to-talk on upgraded servers. Build 129+
 does not open audio on a server that does not advertise this resource.
 
 This first port implements proximity modes; it does not yet implement
-pma-voice's radio channels, calls, or FiveM scripting API. The voice wire
-format is unchanged during migration.
+pma-voice's radio channels, calls, or FiveM scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
+fallback. Only clients that advertise the decoder receive the enhancement;
+older players can still use the previous 8 kHz audio.
 
 Reference: https://github.com/AvarianKnight/pma-voice

@@ -1,7 +1,8 @@
 //! Nearby push-to-talk voice on Windows. Device I/O stays off the game thread.
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, traits::{DeviceTrait, HostTrait, StreamTrait}};
 use larp_mod_api::{Mod, vk};
-use larp_net::Client;
+use larp_net::{Client, proto::{LEGACY_VOICE_LEN, MAX_OPUS_VOICE, OPUS_VOICE_MARKER, voice_extension}};
+use opus_pure::{Application, OpusEncoder, OpusDecoder};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering}, mpsc::{self, Receiver, SyncSender}},
@@ -11,10 +12,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const RATE: u32 = 8000;
-const SAMPLES: usize = 160;
+const RATE: u32 = 16000;
+const SAMPLES: usize = 320;
 const MARKER: u8 = 0x61;
-const WIRE: usize = SAMPLES + 1;
+const WIRE: usize = LEGACY_VOICE_LEN;
 const STALE: Duration = Duration::from_millis(180);
 const HOLD: Duration = Duration::from_millis(140);
 const MAX_SPEAKERS: usize = 8;
@@ -77,8 +78,9 @@ pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
     Ok(())
 }
 
-type Frame = [u8; WIRE];
-type Capture = (Instant, Frame);
+type Pcm = [f32; SAMPLES];
+type Capture = (Instant, Pcm);
+type Encoded = (Instant, Vec<u8>);
 type Play = (u32, u32, Arc<[u8]>, Instant);
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -150,7 +152,8 @@ struct Audio {
     input: Arc<AtomicU8>,
     output: Arc<AtomicU8>,
     play: SyncSender<Play>,
-    heard: Receiver<Capture>,
+    heard: Receiver<Encoded>,
+    announced: bool,
     worker: JoinHandle<()>,
 }
 
@@ -174,31 +177,89 @@ fn expand(sample: u8) -> f32 {
     x.signum() * (x.abs() * 256.0_f32.ln()).exp_m1() / 255.0
 }
 
-struct Encoder {
+struct Resampler {
     phase: u32,
     sum: f32,
     n: u32,
-    frame: Frame,
+    frame: Pcm,
     index: usize,
+    previous: f32,
+    high_pass: f32,
 }
 
-impl Encoder {
+impl Resampler {
     fn new() -> Self {
-        Self { phase: 0, sum: 0.0, n: 0, frame: [MARKER; WIRE], index: 1 }
+        Self { phase:0, sum:0.0, n:0, frame:[0.0; SAMPLES], index:0, previous:0.0, high_pass:0.0 }
     }
-    fn push(&mut self, sample: f32, device_rate: u32, gain: u32) -> Option<Frame> {
-        self.sum += sample;
+
+    fn push(&mut self, sample: f32, device_rate: u32, gain: u32) -> Option<Pcm> {
+        self.sum += if sample.is_finite() { sample.clamp(-1.0, 1.0) } else { 0.0 };
         self.n += 1;
         self.phase += RATE;
         if self.phase < device_rate { return None; }
-        self.phase -= device_rate;
-        self.frame[self.index] = compand(boosted(self.sum / self.n as f32, gain));
+        let sample = self.sum / self.n as f32;
         self.sum = 0.0;
         self.n = 0;
-        self.index += 1;
-        if self.index < WIRE { return None; }
-        self.index = 1;
-        Some(self.frame)
+        let mut frame = None;
+        while self.phase >= device_rate {
+            self.phase -= device_rate;
+            self.high_pass = sample - self.previous + 0.98 * self.high_pass;
+            self.previous = sample;
+            self.frame[self.index] = boosted(self.high_pass, gain);
+            self.index += 1;
+            if self.index == SAMPLES { self.index = 0; frame = Some(self.frame); }
+        }
+        frame
+    }
+}
+
+fn encode_frame(pcm: &Pcm, encoder: Option<&mut OpusEncoder>) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(WIRE + MAX_OPUS_VOICE + 1);
+    frame.push(MARKER);
+    frame.extend(pcm.chunks_exact(2).map(|p| compand((p[0] + p[1]) * 0.5)));
+    if let Some(codec) = encoder {
+        let mut packet = [0; MAX_OPUS_VOICE];
+        if let Ok(n) = codec.encode(pcm, SAMPLES, &mut packet) && n > 0 {
+            frame.push(OPUS_VOICE_MARKER);
+            frame.extend_from_slice(&packet[..n]);
+        }
+    }
+    frame
+}
+
+fn legacy_pcm(frame: &[u8]) -> Pcm {
+    std::array::from_fn(|i| {
+        let a = expand(frame[1 + i / 2]);
+        if i % 2 == 0 { a } else { (a + expand(frame[(2 + i / 2).min(WIRE - 1)])) * 0.5 }
+    })
+}
+
+/// Independent decoder history for each speaker, never on a device callback.
+#[derive(Default)]
+struct Decoders(HashMap<u32, (OpusDecoder, Instant, Option<u32>)>);
+
+impl Decoders {
+    fn frame(&mut self, id: u32, seq: u32, frame: &[u8], now: Instant) -> Option<Pcm> {
+        if frame.first() != Some(&MARKER) { return None; }
+        if frame.len() == WIRE { self.0.remove(&id); return Some(legacy_pcm(frame)); }
+        let (legacy, packet) = voice_extension(frame)?;
+        self.0.retain(|_, (_, last, _)| now.saturating_duration_since(*last) < Duration::from_millis(320));
+        if !self.0.contains_key(&id) && self.0.len() < MAX_SPEAKERS && let Ok(codec) = OpusDecoder::new(RATE as i32, 1) {
+            self.0.insert(id,(codec,now,None));
+        }
+        if let Some((codec,last,prev)) = self.0.get_mut(&id) {
+            let delta = prev.map_or(1, |n| seq.wrapping_sub(n));
+            if delta == 0 || delta >= 1 << 31 { return None; }
+            let mut pcm = [0.0; SAMPLES];
+            if delta == 2 { let _ = codec.decode(&[], SAMPLES, &mut pcm); }
+            if delta > 2 { let _ = codec.reset_state(); }
+            *last = now; *prev = Some(seq);
+            if codec.decode(packet, SAMPLES, &mut pcm).ok() == Some(SAMPLES) {
+                return Some(pcm.map(|x| if x.is_finite() { x.clamp(-1.0, 1.0) } else { 0.0 }));
+            }
+            let _ = codec.reset_state();
+        }
+        Some(legacy_pcm(legacy))
     }
 }
 
@@ -242,8 +303,13 @@ struct Talker {
 struct Mixer(HashMap<u32, Talker>);
 
 impl Mixer {
+    #[cfg(test)]
     fn push(&mut self, id: u32, seq: u32, arrived: Instant, frame: &[u8], now: Instant) {
-        if frame.len() != WIRE || frame[0] != MARKER || now.saturating_duration_since(arrived) > STALE { return; }
+        if frame.len() == WIRE && frame[0] == MARKER { self.push_pcm(id,seq,arrived,legacy_pcm(frame),now); }
+    }
+
+    fn push_pcm(&mut self, id: u32, seq: u32, arrived: Instant, mut pcm: Pcm, now: Instant) {
+        if now.saturating_duration_since(arrived) > STALE { return; }
         self.0.retain(|_, t| now.saturating_duration_since(t.last) < Duration::from_millis(320));
         if !self.0.contains_key(&id) && self.0.len() >= MAX_SPEAKERS { return; }
         let t = self.0.entry(id).or_insert_with(|| Talker {
@@ -255,7 +321,6 @@ impl Mixer {
         t.seq = seq;
         t.last = arrived;
         while t.samples.len() > 3*SAMPLES { t.samples.pop_front(); }
-        let mut pcm = std::array::from_fn(|i| expand(frame[i + 1]));
         t.level.frame(&mut pcm);
         t.samples.extend(pcm);
         MIXED.fetch_add(1, Ordering::Relaxed);
@@ -283,16 +348,28 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
     let config = supported.config();
     let ch = usize::from(config.channels);
     let rate = config.sample_rate;
-    if ch == 0 || rate < RATE { return None; }
+    if ch == 0 || rate < 8000 { return None; }
     fn build<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig,
         ch: usize, rate: u32, send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream>
     where f32: FromSample<T> {
-        let mut enc = Encoder::new();
+        let mut enc = Resampler::new();
+        let mut channel = 0;
+        let mut levels = vec![0.0_f32; ch];
         device.build_input_stream(config, move |buf: &[T], _| {
-            if !gate.load(Ordering::Acquire) { enc = Encoder::new(); return; }
+            if !gate.load(Ordering::Acquire) { enc = Resampler::new(); return; }
             let gain = MIC_GAIN.load(Ordering::Relaxed);
+            if ch > 1 {
+                levels.fill(0.0);
+                for channels in buf.chunks_exact(ch) {
+                    for (sum, x) in levels.iter_mut().zip(channels) {
+                        let x = f32::from_sample(*x);
+                        if x.is_finite() { *sum += x.clamp(-1.0, 1.0).powi(2); }
+                    }
+                }
+                for i in 0..ch { if levels[i] > 2.0 * levels[channel] { channel = i; } }
+            }
             for channels in buf.chunks_exact(ch) {
-                let mono = channels.iter().map(|x| f32::from_sample(*x)).sum::<f32>() / ch as f32;
+                let mono = f32::from_sample(channels[channel]);
                 if let Some(frame) = enc.push(mono, rate, gain) {
                     CAPTURED.fetch_add(1, Ordering::Relaxed);
                     let _ = send.try_send((Instant::now(), frame));
@@ -320,7 +397,7 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
     let config = supported.config();
     let ch = usize::from(config.channels);
     let rate = config.sample_rate;
-    if ch == 0 || rate < RATE { return None; }
+    if ch == 0 || rate < 8000 { return None; }
     fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig,
         ch: usize, rate: u32, shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
         let mut phase = rate;
@@ -331,7 +408,7 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
             let gain = OUTPUT_GAIN.load(Ordering::Relaxed);
             let now = Instant::now();
             for channels in buf.chunks_mut(ch) {
-                if phase >= rate {
+                while phase >= rate {
                     phase -= rate;
                     current = mix.as_mut().map_or(0.0, |m| m.next(now));
                 }
@@ -361,7 +438,8 @@ impl Audio {
         let lease = Arc::new(Mutex::new(None::<Instant>));
         let input = Arc::new(AtomicU8::new(0));
         let output = Arc::new(AtomicU8::new(0));
-        let (send, heard) = mpsc::sync_channel(8);
+        let (send, captured) = mpsc::sync_channel::<Capture>(8);
+        let (wire, heard) = mpsc::sync_channel::<Encoded>(8);
         let (play, inbound) = mpsc::sync_channel::<Play>(32);
         let (stopped, gate, active, ins, outs) = (stop.clone(), capture.clone(), lease.clone(), input.clone(), output.clone());
         let worker = thread::Builder::new().name("sixm-voice".into()).spawn(move || {
@@ -370,11 +448,17 @@ impl Audio {
             outs.store(if _out.is_some() { 1 } else { 2 }, Ordering::Release);
             let mut stream = None;
             let mut attempted = false;
+            let mut codec = None;
+            let mut decoders = Decoders::default();
+            let mut mic_level = VoiceLevel::default();
             while !stopped.load(Ordering::Acquire) {
                 let now = Instant::now();
                 let wanted = active.lock().ok().and_then(|lease| *lease).is_some_and(|until| now <= until);
                 if wanted && !attempted {
                     attempted = true;
+                    codec = OpusEncoder::new(RATE as i32, 1, Application::Voip).ok();
+                    if let Some(c) = &mut codec { c.bitrate_bps = 24_000; }
+                    mic_level = VoiceLevel::default();
                     gate.store(true, Ordering::Release);
                     stream = mic(send.clone(), gate.clone(), ins.clone());
                     if stream.is_some() { MIC_OPENED.fetch_add(1, Ordering::Relaxed); }
@@ -388,16 +472,25 @@ impl Audio {
                     attempted = false;
                     ins.store(0, Ordering::Release);
                 }
-                if let Ok(mut mix) = mixer.lock() {
-                    for (id, seq, frame, at) in inbound.try_iter().take(32) {
-                        mix.push(id, seq, at, &frame, now);
+                for (at, mut pcm) in captured.try_iter().take(8) {
+                    if wanted && now.saturating_duration_since(at) <= HOLD {
+                        mic_level.frame(&mut pcm);
+                        let enc = if crate::resources::wideband_voice() { codec.as_mut() } else { None };
+                        let _ = wire.try_send((at, encode_frame(&pcm, enc)));
+                    }
+                }
+                for (id, seq, frame, at) in inbound.try_iter().take(8) {
+                    if now.saturating_duration_since(at) <= STALE
+                        && let Some(pcm) = decoders.frame(id,seq,&frame,now)
+                        && let Ok(mut mix) = mixer.lock() {
+                        mix.push_pcm(id,seq,at,pcm,now);
                     }
                 }
                 thread::sleep(Duration::from_millis(5));
             }
             gate.store(false, Ordering::Release);
         })?;
-        Ok(Self { stop, capture, lease, input, output, play, heard, worker })
+        Ok(Self { stop, capture, lease, input, output, play, heard, announced:false, worker })
     }
 }
 
@@ -482,15 +575,19 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
         }
     }
     let Some(a) = lock.as_mut() else { return 0 };
+    if crate::resources::wideband_voice() && !a.announced {
+        c.emit("sixm:voice:wideband", Vec::new());
+        a.announced = true;
+    }
     if !want { a.capture.store(false, Ordering::Release); }
     if let Ok(mut lease) = a.lease.lock() { *lease = want.then_some(now + HOLD); }
     for (at, frame) in a.heard.try_iter().take(8) {
         if want && now.saturating_duration_since(at) <= HOLD {
             if let Some(d) = counts.as_deref_mut() {
                 d.tx += 1;
-                d.signal += u32::from(frame[1..].iter().any(|x| x.abs_diff(128) > 10));
+                d.signal += u32::from(frame[1..WIRE].iter().any(|x| x.abs_diff(128) > 10));
             }
-            c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame.to_vec());
+            c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame);
         }
     }
     let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
@@ -601,14 +698,35 @@ mod tests {
 
     #[test]
     fn exact_20ms_companded_frames_fit_the_relay() {
-        let mut enc = Encoder::new();
+        let mut enc = Resampler::new();
         let mut frames = Vec::new();
         for _ in 0..960 { if let Some(frame) = enc.push(0.3, 48000, 100) { frames.push(frame); } }
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0][0], MARKER);
+        let bytes=encode_frame(&frames[0],None);
+        assert_eq!(bytes[0], MARKER);
+        assert_eq!(bytes.len(), WIRE);
         assert_eq!(expand(compand(0.0)), 0.0);
-        assert!((expand(frames[0][1]) - 0.3).abs() < 0.01);
+        assert!(bytes[1] > 128);
         assert!(WIRE < 400);
+    }
+
+    #[test]
+    fn codec_roundtrip_and_legacy_compatibility() {
+        let mut codec=OpusEncoder::new(RATE as i32,1,Application::Voip).unwrap();
+        codec.bitrate_bps=24_000;
+        let pcm:Pcm=std::array::from_fn(|i| 0.1*(i as f32*0.23).sin());
+        let mut decoder=Decoders::default();
+        let now=Instant::now();
+        let mut decoded=[0.0; SAMPLES];
+        for seq in 1..6 {
+            let frame=encode_frame(&pcm,Some(&mut codec));
+            let (legacy, packet)=voice_extension(&frame).unwrap();
+            assert_eq!(legacy,encode_frame(&pcm,None));
+            assert!(!packet.is_empty() && frame.len() <= larp_net::proto::MAX_VOICE);
+            decoded=decoder.frame(1,seq,&frame,now).unwrap();
+        }
+        assert!(decoded.iter().any(|x| x.abs()>0.05));
+        assert!(decoder.0[&1].2 == Some(5));
     }
 
     #[test]
