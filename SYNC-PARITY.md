@@ -56,8 +56,8 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 | 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
 | 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
 | 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, `drive.rs` | `mp/src/sync/players/`, `vehicles/` | | open |
-| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | in progress |
-| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `world.rs`, `crates/larp-net/src/feed.rs` | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | in progress |
+| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` (one line in `steer_on_foot`) | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | PR open |
+| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | PR open |
 | 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | in progress |
 
 | 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs` (event_limit / Allowance) | - | TideOPL (`sync/ratelimit`) | in progress |
@@ -66,3 +66,12 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 
 - Branch made from `main` 2ee90db (build 184, frame generation fix) with
   `carinput-guard` merged (driver inputs work under build 182's crash guard).
+- `sync/world` (workstreams 4 and 5): parked cars and drivers were shared
+  out to 400 m but the server keeps them only to 280 m, so 7,157 of 11,652
+  removals in the 10-minute session came on the server's 2 s look and were
+  shared again within half a second; now shared within 230 m
+  (`server::AMBIENT_ADMIT`). An NPC copy is walked to its owner's place and
+  put there only after 400 ms past the limit, with a growing wait after a
+  snap that did not hold (was up to 22 a second). A stalled traffic copy
+  more than 12 m behind its moving owner is put back on the owner's road
+  (none were before past 28 m or 18 m/s). No wire change.

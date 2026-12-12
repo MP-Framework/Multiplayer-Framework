@@ -51,7 +51,11 @@ const DEAD_KEEP: Duration = Duration::from_secs(20);
 const MAX_TRAFFIC: usize = 40;
 const MAX_ALL: usize = 90;
 const TRAFFIC_SHARE_RADIUS: f32 = 200.0;
-const MOVING_SHARE_RADIUS: f32 = larp_net::server::RELEVANT;
+/// Drivers are shared within this (m): inside the server's keep radius, as
+/// parked cars are (`parked::SHARE`). Out to `RELEVANT`, those past 280 m
+/// were taken away or handed over at the server's next look.
+const MOVING_SHARE_RADIUS: f32 = larp_net::server::AMBIENT_ADMIT;
+const _: () = assert!(TRAFFIC_SHARE_RADIUS <= larp_net::server::AMBIENT_ADMIT && SHARE_RADIUS <= larp_net::server::AMBIENT_ADMIT);
 const MAX_NEW_FOOT_PER_SCAN: usize = 6;
 const MAX_NEW_MOVING_PER_SCAN: usize = 4;
 
@@ -734,7 +738,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let mut cleared = 0;
     let mut new_moving = 0;
     for (far, car, c) in cars {
-        if far > MOVING_SHARE_RADIUS { continue; }
+        // Duplicates are cleared out to `RELEVANT`; shares only within MOVING_SHARE_RADIUS.
+        if far > larp_net::server::RELEVANT { continue; }
         let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
         let Some(model) = world::model_of(m, driver) else { continue };
         if game::coords(m, driver).is_some_and(|at| puppets::pending_player_ped(driver, model, at)) {
@@ -768,11 +773,164 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if !seen_by_others(c) || world::is_dead(m, driver) {
             continue;
         }
-        if driving >= MAX_TRAFFIC || all >= MAX_ALL || new_moving >= MAX_NEW_MOVING_PER_SCAN {
+        if far > MOVING_SHARE_RADIUS || driving >= MAX_TRAFFIC || all >= MAX_ALL || new_moving >= MAX_NEW_MOVING_PER_SCAN {
             continue;
         }
         share(client, driver, model, c, world::heading(m, car).unwrap_or(0.0), now);
         new_moving += 1;
+    }
+}
+
+// Others' NPC copies: a snap only when it holds, and traffic that does not
+// stay stalled (sync-parity workstreams 4 and 5).
+//
+// An NPC copy past its snap limit was put on its owner's place every tick it
+// was: copies that could not stay there (their owner's spot above the copy's
+// own floor, or pushed back off it) were put there again and again, 18 to 22
+// times a second for minutes at 6.0-6.4 m (2026-12-12, sixm-debug: 2,209
+// snaps at the 6 m limit, the owner standing still). Now the copy is walked
+// there first (it glides), put in place only once it has stayed past the
+// limit a moment, and a snap that did not hold waits longer each time.
+//
+// The stalled-traffic rule follows GotTwoApples MP's traffic plan
+// (`docs/plans/sync/TRAFFIC-SYNC.md`: forward nudge, then a hard snap for a
+// copy left still behind its moving owner), GPL-3.0-or-later, by TideOPL.
+
+/// An NPC copy past its snap limit is walked there; it is put in place only
+/// once it has stayed past the limit this long ...
+const SNAP_AFTER: Duration = Duration::from_millis(400);
+/// ... and a snap has held once the copy stays within the limit this long.
+const SNAP_HELD: Duration = Duration::from_secs(5);
+/// After a snap that did not hold the next waits this long, twice as long
+/// after each further one, up to [`SNAP_WAIT_MOST`].
+const SNAP_WAIT: Duration = Duration::from_secs(1);
+const SNAP_WAIT_MOST: Duration = Duration::from_secs(30);
+/// A copy not stepped for this long (ragdolled, out of range) starts afresh
+/// on how long it has been past the limit.
+const SNAP_GAP: Duration = Duration::from_millis(500);
+/// Copies not stepped for this long are forgotten.
+const COPY_FORGET: Duration = Duration::from_secs(30);
+
+/// When one NPC copy may be put in place rather than walked there.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SnapGate {
+    seen: Option<Instant>,
+    over_since: Option<Instant>,
+    snapped: Option<Instant>,
+    /// Whether the last snap has been found to hold or not.
+    judged: bool,
+    /// Snaps in a row that did not hold.
+    failed: u32,
+}
+
+impl SnapGate {
+    fn wait(&self) -> Duration {
+        match self.failed {
+            0 => Duration::ZERO,
+            n => SNAP_WAIT.saturating_mul(1 << (n - 1).min(16)).min(SNAP_WAIT_MOST),
+        }
+    }
+
+    /// One step of the copy, `over` its snap limit or not. True: put it in
+    /// place now (counted as a snap); false: walk it.
+    pub(crate) fn admit(&mut self, now: Instant, over: bool) -> bool {
+        if self.seen.is_some_and(|t| now.saturating_duration_since(t) > SNAP_GAP) {
+            self.over_since = None;
+        }
+        self.seen = Some(now);
+        let since_snap = self.snapped.map(|t| now.saturating_duration_since(t));
+        if !over {
+            self.over_since = None;
+            if !self.judged && since_snap.is_some_and(|d| d >= SNAP_HELD) {
+                self.judged = true;
+                self.failed = 0;
+            }
+            return false;
+        }
+        // Past the limit again soon after a snap: that one did not hold.
+        if !self.judged && since_snap.is_some_and(|d| d < SNAP_HELD) {
+            self.judged = true;
+            self.failed = self.failed.saturating_add(1);
+        }
+        let over_for = now.saturating_duration_since(*self.over_since.get_or_insert(now));
+        if over_for < SNAP_AFTER || since_snap.is_some_and(|d| d < self.wait()) {
+            return false;
+        }
+        self.snapped = Some(now);
+        self.judged = false;
+        self.over_since = None;
+        true
+    }
+}
+
+static SNAP_GATES: Mutex<Option<HashMap<Guid, SnapGate>>> = Mutex::new(None);
+
+/// The snap limit (m) for NPC copy `ped`, `error` m off its owner's place, at
+/// `now`: `limit` when it may be put in place now (or need not be), else
+/// infinite, so it is walked there instead.
+pub(crate) fn npc_snap_limit(ped: Guid, now: Instant, limit: f32, error: f32) -> f32 {
+    let mut gates = SNAP_GATES.lock().unwrap_or_else(|e| e.into_inner());
+    let gates = gates.get_or_insert_with(HashMap::new);
+    if gates.len() > 64 {
+        gates.retain(|_, g| g.seen.is_some_and(|t| now.saturating_duration_since(t) < COPY_FORGET));
+    }
+    let over = error.is_finite() && error > limit;
+    if gates.entry(ped).or_default().admit(now, over) || !over { limit } else { f32::INFINITY }
+}
+
+/// A stalled NPC traffic copy (reading under this speed, m/s) ...
+const STALL_MPS: f32 = 1.0;
+/// ... behind an owner driving at least this fast ...
+const STALL_OWNER_MPS: f32 = 5.0;
+/// ... more than this far (m, across) is put on its owner's road: past what
+/// a copy closes by speed (the car-copy desync limit) ...
+const STALL_SNAP_M: f32 = 12.0;
+/// ... once still this long while the forward nudge can reach it (the nudge
+/// gets its 1.5 s burst first), or this long when it cannot (owner over
+/// 18 m/s or more than 28 m ahead: 56 of 152 stall reports were 40 m to
+/// 186 m behind, none of them nudged, 2026-12-12).
+const STALL_NUDGE_WAIT: Duration = Duration::from_millis(1500);
+const STALL_WAIT: Duration = Duration::from_millis(500);
+/// A copy put back is not put back again within this.
+pub(crate) const STALL_COOLDOWN: Duration = Duration::from_secs(3);
+
+/// Whether a stalled NPC traffic copy `gap` m behind (across), `dz` m
+/// below or above, its owner driving at `owner_mps`, still for
+/// `stalled_for`, is put on its owner's road now.
+pub(crate) fn traffic_stall_snap_due(gap: f32, dz: f32, owner_mps: f32, stalled_for: Duration, nudge_reaches: bool, cooldown_over: bool) -> bool {
+    let wait = if nudge_reaches { STALL_NUDGE_WAIT } else { STALL_WAIT };
+    cooldown_over && gap.is_finite() && gap > STALL_SNAP_M && dz.is_finite() && dz.abs() < 4.0
+        && owner_mps.is_finite() && owner_mps >= STALL_OWNER_MPS && stalled_for >= wait
+}
+
+static STALLS: Mutex<Option<HashMap<Guid, (Instant, Instant)>>> = Mutex::new(None);
+
+/// How long NPC traffic copy `veh` has read under [`STALL_MPS`] (`speed`,
+/// `None` unreadable) while its owner drove on: steps more than
+/// [`SNAP_GAP`] apart (it was yielding, or not stepped) start afresh.
+pub(crate) fn traffic_stalled_for(veh: Guid, now: Instant, speed: Option<f32>, owner_mps: f32) -> Duration {
+    let mut stalls = STALLS.lock().unwrap_or_else(|e| e.into_inner());
+    let stalls = stalls.get_or_insert_with(HashMap::new);
+    if stalls.len() > 64 {
+        stalls.retain(|_, (_, seen)| now.saturating_duration_since(*seen) < COPY_FORGET);
+    }
+    let stalled = speed.is_some_and(|v| (0.0..STALL_MPS).contains(&v)) && owner_mps >= STALL_OWNER_MPS;
+    if !stalled {
+        stalls.remove(&veh);
+        return Duration::ZERO;
+    }
+    let (since, seen) = stalls.entry(veh).or_insert((now, now));
+    if now.saturating_duration_since(*seen) > SNAP_GAP {
+        *since = now;
+    }
+    *seen = now;
+    now.saturating_duration_since(*since)
+}
+
+/// Forgets a copy put back: it starts afresh.
+pub(crate) fn traffic_unstalled(veh: Guid) {
+    if let Some(stalls) = STALLS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        stalls.remove(&veh);
     }
 }
 
@@ -963,5 +1121,128 @@ mod tests {
         // Near nobody: the nearest.
         assert_eq!(authority(&two, [900.0, 0.0, 0.0]), Some(2));
         assert_eq!(authority(&two, [-900.0, 0.0, 0.0]), Some(1));
+    }
+
+    /// Times (ms) of the snaps in sixm-debug (2026-12-12), all at the 6 m
+    /// limit with the owner standing still (`err=6.0-6.3 snap=6.0 spd=0.0`),
+    /// each after a walk step (`do=sprinting` / `closing_in`).
+    const LOGGED_SNAPS_MS: [u64; 26] = [57378, 57378, 57472, 57504, 57517, 57685, 57685, 57699, 57787, 57800, 57814,
+        57885, 57972, 57983, 58078, 58090, 58117, 58259, 58273, 58286, 58378, 58445, 58460, 58596, 58607, 58622];
+
+    #[test]
+    fn a_copy_put_in_place_that_does_not_stay_is_not_put_there_every_frame() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // The logged run: every one of these was a snap (26 in 1.25 s).
+        let mut gate = SnapGate::default();
+        let start = LOGGED_SNAPS_MS[0];
+        let snaps = LOGGED_SNAPS_MS.iter().filter(|ms| gate.admit(at(**ms - start), true)).count();
+        assert_eq!(snaps, 1, "walked for 400 ms, then put in place once");
+        // Two minutes of it (the brief's 18 a second for 2 minutes), stepped
+        // every frame, back past the limit the frame after each snap.
+        let mut gate = SnapGate::default();
+        let mut snaps = Vec::new();
+        for frame in 0..(120 * 60) {
+            let now = at(frame * 1000 / 60);
+            if gate.admit(now, true) { snaps.push(frame * 1000 / 60); }
+        }
+        assert!((3..=10).contains(&snaps.len()), "{} snaps in 2 minutes: {snaps:?}", snaps.len());
+        // Each wait is longer than the one before, up to 30 s.
+        let gaps: Vec<u64> = snaps.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(gaps.windows(2).all(|w| w[1] + 20 >= w[0]), "{gaps:?}");
+        assert!(gaps.iter().all(|g| *g <= 30_500), "{gaps:?}");
+    }
+
+    #[test]
+    fn a_snap_that_holds_leaves_the_next_one_free_and_a_short_slip_is_walked() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut gate = SnapGate::default();
+        // Under 400 ms past the limit (a stumble): walked, never put in place.
+        assert!((0..20).all(|i| !gate.admit(at(i * 16), true)));
+        assert!(!gate.admit(at(330), false));
+        // Past it for longer: put in place once.
+        let snapped: Vec<u64> = (0..60).map(|i| 400 + i * 16).filter(|ms| gate.admit(at(*ms), true)).collect();
+        assert_eq!(snapped.len(), 1, "{snapped:?}");
+        let first = snapped[0];
+        // It held (within the limit for 5 s) ...
+        assert!((1..=320).all(|i| !gate.admit(at(first + i * 16), false)));
+        // ... so the next time it may be put in place after 400 ms, no backoff.
+        let next = first + 321 * 16;
+        let again: Vec<u64> = (0..40).map(|i| next + i * 16).filter(|ms| gate.admit(at(*ms), true)).collect();
+        assert_eq!(again.len(), 1);
+        assert!(again[0] - next >= 400 && again[0] - next < 420, "{}", again[0] - next);
+        // A copy not stepped for a while (ragdoll, out of reach) starts afresh.
+        let mut gate = SnapGate::default();
+        assert!(!gate.admit(at(0), true));
+        assert!(!gate.admit(at(900), true), "a step 900 ms later is not 900 ms over the limit");
+        assert!(gate.admit(at(1300), true));
+    }
+
+    #[test]
+    fn npc_snap_limit_says_walk_until_the_gate_admits() {
+        let ped = Guid { low: 0x5eed, high: 0x77 };
+        let t0 = Instant::now();
+        assert_eq!(npc_snap_limit(ped, t0, 6.0, 3.0), 6.0, "within the limit: nothing changes");
+        assert_eq!(npc_snap_limit(ped, t0 + Duration::from_millis(20), 6.0, 6.2), f32::INFINITY, "just over: walked");
+        assert_eq!(npc_snap_limit(ped, t0 + Duration::from_millis(440), 6.0, 6.2), 6.0, "over for 400 ms: put in place");
+        assert_eq!(npc_snap_limit(ped, t0 + Duration::from_millis(460), 6.0, 6.1), f32::INFINITY, "did not hold: walked");
+        assert_eq!(npc_snap_limit(ped, t0 + Duration::from_millis(470), 6.0, f32::NAN), 6.0);
+    }
+
+    #[test]
+    fn a_stalled_traffic_copy_far_behind_a_fast_owner_is_put_back() {
+        let ms = Duration::from_millis;
+        // Logged (car 65123, 2026-12-12): never nudged (owner over 18 m/s),
+        // 10.9 m, then 92.7 m, then 185.7 m behind, reading 0.0 m/s.
+        for (gap, owner) in [(10.9, 23.3), (92.7, 30.7), (185.7, 30.2)] {
+            let due = traffic_stall_snap_due(gap, 0.3, owner, ms(600), false, true);
+            assert_eq!(due, gap > STALL_SNAP_M, "gap {gap} m, owner {owner} m/s");
+        }
+        // The 70 stalls past 28 m that the nudge cannot reach: put back after half a second.
+        assert!(!traffic_stall_snap_due(40.0, 0.0, 25.0, ms(400), false, true));
+        assert!(traffic_stall_snap_due(40.0, 0.0, 25.0, ms(500), false, true));
+        // Within the nudge's reach it gets its 1.5 s burst first.
+        assert!(!traffic_stall_snap_due(20.0, 0.0, 12.0, ms(1400), true, true));
+        assert!(traffic_stall_snap_due(20.0, 0.0, 12.0, ms(1500), true, true));
+        // Never: closer than the car-copy desync limit, an owner barely
+        // moving, another deck (bridge, tunnel, ramp), during the cooldown.
+        assert!(!traffic_stall_snap_due(8.0, 0.0, 25.0, ms(5000), false, true));
+        assert!(!traffic_stall_snap_due(40.0, 0.0, 3.0, ms(5000), false, true));
+        assert!(!traffic_stall_snap_due(40.0, 6.0, 25.0, ms(5000), false, true));
+        assert!(!traffic_stall_snap_due(40.0, 0.0, 25.0, ms(5000), false, false));
+        assert!(!traffic_stall_snap_due(f32::NAN, 0.0, 25.0, ms(5000), false, true));
+    }
+
+    #[test]
+    fn stalled_time_counts_only_still_steps_while_the_owner_drives() {
+        let veh = Guid { low: 0x65123, high: 0x5 };
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        assert_eq!(traffic_stalled_for(veh, at(0), Some(0.0), 23.3), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(100), Some(0.0), 23.3), Duration::from_millis(100));
+        assert_eq!(traffic_stalled_for(veh, at(200), Some(0.2), 30.7), Duration::from_millis(200));
+        // Moving again, the owner stopping, or an unreadable speed: afresh.
+        assert_eq!(traffic_stalled_for(veh, at(300), Some(4.0), 30.7), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(400), Some(0.0), 30.7), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(500), Some(0.0), 2.0), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(600), None, 30.0), Duration::ZERO);
+        // Not stepped for over half a second (yielding further on): afresh.
+        assert_eq!(traffic_stalled_for(veh, at(700), Some(0.0), 30.0), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(1500), Some(0.0), 30.0), Duration::ZERO);
+        assert_eq!(traffic_stalled_for(veh, at(1600), Some(0.0), 30.0), Duration::from_millis(100));
+        traffic_unstalled(veh);
+        assert_eq!(traffic_stalled_for(veh, at(1700), Some(0.0), 30.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn shared_people_drivers_and_parked_cars_stay_inside_the_servers_keep_radius() {
+        use larp_net::server::{AMBIENT_ADMIT, PED_FAR, ambient_admit};
+        assert!(SHARE_RADIUS <= AMBIENT_ADMIT && TRAFFIC_SHARE_RADIUS <= AMBIENT_ADMIT && MOVING_SHARE_RADIUS <= AMBIENT_ADMIT);
+        assert!(crate::parked::SHARE <= AMBIENT_ADMIT);
+        // A walk or a drive of 50 m after sharing at the edge does not take it away.
+        assert!(PED_FAR - AMBIENT_ADMIT >= 50.0);
+        assert!(ambient_admit([0.0; 3], [AMBIENT_ADMIT, 0.0, 0.0]));
+        assert!(!ambient_admit([0.0; 3], [AMBIENT_ADMIT + 1.0, 0.0, 0.0]));
     }
 }

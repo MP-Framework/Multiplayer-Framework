@@ -140,6 +140,18 @@ pub const PED_FAR: f32 = 280.0;
 /// An NPC goes on in a player's game within this (m) of it, when its owner
 /// leaves it behind or leaves.
 pub const PED_HANDOVER: f32 = 200.0;
+/// A game shares a person, a driver or a parked car of its own only this
+/// near (m) its player: [`PED_FAR`] less a margin, so one shared at the
+/// edge is not taken away again at the next look as its player walks on,
+/// then shared anew under a new id (2026-12-12: parked cars and drivers were
+/// shared out to [`RELEVANT`]; 7,157 of 11,652 removals in 10 minutes came on
+/// this server's 2 s look, most shared again within half a second).
+pub const AMBIENT_ADMIT: f32 = PED_FAR - 50.0;
+
+/// Whether a game shares its person or parked car at `at`, its player at `owner`.
+pub fn ambient_admit(owner: [f32; 3], at: [f32; 3]) -> bool {
+    dist(owner, at) <= AMBIENT_ADMIT
+}
 /// An owner this far (m) from its object hands it to a player within
 /// [`HANDOVER_NEAR`] of it, if there is one.
 pub const HANDOVER_FAR: f32 = 250.0;
