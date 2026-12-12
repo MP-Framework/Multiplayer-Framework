@@ -78,6 +78,9 @@ window.addEventListener('keydown',e=>{
   }
   if(e.repeat)return;
   if(e.key==='Escape'){e.preventDefault();void action('close');return;}
+  // The spawn menu's key, when it is one that types nothing (F3): SixM
+  // opens the menu, the box keeps what was typed.
+  if(/^F\d{1,2}$/.test(state.spawnKey||'')&&e.key.toUpperCase()===state.spawnKey){e.preventDefault();void action('spawn');return;}
   if(e.key==='PageUp'||e.key==='PageDown'){e.preventDefault();log.scrollTop+=(e.key==='PageUp'?-1:1)*log.clientHeight*.8;return;}
   const sent=state.history||[];
   if(!sent.length||!['ArrowUp','ArrowDown'].includes(e.key))return;
