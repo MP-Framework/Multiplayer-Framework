@@ -1,7 +1,7 @@
-//! The settings: what each key and pad button does, voice chat, and the
-//! interface's size. A key is chosen by clicking its binding and pressing
-//! the key; a pad button from a list. Changes are saved at once (`keys`,
-//! `voice`).
+//! The settings, in categories listed down the left: General (the
+//! interface's size), Voice chat, and Keybinds (what each key and pad button
+//! does). A key is chosen by clicking its binding and pressing the key; a
+//! pad button from a list. Changes are saved at once (`keys`, `voice`).
 
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -20,9 +20,43 @@ pub struct View<'a> {
     pub pads: &'a [(u32, String)],
     /// The last change's answer: what moved, or why it could not be made.
     pub note: Option<(&'a str, bool)>,
-    /// The pad this frame: back.
+    /// The pad this frame: back, and the category turned to (-1, 0, 1).
     pub back: bool,
+    pub tab: i32,
+    /// The pad buttons that turn categories, as shown; empty if none.
+    pub tab_buttons: &'a str,
+    /// Opened for the keys (`rebinds`): Keybinds comes first.
+    pub keys_first: bool,
     pub voice: Voice,
+}
+
+/// The settings' categories, in the order listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Category {
+    #[default]
+    General,
+    Voice,
+    Keybinds,
+}
+
+const CATEGORIES: [Category; 3] = [Category::General, Category::Voice, Category::Keybinds];
+
+impl Category {
+    fn title(self) -> &'static str {
+        match self {
+            Category::General => "General",
+            Category::Voice => "Voice chat",
+            Category::Keybinds => "Keybinds",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Category::General => "How SixM's menus look.",
+            Category::Voice => "Talking to players near you on servers that run voice chat.",
+            Category::Keybinds => "The keys and controller buttons for SixM's shortcuts and menus.",
+        }
+    }
 }
 
 /// Voice chat's settings as they are now.
@@ -59,6 +93,10 @@ pub struct State {
     confirm_reset: bool,
     /// Voice levels while a slider is being dragged: saved once let go.
     voice: Option<Preferences>,
+    /// The category shown.
+    category: Category,
+    /// Shown since it was last closed.
+    opened: bool,
 }
 
 /// A level slider; whether it moved, and whether the change is done (let
@@ -113,6 +151,23 @@ impl State {
         self.refused = false;
         self.confirm_reset = false;
         self.voice = None;
+        self.opened = false;
+    }
+
+    /// The category shown.
+    #[cfg(test)]
+    fn category(&self) -> Category {
+        self.category
+    }
+
+    /// Shows `to`; a key choice or reset asked for elsewhere is left.
+    fn turn_to(&mut self, to: Category) {
+        if to != self.category {
+            self.category = to;
+            self.waiting = None;
+            self.refused = false;
+            self.confirm_reset = false;
+        }
     }
 
     /// Voice chat: on or off, noise suppression, and the microphone's and
@@ -124,7 +179,6 @@ impl State {
         talk: Option<&str>,
         actions: &mut Vec<Action>,
     ) {
-        ui.label(RichText::new("Voice chat").strong().color(PINK));
         let mut p = self.voice.unwrap_or(voice.now);
         let (mut moved, mut done) = (false, false);
         ui.horizontal(|ui| {
@@ -154,9 +208,9 @@ impl State {
                     .to_owned()
             }
             (true, Some(key)) if !key.is_empty() => {
-                format!("Hold {key} to talk. Its key is under Shortcuts.")
+                format!("Hold {key} to talk. Its key is under Keybinds.")
             }
-            (true, _) => "Push to talk has no key: give it one under Shortcuts.".to_owned(),
+            (true, _) => "Push to talk has no key: give it one under Keybinds.".to_owned(),
         };
         ui.label(RichText::new(said).small().color(DIM));
         if done {
@@ -203,6 +257,22 @@ impl State {
             actions.push(Action::Back);
         }
 
+        if !self.opened {
+            self.opened = true;
+            if view.keys_first {
+                self.turn_to(Category::Keybinds);
+            }
+        }
+        // egui may lay a frame out twice: the press turns once.
+        if view.tab != 0 && self.waiting.is_none() && ui.ctx().current_pass_index() == 0 {
+            let at = CATEGORIES
+                .iter()
+                .position(|&c| c == self.category)
+                .unwrap_or(0) as i32;
+            let to = CATEGORIES[(at + view.tab).rem_euclid(CATEGORIES.len() as i32) as usize];
+            self.turn_to(to);
+        }
+
         let panel = panel(ui);
         region(ui, panel.shrink(20.0), |ui| {
             ui.horizontal(|ui| {
@@ -216,65 +286,71 @@ impl State {
             });
             ui.separator();
 
-            // The interface's size.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Interface size").strong());
-                let mut size = sizes.size();
-                for choice in store::SIZES {
-                    ui.selectable_value(&mut size, choice, format!("{choice}%"));
-                }
-                if size != sizes.size() {
-                    sizes.set_size(dir, size);
-                }
-                ui.label(RichText::new("(also Ctrl and + or -)").color(DIM));
-            });
-            ui.add_space(6.0);
-            let talk = view
-                .rows
-                .iter()
-                .find(|r| r.id == "talk")
-                .map(|r| r.key.as_str());
-            self.voice(ui, &view.voice, talk, actions);
-            ui.add_space(6.0);
-
             let foot = 44.0;
             let height = ui.available_height() - foot;
-            egui::ScrollArea::vertical()
-                .id_salt("bindings")
-                .max_height(height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (title, menu_control) in [("Shortcuts", false), ("Menu controls", true)] {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(title).strong().color(PINK));
-                        if menu_control {
-                            ui.label(
-                                RichText::new(
-                                    "Used inside SixM's menus. They may share a key with a shortcut.",
-                                )
-                                .small()
-                                .color(DIM),
-                            );
-                        }
-                        ui.add_space(2.0);
-                        egui::Grid::new(title)
-                            .num_columns(4)
-                            .spacing([18.0, 6.0])
-                            .min_col_width(80.0)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("Action").color(DIM));
-                                ui.label(RichText::new("Keyboard").color(DIM));
-                                ui.label(RichText::new("Controller").color(DIM));
-                                ui.label("");
-                                ui.end_row();
-                                for row in view.rows.iter().filter(|r| r.menu_control == menu_control) {
-                                    self.row(ui, row, view.pads, now, actions);
-                                    ui.end_row();
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.set_height(height);
+                    // The categories, down the left.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(170.0, height),
+                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_max_height(height);
+                            ui.add_space(4.0);
+                            for category in CATEGORIES {
+                                let text = RichText::new(category.title()).size(16.0);
+                                let shown = self.category == category;
+                                let item = egui::Button::selectable(shown, text)
+                                    .min_size(egui::vec2(170.0, 32.0));
+                                if ui.add(item).clicked() {
+                                    self.turn_to(category);
                                 }
+                            }
+                            if !view.tab_buttons.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("{}: categories", view.tab_buttons))
+                                        .small()
+                                        .color(DIM),
+                                );
+                            }
+                        },
+                    );
+                    ui.separator();
+                    // The category shown.
+                    ui.vertical(|ui| {
+                        ui.set_max_height(height);
+                        ui.label(
+                            RichText::new(self.category.title())
+                                .strong()
+                                .size(18.0)
+                                .color(PINK),
+                        );
+                        ui.label(RichText::new(self.category.about()).small().color(DIM));
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings", self.category.title()))
+                            .max_height(ui.available_height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.category {
+                                Category::General => general(ui, sizes, dir),
+                                Category::Voice => {
+                                    let talk = view
+                                        .rows
+                                        .iter()
+                                        .find(|r| r.id == "talk")
+                                        .map(|r| r.key.as_str());
+                                    self.voice(ui, &view.voice, talk, actions);
+                                }
+                                Category::Keybinds => self.keybinds(ui, view, now, actions),
                             });
-                    }
-                });
+                    });
+                },
+            );
 
             ui.separator();
             ui.horizontal(|ui| {
@@ -288,7 +364,9 @@ impl State {
                         self.confirm_reset = false;
                     }
                 } else {
-                    if ui.button("Reset all to defaults").clicked() {
+                    if self.category == Category::Keybinds
+                        && ui.button("Reset keybinds to defaults").clicked()
+                    {
                         self.confirm_reset = true;
                     }
                     if self.waiting.is_some() && self.refused {
@@ -312,6 +390,40 @@ impl State {
                 }
             });
         });
+    }
+
+    /// Shortcuts, then the controls used inside the menus.
+    fn keybinds(&mut self, ui: &mut egui::Ui, view: &View, now: f64, actions: &mut Vec<Action>) {
+        for (title, menu_control) in [("Shortcuts", false), ("Menu controls", true)] {
+            ui.label(RichText::new(title).strong());
+            ui.label(
+                RichText::new(if menu_control {
+                    "Used inside SixM's menus. They may share a key with a shortcut."
+                } else {
+                    "Work anywhere in the game."
+                })
+                .small()
+                .color(DIM),
+            );
+            ui.add_space(2.0);
+            egui::Grid::new(title)
+                .num_columns(4)
+                .spacing([18.0, 6.0])
+                .min_col_width(80.0)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Action").color(DIM));
+                    ui.label(RichText::new("Keyboard").color(DIM));
+                    ui.label(RichText::new("Controller").color(DIM));
+                    ui.label("");
+                    ui.end_row();
+                    for row in view.rows.iter().filter(|r| r.menu_control == menu_control) {
+                        self.row(ui, row, view.pads, now, actions);
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(14.0);
+        }
     }
 
     fn row(
@@ -376,6 +488,25 @@ impl State {
     }
 }
 
+/// The interface's size.
+fn general(ui: &mut egui::Ui, sizes: &mut browser::State, dir: &Path) {
+    ui.label(RichText::new("Interface size").strong());
+    ui.horizontal(|ui| {
+        let mut size = sizes.size();
+        for choice in store::SIZES {
+            ui.selectable_value(&mut size, choice, format!("{choice}%"));
+        }
+        if size != sizes.size() {
+            sizes.set_size(dir, size);
+        }
+    });
+    ui.label(
+        RichText::new("Also Ctrl and + or - while a menu is open.")
+            .small()
+            .color(DIM),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,12 +524,15 @@ mod tests {
         time: f64,
         /// The voice settings saved, as `menu` hands them back.
         voice: Option<Preferences>,
+        /// The pad's category turn next frame, and opened for the keys.
+        tab: i32,
+        keys_first: bool,
     }
 
     impl Page {
         fn new() -> Page {
             let context = egui::Context::default();
-            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None }
+            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None, tab: 0, keys_first: false }
         }
 
         /// A click on the text `text`; what the page asked for.
@@ -418,7 +552,7 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, voice };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -452,6 +586,8 @@ mod tests {
         for _ in 0..3 {
             page.frame(vec![], None, 0.02);
         }
+        page.click("Keybinds");
+        assert_eq!(page.state.category(), Category::Keybinds);
         let (_, out) = page.frame(vec![], None, 0.02);
         let at = out.shapes.iter().find_map(|s| find_text(&s.shape, "T")).expect("the chat key's button");
         let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -476,9 +612,64 @@ mod tests {
         }
         let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
         let off = Preferences { enabled: false, ..on };
+        page.click("Voice chat");
         assert_eq!(page.click("Voice chat on"), [Action::Voice(off)]);
         page.voice = Some(off);
         // Off is not the default: the page offers it back.
         assert_eq!(page.click("Defaults"), [Action::Voice(on)]);
+    }
+
+    #[test]
+    fn each_category_shows_only_its_own_settings() {
+        let mut page = Page::new();
+        let texts = |page: &mut Page| {
+            let (_, out) = page.frame(vec![], None, 0.02);
+            let has = |t: &str| out.shapes.iter().any(|s| find_text(&s.shape, t).is_some());
+            (
+                has("Interface size"),
+                has("Voice chat on"),
+                has("Shortcuts"),
+            )
+        };
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        assert_eq!(texts(&mut page), (true, false, false), "General first");
+        page.click("Voice chat");
+        assert_eq!(texts(&mut page), (false, true, false));
+        page.click("Keybinds");
+        assert_eq!(texts(&mut page), (false, false, true));
+        // The reset is the keybinds' own.
+        assert!(page.click("Reset keybinds to defaults").is_empty());
+        page.click("General");
+        assert!(
+            !page.state.confirm_reset,
+            "the question left with its category"
+        );
+    }
+
+    #[test]
+    fn the_pad_turns_categories_and_rebinds_opens_on_the_keys() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        for (turn, to) in [
+            (1, Category::Voice),
+            (1, Category::Keybinds),
+            (1, Category::General),
+            (-1, Category::Keybinds),
+        ] {
+            page.tab = turn;
+            page.frame(vec![], None, 0.02);
+            assert_eq!(page.state.category(), to);
+        }
+        page.click("General");
+        // Closed, and opened again with `rebinds`.
+        page.state.cancel();
+        page.keys_first = true;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.state.category(), Category::Keybinds);
+        // Only as it opens: a click away stays.
+        page.click("Voice chat");
+        assert_eq!(page.state.category(), Category::Voice);
     }
 }
