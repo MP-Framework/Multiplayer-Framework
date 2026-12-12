@@ -33,7 +33,7 @@ pub mod tls;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, MAX_VEHICLE_LOOKS_PARTS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLooks, VehiclePaint, VehicleRadio, World, flags, order_vehicle_looks_parts};
+pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, MAX_SIREN_LEVEL, MAX_VEHICLE_LOOKS_PARTS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLights, VehicleLooks, VehiclePaint, VehicleRadio, World, flags, light_flags, order_vehicle_looks_parts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -1384,6 +1384,85 @@ mod tests {
         c.remove_object(o.id);
         assert_eq!(event(&b, |e| matches!(e, Event::Removed(_))), Some(Event::Removed(o.id)));
         drop((b, c, server));
+    }
+
+    #[test]
+    fn vehicle_lights_and_siren_relay_over_player_and_object_states() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "driver", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "watcher", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 1).id.unwrap();
+        let _ib = wait_for(&b, |v| v.players.len() == 1).id.unwrap();
+        let lights = VehicleLights {
+            flags: light_flags::HEADLIGHTS
+                | light_flags::HIGH_BEAMS
+                | light_flags::BRAKE_LIGHTS
+                | light_flags::INDICATOR_LEFT
+                | light_flags::SIREN
+                | light_flags::HORN,
+            siren: 3,
+        };
+        b.send_state(PlayerState { seq: 1, pos: [10.0, 0.0, 0.0], ..PlayerState::default() });
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [12.0, 0.0, 0.0],
+            vehicle: 0x3d45,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE,
+            doors: 0b0000_0001,
+            lights: Some(lights),
+            ..PlayerState::default()
+        });
+        let seen_player =
+            wait_for(&b, |v| v.states.get(&ia).is_some_and(|(s, _)| s.lights == Some(lights)));
+        assert_eq!(seen_player.states[&ia].0.doors, 0b0000_0001);
+        assert_eq!(seen_player.states[&ia].0.lights, Some(lights));
+
+        // Explicit all-off ("VL01\0\0") survives server relay as Some(default), not None.
+        let all_off = VehicleLights::default();
+        a.send_state(PlayerState {
+            seq: 2,
+            pos: [12.0, 0.0, 0.0],
+            vehicle: 0x3d45,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE,
+            doors: 0,
+            lights: Some(all_off),
+            ..PlayerState::default()
+        });
+        let seen_off =
+            wait_for(&b, |v| v.states.get(&ia).is_some_and(|(s, _)| s.lights == Some(all_off)));
+        assert_eq!(seen_off.states[&ia].0.lights, Some(all_off));
+
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45, [12.0, 0.0, 0.0], 90.0);
+        let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(_))) else {
+            panic!("watcher saw spawned vehicle");
+        };
+        let hazards = VehicleLights {
+            flags: light_flags::HEADLIGHTS
+                | light_flags::INDICATOR_LEFT
+                | light_flags::INDICATOR_RIGHT
+                | light_flags::SIREN,
+            siren: 5,
+        };
+        a.send_object_state(
+            o.id,
+            PlayerState {
+                seq: 1,
+                pos: [12.0, 0.0, 0.0],
+                vehicle: 0x3d45,
+                flags: flags::ENGINE,
+                doors: 0b0001_0010,
+                lights: Some(hazards),
+                ..PlayerState::default()
+            },
+        );
+        let seen_obj = wait_for(&b, |v| {
+            v.object_states.get(&o.id).is_some_and(|(s, _)| s.lights == Some(hazards))
+        });
+        assert_eq!(seen_obj.object_states[&o.id].0.doors, 0b0001_0010);
+        assert_eq!(seen_obj.object_states[&o.id].0.lights, Some(hazards));
+        drop((a, b, server));
     }
 
     fn id_bytes(id: &Identity) -> Vec<u8> {

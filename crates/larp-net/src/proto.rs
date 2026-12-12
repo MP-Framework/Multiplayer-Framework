@@ -756,6 +756,61 @@ pub struct PlayerState {
     /// Real driver controls read from a Road/Bike vehicle's control component;
     /// `None` from older builds, on foot, or for aircraft/boats.
     pub driver_inputs: Option<DriverInputs>,
+    /// Vehicle lights, indicators/hazards, siren level, and horn; `Some` when the
+    /// sender carries the `"VL01"` extension (including all-off), `None` on foot or
+    /// from an older build that omits it.
+    pub lights: Option<VehicleLights>,
+}
+
+/// Maximum emergency siren level (`0..=5`).
+pub const MAX_SIREN_LEVEL: u8 = 5;
+
+/// Discrete vehicle lighting, emergency siren, and horn state carried alongside
+/// [`PlayerState`]. Sent by the vehicle's driver (or owner during post-exit
+/// grace); older builds omit and ignore it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VehicleLights {
+    /// Bit flags from [`light_flags`].
+    #[serde(default)]
+    pub flags: u8,
+    /// Emergency siren level (`0..=5`, clamped on decode).
+    #[serde(default)]
+    pub siren: u8,
+}
+
+impl VehicleLights {
+    /// Whether any light, indicator, siren, or horn state is active.
+    #[inline]
+    pub const fn is_active(self) -> bool {
+        self.flags != 0 || self.siren != 0
+    }
+
+    /// Clears reserved flag bits and clamps [`Self::siren`] to `0..=MAX_SIREN_LEVEL`.
+    #[inline]
+    pub const fn sanitized(self) -> Self {
+        let siren = if self.siren > MAX_SIREN_LEVEL { MAX_SIREN_LEVEL } else { self.siren };
+        Self { flags: self.flags & light_flags::ALL, siren }
+    }
+}
+
+/// [`VehicleLights::flags`] bits.
+pub mod light_flags {
+    /// Headlights (low beam) on.
+    pub const HEADLIGHTS: u8 = 1 << 0;
+    /// High beams (fullbeam) on.
+    pub const HIGH_BEAMS: u8 = 1 << 1;
+    /// Brake lights on.
+    pub const BRAKE_LIGHTS: u8 = 1 << 2;
+    /// Left turn indicator on (with [`INDICATOR_RIGHT`] = hazards).
+    pub const INDICATOR_LEFT: u8 = 1 << 3;
+    /// Right turn indicator on (with [`INDICATOR_LEFT`] = hazards).
+    pub const INDICATOR_RIGHT: u8 = 1 << 4;
+    /// Emergency siren active (level is [`super::VehicleLights::siren`]).
+    pub const SIREN: u8 = 1 << 5;
+    /// Driver pressing horn.
+    pub const HORN: u8 = 1 << 6;
+    pub const ALL: u8 =
+        HEADLIGHTS | HIGH_BEAMS | BRAKE_LIGHTS | INDICATOR_LEFT | INDICATOR_RIGHT | SIREN | HORN;
 }
 
 /// [`PlayerState::seat`] on foot.
@@ -784,6 +839,7 @@ impl Default for PlayerState {
             aim: [0.0; 3],
             doors: 0,
             driver_inputs: None,
+            lights: None,
         }
     }
 }
@@ -1080,6 +1136,12 @@ impl Datagram {
                     b.extend_from_slice(b"DI01");
                     b.extend_from_slice(&inputs.to_bytes());
                 }
+                if let Some(lights) = s.lights {
+                    let lights = lights.sanitized();
+                    b.extend_from_slice(b"VL01");
+                    b.push(lights.flags);
+                    b.push(lights.siren);
+                }
             }
             Datagram::Echo { nonce, sent_micros } => {
                 b.push(ECHO);
@@ -1103,6 +1165,7 @@ impl Datagram {
                 let seat = *b.get(81)? as i8;
                 let mut seat_parent = 0;
                 let mut driver_inputs = None;
+                let mut lights = None;
                 let mut tail = &b[STATE_LEN..];
                 while tail.len() >= 4 {
                     match &tail[..4] {
@@ -1123,6 +1186,11 @@ impl Datagram {
                                 driver_inputs = Some(DriverInputs::from_bytes([tail[4], tail[5], tail[6], tail[7]]));
                             }
                             tail = &tail[8..];
+                        }
+                        b"VL01" => {
+                            if tail.len() < 6 { return None; }
+                            lights = Some(VehicleLights { flags: tail[4], siren: tail[5] }.sanitized());
+                            tail = &tail[6..];
                         }
                         _ => break,
                     }
@@ -1146,6 +1214,7 @@ impl Datagram {
                     doors: *b.get(94)?,
                     seat_parent,
                     driver_inputs,
+                    lights,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -1319,6 +1388,7 @@ mod tests {
                 doors: 5,
                 seat_parent: 0,
                 driver_inputs: None,
+                lights: None,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));
@@ -1342,6 +1412,180 @@ mod tests {
         assert_eq!(Datagram::decode(&bytes[..STATE_LEN+5]),None);
         let relay=Datagram::decode(&bytes).unwrap().from_player(10);
         assert_eq!(Datagram::decode(&relay.encode()),Some(Datagram::State{from:10,state:s}));
+    }
+
+    /// Exact copy of the pre-VL01 (`e464495`) `Datagram::decode` logic to verify
+    /// that an unpatched reader handles full new datagrams without losing prefix fields.
+    fn decode_e464495(b: &[u8]) -> Option<Datagram> {
+        let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+        let f32_at = |i: usize| u32_at(i).map(f32::from_bits);
+        let u16_at = |i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?));
+        let u64_at = |i: usize| Some(u64::from_le_bytes(b.get(i..i + 8)?.try_into().ok()?));
+        let tag = *b.first()?;
+        match tag {
+            STATE | OBJECT if b.len() >= STATE_LEN => {
+                let state = PlayerState {
+                    seq: u32_at(5)?,
+                    time: u32_at(9)?,
+                    pos: [f32_at(13)?, f32_at(17)?, f32_at(21)?],
+                    heading: f32_at(25)?,
+                    speed: f32_at(29)?,
+                    velocity: [f32_at(33)?, f32_at(37)?, f32_at(41)?],
+                    health: u16_at(45)? as i16,
+                    flags: u16_at(47)?,
+                    weapon: u64_at(49)?,
+                    vehicle: u64_at(57)?,
+                    model: u64_at(65)?,
+                    pitch: f32_at(73)?,
+                    roll: f32_at(77)?,
+                    seat: *b.get(81)? as i8,
+                    aim: [f32_at(82)?, f32_at(86)?, f32_at(90)?],
+                    doors: *b.get(94)?,
+                    seat_parent: if tag == STATE && b.get(STATE_LEN..STATE_LEN + 4) == Some(b"SP01")
+                        && u64_at(57)? != 0 && u16_at(47)? & flags::IN_VEHICLE != 0 && (*b.get(81)? as i8) >= -1 {
+                        u32_at(STATE_LEN + 4)?
+                    } else { 0 },
+                    driver_inputs: None,
+                    lights: None,
+                };
+                let who = u32_at(1)?;
+                Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
+            }
+            ECHO => Some(Datagram::Echo { nonce: u64_at(1)?, sent_micros: u64_at(9)? }),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn vehicle_lights_round_trip_and_stay_compatible_with_legacy_readers() {
+        let lights = VehicleLights {
+            flags: light_flags::HEADLIGHTS
+                | light_flags::HIGH_BEAMS
+                | light_flags::BRAKE_LIGHTS
+                | light_flags::INDICATOR_LEFT
+                | light_flags::INDICATOR_RIGHT
+                | light_flags::SIREN
+                | light_flags::HORN,
+            siren: 4,
+        };
+        let s = PlayerState {
+            vehicle: 17,
+            seat_parent: 84,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE,
+            doors: 0b0010_0001,
+            lights: Some(lights),
+            ..Default::default()
+        };
+        let state_msg = Datagram::State { from: 3, state: s };
+        let state_bytes = state_msg.encode();
+        assert_eq!(state_bytes.len(), STATE_LEN + 8 + 6);
+        assert_eq!(&state_bytes[STATE_LEN..STATE_LEN + 4], b"SP01");
+        assert_eq!(&state_bytes[STATE_LEN + 8..STATE_LEN + 12], b"VL01");
+        assert_eq!(Datagram::decode(&state_bytes), Some(state_msg));
+        // An unpatched e464495 reader decoding the FULL new buffer keeps prefix + SP01 and ignores VL01.
+        assert_eq!(
+            decode_e464495(&state_bytes),
+            Some(Datagram::State { from: 3, state: PlayerState { lights: None, ..s } }),
+        );
+        // Same for a new Datagram::State without SP01 (VL01 directly at STATE_LEN).
+        let state_no_sp = PlayerState { seat_parent: 0, ..s };
+        let state_no_sp_bytes = Datagram::State { from: 3, state: state_no_sp }.encode();
+        assert_eq!(state_no_sp_bytes.len(), STATE_LEN + 6);
+        assert_eq!(&state_no_sp_bytes[STATE_LEN..STATE_LEN + 4], b"VL01");
+        assert_eq!(
+            decode_e464495(&state_no_sp_bytes),
+            Some(Datagram::State { from: 3, state: PlayerState { lights: None, ..state_no_sp } }),
+        );
+        // A legacy packet (no VL01 trailer) decodes on a new reader with lights = None.
+        assert_eq!(
+            Datagram::decode(&state_bytes[..STATE_LEN + 8]),
+            Some(Datagram::State { from: 3, state: PlayerState { lights: None, ..s } }),
+        );
+        // Truncated VL01 trailer is rejected.
+        assert_eq!(Datagram::decode(&state_bytes[..STATE_LEN + 8 + 5]), None);
+        // Unknown trailing bytes after VL01 (e.g. a future extension) do not break decode.
+        let mut with_future = state_bytes.clone();
+        with_future.extend_from_slice(b"ZZ99\x01\x02\x03\x04");
+        assert_eq!(Datagram::decode(&with_future), Some(state_msg));
+        // With main's driver inputs too: SP01, DI01, then VL01, all read back.
+        let both = Datagram::State {
+            from: 3,
+            state: PlayerState { driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 1.0, brake: 0.0, handbrake: true }), ..s },
+        };
+        let both_bytes = both.encode();
+        assert_eq!(both_bytes.len(), STATE_LEN + 8 + 8 + 6);
+        assert_eq!(&both_bytes[STATE_LEN + 16..STATE_LEN + 20], b"VL01");
+        let Some(Datagram::State { state: got, .. }) = Datagram::decode(&both_bytes) else { panic!("both extensions decode") };
+        assert_eq!(got.lights, Some(lights));
+        assert!(got.driver_inputs.is_some_and(|d| d.handbrake && (d.steer - 0.5).abs() < 0.01));
+
+        // Datagram::Object carries VL01 directly after STATE_LEN (no SP01).
+        let obj_state = PlayerState { seat_parent: 0, ..s };
+        let obj_msg = Datagram::Object { id: 9, state: obj_state };
+        let obj_bytes = obj_msg.encode();
+        assert_eq!(obj_bytes.len(), STATE_LEN + 6);
+        assert_eq!(&obj_bytes[STATE_LEN..STATE_LEN + 4], b"VL01");
+        assert_eq!(Datagram::decode(&obj_bytes), Some(obj_msg));
+        // An unpatched e464495 reader decoding the FULL object buffer ignores VL01 and keeps doors/engine.
+        assert_eq!(
+            decode_e464495(&obj_bytes),
+            Some(Datagram::Object {
+                id: 9,
+                state: PlayerState { lights: None, ..obj_state },
+            }),
+        );
+        // A legacy object packet (no VL01 trailer) decodes on a new reader with lights = None.
+        assert_eq!(
+            Datagram::decode(&obj_bytes[..STATE_LEN]),
+            Some(Datagram::Object {
+                id: 9,
+                state: PlayerState { lights: None, ..obj_state },
+            }),
+        );
+
+        // Explicit all-off ("VL01\0\0") stays distinguishable from an old sender omitting VL01 (None).
+        let all_off_state = PlayerState { lights: Some(VehicleLights::default()), ..obj_state };
+        let all_off_msg = Datagram::Object { id: 9, state: all_off_state };
+        let all_off_bytes = all_off_msg.encode();
+        assert_eq!(all_off_bytes.len(), STATE_LEN + 6);
+        assert_eq!(&all_off_bytes[STATE_LEN..STATE_LEN + 6], b"VL01\x00\x00");
+        assert_eq!(Datagram::decode(&all_off_bytes), Some(all_off_msg));
+        assert_eq!(
+            decode_e464495(&all_off_bytes),
+            Some(Datagram::Object {
+                id: 9,
+                state: PlayerState { lights: None, ..all_off_state },
+            }),
+        );
+        let legacy_no_lights_bytes =
+            Datagram::Object { id: 9, state: PlayerState { lights: None, ..obj_state } }.encode();
+        assert_eq!(legacy_no_lights_bytes.len(), STATE_LEN);
+        assert_eq!(
+            Datagram::decode(&legacy_no_lights_bytes),
+            Some(Datagram::Object {
+                id: 9,
+                state: PlayerState { lights: None, ..obj_state },
+            }),
+        );
+
+        // Out-of-range siren levels and reserved flag bits are sanitized on encode and decode.
+        let mut raw = obj_bytes;
+        raw[STATE_LEN + 4] = 0xFF;
+        raw[STATE_LEN + 5] = 9;
+        let decoded = Datagram::decode(&raw).unwrap();
+        let Datagram::Object { state, .. } = decoded else { panic!("expected Object") };
+        assert_eq!(
+            state.lights,
+            Some(VehicleLights { flags: light_flags::ALL, siren: MAX_SIREN_LEVEL }),
+        );
+
+        // JSON compatibility: missing fields default to 0, extra fields ignored.
+        let empty: VehicleLights = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, VehicleLights::default());
+        let with_extra: VehicleLights =
+            serde_json::from_str(r#"{"flags":3,"siren":2,"future":true}"#).unwrap();
+        assert_eq!(with_extra, VehicleLights { flags: 3, siren: 2 });
     }
 
     #[test]
@@ -1433,6 +1677,7 @@ mod tests {
             pitch: 0.0,
             roll: 0.0,
             driver_inputs: None,
+            lights: None,
             seat: NO_SEAT,
             aim: [0.0; 3],
             doors: 0,

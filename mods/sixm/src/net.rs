@@ -288,6 +288,7 @@ pub fn fatal_scope() -> Option<String> {
 pub fn disconnect() -> bool {
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::ride::clear_pending();
+    crate::vehicle_lights::reset_local();
     let c = {
         let mut n = net();
         n.server = None;
@@ -344,6 +345,7 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
                 if world::engine_running(m, v) {
                     s.flags |= flags::ENGINE;
                 }
+                s.lights = crate::vehicle_lights::sample_local(m, v, Some(player), Instant::now());
             }
             if let Some(c) = enrolling {
                 if !remote_protected && s.seat == -1 && s.seat_parent == 0 && objects::enroll_driver(m, c, player, v, &s) {
@@ -459,6 +461,8 @@ fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerSta
     s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE;
     s.seat = -1;
     s.driver_inputs = crate::drive::read_inputs(m, v, s.vehicle);
+    s.doors = world::open_doors(m, v);
+    s.lights = crate::vehicle_lights::sample_local(m, v, None, Instant::now());
     if let Some(r) = world::rotation(m, v) {
         (s.pitch, s.roll) = (r.x, r.y);
         if crate::flight::flies(m, s.vehicle) {

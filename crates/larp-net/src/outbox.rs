@@ -32,9 +32,18 @@ const LEAST: f64 = 2400.0;
 const MOST: usize = 2048;
 
 /// What a state says besides the place ([`said`]).
-pub(crate) type Said = (i16, u16, u64, u64, i8, u8, u32);
+pub(crate) type Said = (i16, u16, u64, u64, i8, u8, u32, Option<crate::proto::VehicleLights>);
 pub(crate) fn said(s: &crate::proto::PlayerState) -> Said {
-    (s.health, s.flags, s.weapon, s.vehicle, s.seat, s.doors, s.seat_parent)
+    (
+        s.health,
+        s.flags,
+        s.weapon,
+        s.vehicle,
+        s.seat,
+        s.doors,
+        s.seat_parent,
+        s.lights.map(crate::proto::VehicleLights::sanitized),
+    )
 }
 
 /// Whose and what: a state (and what it says), or a pose.
@@ -228,5 +237,18 @@ mod tests {
         assert!((740_000.0..=760_000.0).contains(&sent), "{sent}");
         a.refill(now + Duration::from_secs(60), 1_000_000.0);
         assert!(a.bytes <= 22_500.0, "a quiet time is not saved up");
+    }
+
+    #[test]
+    fn said_distinguishes_absent_all_off_and_active_lights() {
+        use crate::proto::{VehicleLights, light_flags};
+        let absent = PlayerState { vehicle: 1, ..Default::default() };
+        let all_off = PlayerState { lights: Some(VehicleLights::default()), ..absent };
+        let on = PlayerState {
+            lights: Some(VehicleLights { flags: light_flags::HEADLIGHTS, siren: 0 }),
+            ..absent
+        };
+        assert_ne!(said(&absent), said(&all_off));
+        assert_ne!(said(&all_off), said(&on));
     }
 }

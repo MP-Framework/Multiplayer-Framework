@@ -149,6 +149,15 @@ pub struct View {
     /// Each object's last [`HISTORY`] states, as [`View::history`] (NPC
     /// clones play them back the way puppets do).
     pub object_history: HashMap<u32, std::collections::VecDeque<(PlayerState, Instant)>>,
+    /// Objects whose owner changed, and when: lights in their samples are the old
+    /// owner's until [`HANDOFF_LIGHTS_QUIET`] has passed (object datagrams name no
+    /// sender, so a late one from the old owner cannot be told apart).
+    pub object_handoff: HashMap<u32, Instant>,
+    /// Objects whose new owner has not yet confirmed it sends lights: the start
+    /// of its current run of lit samples, if any. An owner on an older build
+    /// never sends them, so a late lit sample from the old owner would stay on
+    /// the copy: while unconfirmed, a sample without lights clears them.
+    pub object_lights_unconfirmed: HashMap<u32, Option<Instant>>,
     /// Whose game runs the people around us: `Some(leader)`, or ours.
     pub population_leader: Option<u32>,
     /// While ours: how many players near us show clones of our people.
@@ -221,6 +230,23 @@ impl View {
         }
     }
 
+    /// An object changed hands: the lights in the samples kept from the old owner
+    /// are dropped, so a copy whose lights were just reset is not lit again from
+    /// them (a new owner on an older build may never send lights to replace them).
+    fn owner_changed(&mut self, id: u32, now: Instant) {
+        self.object_handoff.retain(|_, t| now.saturating_duration_since(*t) < HANDOFF_LIGHTS_QUIET);
+        self.object_handoff.insert(id, now);
+        self.object_lights_unconfirmed.insert(id, None);
+        if let Some((s, _)) = self.object_states.get_mut(&id) {
+            s.lights = None;
+        }
+        if let Some(h) = self.object_history.get_mut(&id) {
+            for (s, _) in h.iter_mut() {
+                s.lights = None;
+            }
+        }
+    }
+
     /// An object update: a new owner has its own pose sequence, and a new
     /// ownership period its own radio sequence.
     fn heard_object_owner(&mut self, id: u32, owner: u32, epoch: u32) {
@@ -234,6 +260,10 @@ impl View {
     }
 
     fn heard_motion(&mut self, id: u32, state: PlayerState, object: bool) {
+        self.heard_motion_at(id, state, object, Instant::now());
+    }
+
+    fn heard_motion_at(&mut self, id: u32, state: PlayerState, object: bool, now: Instant) {
         let (states, history) = if object {
             if !self.objects.contains_key(&id) { return; }
             (&mut self.object_states, &mut self.object_history)
@@ -242,7 +272,25 @@ impl View {
             (&mut self.states, &mut self.history)
         };
         if states.get(&id).is_some_and(|(s, at)| !in_order(s.seq, state.seq, *at)) { return; }
-        let now = Instant::now();
+        let mut state = state;
+        if object && self.object_handoff.get(&id).is_some_and(|t| now.saturating_duration_since(*t) < HANDOFF_LIGHTS_QUIET) {
+            state.lights = None;
+        } else if object && let Some(run) = self.object_lights_unconfirmed.get_mut(&id) {
+            match state.lights {
+                // Confirmed by lit samples spanning the quiet window with none
+                // unlit between: a legacy owner's samples would have broken the run.
+                Some(_) => {
+                    let since = *run.get_or_insert(now);
+                    if now.saturating_duration_since(since) >= HANDOFF_LIGHTS_QUIET {
+                        self.object_lights_unconfirmed.remove(&id);
+                    }
+                }
+                None => {
+                    *run = None;
+                    state.lights = Some(crate::proto::VehicleLights::default());
+                }
+            }
+        }
         states.insert(id, (state, now));
         let h = history.entry(id).or_default();
         h.push_back((state, now));
@@ -873,6 +921,10 @@ async fn run(
                     let mut v=lock(&view);
                     let old=v.objects.get(&object.id).map(|o|(o.owner,o.tag));
                     v.heard_object_owner(object.id, object.owner, object.owner_epoch);
+                    // The old owner's lights are not the new owner's.
+                    if old.is_some_and(|(owner, _)| owner != object.owner) {
+                        v.owner_changed(object.id, Instant::now());
+                    }
                     object.tag=ped_tag::observed_tag(object.kind==ObjectKind::Ped,old,object.owner,object.tag);
                     v.objects.insert(object.id,object.clone());
                     drop(v);
@@ -885,6 +937,8 @@ async fn run(
                     v.object_poses.remove(&object);
                     v.object_radios.remove(&object);
                     v.object_history.remove(&object);
+                    v.object_handoff.remove(&object);
+                    v.object_lights_unconfirmed.remove(&object);
                     drop(v);
                     let _ = events.send(Event::Removed(object));
                 }
@@ -970,6 +1024,8 @@ fn in_order(last: u32, seq: u32, at: Instant) -> bool {
     seq.wrapping_sub(last).wrapping_sub(1) < u32::MAX / 2 || at.elapsed() >= RESTARTED_AFTER
 }
 const RESTARTED_AFTER: Duration = Duration::from_secs(1);
+/// After a handoff, how long object samples' lights are taken as the old owner's.
+pub const HANDOFF_LIGHTS_QUIET: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod order_tests {
@@ -1011,6 +1067,76 @@ mod order_tests {
         v.object_history.remove(&id);
         v.heard_motion(id, high, true);
         assert!(v.object_states.is_empty() && v.object_history.is_empty());
+    }
+
+    #[test]
+    fn a_handoff_drops_the_old_owners_lights_before_the_first_new_sample() {
+        use crate::proto::VehicleLights;
+        let mut v = View::default();
+        let id = 9;
+        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+        v.objects.insert(id, object);
+        let lit = Some(VehicleLights { flags: 1, siren: 2 });
+        v.heard_motion(id, PlayerState { seq: 10, lights: lit, ..Default::default() }, true);
+        v.heard_motion(id, PlayerState { seq: 11, lights: lit, ..Default::default() }, true);
+        // Owner 2 hands the car to owner 3: before 3 sends anything, nothing kept
+        // carries 2's lights.
+        let t = Instant::now();
+        v.owner_changed(id, t);
+        assert_eq!(v.object_states[&id].0.lights, None);
+        assert!(v.object_history[&id].iter().all(|(s, _)| s.lights.is_none()));
+        // A late datagram from the old owner, just after the handoff: its motion
+        // is kept, its lights are not.
+        v.heard_motion(id, PlayerState { seq: 12, lights: lit, ..Default::default() }, true);
+        assert_eq!(v.object_states[&id].0.seq, 12);
+        assert_eq!(v.object_states[&id].0.lights, None);
+        // Past the quiet window the new owner's lights are taken.
+        v.object_handoff.insert(id, t - HANDOFF_LIGHTS_QUIET);
+        v.heard_motion(id, PlayerState { seq: 13, lights: lit, ..Default::default() }, true);
+        assert_eq!(v.object_states[&id].0.lights, lit);
+    }
+
+    #[test]
+    fn a_late_lit_sample_is_cleared_by_a_legacy_new_owners_updates() {
+        use crate::proto::VehicleLights;
+        let mut v = View::default();
+        let id = 9;
+        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+        v.objects.insert(id, object);
+        let lit = Some(VehicleLights { flags: 1, siren: 2 });
+        let off = Some(VehicleLights::default());
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        v.heard_motion_at(id, PlayerState { seq: 10, lights: lit, ..Default::default() }, true, t);
+        // Handed to owner 3, on a build that sends no lights.
+        v.owner_changed(id, t);
+        // A late sample from owner 2 arrives after the quiet window: shown...
+        v.heard_motion_at(id, PlayerState { seq: 11, lights: lit, ..Default::default() }, true, ms(600));
+        assert_eq!(v.object_states[&id].0.lights, lit);
+        // ...until owner 3's next regular update, which clears it.
+        v.heard_motion_at(id, PlayerState { seq: 12, ..Default::default() }, true, ms(633));
+        assert_eq!(v.object_states[&id].0.lights, off);
+        // Every later legacy update keeps it cleared, after a second late sample too.
+        v.heard_motion_at(id, PlayerState { seq: 13, lights: lit, ..Default::default() }, true, ms(650));
+        for (seq, at) in [(14, 666), (15, 700), (16, 2000)] {
+            v.heard_motion_at(id, PlayerState { seq, ..Default::default() }, true, ms(at));
+            assert_eq!(v.object_states[&id].0.lights, off, "an unconfirmed override stayed at {at} ms");
+        }
+        assert!(v.object_lights_unconfirmed.contains_key(&id));
+
+        // A new owner on this build sends lights with every sample: confirmed
+        // once they span the quiet window. After that a sample it could not
+        // read sends no lights and the copy keeps what it shows, as before.
+        v.owner_changed(id, ms(3000));
+        for n in (3500..=4100).step_by(33) {
+            v.heard_motion_at(id, PlayerState { seq: 100 + n as u32, lights: lit, ..Default::default() }, true, ms(n));
+            assert_eq!(v.object_states[&id].0.lights, lit);
+        }
+        assert!(!v.object_lights_unconfirmed.contains_key(&id));
+        v.heard_motion_at(id, PlayerState { seq: 5000, ..Default::default() }, true, ms(4200));
+        assert_eq!(v.object_states[&id].0.lights, None);
     }
 
     #[test]
