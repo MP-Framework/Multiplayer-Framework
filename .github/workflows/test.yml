@@ -37,3 +37,14 @@ jobs:
         run: |
           cargo test -p larp-net --test net_sim
           cargo test -p sixm-script --lib memory_is_limited
+
+  # The server runs on Linux too (Docker); who may read a key file is only told apart there.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test (the server's keys)
+        run: cargo test -p larp-net --lib -- keyfile identity tls
