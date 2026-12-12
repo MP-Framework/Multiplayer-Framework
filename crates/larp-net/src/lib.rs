@@ -32,7 +32,7 @@ pub mod tls;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VehiclePaint, VehicleRadio, World, flags};
+pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, MAX_VEHICLE_LOOKS_PARTS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLooks, VehiclePaint, VehicleRadio, World, flags, order_vehicle_looks_parts};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -894,6 +894,122 @@ mod tests {
         let c = join("Late paint observer");
         assert_eq!(wait_for(&c, |v| v.objects.get(&car.id).is_some_and(|o| o.paint == Some(paint)))
             .objects[&car.id].paint, Some(paint));
+    }
+
+    #[test]
+    fn vehicle_looks_relays_revisions_legacy_paint_and_late_joiner_baselines() {
+        let (_rt, _server, addr) = serve();
+        let join = |name| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        let a = join("Looks owner");
+        let b = join("Looks observer");
+        let owner = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        assert!(a.view().vehicle_looks);
+        wait_for(&a, |v| v.players.len() == 1);
+
+        // 1. Manual car: full looks + derived 4-slot legacy paint + mid-drive revision.
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45, [0.0; 3], 0.0);
+        let car = wait_for(&b, |v| !v.objects.is_empty()).objects.into_values().next().unwrap();
+        assert_eq!(car.owner, owner);
+        let v1 = VehicleLooks {
+            version: 1,
+            model: car.model,
+            kit: 42,
+            preset: 0xC091,
+            parts: vec![
+                (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 10),
+                (VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, 11),
+                (VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, 12),
+                (VEHICLE_LOOKS_SLOT_PAINT_TRIM, 13),
+                (VEHICLE_LOOKS_SLOT_LIVERY, 14),
+                (0x8cb8_1681, 15),
+            ],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        a.vehicle_looks(car.id, v1.clone());
+        let seen_v1 = wait_for(&b, |v| v.objects.get(&car.id).is_some_and(|o| o.looks.is_some()));
+        assert_eq!(seen_v1.objects[&car.id].looks, Some(v1.canonicalized()));
+        assert_eq!(seen_v1.objects[&car.id].paint, Some(VehiclePaint { kit: 42, slots: [10, 11, 12, 13] }));
+
+        // Mid-drive revision v2 updates both looks and legacy paint.
+        let mut v2 = v1.clone();
+        v2.version = 2;
+        v2.parts[0] = (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 99);
+        a.vehicle_looks(car.id, v2.clone());
+        let seen_v2 = wait_for(&b, |v| {
+            v.objects.get(&car.id).and_then(|o| o.looks.as_ref()).is_some_and(|l| l.version == 2)
+        });
+        assert_eq!(seen_v2.objects[&car.id].looks, Some(v2.canonicalized()));
+        assert_eq!(seen_v2.objects[&car.id].paint, Some(VehiclePaint { kit: 42, slots: [99, 11, 12, 13] }));
+
+        // 2. Parked traffic car and moving traffic driver Ped carry looks too.
+        a.share(ObjectKind::Vehicle, 0x7777, [5.0, 0.0, 0.0], 0.0, PARKED_TAG | 1);
+        let parked_id = wait_for(&b, |v| v.objects.values().any(|o| o.tag == (PARKED_TAG | 1)))
+            .objects.values().find(|o| o.tag == (PARKED_TAG | 1)).unwrap().id;
+        let parked_looks = VehicleLooks {
+            version: 1,
+            model: 0x7777,
+            kit: 7,
+            preset: 8,
+            parts: vec![(VEHICLE_LOOKS_SLOT_LIVERY, 90)],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        a.vehicle_looks(parked_id, parked_looks.clone());
+        wait_for(&b, |v| v.objects.get(&parked_id).and_then(|o| o.looks.as_ref()) == Some(&parked_looks.canonicalized()));
+
+        a.share(ObjectKind::Ped, 0x1111, [10.0, 0.0, 0.0], 0.0, 5);
+        let npc_id = wait_for(&b, |v| v.objects.values().any(|o| o.kind == ObjectKind::Ped))
+            .objects.values().find(|o| o.kind == ObjectKind::Ped).unwrap().id;
+        let traffic_looks = VehicleLooks {
+            version: 1,
+            model: 0x5555,
+            kit: 12,
+            preset: 0x9012,
+            parts: vec![(VEHICLE_LOOKS_SLOT_LIVERY, 0x4444)],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        a.vehicle_looks(npc_id, traffic_looks.clone());
+        wait_for(&b, |v| v.objects.get(&npc_id).and_then(|o| o.looks.as_ref()) == Some(&traffic_looks.canonicalized()));
+
+        // 3. Enrolled street vehicle keeps looks hidden until the first state baseline arrives.
+        let session = a.enrollment_session().unwrap();
+        a.enroll_street(session, 1, 0x4444, [15.0, 0.0, 0.0], 0.0);
+        let street_id = wait_for(&a, |v| v.objects.values().any(|o| o.street.is_some()))
+            .objects.values().find(|o| o.street.is_some()).unwrap().id;
+        let street_looks = VehicleLooks {
+            version: 1,
+            model: 0x4444,
+            kit: 3,
+            preset: 0x44,
+            parts: vec![(VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x1234)],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        a.vehicle_looks(street_id, street_looks.clone());
+        wait_for(&a, |v| v.objects.get(&street_id).and_then(|o| o.looks.as_ref()) == Some(&street_looks.canonicalized()));
+        assert!(!b.view().objects.contains_key(&street_id));
+        a.send_object_state(street_id, PlayerState { seq: 1, vehicle: 0x4444, pos: [15.0, 0.0, 0.0], ..Default::default() });
+        let street_seen = wait_for(&b, |v| v.objects.contains_key(&street_id));
+        assert_eq!(street_seen.objects[&street_id].looks, Some(street_looks.canonicalized()));
+
+        // 4. Late joiner receives all baselines with full looks in Welcome.
+        let c = join("Late looks observer");
+        let late = wait_for(&c, |v| {
+            v.objects.contains_key(&car.id)
+                && v.objects.contains_key(&parked_id)
+                && v.objects.contains_key(&npc_id)
+                && v.objects.contains_key(&street_id)
+        });
+        assert_eq!(late.objects[&car.id].looks, Some(v2.canonicalized()));
+        assert_eq!(late.objects[&parked_id].looks, Some(parked_looks.canonicalized()));
+        assert_eq!(late.objects[&npc_id].looks, Some(traffic_looks.canonicalized()));
+        assert_eq!(late.objects[&street_id].looks, Some(street_looks.canonicalized()));
     }
 
     #[test]

@@ -613,6 +613,112 @@
    ],
    "comment": "title+0x4A7FCE0 -> 0x4ABB750 -> CVehicleSeatManager::ClearExclusiveDrivers (0x4119BC0). Clears both exclusive-driver slots at [seat_mgr + 0xF30] so normal driver entry works again. Identified from GotTwoApples passenger-models research.",
    "tested": false
+  },
+  {
+   "name": "_APPLY_VEHICLE_PRESET_BY_HASH",
+   "hash": "0x6641a3e95c5a9bcf",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "uint32_t",
+     "name": "preset"
+    }
+   ],
+   "comment": "title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit preset hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the preset lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known yet, so remote looks never drive it.",
+   "tested": false
+  },
+  {
+   "name": "_ADD_MOD_ITEM_TO_VEHICLE",
+   "hash": "0xf8d9720ab9633c40",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "uint32_t",
+     "name": "item"
+    }
+   ],
+   "comment": "title+0x4A7E390 -> worker +0x4ABE000. Reads a vehicle guid and a fitted item key and queues the item on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of the fitted items shows whether it took. Live 1.0.2.1 (docs/vehicle-paint-sync.md): one paint item on a stopped, empty car with a matching kit read back changed. sixm checks each item's slot in the local catalog first and writes only to stopped, empty cars.",
+   "tested": true
+  },
+  {
+   "name": "_REMOVE_MOD_ITEM_FROM_VEHICLE",
+   "hash": "0xbaf45734dd937c4e",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "uint32_t",
+     "name": "item"
+    }
+   ],
+   "comment": "title+0x4A8CF40 -> worker +0x4AA5360 (IDA on 1.0.2.1). Reads a vehicle guid and a fitted item key and takes the item off the mod component. Returns nothing. sixm does not call it yet.",
+   "tested": false
+  },
+  {
+   "name": "IS_VEHICLE_SIREN_ON",
+   "hash": "0x2bd8340a7e0612f6",
+   "return_type": "bool",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    }
+   ],
+   "comment": "title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's siren is on.",
+   "tested": false
+  },
+  {
+   "name": "SET_VEHICLE_SIREN",
+   "hash": "0xbf8db1700ae93dc1",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "bool",
+     "name": "toggle"
+    }
+   ],
+   "comment": "title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off.",
+   "tested": false
+  },
+  {
+   "name": "_SET_EMERGENCY_VEHICLE_SIREN_STATE",
+   "hash": "0x23e82748bcee97b8",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    },
+    {
+     "type": "int",
+     "name": "state"
+    },
+    {
+     "type": "int",
+     "name": "p2"
+    },
+    {
+     "type": "int",
+     "name": "p3"
+    }
+   ],
+   "comment": "title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light and siren pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it.",
+   "tested": false
   }
  ],
  "OBJECT": [

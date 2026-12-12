@@ -101,6 +101,8 @@ pub struct View {
     pub status: String,
     pub street_session: Option<u64>,
     pub street_denied: Option<u32>,
+    /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
+    pub vehicle_looks: bool,
     pub id: Option<u32>,
     /// Everyone else, by id.
     pub players: BTreeMap<u32, PlayerInfo>,
@@ -535,6 +537,15 @@ impl Client {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::VehiclePaint { object, epoch, model, paint }));
     }
 
+    /// Sends a versioned full [`crate::VehicleLooks`] baseline or revision for `object`.
+    /// Silently ignored when connected to an older server that did not advertise support.
+    pub fn vehicle_looks(&self, object: u32, looks: crate::VehicleLooks) {
+        if !lock(&self.view).vehicle_looks {
+            return;
+        }
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::VehicleLooks { object, looks }));
+    }
+
     pub fn take(&self, object: u32) {
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::Take { object }));
     }
@@ -706,10 +717,11 @@ async fn run(
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
     write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
     let (id, players) = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Welcome { id, players, world, objects, resources,street_session }) => {
+        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
-            v.street_session=street_session.filter(|_|street);
+            v.street_session = street_session.filter(|_| street);
+            v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
             v.player_radios.clear();
@@ -990,7 +1002,7 @@ mod order_tests {
         assert!(v.states.is_empty() && v.poses.is_empty());
 
         let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
-            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0 };
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         v.objects.insert(id, object);
         v.heard_motion(id, high, true);
         assert_eq!(v.object_history[&id].len(), 1);
@@ -1068,7 +1080,7 @@ mod order_tests {
 
         let (id, old, new) = (40, 2, 3);
         let car = |owner| NetObject { id, owner, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
-            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0 };
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         // As the server hands it on and the receive loop takes `ServerMsg::Object`.
         let hand_over = |v: &mut View, owner| {
             let mut o = v.objects[&id].clone();
@@ -1122,7 +1134,7 @@ mod order_tests {
 
         let (id, a_id, b_id) = (41, 2, 3);
         let mut car = NetObject { id, owner: a_id, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
-            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0 };
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         let station = |hash| VehicleRadio { flags: RADIO_ENABLED, station_hash: hash, ..Default::default() };
         let (first, second, theirs) = (station(0xA1), station(0xA2), station(0xB));
         let mut v = View::default();

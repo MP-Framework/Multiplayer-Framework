@@ -1,3 +1,4 @@
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), crates/gottwoapples-game/src/vehicle.rs, by TideOPL, GPL-3.0-or-later.
 //! What client and server say.
 //!
 //! Reliable messages go on one bidirectional stream per client, each a
@@ -275,12 +276,178 @@ pub struct NetObject {
     /// Older servers leave it 0; older clients ignore it.
     #[serde(default)]
     pub owner_epoch: u32,
+    /// Versioned full vehicle appearance (kit, preset, up to 64 fitted mod items).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looks: Option<VehicleLooks>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VehiclePaint {
     pub kit: u32,
     pub slots: [u32; 4],
+}
+
+/// Maximum fitted vehicle mod items carried in [`VehicleLooks::parts`].
+pub const MAX_VEHICLE_LOOKS_PARTS: usize = 64;
+
+/// Verified 1.0.2.1 vehicle mod slot hashes prioritized first during canonicalization
+/// so paint and livery are never truncated above [`MAX_VEHICLE_LOOKS_PARTS`].
+pub const VEHICLE_LOOKS_SLOT_PAINT_PRIMARY: u32 = 0xFDB5_08CB;
+pub const VEHICLE_LOOKS_SLOT_PAINT_SECONDARY: u32 = 0x9685_3611;
+pub const VEHICLE_LOOKS_SLOT_PAINT_TERTIARY: u32 = 0x5A3D_8325;
+pub const VEHICLE_LOOKS_SLOT_PAINT_TRIM: u32 = 0x32A8_7BF6;
+pub const VEHICLE_LOOKS_SLOT_LIVERY: u32 = 0x805D_8F10;
+pub const VEHICLE_LOOKS_SLOT_STICKER: u32 = 0x22C1_0B34;
+
+const PRIORITY_VEHICLE_LOOK_SLOTS: [u32; 6] = [
+    VEHICLE_LOOKS_SLOT_PAINT_PRIMARY,
+    VEHICLE_LOOKS_SLOT_PAINT_SECONDARY,
+    VEHICLE_LOOKS_SLOT_PAINT_TERTIARY,
+    VEHICLE_LOOKS_SLOT_PAINT_TRIM,
+    VEHICLE_LOOKS_SLOT_LIVERY,
+    VEHICLE_LOOKS_SLOT_STICKER,
+];
+
+fn default_true() -> bool {
+    true
+}
+
+/// Canonicalizes installed vehicle `(slot_hash, item_hash)` pairs: drops zero items,
+/// deduplicates by `item_hash`, orders paint and livery slots first followed by
+/// deterministic `(slot, item)` order, and caps to [`MAX_VEHICLE_LOOKS_PARTS`].
+///
+/// Returns `(ordered_parts, complete)` where `complete` is `true` iff no valid parts
+/// were truncated.
+pub fn order_vehicle_looks_parts(
+    parts: impl IntoIterator<Item = (u32, u32)>,
+) -> (Vec<(u32, u32)>, bool) {
+    let mut all: Vec<(u32, u32)> = Vec::new();
+    for (slot, item) in parts {
+        if item != 0 && !all.iter().any(|&(_, i)| i == item) {
+            all.push((slot, item));
+        }
+    }
+    let rank = |slot: u32| {
+        PRIORITY_VEHICLE_LOOK_SLOTS
+            .iter()
+            .position(|&s| s == slot)
+            .unwrap_or(PRIORITY_VEHICLE_LOOK_SLOTS.len())
+    };
+    all.sort_by_key(|&(slot, item)| (rank(slot), slot, item));
+    let complete = all.len() <= MAX_VEHICLE_LOOKS_PARTS;
+    all.truncate(MAX_VEHICLE_LOOKS_PARTS);
+    (all, complete)
+}
+
+/// Full versioned vehicle appearance: kit, preset, and up to 64 fitted
+/// `(slot_hash, item_hash)` mod items covering paint, liveries, lightbars,
+/// and body mods. Carried as an optional payload on [`NetObject`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VehicleLooks {
+    /// Monotonic revision number (`>= 1`).
+    pub version: u32,
+    /// 64-bit vehicle model hash this look applies to.
+    pub model: u64,
+    pub kit: u32,
+    pub preset: u32,
+    /// Installed `(slot_hash, item_hash)` pairs, canonicalized, up to 64.
+    #[serde(default)]
+    pub parts: Vec<(u32, u32)>,
+    /// `true` when `parts` represents every fitted item (receiver may remove extras).
+    #[serde(default = "default_true")]
+    pub parts_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras_mask: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dirt_level: Option<u8>,
+}
+
+impl Default for VehicleLooks {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            model: 0,
+            kit: 0,
+            preset: 0,
+            parts: Vec::new(),
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        }
+    }
+}
+
+impl VehicleLooks {
+    /// Returns a canonically ordered, deduplicated, and capped copy.
+    pub fn canonicalized(&self) -> Self {
+        let (parts, complete) = order_vehicle_looks_parts(self.parts.iter().copied());
+        Self {
+            version: self.version,
+            model: self.model,
+            kit: self.kit,
+            preset: self.preset,
+            parts,
+            parts_complete: self.parts_complete && complete,
+            extras_mask: self.extras_mask,
+            dirt_level: self.dirt_level,
+        }
+    }
+
+    /// Returns `true` when no kit, preset, parts, extras, or dirt are present.
+    pub fn is_empty(&self) -> bool {
+        self.kit == 0
+            && self.preset == 0
+            && self.parts.is_empty()
+            && self.extras_mask.is_none()
+            && self.dirt_level.is_none()
+    }
+
+    /// Validates and canonicalizes a wire snapshot before caching or relaying.
+    pub fn checked(self) -> Option<Self> {
+        if self.version == 0 || self.model == 0 || self.parts.len() > MAX_VEHICLE_LOOKS_PARTS {
+            return None;
+        }
+        let canon = self.canonicalized();
+        (!canon.is_empty()).then_some(canon)
+    }
+
+    /// Extracts `[primary, secondary, tertiary, trim, livery]` item hashes for logging.
+    pub fn paint_and_livery(&self) -> [u32; 5] {
+        const SLOTS: [u32; 5] = [
+            VEHICLE_LOOKS_SLOT_PAINT_PRIMARY,
+            VEHICLE_LOOKS_SLOT_PAINT_SECONDARY,
+            VEHICLE_LOOKS_SLOT_PAINT_TERTIARY,
+            VEHICLE_LOOKS_SLOT_PAINT_TRIM,
+            VEHICLE_LOOKS_SLOT_LIVERY,
+        ];
+        SLOTS.map(|s| {
+            self.parts
+                .iter()
+                .find(|&&(slot, _)| slot == s)
+                .map_or(0, |&(_, item)| item)
+        })
+    }
+
+    /// Derives a legacy 4-slot [`VehiclePaint`] for old peers when the kit and
+    /// all four paint slots are present and valid.
+    pub fn to_legacy_paint(&self) -> Option<VehiclePaint> {
+        if self.kit == 0 || self.kit == u32::MAX {
+            return None;
+        }
+        let [p1, p2, p3, trim, _] = self.paint_and_livery();
+        let slots = [p1, p2, p3, trim];
+        if slots.iter().any(|&v| v == 0 || v == u32::MAX) {
+            return None;
+        }
+        Some(VehiclePaint { kit: self.kit, slots })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LooksCacheResult {
+    Rejected,
+    Unchanged,
+    Updated,
 }
 
 impl NetObject {
@@ -310,6 +477,38 @@ impl NetObject {
         }
         self.paint = Some(paint);
         true
+    }
+
+    /// Caches a versioned [`VehicleLooks`] baseline or revision from `owner`.
+    /// Rejects wrong owners, model mismatches on vehicle objects, empty payloads,
+    /// and stale/non-increasing versions for the same model. Also keeps legacy
+    /// 4-slot [`Self::paint`] populated on manual vehicles for old peers.
+    pub(crate) fn cache_looks(&mut self, owner: u32, looks: VehicleLooks) -> LooksCacheResult {
+        if self.owner != owner {
+            return LooksCacheResult::Rejected;
+        }
+        let Some(looks) = looks.checked() else {
+            return LooksCacheResult::Rejected;
+        };
+        if self.kind == ObjectKind::Vehicle && looks.model != self.model {
+            return LooksCacheResult::Rejected;
+        }
+        if let Some(prev) = &self.looks {
+            if prev == &looks {
+                return LooksCacheResult::Unchanged;
+            }
+            if looks.model == prev.model && looks.version <= prev.version {
+                return LooksCacheResult::Rejected;
+            }
+        }
+        if self.kind == ObjectKind::Vehicle
+            && self.tag == 0
+            && let Some(paint) = looks.to_legacy_paint()
+        {
+            self.paint = Some(paint);
+        }
+        self.looks = Some(looks);
+        LooksCacheResult::Updated
     }
 }
 
@@ -391,6 +590,7 @@ pub enum ClientMsg {
     Take { object: u32 },
     EnrollStreet { session:u64, request:u32, model:u64, pos:[f32;3], heading:f32 },
     VehiclePaint { object: u32, epoch: u64, model: u64, paint: VehiclePaint },
+    VehicleLooks { object: u32, looks: VehicleLooks },
     /// Our object goes, for everyone.
     Remove { object: u32 },
     /// Leaving: `code` is the game's exit code when the game itself is ending
@@ -421,6 +621,8 @@ pub enum ServerMsg {
         resources: Vec<ResourceRef>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street_session:Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vehicle_looks: Option<bool>,
     },
     StreetDenied { request:u32 },
     Refused { reason: String },
@@ -1343,7 +1545,7 @@ mod vehicle_paint_tests {
     #[test]
     fn paint_is_intact_on_handoff_and_late_packets_cannot_overwrite_it() {
         let mut o = NetObject { id: 8, owner: 2, kind: ObjectKind::Vehicle, model: 77,
-            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None, owner_epoch: 0 };
+            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None, owner_epoch: 0, looks: None };
         let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
         assert!(!o.cache_paint(1, 1, 77, paint));
         assert!(!o.cache_paint(2, 1, 78, paint));
@@ -1374,6 +1576,169 @@ mod vehicle_paint_tests {
         struct LegacyObject { id: u32, owner: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32 }
         let legacy: LegacyObject = serde_json::from_value(sent).unwrap();
         assert_eq!((legacy.id, legacy.owner, legacy.kind, legacy.model, legacy.pos, legacy.heading), (8, 3, ObjectKind::Vehicle, 77, [0.0; 3], 0.0));
+    }
+
+    #[test]
+    fn vehicle_looks_is_optional_and_old_and_new_wire_formats_interoperate() {
+        let old_obj = r#"{"id":8,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0}"#;
+        let mut o: NetObject = serde_json::from_str(old_obj).unwrap();
+        assert_eq!(o.looks, None);
+
+        let old_welcome = r#"{"t":"welcome","id":1,"players":[],"world":{"hour":12,"minute":0,"second":0,"ms_per_minute":2000,"weather":0,"ambient":true},"objects":[]}"#;
+        let parsed: ServerMsg = serde_json::from_str(old_welcome).unwrap();
+        assert!(matches!(parsed, ServerMsg::Welcome { vehicle_looks: None, .. }));
+
+        let v1 = VehicleLooks {
+            version: 1,
+            model: 77,
+            kit: 0x1111,
+            preset: 0x2222,
+            parts: vec![
+                (0xAAAA, 0x9999),
+                (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x1001),
+                (VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, 0x1002),
+                (VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, 0x1003),
+                (VEHICLE_LOOKS_SLOT_PAINT_TRIM, 0x1004),
+                (VEHICLE_LOOKS_SLOT_LIVERY, 0x1005),
+            ],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        assert_eq!(o.cache_looks(2, v1.clone()), LooksCacheResult::Updated);
+        assert_eq!(
+            o.paint,
+            Some(VehiclePaint { kit: 0x1111, slots: [0x1001, 0x1002, 0x1003, 0x1004] })
+        );
+        // Priority paint and livery slots are ordered first in canonical form.
+        let stored = o.looks.as_ref().unwrap();
+        assert_eq!(stored.parts[0], (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0x1001));
+        assert_eq!(stored.parts[4], (VEHICLE_LOOKS_SLOT_LIVERY, 0x1005));
+
+        // Legacy readers without `looks` deserialize new `NetObject` and `Welcome` cleanly.
+        #[derive(Deserialize)]
+        struct LegacyObject { id: u32, owner: u32, paint: Option<VehiclePaint> }
+        let legacy: LegacyObject = serde_json::from_value(serde_json::to_value(&o).unwrap()).unwrap();
+        assert_eq!((legacy.id, legacy.owner), (8, 2));
+        assert_eq!(legacy.paint, o.paint);
+
+        let new_welcome = ServerMsg::Welcome {
+            id: 1,
+            players: Vec::new(),
+            world: World::default(),
+            objects: vec![o.clone()],
+            resources: Vec::new(),
+            street_session: None,
+            vehicle_looks: Some(true),
+        };
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum LegacyServerMsg {
+            Welcome { id: u32, objects: Vec<LegacyObject> },
+        }
+        let legacy_msg: LegacyServerMsg =
+            serde_json::from_value(serde_json::to_value(&new_welcome).unwrap()).unwrap();
+        assert!(matches!(legacy_msg, LegacyServerMsg::Welcome { id: 1, objects } if objects.len() == 1));
+    }
+
+    #[test]
+    fn vehicle_looks_revisions_enforce_monotonicity_cap_and_handoff_retention() {
+        // Cap at 64 parts while preserving priority paint/livery slots and marking incomplete.
+        let mut raw = Vec::new();
+        for i in 1..=70u32 {
+            raw.push((0x5000 + i, 0x8000 + i));
+        }
+        raw.push((VEHICLE_LOOKS_SLOT_LIVERY, 0xBBBB));
+        raw.push((VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0xAAAA));
+        raw.push((0x1234, 0)); // dropped
+        raw.push((VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0xAAAA)); // deduped
+        let (ordered, complete) = order_vehicle_looks_parts(raw);
+        assert_eq!(ordered.len(), MAX_VEHICLE_LOOKS_PARTS);
+        assert!(!complete);
+        assert_eq!(ordered[0], (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 0xAAAA));
+        assert_eq!(ordered[1], (VEHICLE_LOOKS_SLOT_LIVERY, 0xBBBB));
+
+        // Parked vehicle: accepts looks, never populates legacy manual-only paint.
+        let mut parked = NetObject {
+            id: 12,
+            owner: 2,
+            kind: ObjectKind::Vehicle,
+            model: 77,
+            pos: [0.0; 3],
+            heading: 0.0,
+            tag: PARKED_TAG | 1,
+            parked_source: Some((2, 1)),
+            street: None,
+            paint_epoch: None,
+            paint: None,
+            owner_epoch: 0,
+            looks: None,
+        };
+        let v1 = VehicleLooks {
+            version: 1,
+            model: 77,
+            kit: 0x10,
+            preset: 0x20,
+            parts: vec![
+                (VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, 1),
+                (VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, 2),
+                (VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, 3),
+                (VEHICLE_LOOKS_SLOT_PAINT_TRIM, 4),
+            ],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        assert_eq!(parked.cache_looks(1, v1.clone()), LooksCacheResult::Rejected);
+        assert_eq!(parked.cache_looks(2, VehicleLooks { model: 78, ..v1.clone() }), LooksCacheResult::Rejected);
+        assert_eq!(parked.cache_looks(2, VehicleLooks { version: 0, ..v1.clone() }), LooksCacheResult::Rejected);
+        assert_eq!(parked.cache_looks(2, v1.clone()), LooksCacheResult::Updated);
+        assert_eq!(parked.paint, None);
+        assert_eq!(parked.cache_looks(2, v1.clone()), LooksCacheResult::Unchanged);
+        // Same version with different payload is rejected; higher version updates.
+        let mut bad_same_ver = v1.clone();
+        bad_same_ver.preset = 0x21;
+        assert_eq!(parked.cache_looks(2, bad_same_ver), LooksCacheResult::Rejected);
+        let mut v2 = v1.clone();
+        v2.version = 2;
+        v2.preset = 0x21;
+        assert_eq!(parked.cache_looks(2, v2.clone()), LooksCacheResult::Updated);
+
+        // Handoff preserves looks and requires monotonic version from the new owner.
+        parked.assign_owner(3);
+        assert_eq!(parked.looks, Some(v2.canonicalized()));
+        assert_eq!(parked.cache_looks(2, VehicleLooks { version: 3, ..v2.clone() }), LooksCacheResult::Rejected);
+        assert_eq!(parked.cache_looks(3, VehicleLooks { version: 2, preset: 0x22, ..v2.clone() }), LooksCacheResult::Rejected);
+        assert_eq!(parked.cache_looks(3, VehicleLooks { version: 3, preset: 0x22, ..v2 }), LooksCacheResult::Updated);
+
+        // Moving traffic driver Ped carries its vehicle's model in `looks.model`.
+        let mut npc = NetObject {
+            id: 20,
+            owner: 4,
+            kind: ObjectKind::Ped,
+            model: 0x1111,
+            pos: [0.0; 3],
+            heading: 0.0,
+            tag: 9,
+            parked_source: None,
+            street: None,
+            paint_epoch: None,
+            paint: None,
+            owner_epoch: 0,
+            looks: None,
+        };
+        let cop_car_looks = VehicleLooks {
+            version: 1,
+            model: 0x9999,
+            kit: 0x55,
+            preset: 0x66,
+            parts: vec![(VEHICLE_LOOKS_SLOT_LIVERY, 0x77)],
+            parts_complete: true,
+            extras_mask: None,
+            dirt_level: None,
+        };
+        assert_eq!(npc.cache_looks(4, cop_car_looks.clone()), LooksCacheResult::Updated);
+        assert_eq!(npc.looks, Some(cop_car_looks.canonicalized()));
     }
 }
 #[cfg(test)]

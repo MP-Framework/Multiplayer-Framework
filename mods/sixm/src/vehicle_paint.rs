@@ -17,7 +17,7 @@ fn slot_label(value: Option<u32>) -> String {
 
 /// Read-only catalog check. This resolves a fitted item to its catalog RGB;
 /// it is not a rendered colour read or proof that the item fits a replica.
-fn catalog_rgb(m: &Mod, id: u32) -> Option<[u8; 3]> {
+pub(super) fn catalog_rgb(m: &Mod, id: u32) -> Option<[u8; 3]> {
     let (mut r, mut g, mut b) = (u32::MAX, u32::MAX, u32::MAX);
     let reply = m.call(CATALOG_PAINT, &Args::new().uint(id)
         .ptr(&mut r).ptr(&mut g).ptr(&mut b))?;

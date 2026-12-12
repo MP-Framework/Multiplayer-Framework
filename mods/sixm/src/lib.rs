@@ -34,6 +34,7 @@ mod native_guards;
 mod native_task_order;
 mod damage;
 mod paint_factory;
+mod vehicle_looks;
 mod vehicle_paint;
 mod directory;
 mod carinput;

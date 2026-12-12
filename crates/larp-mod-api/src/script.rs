@@ -7320,6 +7320,40 @@ pub mod vehicle {
     pub fn clear_vehicle_exclusive_drivers(m: &Mod, vehicle: Guid) -> Option<()> {
         m.call(crate::natives::vehicle::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS, &Args::new().guid(vehicle)).map(|_| ())
     }
+    /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn apply_vehicle_preset_by_hash(m: &Mod, vehicle: Guid, preset: u32) -> Option<()> {
+        m.call(crate::natives::vehicle::_APPLY_VEHICLE_PRESET_BY_HASH, &Args::new().guid(vehicle).uint(preset)).map(|_| ())
+    }
+    /// `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)`
+    pub fn add_mod_item_to_vehicle(m: &Mod, vehicle: Guid, item: u32) -> Option<()> {
+        m.call(crate::natives::vehicle::_ADD_MOD_ITEM_TO_VEHICLE, &Args::new().guid(vehicle).uint(item)).map(|_| ())
+    }
+    /// `void _REMOVE_MOD_ITEM_FROM_VEHICLE(Vehicle vehicle, uint32_t item)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn remove_mod_item_from_vehicle(m: &Mod, vehicle: Guid, item: u32) -> Option<()> {
+        m.call(crate::natives::vehicle::_REMOVE_MOD_ITEM_FROM_VEHICLE, &Args::new().guid(vehicle).uint(item)).map(|_| ())
+    }
+    /// `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn is_vehicle_siren_on(m: &Mod, vehicle: Guid) -> Option<bool> {
+        m.call(crate::natives::vehicle::IS_VEHICLE_SIREN_ON, &Args::new().guid(vehicle)).map(|r| r.bool())
+    }
+    /// `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_vehicle_siren(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::SET_VEHICLE_SIREN, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
+    }
+    /// `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_emergency_vehicle_siren_state(m: &Mod, vehicle: Guid, state: i32, p2: i32, p3: i32) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_EMERGENCY_VEHICLE_SIREN_STATE, &Args::new().guid(vehicle).int(state).int(p2).int(p3)).map(|_| ())
+    }
 }
 
 /// The `VOLUME` namespace.

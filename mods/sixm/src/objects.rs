@@ -104,6 +104,8 @@ struct Local {
     blocked_until: Option<Instant>,
     next_paint_read: Instant,
     paint_playback: crate::vehicle_paint::Playback,
+    looks_sender: crate::vehicle_looks::LocalVehicleLooksTracker,
+    looks_receiver: crate::vehicle_looks::RemoteVehicleLooksState,
 }
 
 struct Objects {
@@ -273,6 +275,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     if !world::screen_faded_in(m) {
         return;
     }
+    crate::vehicle_looks::begin_frame();
     let began = Instant::now();
     let laps = std::cell::RefCell::new(Vec::new());
     let mut phases = [Duration::ZERO; 3];
@@ -376,7 +379,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             let slot = promoted.unwrap_or_else(||own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model }));
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), steered: None, copied: Default::default(),
-                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default() }
+                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
+                looks_sender: Default::default(), looks_receiver: Default::default() }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
@@ -384,6 +388,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             l.owner = net.owner;
             l.copied = Default::default();
+            if net.owner != me {
+                l.looks_sender.on_leave_driver_seat();
+            }
         }
         // Where it is: the owner's latest state, else where the server last had it.
         let state = view.object_states.get(id).map(|(s, _)| *s);
@@ -450,7 +457,24 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // Capture on initial ownership only for now. Do not overwrite the
             // retained owner appearance with a newly generated local copy.
             let now = Instant::now();
-            if let Some(epoch) = net.paint_epoch
+            let active_driver = player.is_some_and(|p| {
+                world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)
+            });
+            // Work our copy's remote fit still owed (a siren muted by a lightbar
+            // it sent) goes with the car into the handover.
+            l.looks_sender.carry_owed(l.looks_receiver.take_owed());
+            if view.vehicle_looks {
+                crate::vehicle_looks::drive_local(
+                    m,
+                    client,
+                    &mut l.looks_sender,
+                    *id,
+                    veh,
+                    net.model,
+                    net.looks.as_ref(),
+                    active_driver,
+                );
+            } else if let Some(epoch) = net.paint_epoch
                 && net.paint.is_none() && l.bound && now >= l.next_paint_read
             {
                 l.next_paint_read = now + Duration::from_secs(3);
@@ -492,7 +516,19 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 l.last_sent = Some(Instant::now());
             }
         } else {
-            if manual(net) && let Some(paint) = net.paint {
+            if let Some(looks) = net.looks.as_ref() {
+                let priority = manual(net) || net.street.is_some();
+                let _ = crate::vehicle_looks::drive_remote(
+                    m,
+                    &mut l.looks_receiver,
+                    *id,
+                    net.owner,
+                    veh,
+                    net.model,
+                    looks,
+                    priority,
+                );
+            } else if manual(net) && let Some(paint) = net.paint {
                 l.paint_playback.apply(m, veh, net.model, paint);
             }
             if let Some(s) = &state {
@@ -612,7 +648,7 @@ mod spawn_tests {
     #[test]
     fn manual_vehicles_run_before_parked_traffic() {
         let entry = |id, kind, tag| NetObject { id, kind, tag, owner: 1, model: 123,
-            pos: [0.0; 3], heading: 0.0, parked_source:None,street:None, paint_epoch: None, paint: None, owner_epoch: 0 };
+            pos: [0.0; 3], heading: 0.0, parked_source:None,street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
         let objects = BTreeMap::from([
             (1, entry(1, ObjectKind::Vehicle, PARKED_TAG | 1)),
             (2, entry(2, ObjectKind::Ped, 0)),

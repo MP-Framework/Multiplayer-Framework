@@ -1283,7 +1283,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0 };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
             h.objects.insert(oid, object.clone());
             bump(&mut h.object_window.spawn_ok, kind);
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
@@ -1312,7 +1312,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0 };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
             h.objects.insert(oid, object.clone());
             if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
@@ -1499,7 +1499,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     }
     let me = PlayerInfo { id, name, key };
     log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
-    if let Err(e) = write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources,street_session }).await {
+    if let Err(e) = write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources, street_session, vehicle_looks: Some(true) }).await {
         depart(&shared, &me, conn.stable_id(), &log);
         return Err(e);
     }
@@ -1532,6 +1532,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let big_waiting = Arc::new(());
     let mut street_limit=Allowance::new(Some(Limit{burst:4.,every:Duration::from_millis(350)}));
     let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
+    let mut vehicle_looks = Allowance::new(Some(Limit { burst: 24.0, every: Duration::from_millis(150) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     // When their game last moved, and when anything last came: the network side
     // of a client runs on when its game hangs.
@@ -1668,7 +1669,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         let oid=h.next_object;
                         h.next_object+=1;
                         let object=NetObject{id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
-                            parked_source:None,street:Some(receipt),paint_epoch:None,paint:None,owner_epoch:0};
+                            parked_source:None,street:Some(receipt),paint_epoch:None,paint:None,owner_epoch:0,looks:None};
                         h.objects.insert(oid,object.clone());
                         // Nothing is visible to observers until the original handle has produced a real baseline.
                         let _=origin.send(ServerMsg::Object{object});
@@ -1683,6 +1684,22 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         if !o.cache_paint(id, epoch, model, paint) { continue; }
                         let update = ServerMsg::Object { object: o.clone() };
                         h.tell_zone(zone, 0, &update);
+                    }
+                    ClientMsg::VehicleLooks { object, looks } => {
+                        if !vehicle_looks.take() { continue; }
+                        let mut h = hub(&shared);
+                        let Some(me) = h.peers.get(&id) else { continue };
+                        if me.conn.stable_id() != conn.stable_id() { continue; }
+                        let zone = me.zone;
+                        let visible = h.objects.get(&object).is_some_and(|o| o.street.is_none() || h.object_relays.contains_key(&object));
+                        let Some(o) = h.objects.get_mut(&object) else { continue };
+                        if o.cache_looks(id, looks) != crate::proto::LooksCacheResult::Updated { continue; }
+                        let update = ServerMsg::Object { object: o.clone() };
+                        if visible {
+                            h.tell_zone(zone, 0, &update);
+                        } else if let Some(origin) = h.peers.get(&id) {
+                            let _ = origin.tx.send(update);
+                        }
                     }
                     ClientMsg::Died { killer, weapon } => {
                         let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));

@@ -172,7 +172,6 @@
 | BB479BFA6AEB504A |  | slots `i` -> `-` |  | title+0x4a8ce40 |
 | 5A75DDC1186C4668 |  | slots `v f` -> `-` |  | title+0x4a8ce90 |
 | 0DFE70EE03F21411 |  | slots `i` -> `-` |  | title+0x4a8cef0 |
-| BAF45734DD937C4E |  | slots `v i` -> `-` |  | title+0x4a8cf40 |
 | B556764C21EF8306 |  | slots `v` -> `-` |  | title+0x4a8cfa0 |
 | A8BD90BA1AD47A73 |  | slots `v` -> `-` |  | title+0x4a8d000 |
 | 8FED2AE3D1F94C3E |  | slots `i` -> `-` |  | title+0x4a8d060 |

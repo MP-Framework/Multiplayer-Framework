@@ -121,6 +121,7 @@ struct Mine {
     dead_since: Option<Instant>,
     /// Keep the GUID claimed until the server removes or transfers this ID.
     remove_requested: Option<Instant>,
+    looks_sender: crate::vehicle_looks::LocalVehicleLooksTracker,
 }
 
 impl Mine {
@@ -562,7 +563,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if actual==0 {continue}
             if actual!=object.model { client.remove_object(*id); continue; }
             with(|s|s.pending.remove(tag));
-            with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None }));
+            with(|s| s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None, looks_sender: Default::default() }));
             continue;
         }
         // Handed to us (its owner left): our clone is the real one now.
@@ -577,7 +578,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     }
                 }
                 with(|s| {
-                    s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None });
+                    s.mine.insert(*id, Mine { driving: false, guid, last_sent: None, dead_since: None, remove_requested: None, looks_sender: Default::default() });
                     s.taken += 1;
                 });
                 m.log(&format!("npcs: object {id} handed to us; its clone runs on its own now"));
@@ -635,6 +636,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             None => SEND_EVERY,
         };
         with(|s| s.mine.get_mut(&id).map(|x| x.driving = car.is_some()));
+        if view.vehicle_looks
+            && let Some(car) = car
+            && let Some(car_model) = world::model_of(m, car)
+            && let Some(mut sender) = with(|s| s.mine.get_mut(&id).map(|x| std::mem::take(&mut x.looks_sender)))
+        {
+            let baseline = view.objects.get(&id).and_then(|o| o.looks.as_ref());
+            crate::vehicle_looks::drive_local(m, client, &mut sender, id, car, car_model, baseline, false);
+            with(|s| s.mine.get_mut(&id).map(|x| x.looks_sender = sender));
+        }
         if last_sent.is_none_or(|t| t.elapsed() >= every) {
             let seq = with(|s| {
                 s.seq = s.seq.wrapping_add(1);
@@ -878,6 +888,7 @@ mod tests {
         let mut npcs = Npcs::default();
         npcs.mine.insert(7, Mine {
             driving: false, guid, last_sent: None, dead_since: None, remove_requested: None,
+            looks_sender: Default::default(),
         });
         assert!(npcs.mine.get_mut(&7).unwrap().ask_remove(now));
         assert!(!npcs.mine.get_mut(&7).unwrap().ask_remove(now + Duration::from_secs(1)));

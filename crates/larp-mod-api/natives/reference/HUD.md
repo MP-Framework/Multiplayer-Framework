@@ -87,7 +87,6 @@
 | 8800EF23D36DDD49 |  | slots `-` -> `-` | stub | title+0x4a7e270 |
 | 097595D7B800F25D |  | slots `v f` -> `-` |  | title+0x4a7e2b0 |
 | 0DFE90FD03F21411 |  | slots `i ? ? ? ? v` -> `q` |  | title+0x4a7e310 |
-| F8D9720AB9633C40 |  | slots `v i` -> `-` |  | title+0x4a7e390 |
 | E37599FCCF24AC1C |  | slots `-` -> `-` | stub | title+0x4a7e3f0 |
 | E620810A20AB3B7E |  | slots `v` -> `-` |  | title+0x4a7e430 |
 | B32331A3C746CB20 |  | slots `v v` -> `-` |  | title+0x4a7e490 |

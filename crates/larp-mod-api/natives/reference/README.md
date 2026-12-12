@@ -26,7 +26,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [FIRE](FIRE.md) | 38 | 16 | 0 | 0 |
 | [FLOCK](FLOCK.md) | 7 | 4 | 0 | 0 |
 | [GRAPHICS](GRAPHICS.md) | 371 | 73 | 6 | 1 |
-| [HUD](HUD.md) | 89 | 41 | 0 | 2 |
+| [HUD](HUD.md) | 88 | 41 | 0 | 2 |
 | [IK](IK.md) | 4 | 4 | 0 | 0 |
 | [INTERIOR](INTERIOR.md) | 77 | 20 | 0 | 0 |
 | [INVENTORY](INVENTORY.md) | 74 | 21 | 5 | 0 |
@@ -55,7 +55,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [UIEVENTS](UIEVENTS.md) | 19 | 3 | 0 | 0 |
 | [UILOG](UILOG.md) | 6 | 2 | 0 | 0 |
 | [UNLOCK](UNLOCK.md) | 6 | 4 | 0 | 0 |
-| [VEHICLE](VEHICLE.md) | 619 | 145 | 18 | 4 |
-| [VOLUME](VOLUME.md) | 99 | 19 | 0 | 1 |
+| [VEHICLE](VEHICLE.md) | 622 | 151 | 24 | 4 |
+| [VOLUME](VOLUME.md) | 98 | 19 | 0 | 1 |
 | [WATER](WATER.md) | 10 | 3 | 0 | 0 |
-| [WEAPON](WEAPON.md) | 216 | 64 | 6 | 0 |
+| [WEAPON](WEAPON.md) | 215 | 64 | 6 | 0 |

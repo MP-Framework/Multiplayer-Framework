@@ -4141,6 +4141,50 @@ pub mod vehicle {
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const CLEAR_VEHICLE_EXCLUSIVE_DRIVERS: u64 = 0xd7d7c7a6864e6652;
+    /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
+    ///
+    /// title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit preset
+    /// hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the preset
+    /// lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known yet, so
+    /// remote looks never drive it.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _APPLY_VEHICLE_PRESET_BY_HASH: u64 = 0x6641a3e95c5a9bcf;
+    /// `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)`
+    ///
+    /// title+0x4A7E390 -> worker +0x4ABE000. Reads a vehicle guid and a fitted item key and queues the item
+    /// on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of
+    /// the fitted items shows whether it took. Live 1.0.2.1 (docs/vehicle-paint-sync.md): one paint item on
+    /// a stopped, empty car with a matching kit read back changed. sixm checks each item's slot in the
+    /// local catalog first and writes only to stopped, empty cars.
+    pub const _ADD_MOD_ITEM_TO_VEHICLE: u64 = 0xf8d9720ab9633c40;
+    /// `void _REMOVE_MOD_ITEM_FROM_VEHICLE(Vehicle vehicle, uint32_t item)`
+    ///
+    /// title+0x4A8CF40 -> worker +0x4AA5360 (IDA on 1.0.2.1). Reads a vehicle guid and a fitted item key
+    /// and takes the item off the mod component. Returns nothing. sixm does not call it yet.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _REMOVE_MOD_ITEM_FROM_VEHICLE: u64 = 0xbaf45734dd937c4e;
+    /// `bool IS_VEHICLE_SIREN_ON(Vehicle vehicle)`
+    ///
+    /// title+0x4A8A7E0 -> worker +0x4AA6E70 (IDA on 1.0.2.1). True while the vehicle's siren is on.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const IS_VEHICLE_SIREN_ON: u64 = 0x2bd8340a7e0612f6;
+    /// `void SET_VEHICLE_SIREN(Vehicle vehicle, bool toggle)`
+    ///
+    /// title+0x4A94660 -> worker +0x4A9C510 (IDA on 1.0.2.1). Turns the vehicle's siren on or off.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const SET_VEHICLE_SIREN: u64 = 0xbf8db1700ae93dc1;
+    /// `void _SET_EMERGENCY_VEHICLE_SIREN_STATE(Vehicle vehicle, int state, int p2, int p3)`
+    ///
+    /// title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light and siren pattern,
+    /// state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the
+    /// state was set can reset it.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_EMERGENCY_VEHICLE_SIREN_STATE: u64 = 0x23e82748bcee97b8;
 }
 
 /// The `VOLUME` namespace.
@@ -5011,6 +5055,7 @@ pub use vehicle::IS_VEHICLE_MODEL;
 pub use path::IS_VEHICLE_NODE_ID_VALID;
 pub use vehicle::IS_VEHICLE_ON_ALL_WHEELS;
 pub use vehicle::IS_VEHICLE_SEAT_FREE;
+pub use vehicle::IS_VEHICLE_SIREN_ON;
 pub use vehicle::IS_VEHICLE_STOPPED;
 pub use vehicle::IS_VEHICLE_STUCK_TIMER_UP;
 pub use vehicle::IS_VEHICLE_WINDOW_INTACT;
@@ -5433,6 +5478,7 @@ pub use vehicle::SET_VEHICLE_ON_GROUND_PROPERLY;
 pub use vehicle::SET_VEHICLE_PETROL_TANK_HEALTH;
 pub use vehicle::SET_VEHICLE_PROVIDES_COVER;
 pub use vehicle::SET_VEHICLE_SHOOT_AT_TARGET;
+pub use vehicle::SET_VEHICLE_SIREN;
 pub use vehicle::SET_VEHICLE_STAYS_FROZEN_WHEN_CLEANED_UP;
 pub use vehicle::SET_VEHICLE_STEER_BIAS;
 pub use vehicle::SET_VEHICLE_STOP_INSTANTLY_WHEN_PLAYER_INACTIVE;
@@ -5663,6 +5709,7 @@ pub use graphics::_ADD_ENTITY_TO_ENTITY_MASK_WITH_INTENSITY;
 pub use entity::_ADD_ENTITY_TRACKING_TRAILS;
 pub use task::_ADD_FLEE_TARGET_COORDS;
 pub use event::_ADD_MODEL_TO_EVENT_MONITOR;
+pub use vehicle::_ADD_MOD_ITEM_TO_VEHICLE;
 pub use path::_ADD_NAVMESH_BLOCKING_VOLUME;
 pub use ped::_ADD_PED_STAY_OUT_VOLUME;
 pub use propset::_ADD_PROP_SET_FOR_VEHICLE;
@@ -5677,6 +5724,7 @@ pub use graphics::_ANIMPOSTFX_SET_POTENCY;
 pub use graphics::_ANIMPOSTFX_SET_STRENGTH;
 pub use graphics::_ANIMPOSTFX_STOP_STACKHASH_POSTFX;
 pub use graphics::_ANIMPOSTFX_STOP_TAG;
+pub use vehicle::_APPLY_VEHICLE_PRESET_BY_HASH;
 pub use ped::_ARE_ALL_AMBIENT_PED_RESERVATIONS_READY;
 pub use law::_ARE_ANY_LAW_PEDS_INVESTIGATING;
 pub use law::_ARE_LAW_PEDS_ENABLED_FOR_TRAIN;
@@ -6032,6 +6080,7 @@ pub use weapon::_REMOVE_ALL_PED_AMMO;
 pub use population::_REMOVE_AMBIENT_AVOIDANCE_RESTRICTION;
 pub use ped::_REMOVE_CLOTHING_ITEM_FROM_PED;
 pub use graphics::_REMOVE_ENTITY_FROM_ENTITY_MASK;
+pub use vehicle::_REMOVE_MOD_ITEM_FROM_VEHICLE;
 pub use ped::_REMOVE_MOTION_TYPE_ASSET;
 pub use path::_REMOVE_NAVMESH_BLOCKING_VOLUME;
 pub use ped::_REMOVE_PED_BLACKBOARD_BOOL;
@@ -6074,6 +6123,7 @@ pub use entity::_SET_CARRIABLE_PICKUP_LIGHT;
 pub use ped::_SET_CURRENT_DEFENSE_AGAINST_PLAYERS_MODIFIER;
 pub use law::_SET_CUSTOM_LAW_DISPATCH_RESPONSE;
 pub use player::_SET_DISABLE_PLAYER_WANTED_LEVEL;
+pub use vehicle::_SET_EMERGENCY_VEHICLE_SIREN_STATE;
 pub use entity::_SET_ENTITY_ANGULAR_VELOCITY;
 pub use entity::_SET_ENTITY_CARRYING_FLAG;
 pub use entity::_SET_ENTITY_COORDS_AND_HEADING;
@@ -8011,6 +8061,12 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "SET_HELI_BLADES_SPEED", 0xa8495f4e84092cc4),
     ("VEHICLE", "_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", 0x5500241fdeffe663),
     ("VEHICLE", "CLEAR_VEHICLE_EXCLUSIVE_DRIVERS", 0xd7d7c7a6864e6652),
+    ("VEHICLE", "_APPLY_VEHICLE_PRESET_BY_HASH", 0x6641a3e95c5a9bcf),
+    ("VEHICLE", "_ADD_MOD_ITEM_TO_VEHICLE", 0xf8d9720ab9633c40),
+    ("VEHICLE", "_REMOVE_MOD_ITEM_FROM_VEHICLE", 0xbaf45734dd937c4e),
+    ("VEHICLE", "IS_VEHICLE_SIREN_ON", 0x2bd8340a7e0612f6),
+    ("VEHICLE", "SET_VEHICLE_SIREN", 0xbf8db1700ae93dc1),
+    ("VEHICLE", "_SET_EMERGENCY_VEHICLE_SIREN_STATE", 0x23e82748bcee97b8),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

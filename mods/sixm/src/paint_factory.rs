@@ -1,7 +1,8 @@
-//! Read-only exact-build diagnostic: the factory paint variation *selector*, not RGB.
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), crates/gottwoapples-game/src/vehicle.rs and vehicle/read.rs, by TideOPL, GPL-3.0-or-later.
+//! Read-only exact-build diagnostic and vehicle mod-component reader (Xbox 1.0.2.1).
 //! Only call on the game/script thread for a locally obtained vehicle GUID, never
 //! from the renderer or while already holding the script-native lock.
-//! Do not use this byte alone to overwrite any replica's appearance.
+//! Do not use the factory selector byte alone to overwrite any replica's appearance.
 
 use larp_mod_api::Guid;
 
@@ -182,4 +183,236 @@ pub(super) fn writer_supported() -> bool {
             == Some([0xe8, 0x19, 0xa1, 0x3a, 0, 0x48, 0x89, 0xc1])
         && base.checked_add(0x04a7_e3ba).and_then(bytes::<8>)
             == Some([0x8b, 0x50, 0x10, 0xc5, 0xf8, 0x29, 0x01, 0xe8])
+}
+
+/// Verified 1.0.2.1 entity and `CVehicleModComp` (ECS column `0x1E`) offsets.
+/// Confidence: high — verified statically against `game_scarlett_master.exe`
+/// (PE timestamp `0x6af7_83d4`, `SizeOfImage 0x0b06_d000`) via `0x04e6_8150`
+/// (`get_veh_mod_comp`), `0x0124_4dc0` (`get_veh_mod_by_cat`), `0x04ab_04a0`
+/// (`_GET_MOD_ITEMS_ON_VEHICLE`), and `0x0381_5be0` (preset apply).
+const OFF_ENTITY_MODEL_INFO: usize = 0x20;
+const OFF_ENTITY_DRAW_HANDLER: usize = 0x28;
+const OFF_ENTITY_TYPE: usize = 0x30;
+const OFF_ENTITY_ID: usize = 0x9c;
+const OFF_VEH_CLASS_BYTE: usize = 0xfa;
+const OFF_MODEL_INFO_VEH_TYPE: usize = 0x1dc;
+const OFF_MOD_COMP_KIT: usize = 0x2e0;
+const OFF_MOD_COMP_PRESET: usize = 0x2e4;
+const OFF_MOD_COMP_COUNT: usize = 0x304;
+const OFF_MOD_COMP_ARR: usize = 0x308;
+const MOD_COMP_MIN_SIZE: usize = 0x310;
+const OFF_MOD_ITEM_DEF: usize = 0x10;
+const OFF_MOD_ITEM_HASH: usize = 0x20;
+const OFF_MOD_DEF_SLOT: usize = 0x0c;
+const MAX_RAW_MOD_ITEMS: usize = 256;
+
+/// Pure classification gate matching `CVehicleModelInfo + 0x1DC` (`Car = 0`,
+/// `Quad = 2`, `Motorcycle = 7`) and `CVehicle + 0xFA` (`<= 6` road/bike).
+/// Aircraft, boats, trains, bicycles, and unknown classes return `false` so
+/// road-only mod components are never touched on non-road vehicles.
+pub(super) const fn is_road_or_bike_raw(veh_type: Option<u8>, class_byte: Option<u8>) -> bool {
+    matches!(veh_type, Some(0 | 2 | 7)) && matches!(class_byte, Some(c) if c <= 6)
+}
+
+/// Read-only snapshot of a live vehicle's readiness and `CVehicleModComp` state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ModCompSnapshot {
+    pub road_or_bike: bool,
+    pub has_draw_handler: bool,
+    pub comp: usize,
+    pub kit: u32,
+    pub preset: u32,
+    pub parts: Vec<(u32, u32)>,
+    pub parts_complete: bool,
+}
+
+/// Whether this running image matches the verified 1.0.2.1 `CVehicleModComp`
+/// reader and item-slot metadata layout (`0x04e6_8150` + `0x0124_4e09`).
+pub(super) fn looks_supported() -> bool {
+    let Some(base) = crate::pool::title() else { return false };
+    supported(base)
+        && base.checked_add(0x0124_4e09).and_then(bytes::<8>)
+            == Some([0x49, 0x8b, 0x45, 0x10, 0x8b, 0x48, 0x0c, 0xe8])
+}
+
+struct RawModRead {
+    road_or_bike: bool,
+    has_draw_handler: bool,
+    comp: usize,
+    kit: u32,
+    preset: u32,
+    count: usize,
+}
+
+fn read_mod_comp_at(
+    base: usize,
+    entity: usize,
+    out_parts: &mut [(u32, u32); MAX_RAW_MOD_ITEMS],
+) -> Option<RawModRead> {
+    if bytes::<1>(entity.checked_add(OFF_ENTITY_TYPE)?)? != [2] {
+        return None;
+    }
+    let class_byte = bytes::<1>(entity.checked_add(OFF_VEH_CLASS_BYTE)?)?[0];
+    let veh_type = ptr(entity.checked_add(OFF_ENTITY_MODEL_INFO)?)
+        .and_then(|mi| mi.checked_add(OFF_MODEL_INFO_VEH_TYPE))
+        .and_then(bytes::<1>)
+        .map(|b| b[0]);
+    let has_draw_handler = ptr(entity.checked_add(OFF_ENTITY_DRAW_HANDLER)?).is_some();
+    let road_or_bike = is_road_or_bike_raw(veh_type, Some(class_byte));
+    if !road_or_bike {
+        return Some(RawModRead {
+            road_or_bike: false,
+            has_draw_handler,
+            comp: 0,
+            kit: 0,
+            preset: 0,
+            count: 0,
+        });
+    }
+
+    let id = u32::from_le_bytes(bytes(entity.checked_add(OFF_ENTITY_ID)?)?);
+    let stride = u32::from_le_bytes(bytes(base.checked_add(0x0abb_dfe4)?)?);
+    let map = ptr(base.checked_add(0x0abb_dff0)?)?;
+    let Some(slot) = index_in_map(id, stride).and_then(|s| s.checked_mul(2)) else {
+        return Some(RawModRead {
+            road_or_bike: true,
+            has_draw_handler,
+            comp: 0,
+            kit: 0,
+            preset: 0,
+            count: 0,
+        });
+    };
+    let idx = u16::from_le_bytes(bytes(map.checked_add(slot)?)?);
+    if idx == u16::MAX {
+        return Some(RawModRead {
+            road_or_bike: true,
+            has_draw_handler,
+            comp: 0,
+            kit: 0,
+            preset: 0,
+            count: 0,
+        });
+    }
+    let desc = ptr(base.checked_add(0x0abb_e000)?)?;
+    let array = ptr(desc.checked_add(0x1e0)?)?;
+    let size = usize::from_le_bytes(bytes(desc.checked_add(0x1e8)?)?);
+    if size < MOD_COMP_MIN_SIZE {
+        return Some(RawModRead {
+            road_or_bike: true,
+            has_draw_handler,
+            comp: 0,
+            kit: 0,
+            preset: 0,
+            count: 0,
+        });
+    }
+    let comp = array.checked_add((idx as usize).checked_mul(size)?)?;
+    let kit = u32::from_le_bytes(bytes(comp.checked_add(OFF_MOD_COMP_KIT)?)?);
+    let preset = u32::from_le_bytes(bytes(comp.checked_add(OFF_MOD_COMP_PRESET)?)?);
+    let raw_count = u32::from_le_bytes(bytes(comp.checked_add(OFF_MOD_COMP_COUNT)?)?) as usize;
+    if raw_count > MAX_RAW_MOD_ITEMS {
+        return None;
+    }
+    let mut written = 0usize;
+    if raw_count > 0 {
+        let arr = ptr(comp.checked_add(OFF_MOD_COMP_ARR)?)?;
+        for i in 0..raw_count {
+            let Some(item) = arr.checked_add(i * 8).and_then(ptr) else {
+                continue;
+            };
+            let Some(hash) = item
+                .checked_add(OFF_MOD_ITEM_HASH)
+                .and_then(bytes::<4>)
+                .map(u32::from_le_bytes)
+                .filter(|&h| h != 0)
+            else {
+                continue;
+            };
+            let slot_hash = item
+                .checked_add(OFF_MOD_ITEM_DEF)
+                .and_then(ptr)
+                .and_then(|def| def.checked_add(OFF_MOD_DEF_SLOT))
+                .and_then(bytes::<4>)
+                .map(u32::from_le_bytes)
+                .unwrap_or(0);
+            out_parts[written] = (slot_hash, hash);
+            written += 1;
+        }
+    }
+    Some(RawModRead {
+        road_or_bike: true,
+        has_draw_handler,
+        comp,
+        kit,
+        preset,
+        count: written,
+    })
+}
+
+/// Reads readiness flags and `CVehicleModComp` (kit, preset, fitted `(slot, item)`
+/// parts) for `car` without allocating under the title's native lock.
+pub(super) fn inspect_mod_comp(car: Guid) -> Option<ModCompSnapshot> {
+    if car.low == 0 {
+        return None;
+    }
+    let base = crate::pool::title()?;
+    if !looks_supported() {
+        return None;
+    }
+    let words = GuidWords([car.low, car.high]);
+    let mut stack_parts = [(0u32, 0u32); MAX_RAW_MOD_ITEMS];
+    // Same native lock and Guid-by-reference resolver as `appearance`.
+    // Zero heap allocation, logging, or callbacks under lock.
+    let raw = unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
+        let resolve: extern "system" fn(*const GuidWords) -> usize =
+            std::mem::transmute(base.checked_add(RESOLVE)?);
+        let token = base.checked_add(NATIVE_LOCK)?;
+        lock(token);
+        let entity = resolve(&words);
+        let result = if entity < 0x10000 {
+            None
+        } else {
+            read_mod_comp_at(base, entity, &mut stack_parts)
+        };
+        unlock(token);
+        result
+    }?;
+    let (parts, parts_complete) =
+        larp_net::order_vehicle_looks_parts(stack_parts[..raw.count].iter().copied());
+    Some(ModCompSnapshot {
+        road_or_bike: raw.road_or_bike,
+        has_draw_handler: raw.has_draw_handler,
+        comp: raw.comp,
+        kit: raw.kit,
+        preset: raw.preset,
+        parts,
+        parts_complete,
+    })
+}
+
+#[cfg(test)]
+mod looks_class_tests {
+    use super::is_road_or_bike_raw;
+
+    #[test]
+    fn road_and_bike_gate_rejects_aircraft_boats_and_unknown_classes() {
+        for vt in [0u8, 2, 7] {
+            for cls in 0..=6u8 {
+                assert!(is_road_or_bike_raw(Some(vt), Some(cls)), "vt={vt} cls={cls}");
+            }
+            assert!(!is_road_or_bike_raw(Some(vt), Some(7)));
+            assert!(!is_road_or_bike_raw(Some(vt), None));
+        }
+        // Planes, helis, blimps, boats, bicycles, trains, unknown.
+        for vt in [1u8, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 99] {
+            assert!(!is_road_or_bike_raw(Some(vt), Some(0)));
+            assert!(!is_road_or_bike_raw(Some(vt), Some(15)));
+            assert!(!is_road_or_bike_raw(Some(vt), None));
+        }
+        assert!(!is_road_or_bike_raw(None, Some(0)));
+        assert!(!is_road_or_bike_raw(None, None));
+    }
 }
