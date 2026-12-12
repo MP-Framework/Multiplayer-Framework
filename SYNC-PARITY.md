@@ -57,7 +57,7 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 | 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | merged into sync-parity, needs in-game test |
 | 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, owner branch of `objects.rs`; shared: one gate in `puppets.rs` (vehicle part); test in `crates/larp-net/src/lib.rs` | `mp/src/sync/players/`, `vehicles/` | TideOPL (`sync/boarding`) | PR into sync-parity, needs in-game test |
 | 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` (one line in `steer_on_foot`) | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
-| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
+| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`, `sync/traffic`) | `sync/world` merged into sync-parity; `sync/traffic` (put-back copies drive on) in review, needs in-game test |
 | 6 | Player models and outfits: right model, bones and clothes every time; remote cars always appear | `outfit.rs`, `pose.rs`, held cars in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | merged into sync-parity, needs in-game test |
 
 | 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs`, `event_allowances.rs`; flight sender in `mods/sixm/src/net.rs` | - | TideOPL (`sync/ratelimit`) | merged into sync-parity, needs in-game test |
@@ -84,6 +84,22 @@ per state, the number of snaps, and for NPCs and traffic the counts of
   snap that did not hold (was up to 22 a second). A stalled traffic copy
   more than 12 m behind its moving owner is put back on the owner's road
   (none were before past 28 m or 18 m/s). No wire change.
+- 2026-12-12 `sync/traffic` (workstream 5): in session 2026-12-12-2218 a
+  stalled traffic copy put back on its owner's road stood where it was put
+  and was put back again every 3 s, further behind each time (car 195057:
+  15.3, 23.2, 35.6, 48.1 m; `stalled_ms` 2944-2977, the cooldown). A road
+  copy that stands sleeps: velocity writes and `ACTIVATE_PHYSICS` read back
+  0 and only `SET_VEHICLE_FORWARD_SPEED` sets it going (#28). Player copies
+  get that push every 0.5 s; traffic copies were left to `traffic_push`,
+  which never pushed (`kick=0` on all 15 `traffic_stall` lines of the 20:34
+  and 22:18 sessions), and the put-back's own push went out in the frame the
+  car was moved. Now a traffic copy is pushed along its nose at its owner's
+  speed on the ticks after a put-back (every 0.1 s for 1.5 s while under
+  1 m/s), and when asleep behind a moving owner (every 0.5 s), never into
+  someone on foot or a car in its lane (`ev=traffic_wake`, `refused=`).
+  `traffic_stall` now says which check refused its kick (`refused=`), and
+  NPC copies' recover lines carry their owner's round trip (was always
+  `rtt_ms=0`). No wire change.
 - 2026-12-12 `sync/appearance` (workstream 6): wanted items a model will
   not wear are given up after 3 requests and no longer keep the last look's
   clothes on; received poses write only bones known as animated, places of
