@@ -470,3 +470,69 @@ fn a_fivem_resource_runs_on_the_server() {
     a.close();
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// `examples/fivem_port`, as the porting guide has it: the script as FiveM
+/// has it, ported with the bridge, and written anew.
+#[test]
+fn the_porting_guides_examples_run() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for version in ["original", "quick_port", "full_port"] {
+        let root = std::env::temp_dir().join(format!("sixm-port-{version}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        copy(&examples.join("fivem_port").join(version), &root.join("meetup"));
+        copy(&examples.join("sixm_bridge"), &root.join("sixm_bridge"));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let server = rt.block_on(start(options, |_| {})).unwrap();
+        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let l = lines.clone();
+        let owner = Identity::generate().unwrap();
+        let admins = Admins::default();
+        admins.write().unwrap().insert(owner.public_hex());
+        let _r = Resources::start(&server, root.clone(), admins, move |line| l.lock().unwrap().push(line));
+        let a = Client::connect(&server.addr.to_string(), "alice", owner).unwrap();
+        let b = Client::connect(&server.addr.to_string(), "bob", Identity::generate().unwrap()).unwrap();
+        wait(&a, 400);
+        for (c, x) in [(&a, 10.0), (&b, 300.0)] {
+            c.send_state(PlayerState { seq: 1, pos: [x, 20.0, 30.0], ..PlayerState::default() });
+        }
+        wait(&a, 300);
+        let log = || lines.lock().unwrap().join("\n");
+        assert!(log().contains("meetup 1.0 started") && !log().contains("doesn't have"), "{version}: {}", log());
+
+        let heard = |e: &[Event], text: &str| said(e).iter().any(|(_, _, t)| t.contains(text));
+        b.command("meet");
+        assert!(heard(&wait(&b, 400), "No meet is set yet."), "{version}");
+        // Admins only.
+        b.command("setmeet");
+        assert!(!heard(&wait(&b, 400), "The meet has moved."), "{version}");
+        a.command("setmeet");
+        assert!(heard(&wait(&b, 400), "The meet has moved."), "{version}: {}", log());
+
+        b.command("meet");
+        let e = wait(&b, 400);
+        let go = |wanted: &str, e: &[Event]| e.iter().find_map(|e| match e {
+            Event::Script { name, args } if name == wanted => Some(args.clone()),
+            _ => None,
+        });
+        match version {
+            "quick_port" => assert_eq!(go("sixm_bridge:teleport", &e).map(|a| a.iter().filter_map(Json::as_f64).collect::<Vec<_>>()), Some(vec![10.0, 20.0, 30.0]), "{e:?}"),
+            _ => assert_eq!(go("meetup:go", &e).map(|a| (a[0]["x"].as_f64(), a[0]["z"].as_f64())), Some((Some(10.0), Some(30.0))), "{e:?}"),
+        }
+        b.command("meetcar");
+        let e = wait(&b, 400);
+        let cars = e.iter().filter(|e| matches!(e, Event::Object(_))).count();
+        // The script as it was asks the game for the car, which has no such function yet.
+        assert_eq!(cars, usize::from(version != "original"), "{version}: {e:?} {}", log());
+        assert!(!log().contains("error"), "{version}: {}", log());
+        a.close();
+        b.close();
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

@@ -107,11 +107,13 @@ to your server and connect to it directly.
 [`apps/sixm-server/HOSTING.md`](apps/sixm-server/HOSTING.md) covers ports,
 tunnels, the server list and admins.
 
-## Make resources
+## Make mods
 
-[`apps/sixm-server/resources/README.md`](apps/sixm-server/resources/README.md)
-describes every function scripts have, on the server and in the game. Start
-from a copy of `resources/chat`.
+Start with the [modding guide](docs/modding/README.md): your first resource,
+[porting a FiveM script](docs/modding/fivem.md), and
+[native mods](docs/modding/native-mods.md) that call the game's own functions.
+Every function scripts have is in the
+[script reference](apps/sixm-server/resources/README.md).
 
 ## Build
 

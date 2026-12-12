@@ -1,0 +1,144 @@
+# Porting from FiveM
+
+SixM runs FiveM resources as they are, as long as they only use what SixM has.
+Most Lua works: threads, events, commands, timers, saved values and web pages.
+What's missing is the part that **changes the game**. This page shows how to
+find out what your script needs, and how to port it.
+
+SixM doesn't connect to FiveM. The script stays under its own licence, so
+check that you may change it, and credit its author.
+
+## 1. Try it first
+
+1. Put the folder in your server's `resources/`, under the name its author gave it.
+2. In the server's console type `refresh`, then `start <name>`.
+3. Read the server's console. If a server script needs something SixM hasn't
+   got, one line names all of it:
+   `[name] its server scripts use what sixm doesn't have: ...`
+4. Join, and press F8. The client scripts have a line of their own there:
+   `[name] uses what sixm doesn't have: CreateVehicle, SetEntityCoords, ...`
+
+No such lines? It may already work: try it. Otherwise look each name up in the
+tables below.
+
+Before you start, some scripts won't work whatever you do:
+
+| It needs | Today |
+|---|---|
+| ESX, QBCore, ox_lib, or `exports` of another resource | not possible |
+| A database (oxmysql, mysql-async) | not possible; small data can go in `SetResourceKvp` |
+| `PerformHttpRequest`, so Discord webhooks | always fails |
+| JavaScript or C# scripts | not run, only Lua |
+| `stream/` (its own cars, clothes, maps) | not loaded |
+| `@other/file.lua` in the manifest | not loaded; copy the file in |
+| A `ui_page` on the web | only pages in the resource itself |
+
+## 2. What works as it is
+
+| | |
+|---|---|
+| Threads and time | `CreateThread`, `Wait`, `SetTimeout`, `Citizen.Await`, promises |
+| Events | `AddEventHandler`, `RegisterNetEvent`, `TriggerEvent`, `TriggerServerEvent`, `TriggerClientEvent`, `CancelEvent` |
+| Commands and keys | `RegisterCommand`, `ExecuteCommand`, `RegisterKeyMapping` (keyboard) |
+| Players | `GetPlayers`, `GetPlayerName`, `GetPlayerIdentifiers` (only `license:`), `DropPlayer`, `IsPlayerAceAllowed` (true for SixM admins) |
+| Saved data | `SetResourceKvp` and the rest of it, `LoadResourceFile`, `SaveResourceFile` on the server |
+| Pages | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, jQuery |
+| Text | `chat:addMessage`; help text and notifications come as SixM notices |
+| Looking at the game | `GetEntityCoords`, `GetEntityHeading`, `GetEntitySpeed`, `GetEntityHealth`, `GetEntityModel`, `GetVehiclePedIsIn`, `GetPedInVehicleSeat`, `IsPedInAnyVehicle`, shape tests and their like |
+
+Some answers are fixed: `GetPlayerPing` is 0, `GetPlayerEndpoint` is empty, a
+car's plate is empty and `GetConvar` gives back your default. `DrawText` does
+nothing: use a page or a notice.
+
+## 3. What to use instead
+
+| FiveM | SixM |
+|---|---|
+| `SetEntityCoords(PlayerPedId(), ...)` | `teleport.to(x, y, z)` in the game |
+| `CreateVehicle` + `TaskWarpPedIntoVehicle` | `spawn_car(player, model)` on the server: it comes in front of them, and everyone sees it |
+| `DeleteEntity(vehicle)` | `remove_object(car)` on the server |
+| `SetPlayerModel` | `skin.set(model)` in the game |
+| `SetPlayerRoutingBucket` | `set_zone(player, n)` on the server |
+| `weaponDamageEvent` + `CancelEvent` | `on("impact", ...)` and return `false` |
+| `IsControlJustPressed` | `input.pressed("e")` in the game, or `RegisterKeyMapping` |
+| `DrawText`, `AddTextEntry` | `ui.show`, `ui.notify`, or a page |
+| `GiveWeaponToPed`, `SetEntityHealth`, `SetPedComponentVariation`, `AddBlipForCoord`, `CreatePed`, `CreateObject` | nothing yet |
+
+**Models are different.** This is another game: `sultan` isn't in it, and
+hashes are 64 bits. Take one from the [`car`](../../apps/sixm-server/resources/car/server.luau)
+resource's list.
+
+**Places are different too.** A coordinate from Los Santos means nothing here.
+Every saved position in the script needs a new one.
+
+## 4. Port one: the meeting place
+
+The folder [`examples/fivem_port`](../../examples/fivem_port) has a small FiveM
+script in [`original/`](../../examples/fivem_port/original). `/setmeet` saves a
+place, `/meet` goes there, `/meetcar` gives you a car. Start it, and SixM runs
+it and saves the place. But `SetEntityCoords` and `CreateVehicle` aren't there,
+so nobody moves and no car comes.
+
+### The quick way: keep the script, change two lines
+
+A FiveM **server** script can send an event to the other resources on its
+server. [`examples/sixm_bridge`](../../examples/sixm_bridge) is a SixM resource
+that listens, and does what the script can't. Copy it into `resources/`.
+
+```diff
+-    TriggerClientEvent('meetup:go', source, json.decode(saved))
++    local at = json.decode(saved)
++    TriggerEvent('sixm_bridge:teleport', source, at.x, at.y, at.z)
+```
+```diff
+-    TriggerClientEvent('meetup:car', source, 'sultan')
++    TriggerEvent('sixm_bridge:car', source, '3d45e1e69ec09232')
+```
+
+The client script only moved people and made cars, so it can go. Everything
+else stays as its author wrote it. That is
+[`quick_port/`](../../examples/fivem_port/quick_port).
+
+| The bridge's event | |
+|---|---|
+| `sixm_bridge:teleport` `(player, x, y, z)` | moves a player |
+| `sixm_bridge:car` `(player, model)` | a car in front of them |
+| `sixm_bridge:car_made` `(player, car)` | comes back when it's there; `car` is nil if it failed |
+| `sixm_bridge:remove_car` `(car)` | takes it away |
+
+Add your own to it the same way, for anything SixM's scripts can do. Players
+can't send these events, only scripts on your server can.
+
+### The full way: a SixM resource
+
+Choose this when most of the script has to change anyway, or when you want
+`ui`, `input` or `impact`. This is how the pieces map:
+
+| FiveM | SixM |
+|---|---|
+| `fxmanifest.lua` | `resource.toml` |
+| `RegisterCommand(name, fn, true)` | `register_command(name, fn, { restricted = true })` |
+| `TriggerClientEvent(name, player, ...)` | `net.emit(player, name, ...)` |
+| `TriggerServerEvent(name, ...)` | `net.emit(name, ...)` |
+| `RegisterNetEvent(name, fn)`, using `source` | `net.on(name, fn)`; on the server `fn`'s first argument is the player |
+| `AddEventHandler` / `TriggerEvent` | `on` / `emit` |
+| `CreateThread` with `Wait(ms)` | `set_interval(ms, fn)` |
+| `CreateThread` with `Wait(0)` | `on("tick", fn)` in the game |
+| `SetResourceKvp` / `GetResourceKvpString` | `store.set` / `store.get`, tables too |
+| `playerJoining` / `playerDropped` | `player_joined(p)` / `player_left(p)` |
+| `GetEntityCoords(GetPlayerPed(id))` | `player(id).pos` |
+
+Put a `resource.toml` in the folder and SixM reads it as its own, even if an
+`fxmanifest.lua` is still there. The result is
+[`full_port/`](../../examples/fivem_port/full_port), which also takes a
+player's old car away when they ask for a new one.
+
+Keep the checks on the server. `/setmeet` is `restricted`, so only admins can
+use it, and the server reads where the admin stands instead of asking their game.
+
+## 5. Before you share it
+
+- Start it and read the server's console and F8 once more: no missing functions, no errors.
+- Join with a second person. Some things only break with two.
+- `restart` it while people are in. Cars and pages should not stay behind.
+- Name the original author and licence in your README.
