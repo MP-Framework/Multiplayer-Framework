@@ -618,8 +618,10 @@ pub fn tick(m: &Mod) {
             }
             if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"
+                && crate::crash::enabled()
             {
-                // The server asks for a report (a player's /bug): theirs to send, so always.
+                // The server asks for a report (a player's /bug): theirs to send,
+                // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
                 send_flight(m, client, &format!("bug{id}"), crate::recorder::current(), "bug");
             }
@@ -674,10 +676,10 @@ pub fn tick(m: &Mod) {
         }
     }
     if let Some(why) = dropped {
-        // Refused, or the same player came in from elsewhere: no use
-        // trying again. Anything else (the server went, the network did):
-        // try again, waiting longer each time.
-        let hopeless = why.contains("refused") || why.contains("connected again") || why.contains("not the listed");
+        // Refused or kicked, or the same player came in from elsewhere: no
+        // use trying again. Anything else (the server went, the network
+        // did): try again, waiting longer each time.
+        let hopeless = why.contains("refused") || why.contains("kicked") || why.contains("connected again") || why.contains("not the listed");
         let wait = match n.retry {
             Some((_, w)) => (w * 2).min(RETRY_MOST),
             None => RETRY_FIRST,

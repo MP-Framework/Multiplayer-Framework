@@ -123,6 +123,8 @@ pub const MAX_OBJECTS_EACH: usize = 16;
 pub const MAX_PEDS_EACH: usize = 96;
 /// Parked cars one player's game may share at once.
 pub const MAX_PARKED_EACH: usize = 96;
+/// Most times one connection is sent the same files of one resource.
+pub const MAX_SAME_RESOURCE: u8 = 4;
 
 /// Part of one game's world (an NPC or a parked car), not a thing to keep.
 fn ambient(o: &NetObject) -> bool {
@@ -1411,7 +1413,9 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    let Some(ClientMsg::Hello { name, key, version, outfits,street }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    // A game's hello is a few hundred bytes: a longer one is not read, so an
+    // unknown connection cannot make the server hold a megabyte for it.
+    let Some(ClientMsg::Hello { name, key, version, outfits,street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, 4096).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1553,6 +1557,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut vehicle_looks = Allowance::new(Some(Limit { burst: 24.0, every: Duration::from_millis(150) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
+    // Each resource asked for on this connection: the hash of it, how often.
+    let mut answered: std::collections::HashMap<String, (String, u8)> = Default::default();
     // When their game last moved, and when anything last came: the network side
     // of a client runs on when its game hangs.
     let mut moved: Option<Instant> = None;
@@ -1583,6 +1589,20 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         }
                     }
                     ClientMsg::Fetch { name } => {
+                        // A few times until its files change: more would only
+                        // queue copies for a writer that may be stuck on this
+                        // player. Not just once: a resource stopped while it was
+                        // on its way is dropped by the game, which asks again
+                        // when it starts.
+                        let hash = hub(&shared).resources.get(&name).map(|b| b.hash.clone());
+                        if let Some(hash) = hash {
+                            let times = match answered.get(&name) {
+                                Some((had, times)) if *had == hash => *times,
+                                _ => 0,
+                            };
+                            if times >= MAX_SAME_RESOURCE { continue; }
+                            answered.insert(name.clone(), (hash, times + 1));
+                        }
                         let size = hub(&shared).resources.get(&name).map(Bundle::size);
                         if size.is_some_and(|s| s > crate::proto::MAX_INLINE_BUNDLE) {
                             // A game asks for each once; the rest is not answered.
@@ -1610,7 +1630,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 send_to(&shared, id, ServerMsg::Bundle { bundle });
                             }
                             None => {
-                                send_to(&shared, id, ServerMsg::Notice { text: format!("no resource `{name}` here") });
+                                // The name comes back cut: in full, a long one would be queued
+                                // whole for every ask.
+                                let shown: String = name.chars().take(64).collect();
+                                send_to(&shared, id, ServerMsg::Notice { text: format!("no resource `{shown}` here") });
                             }
                         }
                     }
