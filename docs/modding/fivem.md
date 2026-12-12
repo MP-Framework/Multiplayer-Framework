@@ -15,7 +15,7 @@ check that you may change it, and credit its author.
 3. Read the server's console. If a server script needs something SixM hasn't
    got, one line names all of it:
    `[name] its server scripts use what sixm doesn't have: ...`
-4. Join, and press F8. The client scripts have a line of their own there:
+4. Join, and press F9. The client scripts have a line of their own there:
    `[name] uses what sixm doesn't have: CreateVehicle, SetEntityCoords, ...`
 
 No such lines? It may already work: try it. Otherwise look each name up in the
@@ -138,7 +138,7 @@ use it, and the server reads where the admin stands instead of asking their game
 
 ## 5. Before you share it
 
-- Start it and read the server's console and F8 once more: no missing functions, no errors.
+- Start it and read the server's console and F9 once more: no missing functions, no errors.
 - Join with a second person. Some things only break with two.
 - `restart` it while people are in. Cars and pages should not stay behind.
 - Name the original author and licence in your README.

@@ -274,10 +274,10 @@ register_command("zone", function(src, args)
 		return system(src, "zones are 0 to 999")
 	end
 	if story[src] and n ~= STORY_ZONE then
-		return system(src, "story mode stays in zone " .. STORY_ZONE .. ": `story off` in F8 and restart for free roam")
+		return system(src, "story mode stays in zone " .. STORY_ZONE .. ": `story off` in F9 and restart for free roam")
 	end
 	if not story[src] and n == STORY_ZONE then
-		return system(src, "zone " .. STORY_ZONE .. " is for story mode: `story on` in F8 and restart")
+		return system(src, "zone " .. STORY_ZONE .. " is for story mode: `story on` in F9 and restart")
 	end
 	if not allowed(src) then
 		return system(src, "wait a moment before changing zone again")

@@ -612,7 +612,20 @@ fn merge_sources(inv:Option<Vec<u32>>, render:Option<&[u32]>, last:Option<&[u32]
         return (None,Vec::new());
     }
     let mut items=inv.unwrap_or_default();
-    if let Some(ids)=render { items.extend_from_slice(ids); }
+    if let Some(ids)=render {
+        let mut seen=items.clone();
+        seen.extend_from_slice(ids);
+        seen.sort_unstable(); seen.dedup();
+        if seen.len()<=WIRE_ITEMS {
+            items=seen;
+        } else if items.is_empty() {
+            // Only the renderer knows these clothes, and not all fit: a part
+            // of them would read as the whole look.
+            return (None,Vec::new());
+        }
+        // Else what is drawn (skin, hair and body pieces too) does not fit,
+        // and the wardrobe's own list stands: the look is still sent.
+    }
     let mut off=Vec::new();
     for &old in previous {
         if items.contains(&old) {continue;}
@@ -725,7 +738,27 @@ mod tests {
         assert_eq!(merge_sources(None,Some(&visible),Some(&[10]),&[],|_|None).0,Some(vec![7,8,10]));
         assert_eq!(merge_sources(Some(vec![8]),None,Some(&[10]),&[],|_|None).0,Some(vec![8,10]));
         assert_eq!(merge_sources(None,None,Some(&[10]),&[10],|_|Some(false)),(None,vec![]));
-        assert_eq!(merge_sources(Some((1..=WIRE_ITEMS as u32).collect()),Some(&[100]),None,&[],|_|None).0,None);
+        let full: Vec<u32>=(1..=WIRE_ITEMS as u32).collect();
+        assert_eq!(merge_sources(Some(full.clone()),Some(&[100]),None,&[],|_|None).0,Some(full));
+    }
+    /// A story character is drawn from some 48 pieces but wears 7 garments:
+    /// those are sent, with their colours, rather than nothing at all.
+    #[test]
+    fn a_character_drawn_from_more_pieces_than_fit_still_sends_their_clothes() {
+        let wardrobe: Vec<u32>=(1..=7).collect();
+        let drawn: Vec<u32>=(1..=48).collect();
+        let (look,off)=merge_sources(Some(wardrobe.clone()),Some(&drawn),None,&[],|_|None);
+        assert_eq!((look.as_ref(),off.len()),(Some(&wardrobe),0));
+        let mut sent=Capture::default();
+        let keys: Vec<(u32,u32)>=drawn.iter().map(|&i|(i,1000+i)).collect();
+        let (items,pairs)=sent.sampled(look,Some(keys)).expect("sent");
+        assert_eq!(items,wardrobe);
+        assert_eq!(pairs,wardrobe.iter().map(|&i|(i,1000+i)).collect::<Vec<_>>());
+        // A garment of the last look that is still worn is kept beside them.
+        assert!(merge_sources(Some(wardrobe.clone()),Some(&drawn),Some(&[40]),&[],|_|Some(true)).0.unwrap().contains(&40));
+        // Known only from what is drawn, and too many: nothing, as before.
+        assert_eq!(merge_sources(Some(vec![]),Some(&drawn),None,&[],|_|None).0,None);
+        assert_eq!(merge_sources(None,Some(&drawn),Some(&[3]),&[],|_|None).0,None);
     }
     #[test]
     fn visible_equipment_survives_an_unknown_named_variant() {

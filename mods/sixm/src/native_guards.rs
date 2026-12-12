@@ -345,6 +345,33 @@ pub(super) fn list(resume: usize, empty: usize) -> Vec<u8> {
     code
 }
 
+/// A car's part is looked up in its model's list of parts before the model has
+/// one: a read of 8Ch past part 6 of no list, at title+521968B (2026-12-13,
+/// while copies of traffic cars were being made again). The game skips a part
+/// marked 1 there; a part of no list is skipped the same way.
+pub(super) const MODEL_PART_AT: usize = 0x521_967C;
+pub(super) const MODEL_PART_BYTES: [u8; 15] = [
+    0x48, 0x8B, 0x4E, 0x30, // mov rcx,[rsi+30h]
+    0x49, 0x69, 0xC7, 0xB0, 1, 0, 0, // imul rax,r15,1B0h
+    0x48, 3, 0x41, 0x18, // add rax,[rcx+18h]
+];
+pub(super) const MODEL_PART_SKIP: usize = 0x521_96AA;
+pub(super) fn model_part(resume: usize, skip: usize) -> Vec<u8> {
+    let mut code = MODEL_PART_BYTES[..4].to_vec();
+    code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx,rcx
+    let no_model = conditional(&mut code, 0x84);
+    code.extend_from_slice(&[0x48, 0x83, 0x79, 0x18, 0]); // cmp qword [rcx+18h],0
+    let no_list = conditional(&mut code, 0x84);
+    code.extend_from_slice(&MODEL_PART_BYTES[4..]);
+    code.extend_from_slice(&jump(resume));
+    let out = code.len();
+    near_target(&mut code, no_model, out);
+    near_target(&mut code, no_list, out);
+    code.extend_from_slice(&[0xC5, 0xF8, 0x57, 0xC0]); // vxorps xmm0,xmm0,xmm0
+    code.extend_from_slice(&jump(skip));
+    code
+}
+
 /// SET_VEHICLE_HANDBRAKE on a car that has no controls yet (a read of 28h at
 /// title+4EC3179, 7 times from players by 2026-12-12). It matters beyond the
 /// call: larp refuses a native that faulted for the rest of the run.

@@ -73,7 +73,7 @@ C and C++ have the same functions in
 [`include/larp_mod.h`](../../crates/larp-mod-api/include/larp_mod.h). The rest
 of the API is in the [mod API's README](../../crates/larp-mod-api/README.md).
 
-Keys in use: F3 (spawn menu), F7 (servers), F8 (console), F9 and F10 (Larp), and the backtick (player list).
+Keys in use: F3 (spawn menu), F8 (servers), F9 (console), F10 (Larp), and the backtick (player list).
 
 ## Natives
 
@@ -97,7 +97,7 @@ Each gives `None` if the call couldn't be made.
 
 ### Try one before you write code
 
-In the F8 console:
+In the F9 console:
 
 ```
 mod call PLAYER_PED_ID

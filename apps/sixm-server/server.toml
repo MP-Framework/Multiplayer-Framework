@@ -36,7 +36,7 @@ key = "sixm-server.key"
 # type `admin add <player>` into the server while they are in.
 
 [list]
-# How it looks on the server list and under F7.
+# How it looks on the server list and under F8.
 name = "my sixm server"
 description = ""
 tags = []          # e.g. ["eu", "chill"]

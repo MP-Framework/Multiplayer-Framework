@@ -1,6 +1,7 @@
 //! Frame-local in-game nameplates. No host ABI changes or desktop overlay.
 use larp_mod_api::{Args, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const MAX_TAGS: usize = 4;
@@ -262,8 +263,25 @@ fn color(ink: Ink, opacity: f32) -> [i32; 4] {
     [r, g, b, (a as f32 * opacity).round() as i32]
 }
 
+/// The game's frame the tags were last drawn in.
+static DRAWN: Mutex<Option<u32>> = Mutex::new(None);
+
+/// Whether this frame has no tags yet. The scripts run 60 times a second
+/// whatever the frame rate, and what every run draws lands in the frame being
+/// made: below 60 fps a frame got each tag twice, from two moments, and a
+/// moving player's showed double. An unreadable count always draws.
+fn new_frame(drawn: &mut Option<u32>, frame: Option<u32>) -> bool {
+    let new = frame.is_none() || *drawn != frame;
+    *drawn = frame;
+    new
+}
+
 pub(crate) fn draw(m: &Mod, view: &View) {
     if crate::map_visibility::open() { return; }
+    let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
+    if !new_frame(&mut DRAWN.lock().unwrap_or_else(|e| e.into_inner()), frame) {
+        return;
+    }
     let Some(me) = game::player_ped(m) else {
         return;
     };
@@ -374,6 +392,15 @@ mod tests {
         assert!(!remote(Some(2), 99, true));
         assert!(!remote(None, 3, false));
         assert!(!remote(Some(2), 0, false));
+    }
+    #[test]
+    fn one_frame_gets_its_tags_once() {
+        let mut drawn = None;
+        let frames = [7, 7, 8, 9, 9, 9, 10].map(Some);
+        let drew = frames.map(|f| new_frame(&mut drawn, f));
+        assert_eq!(drew, [true, false, true, true, false, false, true]);
+        assert!(new_frame(&mut drawn, None) && new_frame(&mut drawn, None));
+        assert!(new_frame(&mut drawn, Some(10)));
     }
     #[test]
     fn projection_rejects_edges_and_invalid_returns() {

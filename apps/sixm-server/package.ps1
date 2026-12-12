@@ -113,7 +113,7 @@ sixm, protocol ${proto}: multiplayer for larp.
 Install: copy sixm.dll into larp's mods folder (%LOCALAPPDATA%\larp\mods) and
 start larp with mods on. larp loads it, and loads a newer copy while running.
 
-Play, from the F8 console in the game:
+Play, from the F9 console in the game:
   servers        the server list
   join 3         join the third server listed
   connect <address[:port]>   join a server by address

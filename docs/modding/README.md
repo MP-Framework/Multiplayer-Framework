@@ -88,10 +88,10 @@ the map, and making people or props.
 | What you see | What to do |
 |---|---|
 | `start` fails | The server's console says which file and line |
-| Nothing happens in the game | Press F8: a client script's errors are there |
+| Nothing happens in the game | Press F9: a client script's errors are there |
 | You changed a file and nothing changed | `restart <name>` on the server |
 | A new folder isn't found | `refresh` first |
-| The mouse or keyboard is stuck in a page | Type `nui release` in the F8 console |
+| The mouse or keyboard is stuck in a page | Type `nui release` in the F9 console |
 
 ## Examples
 

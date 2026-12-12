@@ -5,7 +5,7 @@ newer `sixm.dll` that is signed with the release key. A good one is written over
 mods folder, and the host reloads it as it does any changed mod. An automatic install waits while you
 are connected to a server.
 
-## In the game (F8 console)
+## In the game (F9 console)
 
 | Command | What it does |
 |---|---|

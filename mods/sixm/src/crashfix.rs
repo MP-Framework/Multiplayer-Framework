@@ -204,6 +204,8 @@ fn later_guards(base: usize, put: &dyn Fn(&str, usize, &[u8], &[u8])) {
         &guards::piece(after(guards::PIECE_AT, &guards::PIECE_BYTES), base + guards::PIECE_OTHER));
     put("missing list", base + guards::LIST_AT, &guards::LIST_BYTES,
         &guards::list(after(guards::LIST_AT, &guards::LIST_BYTES), base + guards::LIST_EMPTY));
+    put("model part", base + guards::MODEL_PART_AT, &guards::MODEL_PART_BYTES,
+        &guards::model_part(after(guards::MODEL_PART_AT, &guards::MODEL_PART_BYTES), base + guards::MODEL_PART_SKIP));
     put("handbrake", base + guards::HANDBRAKE_AT, &guards::HANDBRAKE_BYTES,
         &guards::handbrake(after(guards::HANDBRAKE_AT, &guards::HANDBRAKE_BYTES), base + guards::HANDBRAKE_FIRST));
     put("vehicle controls", base + guards::CONTROL_AT, &guards::CONTROL_BYTES,
@@ -368,6 +370,19 @@ mod tests {
                 let parts = [part];
                 let both = [parts.as_ptr() as usize, pass.as_ptr() as usize];
                 run(&frame, guards::PIECE_AT, both.as_ptr() as usize);
+            }
+            // Part 6 of a model: skipped with no model or no list, else found.
+            // push rsi; push r15; mov rsi,rcx; mov r15d,6
+            let frame = [0x56, 0x41, 0x57, 0x48, 0x89, 0xCE, 0x41, 0xBF, 6, 0, 0, 0];
+            let back = [0x41, 0x5F, 0x5E, 0xC3]; // pop r15; pop rsi; ret
+            let after = guards::MODEL_PART_AT + guards::MODEL_PART_BYTES.len();
+            p.add(after).copy_from_nonoverlapping(back.as_ptr(), back.len());
+            let skipped = [&[0xB8, 1, 0, 0, 0][..], &back].concat(); // mov eax,1
+            p.add(guards::MODEL_PART_SKIP).copy_from_nonoverlapping(skipped.as_ptr(), skipped.len());
+            let (bare, full) = ([0usize; 4], [0usize, 0, 0, 0x10_0000]);
+            for (model, part) in [(0, 1), (bare.as_ptr() as usize, 1), (full.as_ptr() as usize, 0x10_0000 + 6 * 0x1B0)] {
+                let car = [0, 0, 0, 0, 0, 0, model];
+                assert_eq!(run(&frame, guards::MODEL_PART_AT, car.as_ptr() as usize), part);
             }
         }
     }

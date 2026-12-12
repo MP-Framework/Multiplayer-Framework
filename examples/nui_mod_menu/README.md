@@ -2,8 +2,8 @@
 
 Copy this folder as a SixM resource, refresh the resources on a test server,
 and start the resource by its folder name. Join and type `/modmenu` (or
-F8 `execute modmenu`, then close F8). Esc backs out one page and closes
-the root menu. Classic/F8 and Ctrl+Shift+F8 remain available if focus is stuck.
+F9 `execute modmenu`, then close F9). Esc backs out one page and closes
+the root menu. Classic/F9 and Ctrl+Shift+F8 remain available if focus is stuck.
 No commands or privileges are added on the server side.
 
 Edit `client.luau` to author a menu without changing HTML or JavaScript:

@@ -51,7 +51,7 @@ registered as `restricted` (kept in `admins.txt`). Hosting a server:
 
 | | |
 |---|---|
-| `print(...)` | to the server's console, or to the game's log and F8 console |
+| `print(...)` | to the server's console, or to the game's log and F9 console |
 | `now()` | seconds since the resource started |
 | `resource` | its name |
 | `SERVER` / `CLIENT` | true on that side |
@@ -132,7 +132,7 @@ Events: `tick` (every frame), `player_joined(p)`, `player_left(p)`,
 `server_notice(text)`, `resource_started(name)`, `resource_stopping()`.
 
 Client scripts can't run sixm's own commands (join, connect, name...), and
-they get no keys while sixm's console (F8) is open. The console is sixm's
+they get no keys while sixm's console (F9) is open. The console is sixm's
 alone.
 
 ## The chat's events

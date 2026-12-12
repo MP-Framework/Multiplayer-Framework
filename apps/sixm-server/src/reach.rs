@@ -175,12 +175,12 @@ impl Reach {
         };
         let found = match who {
             Who::Home => {
-                return "who can join: people on this PC and in your home. The server shows up by itself under F7 in their game. \
+                return "who can join: people on this PC and in your home. The server shows up by itself under F8 in their game. \
                         For others, type `who friends` or `who everyone`."
                     .into();
             }
             Who::Friends => "Type `invite` for the code to send your friends.",
-            Who::Everyone => "It is on the server list: players find it under F7.",
+            Who::Everyone => "It is on the server list: players find it under F8.",
         };
         if self.public.is_some() {
             return format!("who can join: {}, at your `public` address. {found}", who.name());
@@ -217,7 +217,7 @@ impl Reach {
             Standing::Strict => "your network is a strict one, so only some players can be led to you",
             _ => "players can't be led to you right now (the introducer or your internet doesn't answer; it is tried again)",
         };
-        format!("PEOPLE OUTSIDE YOUR HOME MAY NOT BE ABLE TO JOIN: {led}, and {trouble} You and people in your home can join either way, under F7.")
+        format!("PEOPLE OUTSIDE YOUR HOME MAY NOT BE ABLE TO JOIN: {led}, and {trouble} You and people in your home can join either way, under F8.")
     }
 
     /// `who` typed in: what is so now, or the change.
@@ -272,14 +272,14 @@ impl Reach {
 
     /// What to send a friend. `address`: the internet address too.
     pub fn invite(&self, address: bool) -> String {
-        let inside = "people in your home just find it under F7";
+        let inside = "people in your home just find it under F8";
         if !matches!(self.who, Some(Who::Friends | Who::Everyone)) {
             return format!("{inside}. For friends elsewhere, type `who friends` first");
         }
         if let Some(p) = &self.public {
-            return format!("send friends this; they type it into the F8 console in the game:\n    connect {p}\n{inside}");
+            return format!("send friends this; they type it into the F9 console in the game:\n    connect {p}\n{inside}");
         }
-        let mut said = format!("send friends this; they type it into the F8 console in the game:\n    connect {}\nIt stays the same, and it holds no internet address. {inside}", self.code);
+        let mut said = format!("send friends this; they type it into the F9 console in the game:\n    connect {}\nIt stays the same, and it holds no internet address. {inside}", self.code);
         if address {
             match self.known().first() {
                 Some(a) => said += &format!("\nby address (don't show it on a stream): connect {a}"),

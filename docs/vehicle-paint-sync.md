@@ -11,8 +11,8 @@ takes a full vehicle GUID and a 32-bit slot hash, and returns one 32-bit item ke
 The apparent respray writer (0xA94B764BC661FD57) expects a game-owned container,
 not an RGB array. Do not allocate or pass a guessed buffer.
 
-Local diagnostic: F8 paint while in the owner car; F8 paint <player ID> while
-their car is bound on the observer. F8 paint @<shared object ID> reads an exact shared vehicle (get the ID from F8 objects) on both clients, even when neither player is driving. Compare the exact same model, in the same
+Local diagnostic: F9 paint while in the owner car; F9 paint <player ID> while
+their car is bound on the observer. F9 paint @<shared object ID> reads an exact shared vehicle (get the ID from F9 objects) on both clients, even when neither player is driving. Compare the exact same model, in the same
 vehicle, before and after a repaint. A missing mod item does not identify factory
 paint or prove that a mod kit exists.
 
@@ -64,7 +64,7 @@ The factory branch's parent passes appearance context and an entity separately.
 Both are associated in the same render job; this does not yet establish a
 general GUID-to-appearance lookup. Do not read that byte off the vehicle
 pointer or retain any scratch render-state address across frames.
-The opt-in F8 report now includes the raw factory selector from the
+The opt-in F9 report now includes the raw factory selector from the
 instance's appearance context under the native lock. Exact title identity
 and code signatures must match. Unknown stays unknown. A selector is
 not a visible colour or a fitted item; it can remain unchanged during a

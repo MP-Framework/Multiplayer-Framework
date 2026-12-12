@@ -18,7 +18,7 @@ install LARP or download the game. No separate host download is needed.
    game_scarlett_master.exe and press Enter. Pick the actual files, not
    folders or shortcuts. In File Explorer, right-click the file and
    select Copy as path if you're not sure what to paste.
-5. Once in the game, press F7 to open the SixM server browser. Pick
+5. Once in the game, press F8 to open the SixM server browser. Pick
    Free Roam or Story Mode and choose Join. If asked, enter a character
    name and follow the on-screen setup.
    On Neo, new profiles use Home because Neo already uses F7 for its camera.
@@ -56,7 +56,7 @@ IF IT DOESN'T WORK
 - "Close LARP": close the game and runner before trying again.
 - Wrong game or runner: open the extracted folder in File Explorer,
   type cmd in the address bar, press Enter, then run launcher.bat --setup.
-- No F7 menu: confirm the game started from launcher.bat and check the
+- No F8 menu: confirm the game started from launcher.bat and check the
   command window for a path, download or installation error.
 - The printed startup log (sixm-host.log) reports missing clients,
   unsupported title builds and initialization failures. A port must have
