@@ -916,14 +916,15 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
     let s = sample_at(&history, now, compensation, trim)?;
     // What moment of the owner's run that was, as `sample_at` worked it out.
     let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (offset_of(&history, now) + trim);
+    let me = game::player_ped(m);
     let role = if ambient {
         crate::vehtrace::Role::Traffic
-    } else if game::player_ped(m).is_some_and(|p| world::vehicle_of(m, p) == Some(veh)) {
+    } else if me.is_some_and(|p| world::vehicle_of(m, p) == Some(veh)) {
         crate::vehtrace::Role::Rider
     } else {
         crate::vehtrace::Role::Watch
     };
-    crate::vehtrace::note(id, role, &history, cursor, game::coords(m, veh), s.pos, rtt);
+    crate::vehtrace::note(id, role, &history, cursor, game::coords(m, veh), s.pos, rtt, me.and_then(|me| game::coords(m, me)));
     kept.0.last_rtt_ms = rtt.map_or(-1.0, |d| d.as_secs_f32() * 1000.0);
     let close_timing = rtt.is_some_and(|r| r <= Duration::from_millis(120))
         && history.len() >= 3
@@ -1549,7 +1550,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             if let Some(car) = puppets().by_player.get(id).and_then(|p| p.vehicle.guid()) {
                 let rider = game::player_ped(m).is_some_and(|me| world::vehicle_of(m, me) == Some(car));
                 let role = if rider { crate::vehtrace::Role::Rider } else { crate::vehtrace::Role::Watch };
-                crate::vehtrace::note(crate::vehtrace::PLAYER_CAR | *id, role, history, cursor, game::coords(m, car), s.pos, rtt);
+                crate::vehtrace::note(crate::vehtrace::PLAYER_CAR | *id, role, history, cursor, game::coords(m, car), s.pos, rtt, here);
             }
         }
         // Other puppets' vehicles: a passenger's puppet rides in its driver's.
@@ -1826,10 +1827,16 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             if outer_live >= OUTER_TRAFFIC_SLOTS { continue; }
             outer_live += 1;
         }
-        let Some(s) = sample(history, now, lead(view.player_rtt.get(&o.owner).copied(), history.back().is_some_and(|(s, _)| s.vehicle != 0))) else { continue };
+        let rtt = view.player_rtt.get(&o.owner).copied();
+        let ahead = lead(rtt, history.back().is_some_and(|(s, _)| s.vehicle != 0));
+        let Some(s) = sample(history, now, ahead) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
         p.air.ingest_history(history);
+        if let Some(car) = p.vehicle.guid().filter(|_| s.vehicle != 0) {
+            let cursor = ahead.as_secs_f64() - DELAY.as_secs_f64() - offset_of(history, now);
+            crate::vehtrace::note(*id, crate::vehtrace::Role::Npc, history, cursor, game::coords(m, car), s.pos, rtt, here);
+        }
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id), false, confirmed_stationary(history, now), owner_fresh(history, now));
         if let Some(i) = p.impact.take() {
             hits.push(i);
