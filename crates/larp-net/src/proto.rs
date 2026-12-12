@@ -682,6 +682,11 @@ pub struct DriverInputs {
     /// Handbrake engaged.
     #[serde(default)]
     pub handbrake: bool,
+    /// The driver's car is doing a burnout (wheels spinning on the spot).
+    /// Bit 1 of the flags byte: builds that know only bit 0 (handbrake) read
+    /// the same four bytes and ignore it.
+    #[serde(default)]
+    pub burnout: bool,
 }
 
 impl DriverInputs {
@@ -690,11 +695,11 @@ impl DriverInputs {
     }
 
     /// Quantizes the four controls into 4 wire bytes:
-    /// `[steer: i8 (-127..=127), throttle: i8 (-127..=127), brake: u8 (0..=255), flags (bit 0 = handbrake)]`.
+    /// `[steer: i8 (-127..=127), throttle: i8 (-127..=127), brake: u8 (0..=255), flags (bit 0 = handbrake, bit 1 = burnout)]`.
     pub fn to_bytes(self) -> [u8; 4] {
         let steer = (Self::clamp_unit(self.steer, -1.0, 1.0) * 127.0).round() as i8 as u8;
         let throttle = (Self::clamp_unit(self.throttle, -1.0, 1.0) * 127.0).round() as i8 as u8;
-        [steer, throttle, self.brake_byte(), u8::from(self.handbrake)]
+        [steer, throttle, self.brake_byte(), u8::from(self.handbrake) | u8::from(self.burnout) << 1]
     }
 
     /// The service brake as it goes on the wire (`0..=255`). Decoding and
@@ -711,6 +716,7 @@ impl DriverInputs {
             throttle: (f32::from(b[1] as i8) / 127.0).clamp(-1.0, 1.0),
             brake: f32::from(b[2]) / 255.0,
             handbrake: b[3] & 1 != 0,
+            burnout: b[3] & 2 != 0,
         }
     }
 }
@@ -1511,7 +1517,7 @@ mod tests {
         // With main's driver inputs too: SP01, DI01, then VL01, all read back.
         let both = Datagram::State {
             from: 3,
-            state: PlayerState { driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 1.0, brake: 0.0, handbrake: true }), ..s },
+            state: PlayerState { driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 1.0, brake: 0.0, handbrake: true, burnout: false }), ..s },
         };
         let both_bytes = both.encode();
         assert_eq!(both_bytes.len(), STATE_LEN + 8 + 8 + 6);
@@ -1590,13 +1596,13 @@ mod tests {
 
     #[test]
     fn driver_inputs_round_trip_and_stay_compatible_with_old_builds() {
-        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true };
+        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true, burnout: false };
         assert_eq!(DriverInputs::from_bytes(inputs.to_bytes()), inputs);
-        let mid = DriverInputs::from_bytes(DriverInputs { steer: 0.5, throttle: -0.5, brake: 0.5, handbrake: false }.to_bytes());
+        let mid = DriverInputs::from_bytes(DriverInputs { steer: 0.5, throttle: -0.5, brake: 0.5, handbrake: false, burnout: false }.to_bytes());
         assert!((mid.steer - 0.5).abs() < 0.01 && (mid.throttle + 0.5).abs() < 0.01 && (mid.brake - 0.5).abs() < 0.01 && !mid.handbrake);
         // Non-finite and out-of-range values clamp cleanly instead of corrupting the wire.
-        let clean = DriverInputs::from_bytes(DriverInputs { steer: f32::NAN, throttle: -5.0, brake: 2.0, handbrake: false }.to_bytes());
-        assert_eq!(clean, DriverInputs { steer: 0.0, throttle: -1.0, brake: 1.0, handbrake: false });
+        let clean = DriverInputs::from_bytes(DriverInputs { steer: f32::NAN, throttle: -5.0, brake: 2.0, handbrake: false, burnout: false }.to_bytes());
+        assert_eq!(clean, DriverInputs { steer: 0.0, throttle: -1.0, brake: 1.0, handbrake: false, burnout: false });
         // The brake byte survives decode + re-quantize unchanged, so both ends compare the same value.
         for byte in 0..=u8::MAX {
             assert_eq!(DriverInputs::from_bytes([0, 0, byte, 0]).brake_byte(), byte);
@@ -1604,6 +1610,16 @@ mod tests {
         assert_eq!(DriverInputs { brake: 0.5, ..DriverInputs::default() }.brake_byte(), 128);
         // JSON serde defaults work when optional fields are omitted.
         assert_eq!(serde_json::from_str::<DriverInputs>("{}").unwrap(), DriverInputs::default());
+        // A burnout rides in bit 1 of the flags byte, beside the handbrake's bit 0:
+        // a build that reads only bit 0 gets the same handbrake from it.
+        for handbrake in [false, true] {
+            let burning = DriverInputs { throttle: 1.0, brake: 1.0, handbrake, burnout: true, ..DriverInputs::default() };
+            let bytes = burning.to_bytes();
+            assert_eq!(bytes[3], u8::from(handbrake) | 2);
+            assert_eq!(DriverInputs::from_bytes(bytes), burning);
+            assert_eq!(bytes[3] & 1 != 0, handbrake, "what an older build reads");
+        }
+        assert_eq!(serde_json::from_str::<DriverInputs>(r#"{"steer":0.5,"handbrake":true}"#).unwrap().burnout, false);
 
         // State with BOTH seat_parent (SP01) and driver_inputs (DI01): SP01 stays at STATE_LEN for old builds.
         let s = PlayerState {

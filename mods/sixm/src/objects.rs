@@ -46,6 +46,27 @@ fn parked_copy_settled(speed: f32, local_gap: Option<f32>, local_speed: Option<f
         && local_speed.is_some_and(|v| (0.0..0.3).contains(&v))
 }
 
+/// Whether a parked car's copy, steered `recently`, may be left alone this
+/// tick (it is steered twice a second while it rests). A car taken from a
+/// parking spot keeps its tag: while someone drives it (their controls ride
+/// in its state) it is steered every frame, stopped too, as the controls
+/// written on it last one frame (a stopped driver's steering and burnout
+/// showed for one frame in thirty).
+fn copy_may_rest(parked: bool, recently: bool, s: &larp_net::PlayerState) -> bool {
+    parked && recently && crate::drive::unpack(s).is_none()
+}
+
+#[test]
+fn a_parked_cars_copy_rests_only_while_nobody_drives_it() {
+    use larp_net::{DriverInputs, PlayerState};
+    let empty = PlayerState { speed: 0.0, aim: [1.0, 0.0, 65536.0], ..PlayerState::default() };
+    assert!(copy_may_rest(true, true, &empty));
+    assert!(!copy_may_rest(true, false, &empty), "steered again every half second");
+    assert!(!copy_may_rest(false, true, &empty), "only parked cars rest");
+    let driven = PlayerState { driver_inputs: Some(DriverInputs { steer: 0.6, ..DriverInputs::default() }), ..empty };
+    assert!(!copy_may_rest(true, true, &driven), "a stopped driver's steering is written every frame");
+}
+
 #[test]
 fn parked_copy_only_slows_when_both_ends_are_stopped_at_the_same_place() {
     assert!(parked_copy_settled(0.0, Some(0.15), Some(0.1)));
@@ -626,7 +647,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                     l.asked_take = Some(Instant::now());
                 }
             } else if let Some(s) = state {
-                let slow_window = l.parked && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                let slow_window = copy_may_rest(l.parked, l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500)), &s);
                 let settled = slow_window && s.speed < 0.3 && l.copied.switches_match(veh, &s) && parked_copy_settled(
                     s.speed, game::coords(m, veh).map(|c| c.distance(at)),
                     world::velocity_read(m, veh).map(|v| v.x.hypot(v.y).hypot(v.z)));

@@ -15,9 +15,19 @@
 //! alongside damage (`crate::damage` has the other two) so old and new builds
 //! still drive together, and as the fallback for aircraft, boats, and builds
 //! where the control-input offsets are unavailable.
+//!
+//! A copy shows its driver's controls as newly as they came, not as far
+//! behind as its body is played, and eases them from one packet to the next
+//! ([`Ease`]): applied as they came, the wheels jumped to each new angle about
+//! 17 times a second (the arrival gaps in a play test's `veh_trace` lines) and
+//! the turns looked to snap in. A burnout rides in [`DriverInputs::burnout`]
+//! and is written to the copy's `burnout` control (`crate::carinput`); a
+//! driver who holds throttle and brake on the spot is taken to be doing one
+//! when the bit did not come (older builds, or a relay that dropped it).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use larp_mod_api::{Args, Guid, Mod, natives as n, pad, vk};
 use larp_net::{DriverInputs, PlayerState, flags};
@@ -72,7 +82,9 @@ pub fn read_inputs(m: &Mod, veh: Guid, model: u64) -> Option<DriverInputs> {
     if crate::flight::flies(m, model) || crate::flight::floats(m, model) {
         return None;
     }
-    crate::carinput::read_inputs(veh)
+    let mut inputs = crate::carinput::read_inputs(veh)?;
+    inputs.burnout |= m.call(n::IS_VEHICLE_IN_BURNOUT, &Args::new().guid(veh)).is_some_and(|r| r.bool());
+    Some(inputs)
 }
 
 /// Interpolates continuous `steer`, `throttle`, and `brake` between two
@@ -87,12 +99,212 @@ pub fn blend(a: Option<DriverInputs>, b: Option<DriverInputs>, k: f32) -> Option
                 throttle: lerp(a.throttle, b.throttle).clamp(-1.0, 1.0),
                 brake: lerp(a.brake, b.brake).clamp(0.0, 1.0),
                 handbrake: if t < 0.5 { a.handbrake } else { b.handbrake },
+                burnout: if t < 0.5 { a.burnout } else { b.burnout },
             })
         }
         (Some(a), None) if k < 0.5 => Some(a),
         (None, Some(b)) if k >= 0.5 => Some(b),
         _ => None,
     }
+}
+
+/// The packets' spacing assumed before any is measured (the 30 Hz send rate).
+const GAP_FIRST: f32 = 1.0 / 30.0;
+/// The shortest and longest a new value is eased in over (s): never slower
+/// than this, so a held-back packet does not make the wheels lag behind.
+const SPAN_LEAST: f32 = 1.0 / 60.0;
+const SPAN_MOST: f32 = 0.1;
+/// Changes further apart than this (s) are a new movement, not the spacing
+/// of packets, and do not count towards it.
+const GAP_COUNTED: f32 = 0.15;
+/// A throttle and a brake both held at least this hard...
+const BURNOUT_PEDALS: f32 = 0.5;
+/// ...below this speed (m/s) is a burnout, when the driver's own bit is missing.
+const BURNOUT_SPEED: f32 = 2.0;
+
+/// A copy's controls eased from packet to packet: each new value is reached
+/// over the spacing the driver's packets come at (learned from when the
+/// values change), or the time it took to come if longer, from wherever the
+/// shown value is, so the wheels turn smoothly and are never more than about
+/// one packet behind the newest. Handbrake and burnout are switches and are
+/// taken as they come.
+#[derive(Clone, Copy, Debug)]
+pub struct Ease {
+    from: DriverInputs,
+    to: DriverInputs,
+    /// When the ease to `to` began, and how long it takes (s).
+    start: Instant,
+    span: f32,
+    /// The packets' spacing (s), learned.
+    gap: f32,
+}
+
+fn eased_differ(a: DriverInputs, b: DriverInputs) -> bool {
+    const SAME: f32 = 1e-4;
+    (a.steer - b.steer).abs() > SAME || (a.throttle - b.throttle).abs() > SAME || (a.brake - b.brake).abs() > SAME
+}
+
+impl Ease {
+    pub fn new(at: DriverInputs, now: Instant) -> Self {
+        Self { from: at, to: at, start: now, span: GAP_FIRST, gap: GAP_FIRST }
+    }
+
+    /// The controls to show at `now`, the newest received being `newest`.
+    pub fn step(&mut self, newest: DriverInputs, now: Instant) -> DriverInputs {
+        if eased_differ(newest, self.to) {
+            let since = now.saturating_duration_since(self.start).as_secs_f32();
+            if (0.005..=GAP_COUNTED).contains(&since) {
+                self.gap += (since - self.gap) * 0.25;
+            }
+            self.from = self.shown(now);
+            self.start = now;
+            // A change that took longer to come (a late packet, or two in one)
+            // is spread over as long, so the wheels turn no faster than the
+            // driver turned them. The first change after the wheel was held
+            // still is a new movement and goes at the packets' pace.
+            let late = if since <= GAP_COUNTED { since } else { self.gap };
+            self.span = self.gap.max(late).clamp(SPAN_LEAST, SPAN_MOST);
+        }
+        self.to = newest;
+        self.shown(now)
+    }
+
+    fn shown(&self, now: Instant) -> DriverInputs {
+        let k = (now.saturating_duration_since(self.start).as_secs_f32() / self.span).clamp(0.0, 1.0);
+        let lerp = |x: f32, y: f32| x + (y - x) * k;
+        DriverInputs {
+            steer: lerp(self.from.steer, self.to.steer),
+            throttle: lerp(self.from.throttle, self.to.throttle),
+            brake: lerp(self.from.brake, self.to.brake),
+            ..self.to
+        }
+    }
+
+    /// What a new value is eased in over now (ms): the lag the easing adds.
+    pub fn span_ms(&self) -> f32 {
+        self.span * 1000.0
+    }
+}
+
+/// Whether a car whose driver holds `d` at `speed` is doing a burnout: the
+/// driver's own bit, or, when that cannot have come (an older build, or a
+/// relay that drops it), throttle and brake held hard on the spot.
+pub fn burnout(d: DriverInputs, speed: f32) -> bool {
+    d.burnout || (d.throttle >= BURNOUT_PEDALS && d.brake >= BURNOUT_PEDALS && speed.abs() < BURNOUT_SPEED)
+}
+
+/// What one copy's controls did, for a line in the flight log about every
+/// [`REPORT_EVERY`] (`ev=car_inputs`), so a play test can say whether the
+/// wheels followed: how often they were written, how big a step the steering
+/// made in one frame, and how far it was from the newest received.
+#[derive(Clone, Copy, Debug, Default)]
+struct Window {
+    forced: u32,
+    held: u32,
+    let_go: u32,
+    changes: u32,
+    burnout: u32,
+    stopped_forced: u32,
+    jump_max: f32,
+    behind_sum: f32,
+    behind_max: f32,
+    last_shown: Option<f32>,
+}
+
+const REPORT_EVERY: Duration = Duration::from_secs(5);
+/// A copy not driven for this long is forgotten.
+const FORGET: Duration = Duration::from_secs(5);
+
+struct Track {
+    ease: Option<Ease>,
+    window: Window,
+    since: Instant,
+    seen: Instant,
+}
+
+static TRACKS: Mutex<Option<HashMap<Guid, Track>>> = Mutex::new(None);
+
+/// How a frame went for a copy's controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Frame {
+    /// Written from its driver's inputs.
+    Forced,
+    /// Written, with no throttle: the copy is held for someone in its way.
+    Held,
+    /// Not written: the owner is stale or the local player may drive it.
+    LetGo,
+}
+
+/// The inputs to write on `veh` this frame (eased), and the frame's account.
+fn track(tracks: &mut HashMap<Guid, Track>, veh: Guid, frame: Frame, newest: Option<DriverInputs>, speed: f32, now: Instant) -> Option<DriverInputs> {
+    let t = tracks.entry(veh).or_insert_with(|| Track { ease: None, window: Window::default(), since: now, seen: now });
+    t.seen = now;
+    let w = &mut t.window;
+    let shown = match (frame, newest) {
+        (Frame::LetGo, _) | (_, None) => {
+            t.ease = None;
+            w.last_shown = None;
+            w.let_go += 1;
+            return None;
+        }
+        (_, Some(newest)) => {
+            let ease = t.ease.get_or_insert_with(|| Ease::new(newest, now));
+            if eased_differ(newest, ease.to) {
+                w.changes += 1;
+            }
+            let mut shown = ease.step(newest, now);
+            shown.burnout = burnout(newest, speed);
+            if frame == Frame::Held {
+                shown.throttle = 0.0;
+                shown.burnout = false;
+                w.held += 1;
+            } else {
+                w.forced += 1;
+                if speed.abs() < 0.3 {
+                    w.stopped_forced += 1;
+                }
+            }
+            shown
+        }
+    };
+    w.burnout += u32::from(shown.burnout);
+    let behind = (newest.map_or(0.0, |n| n.steer) - shown.steer).abs();
+    w.behind_sum += behind;
+    w.behind_max = w.behind_max.max(behind);
+    if let Some(last) = w.last_shown {
+        w.jump_max = w.jump_max.max((shown.steer - last).abs());
+    }
+    w.last_shown = Some(shown.steer);
+    Some(shown)
+}
+
+/// The flight-log line for `veh` once its window is due, and a fresh window.
+fn report(veh: Guid, t: &mut Track, now: Instant) -> Option<String> {
+    if now.saturating_duration_since(t.since) < REPORT_EVERY {
+        return None;
+    }
+    let w = std::mem::take(&mut t.window);
+    let secs = now.saturating_duration_since(t.since).as_secs_f32();
+    t.since = now;
+    let written = w.forced + w.held;
+    if written == 0 {
+        return None;
+    }
+    Some(format!(
+        "ev=car_inputs veh={:x} secs={secs:.1} forced={} held={} let_go={} stopped_forced={} changes={} gap_ms={:.0} span_ms={:.0} steer_jump_max={:.3} steer_behind_mean={:.3} steer_behind_max={:.3} burnout={}",
+        veh.low,
+        w.forced,
+        w.held,
+        w.let_go,
+        w.stopped_forced,
+        w.changes,
+        t.ease.map_or(-1.0, |e| e.gap * 1000.0),
+        t.ease.map_or(-1.0, |e| e.span_ms()),
+        w.jump_max,
+        w.behind_sum / written as f32,
+        w.behind_max,
+        w.burnout,
+    ))
 }
 
 /// What we are pressing, for our car's state while we drive it.
@@ -186,9 +398,21 @@ fn retry_releases(b: &mut Brakes, mut write: impl FnMut(Guid, bool) -> bool) {
 }
 /// Retries failed handbrake releases, once a game-thread tick.
 pub fn tick(m: &Mod) {
-    let mut guard = BRAKES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(b) = guard.as_mut() {
-        retry_releases(b, |car, on| handbrake(m, car, on));
+    {
+        let mut guard = BRAKES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(b) = guard.as_mut() {
+            retry_releases(b, |car, on| handbrake(m, car, on));
+        }
+    }
+    let now = Instant::now();
+    let lines: Vec<String> = {
+        let mut guard = TRACKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(tracks) = guard.as_mut() else { return };
+        tracks.retain(|_, t| now.saturating_duration_since(t.seen) < FORGET);
+        tracks.iter_mut().filter_map(|(veh, t)| report(*veh, t, now)).collect()
+    };
+    for line in lines {
+        crate::stats::event(line);
     }
 }
 /// Drops the cached handbrake edge without writing to the engine.
@@ -287,10 +511,36 @@ fn dispatch_controls_with(
 /// (and always for aircraft and boats), releasing any stale `carinput` hold.
 /// Writes nothing, and releases what SixM holds, unless [`may_force`].
 pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading_dead_band: f32, fresh_owner: bool, local_driver: Option<bool>) {
+    apply_framed(m, veh, s, guessed, heading_dead_band, fresh_owner, local_driver, Frame::Forced);
+}
+
+/// As [`apply_controls`] for a copy held still for someone in its way: its
+/// driver's steering, brake and handbrake are still shown (a stopped car's
+/// wheels turned as its driver turned them), never its throttle.
+pub fn apply_held(m: &Mod, veh: Guid, s: &PlayerState, fresh_owner: bool, local_driver: Option<bool>) {
+    apply_framed(m, veh, s, 0.0, 0.0, fresh_owner, local_driver, Frame::Held);
+}
+
+/// The inputs a frame writes on `veh`: eased, with the burnout worked out;
+/// `None` (and forgotten) unless they are forced this frame.
+fn frame_inputs(veh: Guid, force: bool, frame: Frame, s: &PlayerState, now: Instant) -> Option<DriverInputs> {
+    let mut guard = TRACKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let tracks = guard.get_or_insert_with(HashMap::new);
+    track(tracks, veh, if force { frame } else { Frame::LetGo }, s.driver_inputs, s.speed, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_framed(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading_dead_band: f32, fresh_owner: bool, local_driver: Option<bool>, frame: Frame) {
     let road_model = !crate::flight::flies(m, s.vehicle) && !crate::flight::floats(m, s.vehicle);
+    let force = may_force(fresh_owner, local_driver);
+    let mut shown = *s;
+    if shown.driver_inputs.is_some() {
+        shown.driver_inputs = frame_inputs(veh, force, frame, s, Instant::now());
+    }
+    let s = &shown;
     let Some(angle) = dispatch_controls_with(
         road_model,
-        may_force(fresh_owner, local_driver),
+        force,
         may_leave_parked(local_driver),
         s,
         guessed,
@@ -318,6 +568,9 @@ pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading
 /// a bounded number of times from the game-thread tick ([`tick`],
 /// [`crate::carinput::tick`]) so stale controls do not remain latched.
 pub fn release(m: &Mod, car: Guid, leave_parked: bool) {
+    if let Some(tracks) = TRACKS.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        tracks.remove(&car);
+    }
     {
         let mut guard = BRAKES.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(b) = guard.as_mut() {
@@ -326,6 +579,10 @@ pub fn release(m: &Mod, car: Guid, leave_parked: bool) {
     }
     crate::carinput::release(car, leave_parked, true);
 }
+
+#[cfg(test)]
+#[path = "drive_tests.rs"]
+mod drive_tests;
 
 #[cfg(test)]
 mod tests {
@@ -363,14 +620,14 @@ mod tests {
         let s = PlayerState {
             aim: [10.0, 20.0, 30.0],
             flags: flags::AIMING | flags::SHOOTING | flags::IN_VEHICLE | flags::DRIVER,
-            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 0.8, brake: 0.0, handbrake: true }),
+            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 0.8, brake: 0.0, handbrake: true, burnout: false }),
             ..PlayerState::default()
         };
         assert_eq!(unpack(&s), Some((-0.5, true)));
 
         // A hard service brake reports braking() without setting the handbrake bit.
         let service_braking = PlayerState {
-            driver_inputs: Some(DriverInputs { steer: 0.0, throttle: 0.0, brake: 0.8, handbrake: false }),
+            driver_inputs: Some(DriverInputs { steer: 0.0, throttle: 0.0, brake: 0.8, handbrake: false, burnout: false }),
             ..PlayerState::default()
         };
         assert_eq!(unpack(&service_braking), Some((0.0, false)));
@@ -380,15 +637,15 @@ mod tests {
         assert_eq!(braking(&legacy_hb), Some(true));
 
         // Blend interpolates continuous channels and takes handbrake from nearer sample.
-        let a = DriverInputs { steer: -1.0, throttle: 0.0, brake: 0.25, handbrake: false };
-        let b = DriverInputs { steer: 1.0, throttle: 1.0, brake: 0.75, handbrake: true };
+        let a = DriverInputs { steer: -1.0, throttle: 0.0, brake: 0.25, handbrake: false, burnout: false };
+        let b = DriverInputs { steer: 1.0, throttle: 1.0, brake: 0.75, handbrake: true, burnout: false };
         assert_eq!(
             blend(Some(a), Some(b), 0.25),
-            Some(DriverInputs { steer: -0.5, throttle: 0.25, brake: 0.375, handbrake: false }),
+            Some(DriverInputs { steer: -0.5, throttle: 0.25, brake: 0.375, handbrake: false, burnout: false }),
         );
         assert_eq!(
             blend(Some(a), Some(b), 0.75),
-            Some(DriverInputs { steer: 0.5, throttle: 0.75, brake: 0.625, handbrake: true }),
+            Some(DriverInputs { steer: 0.5, throttle: 0.75, brake: 0.625, handbrake: true, burnout: false }),
         );
         // Extrapolation past 1.0 clamps instead of overshooting.
         assert_eq!(blend(Some(a), Some(b), 2.0), Some(b));
@@ -404,7 +661,7 @@ mod tests {
         let s = PlayerState {
             speed: 10.0,
             flags: flags::ENGINE,
-            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 0.0, brake: 0.9, handbrake: false }),
+            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 0.0, brake: 0.9, handbrake: false, burnout: false }),
             ..PlayerState::default()
         };
         assert_eq!(braking(&s), Some(true));
@@ -474,7 +731,7 @@ mod tests {
         let modern = PlayerState {
             speed: 6.0,
             flags: flags::ENGINE,
-            driver_inputs: Some(DriverInputs { steer: 0.2, throttle: 0.7, brake: 0.0, handbrake: false }),
+            driver_inputs: Some(DriverInputs { steer: 0.2, throttle: 0.7, brake: 0.0, handbrake: false, burnout: false }),
             ..PlayerState::default()
         };
         writes.clear();
@@ -681,6 +938,7 @@ mod tests {
                 throttle: 0.4,
                 brake: 0.0,
                 handbrake: true,
+                burnout: false,
             }),
             ..PlayerState::default()
         };
@@ -798,7 +1056,7 @@ mod tests {
             speed: 12.0,
             flags: flags::ENGINE,
             aim: [0.0, pack(0.75, true), 0.0],
-            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 1.0, brake: 0.0, handbrake: true }),
+            driver_inputs: Some(DriverInputs { steer: 0.5, throttle: 1.0, brake: 0.0, handbrake: true, burnout: false }),
             ..PlayerState::default()
         };
         // Fresh with no local driver: the component drives the copy.
