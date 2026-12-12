@@ -121,7 +121,8 @@ impl Street {
 pub(crate) fn wake(m: &Mod, car: Guid, at: Vector3, heading: f32, speed: f32, someone: impl Fn(Vector3) -> bool) -> bool {
     let (sin, cos) = heading.to_radians().sin_cos();
     let way = speed.signum();
-    let blocked = (0..((speed.abs() + 3.0) / 2.5).ceil() as u32).any(|i| {
+    // A second ahead, 40 m at most.
+    let blocked = (0..((speed.abs() + 3.0).min(40.0) / 2.5).ceil() as u32).any(|i| {
         let d = way * (3.5 + i as f32 * 2.5);
         let point = Vector3::new(at.x - sin * d, at.y + cos * d, at.z);
         someone(point) || world::closest_vehicle_read(m, point, 2.5, 0) != Some(None)
