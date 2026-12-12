@@ -32,7 +32,7 @@ pub mod tls;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, MAX_POSE, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, VehiclePaint, ObjectKind, PlayerInfo, PlayerState, World, flags};
+pub use proto::{Bundle, MAX_POSE, DriverInputs, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, VehiclePaint, ObjectKind, PlayerInfo, PlayerState, World, flags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -1324,5 +1324,50 @@ mod tests {
         // The same shared car wins over a nearer driver of the same model.
         let r = rides(&[(1, [0.0; 3], 7, false, 1, Some(9)), (2, [1.0, 0.0, 0.0], 7, true, -1, None), (4, [20.0, 0.0, 0.0], 7, true, -1, Some(9))]);
         assert_eq!(r.get(&1), Some(&4));
+    }
+
+    #[test]
+    fn driver_inputs_survive_live_relay_on_player_and_object_states() {
+        let (_rt, _server, addr) = serve();
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        assert!(wait_for(&b, |v| v.players.contains_key(&ia)).players.contains_key(&ia));
+
+        a.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [0.0, 0.0, 0.0], 0.0);
+        let oid = *wait_for(&b, |v| !v.objects.is_empty()).objects.keys().next().unwrap();
+
+        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true };
+        a.send_state(PlayerState {
+            seq: 1,
+            pos: [1.0, 2.0, 3.0],
+            vehicle: 0x3d45_e1e6_9ec0_9232,
+            seat_parent: oid,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE,
+            aim: [0.0, 257.0, 0.0],
+            driver_inputs: Some(inputs),
+            ..PlayerState::default()
+        });
+        let vb = wait_for(&b, |v| v.states.get(&ia).is_some_and(|(s, _)| s.driver_inputs.is_some()));
+        let got = vb.states[&ia].0;
+        assert_eq!(got.driver_inputs, Some(inputs));
+        assert_eq!(got.seat_parent, oid);
+        assert_eq!(got.aim[1], 257.0);
+
+        let obj_inputs = DriverInputs { steer: 1.0, throttle: 0.0, brake: 1.0, handbrake: false };
+        a.send_object_state(oid, PlayerState {
+            seq: 1,
+            pos: [1.0, 2.0, 3.0],
+            vehicle: 0x3d45_e1e6_9ec0_9232,
+            aim: [0.0, 257.0, 0.0],
+            driver_inputs: Some(obj_inputs),
+            ..PlayerState::default()
+        });
+        let vb = wait_for(&b, |v| v.object_states.get(&oid).is_some_and(|(s, _)| s.driver_inputs.is_some()));
+        assert_eq!(vb.object_states[&oid].0.driver_inputs, Some(obj_inputs));
+        assert_eq!(vb.object_states[&oid].0.aim[1], 257.0);
+
+        drop((a, b));
     }
 }

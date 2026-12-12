@@ -4,6 +4,7 @@
 //! little-endian `u32` length and then that much JSON. Positions and the
 //! like go as QUIC datagrams (unreliable, unordered), packed by hand: see
 //! [`Datagram`].
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), crates/gottwoapples-game/src/vehicle.rs & docs/research/carinput/NOTES.md, by TideOPL, GPL-3.0-or-later.
 
 use serde::{Deserialize, Serialize};
 
@@ -457,6 +458,55 @@ pub enum ServerMsg {
     Population { leader: Option<u32>, followers: u32 },
 }
 
+/// Real driver control inputs read from a road/bike vehicle's control
+/// component, sent alongside legacy `aim[1]` for newer builds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DriverInputs {
+    /// Steering fraction of full lock (`-1.0..=1.0`, native left-positive).
+    #[serde(default)]
+    pub steer: f32,
+    /// Throttle (`-1.0..=1.0`, signed in case reverse uses negative throttle).
+    #[serde(default)]
+    pub throttle: f32,
+    /// Service brake (`0.0..=1.0`).
+    #[serde(default)]
+    pub brake: f32,
+    /// Handbrake engaged.
+    #[serde(default)]
+    pub handbrake: bool,
+}
+
+impl DriverInputs {
+    fn clamp_unit(v: f32, lo: f32, hi: f32) -> f32 {
+        if v.is_finite() { v.clamp(lo, hi) } else { 0.0 }
+    }
+
+    /// Quantizes the four controls into 4 wire bytes:
+    /// `[steer: i8 (-127..=127), throttle: i8 (-127..=127), brake: u8 (0..=255), flags (bit 0 = handbrake)]`.
+    pub fn to_bytes(self) -> [u8; 4] {
+        let steer = (Self::clamp_unit(self.steer, -1.0, 1.0) * 127.0).round() as i8 as u8;
+        let throttle = (Self::clamp_unit(self.throttle, -1.0, 1.0) * 127.0).round() as i8 as u8;
+        [steer, throttle, self.brake_byte(), u8::from(self.handbrake)]
+    }
+
+    /// The service brake as it goes on the wire (`0..=255`). Decoding and
+    /// re-quantizing gives the same byte back, so sender and receivers that
+    /// compare this agree on a threshold.
+    pub fn brake_byte(self) -> u8 {
+        (Self::clamp_unit(self.brake, 0.0, 1.0) * 255.0).round() as u8
+    }
+
+    /// Decodes the 4 wire bytes back into clamped [`DriverInputs`].
+    pub fn from_bytes(b: [u8; 4]) -> Self {
+        Self {
+            steer: (f32::from(b[0] as i8) / 127.0).clamp(-1.0, 1.0),
+            throttle: (f32::from(b[1] as i8) / 127.0).clamp(-1.0, 1.0),
+            brake: f32::from(b[2]) / 255.0,
+            handbrake: b[3] & 1 != 0,
+        }
+    }
+}
+
 /// A player's state as sent 20 times a second.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerState {
@@ -495,6 +545,9 @@ pub struct PlayerState {
     pub aim: [f32; 3],
     /// The vehicle's open doors, a bit each (door 0 is bit 0); the driver's to send.
     pub doors: u8,
+    /// Real driver controls read from a Road/Bike vehicle's control component;
+    /// `None` from older builds, on foot, or for aircraft/boats.
+    pub driver_inputs: Option<DriverInputs>,
 }
 
 /// [`PlayerState::seat`] on foot.
@@ -522,6 +575,7 @@ impl Default for PlayerState {
             seat: NO_SEAT,
             aim: [0.0; 3],
             doors: 0,
+            driver_inputs: None,
         }
     }
 }
@@ -679,11 +733,17 @@ impl Datagram {
                     b.extend_from_slice(&v.to_le_bytes());
                 }
                 b.push(s.doors);
-                // Old p11 readers consume the fixed prefix; an old relay drops the extension.
+                // Old p11 readers consume the fixed prefix (plus SP01 at STATE_LEN);
+                // an old relay drops trailing extensions. Keep SP01 first so old
+                // builds continue reading seat_parent at STATE_LEN.
                 if matches!(self, Datagram::State { .. }) && s.seat_parent != 0
                     && s.vehicle != 0 && s.flags & flags::IN_VEHICLE != 0 && s.seat >= -1 {
                     b.extend_from_slice(b"SP01");
                     b.extend_from_slice(&s.seat_parent.to_le_bytes());
+                }
+                if let Some(inputs) = s.driver_inputs && s.vehicle != 0 {
+                    b.extend_from_slice(b"DI01");
+                    b.extend_from_slice(&inputs.to_bytes());
                 }
             }
             Datagram::Echo { nonce, sent_micros } => {
@@ -703,6 +763,35 @@ impl Datagram {
         let tag = *b.first()?;
         match tag {
             STATE | OBJECT if b.len() >= STATE_LEN => {
+                let state_flags = u16_at(47)?;
+                let vehicle = u64_at(57)?;
+                let seat = *b.get(81)? as i8;
+                let mut seat_parent = 0;
+                let mut driver_inputs = None;
+                let mut tail = &b[STATE_LEN..];
+                while tail.len() >= 4 {
+                    match &tail[..4] {
+                        b"SP01" => {
+                            if tag == STATE && vehicle != 0 && state_flags & flags::IN_VEHICLE != 0 && seat >= -1 {
+                                if tail.len() < 8 { return None; }
+                                seat_parent = u32::from_le_bytes(tail[4..8].try_into().ok()?);
+                                tail = &tail[8..];
+                            } else if tail.len() >= 8 {
+                                tail = &tail[8..];
+                            } else {
+                                break;
+                            }
+                        }
+                        b"DI01" => {
+                            if tail.len() < 8 { return None; }
+                            if vehicle != 0 {
+                                driver_inputs = Some(DriverInputs::from_bytes([tail[4], tail[5], tail[6], tail[7]]));
+                            }
+                            tail = &tail[8..];
+                        }
+                        _ => break,
+                    }
+                }
                 let state = PlayerState {
                     seq: u32_at(5)?,
                     time: u32_at(9)?,
@@ -711,19 +800,17 @@ impl Datagram {
                     speed: f32_at(29)?,
                     velocity: [f32_at(33)?, f32_at(37)?, f32_at(41)?],
                     health: u16_at(45)? as i16,
-                    flags: u16_at(47)?,
+                    flags: state_flags,
                     weapon: u64_at(49)?,
-                    vehicle: u64_at(57)?,
+                    vehicle,
                     model: u64_at(65)?,
                     pitch: f32_at(73)?,
                     roll: f32_at(77)?,
-                    seat: *b.get(81)? as i8,
+                    seat,
                     aim: [f32_at(82)?, f32_at(86)?, f32_at(90)?],
                     doors: *b.get(94)?,
-                    seat_parent: if tag == STATE && b.get(STATE_LEN..STATE_LEN+4)==Some(b"SP01")
-                        && u64_at(57)? != 0 && u16_at(47)? & flags::IN_VEHICLE != 0 && (*b.get(81)? as i8) >= -1 {
-                        u32_at(STATE_LEN+4)?
-                    } else { 0 },
+                    seat_parent,
+                    driver_inputs,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -841,6 +928,7 @@ mod tests {
                 aim: [4.0, 5.5, -6.0],
                 doors: 5,
                 seat_parent: 0,
+                driver_inputs: None,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));
@@ -864,6 +952,75 @@ mod tests {
         assert_eq!(Datagram::decode(&bytes[..STATE_LEN+5]),None);
         let relay=Datagram::decode(&bytes).unwrap().from_player(10);
         assert_eq!(Datagram::decode(&relay.encode()),Some(Datagram::State{from:10,state:s}));
+    }
+
+    #[test]
+    fn driver_inputs_round_trip_and_stay_compatible_with_old_builds() {
+        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true };
+        assert_eq!(DriverInputs::from_bytes(inputs.to_bytes()), inputs);
+        let mid = DriverInputs::from_bytes(DriverInputs { steer: 0.5, throttle: -0.5, brake: 0.5, handbrake: false }.to_bytes());
+        assert!((mid.steer - 0.5).abs() < 0.01 && (mid.throttle + 0.5).abs() < 0.01 && (mid.brake - 0.5).abs() < 0.01 && !mid.handbrake);
+        // Non-finite and out-of-range values clamp cleanly instead of corrupting the wire.
+        let clean = DriverInputs::from_bytes(DriverInputs { steer: f32::NAN, throttle: -5.0, brake: 2.0, handbrake: false }.to_bytes());
+        assert_eq!(clean, DriverInputs { steer: 0.0, throttle: -1.0, brake: 1.0, handbrake: false });
+        // The brake byte survives decode + re-quantize unchanged, so both ends compare the same value.
+        for byte in 0..=u8::MAX {
+            assert_eq!(DriverInputs::from_bytes([0, 0, byte, 0]).brake_byte(), byte);
+        }
+        assert_eq!(DriverInputs { brake: 0.5, ..DriverInputs::default() }.brake_byte(), 128);
+        // JSON serde defaults work when optional fields are omitted.
+        assert_eq!(serde_json::from_str::<DriverInputs>("{}").unwrap(), DriverInputs::default());
+
+        // State with BOTH seat_parent (SP01) and driver_inputs (DI01): SP01 stays at STATE_LEN for old builds.
+        let s = PlayerState {
+            vehicle: 17,
+            seat_parent: 84,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER,
+            aim: [0.0, 257.0, 0.0],
+            driver_inputs: Some(inputs),
+            ..Default::default()
+        };
+        let msg = Datagram::State { from: 1, state: s };
+        let bytes = msg.encode();
+        assert_eq!(bytes.len(), STATE_LEN + 16);
+        assert_eq!(&bytes[STATE_LEN..STATE_LEN + 4], b"SP01");
+        assert_eq!(&bytes[STATE_LEN + 8..STATE_LEN + 12], b"DI01");
+        assert_eq!(Datagram::decode(&bytes), Some(msg));
+        // Old client reading only the fixed prefix + SP01 still gets seat_parent and aim[1].
+        assert_eq!(
+            Datagram::decode(&bytes[..STATE_LEN + 8]),
+            Some(Datagram::State { from: 1, state: PlayerState { driver_inputs: None, ..s } }),
+        );
+        // Very old client reading only the fixed prefix still gets aim[1].
+        assert_eq!(
+            Datagram::decode(&bytes[..STATE_LEN]),
+            Some(Datagram::State { from: 1, state: PlayerState { seat_parent: 0, driver_inputs: None, ..s } }),
+        );
+        // Truncated DI01 fails cleanly.
+        assert_eq!(Datagram::decode(&bytes[..STATE_LEN + 13]), None);
+        // Unknown trailing extension after DI01 is ignored cleanly.
+        let mut future = bytes.clone();
+        future.extend_from_slice(b"ZZ99\x01\x02\x03\x04");
+        assert_eq!(Datagram::decode(&future), Some(msg));
+        // Relay preserves both SP01 and DI01.
+        let relay = Datagram::decode(&bytes).unwrap().from_player(10);
+        assert_eq!(Datagram::decode(&relay.encode()), Some(Datagram::State { from: 10, state: s }));
+
+        // Object datagram carries DI01 directly at STATE_LEN.
+        let obj = Datagram::Object { id: 9, state: PlayerState { seat_parent: 0, ..s } };
+        let obytes = obj.encode();
+        assert_eq!(obytes.len(), STATE_LEN + 8);
+        assert_eq!(&obytes[STATE_LEN..STATE_LEN + 4], b"DI01");
+        assert_eq!(Datagram::decode(&obytes), Some(obj));
+        assert_eq!(
+            Datagram::decode(&obytes[..STATE_LEN]),
+            Some(Datagram::Object { id: 9, state: PlayerState { seat_parent: 0, driver_inputs: None, ..s } }),
+        );
+
+        // On foot (vehicle == 0), DI01 is never emitted.
+        let foot = Datagram::State { from: 1, state: PlayerState { driver_inputs: Some(inputs), ..Default::default() } };
+        assert_eq!(foot.encode().len(), STATE_LEN);
     }
 
     #[test]

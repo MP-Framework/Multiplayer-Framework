@@ -445,7 +445,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             l.bound = true;
         }
         if net.owner == me {
-            crate::drive::forget_brake(veh);
+            crate::drive::release(m, veh, false);
             l.doing = "ours";
             // Capture on initial ownership only for now. Do not overwrite the
             // retained owner appearance with a newly generated local copy.
@@ -482,6 +482,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 s.aim = crate::damage::of(m, veh);
                 if player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1)) {
                     s.aim[1] = crate::drive::read(m);
+                    s.driver_inputs = crate::drive::read_inputs(m, veh, net.model);
                 }
                 let mut o = objects();
                 o.seq = o.seq.wrapping_add(1);
@@ -507,7 +508,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // its owner's states.
             let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
             if driving {
-                crate::drive::forget_brake(veh);
+                crate::drive::release(m, veh, false);
                 l.doing = "asked for (we drive it)";
                 if l.asked_take.is_none_or(|t| t.elapsed() >= TAKE_EVERY) {
                     client.take(*id);

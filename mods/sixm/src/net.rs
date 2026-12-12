@@ -314,6 +314,7 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
                 s.doors = world::open_doors(m, v);
                 s.aim = crate::damage::of(m, v);
                 s.aim[1] = crate::drive::read(m);
+                s.driver_inputs = crate::drive::read_inputs(m, v, s.vehicle);
                 if world::engine_running(m, v) {
                     s.flags |= flags::ENGINE;
                 }
@@ -410,6 +411,7 @@ fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerSta
     s.vehicle = world::model_of(m, v).unwrap_or(0);
     s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE;
     s.seat = -1;
+    s.driver_inputs = crate::drive::read_inputs(m, v, s.vehicle);
     if let Some(r) = world::rotation(m, v) {
         (s.pitch, s.roll) = (r.x, r.y);
         if crate::flight::flies(m, s.vehicle) {

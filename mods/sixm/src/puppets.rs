@@ -1094,7 +1094,7 @@ fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool) {
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
 pub(crate) fn retire_car(m: &Mod, car: Guid) {
-    crate::drive::forget_brake(car);
+    crate::drive::release(m, car, false);
     if retired(car) || !world::exists(m, car) { return; }
     let hidden = if car_is_clear(m, car) {
         hide_car(m, car);
@@ -1323,6 +1323,7 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     let k = k as f32;
     let lerp = |x: f32, y: f32| x + (y - x) * k;
     let mut s = if k < 0.5 { *a } else { *b };
+    s.driver_inputs = crate::drive::blend(a.driver_inputs, b.driver_inputs, k);
     s.pos = [lerp(a.pos[0], b.pos[0]), lerp(a.pos[1], b.pos[1]), lerp(a.pos[2], b.pos[2])];
     let turn = ((b.heading - a.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
@@ -3266,8 +3267,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     p.cabin_track = None;
     let occupied = occupied_by_us(m);
     let local_rider = occupied == Some(Some(veh));
-    if local_rider && game::player_ped(m).is_some_and(|me| world::seat_occupant(m, veh, -1) == Some(Some(me))) {
-        crate::drive::forget_brake(veh);
+    let local_driver = crate::drive::local_driver(occupied, veh, || game::player_ped(m).and_then(|me| world::seat_occupant(m, veh, -1).map(|d| d == Some(me))));
+    if local_driver == Some(true) {
+        crate::drive::release(m, veh, false);
         p.ambient_burst = None;
         p.doing = "holding for local driver authority";
         return;
@@ -3275,6 +3277,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let protect = local_rider || occupied.is_none();
     crate::damage::follow(m, veh, s);
     if crate::damage::wrecked(s) {
+        crate::drive::release(m, veh, crate::drive::may_leave_parked(local_driver));
         if p.engine != Some(false) { world::set_engine(m, veh, false); p.engine = Some(false); }
         p.ambient_burst = None;
         p.doing = "replica wreck (no blast)";
@@ -3471,7 +3474,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     }
     let correction = vehicle_correction(target.x - at.x, target.y - at.y, gain, s.speed);
     let assist = if precise && (target.z-at.z).abs() <= 0.85
-        && crate::drive::unpack(s).is_some_and(|(_,braking)| !braking)
+        && crate::drive::braking(s) == Some(false)
         && let Some(w)=travel_window {
         cabin_forward_assist((target.x-at.x,target.y-at.y),w.owner,(w.actual.x,w.actual.y))
     } else { (0.0,0.0) };
@@ -3533,6 +3536,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         if p.yields == 0 { m.log(&format!("puppet: vehicle {why}")); }
         p.yields += 1;
         p.ambient_burst = None;
+        crate::drive::release(m, veh, crate::drive::may_leave_parked(local_driver));
         world::set_velocity(m, veh, Vector3::new(0.0, 0.0, 0.0));
         p.doing = why;
         return;
@@ -3556,25 +3560,9 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             return;
         }
     }
-    // The front wheels as the path turns: pushed along, nothing else moves
-    // them, and they stayed at whatever angle they had.
+    // Real control-component inputs on Road/Bike copies when sent; else steer bias + handbrake.
     let guessed = wheel_angle(&mut p.steering, s, Instant::now());
-    let angle = match crate::drive::unpack(s) {
-        Some((steer, handbrake)) => {
-            crate::drive::apply_brake(m, veh, Some(handbrake));
-            crate::drive::angle(steer, s.speed)
-        }
-        None => { crate::drive::apply_brake(m, veh, None); guessed },
-    };
-    // A small heading error is left to the wheels: a car that is moving is
-    // turned by its steering, and only a larger one by writing its rotation
-    // (below). Written every tick at the 20 Hz we are sent, a rotation reset
-    // the car's hold on the road; the game itself starts correcting at 2.9
-    // degrees for that reason, and FiveM raised that to 4.6 for the same.
-    let moving_fast = s.speed > 3.0;
-    let off = world::heading(m, veh).map_or(0.0, |h| ((s.heading - h + 540.0) % 360.0) - 180.0);
-    let angle = if moving_fast && off.abs() <= HEADING_DEAD_BAND { (angle + off.to_radians() * 0.5).clamp(-0.6, 0.6) } else { angle };
-    world::steer(m, veh, angle);
+    crate::drive::apply_controls(m, veh, s, guessed, HEADING_DEAD_BAND, fresh_owner, local_driver);
     // A parked car that is where it should be is left alone.
     let parked = s.speed < 0.3 && grounded && (target.x - at.x).hypot(target.y - at.y) < 0.35;
     let mut cabin_report = None;
@@ -3589,7 +3577,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             let args=Args::new().guid(veh);
             let get=|native|m.call(native,&args).map(|r|r.bool());
             latch=cabin_latches(get(n::_IS_ENTITY_FROZEN),get(n::IS_ENTITY_STATIC),get(n::_IS_VEHICLE_BROUGHT_TO_HALT));
-            let braking=crate::drive::unpack(s).map(|(_,b)|b);
+            let braking=crate::drive::braking(s);
             let seat=game::player_ped(m).and_then(|me|world::seat_of(m,me,veh));
             if cabin_release_allowed(matches!(source, "shared" | "ambient_shared") && car_id!=0,seat,retired(veh)||crate::tp::busy(),braking) && world::screen_faded_in(m) {
                 // The velocity native alone cannot transition a frozen/static/halted body.
@@ -3630,7 +3618,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             let mut released = 0u8;
             if active & 1 != 0 && m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(veh).bool(false)).is_some() { released |= 1; }
             if active & 2 != 0 && m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(veh).bool(true)).is_some() { released |= 2; }
-            if active & 4 != 0 && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking)
+            if active & 4 != 0 && crate::drive::braking(s).is_none_or(|braking| !braking)
                 && m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args).is_some() { released |= 4; }
             let woke = m.call(n::ACTIVATE_PHYSICS, &args).is_some();
             ambient_latches = Some((known, active, released, woke));
@@ -3717,7 +3705,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     let before_write = if cabin_report.is_some() && yaw_delta.is_some() && write_velocity { probe_velocity() } else { -1.0 };
     if write_last && write_velocity { dispatched = world::set_velocity(m, veh, v); }
     let can_push = ambient && !protect && fresh_owner && grounded
-        && crate::drive::unpack(s).is_none_or(|(_, braking)| !braking);
+        && crate::drive::braking(s).is_none_or(|braking| !braking);
     if let Some(mut burst) = p.ambient_burst.take() {
         let age = now.saturating_duration_since(burst.start);
         // Never carry a burst between vehicle handles or through occupancy,
@@ -3750,7 +3738,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         let angle = yaw_delta.unwrap_or(0.0);
         let applied = if dispatched { probe_velocity() } else { -1.0 };
         if dispatched { p.cabin_write_probe = Some((veh, now)); }
-        let brake = crate::drive::unpack(s).map_or(-1, |(_, b)| i8::from(b));
+        let brake = crate::drive::braking(s).map_or(-1, i8::from);
         let assist_mps=assist.0.hypot(assist.1);
         let window_owner=travel_window.map_or(-1.0,|w|w.owner.0.hypot(w.owner.1));
         crate::stats::event(format!("ev=cabin_motion src={source} car={car_id} gap_m={error:.1} dz={:.1} actual_mps={:.1} travel_mps={:.1} cmd_mps={:.1} owner_mps={:.1} wake={} known={known} latch={latch} release={released} brake={brake} dispatch={} immediate_mps={applied:.1} before_write_mps={before_write:.1} yaw_deg={angle:.2} assist_mps={assist_mps:.2} window_owner_mps={window_owner:.1}",target.z-at.z,measured.map_or(-1.0,|r|r.x.hypot(r.y)),travel.map_or(-1.0,|r|r.x.hypot(r.y)),v.x.hypot(v.y),s.speed,u8::from(woke),u8::from(dispatched)));
