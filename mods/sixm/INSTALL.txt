@@ -15,9 +15,8 @@ client themselves; the bridge stands down when called with that API.
 Custom API runners must have LARP_MODS pointing to this same folder.
 For an automatic installation, use SixM-Windows-Launcher.zip instead.
 
-F7 opens SixM by default. Neo also uses F7 for its camera; use Home through
-an isolated profile (the bundled launcher configures this for new profiles).
-F8 opens the console. There is no separate NUI DLL to install.
+F8 opens SixM by default and F9 the console. On Neo the bundled launcher
+sets Home and F8 for new isolated profiles, as it did before. There is no separate NUI DLL to install.
 
 The host writes sixm-host.log beside itself for manual installs. Missing
 clients, unsupported title hashes and initialization failures are reported

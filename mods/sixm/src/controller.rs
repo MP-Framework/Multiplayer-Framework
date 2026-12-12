@@ -91,7 +91,11 @@ pub struct Navigation {
     stick: u32,
     repeat: Option<(u32, Instant)>,
     blocked: u32,
+    /// LB and RB down when this focus began: their taps are not this page's.
+    stale: u32,
 }
+
+const SHOULDERS: u32 = pad::LEFT_SHOULDER | pad::RIGHT_SHOULDER;
 
 impl Navigation {
     #[cfg(test)]
@@ -112,7 +116,7 @@ impl Navigation {
         now: Instant,
         mapping: [u32; 10],
     ) -> Option<&'static str> {
-        self.tick_sample(owner, raw, now, mapping, 0)
+        self.tick_sample(owner, raw, now, mapping, 0, 0)
     }
 
     pub fn tick_sample(
@@ -122,6 +126,7 @@ impl Navigation {
         now: Instant,
         mapping: [u32; 10],
         pressed: u32,
+        taps: u32,
     ) -> Option<&'static str> {
         let Some(raw) = raw.filter(|p| p.connected != 0).filter(|_| owner.is_some()) else {
             *self = Self::default();
@@ -136,14 +141,27 @@ impl Navigation {
             self.raw_previous = physical;
             self.repeat = None;
             self.blocked = physical;
+            self.stale = physical & SHOULDERS;
             return None;
         }
+        let stale = self.stale;
+        self.stale &= physical;
         self.blocked &= physical;
         let edges = physical & !self.raw_previous;
         self.raw_previous = physical;
         let mut held = 0u32;
         let mut new = 0u32;
         for (i, b) in mapping.into_iter().enumerate() {
+            // LB or RB alone (pages), which are also the shortcuts'
+            // modifiers: on a tap (`taps`, as `pad_source` tells them), as in
+            // `keys::pad_pressed`, so holding one or starting a shortcut does
+            // not turn a page.
+            if b != 0 && b & !SHOULDERS == 0 {
+                if taps & b != 0 && stale & b == 0 {
+                    new |= 1 << i;
+                }
+                continue;
+            }
             let primary = crate::keys::pad_primary(b);
             let fixed_stick = i < 4 && stick == NAV_BITS[i];
             let active = (fixed_stick || crate::keys::pad_matches(raw.buttons, b))
@@ -216,7 +234,7 @@ mod tests {
             (2, pad::B, None),
             (2, 0, None),
         ] {
-            assert_eq!(nav.tick_sample(Some(owner), p(0), now, NAV_BITS, pressed), expected);
+            assert_eq!(nav.tick_sample(Some(owner), p(0), now, NAV_BITS, pressed, 0), expected);
         }
     }
 
@@ -229,7 +247,7 @@ mod tests {
             assert_eq!(nav.tick(Some(1), p(0), t), None);
             assert_eq!(nav.tick(Some(1), p(bit), t), Some(action));
             assert_eq!(nav.tick(Some(1), p(0), t), None);
-            assert_eq!(nav.tick_sample(Some(1), p(0), t, NAV_BITS, bit), Some(action));
+            assert_eq!(nav.tick_sample(Some(1), p(0), t, NAV_BITS, bit, 0), Some(action));
         }
     }
 
@@ -264,6 +282,50 @@ mod tests {
             nav.tick(Some(1), p(pad::A), t + Duration::from_secs(1)),
             None
         );
+    }
+    #[test]
+    fn shoulder_pages_turn_on_a_tap_and_never_for_a_shortcut() {
+        use crate::pad_source::Taps;
+        let mut map = NAV_BITS;
+        map[8] = pad::LEFT_SHOULDER;
+        map[9] = pad::RIGHT_SHOULDER;
+        let t0 = Instant::now();
+        let (mut nav, mut taps) = (Navigation::default(), Taps::default());
+        let rb = pad::RIGHT_SHOULDER;
+        // Each tick: the pad as held, its taps as `pad_source` would see them.
+        let mut tick = |buttons: u32, ms: u64| {
+            let now = t0 + Duration::from_millis(ms);
+            let tapped = taps.step(buttons, now, ms == 0);
+            nav.tick_sample(Some(1), p(buttons), now, map, 0, tapped)
+        };
+        assert_eq!(tick(0, 0), None);
+        assert_eq!(tick(0, 10), None);
+        // A press alone does nothing yet; letting go soon is a tap.
+        assert_eq!(tick(rb, 20), None);
+        assert_eq!(tick(0, 100), Some("page_down"));
+        assert_eq!(tick(pad::LEFT_SHOULDER, 200), None);
+        assert_eq!(tick(0, 260), Some("page_up"));
+        // Starting a shortcut: R1, then Up, let go together.
+        assert_eq!(tick(rb, 300), None);
+        assert_eq!(tick(rb | pad::UP, 340), None);
+        assert_eq!(tick(0, 380), None);
+        // Held, and let go late.
+        assert_eq!(tick(rb, 400), None);
+        assert_eq!(tick(rb, 800), None);
+        assert_eq!(tick(0, 1200), None);
+    }
+    #[test]
+    fn a_shoulder_held_when_the_page_opened_does_not_turn_it() {
+        let mut map = NAV_BITS;
+        map[9] = pad::RIGHT_SHOULDER;
+        let t = Instant::now();
+        let mut nav = Navigation::default();
+        let rb = pad::RIGHT_SHOULDER;
+        assert_eq!(nav.tick_sample(Some(1), p(rb), t, map, 0, 0), None);
+        // Let go, and told as a tap: down since before this page.
+        assert_eq!(nav.tick_sample(Some(1), p(0), t, map, 0, rb), None);
+        // A later tap turns it.
+        assert_eq!(nav.tick_sample(Some(1), p(0), t, map, 0, rb), Some("page_down"));
     }
     #[test]
     fn stick_deadzone_and_chords() {

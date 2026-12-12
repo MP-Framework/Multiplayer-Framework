@@ -370,7 +370,8 @@ mod platform {
                     if bit != 0 && crate::pad_source::pressed(m, bit) { pressed |= bit; }
                 }
             }
-            if let Some(action) = s.controller.tick_sample(owner, crate::pad_source::sample(m), Instant::now(), mapping, pressed)
+            let taps = if owner.is_some() { crate::pad_source::taps(m) } else { 0 };
+            if let Some(action) = s.controller.tick_sample(owner, crate::pad_source::sample(m), Instant::now(), mapping, pressed, taps)
                 && let Some((resource, _, _)) = s.focus.as_ref()
                 && let Some(engine) = s.engine.as_mut()
             {

@@ -79,7 +79,7 @@ pub fn begin(m: &Mod, story: bool, then: Option<Listed>) -> Result<String, Strin
     net::leave_for_good(m);
     *switch() = Some(Switch { story, step: Step::Leaving, since: Instant::now(), then });
     m.log(&format!("mode: switching to {}", called(story)));
-    m.notify(&format!("sixm: switching to {}; the game loads your last save", called(story)), 8000);
+    crate::ui::notify(&m, &format!("sixm: switching to {}; the game loads your last save", called(story)), 8000);
     Ok(format!("switching to {}: the game loads your last save", called(story)))
 }
 
@@ -140,7 +140,7 @@ pub fn tick(m: &Mod) -> bool {
                     drop(guard);
                     m.log(&format!("mode: in {} after {} s{}", called(story), waited.as_secs(),
                         if done == Next::TooLong { " (the loading screen is still up)" } else { "" }));
-                    m.notify(&format!("sixm: you are in {}", called(story)), 5000);
+                    crate::ui::notify(&m, &format!("sixm: you are in {}", called(story)), 5000);
                     if let Some(server) = then {
                         menu::resume(m, &server);
                     }
@@ -154,7 +154,7 @@ pub fn tick(m: &Mod) -> bool {
     story::read_again();
     m.log(&format!("mode: not switched to {}: {failed}", called(story)));
     // The choice is written down by now, so a restart has it.
-    m.notify(&format!("sixm: couldn't switch here. Restart the game to play {}.", called(story)), 10_000);
+    crate::ui::notify(&m, &format!("sixm: couldn't switch here. Restart the game to play {}.", called(story)), 10_000);
     false
 }
 

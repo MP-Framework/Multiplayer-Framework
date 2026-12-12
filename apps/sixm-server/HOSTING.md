@@ -67,17 +67,17 @@ Type one of these into the running server; it changes at once and is kept in
 | `who everyone` | also anyone: it is on the public server list |
 | `who` | who can join now, and what is in the way if something is |
 
-**You, and people in your home,** always find it under **F7** in the game,
+**You, and people in your home,** always find it under **F8** in the game,
 marked "your network", on the list or not. Your internet address often doesn't
 work from inside your own home; the game knows, and joins directly.
 
 **Friends elsewhere:** type `invite` and send them the line it shows, such as
-`connect sixm-k3f9-x2mq-7hpa`. They type it into the F8 console in the game.
+`connect sixm-k3f9-x2mq-7hpa`. They type it into the F9 console in the game.
 The code stays the same for as long as you keep the server's `.cert` file, also
 when your internet address changes, and it holds no address. Anyone who has it
 can join, so send it to people you want there.
 
-**Everyone:** the list is under F7 in every game and at
+**Everyone:** the list is under F8 in every game and at
 <https://sixm-servers.vercel.app>. It gives players the address your server is
 reached at. How it looks there is in `server.toml`:
 
@@ -130,7 +130,7 @@ and let UDP 30120 through its firewall.
 
 ## 4. How players join
 
-In the game, with sixm loaded: **F7**, and pick a server. Or in the F8
+In the game, with sixm loaded: **F8**, and pick a server. Or in the F9
 console, `connect` with an invite code (`connect sixm-k3f9-x2mq-7hpa`) or an
 address (`connect 1.2.3.4:30120`).
 
@@ -143,8 +143,8 @@ Use a server and client that support first-join onboarding. Set
 \`first_join = true\` at the top level of \`server.toml\` (before \`[list]\`), or
 pass \`--first-join\` to the server. It is off by default. Listed servers
 advertise the setup in both Free Roam and Story Mode. Updated clients show
-the welcome card and starter commands in the F7 browser. Players who join
-directly can set a name with \`name <name>\` in F8 and reconnect if refused.
+the welcome card and starter commands in the F8 browser. Players who join
+directly can set a name with \`name <name>\` in F9 and reconnect if refused.
 
 Names are checked on the server, case-insensitively across both modes.
 A name stays claimed by the player's verified installation identity after

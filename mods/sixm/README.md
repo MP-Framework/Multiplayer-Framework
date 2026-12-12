@@ -15,7 +15,7 @@ limits); a game keeps them by hash. The chat is the default resource (`apps/sixm
 **T** opens the chat box, `/me`, `/l` (near), `/w` (whisper), `/r`, `/help`. How to write one:
 `apps/sixm-server/resources/README.md`.
 
-**The console (F8)** is sixm's own, as FiveM's F8 is: sixm's commands in the game (`servers`,
+**The console (F9)** is sixm's own, as FiveM's F8 is: sixm's commands in the game (`servers`,
 `join 1`, `name ...`, `players`, `resources`, `help`), and sixm's and the resources' messages. Server
 scripts can't use it.
 
@@ -26,7 +26,7 @@ connection is closed and leaves as usual.
 
 ## First join on servers with onboarding enabled
 
-1. If you do not have a character name, SixM opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F7** or **RB + D-pad Up**.
+1. If you do not have a character name, SixM opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F8** or **RB + D-pad Up**.
 2. Read the welcome card. Type a character name with the keyboard, then press **Enter** or pad **A**. **Esc** or pad **B** goes back. Names are 3–16 ASCII characters: letters, digits, single internal spaces, underscores or hyphens. Start and end with a letter or digit. \`player\` and \`unnamed\` are reserved.
 3. Choose Free Roam or Story Mode. If a mode change is needed, press **M** (pad **Y**): the game loads your last save in the other mode and joins by itself, without a restart. Progress since that save is lost. The server checks availability when you join. Capitalisation does not make a second name available. If the name is taken, choose another. Use the same installation to keep the same identity.
 
@@ -34,10 +34,10 @@ connection is closed and leaves as usual.
 
 | Where | Command | What it does |
 |---|---|---|
-| F7 | Server browser | Pick a server and mode. |
-| F8 | \`help\`, \`rules\`, \`players\` | See client commands, the starter rules, or who's in the session. |
-| F8 | \`name <name>\` | Set the name for your next connection. |
-| F8 | \`disconnect\` | Leave your session. |
+| F8 | Server browser | Pick a server and mode. |
+| F9 | \`help\`, \`rules\`, \`players\` | See client commands, the starter rules, or who's in the session. |
+| F9 | \`name <name>\` | Set the name for your next connection. |
+| F9 | \`disconnect\` | Leave your session. |
 | Chat (T) | \`/help\`, \`/me <action>\` | See the server's chat commands or describe an action. |
 | Chat (T) | \`/w <player> <message>\` | Whisper to another player on servers with the default chat resource. |
 | F3 | Spawn menu | Spawn a car or change character. \`/ped reset\` restores yours. |
@@ -66,7 +66,7 @@ In the game, with `sixm.dll` in `%LOCALAPPDATA%\larp\mods`:
 | `mod sixm connect <ip[:port]>` / `disconnect` | join a server or leave it; a dropped connection is tried again (2 s, then doubling up to 30 s) until `disconnect` |
 | `mod sixm players` | everyone, with ping (every player is pinged every 3 s) and latest state |
 | `mod sixm ping <id>\|all` | ping a player at once |
-| `mod sixm resources` / `console [open\|close]` / `execute <line>` | the server's resources running here; sixm's console (F8); a command line as typed in chat (`execute me waves`) |
+| `mod sixm resources` / `console [open\|close]` / `execute <line>` | the server's resources running here; sixm's console (F9); a command line as typed in chat (`execute me waves`) |
 | `mod sixm puppets [on\|off]` | other players' puppets, with tracking error since the last report |
 | `mod sixm record <name>` / `record stop` | write the player's states to `<name>.csv` for `bot --path` |
 | `mod sixm spawn [model] [ahead]` / `walker` / `car [model] [ahead]` | spawn a ped, a walking ped or a vehicle (the Tulip, 3d45e1e69ec09232, by default; put on its wheels) |

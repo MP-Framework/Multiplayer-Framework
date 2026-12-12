@@ -20,6 +20,7 @@ pub mod identity;
 mod keyfile;
 mod line;
 pub mod list;
+pub mod names;
 pub mod meet;
 pub mod nearby;
 mod outbox;

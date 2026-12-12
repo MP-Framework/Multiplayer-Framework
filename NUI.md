@@ -3,7 +3,7 @@
 Windows SixM clients built with the NUI helper can display transparent HTML, CSS
 and JavaScript pages above the LARP game window, without changing the LARP binary.
 The isolated helper uses the Microsoft Edge WebView2 Runtime. If it isn't
-available, the game can keep running without browser panels; use F8 `nui status`
+available, the game can keep running without browser panels; use F9 `nui status`
 to check the last error. The existing native menus and regular scripts don't
 require WebView2.
 
@@ -63,8 +63,8 @@ Call `SetNuiFocus(false, false)` to release it. A page can still render a HUD
 without requesting focus; use a transparent page background and hide your modal
 in response to a close message. `SetNuiFocusKeepInput(true)` disables SixM's
 explicit game-input block. It doesn't duplicate ordinary Windows keyboard input
-from the browser into the game. An F8 console or native SixM menu takes priority
-whenever it is open. F8 `nui release` clears resource focus. If the browser has the keyboard,
+from the browser into the game. An F9 console or native SixM menu takes priority
+whenever it is open. F9 `nui release` clears resource focus. If the browser has the keyboard,
 use Ctrl+Shift+F8 to give it back. Stopping the
 resource or disconnecting removes the pane.
 
@@ -73,10 +73,10 @@ resource or disconnecting removes the pane.
 On a separate test server, copy `examples/nui_demo` into its resources folder.
 Refresh and start `nui_demo` in the server console if needed. Join with a
 NUI-enabled SixM client in windowed/borderless mode. Run `/nuidemo` in chat
-(or F8 `execute nuidemo` then close F8). Type a short phrase and click **Send**;
+(or F9 `execute nuidemo` then close F9). Type a short phrase and click **Send**;
 the output should echo it from Luau. Press Esc or click × and confirm the game
 gets its controls back. Repeat after restarting the resource, resizing the
-window, and reconnecting. F8 `nui status` reports loaded pages and focus.
+window, and reconnecting. F9 `nui status` reports loaded pages and focus.
 A host-side game-frame capture may omit the browser because it is composited
 over the game window.
 
@@ -112,17 +112,17 @@ Neither in-world DUI textures, a Cfx loading screen, nor the FiveM C#/JS game
 script runtimes are included. Browser-side JavaScript is supported.
 
 ## The built-in server browser
-F7 opens the full-screen directory and first-join name setup in windowed or
+F8 opens the full-screen directory and first-join name setup in windowed or
 borderless mode. Search names/tags, filter Story or Free Roam, and sort by
 population or name. Joins still go through the certificate-pinned native client.
 A mode change needs separate confirmation and applies on the next game launch.
 
-Choose **Classic view** or type F8 `menu classic` to fall back to the native
+Choose **Classic view** or type F9 `menu classic` to fall back to the native
 menu. If the browser cannot initialize, the classic view is automatic. To
 always use the classic view, put an empty `no-nui-browser.txt` in SixM's mod data
 folder. Ctrl+Shift+F8 releases the browser if it is holding input.
 SixM preloads the built-in browser as a hidden, unfocused pane, so it stays
-ready for F7 during play. To avoid the idle WebView process and use the shorter
+ready for F8 during play. To avoid the idle WebView process and use the shorter
 warm-reopen window instead, put an empty no-nui-preload.txt in SixM's mod data folder.
 
 ## Shared shell for built-in menus
@@ -140,10 +140,10 @@ screen. Keep gameplay actions in the native route allowlist. Share only
 presentational state through the browser. assets.rs is the trusted bundle
 allowlist for both built-in browser backends. Resource NUI APIs are unchanged.
 
-In F7, Guide or controller Y opens the Player Guide. Esc or controller
+In F8, Guide or controller Y opens the Player Guide. Esc or controller
 B returns to the previous page without discarding an unfinished name or filter.
-The normal F7 binding or close button closes the whole menu. Classic remains
-available if the browser is unavailable. The F8 console is unchanged.
+The normal F8 binding or close button closes the whole menu. Classic remains
+available if the browser is unavailable. The F9 console is unchanged.
 
 ## Author a mod menu in Luau
 
@@ -168,7 +168,7 @@ as before and do not set keep-input for modal menus.
 
 Built-in shortcuts: RB + D-pad Up for the directory, LB + D-pad Left for
 the spawn menu, LB + D-pad Right for server chat. On a focused text field
-press A to open the controller keyboard. In chat, X sends. F8 remains the
+press A to open the controller keyboard. In chat, X sends. F9 remains the
 native keyboard recovery console. Keyboard and mouse still work.
 
 Luau resources can use input.pad_pressed("lb+left") or input.pad_pressed("a") for local shortcuts. Check this function exists if supporting older clients.
@@ -185,9 +185,9 @@ text-entry keys, the left stick for menu navigation and Ctrl+Shift+F8 recovery
 remain available. Editable controls apply to SixM's supplied UI and server
 resources; third-party scripts can opt in via input.action_pressed(action).
 
-### F8 console
+### F9 console
 
-F8 paints the regular SixM console across the top quarter of the game window.
+F9 paints the regular SixM console across the top quarter of the game window.
 Input and command execution still run in the native console. Page Up and Page
 Down scroll back; Up and Down recall commands. Esc closes. Ctrl+Shift+F8 opens
 the native recovery panel without needing the browser. You can place

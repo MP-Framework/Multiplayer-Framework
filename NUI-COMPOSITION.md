@@ -1,9 +1,9 @@
 # Same-window SixM NUI test branch
 
-The opt-in F7 backend binds a WebView2 composition visual to the existing
+The opt-in F8 backend binds a WebView2 composition visual to the existing
 same-process game HWND. It does not change LARP or draw into the game's
 backbuffer; game-only capture can omit it. The existing helper still owns
-every non-system NUI resource and is also the startup fallback for F7.
+every non-system NUI resource and is also the startup fallback for F8.
 
 Only the built-in directory's bundled assets are served. The composition DLL
 owns its own STA and callbacks and stays loaded for the process lifetime.
@@ -34,10 +34,10 @@ On Windows with WebView2 installed:
 The hidden tests cover real page assets, click callback, session shutdown
 and transport routing. They do not establish in-game keyboard focus, click
 suppression in the title, or behavior under alt-tab/fullscreen. The first
-test pass in-game should use no server join: open F7, type into Search,
+test pass in-game should use no server join: open F8, type into Search,
 click a server row (do not join), resize/alt-tab, close with Esc, and verify
-the game reacts only after the menu closes. In F8, nui status should report
-F7 browser: single-window composition. Scroll wheel is not wired in
+the game reacts only after the menu closes. In F9, nui status should report
+F8 browser: single-window composition. Scroll wheel is not wired in
 the experimental pointer route; use the keyboard to move through the list.
 
 The release stays unchanged and the feature is off unless the DLL was

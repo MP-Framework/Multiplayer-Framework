@@ -4,7 +4,7 @@ use std::{
     path::Path,
     sync::{
         Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -41,10 +41,10 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
         Menu,
         "menu",
         "Server browser",
-        vk::F7,
+        vk::F8,
         pad::RIGHT_SHOULDER | pad::UP,
     ),
-    (Console, "console", "SixM console", vk::F8, 0),
+    (Console, "console", "SixM console", vk::F9, 0),
     (
         Ride,
         "ride",
@@ -89,8 +89,8 @@ const ACTIONS: [(Action, &str, &str, u32, u32); N] = [
         pad::X,
     ),
     (Tertiary, "tertiary", "Third action", b'M' as u32, pad::Y),
-    (PageUp, "page_up", "Previous page", vk::PAGE_UP, 0),
-    (PageDown, "page_down", "Next page", vk::PAGE_DOWN, 0),
+    (PageUp, "page_up", "Previous page / tab", vk::PAGE_UP, pad::LEFT_SHOULDER),
+    (PageDown, "page_down", "Next page / tab", vk::PAGE_DOWN, pad::RIGHT_SHOULDER),
 ];
 const KEYS: &[(&str, u32)] = &[
     ("Enter", vk::ENTER),
@@ -159,6 +159,60 @@ struct Binding {
 type Profile = [Binding; N];
 static BOUND: Mutex<Option<Profile>> = Mutex::new(None);
 static EPOCH: AtomicU64 = AtomicU64::new(0);
+/// The pad shortcuts made of a modifier and a button, for the runner's pad
+/// reads to see (they run on its threads, without a `Mod`). Only those of
+/// shortcuts, not of the menu's own controls: while those work, sixm holds
+/// all of the input anyway.
+static CHORDS: [AtomicU32; N] = [const { AtomicU32::new(0) }; N];
+/// When each action was last asked for ([`pad_pressed`]), in milliseconds
+/// since [`clock`] began; 0 never. Those asking ask only when the action can
+/// run (the player list only while a resource shows it, the ride only while
+/// sixm does not hold the input), and every tick while it can.
+static ASKED: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+/// How long after it was last asked for a shortcut still counts as live:
+/// several ticks, so the runner's reads between two ticks see it.
+const LIVE_MS: u64 = 250;
+
+fn clock() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    // From 1, so 0 can mean never.
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+fn publish(p: &Profile) {
+    for (i, (chord, b)) in CHORDS.iter().zip(p).enumerate() {
+        let shortcut = !modal(ACTIONS[i].0) && b.pad & MODS != 0 && b.pad & !MODS != 0;
+        chord.store(if shortcut { b.pad } else { 0 }, Ordering::Relaxed);
+    }
+}
+
+/// Whether an action last asked for at `asked` is live at `now`.
+fn live(asked: u64, now: u64) -> bool {
+    asked != 0 && now.saturating_sub(asked) <= LIVE_MS
+}
+
+/// The buttons of `chords` that the game is not to see with `held` down: a
+/// shortcut's button while exactly its modifiers are held, as when pressing
+/// it runs the shortcut ([`pad_matches`]), so it opens sixm's menu and not
+/// the game's phone as well.
+fn kept(chords: impl Iterator<Item = u32>, held: u32) -> u32 {
+    chords.filter(|&c| c != 0 && held & MODS == c & MODS).fold(0, |kept, c| kept | (c & !MODS))
+}
+
+/// The buttons the game is not to see now, with `held` down ([`kept`]): of
+/// the shortcuts live now.
+pub fn kept_from_game(held: u32) -> u32 {
+    if held & MODS == 0 {
+        return 0;
+    }
+    let now = clock();
+    let live = CHORDS
+        .iter()
+        .zip(&ASKED)
+        .filter(|(_, asked)| live(asked.load(Ordering::Relaxed), now))
+        .map(|(c, _)| c.load(Ordering::Relaxed));
+    kept(live, held)
+}
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
 }
@@ -324,7 +378,11 @@ fn load_profile(dir: &Path) -> Profile {
 }
 fn all(m: &Mod) -> Profile {
     let mut kept = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-    *kept.get_or_insert_with(|| load_profile(&m.data_dir()))
+    *kept.get_or_insert_with(|| {
+        let p = load_profile(&m.data_dir());
+        publish(&p);
+        p
+    })
 }
 fn save(m: &Mod, p: Profile) -> Result<(), String> {
     validate(&p)?;
@@ -336,15 +394,21 @@ fn save(m: &Mod, p: Profile) -> Result<(), String> {
         .enumerate()
         .map(|(i, (_, id, _, _, _))| json!({"id":id,"key":p[i].key,"pad":p[i].pad}))
         .collect::<Vec<_>>();
-    let bytes = serde_json::to_vec_pretty(&json!({"rows":rows})).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&json!({"layout":LAYOUT,"rows":rows})).map_err(|e| e.to_string())?;
     let mut kept = BOUND.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(dir)
         .and_then(|()| fs::write(&temp, bytes))
         .and_then(|()| fs::rename(&temp, &path))
         .map_err(|e| format!("Could not save your bindings: {e}"))?;
     *kept = Some(p);
+    publish(&p);
     EPOCH.fetch_add(1, Ordering::Relaxed);
     Ok(())
+}
+/// The pad button or shortcut for `a`, as shown; empty if none.
+pub fn pad_name(m: &Mod, a: Action) -> String {
+    let bits = pad_bits(m, a);
+    if bits == 0 { String::new() } else { pad_label(bits) }
 }
 pub fn name(m: &Mod, a: Action) -> String {
     name_of(of(m, a))
@@ -369,7 +433,12 @@ pub fn pad_edge_matches(held: u32, binding: u32, pressed: u32) -> bool {
     primary != 0 && pressed & primary != 0 && pad_matches(held | primary, binding)
 }
 pub fn pad_pressed(m: &Mod, a: Action) -> bool {
+    ASKED[a as usize].store(clock(), Ordering::Relaxed);
     let b = pad_bits(m, a);
+    // LB or RB alone, which are also the shortcuts' modifiers: a tap.
+    if b != 0 && b & !MODS == 0 {
+        return crate::pad_source::tapped(m, b) && crate::controller::foreground();
+    }
     let primary = pad_primary(b);
     primary != 0
         && crate::pad_source::pressed(m, primary)
@@ -482,6 +551,34 @@ pub fn model(m: &Mod) -> Value {
 /// The saved file: one from before the talk key could be changed (build 169)
 /// has no row for it. Everything else in it stays as the player set it; the talk
 /// key is N as it was, or unbound if they gave N to something else.
+/// The layout the saved bindings were made for: 2 since the browser took F8
+/// and the console F9, 3 since LB and RB turn pages and tabs.
+const LAYOUT: u64 = 3;
+
+/// Bindings saved before [`LAYOUT`] 2 that still hold what were then the
+/// defaults (browser F7, console F8) move to the new ones. Keys the player
+/// chose stay.
+fn moved(saved_layout: u64, mut p: Profile) -> Profile {
+    if saved_layout < LAYOUT && p[Menu as usize].key == vk::F7 && p[Console as usize].key == vk::F8 {
+        let mut trial = p;
+        trial[Menu as usize].key = vk::F8;
+        trial[Console as usize].key = vk::F9;
+        if validate(&trial).is_ok() {
+            p = trial;
+        }
+    }
+    // Pages and tabs had no pad buttons before 3.
+    if saved_layout < 3 && p[PageUp as usize].pad == 0 && p[PageDown as usize].pad == 0 {
+        let mut trial = p;
+        trial[PageUp as usize].pad = pad::LEFT_SHOULDER;
+        trial[PageDown as usize].pad = pad::RIGHT_SHOULDER;
+        if validate(&trial).is_ok() {
+            p = trial;
+        }
+    }
+    p
+}
+
 fn parse_saved(mut body: Value) -> Result<Profile, String> {
     if let Some(rows) = body["rows"].as_array_mut()
         && rows.len() == N - 1
@@ -491,7 +588,8 @@ fn parse_saved(mut body: Value) -> Result<Profile, String> {
         let taken = rows.iter().any(|r| r["key"] == default && r["id"].as_str().and_then(index).is_some_and(|a| !modal(a)));
         rows.push(json!({"id":"talk","key":if taken { 0 } else { default },"pad":0}));
     }
-    parse_rows(&body)
+    let layout = body["layout"].as_u64().unwrap_or(1);
+    parse_rows(&body).map(|p| moved(layout, p))
 }
 fn parse_rows(body: &Value) -> Result<Profile, String> {
     let rows = body["rows"]
@@ -574,6 +672,63 @@ pub fn set_one(m: &Mod, body: &Value) -> Result<Value, String> {
     let rows = ACTIONS.iter().enumerate().map(|(i, r)| json!({"id":r.1,"key":p[i].key,"pad":p[i].pad})).collect::<Vec<_>>();
     Ok(json!({"ok":true,"rows":rows,"note":note}))
 }
+/// One action as the settings screen shows it.
+pub struct Setting {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// A control inside menus (up, down, accept, ...), not a shortcut.
+    pub menu_control: bool,
+    pub key: String,
+    pub pad: u32,
+    pub pad_name: String,
+    /// Neither the key nor the button differs from the default.
+    pub default: bool,
+}
+
+/// Every action and what it is bound to now.
+pub fn settings(m: &Mod) -> Vec<Setting> {
+    let p = all(m);
+    ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(i, &(a, id, label, key, pad))| Setting {
+            id,
+            label,
+            menu_control: modal(a),
+            key: name_of(p[i].key),
+            pad: p[i].pad,
+            pad_name: pad_label(p[i].pad),
+            default: p[i].key == key && p[i].pad == pad,
+        })
+        .collect()
+}
+
+/// The pad buttons and RB/LB chords an action can have, "Unbound" first.
+pub fn pad_choices() -> Vec<(u32, String)> {
+    let mut pads = vec![(0, pad_label(0))];
+    for &(_, b) in BUTTONS {
+        pads.push((b, pad_label(b)));
+        if b & MODS == 0 {
+            for r in [pad::LEFT_SHOULDER, pad::RIGHT_SHOULDER] {
+                pads.push((b | r, pad_label(b | r)));
+            }
+        }
+    }
+    pads
+}
+
+/// Binds `id`'s key (or, with `pad`, its button) to `value` and saves it;
+/// what to tell the player.
+pub fn set(m: &Mod, id: &str, pad: bool, value: u32) -> Result<String, String> {
+    let answer = set_one(m, &json!({"id": id, "field": if pad { "pad" } else { "key" }, "value": value}))?;
+    Ok(answer["note"].as_str().unwrap_or("Saved.").to_owned())
+}
+
+/// Every binding back to its default, saved.
+pub fn reset(m: &Mod) -> Result<(), String> {
+    save(m, defaults())
+}
+
 pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<String, String> {
     let mut p = all(m);
     if let Some(action) = action {
@@ -604,6 +759,105 @@ mod tests {
         assert!(validate(&p).is_ok());
         p[Roster as usize].pad = p[Chat as usize].pad;
         assert!(validate(&p).is_err());
+    }
+    fn saved(p: &Profile, layout: Option<u64>) -> Value {
+        let rows = ACTIONS.iter().enumerate().map(|(i, (_, id, _, _, _))| json!({"id":id,"key":p[i].key,"pad":p[i].pad})).collect::<Vec<_>>();
+        match layout {
+            Some(layout) => json!({"layout":layout,"rows":rows}),
+            None => json!({"rows":rows}),
+        }
+    }
+    #[test]
+    fn a_shortcuts_button_is_kept_from_the_game_only_while_its_modifier_is_held() {
+        let chords = || defaults().into_iter().map(|b| b.pad).filter(|c| c & MODS != 0 && c & !MODS != 0);
+        // R1 held: Up (the browser), Right (ride) and Down (roster) are sixm's.
+        assert_eq!(kept(chords(), pad::RIGHT_SHOULDER), pad::UP | pad::RIGHT | pad::DOWN);
+        // L1 held: Left (spawn) and Right (chat).
+        assert_eq!(kept(chords(), pad::LEFT_SHOULDER), pad::LEFT | pad::RIGHT);
+        assert_eq!(kept(chords(), 0), 0);
+        // LB and RB alone (pages and tabs) are not shortcuts, and keep nothing.
+        assert!(!chords().any(|c| c == pad::LEFT_SHOULDER || c == pad::RIGHT_SHOULDER));
+        // Both held: no shortcut runs (each needs exactly its own), and the
+        // game sees every button.
+        assert_eq!(kept(chords(), pad::LEFT_SHOULDER | pad::RIGHT_SHOULDER), 0);
+        // R1 + Up held after letting go of L1: the browser's again.
+        assert_eq!(kept(chords(), pad::RIGHT_SHOULDER | pad::UP) & pad::UP, pad::UP);
+    }
+    #[test]
+    fn a_shortcut_is_kept_only_while_something_can_run_it() {
+        assert!(!live(0, 1000), "never asked for");
+        assert!(live(1000, 1000));
+        assert!(live(1000, 1000 + LIVE_MS));
+        assert!(!live(1000, 1001 + LIVE_MS), "not asked for lately");
+        // Only shortcuts: the menu's own controls are left to the hold.
+        let mut p = defaults();
+        p[Up as usize].pad = pad::RIGHT_SHOULDER | pad::LEFT;
+        publish(&p);
+        assert_eq!(CHORDS[Up as usize].load(Ordering::Relaxed), 0);
+        assert_eq!(CHORDS[Roster as usize].load(Ordering::Relaxed), pad::RIGHT_SHOULDER | pad::DOWN);
+        // Nothing asked for: nothing kept.
+        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER), 0);
+        ASKED[Roster as usize].store(clock(), Ordering::Relaxed);
+        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER), pad::DOWN);
+        ASKED[Roster as usize].store(0, Ordering::Relaxed);
+    }
+    #[test]
+    fn pages_and_tabs_get_lb_and_rb_once_and_keep_a_players_choice() {
+        let d = defaults();
+        assert_eq!((d[PageUp as usize].pad, d[PageDown as usize].pad), (pad::LEFT_SHOULDER, pad::RIGHT_SHOULDER));
+        assert!(validate(&d).is_ok());
+        let mut old = d;
+        old[PageUp as usize].pad = 0;
+        old[PageDown as usize].pad = 0;
+        let p = parse_saved(saved(&old, Some(2))).unwrap();
+        assert_eq!((p[PageUp as usize].pad, p[PageDown as usize].pad), (pad::LEFT_SHOULDER, pad::RIGHT_SHOULDER));
+        // Unbound since layout 3: the player's choice.
+        let p = parse_saved(saved(&old, Some(LAYOUT))).unwrap();
+        assert_eq!((p[PageUp as usize].pad, p[PageDown as usize].pad), (0, 0));
+        // One the player set before stays.
+        let mut chosen = old;
+        chosen[PageDown as usize].pad = pad::Y;
+        chosen[Tertiary as usize].pad = 0;
+        if validate(&chosen).is_ok() {
+            let p = parse_saved(saved(&chosen, Some(2))).unwrap();
+            assert_eq!((p[PageUp as usize].pad, p[PageDown as usize].pad), (0, pad::Y));
+        }
+    }
+    #[test]
+    fn the_browser_is_f8_and_the_console_f9() {
+        let p = defaults();
+        assert_eq!(p[Menu as usize].key, vk::F8);
+        assert_eq!(p[Console as usize].key, vk::F9);
+    }
+    #[test]
+    fn bindings_saved_with_the_old_defaults_move_once() {
+        // Saved before the move, still the old defaults: moved.
+        let mut old = defaults();
+        old[Menu as usize].key = vk::F7;
+        old[Console as usize].key = vk::F8;
+        old[Chat as usize].key = b'U' as u32;
+        let p = parse_saved(saved(&old, None)).unwrap();
+        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F8, vk::F9));
+        assert_eq!(p[Chat as usize].key, b'U' as u32, "the player's other keys stay");
+        // A key the player chose stays.
+        let mut chosen = old;
+        chosen[Menu as usize].key = vk::HOME;
+        let p = parse_saved(saved(&chosen, None)).unwrap();
+        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::HOME, vk::F8));
+        // Chosen after the move, F7 and F8 are the player's own.
+        let p = parse_saved(saved(&old, Some(LAYOUT))).unwrap();
+        assert_eq!((p[Menu as usize].key, p[Console as usize].key), (vk::F7, vk::F8));
+        // F9 taken by something that clashes: nothing moves.
+        let mut taken = old;
+        taken[Ride as usize].key = vk::F9;
+        if validate(&taken).is_ok() {
+            let p = parse_saved(saved(&taken, None)).unwrap();
+            let mut trial = taken;
+            trial[Menu as usize].key = vk::F8;
+            trial[Console as usize].key = vk::F9;
+            let expect = if validate(&trial).is_ok() { (vk::F8, vk::F9) } else { (vk::F7, vk::F8) };
+            assert_eq!((p[Menu as usize].key, p[Console as usize].key), expect);
+        }
     }
     #[cfg(windows)]
     #[test]

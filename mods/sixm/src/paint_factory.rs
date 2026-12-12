@@ -88,7 +88,7 @@ fn appearance_at(base: usize, entity: usize) -> Option<(u8, Option<u32>)> {
 #[repr(C, align(16))]
 struct GuidWords([u64; 2]);
 
-/// For the F8 paint diagnostic only. Raw 0 and 255 remain visible; neither is
+/// For the F9 paint diagnostic only. Raw 0 and 255 remain visible; neither is
 /// interpreted as a colour. There are no writes, renderer hooks or breakpoints.
 pub(super) fn factory_selector(car: Guid) -> Option<u8> {
     appearance(car).map(|(selector, _)| selector)

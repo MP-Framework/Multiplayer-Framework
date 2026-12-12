@@ -180,7 +180,7 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
                 }
                 None => format!("{} died", name(id)),
             };
-            m.notify(&line, 4000);
+            crate::ui::notify(&m, &line, 4000);
         }
         Event::Melee { from, target } => {
             // Aimed at us: our ped; at someone else: their puppet here.
@@ -307,7 +307,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if back {
                 c.dead = None;
                 client.respawned();
-                m.notify("sixm: respawned", 2000);
+                crate::ui::notify(&m, "sixm: respawned", 2000);
             } else {
                 // Try again in a while.
                 c.dead = Some(Instant::now());

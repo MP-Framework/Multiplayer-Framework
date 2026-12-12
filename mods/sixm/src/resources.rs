@@ -33,7 +33,7 @@
 //!
 //! What scripts can't do: run sixm's own commands (join, name, spawn...),
 //! touch files, the network or the game beyond this. While sixm's console
-//! (F8) is open, they get no keys.
+//! (F9) is open, they get no keys.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,6 +48,14 @@ use crate::console;
 
 /// Whether a box, a menu or a script has the keys or the typing now.
 static HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether a resource's box (a chat box) takes the typing now.
+static TYPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a resource's box (a chat box) takes what is typed: sixm's own
+/// keys (the browser, the console) do nothing meanwhile.
+pub fn resource_typing() -> bool {
+    TYPING.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn holding_input() -> bool {
     HOLDING.load(std::sync::atomic::Ordering::Relaxed)
@@ -63,6 +71,11 @@ struct Shared {
     text: BTreeSet<String>,
     /// Which resource each surface shows.
     surfaces: BTreeMap<u32, String>,
+    /// Surfaces the runner shows as text (egui was not drawing yet).
+    native: BTreeSet<u32>,
+    /// Wheel notches turned this tick while a resource takes the typing,
+    /// up positive: that resource reads them as Page Up and Page Down.
+    wheel: i32,
     /// What to send once the calls are done (the network's lock is not to be
     /// taken inside them).
     out: Vec<Out>,
@@ -175,7 +188,7 @@ fn keep(m: &Mod, b: &Bundle) {
 
 fn say(m: &Mod, text: &str, tone: Tone) {
     m.log(&format!("resources: {text}"));
-    console::line(m, text, tone);
+    console::line_from(m, "resources", text, tone);
 }
 
 /// Once a tick, after the network's: takes the queued events, the keys and
@@ -543,7 +556,10 @@ impl Runtime {
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
         for k in shown {
             s.surfaces.remove(&k);
-            m.hide_panel(if k == 0 { Surface::Menu } else { Surface::Hud });
+            s.native.remove(&k);
+            let surface = if k == 0 { Surface::Menu } else { Surface::Hud };
+            crate::ui::hide_panel(surface);
+            m.hide_panel(surface);
         }
         drop(s);
         say(m, &format!("resource {name} stopped"), Tone::Dim);
@@ -554,9 +570,10 @@ impl Runtime {
         self.stop(m, &name);
         let made = (|| -> Result<Vm, String> {
             let log_m = m.clone();
+            let channel = name.clone();
             let vm = Vm::new(&name, Limits::CLIENT, move |l| {
                 log_m.log(&l);
-                console::line(&log_m, &l, Tone::Text);
+                console::line_from(&log_m, &channel, &l, Tone::Text);
             })?;
             self.api(m, &vm, &b)?;
             if name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER) {
@@ -643,6 +660,9 @@ impl Runtime {
     fn capture(&mut self, m: &Mod, keep: bool) {
         if keep != self.capturing {
             m.capture_input(keep);
+            // Where the runner's capture does not keep the input from the
+            // game (the stock runner with sixm_host), this does.
+            crate::game_input::set_blocked(keep);
             self.capturing = keep;
         }
         if keep {
@@ -666,7 +686,8 @@ impl Runtime {
     fn input(&mut self, m: &Mod) {
         let console_open = console::is_open();
         let menu_open = crate::menu::is_open();
-        let directory_ready = crate::directory::ready();
+        // Drawn with egui, the menu takes the typed text itself.
+        let directory_ready = crate::directory::ready() && !crate::menu::drawn_with_egui();
         let menu_text = crate::menu::wants_text() && !directory_ready;
         crate::nui::set_suspended(console_open || (menu_open && !directory_ready));
         let nui_capture = crate::nui::captures_game_input();
@@ -687,11 +708,17 @@ impl Runtime {
         };
         self.capture(m, keep);
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
+        TYPING.store(
+            text && !console_open && !menu_text,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if text != self.texting {
             m.want_text(text);
             self.texting = text;
         }
         let typed: String = if text { m.typed().into_iter().collect() } else { String::new() };
+        let wheel = crate::ui::take_wheel_notches();
+        self.shared.borrow_mut().wheel = if resource_typing() { wheel } else { 0 };
         if console_open {
             console::typed(m, &typed);
             self.shared.borrow_mut().typed.clear();
@@ -827,7 +854,16 @@ impl Runtime {
                 return Ok(false);
             }
             let p = panel(columns, rows)?;
-            shared.borrow_mut().surfaces.insert(k, owner.clone());
+            let mut sh = shared.borrow_mut();
+            sh.surfaces.insert(k, owner.clone());
+            // Drawn with egui where it draws; the runner's text otherwise.
+            if crate::ui::show_panel(&mm, s, &p) {
+                if sh.native.remove(&k) {
+                    mm.hide_panel(s);
+                }
+                return Ok(true);
+            }
+            sh.native.insert(k);
             Ok(mm.show_panel(s, &p))
         })?;
         let (shared, mm, owner) = (self.shared.clone(), m.clone(), name.clone());
@@ -836,6 +872,8 @@ impl Runtime {
             let mut sh = shared.borrow_mut();
             if sh.surfaces.get(&(s as u32)) == Some(&owner) {
                 sh.surfaces.remove(&(s as u32));
+                sh.native.remove(&(s as u32));
+                crate::ui::hide_panel(s);
                 if !(s == Surface::Hud && console::is_open()) {
                     mm.hide_panel(s);
                 }
@@ -844,7 +882,7 @@ impl Runtime {
         })?;
         let mm = m.clone();
         vm.function("ui", "notify", move |_, (text, ms): (String, Option<u32>)| {
-            mm.notify(&text.chars().take(300).collect::<String>(), ms.unwrap_or(4000).clamp(500, 15_000));
+            crate::ui::notify(&mm, &text.chars().take(300).collect::<String>(), ms.unwrap_or(4000).clamp(500, 15_000));
             Ok(())
         })?;
 
@@ -873,21 +911,44 @@ impl Runtime {
             }
             Ok(std::mem::take(&mut s.typed))
         })?;
-        let mm = m.clone();
+        // While another resource takes the typing (a chat box), what is typed
+        // is not this one's keys.
+        let others_typing = {
+            let (shared, me) = (self.shared.clone(), name.clone());
+            Rc::new(move || {
+                let s = shared.borrow();
+                !s.text.is_empty() && !s.text.contains(&me)
+            })
+        };
+        // The wheel, for the resource taking the typing (a chat box): up is
+        // Page Up, down Page Down, so its history scrolls.
+        let wheel = {
+            let (shared, me) = (self.shared.clone(), name.clone());
+            Rc::new(move |id: &str| {
+                let s = shared.borrow();
+                s.text.contains(&me)
+                    && match id {
+                        "page_up" | "pageup" => s.wheel > 0,
+                        "page_down" | "pagedown" => s.wheel < 0,
+                        _ => false,
+                    }
+            })
+        };
+        let (mm, busy) = (m.clone(), others_typing.clone());
         vm.function("input", "pad_pressed", move |_, name: String| {
-            Ok(!console::is_open() && !crate::menu::is_open()
+            Ok(!console::is_open() && !crate::menu::is_open() && !busy()
                 && !crate::nui::captures_game_input() && crate::controller::pressed(&mm, &name))
         })?;
         let mm = m.clone();
         vm.function("input", "has_key", |_, key_name: String| Ok(key(&key_name).is_some()))?;
-        let actions = m.clone();
+        let (actions, busy, turned) = (m.clone(), others_typing.clone(), wheel.clone());
         vm.function("input", "action_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
-                && crate::keys::resource_pressed(&actions,&id,false))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+                && (crate::keys::resource_pressed(&actions,&id,false) || turned(&id)))
         })?;
-        let buttons = m.clone();
+        let (buttons, busy) = (m.clone(), others_typing.clone());
         vm.function("input", "action_pad_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
                 && crate::keys::resource_pressed(&buttons,&id,true))
         })?;
         let names = m.clone();
@@ -898,14 +959,16 @@ impl Runtime {
             Ok(holding_input() || console::is_open() || crate::menu::is_open()
                 || crate::nui::captures_game_input())
         })?;
+        let (busy, turned) = (others_typing.clone(), wheel);
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && mm.key_pressed(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+                && (mm.key_pressed(vk) || turned(&k)))
         })?;
-        let mm = m.clone();
+        let (mm, busy) = (m.clone(), others_typing);
         vm.function("input", "down", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && mm.key_down(vk))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && mm.key_down(vk))
         })?;
 
         let shared = self.shared.clone();

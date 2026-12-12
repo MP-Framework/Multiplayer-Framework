@@ -73,7 +73,7 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
   sees.
 - Mixed with a soft limiter and played through WASAPI on the default output
   device, its own stream: the title's sound is untouched.
-- A per-player mute and volume (from the F8 console and a resource API), and a
+- A per-player mute and volume (from the F9 console and a resource API), and a
   master voice volume.
 
 ### Showing it
@@ -86,7 +86,7 @@ mic -> WASAPI capture (48 kHz mono, 20 ms frames)
 - Off until the player turns it on; the mic opens only then.
 - The server sees every frame it relays (it must route them) but doesn't keep
   them. The server owner could record; players should know that, as on any
-  voice server. The F8 console says so when voice is turned on.
+  voice server. The F9 console says so when voice is turned on.
 
 ## Order of work
 1. **Done** (a datagram of its own, `encode_voice`; 30 m, 8 talkers, 60 frames/s).

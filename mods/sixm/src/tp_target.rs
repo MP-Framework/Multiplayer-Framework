@@ -30,7 +30,7 @@ pub(super) fn resolve<'a>(
             return Err(format!("#{id} is your own ID."));
         }
         return peers.into_iter().any(|(other,_)|other==id).then_some(id).ok_or_else(||
-            format!("#{id} isn't in your visible player list for this session. Check F8: mod sixm players. Do not use an old ID."));
+            format!("#{id} isn't in your visible player list for this session. Check F9: mod sixm players. Do not use an old ID."));
     }
     let query = query.to_lowercase();
     let mut matches = peers
@@ -38,7 +38,7 @@ pub(super) fn resolve<'a>(
         .filter(|(_, name)| name.to_lowercase().starts_with(&query));
     let first = matches
         .next()
-        .ok_or_else(|| format!("No visible player matches {input}. Check F8: mod sixm players."))?;
+        .ok_or_else(|| format!("No visible player matches {input}. Check F9: mod sixm players."))?;
     if matches.next().is_some() {
         return Err("More than one visible player matches; use their #ID.".into());
     }

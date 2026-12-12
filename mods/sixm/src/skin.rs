@@ -113,7 +113,7 @@ fn restore(m: &Mod) {
         world::delete(m, now, false);
     } else {
         shown(m, own, false);
-        m.notify("could not switch back", 4000);
+        crate::ui::notify(&m, "could not switch back", 4000);
     }
 }
 
@@ -133,12 +133,12 @@ pub fn tick(m: &Mod) {
         }
         Some(Ask::Become(model)) => {
             if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
-                m.notify("wait a few seconds between ped changes", 3000);
+                crate::ui::notify(&m, "wait a few seconds between ped changes", 3000);
                 crate::stats::event("ev=skin_too_fast".into());
             } else if world::model_valid(m, model) {
                 state().pending = Some(Pending { model, since: Instant::now(), made: None });
             } else {
-                m.notify("the game has no such ped", 4000);
+                crate::ui::notify(&m, "the game has no such ped", 4000);
             }
         }
         None => {}
@@ -146,12 +146,12 @@ pub fn tick(m: &Mod) {
     let Some(mut p) = state().pending.take() else { return };
     let Some(player) = game::player_ped(m) else { return };
     if p.since.elapsed() > WAIT {
-        m.notify("that ped did not appear", 4000);
+        crate::ui::notify(&m, "that ped did not appear", 4000);
         return;
     }
     // Not in a car: the new ped would be left outside it.
     if game::in_any_vehicle(m, player).unwrap_or(true) || world::is_dead(m, player) {
-        m.notify("get on your feet first", 4000);
+        crate::ui::notify(&m, "get on your feet first", 4000);
         return;
     }
     match p.made {
@@ -176,7 +176,7 @@ pub fn tick(m: &Mod) {
                 let most = m.call(n::GET_PED_MAX_HEALTH, &Args::new().guid(player)).map(|r| r.int()).filter(|&h| h > 0);
                 if !move_into(m, player, ped) {
                     world::delete(m, ped, false);
-                    m.notify("the game did not switch", 4000);
+                    crate::ui::notify(&m, "the game did not switch", 4000);
                     return;
                 }
                 // A made ped holds very little (10): ours first, or the health

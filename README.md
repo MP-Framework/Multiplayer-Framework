@@ -133,8 +133,15 @@ GPL-3.0-or-later (`LICENSE`). The natives list in
 3.6.0 (`crates/sixm-nui-host/src/jquery-3.6.0.min.js`, MIT, its notice in the file).
 Some of sixm is ported from GotTwoApples
 (https://github.com/TideOPL/GotTwoApples) by TideOPL (GPL-3.0-or-later),
-among it the Docker files and the server list's limits. Such code names its
-source in its file's header; for the Docker files, the Dockerfile's.
+among it the Docker files, the server list's limits, how the interface finds
+the presents and the command queue of a game already running and the
+brightness it draws at on HDR back buffers (`crates/sixm-egui`), and keeping
+key messages from the game's window procedure while sixm holds the input
+(`mods/sixm/src/game_input.rs`). Such code names its source in its file's
+header; for the Docker files, the Dockerfile's.
+The interface drawn into the game's frames (`crates/sixm-egui`) uses egui
+(MIT or Apache-2.0) with its bundled fonts (their licences are in the egui
+crate).
 
 ## Launcher development
 

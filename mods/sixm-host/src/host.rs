@@ -111,10 +111,8 @@ fn start(mods: PathBuf) -> Result<bool, String> {
     }
     larp_hle::start();
     larp_gpu::overlay::start();
-    // Seen at once if panels can be drawn at all; gone at the first F8.
-    use larp_gpu::overlay::{Band, ModSurface, Panel, Row, Span, Tone};
-    let line = |text: &str| Row { band: Band::Plain, spans: vec![Span { column: 0, text: text.into(), tone: Tone::Heading }] };
-    larp_gpu::overlay::show_mod(ModSurface::Menu, Panel { columns: 34, rows: vec![line("sixm is loaded - press F8"), line("(on a laptop it may be Fn+F8)")] });
+    // No note that sixm is loaded from here: sixm shows its own once the
+    // game runs (F8 does nothing before then), drawn with egui.
     Ok(true)
 }
 

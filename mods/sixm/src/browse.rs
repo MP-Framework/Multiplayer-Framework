@@ -166,7 +166,7 @@ pub fn tick(m: &Mod) {
             for line in text.lines() {
                 m.log(&format!("list: {line}"));
             }
-            m.notify(&format!("sixm: {}", text.lines().take(6).collect::<Vec<_>>().join("\n")), 8000);
+            crate::ui::notify(&m, &format!("sixm: {}", text.lines().take(6).collect::<Vec<_>>().join("\n")), 8000);
             let mut b = browse();
             b.servers = servers;
             b.error = None;
@@ -176,7 +176,7 @@ pub fn tick(m: &Mod) {
             m.log(&format!("list: not read: {e}"));
             browse().error = Some(e.clone());
             if !quiet {
-                m.notify(&format!("sixm: the server list: {e}"), 5000);
+                crate::ui::notify(&m, &format!("sixm: the server list: {e}"), 5000);
             }
         }
     }

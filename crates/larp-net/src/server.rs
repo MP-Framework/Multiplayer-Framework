@@ -1424,6 +1424,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
     } else if name.is_empty() && !gated {
         Some("no name".into())
+    } else if crate::names::offensive(&name) {
+        Some(crate::names::REFUSED.into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
     } else {

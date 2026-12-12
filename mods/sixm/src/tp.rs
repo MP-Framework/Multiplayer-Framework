@@ -142,15 +142,15 @@ pub fn tick(m: &Mod) {
     let asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(who) = asked {
         match go(m, &who) {
-            Ok(done) => m.notify(&done, 3000),
-            Err(e) => m.notify(&e, 4000),
+            Ok(done) => crate::ui::notify(&m, &done, 3000),
+            Err(e) => crate::ui::notify(&m, &e, 4000),
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(to) = place
         && let Err(e) = start(m, to, "a place")
     {
-        m.notify(&e, 4000);
+        crate::ui::notify(&m, &e, 4000);
     }
     let mut held = held();
     let Some(h) = held.as_mut() else { return };

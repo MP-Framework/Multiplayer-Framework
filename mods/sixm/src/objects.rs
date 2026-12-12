@@ -438,7 +438,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 || (!held && !l.waited && l.received.elapsed() >= SPAWN_NOTICE)) {
                 spawn_event(m, *id, net.owner == me, if held { 3 } else { 2 }, net.model);
                 if net.owner == me {
-                    m.notify(if held { "SixM: car creation could not be confirmed. Try a different model." }
+                    crate::ui::notify(&m, if held { "SixM: car creation could not be confirmed. Try a different model." }
                         else { "SixM: the server accepted your car. Waiting for it to appear locally." }, 5400);
                 }
                 if held { l.unconfirmed = true; } else { l.waited = true; }
@@ -448,7 +448,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         };
         if manual(net) && !l.bound {
             spawn_event(m, *id, net.owner == me, 1, net.model);
-            if net.owner == me { m.notify("SixM: your car is ready.", 3000); }
+            if net.owner == me { crate::ui::notify(&m, "SixM: your car is ready.", 3000); }
             l.bound = true;
         }
         if net.owner == me {

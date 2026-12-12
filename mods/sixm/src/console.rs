@@ -1,9 +1,9 @@
-//! sixm's console (F8), as FiveM has one beside its chat: sixm's own
+//! sixm's console (F9), as FiveM has one beside its chat: sixm's own
 //! commands in the game, before and after joining a server: `servers`,
 //! `join 1`, `name ...`, `players`, `resources`, `help`. It shows sixm's
 //! messages and the server's resources' (their prints and errors).
 //!
-//! **F8** opens and closes it, **Enter** runs the line, **Esc** closes,
+//! **F9** opens and closes it, **Enter** runs the line, **Esc** closes,
 //! **Up/Down** go through what was run, **Page Up/Down** scroll. While it is
 //! open the game and the resources get no keys. The chat is not here: it
 //! is a resource the server sends (`resources`).
@@ -29,8 +29,9 @@ const RECALL: usize = 50;
 /// The longest line typed.
 const MAX_INPUT: usize = 300;
 
-/// A line: its pieces, each with a colour.
+/// A line: where it came from, and its pieces, each with a colour.
 struct Line {
+    channel: String,
     pieces: Vec<(String, Tone)>,
 }
 
@@ -50,6 +51,8 @@ struct Console {
     shown: bool,
     native_only: bool,
     line_rev: u64,
+    /// Drawn with egui (`ui`) this tick.
+    egui: bool,
 }
 
 static CONSOLE: Mutex<Console> = Mutex::new(Console {
@@ -64,6 +67,7 @@ static CONSOLE: Mutex<Console> = Mutex::new(Console {
     shown: false,
     native_only: false,
     line_rev: 0,
+    egui: false,
 });
 
 fn console() -> std::sync::MutexGuard<'static, Console> {
@@ -74,12 +78,18 @@ pub fn is_open() -> bool {
     console().open
 }
 
-/// A line for the console (each of `text`'s lines).
-pub fn line(_m: &Mod, text: &str, tone: Tone) {
+/// A line for the console (each of `text`'s lines), from sixm itself.
+pub fn line(m: &Mod, text: &str, tone: Tone) {
+    line_from(m, "sixm", text, tone);
+}
+
+/// A line for the console from `channel` (`net`, a resource's name, ...).
+pub fn line_from(_m: &Mod, channel: &str, text: &str, tone: Tone) {
     let mut c = console();
     c.line_rev = c.line_rev.wrapping_add(1);
     for l in text.lines() {
         c.lines.push_back(Line {
+            channel: channel.to_owned(),
             pieces: vec![(l.to_owned(), tone)],
         });
     }
@@ -91,6 +101,10 @@ pub fn line(_m: &Mod, text: &str, tone: Tone) {
 /// What was typed this tick while open (from the resources' input share).
 pub fn typed(_m: &Mod, text: &str) {
     let mut c = console();
+    if c.egui {
+        drop(c);
+        return crate::ui::typed(text);
+    }
     for ch in text.chars() {
         match ch {
             '\r' => {
@@ -108,7 +122,7 @@ pub fn typed(_m: &Mod, text: &str) {
     }
 }
 
-/// Once a tick: F8 and the keys, a line to run, drawing.
+/// Once a tick: F9 and the keys, a line to run, drawing.
 pub fn focus(m: &Mod) {
     let mut c = console();
     // Fixed recovery even when the regular console shortcut was rebound.
@@ -116,12 +130,18 @@ pub fn focus(m: &Mod) {
         c.open = true;
         c.native_only = true;
         c.scroll = 0;
-    } else if crate::menu::choosing_keys() {
-        // F8 pressed there is F8 being bound.
+    } else if crate::menu::choosing_keys() || (!c.open && crate::resources::resource_typing()) {
+        // F9 pressed there is F9 being bound; in a chat box, a key typed.
     } else if keys::pressed(m, keys::Action::Console) {
         c.native_only = false;
         c.open = !c.open;
         c.scroll = 0;
+        if c.open {
+            // The console's key over the browser switches to the console.
+            drop(c);
+            crate::menu::give_way_to_console(m);
+            return;
+        }
     } else if c.open && (m.key_pressed(vk::ESCAPE) || keys::pressed(m, keys::Action::Back)) {
         c.open = false;
     }
@@ -131,7 +151,7 @@ pub fn tick(m: &Mod) {
     crate::console_ui::prewarm(m);
     let run = {
         let mut c = console();
-        if c.open && !keys::pressed(m, keys::Action::Console) {
+        if c.open && !c.egui && !keys::pressed(m, keys::Action::Console) {
             if keys::pressed(m, keys::Action::Up) && !c.ran.is_empty() {
                 let at = match c.recall {
                     None => {
@@ -161,7 +181,7 @@ pub fn tick(m: &Mod) {
                 c.scroll = c.scroll.saturating_sub(5);
             }
         }
-        if c.open && c.run.is_none() && keys::pressed(m, keys::Action::Accept) {
+        if c.open && !c.egui && c.run.is_none() && keys::pressed(m, keys::Action::Accept) {
             c.run = Some(c.input.drain(..).collect());
         }
         c.run.take()
@@ -186,9 +206,11 @@ pub fn run_line(m: &Mod, l: &str) {
             }
         }
     }
-    line(m, &format!("> {l}"), Tone::Accent);
-    let answer = crate::command(m, l).unwrap_or_else(|e| format!("error: {e}"));
-    line(m, &answer, Tone::Value);
+    line_from(m, "command", &format!("> {l}"), Tone::Accent);
+    match crate::command(m, l) {
+        Ok(answer) => line(m, &answer, Tone::Value),
+        Err(e) => line(m, &format!("error: {e}"), Tone::Warn),
+    }
 }
 
 fn web_frame(c: &Console, scroll: usize, input: &str, close_key: &str) -> serde_json::Value {
@@ -231,8 +253,70 @@ fn web_frame(c: &Console, scroll: usize, input: &str, close_key: &str) -> serde_
     json!({"type":"sixm-console-frame","rows":rows,"input":input,"closeKey":close_key,"scroll":scroll})
 }
 
+/// The console drawn with egui, FiveM's way; false where egui is not in use.
+fn draw_egui(m: &Mod) -> bool {
+    let (lines, ran) = {
+        let c = console();
+        if !c.open || c.native_only || !crate::ui::usable(m) {
+            return false;
+        }
+        let lines: Vec<crate::ui::console::Shown> = c
+            .lines
+            .iter()
+            .map(|l| crate::ui::console::Shown {
+                channel: l.channel.clone(),
+                text: l.pieces.iter().map(|(t, _)| t.as_str()).collect(),
+                colour: crate::menu::rgb(l.pieces.first().map_or(Tone::Text, |p| p.1)),
+            })
+            .collect();
+        (lines, c.ran.clone())
+    };
+    let commands = crate::commands();
+    let close_key = keys::name(m, keys::Action::Console);
+    let view = crate::ui::console::View {
+        lines: &lines,
+        ran: &ran,
+        commands: &commands,
+        close_key: &close_key,
+    };
+    let actions = crate::ui::console(m, &view);
+    {
+        let mut c = console();
+        if !c.egui {
+            c.egui = true;
+            crate::console_ui::hide();
+            if c.shown {
+                m.hide_panel(Surface::Hud);
+                c.shown = false;
+            }
+        }
+    }
+    for action in actions {
+        match action {
+            crate::ui::console::Action::Run(l) => {
+                let l = l.trim().trim_start_matches('/').to_owned();
+                if !l.is_empty() {
+                    run_line(m, &l);
+                }
+            }
+            crate::ui::console::Action::Clear => {
+                let mut c = console();
+                c.lines.clear();
+                c.line_rev = c.line_rev.wrapping_add(1);
+            }
+        }
+    }
+    true
+}
+
 fn draw(m: &Mod) {
+    if draw_egui(m) {
+        return;
+    }
     let mut c = console();
+    // Closed: what else is drawn this tick (the browser F8 opened) stays;
+    // with nothing, `ui::end_tick` takes the frame away.
+    c.egui = false;
     if !c.open {
         crate::console_ui::hide();
         if c.shown {

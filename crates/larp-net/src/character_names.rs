@@ -84,6 +84,9 @@ impl Claims {
     /// conflicting name leaves the previous claim (and session) untouched.
     pub(super) fn claim(&mut self, key: &str, supplied: &str) -> Result<String, String> {
         let name = validated(supplied).ok_or(REQUIRED)?.to_owned();
+        if crate::names::offensive(&name) {
+            return Err(crate::names::REFUSED.into());
+        }
         if self.by_key.get(key) == Some(&name) {
             return Ok(name);
         }

@@ -91,6 +91,9 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("give a name".into());
     }
+    if larp_net::names::offensive(&name) {
+        return Err("that name is not allowed; choose another".into());
+    }
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("name.txt"), &name).map_err(|e| e.to_string())?;
     Ok(format!("name set to {name} (takes effect at the next connect)"))
@@ -625,22 +628,22 @@ pub fn tick(m: &Mod) {
             match &e {
                 Event::Refused(reason) => {
                     crate::menu::refused(reason);
-                    m.notify(&format!("sixm: {e}"), 5000);
-                    console::line(m, &format!("{e}"), larp_mod_api::Tone::Warn);
+                    crate::ui::notify(&m, &format!("sixm: {e}"), 5000);
+                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                 }
                 Event::Connected { .. } => {
-                    m.notify(&format!("sixm: {e}"), 3000);
-                    console::line(m, &format!("{e}"), larp_mod_api::Tone::Good);
+                    crate::ui::notify(&m, &format!("sixm: {e}"), 3000);
+                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Good);
                 }
                 Event::Joined(p) => {
                     puppets::peer_rejoined(p.id);
                     crate::vehicle_looks::note_newcomer_joined();
-                    console::line(m, &format!("{e}"), larp_mod_api::Tone::Dim);
+                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
                 }
-                Event::Left(_) => console::line(m, &format!("{e}"), larp_mod_api::Tone::Dim),
+                Event::Left(_) => console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim),
                 Event::Disconnected(why) => {
                     crate::menu::join_dropped(why);
-                    console::line(m, &format!("{e}"), larp_mod_api::Tone::Warn);
+                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
                 }
@@ -677,9 +680,9 @@ pub fn tick(m: &Mod) {
         };
         if hopeless || n.server.is_none() {
             n.server = None;
-            m.notify(&format!("sixm: disconnected: {why}"), 5000);
+            crate::ui::notify(&m, &format!("sixm: disconnected: {why}"), 5000);
         } else {
-            m.notify(&format!("sixm: disconnected ({why}); trying again in {} s", wait.as_secs()), 5000);
+            crate::ui::notify(&m, &format!("sixm: disconnected ({why}); trying again in {} s", wait.as_secs()), 5000);
             n.retry = Some((Instant::now() + wait, wait));
         }
         drop(n);

@@ -679,13 +679,13 @@ pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, S
     match arg {
         Some("diag") => {
             *DIAG.lock().unwrap_or_else(|e| e.into_inner()) = Some(Diagnostic::new(Instant::now()));
-            Ok(format!("Voice test runs for 30 seconds. Counts go to the server log, not audio. Close F8 and speak. {}", how(m)))
+            Ok(format!("Voice test runs for 30 seconds. Counts go to the server log, not audio. Close F9 and speak. {}", how(m)))
         }
         Some("on") => {
             let p = Preferences { enabled:true, ..preferences() };
             apply(p);
             match save_preferences(&m.data_dir(), p) {
-                Ok(()) => Ok(format!("Proximity voice on. Close F8 first. {}", how(m))),
+                Ok(()) => Ok(format!("Proximity voice on. Close F9 first. {}", how(m))),
                 Err(err) => Err(format!("Voice on for this session, but could not save the preference: {err}")),
             }
         }
