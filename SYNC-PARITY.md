@@ -60,9 +60,18 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 | 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `world.rs`, `crates/larp-net/src/feed.rs` | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | in progress |
 | 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | in progress |
 
-| 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs` (event_limit / Allowance) | - | TideOPL (`sync/ratelimit`) | in progress |
+| 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs`, `event_allowances.rs`; flight sender in `mods/sixm/src/net.rs` | - | TideOPL (`sync/ratelimit`) | done, needs in-game test |
 
 ## Log
 
 - Branch made from `main` 2ee90db (build 184, frame generation fix) with
   `carinput-guard` merged (driver inputs work under build 182's crash guard).
+- 7: both "you are sending too much" notices in session 2026-12-12-2034 come
+  35 ms after `recorder: sent 450 lines (auto seat_stuck)`: the flight report
+  was 450 `sixm:flight` events in one frame against one 60-event allowance
+  for everything a player sends. The rest of a game's mix is about 4 a second
+  (`sixm:stats` 1.5-2.2/s of `ev=` lines plus 15 peer lines every 10 s,
+  `save:ped` every 2 s). Server: an allowance per resource (name before the
+  first `:`); chat and commands share one of the old size; `sixm:flight` and
+  `sixm:stats` get 480 at once then 10/s. Client: the report goes out 30
+  lines at once then 15 a second (~30 s), so older servers take it whole too.

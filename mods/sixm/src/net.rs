@@ -567,7 +567,10 @@ pub fn tick(m: &Mod) {
             client.emit("sixm:stats", vec![line.into()]);
         }
         if let Some(why) = crate::recorder::due() {
-            send_flight(m, client, why, crate::recorder::current(), "auto");
+            send_flight(m, why, crate::recorder::current(), "auto");
+        }
+        for args in FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).due(Instant::now()) {
+            client.emit("sixm:flight", args);
         }
         for e in events {
             if matches!(e, Event::Connected { .. }) {
@@ -623,7 +626,7 @@ pub fn tick(m: &Mod) {
                 // The server asks for a report (a player's /bug): theirs to send,
                 // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
-                send_flight(m, client, &format!("bug{id}"), crate::recorder::current(), "bug");
+                send_flight(m, &format!("bug{id}"), crate::recorder::current(), "bug");
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -649,6 +652,7 @@ pub fn tick(m: &Mod) {
                 Event::Left(_) => console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim),
                 Event::Disconnected(why) => {
                     crate::menu::join_dropped(why);
+                    *FLIGHT.lock().unwrap_or_else(|e| e.into_inner()) = FlightOut::new();
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
@@ -899,10 +903,16 @@ pub fn ping(which: &str) -> Result<String, String> {
 }
 
 /// Sends the flight recorder's `lines` as one report (`sixm:flight`): its id,
-/// why, and each line numbered. A game sends at most one every 30 seconds.
-pub fn send_flight(m: &Mod, client: &larp_net::Client, why: &str, lines: Vec<String>, kind: &str) {
+/// why, and each line numbered. A game sends at most one every 30 seconds,
+/// and not while the last is still going out: [`FlightOut`] lets it out a
+/// few lines a frame.
+pub fn send_flight(m: &Mod, why: &str, lines: Vec<String>, kind: &str) {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     if lines.is_empty() {
+        return;
+    }
+    let mut out = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    if !out.is_empty() {
         return;
     }
     {
@@ -915,22 +925,107 @@ pub fn send_flight(m: &Mod, client: &larp_net::Client, why: &str, lines: Vec<Str
     let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     let why: String = why.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
     for (i, l) in lines.iter().enumerate() {
-        client.emit("sixm:flight", vec![id.clone().into(), format!("{kind}_{why}").into(), i.to_string().into(), l.clone().into()]);
+        out.push(vec![id.clone().into(), format!("{kind}_{why}").into(), i.to_string().into(), l.clone().into()]);
     }
-    m.log(&format!("recorder: sent {} lines ({kind} {why}); `mod sixm reports off` stops the automatic ones", lines.len()));
+    m.log(&format!("recorder: sending {} lines ({kind} {why}); `mod sixm reports off` stops the automatic ones", lines.len()));
+}
+
+/// The flight report on its way out.
+static FLIGHT: Mutex<FlightOut> = Mutex::new(FlightOut::new());
+
+/// A flight report's lines, let out [`FlightOut::BURST`] at once and then
+/// one each [`FlightOut::EVERY`]. All 450 in one frame were past what a
+/// server takes from a player at once (60, then 20 a second, before it
+/// gave reports their own allowance): the rest of the report was dropped,
+/// and so was what the game and its resources sent right after it ("you are
+/// sending too much"). At 15 a second, with the 3 to 5 a second a game
+/// sends besides, even such a server takes it all; a report takes 30 s.
+pub struct FlightOut {
+    lines: std::collections::VecDeque<Vec<serde_json::Value>>,
+    left: f32,
+    at: Option<Instant>,
+}
+
+impl FlightOut {
+    pub const BURST: f32 = 30.0;
+    pub const EVERY: Duration = Duration::from_millis(66);
+
+    pub const fn new() -> Self {
+        FlightOut { lines: std::collections::VecDeque::new(), left: Self::BURST, at: None }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn push(&mut self, args: Vec<serde_json::Value>) {
+        self.lines.push_back(args);
+    }
+
+    /// The lines that may go `now`.
+    pub fn due(&mut self, now: Instant) -> Vec<Vec<serde_json::Value>> {
+        if let Some(at) = self.at {
+            self.left = (self.left + now.saturating_duration_since(at).as_secs_f32() / Self::EVERY.as_secs_f32()).min(Self::BURST);
+        }
+        self.at = Some(now);
+        let n = (self.left as usize).min(self.lines.len());
+        self.left -= n as f32;
+        self.lines.drain(..n).collect()
+    }
+}
+
+#[cfg(test)]
+mod flight_tests {
+    use super::FlightOut;
+    use std::time::{Duration, Instant};
+
+    /// A whole report goes out in about 30 s, never faster than a server's
+    /// old allowance (60 at once, 20 a second) takes with 5 a second besides.
+    #[test]
+    fn a_report_goes_out_paced() {
+        let mut out = FlightOut::new();
+        for n in 0..450 {
+            out.push(vec![n.into()]);
+        }
+        let start = Instant::now();
+        let mut sent = Vec::new();
+        let mut frame = 0u32;
+        // The old allowance, with a game's other events (5 a second).
+        let (mut left, mut dropped) = (60.0f32, 0);
+        while !out.is_empty() {
+            let now = start + Duration::from_millis(33) * frame;
+            if frame > 0 {
+                left = (left + 0.033 * 20.0 - 0.033 * 5.0).min(60.0);
+            }
+            for line in out.due(now) {
+                if left >= 1.0 { left -= 1.0 } else { dropped += 1 }
+                sent.push(line);
+            }
+            frame += 1;
+            assert!(frame < 10_000);
+        }
+        let took = Duration::from_millis(33) * frame;
+        assert_eq!(sent.len(), 450);
+        assert!(sent.iter().enumerate().all(|(i, l)| l[0] == i), "in order");
+        assert!(took > Duration::from_secs(25) && took < Duration::from_secs(35), "{took:?}");
+        assert_eq!(dropped, 0);
+        assert!(out.due(start + Duration::from_secs(60)).is_empty());
+    }
 }
 
 /// `mod sixm report`: sends the flight recorder to the server now.
 pub fn report_now(m: &Mod) -> Result<String, String> {
     let n = net();
-    let Some(client) = n.client.as_ref().filter(|c| c.view().id.is_some()) else { return Err("not connected to a server".into()) };
+    if !n.client.as_ref().is_some_and(|c| c.view().id.is_some()) {
+        return Err("not connected to a server".into());
+    }
     let lines = crate::recorder::current();
     if lines.is_empty() {
         return Err("nothing recorded yet".into());
     }
     let count = lines.len();
-    send_flight(m, client, "manual", lines, "report");
-    Ok(format!("sent the last {count} lines of what this game saw to the server (game-world numbers only; a game sends one every 30 s)"))
+    send_flight(m, "manual", lines, "report");
+    Ok(format!("sending the last {count} lines of what this game saw to the server over about 30 s (game-world numbers only; a game sends one every 30 s)"))
 }
 
 #[cfg(test)]
