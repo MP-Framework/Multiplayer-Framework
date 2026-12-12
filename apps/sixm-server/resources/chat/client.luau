@@ -252,6 +252,14 @@ if type(RegisterNUICallback) == "function" then
             close_box()
             return
         end
+        if data.action == "spawn" then
+            -- The spawn menu's key, pressed in the page: the box steps aside
+            -- (what was typed is kept for next time) and the menu opens.
+            cb({ok=true})
+            suspend_box()
+            execute("ped open")
+            return
+        end
         local text = data.text
         if data.action ~= "send" or type(text) ~= "string" or #text > MAX_INPUT*4
             or (utf8.len(text) or math.huge) > MAX_INPUT or text:find("%c") then
@@ -275,6 +283,12 @@ local function keys()
 		elseif action("command_chat","slash") then
 			open_box("/")
 		end
+		return
+	end
+	-- The spawn menu's key (F3) works from here: it opens the menu itself,
+	-- and the box steps aside, keeping what was typed for next time.
+	if action("spawn","f3","lb+left") then
+		suspend_box()
 		return
 	end
 	local done, line = false, nil
@@ -408,8 +422,11 @@ local function draw_web()
             end
         end
     end
+    -- The page has the keys while it is open: it hands the spawn menu's back.
+    local spawn_key = type(input.action_key) == "function" and input.action_key("spawn") or "F3"
     local sent_ok = SendNUIMessage({type="sixm-server-chat",open=interactive,
-        edit=web_edit,session=web_open,lines=view,initial=interactive and typing or "",history=history,commands=commands})
+        edit=web_edit,session=web_open,lines=view,initial=interactive and typing or "",history=history,commands=commands,
+        spawnKey=spawn_key})
     if sent_ok then last_web = key
     elseif interactive then local saved = typing; close_box(); open_box(saved, true) end
 end

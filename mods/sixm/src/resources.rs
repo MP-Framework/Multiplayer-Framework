@@ -941,14 +941,18 @@ impl Runtime {
         })?;
         let mm = m.clone();
         vm.function("input", "has_key", |_, key_name: String| Ok(key(&key_name).is_some()))?;
+        // A shortcut on a key that types nothing (F3) still works while a
+        // chat box takes the typing: the box steps aside for it.
         let (actions, busy, turned) = (m.clone(), others_typing.clone(), wheel.clone());
         vm.function("input", "action_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
+                && (!busy() || crate::keys::types_nothing(&actions, &id, false))
                 && (crate::keys::resource_pressed(&actions,&id,false) || turned(&id)))
         })?;
         let (buttons, busy) = (m.clone(), others_typing.clone());
         vm.function("input", "action_pad_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input()
+                && (!busy() || crate::keys::types_nothing(&buttons, &id, true))
                 && crate::keys::resource_pressed(&buttons,&id,true))
         })?;
         let names = m.clone();
