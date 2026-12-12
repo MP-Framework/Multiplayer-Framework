@@ -223,6 +223,12 @@ pub fn rejoin(m: &Mod) {
     }
 }
 
+/// Out of the server, and not back in by ourselves.
+pub fn leave_for_good(m: &Mod) {
+    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    disconnect_and_clear(m);
+}
+
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     clear_replicas(m);

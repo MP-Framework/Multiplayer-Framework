@@ -176,9 +176,10 @@ Luau resources can use input.pad_pressed("lb+left") or input.pad_pressed("a") fo
 ### Personal controls
 
 Use /rebinds from SixM chat, or rebinds in the native SixM console.
-Set a key or controller button/chord for each shortcut and menu action, then
-choose Save changes. Changes are local to your SixM installation, and the
-server is not sent your profile. Reset defaults stages the original controls.
+Click a shortcut's or menu action's key and press the one you want, or choose a
+controller button/chord from its list. It is saved at once; if something else
+had that key, the two swap. Changes are local to your SixM installation, and the
+server is not sent your profile. Reset defaults brings the original controls back.
 SixM does not change the base game's driving or movement bindings. Standard
 text-entry keys, the left stick for menu navigation and Ctrl+Shift+F8 recovery
 remain available. Editable controls apply to SixM's supplied UI and server

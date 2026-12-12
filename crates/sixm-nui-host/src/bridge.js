@@ -240,7 +240,7 @@ window.XMLHttpRequest = class XMLHttpRequest extends RawXHR {
     const title=document.createElement('strong');title.textContent=overlay.getAttribute('aria-label');
     const list=document.createElement('div');
     Object.assign(list.style,{display:'grid',gap:'3px',maxHeight:'min(54vh,380px)',overflowY:'auto',margin:'10px 0'});
-    const help=document.createElement('small');help.textContent='D-pad / stick: move   A: confirm   B: cancel';
+    const help=document.createElement('small');help.textContent='Click one, or D-pad / stick: move   A: confirm   B: cancel';
     sheet.append(title,list,help);overlay.append(sheet);document.body.append(overlay);
     const p={field,overlay,choices,index:Math.max(0,choices.indexOf(field.selectedIndex)),handle:null};
     picker=p;
@@ -267,6 +267,8 @@ window.XMLHttpRequest = class XMLHttpRequest extends RawXHR {
         e.stopPropagation();e.preventDefault();p.handle(e.key==='Escape'?'back':e.key.slice(5).toLowerCase());
       }
     });
+    // Beside the list: nothing is chosen.
+    overlay.addEventListener('mousedown',e=>{if(e.target===overlay){e.preventDefault();closePicker();}});
     setIndex(p.index);
   }
   function bind(root,options={}){
@@ -301,7 +303,7 @@ window.XMLHttpRequest = class XMLHttpRequest extends RawXHR {
       else move(root,action,active,first);
     }
   });
-  Object.defineProperty(window,'SixMPad',{value:Object.freeze({bind,openKeyboard,dismiss(commit=false,restore=true){
+  Object.defineProperty(window,'SixMPad',{value:Object.freeze({bind,openKeyboard,pick(el){if(!picker&&el?.matches('select')&&visible(el))openPicker(el);},dismiss(commit=false,restore=true){
     if(picker)closePicker(commit,restore);else dismiss(commit,restore);
   }})});
 })();

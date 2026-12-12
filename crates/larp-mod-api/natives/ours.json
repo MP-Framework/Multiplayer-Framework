@@ -1425,6 +1425,18 @@
    ],
    "refines": true,
    "comment": "Live 2026-12-08: WORKS once a ped holds the weapon (given with _GIVE_WEAPON_TO_PED_BY_DESCRIPTOR): damage 30 took an NPC from 130 to 109, and a tracer shows. With no such ped about, the weapon is not loaded and nothing happens."
+  },
+  {
+   "name": "_REQUEST_STORY_RESUME",
+   "hash": "0xec53db2d723600cc",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "uint32_t",
+     "name": "mode"
+    }
+   ],
+   "comment": "title+0x3C0F4D0 -> 0x2AFE990. Live 2026-12-12: with joaat('STORY000_RESUME') = 0x1DE05EB0 the title loads the story's mode again from the last save (about 15 to 20 s), as Load Game in the pause menu does; any other value is refused. Answers nothing (0) when it works. The mode's content is applied anew. Until the loading screen has come and gone there is no script world: other natives can fault (DOES_BLIP_EXIST did)."
   }
  ],
  "CLOCK": [

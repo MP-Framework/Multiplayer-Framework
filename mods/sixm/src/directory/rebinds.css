@@ -14,6 +14,12 @@
 .bindRow{min-height:42px;border-bottom:1px solid #ffffff12}
 .bindRow label{font-weight:600;font-size:clamp(.75rem,1.56vw,.94rem)}
 .bindRow select{display:block;width:100%;min-width:0;padding:5px 8px;background:#242031;border:1px solid #cdaad34d;border-radius:6px;font-size:.85rem}
+.bindKey{display:flex;gap:4px;min-width:0}
+.bindKey .bindPick{flex:1;min-width:0;padding:5px 8px;text-align:left;background:#242031;border:1px solid #cdaad34d;border-radius:6px;font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bindKey .bindPick:hover{border-color:#ffb699}
+.bindKey .listening{background:#ffb699;border-color:#ffb699;color:#241526;font-weight:700}
+.bindClear{flex:none;width:26px;padding:0;background:none;border:1px solid transparent;border-radius:6px;color:#c9b7c9}
+.bindClear:hover{border-color:#cdaad34d;color:#fff}
 .bindRow:focus-within{background:#8cebd711}
 .bindStatus{padding:9px 20px 3px;color:#ffccbd;font-size:.88rem;min-height:32px;flex:none}
 .bindFoot,.bindFoot span{display:flex;justify-content:space-between;gap:8px;align-items:center}

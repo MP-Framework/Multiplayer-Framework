@@ -1720,6 +1720,14 @@ pub mod misc {
     pub const _SHOULD_USE_METRIC_TEMPERATURE: u64 = 0x8a4554b000b550cd;
     /// `bool _SHOULD_USE_METRIC_WEIGHT()`
     pub const _SHOULD_USE_METRIC_WEIGHT: u64 = 0x1247a15d70dbea80;
+    /// `void _REQUEST_STORY_RESUME(uint32_t mode)`
+    ///
+    /// title+0x3C0F4D0 -> 0x2AFE990. Live 2026-12-12: with joaat('STORY000_RESUME') = 0x1DE05EB0 the title
+    /// loads the story's mode again from the last save (about 15 to 20 s), as Load Game in the pause menu
+    /// does; any other value is refused. Answers nothing (0) when it works. The mode's content is applied
+    /// anew. Until the loading screen has come and gone there is no script world: other natives can fault
+    /// (DOES_BLIP_EXIST did).
+    pub const _REQUEST_STORY_RESUME: u64 = 0xec53db2d723600cc;
 }
 
 /// The `NETWORK` namespace.
@@ -6018,6 +6026,7 @@ pub use entity::_REQUEST_ENTITY_VISIBILITY_TRACKING;
 pub use ped::_REQUEST_MOTION_TYPE_ASSET;
 pub use ped::_REQUEST_PED_EMOTIONAL_PRESET;
 pub use propset::_REQUEST_PROP_SET_2;
+pub use misc::_REQUEST_STORY_RESUME;
 pub use script::_REQUEST_THREAD_EXIT;
 pub use ped::_RESERVE_AMBIENT_PEDS;
 pub use ped::_RESERVE_AMBIENT_PEDS_TOTAL;
@@ -6929,6 +6938,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("MISC", "_SHOULD_USE_METRIC_MEASUREMENTS_2", 0x45adeef5a743238a),
     ("MISC", "_SHOULD_USE_METRIC_TEMPERATURE", 0x8a4554b000b550cd),
     ("MISC", "_SHOULD_USE_METRIC_WEIGHT", 0x1247a15d70dbea80),
+    ("MISC", "_REQUEST_STORY_RESUME", 0xec53db2d723600cc),
     ("NETWORK", "GET_NETWORK_TIME_ACCURATE", 0x06dff16076fdc044),
     ("NETWORK", "GET_NETWORK_TIME", 0x605594b785ab7801),
     ("NETWORK", "GET_TIME_DIFFERENCE", 0xe2b9000f5d3903fc),

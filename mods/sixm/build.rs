@@ -20,6 +20,25 @@ fn main() {
     } else {
         fs::write(dll, []).expect("write empty composition marker");
     }
+    // The free-roam mod: sixm puts it in place when a player picks a mode.
+    println!("cargo:rerun-if-env-changed=SIXM_FREEMODE_DLL");
+    let freemode = out.join("larp_freemode.dll");
+    if let Some(source) = env::var_os("SIXM_FREEMODE_DLL").map(PathBuf::from) {
+        assert!(source.is_absolute(), "SIXM_FREEMODE_DLL must be absolute");
+        println!("cargo:rerun-if-changed={}", source.display());
+        let bytes = fs::read(source).expect("read the locally built free-roam mod");
+        assert!(
+            bytes.starts_with(b"MZ") && bytes.len() > 4096 && bytes.len() <= 4 * 1024 * 1024,
+            "invalid free-roam mod"
+        );
+        fs::write(freemode, bytes).expect("embed the free-roam mod");
+    } else {
+        assert!(
+            env::var_os("CARGO_FEATURE_NUI_RELEASE").is_none(),
+            "a release requires the compiled free-roam mod; use tools/build_nui.ps1"
+        );
+        fs::write(freemode, []).expect("write empty free-roam marker");
+    }
     let embedded = out.join("sixm-nui-host.exe");
     if let Some(source) = env::var_os("SIXM_NUI_HOST_EXE").map(PathBuf::from) {
         assert!(source.is_absolute(), "SIXM_NUI_HOST_EXE must be absolute");

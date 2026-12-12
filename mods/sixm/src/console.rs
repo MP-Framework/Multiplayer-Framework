@@ -116,6 +116,8 @@ pub fn focus(m: &Mod) {
         c.open = true;
         c.native_only = true;
         c.scroll = 0;
+    } else if crate::menu::choosing_keys() {
+        // F8 pressed there is F8 being bound.
     } else if keys::pressed(m, keys::Action::Console) {
         c.native_only = false;
         c.open = !c.open;

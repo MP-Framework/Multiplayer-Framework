@@ -2,6 +2,7 @@
 
 | hash | name | signature | status | notes |
 |---|---|---|---|---|
+| EC53DB2D723600CC | _REQUEST_STORY_RESUME | void _REQUEST_STORY_RESUME(uint32_t mode) | ours | title+0x3C0F4D0 -> 0x2AFE990. Live 2026-12-12: with joaat('STORY000_RESUME') = 0x1DE05EB0 the title loads the story's mode again from the last save (about 15 to 20 s), as Load Game in the pause menu does; any other value is refused. Answers nothing (0) when it works. The mode's content is applied anew. Until the loading screen has come and gone there is no script world: other natives can fault (DOES_BLIP_EXIST did). |
 | 3BD7DA745495FB31 | GET_LINE_PLANE_INTERSECTION | bool GET_LINE_PLANE_INTERSECTION(Vector3 p0, Entity p1, Entity p2, Entity p3, Any p4) | db | title+0x3e82560 |
 | 075570F6E288FDC5 |  | slots `i` -> `-` |  | title+0x3e825e0 |
 | 9E1672BF38BA217A |  | slots `i i` -> `-` |  | title+0x3e82630 |

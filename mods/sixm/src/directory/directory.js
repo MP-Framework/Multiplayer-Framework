@@ -58,7 +58,7 @@ function renderSelection() {
   txt('population',s ? s.players+' / '+s.capacity+' players listed' : '');
   $('fill').style.width=(s&&s.capacity>0?Math.min(100,100*s.players/s.capacity):0)+'%';
   const tags=$('tags');tags.replaceChildren();for(const tag of s?.tags||[]){const t=document.createElement('span');t.textContent=tag;tags.append(t);}
-  const switchNeeded = s && s.mode !== 'other' && s.mode!==m.mode;
+  const switchNeeded = !!(s && m.switches?.[s.mode]);
   const showSwitch=switchNeeded && m.confirm===s.id;
   hide('switchMode', !showSwitch);
   hide('switchHint', !switchNeeded);

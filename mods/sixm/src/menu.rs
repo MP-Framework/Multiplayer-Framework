@@ -250,7 +250,8 @@ pub fn join_from_console(m: &Mod, server: &Listed) -> Option<String> {
     ))
 }
 
-/// `menu [open|close|enter]` (`enter`: as Enter in the browser).
+/// `menu [open|close|enter|switch]` (`enter`: as Enter in the browser;
+/// `switch`: as the key that confirms a change of mode).
 pub fn command(m: &Mod, arg: Option<&str>) -> String {
     let open = match arg {
         Some("enter") => {
@@ -266,6 +267,16 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
                     )
                 }
                 None => "no server to choose".into(),
+            };
+        }
+        Some("switch") => {
+            let confirm = with(|s| s.confirm.clone());
+            return match browse::now().0.into_iter().find(|v| Some(&v.key) == confirm.as_ref()) {
+                Some(server) => {
+                    switch(m, &server);
+                    with(|s| s.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "switching".into())
+                }
+                None => "no switch to confirm (menu enter first)".into(),
             };
         }
         Some("classic") => {
@@ -294,6 +305,12 @@ fn set_open_for_name(m: &Mod, open: bool) {
     } else {
         set_open(m, open);
     }
+}
+
+/// Whether the settings page has the keyboard: a key pressed there is being
+/// chosen, and does nothing else.
+pub fn choosing_keys() -> bool {
+    with(|s| s.open && s.rebinds) && crate::directory::ready()
 }
 
 pub fn open_rebinds(m:&Mod, controls:bool) {
@@ -429,7 +446,10 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
             .find(|s| &s.key == key)
             .map(directory_id)
     });
+    // The page has a button for it; the note names the classic list's keys.
+    let note = if confirm.is_some() { None } else { note };
     json!({"type":"sixm-directory", "mode":if story::active(m) {"story"} else {"free"},
+         "switches":{"story":story::must_switch(m, true),"free":story::must_switch(m, false)},
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
          "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m)})
@@ -495,6 +515,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
         if with(|s|s.rebinds) {
             let result=match route.as_str() {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
+                "binding-set"=>crate::keys::set_one(m,&data),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
                 "close"|"back"=>Ok(json!({"ok":true})),
                 _=>Err("Not available in SixM controls.".into()),
@@ -795,16 +816,15 @@ fn choose(m: &Mod, server: &Listed) {
             ))
         });
     }
-    // A story entry needs a story game, and the other way round: the
-    // mode only changes at the next start.
+    // A story entry needs a story game, and the other way round.
     if let Some(wants) = wants
-        && wants != story::active(m)
+        && story::must_switch(m, wants)
     {
         let to = if wants { "story mode" } else { "free roam" };
         return with(|s| {
             s.confirm = Some(server.key.clone());
             s.note = Some((
-                format!("Needs {to}. Press M (pad Y) to switch."),
+                format!("M (pad Y): switch to {to} from your last save"),
                 Tone::Warn,
             ));
         });
@@ -984,23 +1004,25 @@ fn setup_tick(m: &Mod) {
     }
 }
 
-/// Makes the next start the mode `server`'s entry is for.
+/// Changes to the mode `server`'s entry is for, and joins it there.
 fn switch(m: &Mod, server: &Listed) {
     let Some(wants) = mode(&server.listing.name).0 else {
         return;
     };
-    let to = if wants { "story mode" } else { "free roam" };
-    let note = match story::command(m, Some(if wants { "on" } else { "off" })) {
-        Ok(done) => {
-            m.log(&format!("menu: mode set: {done}"));
-            (format!("Set. Restart the game to play {to}."), Tone::Good)
-        }
-        Err(e) => (cut(&e, 50), Tone::RED),
-    };
-    with(|s| {
-        s.confirm = None;
-        s.note = Some(note);
-    });
+    match crate::modeswitch::begin(m, wants, Some(server.clone())) {
+        Ok(_) => set_open(m, false),
+        Err(e) => with(|s| {
+            s.confirm = None;
+            s.note = Some((cut(&e, 50), Tone::RED));
+        }),
+    }
+}
+
+/// In the new world after a switch: goes on with the join.
+pub fn resume(m: &Mod, server: &Listed) {
+    set_open(m, true);
+    with(|s| s.chosen = Some(server.key.clone()));
+    choose(m, server);
 }
 
 fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {

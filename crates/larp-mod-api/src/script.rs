@@ -3030,6 +3030,10 @@ pub mod misc {
     pub fn should_use_metric_weight(m: &Mod) -> Option<bool> {
         m.call(crate::natives::misc::_SHOULD_USE_METRIC_WEIGHT, &Args::new()).map(|r| r.bool())
     }
+    /// `void _REQUEST_STORY_RESUME(uint32_t mode)`
+    pub fn request_story_resume(m: &Mod, mode: u32) -> Option<()> {
+        m.call(crate::natives::misc::_REQUEST_STORY_RESUME, &Args::new().uint(mode)).map(|_| ())
+    }
 }
 
 /// The `NETWORK` namespace.

@@ -244,6 +244,11 @@ fn pad_label(bits: u32) -> String {
         BUTTONS.iter().find(|r| r.1 == primary).map_or("?", |r| r.0)
     )
 }
+/// Whether one key can't do both: a shortcut and a menu control may share it,
+/// but the server browser's and the console's keys work inside menus too.
+fn clash(a: Action, b: Action) -> bool {
+    modal(a) == modal(b) || [a, b].iter().any(|x| matches!(x, Menu | Console))
+}
 fn validate(p: &Profile) -> Result<(), String> {
     for (i, (action, _, label, _, _)) in ACTIONS.iter().enumerate() {
         let b = p[i];
@@ -273,7 +278,7 @@ fn validate(p: &Profile) -> Result<(), String> {
             return Err(format!("{label} needs at least one binding."));
         }
         for (j, (other, _, other_label, _, _)) in ACTIONS[..i].iter().enumerate() {
-            if modal(*action) != modal(*other) && !matches!(other, Menu | Console) {
+            if !clash(*action, *other) {
                 continue;
             }
             if b.key != 0 && p[j].key == b.key {
@@ -520,6 +525,55 @@ fn parse_rows(body: &Value) -> Result<Profile, String> {
 pub fn save_model(m: &Mod, body: &Value) -> Result<(), String> {
     save(m, parse_rows(body)?)
 }
+/// `p` with `a`'s key (or its button) changed to `to`. What had it before gets
+/// `a`'s old one, or none where it can't take that.
+fn assign(p: &Profile, a: Action, pad: bool, to: u32) -> Result<(Profile, Vec<Action>), String> {
+    fn slot(b: &mut Binding, pad: bool) -> &mut u32 {
+        if pad { &mut b.pad } else { &mut b.key }
+    }
+    let mut next = *p;
+    let old = std::mem::replace(slot(&mut next[a as usize], pad), to);
+    let Err(why) = validate(&next) else { return Ok((next, Vec::new())) };
+    // The choice by itself has to be a good one before anything gives way.
+    let mut moved = Vec::new();
+    for &(other, ..) in &ACTIONS {
+        if to != 0 && other != a && clash(a, other) && *slot(&mut next[other as usize], pad) == to {
+            *slot(&mut next[other as usize], pad) = 0;
+            moved.push(other);
+        }
+    }
+    if let Some(&first) = moved.first() {
+        let mut swapped = next;
+        *slot(&mut swapped[first as usize], pad) = old;
+        if validate(&swapped).is_ok() {
+            return Ok((swapped, moved));
+        }
+        if validate(&next).is_ok() {
+            return Ok((next, moved));
+        }
+    }
+    Err(why)
+}
+/// One change from the settings page, saved at once. The answer has every
+/// binding as it is now, and what to tell the player.
+pub fn set_one(m: &Mod, body: &Value) -> Result<Value, String> {
+    let a = body["id"].as_str().and_then(index).ok_or("Unknown SixM action.")?;
+    let pad = match body["field"].as_str() {
+        Some("key") => false,
+        Some("pad") => true,
+        _ => return Err("Invalid binding value.".into()),
+    };
+    let to = body["value"].as_u64().and_then(|v| u32::try_from(v).ok()).ok_or("Invalid binding value.")?;
+    let (p, moved) = assign(&all(m), a, pad, to)?;
+    save(m, p)?;
+    let shown = |a: Action| if pad { pad_label(p[a as usize].pad) } else { name_of(p[a as usize].key) };
+    let mut note = format!("{} is now {}.", ACTIONS[a as usize].2, shown(a));
+    for other in moved {
+        note += &format!(" {} had it and is now {}.", ACTIONS[other as usize].2, shown(other));
+    }
+    let rows = ACTIONS.iter().enumerate().map(|(i, r)| json!({"id":r.1,"key":p[i].key,"pad":p[i].pad})).collect::<Vec<_>>();
+    Ok(json!({"ok":true,"rows":rows,"note":note}))
+}
 pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<String, String> {
     let mut p = all(m);
     if let Some(action) = action {
@@ -601,6 +655,32 @@ mod tests {
         assert_eq!((code("mouse4"), code("CapsLock")), (Some(0x05), Some(0x14)));
         // In order: an action's place in the list is its number.
         assert!(ACTIONS.iter().enumerate().all(|(i, a)| a.0 as usize == i));
+    }
+    #[test]
+    fn a_key_in_use_is_swapped() {
+        let d = defaults();
+        // Free: nothing else changes.
+        let (p, moved) = assign(&d, Chat, false, b'Y' as u32).unwrap();
+        assert!(p[Chat as usize].key == b'Y' as u32 && moved.is_empty());
+        // Another shortcut's: it takes the old one.
+        let (p, moved) = assign(&d, Chat, false, b'H' as u32).unwrap();
+        assert_eq!((p[Chat as usize].key, p[Ride as usize].key), (b'H' as u32, b'T' as u32));
+        assert_eq!(moved, [Ride]);
+        // A menu control may share a shortcut's key.
+        let (p, moved) = assign(&d, Chat, false, b'R' as u32).unwrap();
+        assert!(p[Secondary as usize].key == b'R' as u32 && moved.is_empty());
+        // The old key is no key for the other one: it has none then.
+        let (p, _) = assign(&d, Talk, false, 0x05).unwrap();
+        let (p, moved) = assign(&p, Talk, false, b'H' as u32).unwrap();
+        assert_eq!((p[Talk as usize].key, p[Ride as usize].key, moved), (b'H' as u32, 0, vec![Ride]));
+        // Buttons as well.
+        let (p, _) = assign(&d, Chat, true, pad::RIGHT_SHOULDER | pad::RIGHT).unwrap();
+        assert_eq!(p[Ride as usize].pad, pad::LEFT_SHOULDER | pad::RIGHT);
+        // None at all, where that is allowed.
+        assert_eq!(assign(&d, Chat, false, 0).unwrap().0[Chat as usize].key, 0);
+        assert!(assign(&d, Console, false, 0).is_err(), "no way left into the console");
+        assert!(assign(&d, Menu, false, b'G' as u32).is_err(), "a typing key for the browser");
+        assert!(assign(&d, Chat, false, 0x05).is_err(), "only talking takes the mouse");
     }
     #[test]
     fn quick_confirm_and_back_work_even_after_release() {

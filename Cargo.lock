@@ -1086,6 +1086,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "larp-freemode"
+version = "0.1.0"
+dependencies = [
+ "larp-mod-api",
+]
+
+[[package]]
 name = "larp-game"
 version = "0.1.0"
 dependencies = [

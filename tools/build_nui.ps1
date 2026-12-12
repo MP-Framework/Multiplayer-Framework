@@ -9,11 +9,15 @@ $cargoArgs = @('build', '--locked')
 if ($Offline) { $cargoArgs += '--offline' }
 if (!$DebugBuild) { $cargoArgs += '--release' }
 $priorHost = $env:SIXM_NUI_HOST_EXE
+$priorFreemode = $env:SIXM_FREEMODE_DLL
 Push-Location $root
 try {
     & cargo @cargoArgs -p sixm-nui-host
     if ($LASTEXITCODE) { throw "NUI host build failed ($LASTEXITCODE)" }
     $env:SIXM_NUI_HOST_EXE = (Resolve-Path -LiteralPath (Join-Path $target "$profile/sixm-nui-host.exe")).Path
+    & cargo @cargoArgs -p larp-freemode
+    if ($LASTEXITCODE) { throw "Free-roam mod build failed ($LASTEXITCODE)" }
+    $env:SIXM_FREEMODE_DLL = (Resolve-Path -LiteralPath (Join-Path $target "$profile/larp_freemode.dll")).Path
     & cargo @cargoArgs -p sixm -p sixm-server --features sixm/nui-release
     if ($LASTEXITCODE) { throw "SixM build failed ($LASTEXITCODE)" }
     $dll = Get-Item -LiteralPath (Join-Path $target "$profile/sixm.dll")
@@ -24,5 +28,7 @@ try {
 } finally {
     if ($null -ne $priorHost) { $env:SIXM_NUI_HOST_EXE = $priorHost }
     else { Remove-Item Env:SIXM_NUI_HOST_EXE -ErrorAction SilentlyContinue }
+    if ($null -ne $priorFreemode) { $env:SIXM_FREEMODE_DLL = $priorFreemode }
+    else { Remove-Item Env:SIXM_FREEMODE_DLL -ErrorAction SilentlyContinue }
     Pop-Location
 }

@@ -25,7 +25,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [EVENT](EVENT.md) | 43 | 14 | 0 | 0 |
 | [FIRE](FIRE.md) | 38 | 16 | 0 | 0 |
 | [FLOCK](FLOCK.md) | 7 | 4 | 0 | 0 |
-| [GRAPHICS](GRAPHICS.md) | 372 | 73 | 6 | 1 |
+| [GRAPHICS](GRAPHICS.md) | 371 | 73 | 6 | 1 |
 | [HUD](HUD.md) | 89 | 41 | 0 | 2 |
 | [IK](IK.md) | 4 | 4 | 0 | 0 |
 | [INTERIOR](INTERIOR.md) | 77 | 20 | 0 | 0 |
@@ -35,7 +35,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [LAW](LAW.md) | 100 | 18 | 0 | 1 |
 | [LOCALIZATION](LOCALIZATION.md) | 1 | 1 | 0 | 0 |
 | [MAP](MAP.md) | 113 | 30 | 0 | 1 |
-| [MISC](MISC.md) | 273 | 66 | 2 | 7 |
+| [MISC](MISC.md) | 274 | 67 | 3 | 7 |
 | [NETWORK](NETWORK.md) | 124 | 37 | 14 | 22 |
 | [OBJECT](OBJECT.md) | 190 | 40 | 2 | 8 |
 | [PAD](PAD.md) | 46 | 13 | 0 | 1 |

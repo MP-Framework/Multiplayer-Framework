@@ -157,6 +157,15 @@ pub fn apply(m: &Mod) {
     } else {
         m.log("crashfix: linked object: the way out changed; no guard");
     }
+    let no_ground = unsafe { std::slice::from_raw_parts((base + guards::GROUND_NONE) as *const u8, guards::GROUND_NONE_BYTES.len()) };
+    if no_ground == guards::GROUND_NONE_BYTES {
+        patch(m, "ground check", base + guards::GROUND_AT, &guards::GROUND_BYTES, guards::GROUND_BYTES.len(),
+            &guards::ground(base + guards::GROUND_AT + guards::GROUND_BYTES.len(), base + guards::GROUND_NONE));
+    } else {
+        m.log("crashfix: ground check: the way out changed; no guard");
+    }
+    patch(m, "world unload", base + guards::DESTROY_AT, &guards::DESTROY_BYTES, guards::DESTROY_BYTES.len(),
+        &guards::destroy(base + guards::DESTROY_AT + guards::DESTROY_BYTES.len(), base + guards::REGISTERED));
     // Keep the original missing-contact continuation: it writes the loop's
     // zero vector, then runs the normal per-part cleanup and next iteration.
     let empty_contact = unsafe { std::slice::from_raw_parts(

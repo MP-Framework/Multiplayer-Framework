@@ -42,6 +42,7 @@ mod controller;
 mod pad_source;
 mod focus_release;
 mod menu;
+mod modeswitch;
 mod net;
 mod arrival;
 mod npcs;
@@ -160,7 +161,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
 const HELP: &str = "sixm: menu (the server browser, F7) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | disconnect | name [n] | rules | players | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F8 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-update [now] (this build; load a newer one) | story [on|off] (keep your story going; from the next start) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
+update [now] (this build; load a newer one) | story [on|off] (switch between story mode and free roam; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
 
 const MODEL_WAIT: Duration = Duration::from_secs(15);
 /// How long a made spawn is looked for.
@@ -215,6 +216,9 @@ fn main(m: Mod) {
     let ticker = m.clone();
     m.on_tick(move || {
         pad_source::begin_frame();
+        if modeswitch::tick(&ticker) {
+            return;
+        }
         puppets::collect_retired(&ticker);
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
@@ -222,9 +226,15 @@ fn main(m: Mod) {
         timed(&ticker, "skin", || skin::tick(&ticker));
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
-        timed(&ticker, "menu", || menu::tick(&ticker));
+        // Nothing to join, and no reload of ours, half way through a switch.
+        let switching = modeswitch::busy();
+        if !switching {
+            timed(&ticker, "menu", || menu::tick(&ticker));
+        }
         console::focus(&ticker);
-        timed(&ticker, "update", || update::tick(&ticker, net::joined()));
+        if !switching {
+            timed(&ticker, "update", || update::tick(&ticker, net::joined()));
+        }
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));

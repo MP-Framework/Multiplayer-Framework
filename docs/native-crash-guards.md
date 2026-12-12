@@ -11,6 +11,8 @@ game executable on disk or invent entity pointers on failed lookups.
 | `1537562` | Rechecks the primary record after the intervening helper, preserving the original unsigned comparison flags on success. |
 | `15373FA` | Checks the record array before the indexed read and preserves the original status-3/status-4 branches. |
 | `153744C` | Protects the second scan of the same array, preserving its record-count arithmetic. |
+| `810BB0` | Loading a save or changing the mode destroys the old world's objects from a list; one can already be gone with another. The title's own registry check is kept, but a gone object is left be instead of stopping the game. |
+| `33AE923` | A character's ground check whose contact list is gone while its count is not (seen at a teleport) takes the check's own no-contact return at `33AE9D3`. |
 
 The setup/cleanup contract was checked against the existing IDA database whose
 recorded input SHA-256 is

@@ -66,44 +66,87 @@ post({...model,setup:null});pad('tertiary');
 assert(!by('guide').hidden,'Y must open guide');pad('back');assert(by('guide').hidden,'B must exit guide');
 `,'welcome');
 
-check('mods/sixm/src/directory/index.html',`
-post({type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcuts',key:118,pad:1,defaultKey:118,defaultPad:1}],
-keys:[[118,'F7'],[119,'F8']],pads:[[0,'Unbound'],[1,'A']]});
-assert(!by('rebinds').hidden,'Controls screen must be visible');
-const picker=by('key-menu');
-picker.focus();pad('accept');
-assert(document.querySelector('[role=dialog]'),'A opens the binding picker');
-pad('up');assert(document.activeElement.textContent==='F7','Picker does not wrap Up from the first option');
-pad('down');pad('back');
-assert(!document.querySelector('[role=dialog]')&&picker.value==='118'&&sent.length===0,'First B cancels the picker, not the controls screen');
-pad('accept');pad('down');pad('accept');
-assert(picker.value==='119','A confirms the highlighted option');
-picker.value='119';picker.dispatchEvent(new Event('change'));
-by('bindSave').click();
-assert(sent[0]?.[0]==='/bindings-save'&&sent[0][1].rows[0].key===119,'Save must send the selected keyboard binding');
-await new Promise(r=>setTimeout(r,10));
-by('bindReset').click();
-assert(by('key-menu').value==='118'&&!by('bindSave').disabled,'Reset must stage defaults rather than immediately saving');
-pad('back');
-assert(sent.filter(([route])=>route==='/close').length===1,'Controller back must close the modal exactly once');
-`,'rebinds');
-check('mods/sixm/src/directory/index.html',`
-const hints=()=>[...new Set([...document.querySelectorAll('[data-talk-key]')].map(el=>el.textContent))].join();
-post({type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcuts',key:118,pad:0,defaultKey:118,defaultPad:0},
-{id:'talk',label:'Proximity chat (hold to talk)',group:'Shortcuts',key:78,pad:0,defaultKey:78,defaultPad:0}],
-keys:[[0,'Unbound'],[78,'N'],[118,'F7']],holdKeys:{talk:[[0,'Unbound'],[5,'Mouse 4'],[78,'N']]},pads:[[0,'Unbound'],[1,'A']],
+// What the game answers: the change, and the one that had the key swapped.
+const bindings=`
+const rows=[{id:'menu',label:'Server browser',group:'Shortcuts',key:118,pad:1,defaultKey:118,defaultPad:1},
+{id:'chat',label:'Open chat',group:'Shortcuts',key:84,pad:0,defaultKey:84,defaultPad:0},
+{id:'ride',label:'Enter passenger seat',group:'Shortcuts',key:72,pad:0,defaultKey:72,defaultPad:0},
+{id:'talk',label:'Proximity chat (hold to talk)',group:'Shortcuts',key:78,pad:0,defaultKey:78,defaultPad:0}];
+const keys=[[0,'Unbound'],[72,'H'],[78,'N'],[84,'T'],[89,'Y'],[118,'F7'],[119,'F8']];
+post({type:'sixm-rebinds',controlsFirst:true,rows,keys,holdKeys:{talk:[...keys,[5,'Mouse 4'],[162,'Left Ctrl'],[165,'Right Alt']]},pads:[[0,'Unbound'],[1,'A'],[2,'B']],
 voice:{current:{enabled:true,noiseSuppression:true,mic:250,output:150},defaults:{enabled:true,noiseSuppression:true,mic:250,output:150}}});
+let refuse=null;const now=rows.map(r=>({id:r.id,key:r.key,pad:r.pad}));
+window._handle=async(route,init)=>{
+  const data=JSON.parse(init.body);sent.push([route,data]);
+  if(refuse)return {ok:true,json:async()=>({ok:false,error:refuse})};
+  if(route==='/binding-set'){const r=now.find(x=>x.id===data.id),o=data.value&&now.find(x=>x!==r&&x[data.field]===data.value);if(o)o[data.field]=r[data.field];r[data.field]=data.value;}
+  if(route==='/bindings-save')for(const x of data.rows)Object.assign(now.find(y=>y.id===x.id),x);
+  return {ok:true,json:async()=>({ok:true,rows:now.map(r=>({...r})),note:'changed'})};
+};
+const soon=(n=10)=>new Promise(r=>setTimeout(r,n));
+const press=(code,keyCode,key,more={})=>{const e=new KeyboardEvent('keydown',{code,key,keyCode,bubbles:true,cancelable:true,...more});(document.activeElement||document.body).dispatchEvent(e);return e;};
+const down=(el,button)=>el.dispatchEvent(new MouseEvent('mousedown',{button,bubbles:true,cancelable:true}));
+`;
+check('mods/sixm/src/directory/index.html',bindings+`
+assert(!by('rebinds').hidden,'Controls screen must be visible');
+by('key-chat').click();
+assert(by('key-chat').textContent==='Press a key…','A click waits for a key');
+press('KeyY',89,'y');await soon();
+assert(sent.length===1&&sent[0][0]==='/binding-set'&&sent[0][1].id==='chat'&&sent[0][1].field==='key'&&sent[0][1].value===89,'The pressed key is saved at once');
+assert(by('key-chat').textContent==='Y'&&by('bindStatus').textContent==='changed','The page shows it');
+assert(document.activeElement===by('key-chat'),'Focus stays on what was changed');
+by('key-chat').click();press('KeyH',72,'h');await soon();
+assert(by('key-chat').textContent==='H'&&by('key-ride').textContent==='Y','Both sides of a swap are shown');
+const count=sent.length;
+by('key-chat').click();press('Escape',27,'Escape');await soon();
+assert(sent.length===count&&by('key-chat').textContent==='H'&&!by('rebinds').hidden,'Escape keeps the key and the page');
+by('key-chat').click();press('Numpad5',101,'5');await soon();
+assert(sent.length===count&&by('key-chat').textContent==='Press a key…'&&by('bindStatus').textContent.includes('can’t be used'),'A key that is none says so and waits on');
+press('F8',119,'F8');await soon();assert(by('key-chat').textContent==='F8','F keys are heard');
+by('key-chat').click();refuse='Use another.';press('KeyT',84,'t');await soon();refuse=null;
+assert(by('key-chat').textContent==='F8'&&by('bindStatus').textContent==='Use another.','A refusal puts the old one back and says why');
+by('key-chat').parentElement.querySelector('.bindClear').click();await soon();
+assert(by('key-chat').textContent==='Unbound','× takes the key away');
+by('bindReset').click();await soon();
+assert(sent.at(-1)[0]==='/bindings-save'&&sent.at(-1)[1].rows.find(r=>r.id==='chat').key===84&&by('key-chat').textContent==='T','Reset saves the defaults');
+press('Escape',27,'Escape');await soon();
+assert(sent.filter(([route])=>route==='/close').length===1,'Escape closes the page once');
+`,'rebinds');
+check('mods/sixm/src/directory/index.html',bindings+`
+const picker=by('pad-menu');
+picker.focus();pad('accept');
+assert(document.querySelector('[role=dialog]'),'A opens the button list');
+pad('up');assert(document.activeElement.textContent==='Unbound'||document.activeElement.textContent==='A','The list stays in its ends');
+pad('back');
+assert(!document.querySelector('[role=dialog]')&&picker.value==='1'&&sent.length===0,'First B closes the list, not the page');
+down(picker,0);
+assert(document.querySelector('[role=dialog]'),'The mouse gets the list inside the page too');
+[...document.querySelectorAll('[role=dialog] button')].find(b=>b.textContent==='B').click();await soon();
+assert(sent.at(-1)[0]==='/binding-set'&&sent.at(-1)[1].field==='pad'&&sent.at(-1)[1].value===2&&by('pad-menu').value==='2','The button is saved at once');
+by('key-menu').focus();pad('accept');
+assert(by('key-menu').textContent==='Press a key…','A on a key waits for a key');
+pad('down');assert(by('key-menu').textContent==='Press a key…','The controller does not move meanwhile');
+pad('back');assert(by('key-menu').textContent==='F7','B stops waiting');
+pad('down');assert(document.activeElement===by('key-chat'),'Down goes to the next key');
+pad('back');await soon();
+assert(sent.filter(([route])=>route==='/close').length===1,'B then closes the page once');
+`,'rebinds-controller');
+check('mods/sixm/src/directory/index.html',bindings+`
+const hints=()=>[...new Set([...document.querySelectorAll('[data-talk-key]')].map(el=>el.textContent))].join();
+by('voiceTab').click();
 assert(hints()==='N','Hints start on the saved key');
-pad('down');assert(document.activeElement===by('talkChange'),'Down from the Voice tab reaches the talk key');
+by('voiceTab').focus();pad('down');assert(document.activeElement===by('talkChange'),'Down from the Voice tab reaches the talk key');
 pad('accept');
-const picker=by('key-talk');
-assert(!by('controlsPanel').hidden&&document.activeElement===picker,'Change opens the talk key under Controls');
-assert([...picker.options].some(o=>o.textContent==='Mouse 4')&&![...by('key-menu').options].some(o=>o.textContent==='Mouse 4'),'Only talking offers the mouse');
-picker.value='5';picker.dispatchEvent(new Event('change'));
-assert(hints()==='N','An unsaved choice must not change the hints');
-by('bindSave').click();await new Promise(r=>setTimeout(r,10));
-assert(sent.at(-1)[0]==='/bindings-save'&&sent.at(-1)[1].rows[1].key===5,'Save sends the mouse button');
-assert(hints()==='Mouse 4','Hints follow the saved key, got '+hints());
+assert(!by('controlsPanel').hidden&&by('key-talk').textContent==='Press a key…','Change waits for the talk key under Controls');
+down(by('key-chat'),3);await soon();
+assert(sent.at(-1)[0]==='/binding-set'&&sent.at(-1)[1].value===5,'A mouse side button is heard');
+assert(hints()==='Mouse 4','Hints follow the key, got '+hints());
+by('key-talk').click();press('ControlLeft',17,'Control');press('AltRight',18,'AltGraph');await soon(90);
+assert(sent.at(-1)[1].value===165&&hints()==='Right Alt','Alt Gr is the right Alt, not Ctrl: '+hints());
+by('key-talk').click();press('ControlLeft',17,'Control');await soon(90);
+assert(hints()==='Left Ctrl','Ctrl alone is Ctrl');
+by('key-chat').click();down(by('bindStatus'),3);await soon();
+assert(by('key-chat').textContent==='T','Only talking takes the mouse');
 `,'talk-key');
 check('mods/sixm/src/directory/index.html',`
 post({type:'sixm-directory',mode:'free',servers:[{id:'first',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true},
@@ -115,7 +158,7 @@ pad('back');
 assert(sent.filter(([route])=>route==='/close').length===1,'B closes the directory once');
 `,'directory-a-b');
 check('mods/sixm/src/directory/index.html',`
-const model={type:'sixm-directory',mode:'free',servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
+const model={type:'sixm-directory',mode:'free',switches:{story:true,free:false},servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
 post(model);
 pad('accept');
 assert(sent.length===1&&sent[0][0]==='/join','A reviews a mode switch, never immediately applies it');
@@ -124,6 +167,16 @@ post({...model,confirm:'story'});
 pad('accept');
 assert(sent.length===2&&sent[1][0]==='/switch','Second A must explicitly confirm the already-reviewed switch');
 `,'directory-switch-confirm');
+check('mods/sixm/src/directory/index.html',`
+const model={type:'sixm-directory',mode:'free',switches:{story:true,free:true},servers:[{id:'free',name:'Free',mode:'free',tags:[],players:1,capacity:10,compatible:true}]};
+post(model);
+pad('accept');
+assert(sent.length===1&&sent[0][0]==='/join','A reviews a mode switch, never immediately applies it');
+await new Promise(r=>setTimeout(r,10));
+post({...model,confirm:'free'});
+pad('accept');
+assert(sent.length===2&&sent[1][0]==='/switch','Second A must explicitly confirm the already-reviewed switch');
+`,'directory-switch-unknown-mode');
 check('mods/sixm/src/directory/index.html',`
 post({type:'sixm-directory',mode:'free',servers:[
   {id:'city',name:'City',mode:'free',tags:[],players:2,capacity:10,compatible:true},

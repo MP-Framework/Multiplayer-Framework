@@ -14,7 +14,7 @@
       <div class="postcard"><div class="postcard-title"><span>SixM</span><p>After dark</p></div></div>
       <div class="detail-body"><div class="detail-top"><span class="chip" id="serverMode">The directory</span><span class="connection" id="serverStatus"></span></div><h2 id="serverName">Select a server</h2><p id="serverDescription">See who’s online, check the mode and choose where to play.</p>
       <div class="pop"><span id="population"></span><div class="meter"><div id="fill"></div></div></div><div id="tags" class="tags"></div>
-      <div class="actions"><button class="primary" id="join" type="button" disabled>Join server <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>Set mode for next launch</button><p class="switch-hint" id="switchHint" hidden>The new mode takes effect after you restart the game.</p></div></div>
+      <div class="actions"><button class="primary" id="join" type="button" disabled>Join server <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>Switch and join</button><p class="switch-hint" id="switchHint" hidden>The game loads your last save in the new mode, then joins. Unsaved progress is lost.</p></div></div>
     </aside>
   </main>
   <section class="welcome" id="welcome" data-menu-screen="welcome" aria-labelledby="welcomeTitle" hidden>
@@ -72,9 +72,9 @@
     <section id="controlsPanel" class="settingsControls" aria-label="Control settings" hidden>
     <div class="bindHead" aria-hidden="true"><span>Action</span><span>Keyboard</span><span>Controller</span></div>
     <div id="bindRows" class="bindRows"></div>
-    <footer class="bindFoot"><button type="button" class="quiet" id="bindReset">Reset defaults</button><span><button type="button" class="quiet" id="bindCancel">Close</button><button type="button" class="primary" id="bindSave">Save changes</button></span></footer>
+    <footer class="bindFoot"><button type="button" class="quiet" id="bindReset">Reset defaults</button><button type="button" class="primary" id="bindCancel">Done</button></footer>
     </section>
-    <div id="bindStatus" class="bindStatus" role="status">Voice and controls are saved separately.</div>
+    <div id="bindStatus" class="bindStatus" role="status">Changes to your controls are saved at once.</div>
     <p class="bindRecovery">Esc closes Settings. Ctrl + Shift + F8 releases a stuck overlay.</p>
   </section>
   <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>X</kbd> Settings</span><span><kbd>Y</kbd> Guide</span></div></footer>
