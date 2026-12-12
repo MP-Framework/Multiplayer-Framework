@@ -915,11 +915,22 @@ fn settings_tick(m: &Mod) {
     let rows = keys::settings(m);
     let pads = keys::pad_choices();
     let note = with(|s| s.settings_note.clone());
+    let tab_buttons = match (
+        keys::pad_name(m, keys::Action::PageUp),
+        keys::pad_name(m, keys::Action::PageDown),
+    ) {
+        (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
+        (a, b) => format!("{a} / {b}"),
+    };
     let view = View {
         rows: &rows,
         pads: &pads,
         note: note.as_ref().map(|(text, ok)| (text.as_str(), *ok)),
         back: keys::pad_pressed(m, keys::Action::Back),
+        tab: i32::from(keys::pad_pressed(m, keys::Action::PageDown))
+            - i32::from(keys::pad_pressed(m, keys::Action::PageUp)),
+        tab_buttons: &tab_buttons,
+        keys_first: with(|s| s.settings_controls),
         voice: Voice {
             now: crate::voice::preferences(),
             defaults: crate::voice::Preferences::default(),
