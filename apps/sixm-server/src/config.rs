@@ -57,6 +57,7 @@ const ADMINS_HEADER: &str = "\
 pub struct Config {
     who: Option<Who>,
     open_port: Option<bool>,
+    introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
     time: Option<String>,
@@ -112,6 +113,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     take!(minute_ms);
     take!(resources);
     take!(first_join);
+    take!(introduce);
     take!(key);
     if let Some(w) = c.weather
         && !flag("weather")

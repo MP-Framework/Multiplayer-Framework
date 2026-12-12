@@ -48,6 +48,10 @@ pub struct ServerOptions {
     pub event_limit: Option<Limit>,
     /// Persistent character-name registry. None preserves legacy admission.
     pub character_names: Option<std::path::PathBuf>,
+    /// Introduce games to servers that can't be reached ([`crate::meet`]).
+    pub introduce: Option<crate::meet::Introducer>,
+    /// For tests: behave as if behind a home router.
+    pub behind_router: bool,
 }
 
 /// How many messages a player may send in a burst, and how often the
@@ -108,7 +112,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false }
     }
 }
 
@@ -676,9 +680,21 @@ pub struct Server {
     pub task: tokio::task::JoinHandle<()>,
     hub: Shared,
     log: Log,
+    host: crate::meet::Host,
+    introducer: Option<crate::meet::Introducer>,
 }
 
 impl Server {
+    /// To be led to by an introducer ([`crate::meet::Host::sign_in`]).
+    pub fn host(&self) -> crate::meet::Host {
+        self.host.clone()
+    }
+
+    /// How many servers are signed in here, if this one introduces.
+    pub fn introducing(&self) -> Option<usize> {
+        self.introducer.as_ref().map(crate::meet::Introducer::hosts)
+    }
+
     /// The players in now.
     pub fn players(&self) -> Vec<PlayerInfo> {
         hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
@@ -879,8 +895,12 @@ impl Handle {
 
 /// Starts serving on the current Tokio runtime; `log` gets a line per event.
 pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
-    let (config, fingerprint) = tls::server_config(options.cert.as_deref())?;
-    let endpoint = quinn::Endpoint::server(config, options.bind).map_err(|e| Error::Io(e.to_string()))?;
+    let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
+    let fingerprint = tls::fingerprint(&cert);
+    let socket = std::net::UdpSocket::bind(options.bind).and_then(|s| crate::socket::Shared::new(s, options.behind_router)).map_err(|e| Error::Io(e.to_string()))?;
+    let endpoint = socket.endpoint(Some(config)).map_err(|e| Error::Io(e.to_string()))?;
+    let host = crate::meet::Host { socket, cert: Arc::new(cert), key: Arc::new(key) };
+    let introducer = options.introduce.clone();
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
@@ -908,10 +928,20 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
         while let Some(incoming) = endpoint.accept().await {
             let (shared, log, max) = (hub2.clone(), log2.clone(), options.max_players);
+            let introduce = options.introduce.clone();
             tokio::spawn(async move {
                 let from = incoming.remote_address();
                 match incoming.await {
                     Ok(conn) => {
+                        let meeting = conn
+                            .handshake_data()
+                            .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+                            .is_some_and(|h| h.protocol.as_deref() == Some(crate::meet::ALPN));
+                        if meeting && let Some(i) = introduce {
+                            // Who meets whom is no one's business: not logged.
+                            let _ = i.serve(conn).await;
+                            return;
+                        }
                         if let Err(e) = serve(conn, shared, log.clone(), max).await {
                             log(format!("{from}: {e}"));
                         }
@@ -922,7 +952,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         }
         keeper.abort();
     });
-    Ok(Server { addr, fingerprint, task, hub: shared, log })
+    Ok(Server { addr, fingerprint, task, hub: shared, log, host, introducer })
 }
 
 /// Every second: who runs each group's population; every couple of

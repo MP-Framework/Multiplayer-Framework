@@ -15,17 +15,15 @@ things:
 Who should be able to join your server?
 
   1  home      - you, and people in your home
-  2  friends   - people you send the address to
+  2  friends   - people you send an invite code to
   3  everyone  - anyone: it goes on the public server list
 
 1, 2 or 3 [1]: 2
 Its name [my sixm server]: Beach Hangout
 ```
 
-That is all. For `friends` and `everyone` the server asks your router to let
-players in (UPnP, as game consoles do), and closes the port again when it
-stops. **Where the router allows that, you need no tunnel, proxy or domain,
-and nothing to set on the router.** Where it doesn't, the server says so and
+That is all. **You need no tunnel, proxy or domain, and nothing to set on your
+router.** If people outside may not get in all the same, the server says so and
 what to do (part 3).
 
 Windows may ask whether to let the server through the firewall: **allow it**,
@@ -65,7 +63,7 @@ Type one of these into the running server; it changes at once and is kept in
 | | |
 |---|---|
 | `who home` | you, and people in your home |
-| `who friends` | also whoever you send the address to: `invite` shows the line |
+| `who friends` | also whoever you send your invite code to: `invite` shows it |
 | `who everyone` | also anyone: it is on the public server list |
 | `who` | who can join now, and what is in the way if something is |
 
@@ -73,10 +71,11 @@ Type one of these into the running server; it changes at once and is kept in
 marked "your network", on the list or not. Your internet address often doesn't
 work from inside your own home; the game knows, and joins directly.
 
-**Friends elsewhere:** type `invite` and send them the line it shows
-(`connect 1.2.3.4:30120`). They type it into the F8 console in the game. It
-holds your internet address, so send it to people you trust, and don't type
-`invite` while you stream.
+**Friends elsewhere:** type `invite` and send them the line it shows, such as
+`connect sixm-k3f9-x2mq-7hpa`. They type it into the F8 console in the game.
+The code stays the same for as long as you keep the server's `.cert` file, also
+when your internet address changes, and it holds no address. Anyone who has it
+can join, so send it to people you want there.
 
 **Everyone:** the list is under F7 in every game and at
 <https://sixm-servers.vercel.app>. It gives players the address your server is
@@ -92,23 +91,39 @@ tags = ["eu", "chill"]
 story = true      # listed twice: "(free roam)" and "(story mode)"
 ```
 
-## 3. When people outside can't join
+## 3. How players get in, and when they can't
 
-`who` says what is in the way:
+A home router lets no one in from outside on its own. The server gets players
+in two ways, by itself, and either is enough:
 
-- **Your router doesn't open ports by itself.** Turn on **UPnP** in the
-  router's settings; the server tries again every minute. Or forward the port
-  there yourself: **UDP** (not TCP) 30120, to this PC.
-- **A shared address.** Some internet providers (mobile ones, often) put
-  several homes behind one address, and nothing on your side can let people in.
-  Ask them for a public IPv4 address; many give one for free. Otherwise this
-  is the one case for a tunnel: a UDP tunnel, such as playit.gg's, to
-  `127.0.0.1:30120`. Put the address it gives you into `server.toml`, under
-  `[list]`: `public = "something.at.ply.gg:12345"`. (Cloudflare's tunnels
-  don't carry games' UDP, and a domain doesn't help here.)
+1. It asks the router to open the port (UPnP, as game consoles do), and closes
+   it again when it stops.
+2. Where the router won't, the public sixm server introduces each player to
+   you: it tells your server and their game where the other is, both write to
+   each other at the same moment, and both routers then let them through. The
+   game connects to your server **directly**; the public one carries none of the
+   play, and can't stand in for yours (games check your certificate).
+
+For this your server asks a STUN server (Cloudflare's, then Google's) which
+address it has outside, as voice chats do, and gives that address to the public
+sixm server, which gives it to a player who asks for yours. With `who home`
+none of this happens.
+
+`who` says what is in the way, if something is:
+
+- **A strict network, or a shared address** (some mobile and office internet
+  providers): the second way fails when both sides are strict. Turn on **UPnP**
+  in your router's settings, or forward **UDP** (not TCP) port 30120 to this PC
+  there. If your provider puts several homes behind one address, ask them for a
+  public IPv4 address; many give one for free.
+- **If neither helps,** a UDP tunnel such as playit.gg's still does: make one to
+  `127.0.0.1:30120`, and put the address it gives you into `server.toml`, under
+  `[list]`: `public = "something.at.ply.gg:12345"`. (Cloudflare's tunnels don't
+  carry games' UDP, and a domain doesn't help here.)
 - **All is well there, and still no one gets in:** Windows' firewall. Open
   "Allow an app through Windows Firewall" and tick both boxes for
   `sixm-server.exe`.
+- **Only some friends can't:** their sixm must be build 172 or newer.
 
 On a rented server (a VPS) there is no router to ask: set `open_port = false`
 and let UDP 30120 through its firewall.
@@ -116,7 +131,8 @@ and let UDP 30120 through its firewall.
 ## 4. How players join
 
 In the game, with sixm loaded: **F7**, and pick a server. Or in the F8
-console, `connect 1.2.3.4:30120` or `connect something.at.ply.gg:12345`.
+console, `connect` with an invite code (`connect sixm-k3f9-x2mq-7hpa`) or an
+address (`connect 1.2.3.4:30120`).
 
 From the website: the **Join** button opens the game, once a player has run
 `sixm-server links install` once.

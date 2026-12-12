@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use crate::identity::Identity;
+use crate::meet::Ways;
+use crate::socket::Shared;
 use crate::proto::{Bundle, ClientMsg, Impact, ResourceRef, DEFAULT_PORT, Datagram, NetObject, ObjectKind, PlayerInfo, PlayerState, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 #[path="ped_tag.rs"] mod ped_tag;
@@ -23,6 +25,9 @@ pub enum Event {
     Disconnected(String),
     /// The server is on this PC or in this home: joined there directly.
     Near,
+    /// Its router lets no one in by itself: an introducer opened the way
+    /// ([`crate::meet`]). The connection itself is direct.
+    Led,
     Joined(PlayerInfo),
     Left(u32),
     /// Player `from` pinged us (answered already).
@@ -72,6 +77,7 @@ impl std::fmt::Display for Event {
             Event::Bundle(b) => write!(f, "resource {} came ({} files, {} bytes)", b.name, b.files.len(), b.size()),
             Event::Script { name, args } => write!(f, "event {name} ({} args)", args.len()),
             Event::Notice(text) => write!(f, "server: {text}"),
+            Event::Led => write!(f, "led to the server: connected to it directly"),
             Event::Near => write!(f, "this server is on your own network: joining it directly"),
             Event::World(w) => write!(f, "world {:02}:{:02}, weather {:08x}, ambient {}", w.hour, w.minute, w.weather, if w.ambient { "on" } else { "off" }),
             Event::Impact { from, impact } => write!(f, "#{from}: {:?} on {:?} for {}", impact.kind, impact.target, impact.damage),
@@ -227,12 +233,24 @@ impl Client {
         Self::connect_with_capabilities(addr, name, identity, fingerprint, Some(true))
     }
 
+    /// As [`Client::connect_pinned`], asking `ways` for the way in.
+    #[cfg(test)]
+    pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
+        Self::connect_by(addr, name, identity, fingerprint, Some(true), true, ways)
+    }
+
     pub(crate) fn connect_with_capabilities(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>) -> Result<Client, Error> {
         Self::connect_caps(addr,name,identity,fingerprint,outfits,true)
     }
 
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        let to = resolve(addr)?;
+        Self::connect_by(addr, name, identity, fingerprint, outfits, street, Ways::usual())
+    }
+
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>, street: bool, ways: Ways) -> Result<Client, Error> {
+        // An invite code names the server, not where it is.
+        let code = crate::meet::read_code(addr);
+        let to = if code.is_some() { None } else { Some(resolve(addr)?) };
         let pin = fingerprint.map(|f| f.trim().to_ascii_lowercase()).filter(|f| !f.is_empty());
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -242,12 +260,12 @@ impl Client {
             .map_err(|e| Error::Io(e.to_string()))?;
         let (cmd, rx) = mpsc::unbounded_channel();
         let (etx, erx) = std::sync::mpsc::channel();
-        let view = Arc::new(Mutex::new(View { status: format!("connecting to {to}"), ..View::default() }));
+        let view = Arc::new(Mutex::new(View { status: format!("connecting to {}", code.clone().unwrap_or_else(|| addr.to_owned())), ..View::default() }));
         let (v, name) = (view.clone(), name.to_owned());
         let farewell = Arc::new(Farewell::default());
         let bye = farewell.clone();
         runtime.spawn(async move {
-            let why = match run(to, name, identity, pin, outfits, street, rx, etx.clone(), v.clone(), bye.clone()).await {
+            let why = match run((to, code, ways), name, identity, pin, outfits, street, rx, etx.clone(), v.clone(), bye.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
@@ -435,11 +453,60 @@ fn lock(v: &Arc<Mutex<View>>) -> std::sync::MutexGuard<'_, View> {
     v.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Connects to a server not in this home: at its address, and if it doesn't
+/// answer soon, led there by an introducer (also while the first is still
+/// trying: whichever gets in first). Also says whether it was led.
+async fn reach(endpoint: &quinn::Endpoint, socket: &Arc<Shared>, to: Option<SocketAddr>, named: Option<String>, ways: &Ways) -> Result<(quinn::Connection, bool), Error> {
+    let io = |e: &dyn std::fmt::Display| Error::Io(e.to_string());
+    let direct = async {
+        let Some(to) = to else { return Err(None) };
+        let connecting = endpoint.connect(to, "sixm").map_err(|e| Some(io(&e)))?;
+        match tokio::time::timeout(Duration::from_secs(8), connecting).await {
+            Ok(r) => r.map(|c| (c, false)).map_err(|e| Some(io(&e))),
+            Err(_) => Err(None),
+        }
+    };
+    let led = async {
+        let Some(named) = named else { return Err(None) };
+        if to.is_some() {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+        }
+        let (at, fingerprint) = crate::meet::reach(socket, ways, &named).await.map_err(Some)?;
+        let connecting = endpoint.connect_with(tls::client_config_pinned(Some(fingerprint)).map_err(Some)?, at, "sixm").map_err(|e| Some(io(&e)))?;
+        match tokio::time::timeout(Duration::from_secs(8), connecting).await {
+            Ok(r) => r.map(|c| (c, true)).map_err(|e| Some(io(&e))),
+            Err(_) => Err(None),
+        }
+    };
+    tokio::pin!(direct, led);
+    let (mut no_direct, mut no_led) = (None, None);
+    loop {
+        tokio::select! {
+            r = &mut direct, if no_direct.is_none() => match r {
+                Ok(c) => return Ok(c),
+                Err(e) => no_direct = Some(e),
+            },
+            r = &mut led, if no_led.is_none() => match r {
+                Ok(c) => return Ok(c),
+                Err(e) => no_led = Some(e),
+            },
+            else => break,
+        }
+    }
+    // What its own address said counts most; by code there is only the other.
+    let why = match (to, no_direct.flatten(), no_led.flatten()) {
+        (_, Some(e), _) => return Err(e),
+        (None, None, Some(e)) => return Err(e),
+        _ => "the server didn't answer: it may be off, or a router isn't letting you through",
+    };
+    Err(Error::Io(why.into()))
+}
+
 /// Echo ticks (a second each) between automatic pings of every player.
 const AUTO_PING_EVERY: u32 = 3;
 
 async fn run(
-    to: SocketAddr,
+    (to, code, ways): (Option<SocketAddr>, Option<String>, Ways),
     name: String,
     identity: Identity,
     pin: Option<String>,
@@ -450,20 +517,30 @@ async fn run(
     view: Arc<Mutex<View>>,
     farewell: Arc<Farewell>,
 ) -> Result<String, Error> {
-    let bind: SocketAddr = if to.is_ipv6() { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
-    let mut endpoint = quinn::Endpoint::client(bind).map_err(|e| Error::Io(e.to_string()))?;
-    let what = pin.clone().unwrap_or_else(|| to.to_string());
+    let bind: SocketAddr = if to.is_some_and(|t| t.is_ipv6()) { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
+    let socket = std::net::UdpSocket::bind(bind).and_then(|s| Shared::new(s, ways.test)).map_err(|e| Error::Io(e.to_string()))?;
+    let mut endpoint = socket.endpoint(None).map_err(|e| Error::Io(e.to_string()))?;
+    // Which server: its certificate, its code, or only an address.
+    let named = pin.clone().or(code);
+    let what = named.clone().or(to.map(|t| t.to_string())).unwrap_or_default();
     endpoint.set_default_client_config(tls::client_config_pinned(pin)?);
     // Is it here? Routers rarely lead their own internet address back in, so a
     // server in this home is joined at its address in it.
-    let near = if crate::nearby::is_private(to.ip()) {
+    let near = if ways.test || to.is_some_and(|t| crate::nearby::is_private(t.ip())) {
         None
     } else {
-        tokio::task::spawn_blocking(move || crate::nearby::ask(&what)).await.ok().and_then(|f| f.first()?.join.parse::<SocketAddr>().ok())
+        tokio::task::spawn_blocking(move || crate::nearby::ask(&what)).await.ok().and_then(|f| {
+            // Anyone on the network may answer: only the one asked for will do.
+            f.into_iter().find(|n| named.as_deref().is_none_or(|w| crate::meet::means(w, &n.listing.fingerprint)))
+        })
     };
+    // Found by its code: the certificate it answers with is the one to have.
+    let near_pin = named.is_some().then(|| near.as_ref().map(|n| n.listing.fingerprint.clone())).flatten();
+    let near = near.and_then(|n| n.join.parse::<SocketAddr>().ok());
     let mut conn = None;
     if let Some(near) = near
-        && let Ok(connecting) = endpoint.connect(near, "sixm")
+        && let Ok(config) = tls::client_config_pinned(near_pin)
+        && let Ok(connecting) = endpoint.connect_with(config, near, "sixm")
         && let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(3), connecting).await
     {
         let _ = events.send(Event::Near);
@@ -471,11 +548,15 @@ async fn run(
     }
     let conn = match conn {
         Some(c) => c,
-        None => tokio::time::timeout(Duration::from_secs(8), endpoint.connect(to, "sixm").map_err(|e| Error::Io(e.to_string()))?)
-            .await
-            .map_err(|_| Error::Io("the server didn't answer: it may be off, or its router isn't letting players in".into()))?
-            .map_err(|e| Error::Io(e.to_string()))?,
+        None => {
+            let (c, led) = reach(&endpoint, &socket, to, named, &ways).await?;
+            if led {
+                let _ = events.send(Event::Led);
+            }
+            c
+        }
     };
+    let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, outfits, street:street.then_some(true) }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {

@@ -429,7 +429,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
                 }
             }
         }
-        "connect" => net::connect(m, w.next().ok_or("connect <ip[:port]>")?),
+        "connect" => net::connect(m, w.next().ok_or("connect <invite code, or ip[:port]>")?),
         "autojoin" => Ok(net::set_autojoin(m, match w.next() { Some("on") => Some(true), Some("off") => Some(false), _ => None })),
         "site" => match w.next() {
             Some(url) => browse::set_site(m, url),

@@ -4,7 +4,7 @@
 //! asks around its own network first:
 //!
 //! - `sixm-near?1 <what>` goes to this PC and the local network, on a few UDP
-//!   ports. `<what>` is a certificate's fingerprint, an address the server is
+//!   ports. `<what>` is a certificate's fingerprint or code, an address it is
 //!   known by, or `*` (every server, for the server browser).
 //! - A server that is meant answers `sixm-near!1 {...}`: its [`Listed`] entry,
 //!   whose port is the one to join at the address the answer came from.
@@ -71,7 +71,7 @@ impl About {
         let named = i.known.iter().any(|k| k.eq_ignore_ascii_case(what));
         i.entries
             .iter()
-            .filter(|e| what == "*" || named || e.listing.fingerprint.eq_ignore_ascii_case(what))
+            .filter(|e| what == "*" || named || crate::meet::means(what, &e.listing.fingerprint))
             .filter_map(|e| {
                 let mut e = e.clone();
                 loop {

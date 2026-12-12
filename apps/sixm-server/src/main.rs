@@ -76,12 +76,15 @@ struct Args {
     /// The settings file (each setting as the flag of the same name; a flag given wins).
     #[arg(long, default_value = "server.toml")]
     config: String,
-    /// Who can join: `home`, `friends` (your router lets them in; `invite` shows the address) or `everyone` (on the server list too).
+    /// Who can join: `home`, `friends` (`invite` shows the code to send them) or `everyone` (on the server list too).
     #[arg(long, value_enum)]
     who: Option<reach::Who>,
     /// Don't ask the router to open the port.
     #[arg(long)]
     no_open_port: bool,
+    /// Introduce games to servers behind routers that let no one in (only the server games look for does any good here: `larp_net::meet`).
+    #[arg(long)]
+    introduce: bool,
     /// Where to listen.
     #[arg(long, default_value = "0.0.0.0:30120")]
     bind: String,
@@ -314,7 +317,7 @@ fn main() {
                 Err(e) => return stop(e),
             };
             let site = args.list.clone().unwrap_or_else(|| larp_net::list::DEFAULT_LIST.to_owned());
-            let who = (args.who, args.public.clone(), !args.no_open_port, config_path.clone());
+            let who = (args.who, args.public.clone(), !args.no_open_port, args.introduce, config_path.clone());
             let cert = std::path::PathBuf::from(format!("{}.cert", args.key.trim_end_matches(".key")));
             let admins_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("admins.txt");
             let mut admins = config::read_admins(&admins_path);
@@ -459,6 +462,10 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
     Some(match cmd {
         "" => String::new(),
         "world" => show(&server.world()),
+        "introducing" => match server.introducing() {
+            Some(n) => format!("{n} servers are signed in to be led to"),
+            None => "this server doesn't introduce (--introduce)".into(),
+        },
         "time" => {
             let mut bad = None;
             let w = server.set_world(|w| bad = set_time(w, rest).err());
@@ -575,7 +582,7 @@ fn serve(
     max_players: usize,
     world: World,
     (site, mut to): (String, ToList),
-    (who, public, open_port, config_path): (Option<reach::Who>, Option<String>, bool, std::path::PathBuf),
+    (who, public, open_port, introduce, config_path): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf),
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
@@ -590,8 +597,12 @@ fn serve(
         // Another server on this PC may have the port: the next free one then
         // (not with a tunnel, which leads to the port it was given).
         let mut at = bind;
+        let introducer = introduce.then(larp_net::meet::Introducer::default);
+        // A test rig on one PC ([`larp_net::meet::Ways::usual`]): act as if
+        // behind a router, unless we are the one everybody can reach.
+        let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
-            let options = ServerOptions { bind: at, max_players, world, cert: Some(cert.clone()), character_names: character_names.clone(), ..ServerOptions::default() };
+            let options = ServerOptions { bind: at, max_players, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
             match start(options, |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
@@ -611,9 +622,12 @@ fn serve(
         }
         to.listing.fingerprint = server.fingerprint.clone();
         let with_public = public.is_some();
-        let mut reach = reach::Reach::new(who, public, open_port, port);
+        let mut reach = reach::Reach::new(who, public, open_port, port, &server.fingerprint);
         if who.is_some() {
             println!("{} {}", stamp(), reach.about());
+        }
+        if introduce {
+            println!("{} introducing games to servers they can't reach by themselves", stamp());
         }
         let (opened, mut openings) = tokio::sync::mpsc::unbounded_channel::<reach::Opened>();
         // Each entry: what it says, the list's last answer, whose players.
@@ -656,6 +670,9 @@ fn serve(
                     let all: Vec<_> = entries.iter().map(|(to, _, mode)| (entry(to, *mode), to.identity.public_hex())).collect();
                     near.set(&all, port);
                     reach.known().iter().for_each(|a| near.known_as(a));
+                    if let Some(said) = reach.look(&server.host()) {
+                        println!("{} {said}", stamp());
+                    }
                     if let Some(port) = reach.ask_now() {
                         let opened = opened.clone();
                         tokio::spawn(async move { let _ = opened.send(reach::open(port).await); });
@@ -706,7 +723,7 @@ fn serve(
                     Some(line) if matches!(line.split_whitespace().next(), Some("who" | "invite")) => {
                         let mut words = line.split_whitespace();
                         let said = match (words.next(), words.next()) {
-                            (Some("invite"), _) => reach.invite(),
+                            (Some("invite"), w) => reach.invite(w == Some("address")),
                             (_, None) => format!("{}\nwho home | who friends | who everyone: changes it", reach.about()),
                             (_, Some(w)) => match reach::Who::parse(w) {
                                 None => "who home | who friends | who everyone".into(),

@@ -4,16 +4,19 @@
 //!
 //! - home: this PC and this home. Games there find it by themselves
 //!   ([`larp_net::nearby`]); nothing is opened.
-//! - friends: whoever is given the address (`invite` shows it). The router is
-//!   asked to let them in ([`larp_net::portmap`]).
+//! - friends: whoever is given the invite code (`invite` shows it). The router
+//!   is asked to let them in ([`larp_net::portmap`]), and whether it does or
+//!   not, games are led here by an introducer ([`larp_net::meet`]).
 //! - everyone: the same, and it is on the public server list.
 //!
-//! With a `public` address (a tunnel, a VPS) the router is left alone.
-//! Addresses are only ever shown by `invite`: hosts stream their screens.
+//! With a `public` address (a tunnel, a VPS) the router is left alone and no
+//! introducer is needed. No address is ever shown, but by `invite address`:
+//! hosts stream their screens.
 
 use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
+use larp_net::meet::{self, Host, Signed, Standing};
 use larp_net::portmap::{self, Mapping, Problem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clap::ValueEnum)]
@@ -21,7 +24,7 @@ use larp_net::portmap::{self, Mapping, Problem};
 pub enum Who {
     /// People on this PC and in this home.
     Home,
-    /// People given the address.
+    /// People given the invite code.
     Friends,
     /// Anyone: on the public server list.
     Everyone,
@@ -62,15 +65,58 @@ pub struct Reach {
     due: Instant,
     busy: bool,
     said: String,
+    /// The invite code ([`meet::code`]).
+    code: String,
+    /// Signed in at the introducer, for this port of the router's.
+    signed: Option<(Signed, Option<u16>)>,
+    standing: Standing,
+    /// Since when it has been another than `standing`.
+    other: Option<Instant>,
 }
 
 impl Reach {
-    pub fn new(who: Option<Who>, public: Option<String>, open_port: bool, port: u16) -> Reach {
-        Reach { who, public, open_port, port, opened: None, listed_at: None, due: Instant::now(), busy: false, said: String::new() }
+    pub fn new(who: Option<Who>, public: Option<String>, open_port: bool, port: u16, fingerprint: &str) -> Reach {
+        let code = meet::code(fingerprint);
+        Reach { who, public, open_port, port, opened: None, listed_at: None, due: Instant::now(), busy: false, said: String::new(), code, signed: None, standing: Standing::Trying, other: None }
+    }
+
+    /// Open to people outside, with no address of its own for them.
+    fn wants_outside(&self) -> bool {
+        self.public.is_none() && matches!(self.who, Some(Who::Friends | Who::Everyone))
+    }
+
+    /// Looked at often: signs in at the introducer when wanted, and gives what
+    /// to tell the host when how people get in has changed.
+    pub fn look(&mut self, host: &Host) -> Option<String> {
+        if !self.wants_outside() {
+            self.signed = None;
+            self.standing = Standing::Trying;
+            return None;
+        }
+        if self.waiting() {
+            return None;
+        }
+        let mapped = self.outside_port();
+        if self.signed.as_ref().is_none_or(|(_, m)| *m != mapped) {
+            self.signed = Some((host.sign_in(meet::Ways::usual(), mapped), mapped));
+        }
+        let now = self.signed.as_ref().map_or(Standing::Trying, |(s, _)| s.standing());
+        if now == self.standing || now == Standing::Trying {
+            self.other = None;
+            return None;
+        }
+        // The introducer restarting is no news: a minute's loss is.
+        let since = *self.other.get_or_insert_with(Instant::now);
+        if now == Standing::Down && self.standing != Standing::Trying && since.elapsed() < Duration::from_secs(60) {
+            return None;
+        }
+        self.other = None;
+        self.standing = now;
+        self.news()
     }
 
     fn wants_port(&self) -> bool {
-        self.open_port && self.public.is_none() && matches!(self.who, Some(Who::Friends | Who::Everyone))
+        self.open_port && self.wants_outside()
     }
 
     pub fn on_list(&self) -> bool {
@@ -108,10 +154,17 @@ impl Reach {
 
     fn news(&mut self) -> Option<String> {
         let now = self.about();
-        (now != self.said).then(|| {
+        // Not before both ways in have been tried.
+        let early = !self.mapped() && self.standing == Standing::Trying;
+        (!early && now != self.said).then(|| {
             self.said = now.clone();
             now
         })
+    }
+
+    /// The router let players in.
+    fn mapped(&self) -> bool {
+        matches!(&self.opened, Some(Ok(m)) if m.is_outside() != Some(false))
     }
 
     /// Who can join now, in words.
@@ -126,17 +179,26 @@ impl Reach {
                         For others, type `who friends` or `who everyone`."
                     .into();
             }
-            Who::Friends => "Type `invite` for the line to send your friends.",
+            Who::Friends => "Type `invite` for the code to send your friends.",
             Who::Everyone => "It is on the server list: players find it under F7.",
         };
         if self.public.is_some() {
             return format!("who can join: {}, at your `public` address. {found}", who.name());
         }
-        if !self.open_port {
-            return format!("who can join: {}, once UDP port {port} is forwarded to this PC on your router (open_port is off). {found}", who.name());
+        match self.standing {
+            _ if self.mapped() => {}
+            Standing::Trying => return format!("who can join: {}; opening the way for them...", who.name()),
+            Standing::Open => {
+                return format!(
+                    "who can join: {}. Players are led to you directly; no tunnel is needed. {found} \
+                     (A few people on strict networks may still not get in: UPnP on your router, or UDP port {port} forwarded to this PC, lets them in too.)",
+                    who.name()
+                );
+            }
+            Standing::Strict | Standing::Down => {}
         }
         let trouble = match &self.opened {
-            None => return format!("who can join: {}; asking your router to let them in...", who.name()),
+            None => format!("forward UDP port {port} to this PC on your router (open_port is off)."),
             Some(Ok(m)) if m.is_outside() != Some(false) => {
                 return format!("who can join: {}. Your router lets them in (UDP port {}). {found}", who.name(), m.port);
             }
@@ -151,7 +213,11 @@ impl Reach {
             ),
             Some(Err(Problem::Refused(why))) => format!("your router would not open the port ({}). Forward UDP port {port} to this PC in its settings.", why.trim()),
         };
-        format!("PEOPLE OUTSIDE YOUR HOME MAY NOT BE ABLE TO JOIN: {trouble} You and people in your home can join either way, under F7.")
+        let led = match self.standing {
+            Standing::Strict => "your network is a strict one, so only some players can be led to you",
+            _ => "players can't be led to you right now (the introducer or your internet doesn't answer; it is tried again)",
+        };
+        format!("PEOPLE OUTSIDE YOUR HOME MAY NOT BE ABLE TO JOIN: {led}, and {trouble} You and people in your home can join either way, under F7.")
     }
 
     /// `who` typed in: what is so now, or the change.
@@ -160,6 +226,10 @@ impl Reach {
         self.due = Instant::now();
         if !self.wants_port() {
             self.take_back();
+        }
+        if !self.wants_outside() {
+            self.signed = None;
+            self.standing = Standing::Trying;
         }
         self.said = self.about();
         self.said.clone()
@@ -200,20 +270,23 @@ impl Reach {
         mapped.into_iter().chain(self.listed_at.clone()).chain(self.public.clone()).collect()
     }
 
-    /// What to send a friend.
-    pub fn invite(&self) -> String {
-        let home = larp_net::nearby::own_addresses().first().map(|a| format!("{a}:{}", self.port));
-        let inside = match &home {
-            Some(a) => format!("in your home: F7 lists it, or `connect {a}`"),
-            None => format!("on this PC: F7 lists it, or `connect 127.0.0.1:{}`", self.port),
-        };
+    /// What to send a friend. `address`: the internet address too.
+    pub fn invite(&self, address: bool) -> String {
+        let inside = "people in your home just find it under F7";
         if !matches!(self.who, Some(Who::Friends | Who::Everyone)) {
-            return format!("{inside}\nfor friends elsewhere, type `who friends` first");
+            return format!("{inside}. For friends elsewhere, type `who friends` first");
         }
-        match self.public.clone().or_else(|| self.known().first().cloned()) {
-            Some(a) => format!("send friends this; they type it into the F8 console in the game:\n    connect {a}\n{inside}"),
-            None => format!("your address outside is not known: {}\n{inside}", self.about()),
+        if let Some(p) = &self.public {
+            return format!("send friends this; they type it into the F8 console in the game:\n    connect {p}\n{inside}");
         }
+        let mut said = format!("send friends this; they type it into the F8 console in the game:\n    connect {}\nIt stays the same, and it holds no internet address. {inside}", self.code);
+        if address {
+            match self.known().first() {
+                Some(a) => said += &format!("\nby address (don't show it on a stream): connect {a}"),
+                None => said += "\nyour address outside is not known",
+            }
+        }
+        said
     }
 }
 
@@ -234,9 +307,9 @@ pub fn ask(input: &mut dyn BufRead, out: &mut dyn Write, name: &str) -> Option<(
         out,
         "\nWho should be able to join your server?\n\n  \
          1  home      - you, and people in your home\n  \
-         2  friends   - people you send the address to\n  \
+         2  friends   - people you send an invite code to\n  \
          3  everyone  - anyone: it goes on the public server list\n\n\
-         For 2 and 3 your router is asked to let players in: if it does, no tunnel is needed.\n"
+         No tunnel is needed for any of them.\n"
     );
     let who = loop {
         let l = line(out, "1, 2 or 3 [1]: ")?;
@@ -257,6 +330,8 @@ pub fn ask(input: &mut dyn BufRead, out: &mut dyn Write, name: &str) -> Option<(
 mod tests {
     use super::*;
 
+    const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
     #[test]
     fn the_questions_take_answers_and_defaults() {
         let run = |typed: &str| ask(&mut typed.as_bytes(), &mut Vec::new(), "mine");
@@ -268,32 +343,39 @@ mod tests {
 
     #[test]
     fn the_router_is_asked_only_when_it_has_to_be() {
-        let mut r = Reach::new(Some(Who::Home), None, true, 30120);
+        let mut r = Reach::new(Some(Who::Home), None, true, 30120, FP);
         assert!(r.ask_now().is_none() && !r.waiting() && !r.on_list());
         r.set(Who::Everyone);
         assert!(r.on_list() && r.waiting());
         assert_eq!(r.ask_now(), Some(30120));
         assert!(r.ask_now().is_none(), "one at a time");
-        let said = r.answered(Err(Problem::NoRouter)).unwrap();
+        assert!(r.answered(Err(Problem::NoRouter)).is_none(), "the other way in is not known yet");
+        assert!(r.about().contains("opening the way"));
+        r.standing = Standing::Open;
+        let said = r.news().unwrap();
+        assert!(said.contains("no tunnel") && !said.contains("MAY NOT"), "{said}");
+        r.standing = Standing::Strict;
+        let said = r.news().unwrap();
         assert!(said.contains("MAY NOT") && said.contains("UDP port 30120"), "{said}");
         assert!(!r.waiting() && r.ask_now().is_none(), "a minute later, not at once");
         r.due = Instant::now();
         assert!(r.ask_now().is_some());
         assert!(r.answered(Err(Problem::NoRouter)).is_none(), "said once");
-        for mut off in [Reach::new(Some(Who::Friends), Some("t.example:1".into()), true, 1), Reach::new(Some(Who::Friends), None, false, 1), Reach::new(None, None, true, 1)] {
+        for mut off in [Reach::new(Some(Who::Friends), Some("t.example:1".into()), true, 1, FP), Reach::new(Some(Who::Friends), None, false, 1, FP), Reach::new(None, None, true, 1, FP)] {
             assert!(off.ask_now().is_none());
         }
     }
 
     #[test]
     fn an_invite_names_the_way_in() {
-        let tunnel = Reach::new(Some(Who::Friends), Some("t.example:5".into()), true, 30120);
-        assert!(tunnel.invite().contains("connect t.example:5"));
-        let home = Reach::new(Some(Who::Home), None, true, 30120);
-        assert!(home.invite().contains("who friends"));
-        let mut listed = Reach::new(Some(Who::Everyone), None, false, 30120);
+        let tunnel = Reach::new(Some(Who::Friends), Some("t.example:5".into()), true, 30120, FP);
+        assert!(tunnel.invite(false).contains("connect t.example:5"));
+        let home = Reach::new(Some(Who::Home), None, true, 30120, FP);
+        assert!(home.invite(false).contains("who friends"));
+        let mut listed = Reach::new(Some(Who::Everyone), None, false, 30120, FP);
         listed.listed("203.0.113.5:30120");
-        assert!(listed.invite().contains("connect 203.0.113.5:30120"));
-        assert!(!listed.about().contains("203."), "only `invite` shows it");
+        assert!(listed.invite(false).contains(&format!("connect {}", meet::code(FP))) && !listed.invite(false).contains("203."));
+        assert!(listed.invite(true).contains("connect 203.0.113.5:30120"));
+        assert!(!listed.about().contains("203."), "only `invite address` shows it");
     }
 }

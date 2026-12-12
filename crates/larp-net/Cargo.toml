@@ -12,6 +12,8 @@ quinn = { version = "0.11.9", default-features = false, features = ["runtime-tok
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 ring = "0.17.14"
+# Checks that a host has the certificate it signs in with (`meet`).
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 tokio = { version = "1.47", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
