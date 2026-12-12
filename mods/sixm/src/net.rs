@@ -140,6 +140,7 @@ pub fn away(m: &Mod) {
         };
         let _ = std::fs::write(m.data_dir().join(REJOIN_FILE), note);
     }
+    crate::ending::left();
     if let Some(c) = client {
         c.close_for_now();
     }
@@ -259,6 +260,7 @@ pub fn disconnect() -> bool {
         n.pin = None;
         n.client.take()
     };
+    crate::ending::left();
     match c {
         Some(c) => {
             c.close();
@@ -505,6 +507,9 @@ pub fn tick(m: &Mod) {
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
                 crate::stats::event(format!("ev=join build={}", crate::update::BUILD));
+                for line in crate::ending::joined(client.farewell()) {
+                    crate::stats::event(line);
+                }
                 crate::titlecrash::watch_native_faults();
                 if let Some((name, line)) = crate::titlecrash::pending() {
                     crate::stats::event(line);
@@ -562,6 +567,7 @@ pub fn tick(m: &Mod) {
                     crate::menu::join_dropped(why);
                     console::line(m, &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
+                    crate::ending::link_lost();
                 }
                 _ => {}
             }

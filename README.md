@@ -44,6 +44,15 @@ and host source are maintained together on `main`.
 
 sixm needs larp to run; larp isn't part of this repository.
 
+## What the server hears when a game ends
+
+When the game ends, the client tells the server it was in: either that the game was closed, or the
+number Windows calls its exit code when it crashed. If there was no time to say so, the next join
+says whether the last session was closed, crashed, was ended from outside or lost its connection,
+and how many minutes ago it began. These are words and numbers from a fixed list: no names, places,
+files or log text. `mod sixm reports off` keeps crashes and the last session to yourself; closing
+the game is still an ordinary goodbye.
+
 ## Optional fatal crash metadata
 
 Fatal reporting is off by default. While connected to the server you want to report to, enter

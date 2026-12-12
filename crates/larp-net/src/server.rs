@@ -141,6 +141,27 @@ pub const HANDOVER_NEAR: f32 = 100.0;
 pub const TAKE_WITHIN: f32 = 15.0;
 /// How often the world is sent again, so clocks don't drift apart.
 const WORLD_EVERY: Duration = Duration::from_secs(60);
+/// Why a client that said goodbye went, for the log: the game's exit code says
+/// whether it was closed or crashed.
+fn goodbye(code: Option<u32>) -> String {
+    match code {
+        None => "said bye".to_owned(),
+        Some(0) => "closed the game".to_owned(),
+        // DXGI_ERROR_DEVICE_*: what larp ends with when the graphics card is gone.
+        Some(code @ 0x887A_0005..=0x887A_0020) => format!("the graphics card stopped ({code:08x})"),
+        Some(code) => format!("the game crashed ({code:08x})"),
+    }
+}
+
+/// Why a client went without a word. `still` is how long its game had sent
+/// no movement by the time the last thing came from its PC.
+fn lost(error: &str, still: Option<Duration>) -> String {
+    match still {
+        Some(still) if still >= Duration::from_secs(3) => format!("{error}, its game had hung {} s before", still.as_secs()),
+        _ => error.to_owned(),
+    }
+}
+
 /// How long a player who said [`ClientMsg::Away`] keeps their place: the
 /// others see them leave only if no connection with their key comes by then.
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
@@ -1436,6 +1457,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut street_limit=Allowance::new(Some(Limit{burst:4.,every:Duration::from_millis(350)}));
     let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
+    // When their game last moved, and when anything last came: the network side
+    // of a client runs on when its game hangs.
+    let mut moved: Option<Instant> = None;
+    let mut heard = Instant::now();
     let ended = loop {
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
@@ -1583,14 +1608,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             h.tell_zone(h.zone_of(id), 0, &tell);
                         }
                     }
-                    ClientMsg::Bye => break "said bye".to_owned(),
+                    ClientMsg::Bye { code } => break goodbye(code),
                     ClientMsg::Away => break "away for a moment".to_owned(),
                     other => break format!("out of turn: {other:?}"),
                 },
                 Ok(None) => break "closed its stream".to_owned(),
                 Err(e) => break e.to_string(),
             },
-            datagram = conn.read_datagram() => match datagram {
+            datagram = conn.read_datagram() => { if datagram.is_ok() { heard = Instant::now(); } match datagram {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
                         let others = hub(&shared).listeners(id, Instant::now());
@@ -1636,6 +1661,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::Echo { .. }) => { let _ = conn.send_datagram(bytes); }
                     Some(Datagram::State { mut state, .. }) => {
+                        moved = Some(Instant::now());
                         let others = {
                             let mut h=hub(&shared);
                             let Some(peer)=h.peers.get(&id) else { continue };
@@ -1745,8 +1771,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                     None => {}
                 },
-                Err(e) => break e.to_string(),
-            },
+                Err(e) => break lost(&e.to_string(), moved.map(|at| heard.saturating_duration_since(at))),
+            } },
         }
     };
     // Away for a moment: hold the place until the same key comes back.

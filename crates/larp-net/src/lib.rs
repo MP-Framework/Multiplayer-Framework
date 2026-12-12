@@ -23,7 +23,7 @@ pub mod server;
 pub mod update;
 pub mod tls;
 
-pub use client::{Client, Event, HISTORY, View};
+pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
 pub use proto::{Bundle, MAX_POSE, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, VehiclePaint, ObjectKind, PlayerInfo, PlayerState, World, flags};
 
@@ -439,6 +439,53 @@ mod tests {
         assert!(!watcher.events().iter().any(|e| matches!(e, Event::Left(_))), "no one left");
         assert!(watcher.view().players.contains_key(&first));
         drop((b, watcher, server));
+    }
+
+    /// The game ends: the server hears why at once, not "timed out" after 15 s,
+    /// and the others see them leave.
+    #[test]
+    fn a_game_that_ends_says_why() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = said.clone();
+        let server = rt.block_on(server::start(options, move |l| log.lock().unwrap().push(l.to_owned()))).unwrap();
+        let addr = server.addr.to_string();
+        let watcher = Client::connect(&addr, "w", Identity::generate().unwrap()).unwrap();
+        wait_for(&watcher, |v| v.id.is_some());
+        for (code, why) in [(Some(0), "closed the game"), (Some(0xC000_0005), "the game crashed (c0000005)"), (Some(0x887A_0005), "the graphics card stopped (887a0005)"), (None, "said bye")] {
+            let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+            let id = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+            wait_for(&watcher, |v| v.players.contains_key(&id));
+            let began = Instant::now();
+            assert!(c.farewell().say(code, Duration::from_secs(2)), "the server had it");
+            assert!(began.elapsed() < Duration::from_secs(1), "at once");
+            wait_for(&watcher, |v| !v.players.contains_key(&id));
+            let until = Instant::now() + Duration::from_secs(2);
+            while !said.lock().unwrap().iter().any(|l| l.ends_with(&format!("#{id} c out: {why}"))) {
+                assert!(Instant::now() < until, "{why}: {:?}", said.lock().unwrap());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Over now: asking again does not hold the game up.
+            let began = Instant::now();
+            let _ = c.farewell().say(code, Duration::from_secs(2));
+            assert!(began.elapsed() < Duration::from_secs(1));
+        }
+        drop((watcher, server));
+    }
+
+    /// Clients and servers before and after the exit code understand each other.
+    #[test]
+    fn a_goodbye_is_read_with_or_without_a_code() {
+        let read = |t: &str| serde_json::from_str::<proto::ClientMsg>(t).unwrap();
+        assert_eq!(read(r#"{"t":"bye"}"#), proto::ClientMsg::Bye { code: None });
+        assert_eq!(read(r#"{"t":"bye","code":5}"#), proto::ClientMsg::Bye { code: Some(5) });
+        assert_eq!(serde_json::to_string(&proto::ClientMsg::Bye { code: None }).unwrap(), r#"{"t":"bye"}"#);
+        // What servers before build 169 read it as.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Old { Bye }
+        assert_eq!(serde_json::from_str::<Old>(r#"{"t":"bye","code":5}"#).unwrap(), Old::Bye);
     }
 
     /// Players ping each other on their own: the list has round trips

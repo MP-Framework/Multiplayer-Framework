@@ -25,6 +25,7 @@ mod combat;
 mod crash;
 mod crash_receipt;
 mod fatal;
+mod ending;
 mod recorder;
 mod crashfix;
 mod code_patch;
@@ -232,6 +233,8 @@ fn main(m: Mod) {
     update::start(&m);
     m.on_unload(update::stop);
     m.on_unload(titlecrash::stop);
+    ending::start(&m);
+    m.on_unload(ending::unhook);
     m.on_unload(pose::unhook);
     m.on_unload(anim::unhook);
     let replier = m.clone();

@@ -151,7 +151,42 @@ enum Cmd {
     Away,
 }
 
+/// Says goodbye for a game that is ending, from whichever thread ends it, which
+/// may have crashed while holding any lock: [`Farewell::say`] takes no memory
+/// and waits for no lock of ours.
+#[derive(Default)]
+pub struct Farewell {
+    code: std::sync::atomic::AtomicU64,
+    asked: tokio::sync::Notify,
+    /// The server has it.
+    said: std::sync::atomic::AtomicBool,
+    /// The connection is over, so it cannot be said.
+    over: std::sync::atomic::AtomicBool,
+}
+
+impl Farewell {
+    const NO_CODE: u64 = u64::MAX;
+
+    /// Tells the server the game ends with exit code `code`; whether it had
+    /// it within `wait`.
+    pub fn say(&self, code: Option<u32>, wait: Duration) -> bool {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        self.code.store(code.map_or(Self::NO_CODE, u64::from), Release);
+        self.asked.notify_one();
+        let until = Instant::now() + wait;
+        while Instant::now() < until && !self.said.load(Acquire) && !self.over.load(Acquire) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.said.load(Acquire)
+    }
+
+    fn code(&self) -> Option<u32> {
+        u32::try_from(self.code.load(std::sync::atomic::Ordering::Acquire)).ok()
+    }
+}
+
 pub struct Client {
+    farewell: Arc<Farewell>,
     runtime: Option<tokio::runtime::Runtime>,
     cmd: mpsc::UnboundedSender<Cmd>,
     events: Mutex<std::sync::mpsc::Receiver<Event>>,
@@ -203,18 +238,26 @@ impl Client {
         let (etx, erx) = std::sync::mpsc::channel();
         let view = Arc::new(Mutex::new(View { status: format!("connecting to {to}"), ..View::default() }));
         let (v, name) = (view.clone(), name.to_owned());
+        let farewell = Arc::new(Farewell::default());
+        let bye = farewell.clone();
         runtime.spawn(async move {
-            let why = match run(to, name, identity, pin, outfits, street, rx, etx.clone(), v.clone()).await {
+            let why = match run(to, name, identity, pin, outfits, street, rx, etx.clone(), v.clone(), bye.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
+            bye.over.store(true, std::sync::atomic::Ordering::Release);
             let mut v = lock(&v);
             v.status = format!("not connected: {why}");
             v.id = None;
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
-        Ok(Client { runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
+        Ok(Client { farewell, runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
+    }
+
+    /// For saying goodbye when the game ends ([`Farewell::say`]).
+    pub fn farewell(&self) -> Arc<Farewell> {
+        self.farewell.clone()
     }
 
     pub fn view(&self) -> View {
@@ -399,6 +442,7 @@ async fn run(
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
+    farewell: Arc<Farewell>,
 ) -> Result<String, Error> {
     let bind: SocketAddr = if to.is_ipv6() { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
     let mut endpoint = quinn::Endpoint::client(bind).map_err(|e| Error::Io(e.to_string()))?;
@@ -456,6 +500,14 @@ async fn run(
     let mut incoming = crate::proto::reader::<ServerMsg>(recv);
     let why = loop {
         tokio::select! {
+            _ = farewell.asked.notified() => {
+                let sent = write_msg(&mut send, &ClientMsg::Bye { code: farewell.code() }).await.is_ok();
+                let _ = send.finish();
+                if sent && send.stopped().await.is_ok() {
+                    farewell.said.store(true, std::sync::atomic::Ordering::Release);
+                }
+                break "the game is ending".to_owned();
+            }
             c = cmd.recv() => match c {
                 Some(Cmd::Ping(to)) => {
                     let nonce = next_nonce;
@@ -487,7 +539,7 @@ async fn run(
                     break "away".to_owned();
                 }
                 Some(Cmd::Close) | None => {
-                    let _ = write_msg(&mut send, &ClientMsg::Bye).await;
+                    let _ = write_msg(&mut send, &ClientMsg::Bye { code: None }).await;
                     let _ = send.finish();
                     // Closing the connection at once drops what is still unsent.
                     let _ = tokio::time::timeout(Duration::from_secs(1), send.stopped()).await;

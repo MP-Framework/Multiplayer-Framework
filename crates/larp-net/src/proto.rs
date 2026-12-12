@@ -359,7 +359,13 @@ pub enum ClientMsg {
     VehiclePaint { object: u32, epoch: u64, model: u64, paint: VehiclePaint },
     /// Our object goes, for everyone.
     Remove { object: u32 },
-    Bye,
+    /// Leaving: `code` is the game's exit code when the game itself is ending
+    /// (0: closed), none when only leaving the server. Older clients send no
+    /// code and older servers ignore it.
+    Bye {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<u32>,
+    },
     /// Leaving, back in a moment as the same key (sixm reloading): the
     /// server holds the id for [`crate::server::AWAY_HOLD`] before telling
     /// anyone this player left.
