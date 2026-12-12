@@ -88,6 +88,24 @@ pad('back');
 assert(sent.filter(([route])=>route==='/close').length===1,'Controller back must close the modal exactly once');
 `,'rebinds');
 check('mods/sixm/src/directory/index.html',`
+const hints=()=>[...new Set([...document.querySelectorAll('[data-talk-key]')].map(el=>el.textContent))].join();
+post({type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcuts',key:118,pad:0,defaultKey:118,defaultPad:0},
+{id:'talk',label:'Proximity chat (hold to talk)',group:'Shortcuts',key:78,pad:0,defaultKey:78,defaultPad:0}],
+keys:[[0,'Unbound'],[78,'N'],[118,'F7']],holdKeys:{talk:[[0,'Unbound'],[5,'Mouse 4'],[78,'N']]},pads:[[0,'Unbound'],[1,'A']],
+voice:{current:{enabled:true,noiseSuppression:true,mic:250,output:150},defaults:{enabled:true,noiseSuppression:true,mic:250,output:150}}});
+assert(hints()==='N','Hints start on the saved key');
+pad('down');assert(document.activeElement===by('talkChange'),'Down from the Voice tab reaches the talk key');
+pad('accept');
+const picker=by('key-talk');
+assert(!by('controlsPanel').hidden&&document.activeElement===picker,'Change opens the talk key under Controls');
+assert([...picker.options].some(o=>o.textContent==='Mouse 4')&&![...by('key-menu').options].some(o=>o.textContent==='Mouse 4'),'Only talking offers the mouse');
+picker.value='5';picker.dispatchEvent(new Event('change'));
+assert(hints()==='N','An unsaved choice must not change the hints');
+by('bindSave').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/bindings-save'&&sent.at(-1)[1].rows[1].key===5,'Save sends the mouse button');
+assert(hints()==='Mouse 4','Hints follow the saved key, got '+hints());
+`,'talk-key');
+check('mods/sixm/src/directory/index.html',`
 post({type:'sixm-directory',mode:'free',servers:[{id:'first',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true},
 {id:'second',name:'Suburbs',mode:'free',tags:[],players:0,capacity:10,compatible:true}]});
 pad('accept');

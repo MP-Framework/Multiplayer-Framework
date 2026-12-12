@@ -19,7 +19,7 @@ larp-net = { path = "../../crates/larp-net" }
 mlua = { version = "0.12.3", features = ["luau", "serialize"] }
 serde_json = "1.0.157"
 sixm-script = { version = "0.1.0", path = "../../crates/sixm-script" }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_XboxController", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(windows)'.dependencies]
 cpal = "=0.17.3"

@@ -8,7 +8,7 @@ FiveM script or a TeamSpeak plugin. No extra client install or voice port.
   to the server's configured resources directory. Do not overwrite a custom policy.
 - In the server console: start voice, stop voice, or restart voice.
 - Set autostart = false in resource.toml to leave voice off at boot.
-- Players hold N to talk, use /voice for settings and
+- Players hold N to talk (or the key they choose in Settings), use /voice for settings and
   /voicerange whisper, /voicerange normal, or /voicerange shout.
 - The default ranges are 8, 30 and 60 metres. Edit the [voice] table and
   restart the resource to configure them. Each new session starts in normal mode.

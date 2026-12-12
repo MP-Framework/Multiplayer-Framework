@@ -2,6 +2,14 @@
 'use strict';
 const $=id=>document.getElementById(id), root=$('rebinds'), body=$('bindRows'), status=$('bindStatus');
 let model=null,draft=[],saved=[],pending=false,epoch=0,voiceSaved=null,section='voice';
+// The talk key as shown in hints, from what is saved (not from an unsaved choice).
+function showTalk(){
+  const row=saved.find(r=>r.id==='talk');if(!row)return;
+  const named=(list,id)=>list.find(x=>x[0]===id)?.[1]||'Unbound';
+  const name=row.key||!row.pad?named(keysFor(row),row.key):named(model.pads,row.pad);
+  document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=name;});
+}
+const keysFor=row=>model.holdKeys?.[row.id]||model.keys;
 const voiceFields=['voiceEnabled','voiceNoise','voiceMic','voiceOutput'];
 function fill(id,min,max,defaultValue){
   const picker=$(id);picker.replaceChildren();
@@ -33,7 +41,7 @@ function draw(){
     if(group!==row.group){group=row.group;const heading=document.createElement('h2');heading.textContent=group;body.append(heading);}
     const line=document.createElement('div');line.className='bindRow';
     const label=document.createElement('label');label.textContent=row.label;label.htmlFor='key-'+row.id;line.append(label);
-    for(const [field,list,caption] of [['key',model.keys,'Keyboard'],['pad',model.pads,'Controller']]){
+    for(const [field,list,caption] of [['key',keysFor(row),'Keyboard'],['pad',model.pads,'Controller']]){
       const picker=document.createElement('select');picker.id=field+'-'+row.id;
       picker.setAttribute('aria-label',row.label+' ('+caption+')');
       for(const [id,name] of list){const option=document.createElement('option');option.value=id;option.textContent=name;picker.append(option);}
@@ -59,7 +67,7 @@ async function request(route,data={}){
 $('bindSave').onclick=async()=>{
   if(!dirty())return;
   const payload=snapshot();
-  if(await request('bindings-save',{rows:payload})){saved=payload;text('Bindings saved on this PC.');buttons();}
+  if(await request('bindings-save',{rows:payload})){saved=payload;showTalk();text('Bindings saved on this PC.');buttons();}
 };
 $('bindReset').onclick=()=>{
   for(const r of draft){r.key=r.defaultKey;r.pad=r.defaultPad;}
@@ -69,6 +77,10 @@ function close(){void request('close');}
 $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 $('voiceTab').onclick=()=>selectSection('voice');$('controlsTab').onclick=()=>selectSection('controls');
 for(const id of voiceFields)$(id).onchange=()=>{text('Unsaved voice settings');buttons();};
+$('talkChange').onclick=()=>{
+  selectSection('controls');
+  const picker=$('key-talk');picker?.focus();picker?.scrollIntoView({block:'center'});
+};
 $('voiceSave').onclick=async()=>{
   if(!voiceDirty())return;
   const payload=voiceSnapshot();
@@ -88,7 +100,7 @@ window.SixMPad?.bind(root,{
       return true;
     }
     if(section==='voice'){
-      const fields=[...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
+      const fields=[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
       if(action==='up'||action==='down'){
         const i=fields.indexOf(active);
         if(i<0){if(action==='down')fields[0]?.focus();}
@@ -122,7 +134,7 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     model=data;draft=data.rows.map(r=>({...r}));saved=snapshot();pending=false;epoch++;
     voiceSaved=data.voice?.current||null;
     if(voiceSaved){fill('voiceMic',50,400,data.voice.defaults.mic);fill('voiceOutput',0,200,data.voice.defaults.output);loadVoice(voiceSaved);}
-    draw();body.scrollTop=0;selectSection(voiceSaved&&!data.controlsFirst?'voice':'controls');
+    showTalk();draw();body.scrollTop=0;selectSection(voiceSaved&&!data.controlsFirst?'voice':'controls');
     $(section==='voice'?'voiceTab':'controlsTab').focus();
   },
   hide(){model=null;draft=[];saved=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},

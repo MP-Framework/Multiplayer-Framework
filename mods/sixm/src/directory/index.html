@@ -35,7 +35,7 @@
       <h3>Where to play</h3>
       <div class="mode-guide"><p><strong>Free Roam</strong><span>One shared city: the same players, traffic and people.</span></p><p><strong>Story Mode</strong><span>Use your Story Mode session to play online.</span></p></div>
       <h3>Once you&rsquo;re in</h3>
-      <dl><dt><kbd>F3</kbd></dt><dd>Spawn a car or change character</dd><dt><kbd>N</kbd></dt><dd>Hold to talk to players nearby</dd><dt><kbd>T</kbd></dt><dd>Open chat. <code>/help</code> lists commands</dd><dt><kbd>H</kbd></dt><dd>Get in as a passenger</dd><dt><kbd>`</kbd></dt><dd>See who&rsquo;s online (Backtick key)</dd><dt><kbd>F7</kbd></dt><dd>Servers, settings and the full guide</dd></dl>
+      <dl><dt><kbd>F3</kbd></dt><dd>Spawn a car or change character</dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk to players nearby</dd><dt><kbd>T</kbd></dt><dd>Open chat. <code>/help</code> lists commands</dd><dt><kbd>H</kbd></dt><dd>Get in as a passenger</dd><dt><kbd>`</kbd></dt><dd>See who&rsquo;s online (Backtick key)</dd><dt><kbd>F7</kbd></dt><dd>Servers, settings and the full guide</dd></dl>
       <h3>House rules</h3>
       <ul><li>Respect other players. No harassment or griefing.</li><li>No cheats or exploits. Follow your server&rsquo;s rules.</li></ul>
       <p class="community">Support: <strong>fluxer.gg/z3CLmZFE</strong></p>
@@ -47,11 +47,11 @@
     <div class="guide-grid">
       <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Free Roam is one shared city. Story Mode uses your story session. Choose the server that matches your current mode.</p>
       <h2>What you share</h2><p>Players, outfits, traffic, people, fights, time and weather. Police, car damage, explosions and fires still run separately in each player&rsquo;s game.</p>
-      <h2>Voice</h2><p>Hold <kbd>N</kbd> to talk. Your microphone stays off until you do. <code>/voicerange</code> sets whisper, normal or shout. Volume and noise suppression are in Settings.</p>
+      <h2>Voice</h2><p>Hold <kbd data-talk-key>N</kbd> to talk. Your microphone stays off until you do. <code>/voicerange</code> sets whisper, normal or shout. Volume and noise suppression are in Settings.</p>
       <h2>Updates</h2><p>SixM updates itself when you leave a server or next start the game, never while you&rsquo;re connected.</p>
       <h2>House rules</h2><p>Respect other players. No harassment, griefing, cheats or exploits. Check the rules on the server you join.</p>
       <h2>Community</h2><p>Support: <strong>fluxer.gg/z3CLmZFE</strong></p></section>
-      <section><h2>Controls</h2><dl><dt><kbd>F7</kbd></dt><dd>Server browser <small>RB + D-pad Up</small></dd><dt><kbd>F3</kbd></dt><dd>Spawn menu <small>LB + D-pad Left</small></dd><dt><kbd>T</kbd></dt><dd>Open chat <small>LB + D-pad Right</small></dd><dt><kbd>`</kbd></dt><dd>Player list (Backtick) <small>RB + D-pad Down</small></dd><dt><kbd>H</kbd></dt><dd>Enter passenger seat <small>RB + D-pad Right</small></dd><dt><kbd>N</kbd></dt><dd>Hold to talk</dd><dt><kbd>F8</kbd></dt><dd>SixM console</dd></dl>
+      <section><h2>Controls</h2><dl><dt><kbd>F7</kbd></dt><dd>Server browser <small>RB + D-pad Up</small></dd><dt><kbd>F3</kbd></dt><dd>Spawn menu <small>LB + D-pad Left</small></dd><dt><kbd>T</kbd></dt><dd>Open chat <small>LB + D-pad Right</small></dd><dt><kbd>`</kbd></dt><dd>Player list (Backtick) <small>RB + D-pad Down</small></dd><dt><kbd>H</kbd></dt><dd>Enter passenger seat <small>RB + D-pad Right</small></dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk</dd><dt><kbd>F8</kbd></dt><dd>SixM console</dd></dl>
       <p>These are the defaults. Change most of them in Settings, under Controls.</p>
       <h2>Chat commands</h2><dl><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/car</code></dt><dd>Spawn a car. <code>/dv</code> removes it</dd><dt><code>/ped</code></dt><dd>Open the spawn menu. <code>/ped reset</code> restores your character</dd><dt><code>/blips</code></dt><dd>Show or hide player markers</dd><dt><code>/bug</code></dt><dd>Report a bug to the server</dd></dl>
       <p>Each server chooses its own commands, so some may be missing.</p></section>
@@ -61,7 +61,8 @@
     <header class="bindHero"><div><span class="bindBrand">SixM</span><h1 id="bindTitle">Settings</h1><p>Set how you sound and how you play. Changes stay on this PC.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
     <div class="settingsNav" role="group" aria-label="Settings section"><button id="voiceTab" type="button" aria-pressed="true" aria-controls="voicePanel">Voice</button><button id="controlsTab" type="button" aria-pressed="false" aria-controls="controlsPanel">Controls</button><button id="settingsClose" class="quiet" type="button">Close <kbd>Esc</kbd></button></div>
     <section id="voicePanel" class="settingsVoice" aria-label="Voice settings">
-      <p class="voiceLead">Hold <kbd>N</kbd> to talk to players within 30 m. Your microphone stays off until you press it.</p>
+      <p class="voiceLead">Hold <kbd data-talk-key>N</kbd> to talk to players within 30 m. Your microphone stays off until you press it.</p>
+      <div class="voiceSetting"><div><label for="talkChange">Talk key</label><small>Hold it to talk. Use a key, a mouse side button or a controller button.</small></div><button id="talkChange" type="button"><kbd data-talk-key>N</kbd> Change</button></div>
       <div class="voiceSetting"><div><label for="voiceEnabled">Proximity voice</label><small>Turn nearby voice chat on or off.</small></div><select id="voiceEnabled"><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="voiceSetting"><div><label for="voiceNoise">Noise suppression</label><small>Reduce fan noise and keyboard sounds before sending your voice.</small></div><select id="voiceNoise"><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="voiceSetting"><div><label for="voiceMic">Microphone boost</label><small>How loud you sound to others.</small></div><select id="voiceMic"></select></div>

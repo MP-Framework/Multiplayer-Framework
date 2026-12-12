@@ -432,7 +432,7 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
     json!({"type":"sixm-directory", "mode":if story::active(m) {"story"} else {"free"},
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
-         "closeKey":keys::name(m, keys::Action::Menu)})
+         "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m)})
 }
 fn submit_name(m: &Mod, input: &str) {
     let input = input.trim();

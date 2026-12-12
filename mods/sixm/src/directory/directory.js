@@ -99,6 +99,7 @@ function render() {
   txt('emptyCopy',m.reading?'The server list will appear here.':m.error&&!m.servers.length?'Refresh to try again.':m.servers.length?'Try another mode or clear your search.':'Try refreshing in a moment.');
   renderSelection();
   txt('modeNow',modeName(m.mode));
+  document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
   txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');

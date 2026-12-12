@@ -10,6 +10,6 @@ register_command("voicerange", function(src, args)
     end
     local metres = voice.set_mode(src, mode)
     if metres ~= nil then
-        notice(src, string.format("Voice range: %s (%g m). Hold N to talk.", label, metres))
+        notice(src, string.format("Voice range: %s (%g m). Hold your talk key to speak.", label, metres))
     end
 end, {help = "proximity voice distance: /voicerange whisper | normal | shout"})

@@ -33,6 +33,7 @@
 .voiceSetting{display:grid;grid-template-columns:minmax(115px,1fr) minmax(95px,200px);gap:10px;align-items:center;padding:10px 0;border-block-end:1px solid #ffffff1c}
 .voiceSetting label{font-weight:750;font-size:.94rem}.voiceSetting small{display:block;color:#c9bacd;margin-top:2px}
 .voiceSetting select{width:100%;min-width:0;padding:7px 8px;color:#f7e6ed;background:#242031;border:1px solid #cdaad36e;border-radius:6px}
+.voiceSetting button{width:100%;min-width:0;padding:7px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px;color:#f7e6ed;background:#242031;border:1px solid #cdaad36e;border-radius:6px}
 .voiceSetting:focus-within{background:#8cebd711}
 .voiceFoot{display:flex;gap:8px;justify-content:space-between;align-items:center;padding-top:12px}
 @media(max-width:620px){.settingsNav,.settingsVoice{padding-inline:10px}.settingsNav button{padding-inline:9px}}
