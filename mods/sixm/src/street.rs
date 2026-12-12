@@ -104,6 +104,11 @@ impl Street {
         Next::Drive
     }
 
+    /// Not carried after all: woken afresh.
+    pub(crate) fn let_go(&mut self) {
+        *self = Street { born: self.born, placed: self.placed, ..Default::default() };
+    }
+
     /// What became of a wake-up: one held back by traffic says nothing of
     /// whether the game moves the car.
     pub(crate) fn pushed(&mut self, now: Instant, made: bool) {
@@ -123,7 +128,7 @@ pub(crate) fn wake(m: &Mod, car: Guid, at: Vector3, heading: f32, speed: f32, so
     });
     let args = || Args::new().guid(car);
     if blocked { return false; }
-    // Its brake and a hold on it are its owner's to set; neither is here.
+    // Its owner drives: nothing may hold it here.
     if m.call(n::IS_ENTITY_STATIC, &args()).is_some_and(|r| r.bool()) {
         m.call(n::SET_ENTITY_DYNAMIC, &args().bool(true));
     }
@@ -177,6 +182,16 @@ mod tests {
         for ms in [7533, 7700, 9000, 12000] {
             assert_eq!(s.next(at(t, ms), CAR, false, true, Some(6.0), 0.5), Next::Drive, "near enough now");
         }
+    }
+
+    #[test]
+    fn a_carried_copy_that_comes_near_is_woken_instead() {
+        let (mut s, t) = (Street::default(), Instant::now());
+        s.next(t, CAR, true, true, None, 4.0);
+        s.next(at(t, 1000), CAR, true, true, None, 4.0);
+        assert_eq!(s.next(at(t, 2000), CAR, true, true, None, 4.0), Next::Carry);
+        s.let_go();
+        assert_eq!(s.next(at(t, 2016), CAR, true, true, Some(6.0), 0.3), Next::Wake(6.0));
     }
 
     #[test]

@@ -3308,8 +3308,16 @@ fn keep_up(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, v: Vector3, at: 
             p.street.pushed(Instant::now(), made);
             return false;
         }
-        // On nobody, and a car put back not into another.
-        Next::Carry => if someone_at(m, target, 4.0, driver) { return false; },
+        // Never through us or the car we are in: this near, the game moves
+        // it, so it drives and can be run into.
+        Next::Carry => {
+            let me = game::player_ped(m).and_then(|me| game::coords(m, me));
+            if me.is_none_or(|me| me.distance(target) < 15.0 || me.distance(at) < 15.0) {
+                p.street.let_go();
+                return false;
+            }
+        }
+        // On nobody, and not into another car.
         Next::Place => {
             if !ours() || someone_at(m, target, 4.0, driver)
                 || world::closest_vehicle_read(m, target, 2.5, 0).is_none_or(|c| c.is_some_and(|c| c != veh)) {
