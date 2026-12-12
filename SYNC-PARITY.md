@@ -53,12 +53,14 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 
 | # | Workstream | Main files | GotTwoApples reference | Owner | Status |
 |---|---|---|---|---|---|
-| 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | | open |
-| 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | | open |
+| 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
+| 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
 | 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, `drive.rs` | `mp/src/sync/players/`, `vehicles/` | | open |
-| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` | `mp/src/sync/population.rs`, `entities.rs` | | open |
-| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `world.rs`, `crates/larp-net/src/feed.rs` | `mp/src/sync/vehicles/`, `population.rs` | | open |
-| 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | | open |
+| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | in progress |
+| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `world.rs`, `crates/larp-net/src/feed.rs` | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | in progress |
+| 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | in progress |
+
+| 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs` (event_limit / Allowance) | - | TideOPL (`sync/ratelimit`) | in progress |
 
 ## Log
 
