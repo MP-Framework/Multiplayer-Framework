@@ -1127,6 +1127,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "ring",
  "rustls",

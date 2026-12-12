@@ -1271,7 +1271,7 @@ fn bot(
                 .players
                 .values()
                 .map(|p| {
-                    let rtt = v.player_rtt.get(&p.id).map_or("-".into(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
+                    let rtt = v.ping_of(p.id).map_or("-".into(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
                     format!("#{} {} ({rtt})", p.id, p.name)
                 })
                 .collect();

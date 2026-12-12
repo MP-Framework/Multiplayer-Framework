@@ -12,6 +12,8 @@ use tokio::sync::mpsc;
 
 use crate::identity::Identity;
 use crate::meet::Ways;
+use crate::feed::Thing;
+use crate::outbox::{Kind, Outbox, said};
 use crate::socket::Shared;
 use crate::proto::{Bundle, ClientMsg, Impact, ResourceRef, DEFAULT_PORT, Datagram, NetObject, ObjectKind, PlayerInfo, PlayerState, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
@@ -104,8 +106,12 @@ pub struct View {
     pub players: BTreeMap<u32, PlayerInfo>,
     /// The last round trip to the server (datagram echo).
     pub server_rtt: Option<Duration>,
-    /// The last ping round trip to each player.
+    /// The round trip to each player: through the server, so our own way to
+    /// it and theirs together. Of the last few pings the middle one, as one
+    /// that met a lost packet says nothing about the line.
     pub player_rtt: HashMap<u32, Duration>,
+    /// The last pings [`View::player_rtt`] is taken from.
+    pub rtts: HashMap<u32, std::collections::VecDeque<Duration>>,
     /// Each player's latest state and when it came.
     pub states: HashMap<u32, (PlayerState, Instant)>,
     /// Each player's last [`HISTORY`] states in the order sent, each with
@@ -144,6 +150,21 @@ pub struct View {
 }
 
 impl View {
+    /// What a game calls a player's ping: their own round trip to the
+    /// server. Ours to them, less our own.
+    pub fn ping_of(&self, id: u32) -> Option<Duration> {
+        Some(self.player_rtt.get(&id)?.saturating_sub(self.server_rtt?))
+    }
+
+    fn heard_pong(&mut self, id: u32, rtt: Duration) {
+        let kept = self.rtts.entry(id).or_default();
+        kept.push_back(rtt);
+        if kept.len() > 5 { kept.pop_front(); }
+        let mut sorted: Vec<_> = kept.iter().copied().collect();
+        sorted.sort_unstable();
+        self.player_rtt.insert(id, sorted[(sorted.len() - 1) / 2]);
+    }
+
     // Unreliable frames may straddle a reliable leave, join or zone change.
     fn clear_peer_samples(&mut self, id: u32) {
         self.states.remove(&id);
@@ -153,6 +174,7 @@ impl View {
         self.look_variants.remove(&id);
         self.look_received.remove(&id);
         self.player_rtt.remove(&id);
+        self.rtts.remove(&id);
         self.voice.retain(|frame| frame.0 != id);
     }
 
@@ -661,6 +683,7 @@ async fn run(
     }
     let _ = events.send(Event::Connected { id, players: players.len() });
 
+    let out = Outbox::new(conn.clone(), Duration::ZERO);
     let start = Instant::now();
     let mut pings: HashMap<u64, (u32, Instant)> = HashMap::new();
     let mut next_nonce = 1u64;
@@ -694,20 +717,20 @@ async fn run(
                     write_msg(&mut send, &ClientMsg::Ping { to, nonce }).await?;
                 }
                 Some(Cmd::State(s)) => {
-                    let _ = conn.send_datagram(Datagram::State { from: 0, state: s }.encode().into());
+                    out.send(Kind::State(Thing::Player(0), said(&s)), Datagram::State { from: 0, state: s }.encode().into());
                 }
                 Some(Cmd::Voice(seq, frame)) => {
                     let _ = conn.send_datagram(crate::proto::encode_voice(0, seq, &frame).into());
                 }
                 Some(Cmd::Pose(seq, pose)) => {
-                    let _ = conn.send_datagram(crate::proto::encode_pose(0, seq, &pose).into());
+                    out.send(Kind::Pose(Thing::Player(0)), crate::proto::encode_pose(0, seq, &pose).into());
                 }
                 Some(Cmd::ObjectPose(id, seq, pose)) => {
-                    let _ = conn.send_datagram(crate::proto::encode_object_pose(id, seq, &pose).into());
+                    out.send(Kind::Pose(Thing::Object(id)), crate::proto::encode_object_pose(id, seq, &pose).into());
                 }
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
-                    let _ = conn.send_datagram(Datagram::Object { id, state: s }.encode().into());
+                    out.send(Kind::State(Thing::Object(id), said(&s)), Datagram::Object { id, state: s }.encode().into());
                 }
                 Some(Cmd::Away) => {
                     let _ = write_msg(&mut send, &ClientMsg::Away).await;
@@ -750,7 +773,7 @@ async fn run(
                 Some(ServerMsg::Pong { from, nonce }) => {
                     if let Some((to, at)) = pings.remove(&nonce) && to == from {
                         let rtt = at.elapsed();
-                        lock(&view).player_rtt.insert(from, rtt);
+                        lock(&view).heard_pong(from, rtt);
                         let _ = events.send(Event::Pong { from, rtt });
                     }
                 }

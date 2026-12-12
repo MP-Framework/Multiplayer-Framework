@@ -807,7 +807,7 @@ pub fn players() -> String {
         let more = v.states.get(&p.id).map_or(String::new(), |(s, _)| {
             format!(" speed {:.1} flags {:#x} weapon {:x} vehicle {:x}", s.speed, s.flags, s.weapon, s.vehicle)
         });
-        lines.push(format!("#{} {} ({}) ping {} {state}{more}", p.id, p.name, p.short_key(), ms(v.player_rtt.get(&p.id))));
+        lines.push(format!("#{} {} ({}) ping {} {state}{more}", p.id, p.name, p.short_key(), ms(v.ping_of(p.id).as_ref())));
     }
     lines.push(format!("{} players", v.players.len() + usize::from(v.id.is_some())));
     lines.join("\n")

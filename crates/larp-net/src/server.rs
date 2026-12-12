@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 
 use crate::feed::{Feed, Thing};
 use crate::identity;
+use crate::outbox::{GATHER, Kind, Outbox, Said, said};
 use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
 use crate::{Error, tls};
 
@@ -169,42 +170,6 @@ fn lost(error: &str, still: Option<Duration>) -> String {
 /// How long a player who said [`ClientMsg::Away`] keeps their place: the
 /// others see them leave only if no connection with their key comes by then.
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
-
-/// What a state says besides a place and a speed: a change of it goes to
-/// everyone in range at once.
-type Said = (i16, u16, u64, u64, i8, u8, u32);
-fn said(s: &PlayerState) -> Said {
-    (s.health, s.flags, s.weapon, s.vehicle, s.seat, s.doors, s.seat_parent)
-}
-
-/// How long states and poses wait for others to the same player: each is
-/// small, and a packet of its own costs about as much again.
-const GATHER: Duration = Duration::from_millis(5);
-
-/// The way to a player for states and poses: those of a moment go out
-/// together, as many to a packet as fit. Ends with its [`Peer`].
-#[derive(Clone)]
-struct Outbox(mpsc::UnboundedSender<bytes::Bytes>);
-
-impl Outbox {
-    fn new(conn: quinn::Connection) -> Self {
-        let (tx, mut rx) = mpsc::unbounded_channel::<bytes::Bytes>();
-        tokio::spawn(async move {
-            while let Some(first) = rx.recv().await {
-                tokio::time::sleep(GATHER).await;
-                let _ = conn.send_datagram(first);
-                while let Ok(next) = rx.try_recv() {
-                    let _ = conn.send_datagram(next);
-                }
-            }
-        });
-        Outbox(tx)
-    }
-
-    fn send(&self, datagram: bytes::Bytes) {
-        let _ = self.0.send(datagram);
-    }
-}
 
 struct Peer {
     // A replacement inherits public membership until its own welcome is sent.
@@ -1082,6 +1047,12 @@ async fn keep(shared: Shared, log: Log) {
             h.tell_zone(h.zone_of(owner), 0, &ServerMsg::Removed { object });
         }
         if world_sent.elapsed() >= WORLD_EVERY {
+            let lines: Vec<String> = hub(&shared).peers.iter().map(|(id, p)| {
+                let l = p.conn.stats().path;
+                format!("#{id} {} ms (least {}), {:.1} % lost, up to {:.1} Mbit/s", l.rtt.as_millis(), l.min_rtt.as_millis(),
+                    100.0 * l.lost_packets as f64 / l.sent_packets.max(1) as f64, l.cwnd as f64 * 8e-6 / l.rtt.as_secs_f64().max(0.001))
+            }).collect();
+            if !lines.is_empty() { log(format!("lines: {}", lines.join("; "))); }
             world_sent = Instant::now();
             let world = hub(&shared).world_now();
             broadcast(&shared, 0, &ServerMsg::World { world });
@@ -1450,7 +1421,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone()), said: None });
+        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1708,7 +1679,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             h.pose_audience(Thing::Player(id), at, id)
                         };
                         for o in others {
-                            o.send(out.clone());
+                            o.send(Kind::Pose(Thing::Player(id)), out.clone());
                         }
                     }
                 }
@@ -1724,7 +1695,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             h.pose_audience(Thing::Object(oid), at, id)
                         };
                         for o in others {
-                            o.send(bytes.clone());
+                            o.send(Kind::Pose(Thing::Object(oid)), bytes.clone());
                         }
                     }
                 }
@@ -1791,7 +1762,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         };
                         let out:bytes::Bytes=Datagram::State{from:id,state}.encode().into();
                         for o in others {
-                            o.send(out.clone());
+                            o.send(Kind::State(Thing::Player(id), said(&state)), out.clone());
                         }
                     }
                     Some(Datagram::Object { id: oid, mut state }) => {
@@ -1836,7 +1807,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         };
                         if let Some(others) = relay {
                             let out: bytes::Bytes = Datagram::Object { id: oid, state }.encode().into();
-                            for o in others { o.send(out.clone()); }
+                            for o in others { o.send(Kind::State(Thing::Object(oid), said(&state)), out.clone()); }
                         }
                     }
                     None => {}
