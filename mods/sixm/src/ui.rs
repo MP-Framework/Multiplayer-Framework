@@ -367,8 +367,8 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> e
         }
         key(m, &mut events, modifiers, b'A' as u32, egui::Key::A);
     }
-    if let Some((x, y)) = mouse::position(window) {
-        let at = egui::pos2(x as f32 / points, y as f32 / points);
+    if let Some((x, y)) = mouse::position(window, size) {
+        let at = egui::pos2(x / points, y / points);
         events.push(egui::Event::PointerMoved(at));
         for (i, (virtual_key, button)) in [
             (LEFT_BUTTON, egui::PointerButton::Primary),
@@ -451,6 +451,17 @@ pub fn command(m: &Mod, what: Option<&str>, value: Option<&str>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::points_per_pixel;
+
+    #[test]
+    fn a_place_in_the_window_is_found_in_a_frame_of_another_size() {
+        use super::in_frame;
+        let same = (1280, 720);
+        assert_eq!(in_frame((640, 360), same, (1280, 720)), (640.0, 360.0));
+        let (window, frame) = ((2560, 1440), (3840, 2160));
+        assert_eq!(in_frame((1280, 720), window, frame), (1920.0, 1080.0));
+        // A minimised window has no size.
+        assert_eq!(in_frame((5, 6), (0, 0), frame), (5.0, 6.0));
+    }
 
     #[test]
     fn either_ctrl_is_ctrl_but_altgr_is_not() {
@@ -549,7 +560,8 @@ fn with_settings<R>(f: impl FnOnce(&mut settings::State) -> R) -> Option<R> {
 /// `build` may run more than once in a frame (egui asks for another pass):
 /// it starts from nothing each time.
 /// With `screen` (a menu or the console, which has the keys) the size keys
-/// work and egui's cursor is drawn; without, only the panels are.
+/// work and a pointer is drawn where the system shows none; without, only
+/// the panels are.
 fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &std::path::Path)) {
     let mut held = ui();
     let Some(u) = held.as_mut() else { return };
@@ -592,7 +604,9 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         }
         build(ui, u, &dir);
         panels::toasts(ui, &u.toasts);
-        if screen {
+        // Never two: the runner shows the system's own whenever it lets the
+        // mouse go, and hides it while it looks around with it.
+        if screen && !mouse::system_pointer_shown() {
             browser::cursor(ui);
         }
     });
@@ -606,12 +620,28 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     });
 }
 
+/// Where in a frame of `frame` pixels a place in a window of `client` pixels
+/// is: the frame is stretched over the window, so both need not be the same.
+fn in_frame(at: (i32, i32), client: (i32, i32), frame: (u32, u32)) -> (f32, f32) {
+    let along = |at: i32, client: i32, frame: u32| {
+        if client > 0 {
+            at as f32 * frame as f32 / client as f32
+        } else {
+            at as f32
+        }
+    };
+    (
+        along(at.0, client.0, frame.0),
+        along(at.1, client.1, frame.1),
+    )
+}
+
 /// The mouse and the clipboard, read from Windows.
 #[cfg(windows)]
 mod mouse {
     use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, OpenClipboard,
@@ -620,8 +650,9 @@ mod mouse {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, MSG,
-        SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_MOUSEWHEEL,
+        CURSOR_SHOWING, CURSORINFO, CallNextHookEx, GetClientRect, GetCursorInfo, GetCursorPos,
+        GetForegroundWindow, GetWindowThreadProcessId, MSG, SetWindowsHookExW, UnhookWindowsHookEx,
+        WH_GETMESSAGE, WM_MOUSEWHEEL,
     };
 
     /// Wheel turns since last taken, in 120ths of a notch.
@@ -691,9 +722,23 @@ mod mouse {
         notches
     }
 
-    /// Where the pointer is in the game's window, in pixels, while that
-    /// window is in front.
-    pub fn position(window: usize) -> Option<(i32, i32)> {
+    /// Whether Windows shows its own pointer now. It does not while its
+    /// count of hides is below zero (`ShowCursor`), and neither where a
+    /// window set no shape for it (`SetCursor(NULL)`).
+    pub fn system_pointer_shown() -> bool {
+        // SAFETY: a plain query into a struct of the size given.
+        unsafe {
+            let mut info: CURSORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+            GetCursorInfo(&mut info) != 0
+                && info.flags & CURSOR_SHOWING != 0
+                && !info.hCursor.is_null()
+        }
+    }
+
+    /// Where the pointer is in the game's frame of `frame` pixels, while
+    /// the game's window is in front.
+    pub fn position(window: usize, frame: (u32, u32)) -> Option<(f32, f32)> {
         let window = window as HWND;
         // SAFETY: plain queries on the game's window.
         unsafe {
@@ -701,8 +746,16 @@ mod mouse {
                 return None;
             }
             let mut at = POINT { x: 0, y: 0 };
-            (GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0)
-                .then_some((at.x, at.y))
+            if GetCursorPos(&mut at) == 0 || ScreenToClient(window, &mut at) == 0 {
+                return None;
+            }
+            let mut client: RECT = std::mem::zeroed();
+            GetClientRect(window, &mut client);
+            Some(super::in_frame(
+                (at.x, at.y),
+                (client.right, client.bottom),
+                frame,
+            ))
         }
     }
 
@@ -750,7 +803,10 @@ mod mouse {
     pub fn take_tick_wheel() -> i32 {
         0
     }
-    pub fn position(_: usize) -> Option<(i32, i32)> {
+    pub fn system_pointer_shown() -> bool {
+        false
+    }
+    pub fn position(_: usize, _: (u32, u32)) -> Option<(f32, f32)> {
         None
     }
     pub fn down(_: u32) -> bool {

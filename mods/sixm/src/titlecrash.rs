@@ -148,6 +148,18 @@ mod tests {
     }
 }
 
+/// A reason in the characters the server's `stats` resource takes: it drops
+/// a line with any other.
+fn sendable(why: &str) -> String {
+    why.chars().map(|c| if c.is_ascii_alphanumeric() || "_=%. -".contains(c) { c } else { ' ' }).take(300).collect()
+}
+
+#[test]
+fn a_reason_reaches_the_server_whatever_it_holds() {
+    assert_eq!(sendable("title+f20cb4 is [48, 8b], not ours: it's new"), "title f20cb4 is  48  8b   not ours  it s new");
+    assert_eq!(sendable(&"x".repeat(900)).len(), 300);
+}
+
 /// Starts a thread that reads this run's larp log as it grows and reports
 /// each native larp blocked after it faulted: its name and where in the
 /// title (`ev=native_fault name=GET_CLOSEST_VEHICLE at=0x... blocked=1`),
@@ -167,6 +179,7 @@ pub fn watch_native_faults() {
             let Some(log) = newest_run(&logs, started) else { return };
             let mut last_health = None;
             let mut last_why = None;
+            let mut last_movement_why = None;
             let mut at = 0u64;
             let mut rest = String::new();
             loop {
@@ -177,11 +190,19 @@ pub fn watch_native_faults() {
                     // Catch-up reads can loop immediately; sample independently of log volume.
                     if last_health.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 15) {
                         last_health = Some(std::time::Instant::now());
+                        match crate::crashfix::movement_sample() {
+                            Ok(line) => crate::stats::event(line),
+                            Err(why) if last_movement_why.as_ref() != Some(&why) => {
+                                crate::stats::event(format!("ev=movement_unknown {}", sendable(&why)));
+                                last_movement_why = Some(why);
+                            }
+                            Err(_) => {}
+                        }
                         match crate::crashfix::drawable_sample() {
                             Ok(line) => crate::stats::event(line),
                             // Once a reason: it is the same every 15 s.
                             Err(why) if last_why.as_ref() != Some(&why) => {
-                                crate::stats::event(format!("ev=drawable_unknown {why}"));
+                                crate::stats::event(format!("ev=drawable_unknown {}", sendable(&why)));
                                 last_why = Some(why);
                             }
                             Err(_) => {}

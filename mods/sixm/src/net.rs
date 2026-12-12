@@ -88,7 +88,13 @@ pub(crate) fn rising_seq(prev: u32) -> u32 {
 }
 
 pub fn name(m: &Mod) -> String {
-    std::fs::read_to_string(m.data_dir().join("name.txt")).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "player".into())
+    std::fs::read_to_string(m.data_dir().join("name.txt")).ok()
+        // No more of it than a server reads.
+        .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(32).collect::<String>())
+        .filter(|n| !n.is_empty())
+        // One saved before swearing was blanked out, or written by hand.
+        .map(|n| larp_net::names::softened(&n).unwrap_or(n))
+        .unwrap_or_else(|| "player".into())
 }
 
 pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
@@ -96,9 +102,7 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("give a name".into());
     }
-    if larp_net::names::offensive(&name) {
-        return Err("that name is not allowed; choose another".into());
-    }
+    let name = larp_net::names::softened(&name).ok_or("that name is not allowed; choose another")?;
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("name.txt"), &name).map_err(|e| e.to_string())?;
     Ok(format!("name set to {name} (takes effect at the next connect)"))
