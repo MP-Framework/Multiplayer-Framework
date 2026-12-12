@@ -369,8 +369,47 @@ pub fn available() -> bool {
             VEH_SET_CI_ENABLED_H,
         ]
         .iter()
-        .all(|(rva, bytes)| pool::matches_code(*rva, bytes))
+        .all(|(rva, bytes)| pool::matches_code(*rva, bytes) || guarded(*rva, bytes))
     })
+}
+
+/// The first instructions of sixm's own null guard (`native_guards::nothing`):
+/// `test rcx,rcx; jne +3; xor eax,eax; ret`, then the function's own head.
+const NULL_GUARD: [u8; 8] = [0x48, 0x85, 0xC9, 0x75, 3, 0x31, 0xC0, 0xC3];
+
+/// Whether `rva` holds a jump to sixm's null guard over this same function
+/// (crashfix's "vehicle controls" guards `veh_ci_def_of` since build 182).
+/// The guard runs the original code for any non-null first argument, so the
+/// entry is still the one these calls expect; only its bytes moved.
+fn guarded(rva: usize, bytes: &[u8; 16]) -> bool {
+    let Some(at) = pool::title().and_then(|base| base.checked_add(rva)) else { return false };
+    if !pool::readable(at, 14) {
+        return false;
+    }
+    // SAFETY: 14 readable bytes of the title's code, checked above.
+    let jump: [u8; 14] = unsafe { std::ptr::read_unaligned(at as *const [u8; 14]) };
+    let Some(stub) = guard_stub(&jump) else { return false };
+    if !pool::readable(stub, NULL_GUARD.len() + GUARDED_HEAD) {
+        return false;
+    }
+    // SAFETY: the stub's bytes are readable, checked above.
+    let code = unsafe { std::slice::from_raw_parts(stub as *const u8, NULL_GUARD.len() + GUARDED_HEAD) };
+    wraps(code, bytes)
+}
+
+/// How many of the function's first bytes the guard copies (whole instructions).
+const GUARDED_HEAD: usize = 15;
+
+/// The stub an absolute `jmp [rip+0]; dq stub` at a function's entry goes to.
+fn guard_stub(jump: &[u8; 14]) -> Option<usize> {
+    (jump[..6] == [0xFF, 0x25, 0, 0, 0, 0]).then(|| u64::from_le_bytes(jump[6..].try_into().expect("8 bytes")) as usize)
+}
+
+/// Whether `code` is the null guard followed by the function's own head.
+fn wraps(code: &[u8], bytes: &[u8; 16]) -> bool {
+    code.len() >= NULL_GUARD.len() + GUARDED_HEAD
+        && code[..NULL_GUARD.len()] == NULL_GUARD
+        && code[NULL_GUARD.len()..NULL_GUARD.len() + GUARDED_HEAD] == bytes[..GUARDED_HEAD]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -988,6 +1027,23 @@ pub fn tick(m: &Mod) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_crash_guard_over_the_key_lookup_still_counts_as_that_function() {
+        // crashfix guards this very entry since build 182; car inputs were
+        // turned off everywhere because its bytes no longer matched.
+        use crate::native_guards as guards;
+        assert_eq!(guards::CONTROL_AT, VEH_CI_DEF_OF.0);
+        let stub = guards::nothing(&guards::CONTROL_BYTES, 0x1_4000_0000);
+        assert!(wraps(&stub, &VEH_CI_DEF_OF.1));
+        assert_eq!(guard_stub(&guards::jump(0x7FF6_1234_5678)), Some(0x7FF6_1234_5678));
+        // The unguarded entry is not a jump; a guard over another function,
+        // or a jump to code that is not the guard, does not count.
+        assert_eq!(guard_stub(VEH_CI_DEF_OF.1[..14].try_into().unwrap()), None);
+        assert!(!wraps(&stub, &VEH_CI_FETCH.1));
+        assert!(!wraps(&VEH_CI_DEF_OF.1, &VEH_CI_DEF_OF.1));
+        assert!(!wraps(&stub[..20], &VEH_CI_DEF_OF.1));
+    }
 
     #[test]
     fn ci_value_is_16_byte_aligned_for_vmovaps() {
