@@ -358,6 +358,21 @@ mod tests {
         let spam = told.0.lock().unwrap().iter().filter(|l| l.contains("spam")).count();
         assert_eq!(spam, 3, "5 at once, 2 used before");
 
+        // A big one comes whole too, and the rest is not held up by it.
+        let mut files = std::collections::BTreeMap::new();
+        files.insert("big.txt".to_owned(), "x\n".repeat(crate::proto::MAX_INLINE_BUNDLE));
+        let big = Bundle::new("big", vec![], files);
+        handle.start_resource(big.clone());
+        a.fetch("big");
+        let mut e = Vec::new();
+        for _ in 0..20 {
+            e.extend(events(&a, 100));
+            if e.iter().any(|e| matches!(e, Event::Bundle(_))) { break; }
+        }
+        assert!(e.iter().any(|e| matches!(e, Event::Bundle(b) if *b == big && b.is_whole())));
+        handle.stop_resource("big");
+        events(&a, 100);
+
         // A changed resource and a stopped one reach those in.
         let mut files = bundle.files.clone();
         files.insert("client.luau".into(), "print('changed')".into());

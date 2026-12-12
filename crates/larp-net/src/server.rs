@@ -1484,6 +1484,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
+    // Their big resources go one after another, each read when its turn comes.
+    let big_turn = Arc::new(tokio::sync::Semaphore::new(1));
+    let big_waiting = Arc::new(());
     let mut street_limit=Allowance::new(Some(Limit{burst:4.,every:Duration::from_millis(350)}));
     let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
@@ -1517,6 +1520,27 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         }
                     }
                     ClientMsg::Fetch { name } => {
+                        let size = hub(&shared).resources.get(&name).map(Bundle::size);
+                        if size.is_some_and(|s| s > crate::proto::MAX_INLINE_BUNDLE) {
+                            // A game asks for each once; the rest is not answered.
+                            if Arc::strong_count(&big_waiting) <= 32 {
+                                let (shared, conn, turn, waiting) = (shared.clone(), conn.clone(), big_turn.clone(), big_waiting.clone());
+                                tokio::spawn(async move {
+                                    let _waiting = waiting;
+                                    let Ok(_turn) = turn.acquire().await else { return };
+                                    let Some(bundle) = hub(&shared).resources.get(&name).cloned() else { return };
+                                    if let Ok(mut send) = conn.open_uni().await {
+                                        // After what is said and done.
+                                        let _ = send.set_priority(-1);
+                                        if write_msg(&mut send, &bundle).await.is_ok() {
+                                            let _ = send.finish();
+                                            let _ = send.stopped().await;
+                                        }
+                                    }
+                                });
+                            }
+                            continue;
+                        }
                         let bundle = hub(&shared).resources.get(&name).cloned();
                         match bundle {
                             Some(bundle) => {

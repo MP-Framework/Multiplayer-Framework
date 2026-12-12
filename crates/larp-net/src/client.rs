@@ -604,6 +604,15 @@ async fn run(
     let mut ticks = 0u32;
     let mut echo = tokio::time::interval(Duration::from_secs(1));
     let mut incoming = crate::proto::reader::<ServerMsg>(recv);
+    // Big resources come on streams of their own. Ends with the connection.
+    let (big, told) = (conn.clone(), events.clone());
+    tokio::spawn(async move {
+        while let Ok(mut recv) = big.accept_uni().await {
+            if let Ok(Some(bundle)) = crate::proto::read_msg_within::<Bundle>(&mut recv, crate::proto::MAX_BUNDLE_MESSAGE).await {
+                let _ = told.send(Event::Bundle(bundle));
+            }
+        }
+    });
     let why = loop {
         tokio::select! {
             _ = farewell.asked.notified() => {

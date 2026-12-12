@@ -52,7 +52,7 @@ local function system(text: string, color: any?)
 	push({ { text = text, color = color or "dim" } })
 end
 
-net.on("chat:add", function(m)
+local function add(m)
 	if type(m) ~= "table" or type(m.text) ~= "string" then
 		return
 	end
@@ -77,7 +77,10 @@ net.on("chat:add", function(m)
 	else
 		system(m.text)
 	end
-end)
+end
+net.on("chat:add", add)
+-- A line only this player sees, from another resource's script here.
+on("chat:add", add)
 
 net.on("chat:suggestions", function(list)
 	if type(list) == "table" then

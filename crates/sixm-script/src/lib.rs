@@ -31,6 +31,7 @@
 //! Values cross between scripts, sides and the host as JSON
 //! ([`serde_json::Value`]); JSON's null is Lua's nil.
 
+pub mod fivem;
 pub mod nui;
 
 use std::cell::{Cell, RefCell};
@@ -123,7 +124,8 @@ impl Vm {
         lua.set_interrupt(move |_| {
             if d.get().is_some_and(|at| Instant::now() > at) {
                 if strict.get() { return Err(mlua::Error::runtime("NUI callback exceeded its time budget")); }
-                d.set(None);
+                // The limit stays passed until the call ends: a script that
+                // catches this error gets no time of its own.
                 return Err(mlua::Error::runtime(format!("took longer than {} ms: stopped", per_call.as_millis())));
             }
             Ok(VmState::Continue)

@@ -50,6 +50,7 @@ mod nui;
 mod nui_browser;
 mod objects;
 mod outfit;
+mod fivem;
 mod flight;
 mod parked;
 mod direct_create;
@@ -544,10 +545,19 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "ping" => net::ping(w.next().unwrap_or("all")),
         "resources" => Ok(resources::report()),
         "blips" => Ok(resources::player_blips_report(m)),
+        "eval" => {
+            let resource = w.next().ok_or("eval <resource> <code>")?;
+            resources::eval(resource, &w.collect::<Vec<_>>().join(" "))
+        }
+        "fivem" => Ok(fivem::report()),
         "nui" => match w.next() {
             None | Some("status") => Ok(nui::status()),
             Some("release") => { nui::release_focus(); Ok("NUI focus released.".into()) }
-            _ => Err("nui [status|release]".into()),
+            Some("press") => {
+                let (Some(resource), Some(route)) = (w.next(), w.next()) else { return Err("nui press <resource> <route> [json]".into()) };
+                resources::press(resource, route, &w.collect::<Vec<_>>().join(" "))
+            }
+            _ => Err("nui [status|release|press]".into()),
         },
         "console" => match w.next() {
             Some("open") => {

@@ -339,7 +339,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
     let unique = dir.join("first.html");
     std::fs::write(&unique, "<p>Hello SixM</p>").unwrap();
     let manifest: Manifest = toml::from_str("ui_page='first.html'\nfiles=['first.html']").unwrap();
-    let bundle = client_bundle("welcome", &dir, &manifest).unwrap();
+    let bundle = client_bundle("welcome", &dir, &manifest, None).unwrap();
     assert!(bundle.is_whole());
     assert!(bundle.scripts.is_empty());
     let (page, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts)
@@ -348,7 +348,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
     assert_eq!(page, "first.html");
     assert_eq!(assets[&page], b"<p>Hello SixM</p>");
     let wrong: Manifest = toml::from_str("ui_page='../first.html'").unwrap();
-    assert!(client_bundle("welcome", &dir, &wrong).is_err());
+    assert!(client_bundle("welcome", &dir, &wrong, None).is_err());
     std::fs::remove_file(unique).unwrap();
     let _ = std::fs::remove_dir(dir);
 }
@@ -358,7 +358,7 @@ fn nui_manifest_builds_a_ui_only_hashed_bundle() {
 fn nui_demo_resource_runs_command_and_callback() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nui_demo");
     let manifest: Manifest = toml::from_str(&std::fs::read_to_string(dir.join("resource.toml")).unwrap()).unwrap();
-    let bundle = client_bundle("nui_demo", &dir, &manifest).unwrap();
+    let bundle = client_bundle("nui_demo", &dir, &manifest, None).unwrap();
     let (entry, assets) = sixm_script::nui::unpack(&bundle.files, &bundle.scripts).unwrap().unwrap();
     assert_eq!(entry, "ui/index.html");
     assert!(assets.contains_key("ui/main.js") && assets.contains_key("ui/main.css"));
@@ -378,4 +378,95 @@ fn nui_demo_resource_runs_command_and_callback() {
     assert_eq!(echoed.borrow().as_ref().unwrap(), &json!({"ok":true,"value":"Trai"}));
     vm.dispatch_nui("close",&Json::Null,|r|assert_eq!(r.unwrap()["ok"],true)).unwrap();
     assert_eq!(events.borrow().last().unwrap()["action"],"close");
+}
+
+/// A resource as FiveM's servers have them, in a folder of its own.
+fn fivem_folder(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("sixm-fx-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("demo");
+    for d in ["ui/img", "stream", "secret"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    for (path, text) in [
+        (
+            "fxmanifest.lua",
+            r#"fx_version 'cerulean'
+game 'gta5'
+version '2.1'
+shared_script 'config.lua'
+client_scripts { 'client/*.lua', 'client.lua', '@other/lib.lua' }
+server_scripts { 'server.lua' }
+files { 'ui/**/*', 'locale.json', 'stream/car.yft', '*.lua' }
+ui_page 'ui/index.html'
+dependency 'other'"#,
+        ),
+        ("config.lua", "Config = { name = 'demo' }"),
+        ("client.lua", "RegisterNetEvent('demo:hi', function(v) got = v end)"),
+        (
+            "server.lua",
+            r#"RegisterNetEvent('demo:ask', function(a)
+                local src = source
+                SetResourceKvpInt('asked', GetResourceKvpInt('asked') + 1)
+                Wait(10)
+                TriggerClientEvent('demo:hi', src, { name = Config.name, a = a, times = GetResourceKvpInt('asked'), version = GetResourceMetadata(GetCurrentResourceName(), 'version') })
+            end)
+            RegisterCommand('demo', function(source, args) print('from ' .. source .. ' ' .. args[1]); SaveResourceFile(GetCurrentResourceName(), 'out.json', json.encode(args)) end)
+            print(LoadResourceFile(GetCurrentResourceName(), '../../x'), LoadResourceFile(GetCurrentResourceName(), 'locale.json'), SaveResourceFile(GetCurrentResourceName(), 'server.lua', 'x'))
+            function never() ESXGetThing() end"#,
+        ),
+        ("locale.json", "{}"),
+        ("ui/index.html", "<p>hi</p>"),
+    ] {
+        std::fs::write(dir.join(path), text).unwrap();
+    }
+    std::fs::write(dir.join("ui/img/a.png"), [0x89u8, 0xff, 0, 1]).unwrap();
+    std::fs::write(dir.join("stream/car.yft"), [0u8, 0xff, 0xfe]).unwrap();
+    root
+}
+
+#[test]
+fn a_fivem_folder_becomes_a_bundle_without_its_server_code() {
+    let root = fivem_folder("bundle");
+    let dir = root.join("demo");
+    let (m, fx) = fivem::load(&dir, "fxmanifest.lua").unwrap();
+    assert_eq!(m.client_scripts, ["config.lua", "client.lua"]);
+    assert_eq!(m.server_scripts, ["config.lua", "server.lua"]);
+    let b = client_bundle("demo", &dir, &m, Some(&fx)).unwrap();
+    assert!(b.files.contains_key("locale.json") && b.files.contains_key("ui/img/a.png"));
+    assert!(!b.files.contains_key("server.lua"), "{:?}", b.files.keys());
+    let notes = fx.notes.join("\n");
+    for n in ["@other/lib.lua", "client/*.lua", "stream/", "other: exports"] {
+        assert!(notes.contains(n), "{n} in {notes}");
+    }
+    let (page, assets) = sixm_script::nui::unpack(&b.files, &b.scripts).unwrap().unwrap();
+    assert_eq!((page.as_str(), assets["ui/img/a.png"].as_slice()), ("ui/index.html", &[0x89u8, 0xff, 0, 1][..]));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_fivem_resource_runs_on_the_server() {
+    let root = fivem_folder("run");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    wait(&a, 500);
+    a.emit("demo:ask", vec![serde_json::json!(5)]);
+    let e = wait(&a, 500);
+    let got = e.iter().find_map(|e| match e {
+        Event::Script { name, args } if name == "demo:hi" => Some(args[0].clone()),
+        _ => None,
+    });
+    assert_eq!(got, Some(serde_json::json!({"name": "demo", "a": 5, "times": 1, "version": "2.1"})), "{e:?}");
+    r.console("demo one two");
+    let said = lines.lock().unwrap().join("\n");
+    assert!(said.contains("from 0 one") && said.contains("nil {} false"), "{said}");
+    assert!(said.contains("doesn't have: ESXGetThing"), "{said}");
+    assert_eq!(std::fs::read_to_string(root.join("demo/out.json")).unwrap(), r#"["one","two"]"#);
+    a.close();
+    let _ = std::fs::remove_dir_all(root);
 }

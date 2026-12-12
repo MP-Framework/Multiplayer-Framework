@@ -45,6 +45,27 @@ pub fn path_ok(s: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         })
 }
+/// Where a page finds the jQuery FiveM has for every page (3.6.0, MIT).
+pub const JQUERY: &str = ".sixm/jquery.js";
+
+/// FiveM's own addresses in a page's text, as this page's: its game's jQuery
+/// and its own resource's files.
+pub fn local_addresses(resource: &str, path: &str, bytes: Vec<u8>) -> Vec<u8> {
+    let kind = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if !matches!(kind.as_str(), "html" | "htm" | "css" | "js" | "mjs") {
+        return bytes;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else { return bytes };
+    if !text.contains("nui://") && !text.contains("https://cfx-nui-") {
+        return bytes;
+    }
+    let mut text = text.to_owned();
+    for at in ["nui://", "https://cfx-nui-"] {
+        text = text.replace(&format!("{at}game/ui/jquery.js"), &format!("/{JQUERY}"));
+        text = text.replace(&format!("{at}{resource}/"), "/");
+    }
+    text.into_bytes()
+}
 pub fn route_ok(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -62,6 +83,14 @@ mod test {
         write_frame(&mut v, &serde_json::json!({"ok":true}), 256).unwrap();
         assert!(read_frame(&mut &v[..], 1).is_err());
         assert_eq!(read_frame(&mut &v[..], 256).unwrap()["ok"], true);
+    }
+    #[test]
+    fn fivem_addresses_become_the_pages() {
+        let page = r#"<script src="nui://game/ui/jquery.js"></script><img src="https://cfx-nui-radar/a.png"><img src="nui://other/b.png">"#;
+        let out = String::from_utf8(local_addresses("radar", "ui/a.html", page.into())).unwrap();
+        assert_eq!(out, r#"<script src="/.sixm/jquery.js"></script><img src="/a.png"><img src="nui://other/b.png">"#);
+        assert_eq!(local_addresses("radar", "a.png", page.into()), page.as_bytes());
+        assert!(path_ok(JQUERY));
     }
     #[test]
     fn paths_and_routes() {

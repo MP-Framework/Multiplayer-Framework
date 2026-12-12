@@ -74,7 +74,9 @@ fn window(parent: HWND, class: &[u16]) -> Result<Owned, String> {
             WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
             class.as_ptr(),
             null(),
-            WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+            // Not WS_CLIPSIBLINGS: every pane covers the game, and Windows
+            // would draw only the top one's page, the others clipped away.
+            WS_CHILD | WS_CLIPCHILDREN,
             0,
             0,
             1,
@@ -164,12 +166,13 @@ fn asset(
     files: &BTreeMap<String, Vec<u8>>,
 ) -> Response<Cow<'static, [u8]>> {
     let p = req.uri().path().strip_prefix('/').unwrap_or("");
-    let data = if req.method() == "GET" && req.uri().host() == Some(host) && wire::path_ok(p) {
-        files.get(p)
-    } else {
-        None
+    let mine = req.method() == "GET" && req.uri().host() == Some(host) && wire::path_ok(p);
+    let data = match p {
+        _ if !mine => None,
+        wire::JQUERY => Some(include_bytes!("jquery-3.6.0.min.js").as_slice()),
+        _ => files.get(p).map(Vec::as_slice),
     };
-    Response::builder().status(if data.is_some(){200}else{404}).header("content-type",mime(p)).header("content-security-policy",CSP).header("cache-control","no-store").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("permissions-policy","camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), usb=(), serial=()").body(Cow::Owned(data.cloned().unwrap_or_default())).unwrap()
+    Response::builder().status(if data.is_some(){200}else{404}).header("content-type",mime(p)).header("content-security-policy",CSP).header("cache-control","no-store").header("x-content-type-options","nosniff").header("referrer-policy","no-referrer").header("permissions-policy","camera=(), microphone=(), geolocation=(), display-capture=(), clipboard-read=(), clipboard-write=(), usb=(), serial=()").body(Cow::Owned(data.unwrap_or_default().to_vec())).unwrap()
 }
 type Emitter = SyncSender<Value>;
 // Native-owned passive F8 console. No server resource can claim this name.
@@ -305,7 +308,7 @@ fn make_page(
         if size > 8 * 1024 * 1024 {
             return Err("assets too large".into());
         }
-        files.insert(k.clone(), bytes);
+        files.insert(k.clone(), wire::local_addresses(&name, k, bytes));
     }
     // Every mount uses a fresh inaccessible-to-other-views origin. No disk URLs or filesystem mapping.
     let domain = format!("r{}-{epoch}.localhost", std::process::id());
@@ -330,7 +333,7 @@ fn make_page(
         .join("browser-profile")
         .join(format!("r-{epoch}"));
     let mut context = WebContext::new(Some(context_dir));
-    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(false).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
  .with_drag_drop_handler(|_|true).with_new_window_req_handler(|_|false).with_download_started_handler(|_,_|false)
  .with_navigation_handler(move|u|u==nav).with_custom_protocol("sixmnui".into(),move|_,req|asset(req,&domain,&files))
  .with_initialization_script_for_main_only(&bootstrap,true).with_ipc_handler(move|req|{

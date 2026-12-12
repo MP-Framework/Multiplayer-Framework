@@ -52,6 +52,8 @@ use mlua::{Lua, Value, Variadic};
 use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
+mod fivem;
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -172,6 +174,8 @@ impl Resources {
 /// What scripts asked for that needs every resource: done after the call.
 enum Later {
     Local(String, Vec<Json>),
+    /// An event for every resource but the one it came from, which had it.
+    Others(String, String, Vec<Json>),
     Execute(String),
 }
 
@@ -231,14 +235,14 @@ fn ui_asset(resource: &Path, path: &str, remaining: usize) -> Result<Vec<u8>, St
     Ok(bytes)
 }
 
-fn client_bundle(name: &str, dir: &Path, manifest: &Manifest) -> Result<Bundle, String> {
+fn client_bundle(name: &str, dir: &Path, manifest: &Manifest, fx: Option<&fivem::Fx>) -> Result<Bundle, String> {
     use sixm_script::nui;
     let mut files = BTreeMap::new();
     if manifest
         .files
         .iter()
         .chain(&manifest.client_scripts)
-        .any(|s| s.eq_ignore_ascii_case(nui::INDEX))
+        .any(|s| s.eq_ignore_ascii_case(nui::INDEX) || s.eq_ignore_ascii_case(sixm_script::fivem::INDEX))
     {
         return Err("reserved NUI metadata filename".into());
     }
@@ -263,6 +267,13 @@ fn client_bundle(name: &str, dir: &Path, manifest: &Manifest) -> Result<Bundle, 
         for p in &manifest.files {
             files.insert(p.clone(), read(dir, p)?);
         }
+    }
+    if let Some(fx) = fx {
+        for p in &fx.texts {
+            files.insert(p.clone(), read(dir, p)?);
+        }
+        let info = serde_json::to_string(&fx.said.info("client")).map_err(|e| e.to_string())?;
+        files.insert(sixm_script::fivem::INDEX.into(), info);
     }
     let bundle = Bundle::new(name, manifest.client_scripts.clone(), files);
     if bundle.size() > larp_net::proto::MAX_BUNDLE {
@@ -308,6 +319,8 @@ impl Host {
             if good_name(&name) && manifest.is_file() {
                 let auto = std::fs::read_to_string(&manifest).ok().and_then(|t| toml::from_str::<Manifest>(&t).ok()).is_none_or(|m| m.autostart);
                 out.push((name, auto));
+            } else if good_name(&name) && fivem::file(&e.path()).is_some() {
+                out.push((name, true));
             }
         }
         out.sort();
@@ -317,7 +330,7 @@ impl Host {
     fn run(mut self, rx: mpsc::Receiver<In>) {
         let found = self.found();
         if found.is_empty() {
-            self.say(format!("resources: none in {} (a folder per resource, with a resource.toml)", self.dir.display()));
+            self.say(format!("resources: none in {} (a folder per resource, with a resource.toml or a FiveM fxmanifest.lua)", self.dir.display()));
         }
         for (name, auto) in found {
             if auto {
@@ -390,6 +403,13 @@ impl Host {
             for l in later {
                 match l {
                     Later::Local(name, args) => self.fire_all(&name, &args),
+                    Later::Others(from, event, args) => {
+                        for (name, r) in self.running.iter().filter(|(n, _)| **n != from) {
+                            for e in r.vm.fire(&event, &args) {
+                                (self.log)(format!("[{name}] error: {e}"));
+                            }
+                        }
+                    }
                     Later::Execute(line) => {
                         let said = self.console(&line);
                         if !said.is_empty() {
@@ -521,17 +541,46 @@ impl Host {
         }
         let dir = self.dir.join(name);
         let loaded = (|| -> Result<Running, String> {
-            let text = std::fs::read_to_string(dir.join("resource.toml")).map_err(|e| format!("resource.toml: {e}"))?;
-            let manifest: Manifest = toml::from_str(&text).map_err(|e| format!("resource.toml: {e}"))?;
+            let (manifest, fx) = match fivem::file(&dir) {
+                Some(file) => fivem::load(&dir, file).map(|(m, fx)| (m, Some(fx)))?,
+                None => {
+                    let text = std::fs::read_to_string(dir.join("resource.toml")).map_err(|e| format!("resource.toml: {e}"))?;
+                    (toml::from_str(&text).map_err(|e| format!("resource.toml: {e}"))?, None)
+                }
+            };
             let voice = manifest.voice_policy(name)?;
             // The client's files, checked before anything runs.
-            let bundle = client_bundle(name, &dir, &manifest)?;
+            let bundle = client_bundle(name, &dir, &manifest, fx.as_ref())?;
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
             self.api(&vm)?;
             store_api(&vm, dir.join("store.json"))?;
-            for path in &manifest.server_scripts {
-                vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
+            if let Some(fx) = &fx {
+                let (later, me) = (self.later.clone(), name.to_owned());
+                vm.function("__fivem", "others", move |lua, (event, args): (String, Variadic<Value>)| {
+                    later.borrow_mut().push(Later::Others(me.clone(), event, to_json(lua, args)?));
+                    Ok(())
+                })?;
+                fivem::files_api(&vm, &dir)?;
+                vm.fivem_kvp(dir.join("kvp.json"))?;
+                vm.enable_fivem(&fx.said.info("server"))?;
+                let mut sources = Vec::new();
+                for path in &manifest.server_scripts {
+                    let source = read(&dir, path)?;
+                    vm.load_fivem(path, &source).map_err(|e| format!("{path}: {e}"))?;
+                    sources.push(source);
+                }
+                for note in &fx.notes {
+                    self.say(format!("[{name}] {note}"));
+                }
+                let missing = vm.fivem_missing(sources.iter().map(String::as_str));
+                if !missing.is_empty() {
+                    self.say(format!("[{name}] its server scripts use what sixm doesn't have: {}", missing.join(", ")));
+                }
+            } else {
+                for path in &manifest.server_scripts {
+                    vm.load(path, &read(&dir, path)?).map_err(|e| format!("{path}: {e}"))?;
+                }
             }
             let has_client = manifest.ui_page.is_some() || !manifest.client_scripts.is_empty();
             if name == VOICE_RESOURCE { self.handle.set_voice_policy(voice); }

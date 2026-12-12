@@ -4,8 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const INDEX: &str = ".sixm-nui-v1";
-pub const MAX_FILES: usize = 128;
-pub const MAX_BYTES: usize = 768 * 1024;
+pub const MAX_FILES: usize = 512;
+/// Of the bundle, where a binary file is a third bigger than itself.
+pub const MAX_BYTES: usize = 6 * 1024 * 1024;
 pub const MAX_MESSAGE: usize = 32 * 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -156,7 +157,7 @@ pub fn unpack(
     let Some(meta) = files.get(INDEX) else {
         return Ok(None);
     };
-    if meta.len() > 40 * 1024 {
+    if meta.len() > 160 * 1024 {
         return Err("excessive NUI index".into());
     }
     let meta: Metadata = serde_json::from_str(meta).map_err(|_| "invalid NUI index")?;
@@ -241,6 +242,7 @@ pub fn message(value: mlua::Value) -> mlua::Result<serde_json::Value> {
         }
         Ok(match v {
             V::Nil => J::Null,
+            v if v.is_null() => J::Null,
             V::Boolean(b) => J::Bool(b),
             V::Integer(i) => J::from(i),
             V::Number(n) if n.is_finite() => J::from(n),

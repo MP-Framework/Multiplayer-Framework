@@ -18,7 +18,12 @@ pub const DEFAULT_PORT: u16 = 30_120;
 /// biggest).
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 /// The most a resource's client files may come to.
-pub const MAX_BUNDLE: usize = 768 * 1024;
+pub const MAX_BUNDLE: usize = 6 * 1024 * 1024;
+/// The most that goes among the other messages. A bigger bundle has a stream
+/// of its own, so chat and the rest don't wait for it.
+pub const MAX_INLINE_BUNDLE: usize = 768 * 1024;
+/// The longest bundle message: its files' text grows as JSON.
+pub const MAX_BUNDLE_MESSAGE: usize = 2 * MAX_BUNDLE;
 
 /// A resource the server has for its players: its name and its client
 /// files' hash ([`Bundle::hash_of`]). A game that has that hash cached
@@ -747,6 +752,11 @@ pub fn reader<T: for<'de> Deserialize<'de> + Send + 'static>(
 
 /// Reads one reliable message; `None` at the stream's end.
 pub async fn read_msg<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream) -> Result<Option<T>, crate::Error> {
+    read_msg_within(recv, MAX_MESSAGE).await
+}
+
+/// [`read_msg`], of at most `most` bytes.
+pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream, most: usize) -> Result<Option<T>, crate::Error> {
     let mut len = [0u8; 4];
     match recv.read_exact(&mut len).await {
         Ok(()) => {}
@@ -754,7 +764,7 @@ pub async fn read_msg<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream
         Err(e) => return Err(crate::Error::Io(e.to_string())),
     }
     let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_MESSAGE {
+    if len > most {
         return Err(crate::Error::Protocol(format!("a message of {len} bytes")));
     }
     let mut body = vec![0u8; len];

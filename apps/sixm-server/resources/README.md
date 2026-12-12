@@ -141,10 +141,38 @@ alone.
 - server → game `chat:add` `{kind, author, author_id, color, text, to, to_name}`,
   where kind is `say`, `near`, `me`, `whisper`, `server` or `system`;
 - server → game `chat:suggestions` `{ {name, help}, ... }`;
-- game → server `chat:message` `(text)`.
+- game → server `chat:message` `(text)`;
+- within a game, `chat:add` from another resource's script: a line only that
+  player sees.
 
 For example, a resource on the server can greet a player with:
 `net.emit(p.id, "chat:add", {kind = "system", text = "welcome!"})`.
+
+## FiveM scripts
+
+A folder with an `fxmanifest.lua` (or `__resource.lua`) is a resource too:
+put the mod's folder here, under the name its author gave it, and `start` it.
+sixm reads the manifest, runs the Lua as it is and shows its page. Nothing
+connects to FiveM, and the mod stays under its own licence: credit its author.
+
+What works:
+- threads, `Wait`, timers, promises, events both ways, commands, key
+  mappings (the keys of the manifest's author), `exports` within the resource;
+- `vector2/3/4`, `json`, kept values (`SetResourceKvp`),
+  `LoadResourceFile` and, on the server, `SaveResourceFile` for data files in
+  the resource's own folder;
+- pages with jQuery (`nui://game/ui/jquery.js`), `SendNUIMessage`, callbacks
+  by `fetch`, `$.post` or `XMLHttpRequest`, and sound;
+- game functions that **look**: entities, places, speeds, seats, models,
+  vehicles and peds around, lines of sight.
+
+What doesn't: functions that change the game (spawning, weapons, health,
+clothes), the web (`PerformHttpRequest` always fails), databases, and other
+resources' `exports` (ESX and QBCore). Starting one names in the log every
+function it calls that sixm doesn't have. A car's plate reads as empty and
+its class comes from a list of models: the game's own are not found yet.
+
+Tried: the police radar [Wraith ARS 2X](https://github.com/WolfKnight98/wk_wars2x).
 
 ## Bug reports
 
