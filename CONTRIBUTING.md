@@ -33,7 +33,7 @@ tested in CI: say in your pull request what you checked in the game and what you
 - No game files, assets, keys or dumps in the repository. `*.key`, `*.pem`, `*.cert` and `.env*` are ignored
   on purpose: keep them out of commits.
 - Natives and findings go in `crates/larp-mod-api/natives/ours.json` with `tested` set only once you have
-  called the native in the game. See `NATIVES.md`.
+  called the native in the game. See `docs/modding/native-mods.md`.
 - Wire changes (anything in `crates/larp-net` that goes over the network) must keep old clients and servers
   working together, or negotiate by capability. Say how you checked.
 - Don't put names, paths under your home folder, IP addresses or accounts in commits, logs or issues.

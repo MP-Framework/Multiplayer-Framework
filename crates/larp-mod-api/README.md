@@ -51,8 +51,8 @@ Build it with `cargo build --release`, copy `my_mod.dll` into `%LOCALAPPDATA%\la
 larp unloads the old copy (your `on_unload` callbacks run first) and loads the new one. A notice at the bottom of the
 screen says so.
 
-`mods/example-trainer` is a complete example: a menu with submenus, a HUD with a health bar, saved places, and
-commands.
+`examples/native_mod` is a complete example: a menu, a map marker, a car and a command. The guide to it:
+`docs/modding/native-mods.md`.
 
 ## What a mod gets
 

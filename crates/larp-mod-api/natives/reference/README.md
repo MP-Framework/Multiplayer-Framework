@@ -59,3 +59,5 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [VOLUME](VOLUME.md) | 98 | 19 | 0 | 1 |
 | [WATER](WATER.md) | 10 | 3 | 0 | 0 |
 | [WEAPON](WEAPON.md) | 215 | 64 | 6 | 0 |
+
+The ones checked in the running game, in one list: [TESTED.md](TESTED.md).

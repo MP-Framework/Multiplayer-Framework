@@ -1,0 +1,16 @@
+[package]
+name = "example-native-mod"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+larp-mod-api = { path = "../../crates/larp-mod-api" }
+
+# On its own, not part of the repository's workspace: copy the folder anywhere
+# and point the path above at larp-mod-api.
+[workspace]
