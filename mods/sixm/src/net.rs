@@ -87,6 +87,9 @@ pub fn set_name(m: &Mod, name: &str) -> Result<String, String> {
     Ok(format!("name set to {name} (takes effect at the next connect)"))
 }
 
+// Session ids must not bind the next server to the previous world's handles.
+static CLEAR_ON_TICK: AtomicBool = AtomicBool::new(false);
+
 pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
     connect_pinned(m, addr, None)
 }
@@ -94,7 +97,10 @@ pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
 /// As [`connect`], to a server whose certificate must have `pin` as its
 /// fingerprint (joined from the list).
 pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, String> {
-    disconnect();
+    if disconnect() {
+        // The old receiver is gone; it can no longer deliver its disconnect event.
+        CLEAR_ON_TICK.store(true, Ordering::Release);
+    }
     *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     net().pin = pin.map(str::to_owned);
     let said = open(m, addr)?;
@@ -114,6 +120,9 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let pin = net().pin.clone();
     let client = Client::connect_pinned(addr, &name, identity, pin.as_deref()).map_err(|e| e.to_string())?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
+    // Mutes use this server's session numbers, not global player identities.
+    #[cfg(windows)]
+    crate::voice::new_session();
     net().client = Some(client);
     let checked = if pin.is_some() { ", checking its certificate" } else { "" };
     Ok(format!("connecting to {addr} as {name} ({}){checked}", &key[..8]))
@@ -484,6 +493,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
 /// Logs the client's events, sends the player's state 20 times a second
 /// (and records it, if recording) and steers the puppets.
 pub fn tick(m: &Mod) {
+    if CLEAR_ON_TICK.swap(false, Ordering::AcqRel) { clear_replicas(m); }
     autojoin_tick(m);
     let mut n = net();
     let mut dropped = None;
@@ -633,11 +643,11 @@ pub fn tick(m: &Mod) {
             }
         }
     }
-    if n.client.as_ref().is_some_and(|c| c.view().id.is_some()) && n.retry.is_some_and(|(at, _)| at > Instant::now() + RETRY_MOST) {
+    let connected = n.client.as_ref().is_some_and(Client::joined);
+    if connected && n.retry.is_some_and(|(at, _)| at > Instant::now() + RETRY_MOST) {
         // In again (or in for a while): the next drop starts from the first wait.
         n.retry = None;
     }
-    let connected = n.client.as_ref().is_some_and(|c| c.view().id.is_some());
     if connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p)) {
         SHOT.store(true, Ordering::Relaxed);
         let n = SHOTS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -765,6 +775,11 @@ pub fn record(m: &Mod, what: &str) -> Result<String, String> {
     n.record = Some((file, Instant::now(), 0, path.clone()));
     Ok(format!("recording to {path} (`mod sixm record stop` ends it)"))
 }
+
+/// Presence includes a client still connecting; joined means admission succeeded.
+pub fn has_client() -> bool { net().client.is_some() }
+
+pub fn joined() -> bool { net().client.as_ref().is_some_and(Client::joined) }
 
 pub fn view() -> Option<larp_net::View> {
     net().client.as_ref().map(Client::view)

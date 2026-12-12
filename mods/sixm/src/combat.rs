@@ -44,6 +44,7 @@ struct Combat {
     spawn_point: Option<(Vector3, f32)>,
     /// The world as last applied here.
     applied: Option<World>,
+    weather: LocalWeather,
     clock_checked: Option<Instant>,
     clock_logged: Option<Instant>,
     /// Counts since the connection, for `mod sixm fights`.
@@ -72,6 +73,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     died_at: None,
     spawn_point: None,
     applied: None,
+    weather: LocalWeather::EMPTY,
     clock_checked: None,
     clock_logged: None,
     hits_given: 0,
@@ -102,6 +104,7 @@ pub fn dead() -> bool {
 pub fn reset() {
     let mut c = combat();
     c.applied = None;
+    c.weather = LocalWeather::EMPTY;
     c.clock_checked = None;
     c.last_hit = None;
     c.swing_edge = SwingEdge::default();
@@ -112,6 +115,7 @@ pub fn reset() {
 /// Disconnected: the game's AI does melee damage again, and the police
 /// come as before.
 pub fn disconnected(m: &Mod) {
+    if combat().weather.release() { world::set_weather(m, 0); }
     world::ai_melee_damage(m, None);
     if let Some(level) = combat().wanted_before.take() {
         world::set_max_wanted(m, level);
@@ -392,6 +396,113 @@ fn swings(m: &Mod, client: &Client, player: larp_mod_api::Guid) {
     client.melee(target);
 }
 
+/// Getter keys are canonical, not the script hashes. Equal endpoints are a
+/// steady state no matter where the engine leaves the blend scalar.
+fn weather_agrees(expected: Option<(u32,u32)>, at: f32, steady: bool, got: Option<(u32,u32,f32)>) -> bool {
+    got.is_some_and(|(a,b,f)| Some((a,b)) == expected && (steady || (f-at).abs() < 0.002))
+}
+
+#[test]
+fn weather_sync_verifies_both_canonical_keys_and_fraction() {
+    let endpoints = Some((11,22));
+    assert!(weather_agrees(endpoints, 0.5, false, Some((11,22,0.501))));
+    assert!(!weather_agrees(endpoints, 0.5, false, Some((11,22,1.0))));
+    assert!(!weather_agrees(endpoints, 0.5, false, Some((22,11,0.5))));
+    assert!(!weather_agrees(endpoints, 0.5, false, None));
+    assert!(weather_agrees(Some((22,22)), 1.0, true, Some((22,22,0.0))));
+}
+
+struct LocalWeather {
+    key: Option<(u64, u64, u32, u32)>,
+    canonical: Option<(u32,u32)>,
+    aliases: [Option<u32>; 9],
+    applied_at: Option<Instant>,
+    fallback: bool,
+    owns: bool,
+    last_type: Option<u32>,
+    wanted: f32,
+    observed: Option<(u32,u32,f32)>,
+    offset: i64,
+}
+
+impl LocalWeather {
+    const EMPTY: Self = Self { key: None, canonical: None, aliases: [None; 9], applied_at: None, fallback: false, owns: false,
+        last_type: None, wanted: 0.0, observed: None, offset: 0 };
+
+    fn release(&mut self) -> bool {
+        let owned = self.owns;
+        *self = Self::EMPTY;
+        owned
+    }
+
+    fn endpoint(&mut self, m: &Mod, selector: u32) -> Option<u32> {
+        // Only the nine confirmed selectors are submitted to the direct path. An
+        // unknown selector goes through the old writer, never a resolver probe.
+        let i = world::weather_index(selector)?;
+        if self.aliases[i].is_none() { self.aliases[i] = world::weather_key(m, selector); }
+        self.aliases[i]
+    }
+
+    fn apply(&mut self, m: &Mod, w: World, offset: i64) {
+        if w.weather == 0 {
+            if self.release() { world::set_weather(m, 0); }
+            return;
+        }
+        self.owns = true;
+        self.offset = offset;
+        let Some(s) = w.weather_segment.filter(|s| s.from != 0 && s.to == w.weather) else {
+            if self.key.is_some() || self.last_type != Some(w.weather) {
+                world::set_weather(m, w.weather);
+            }
+            self.key = None;
+            self.last_type = Some(w.weather);
+            return;
+        };
+        let f = s.fraction();
+        let key = (s.epoch, s.revision, s.from, s.to);
+        let changed = self.key != Some(key);
+        if changed {
+            self.key = Some(key);
+            self.last_type = None;
+            let a = self.endpoint(m, s.from);
+            let b = if s.from == s.to { a } else { self.endpoint(m, s.to) };
+            self.canonical = a.zip(b).filter(|(x,y)| s.from == s.to || x != y);
+            self.fallback = self.canonical.is_none();
+        }
+        let moving = s.from != s.to && f < 1.0;
+        let interval = Duration::from_millis(if moving { 100 } else { 1000 });
+        if !changed && self.applied_at.is_some_and(|at| at.elapsed() < interval) { return; }
+        self.applied_at = Some(Instant::now());
+        self.wanted = f;
+        self.observed = world::weather_pair(m);
+        let steady = !moving;
+        let canonical = self.canonical.map(|(a,b)| (if steady { b } else { a }, b));
+        let agrees = |x| weather_agrees(canonical, f, steady, x);
+        if !self.fallback && !agrees(self.observed) {
+            let called = world::set_weather_pair(m, if steady { s.to } else { s.from }, s.to, f);
+            self.observed = world::weather_pair(m);
+            self.fallback = !called || !agrees(self.observed);
+        }
+        if self.fallback {
+            let target = s.dominant();
+            let expected = self.canonical.map(|(a,b)| if target == s.to { b } else { a });
+            if self.last_type != Some(target) || expected.is_some_and(|e| !self.observed.is_some_and(|(a,b,_)| a == e && b == e)) {
+                world::set_weather(m, target);
+                self.observed = world::weather_pair(m);
+                self.last_type = Some(target);
+            }
+        }
+    }
+
+    fn report(&self) -> String {
+        match self.key {
+            Some((_,rev,a,b)) => format!("weather r{rev} {a:08x}->{b:08x} {:.3}; read {:?}; clock offset {:+} ms; {}", self.wanted,
+                self.observed, self.offset, if self.fallback { "instant fallback" } else { "direct pair" }),
+            None => format!("weather legacy/unowned {:?}", self.last_type),
+        }
+    }
+}
+
 /// Keeps this game's clock, weather and ambient in step with the server's.
 fn apply_world(m: &Mod, view: &View) {
     // Not while the game loads (a connection made at the loading screen
@@ -402,7 +513,9 @@ fn apply_world(m: &Mod, view: &View) {
     }
     // The story has its own AI, police, clock and weather.
     if crate::story::active(m) {
+        if combat().weather.release() { world::set_weather(m, 0); }
         let mut c = combat();
+        c.applied = None;
         if c.ai_damage_off_at.is_none_or(|at| at.elapsed() >= CLOCK_SET_EVERY) {
             c.ai_damage_off_at = Some(Instant::now());
             drop(c);
@@ -438,8 +551,8 @@ fn apply_world(m: &Mod, view: &View) {
     }
     let mut c = combat();
     let changed = c.applied.is_none_or(|a| a.weather != w.weather || a.ms_per_minute != w.ms_per_minute);
+    c.weather.apply(m, w, view.weather_clock_offset_ms);
     if changed {
-        world::set_weather(m, w.weather);
         c.applied = Some(w);
         m.log(&format!("combat: world applied: {:02}:{:02}, weather {:08x}, {} ms a minute", w.hour, w.minute, w.weather, w.ms_per_minute));
     }
@@ -454,7 +567,7 @@ fn apply_world(m: &Mod, view: &View) {
         if c.clock_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
             c.clock_logged = Some(Instant::now());
             let ours = world::clock(m);
-            m.log(&format!("combat: clock {:02}:{:02} (the game reads {ours:?})", w.hour, w.minute));
+            m.log(&format!("combat: clock {:02}:{:02} (the game reads {ours:?}); {}", w.hour, w.minute, c.weather.report()));
         }
     }
 }
@@ -478,8 +591,9 @@ pub fn report(view: Option<&View>) -> String {
     let world = view.and_then(View::world_now).map_or("no world yet".to_owned(), |w| {
         format!("server time {:02}:{:02}, weather {:08x}, ambient {}", w.hour, w.minute, w.weather, if w.ambient { "on" } else { "off" })
     });
+    let weather = c.weather.report();
     format!(
-        "{state}; gave {} hits ({} health), took {} hits ({} health); {} deaths, {} kills; swung {} times, {} swings of others replayed ({} not)\n{world}",
+        "{state}; gave {} hits ({} health), took {} hits ({} health); {} deaths, {} kills; swung {} times, {} swings of others replayed ({} not)\n{world}\n{weather}",
         c.hits_given, c.damage_given, c.hits_taken, c.damage_taken, c.deaths, c.kills, c.swings_thrown, c.swings_replayed, c.swings_missed
     )
 }

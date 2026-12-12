@@ -98,6 +98,13 @@ static SEQ: AtomicU32 = AtomicU32::new(1);
 static AUDIO: Mutex<Option<Audio>> = Mutex::new(None);
 static MUTED: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 
+pub(crate) fn new_session() {
+    *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // The next game's decoder and wideband negotiation also start clean.
+    stop();
+}
+
+
 // An explicitly requested, bounded test. Only counts and device states
 // leave the client; no samples, level values, names, or device identifiers.
 static DIAG: Mutex<Option<Diagnostic>> = Mutex::new(None);
@@ -783,6 +790,13 @@ mod tests {
             let frames = (0..(rate / 5)).filter_map(|_| capture.push(0.0, rate)).count();
             assert_eq!(frames, 10, "device rate {rate}");
         }
+    }
+
+    #[test]
+    fn new_connection_does_not_mute_previous_sessions_number() {
+        *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashSet::from([7]));
+        new_session();
+        assert!(MUTED.lock().unwrap_or_else(|e| e.into_inner()).is_none());
     }
 
     #[test]

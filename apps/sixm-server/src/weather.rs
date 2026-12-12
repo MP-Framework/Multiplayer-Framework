@@ -2,9 +2,7 @@
 //! then, as FiveM servers' weather scripts do. Without it each game ran its
 //! own weather and players stood in sun and rain side by side.
 //!
-//! The game takes a weather only at once (a transition time made it ignore
-//! the call, 2026-12-12), so the cycle steps only to a neighbour (clear to
-//! clouds to overcast to drizzle to rain), minutes apart.
+//! Each change has a timed server segment. Legacy receivers take the new weather at once.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +31,42 @@ const HOLD_MAX: u64 = 20;
 static ON: AtomicBool = AtomicBool::new(false);
 /// The weather now and when it changes next.
 static NOW: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
+
+/// Two endpoint selectors cannot express a third weather interrupting a live blend.
+static PENDING: Mutex<Option<u32>> = Mutex::new(None);
+
+fn request_into(w: &mut larp_net::World, to: u32, instant: bool, pending: &mut Option<u32>) -> bool {
+    if !instant && to != 0 && w.weather_segment.is_some_and(|s| s.duration_ms > 0 && s.fraction() < 1.0) {
+        *pending = (w.weather != to).then_some(to);
+        return pending.is_some();
+    }
+    *pending = None;
+    change(w, to, instant);
+    false
+}
+
+pub fn request(w: &mut larp_net::World, to: u32, instant: bool) -> bool {
+    request_into(w, to, instant, &mut PENDING.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+pub fn pending(w: &larp_net::World) -> Option<u32> {
+    if w.weather_segment.is_some_and(|s| s.fraction() < 1.0) { return None; }
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The world snapshot advances the monotonic anchor independently of game time.
+pub fn change(w: &mut larp_net::World, to: u32, instant: bool) {
+    static EPOCH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let old = w.weather_segment;
+    let from = old.map_or(w.weather, |s| s.dominant());
+    let start_ms = old.map_or(0, |s| s.sample_ms);
+    let cut = instant || from == 0 || to == 0 || from == to;
+    w.weather_segment = Some(larp_net::proto::WeatherSegment {
+        epoch: *EPOCH.get_or_init(random), revision: old.map_or(1, |s| s.revision.saturating_add(1)),
+        from: if cut { to } else { from }, to, start_ms, duration_ms: if cut { 0 } else { 30_000 }, sample_ms: start_ms,
+    });
+    w.weather = to; // Legacy readers ignore the extra JSON member.
+}
 
 fn random() -> u64 {
     // Enough for picking weathers: the clock's nanoseconds, mixed.
@@ -125,5 +159,43 @@ mod tests {
             let h = hold(r).as_secs();
             assert!((HOLD_MIN * 60..=HOLD_MAX * 60).contains(&h));
         }
+    }
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::*;
+    #[test]
+    fn no_third_type_jump_during_transition() {
+        let mut w=larp_net::World::default();
+        let mut pending=None;
+        assert!(!request_into(&mut w,1,false,&mut pending));
+        assert!(!request_into(&mut w,2,false,&mut pending));
+        w=w.advanced(Duration::from_secs(10));
+        let before=w;
+        assert!(request_into(&mut w,3,false,&mut pending));
+        assert_eq!((w,pending),(before,Some(3)));
+        assert!(!request_into(&mut w,4,true,&mut pending));
+        assert_eq!(pending,None);
+        assert_eq!(w.weather_segment.unwrap().duration_ms,0);
+    }
+    #[test]
+    fn cut_blend_interrupt_release_and_reacquire() {
+        let mut w=larp_net::World::default();
+        change(&mut w,1,false);
+        let first=w.weather_segment.unwrap();
+        assert_eq!((first.from,first.to,first.fraction()),(1,1,1.0));
+        change(&mut w,2,false);
+        w=w.advanced(Duration::from_secs(20));
+        change(&mut w,3,false);
+        let swapped=w.weather_segment.unwrap();
+        assert_eq!((swapped.from,swapped.to,swapped.revision),(2,3,3));
+        assert_eq!(swapped.epoch,first.epoch);
+        change(&mut w,1,true);
+        assert_eq!(w.weather_segment.unwrap().duration_ms,0);
+        change(&mut w,0,false);
+        assert_eq!(w.weather,0);
+        change(&mut w,4,false);
+        assert_eq!(w.weather_segment.unwrap().from,4);
     }
 }

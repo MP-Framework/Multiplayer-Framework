@@ -613,7 +613,7 @@ pub fn tick(m: &Mod) {
             };
         }
     }
-    let connected = net::view().is_some();
+    let connected = net::has_client();
     // Offered once: when the world is first seen and no server is joined.
     if !with(|s| s.offered) {
         if connected || m.data_dir().join("no-browser.txt").exists() {
@@ -649,7 +649,7 @@ pub fn tick(m: &Mod) {
         net::disconnect_and_clear(m);
         join_failed(m, &server, &why);
     }
-    let connected = net::view().is_some_and(|v| v.id.is_some());
+    let connected = net::joined();
     if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
         let (_, name) = mode(&join.server.listing.name);
         if accepted {

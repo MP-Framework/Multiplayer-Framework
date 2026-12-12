@@ -102,6 +102,23 @@ impl PlayerInfo {
     }
 }
 
+/// A segment anchored in monotonic server milliseconds. Selectors, not engine indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeatherSegment {
+    pub epoch: u64, pub revision: u64,
+    pub from: u32, pub to: u32,
+    pub start_ms: u64, pub duration_ms: u32, pub sample_ms: u64,
+}
+
+impl WeatherSegment {
+    pub fn fraction(self) -> f32 {
+        if self.duration_ms == 0 { return 1.0; }
+        (self.sample_ms.saturating_sub(self.start_ms) as f64 / f64::from(self.duration_ms)).min(1.0) as f32
+    }
+
+    pub fn dominant(self) -> u32 { if self.fraction() < 0.5 { self.from } else { self.to } }
+}
+
 /// The world every player shares, set by the server: the time of day (its
 /// clock runs on, `ms_per_minute` real milliseconds a game minute), the
 /// weather and whether the game's own people and traffic are about.
@@ -115,11 +132,13 @@ pub struct World {
     pub weather: u32,
     /// The game's ambient peds and traffic: off, every client clears them.
     pub ambient: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weather_segment: Option<WeatherSegment>,
 }
 
 impl Default for World {
     fn default() -> Self {
-        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true }
+        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, weather_segment: None }
     }
 }
 
@@ -131,6 +150,9 @@ impl World {
 
     /// This world `by` later: its clock moved on.
     pub fn advanced(mut self, by: std::time::Duration) -> World {
+        if let Some(t) = &mut self.weather_segment {
+            t.sample_ms = t.sample_ms.saturating_add(u64::try_from(by.as_millis()).unwrap_or(u64::MAX));
+        }
         let game_secs = if self.ms_per_minute == 0 { 0 } else { (by.as_millis() as u64 * 60 / u64::from(self.ms_per_minute)) as u32 };
         let t = (self.day_seconds() + game_secs) % 86_400;
         (self.hour, self.minute, self.second) = ((t / 3600) as u8, ((t / 60) % 60) as u8, (t % 60) as u8);
@@ -934,5 +956,28 @@ mod vehicle_paint_tests {
         assert!(!o.cache_paint(2, 1, 77, updated));
         assert!(!o.cache_paint(2, 3, 77, updated));
         assert_eq!(o.paint, Some(paint));
+    }
+}
+#[cfg(test)]
+mod weather_compat {
+    use super::*;
+    #[test]
+    fn old_world_and_new_world_read_in_both_directions() {
+        #[derive(Deserialize)]
+        struct Legacy { weather: u32, hour: u8, minute: u8, second: u8, ms_per_minute: u32, ambient: bool }
+        let old = r#"{"hour":9,"minute":1,"second":2,"ms_per_minute":0,"weather":2,"ambient":false}"#;
+        let mut w: World = serde_json::from_str(old).unwrap();
+        assert!(w.weather_segment.is_none());
+        w.weather_segment = Some(WeatherSegment { epoch:3, revision:1, from:1, to:2,
+            start_ms:500, duration_ms:1000, sample_ms:250 });
+        let v = serde_json::to_value(w).unwrap();
+        assert_eq!(serde_json::from_value::<World>(v.clone()).unwrap(), w);
+        let l: Legacy = serde_json::from_value(v).unwrap();
+        assert_eq!((l.weather,l.hour,l.minute,l.second,l.ms_per_minute,l.ambient),(2,9,1,2,0,false));
+        assert_eq!(w.weather_segment.unwrap().fraction(),0.0);
+        let mid = w.advanced(std::time::Duration::from_millis(750));
+        assert_eq!(mid.hour,9);
+        assert_eq!(mid.weather_segment.unwrap().fraction(),0.5);
+        assert_eq!(mid.advanced(std::time::Duration::from_secs(8)).weather_segment.unwrap().fraction(),1.0);
     }
 }

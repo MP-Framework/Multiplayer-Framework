@@ -13,6 +13,10 @@ use std::ffi::c_void;
 use larp_mod_api::Mod;
 use crate::native_guards as guards;
 
+#[path = "drawable_health.rs"]
+mod drawable_health;
+pub(super) fn drawable_sample() -> Result<String, String> { drawable_health::sample() }
+
 /// The title's image: the same name for every copy of this build.
 const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
 /// `mov rax,[rdi+10h]; mov r12,0FFFFFFFF00000000h; cmp byte [rax+28h],0; js`

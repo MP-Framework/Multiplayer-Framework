@@ -165,6 +165,8 @@ pub fn watch_native_faults() {
             let Some(logs) = crate::crash::logs() else { return };
             // This run's log: the newest one already there when the mod loaded.
             let Some(log) = newest_run(&logs, started) else { return };
+            let mut last_health = None;
+            let mut last_why = None;
             let mut at = 0u64;
             let mut rest = String::new();
             loop {
@@ -172,6 +174,19 @@ pub fn watch_native_faults() {
                     return;
                 }
                 if crate::crash::enabled() {
+                    // Catch-up reads can loop immediately; sample independently of log volume.
+                    if last_health.is_none_or(|t: std::time::Instant| t.elapsed().as_secs() >= 15) {
+                        last_health = Some(std::time::Instant::now());
+                        match crate::crashfix::drawable_sample() {
+                            Ok(line) => crate::stats::event(line),
+                            // Once a reason: it is the same every 15 s.
+                            Err(why) if last_why.as_ref() != Some(&why) => {
+                                crate::stats::event(format!("ev=drawable_unknown {why}"));
+                                last_why = Some(why);
+                            }
+                            Err(_) => {}
+                        }
+                    }
                     use std::io::{Read, Seek, SeekFrom};
                     if let Ok(mut f) = std::fs::File::open(&log)
                         && f.seek(SeekFrom::Start(at)).is_ok()

@@ -224,7 +224,7 @@ fn main(m: Mod) {
         timed(&ticker, "browse", || browse::tick(&ticker));
         timed(&ticker, "menu", || menu::tick(&ticker));
         console::focus(&ticker);
-        timed(&ticker, "update", || update::tick(&ticker, net::view().is_some_and(|v| v.id.is_some())));
+        timed(&ticker, "update", || update::tick(&ticker, net::joined()));
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F8).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));

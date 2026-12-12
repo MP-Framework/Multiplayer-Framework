@@ -312,6 +312,8 @@ fn main() {
                     Err(e) => return stop(format!("--weather: {e}")),
                 },
             }
+            let initial_weather = world.weather;
+            weather::change(&mut world, initial_weather, true);
             let to = match listing_of(&args) {
                 Ok(l) => l,
                 Err(e) => return stop(e),
@@ -474,12 +476,15 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
         "weather" if rest.is_empty() => weather::report(),
         "weather" if rest == "cycle" => {
             let h = joaat(weather::start());
-            format!("{}; {}", show(&server.set_world(|w| w.weather = h)), weather::report())
+            let w = server.set_world(|w| { weather::request(w, h, false); });
+            format!("{}; {}", show(&w), weather::report())
         }
-        "weather" => match weather_hash(rest) {
+        "weather" => match weather_hash(rest.strip_prefix("instant ").unwrap_or(rest)) {
             Ok(h) => {
                 weather::stop();
-                show(&server.set_world(|w| w.weather = h))
+                let mut queued = false;
+                let w = server.set_world(|w| queued = weather::request(w, h, rest.starts_with("instant ")));
+                if queued { format!("{}; {h:08x} queued after current blend", show(&w)) } else { show(&w) }
             }
             Err(e) => e,
         },
@@ -505,7 +510,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "who [home|friends|everyone] | invite | world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
+        "help" => "who [home|friends|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -686,8 +691,11 @@ fn serve(
                     beats.reset_immediately();
                 }
                 _ = weather_beat.tick() => {
+                    if let Some(to) = weather::pending(&server.world()) {
+                        server.set_world(|w| weather::change(w, to, false));
+                    }
                     if let Some(name) = weather::due() {
-                        let w = server.set_world(|w| w.weather = joaat(name));
+                        let w = server.set_world(|w| { weather::request(w, joaat(name), false); });
                         println!("{} weather now {name}: {}", stamp(), show(&w));
                     }
                 }

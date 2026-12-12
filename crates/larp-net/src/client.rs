@@ -123,6 +123,11 @@ pub struct View {
     pub look_received: HashMap<u32, Instant>,
     /// The server's world as last sent, and when it came ([`View::world_now`]).
     pub world: Option<(World, Instant)>,
+    /// One-way transit correction applied to the weather anchor.
+    pub weather_transit_ms: u64,
+    /// Server monotonic milliseconds minus elapsed local milliseconds since first sample.
+    pub weather_clock_offset_ms: i64,
+    pub weather_origin: Option<Instant>,
     /// The shared objects, by id.
     pub objects: BTreeMap<u32, NetObject>,
     /// Each object's latest state from its owner, and when it came.
@@ -139,6 +144,64 @@ pub struct View {
 }
 
 impl View {
+    // Unreliable frames may straddle a reliable leave, join or zone change.
+    fn clear_peer_samples(&mut self, id: u32) {
+        self.states.remove(&id);
+        self.history.remove(&id);
+        self.poses.remove(&id);
+        self.looks.remove(&id);
+        self.look_variants.remove(&id);
+        self.look_received.remove(&id);
+        self.player_rtt.remove(&id);
+        self.voice.retain(|frame| frame.0 != id);
+    }
+
+    fn heard_voice(&mut self, id: u32, seq: u32, frame: &[u8]) {
+        if !self.players.contains_key(&id) { return; }
+        self.voice.push_back((id, seq, frame.into(), Instant::now()));
+        while self.voice.len() > 512 { self.voice.pop_front(); }
+    }
+
+    fn heard_pose(&mut self, id: u32, seq: u32, bytes: &[u8]) {
+        if self.players.contains_key(&id) && self.poses.get(&id).is_none_or(|p| in_order(p.0, seq, p.2)) {
+            self.poses.insert(id, (seq, bytes.into(), Instant::now()));
+        }
+    }
+
+    fn heard_motion(&mut self, id: u32, state: PlayerState, object: bool) {
+        let (states, history) = if object {
+            if !self.objects.contains_key(&id) { return; }
+            (&mut self.object_states, &mut self.object_history)
+        } else {
+            if !self.players.contains_key(&id) { return; }
+            (&mut self.states, &mut self.history)
+        };
+        if states.get(&id).is_some_and(|(s, at)| !in_order(s.seq, state.seq, *at)) { return; }
+        let now = Instant::now();
+        states.insert(id, (state, now));
+        let h = history.entry(id).or_default();
+        h.push_back((state, now));
+        while h.len() > HISTORY { h.pop_front(); }
+    }
+
+    /// Limit step corrections on delayed snapshots, never across epochs.
+    fn record_world(&mut self, mut w: World, now: Instant) {
+        self.weather_transit_ms = self.server_rtt.map_or(0, |r| (r.as_millis() / 2).min(1000) as u64);
+        if let Some(t) = &mut w.weather_segment {
+            let observed = t.sample_ms.saturating_add(self.weather_transit_ms);
+            t.sample_ms = if let Some((old, at)) = self.world.and_then(|(w, at)| w.weather_segment.map(|s| (s, at))) {
+                if old.epoch == t.epoch {
+                    let predicted = old.sample_ms.saturating_add(now.saturating_duration_since(at).as_millis() as u64);
+                    observed.clamp(predicted.saturating_sub(25), predicted.saturating_add(25))
+                } else { observed }
+            } else { observed };
+            let local = now.saturating_duration_since(*self.weather_origin.get_or_insert(now)).as_millis();
+            self.weather_clock_offset_ms = (i128::from(t.sample_ms) - local as i128)
+                .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+        }
+        self.world = Some((w, now));
+    }
+
     /// The server's world now: as last sent, its clock run on since.
     pub fn world_now(&self) -> Option<World> {
         self.world.map(|(w, at)| w.advanced(at.elapsed()))
@@ -572,7 +635,7 @@ async fn run(
     let (id, players) = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources,street_session }) => {
             let mut v = lock(&view);
-            v.world = Some((world, Instant::now()));
+            v.record_world(world, Instant::now());
             v.street_session=street_session.filter(|_|street);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
@@ -668,11 +731,7 @@ async fn run(
                         // timed out keeps their id with no `Left`, and counts
                         // from zero again: what we kept would refuse it all.
                         let mut v = lock(&view);
-                        v.states.remove(&player.id);
-                        v.history.remove(&player.id);
-                        v.looks.remove(&player.id);
-                        v.look_variants.remove(&player.id);
-                        v.look_received.remove(&player.id);
+                        v.clear_peer_samples(player.id);
                         v.players.insert(player.id, player.clone());
                     }
                     let _ = events.send(Event::Joined(player));
@@ -680,12 +739,7 @@ async fn run(
                 Some(ServerMsg::Left { id }) => {
                     let mut v = lock(&view);
                     v.players.remove(&id);
-                    v.states.remove(&id);
-                    v.history.remove(&id);
-                    v.looks.remove(&id);
-                    v.look_variants.remove(&id);
-                    v.look_received.remove(&id);
-                    v.player_rtt.remove(&id);
+                    v.clear_peer_samples(id);
                     drop(v);
                     let _ = events.send(Event::Left(id));
                 }
@@ -706,7 +760,7 @@ async fn run(
                 Some(ServerMsg::Stopped { name }) => { let _ = events.send(Event::Stopped(name)); }
                 Some(ServerMsg::Bundle { bundle }) => { let _ = events.send(Event::Bundle(bundle)); }
                 Some(ServerMsg::World { world }) => {
-                    lock(&view).world = Some((world, Instant::now()));
+                    lock(&view).record_world(world, Instant::now());
                     let _ = events.send(Event::World(world));
                 }
                 Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
@@ -755,21 +809,12 @@ async fn run(
             d = conn.read_datagram() => match d {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((from, seq, frame)) = crate::proto::decode_voice(&bytes) {
-                        let mut v = lock(&view);
-                        v.voice.push_back((from, seq, frame.into(), Instant::now()));
-                        // Nobody taking them: the oldest go.
-                        while v.voice.len() > 512 {
-                            v.voice.pop_front();
-                        }
+                        lock(&view).heard_voice(from, seq, frame);
                     }
                 }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((from, seq, pose)) = crate::proto::decode_pose(&bytes) {
-                        let mut v = lock(&view);
-                        let newer = v.poses.get(&from).is_none_or(|p| in_order(p.0, seq, p.2));
-                        if newer {
-                            v.poses.insert(from, (seq, pose.into(), Instant::now()));
-                        }
+                        lock(&view).heard_pose(from, seq, pose);
                     }
                 }
                 Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
@@ -784,32 +829,8 @@ async fn run(
                     }
                 }
                 Ok(bytes) => match Datagram::decode(&bytes) {
-                    Some(Datagram::State { from, state }) => {
-                        let mut v = lock(&view);
-                        let newer = v.states.get(&from).is_none_or(|(s, at)| in_order(s.seq, state.seq, *at));
-                        if newer {
-                            let now = Instant::now();
-                            v.states.insert(from, (state, now));
-                            let h = v.history.entry(from).or_default();
-                            h.push_back((state, now));
-                            while h.len() > HISTORY {
-                                h.pop_front();
-                            }
-                        }
-                    }
-                    Some(Datagram::Object { id, state }) => {
-                        let mut v = lock(&view);
-                        let newer = v.object_states.get(&id).is_none_or(|(s, at)| in_order(s.seq, state.seq, *at));
-                        if newer {
-                            let now = Instant::now();
-                            v.object_states.insert(id, (state, now));
-                            let h = v.object_history.entry(id).or_default();
-                            h.push_back((state, now));
-                            while h.len() > HISTORY {
-                                h.pop_front();
-                            }
-                        }
-                    }
+                    Some(Datagram::State { from, state }) => lock(&view).heard_motion(from, state, false),
+                    Some(Datagram::Object { id, state }) => lock(&view).heard_motion(id, state, true),
                     Some(Datagram::Echo { sent_micros, .. }) => {
                         let now = start.elapsed().as_micros() as u64;
                         lock(&view).server_rtt = Some(Duration::from_micros(now.saturating_sub(sent_micros)));
@@ -856,6 +877,44 @@ mod order_tests {
     use super::*;
 
     #[test]
+    fn membership_bounds_samples_and_a_rejoin_resets_pose_order() {
+        let mut v = View::default();
+        let id = 7;
+        let high = PlayerState { seq: 90, ..Default::default() };
+        v.heard_pose(id, 80, &[1]);
+        v.heard_motion(id, high, false);
+        v.heard_motion(id, high, true);
+        assert!(v.poses.is_empty() && v.history.is_empty() && v.object_history.is_empty());
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new() });
+        v.heard_motion(id, high, false);
+        v.heard_pose(id, 80, &[1]);
+        assert_eq!(v.history[&id].len(), 1);
+        assert_eq!(v.poses[&id].0, 80);
+        v.clear_peer_samples(id);
+        assert!(!v.poses.contains_key(&id) && !v.states.contains_key(&id) && !v.history.contains_key(&id));
+        v.heard_pose(id, 1, &[2]);
+        assert_eq!(v.poses[&id].0, 1);
+        v.players.remove(&id);
+        v.clear_peer_samples(id);
+        v.heard_motion(id, high, false);
+        v.heard_pose(id, 81, &[1]);
+        v.heard_voice(id, 1, &[1]);
+        assert!(v.voice.is_empty());
+        assert!(v.states.is_empty() && v.poses.is_empty());
+
+        let object = NetObject { id, owner: 2, kind: ObjectKind::Vehicle, model: 3, pos: [0.; 3], heading: 0.,
+            tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None };
+        v.objects.insert(id, object);
+        v.heard_motion(id, high, true);
+        assert_eq!(v.object_history[&id].len(), 1);
+        v.objects.remove(&id);
+        v.object_states.remove(&id);
+        v.object_history.remove(&id);
+        v.heard_motion(id, high, true);
+        assert!(v.object_states.is_empty() && v.object_history.is_empty());
+    }
+
+    #[test]
     fn numbers_round_the_wrap_and_a_restarted_sender() {
         let fresh = Instant::now();
         assert!(in_order(5, 6, fresh) && !in_order(6, 6, fresh) && !in_order(6, 5, fresh));
@@ -865,5 +924,30 @@ mod order_tests {
         // ...taken once it has been quiet for a second.
         let quiet = Instant::now() - Duration::from_millis(1100);
         assert!(in_order(1665, 1, quiet));
+    }
+}
+
+#[cfg(test)]
+mod weather_clock_tests {
+    use super::*;
+    #[test]
+    fn mid_transition_arrival_drift_and_new_epoch() {
+        let t = Instant::now();
+        let segment = crate::proto::WeatherSegment { epoch: 3, revision:1, from:1,to:2,
+            start_ms:50_000,duration_ms:30_000,sample_ms:64_800 };
+        let mut w = World { weather:2, weather_segment:Some(segment), ..World::default() };
+        let mut a = View { server_rtt:Some(Duration::from_millis(400)), ..View::default() };
+        a.record_world(w,t);
+        let mut b = View::default();
+        w.weather_segment.as_mut().unwrap().sample_ms=65_000;
+        b.record_world(w,t+Duration::from_secs(850));
+        for view in [&a,&b] { assert_eq!(view.world.unwrap().0.weather_segment.unwrap().fraction(),0.5); }
+        w.weather_segment.as_mut().unwrap().sample_ms=65_400;
+        a.record_world(w,t+Duration::from_secs(1));
+        assert_eq!(a.world.unwrap().0.weather_segment.unwrap().sample_ms,65_975);
+        w.weather_segment.as_mut().unwrap().epoch=4;
+        w.weather_segment.as_mut().unwrap().sample_ms=0;
+        a.record_world(w,t+Duration::from_secs(2));
+        assert_eq!(a.world.unwrap().0.weather_segment.unwrap().sample_ms,200);
     }
 }

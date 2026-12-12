@@ -207,6 +207,8 @@ impl Outbox {
 }
 
 struct Peer {
+    // A replacement inherits public membership until its own welcome is sent.
+    announced: bool,
     info: PlayerInfo,
     conn: quinn::Connection,
     tx: mpsc::UnboundedSender<ServerMsg>,
@@ -452,6 +454,7 @@ impl Hub {
     /// Moves player `id` to `zone`; false if they are not in.
     fn set_zone(&mut self, id: u32, zone: u32) -> bool {
         let Some(me) = self.peers.get(&id) else { return false };
+        if !me.announced { return false; }
         let modern=me.street_session.is_some();
         let (old, info, tx, look, receives_looks) = (me.zone, me.info.clone(), me.tx.clone(), me.look.clone(), me.receives_looks);
         if old == zone {
@@ -466,7 +469,7 @@ impl Hub {
         }
         for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == old) {
             let _ = p.tx.send(ServerMsg::Left { id });
-            let _ = tx.send(ServerMsg::Left { id: *other });
+            if p.announced { let _ = tx.send(ServerMsg::Left { id: *other }); }
         }
         for object in handed {
             self.tell_zone(old, id, &ServerMsg::Object { object });
@@ -485,7 +488,7 @@ impl Hub {
         }
         for (other, p) in self.peers.iter().filter(|(other, p)| **other != id && p.zone == zone) {
             let _ = p.tx.send(ServerMsg::Joined { player: info.clone() });
-            let _ = tx.send(ServerMsg::Joined { player: p.info.clone() });
+            if p.announced { let _ = tx.send(ServerMsg::Joined { player: p.info.clone() }); }
             // Receiving another outfit does not require publishing your own.
             if p.receives_looks && let Some((mine, variants)) = &look {
                 let _ = p.tx.send(ServerMsg::Look { from: id, items: mine.clone(), variants: variants.clone() });
@@ -697,7 +700,7 @@ impl Server {
 
     /// The players in now.
     pub fn players(&self) -> Vec<PlayerInfo> {
-        hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
+        hub(&self.hub).peers.values().filter(|p| p.announced).map(|p| p.info.clone()).collect()
     }
 
     /// Player `id`'s zone.
@@ -807,7 +810,7 @@ impl Handle {
     }
 
     pub fn players(&self) -> Vec<PlayerInfo> {
-        hub(&self.hub).peers.values().map(|p| p.info.clone()).collect()
+        hub(&self.hub).peers.values().filter(|p| p.announced).map(|p| p.info.clone()).collect()
     }
 
     /// Player `id` and where their last state put them.
@@ -1422,7 +1425,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         };
         let zone = h.zones.get(&key).copied().unwrap_or(0);
-        let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
+        let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.announced && p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
         // Queue a snapshot while admission and subsequent look changes are
         // serialized by the same lock. The writer drains it after Welcome.
         let receives_looks = outfits.unwrap_or(false);
@@ -1446,7 +1449,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
             }
         }
-        let stale = h.peers.insert(id, Peer { info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone()), said: None });
+        let announced = h.peers.get(&id).is_some_and(|p| p.announced);
+        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone()), said: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1464,9 +1468,17 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     }
     let me = PlayerInfo { id, name, key };
     log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
-    write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources,street_session }).await?;
+    if let Err(e) = write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources,street_session }).await {
+        depart(&shared, &me, conn.stable_id(), &log);
+        return Err(e);
+    }
     {
-        let h = hub(&shared);
+        let mut h = hub(&shared);
+        let Some(peer) = h.peers.get_mut(&id).filter(|p| p.conn.stable_id() == conn.stable_id()) else {
+            conn.close(0u32.into(), b"replaced");
+            return Ok(());
+        };
+        peer.announced = true;
         h.tell_zone(h.zone_of(id), id, &ServerMsg::Joined { player: me.clone() });
     }
     let scripts = || hub(&shared).scripts.clone();
@@ -1667,7 +1679,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     other => break format!("out of turn: {other:?}"),
                 },
                 Ok(None) => break "closed its stream".to_owned(),
-                Err(e) => break e.to_string(),
+                // Either reader may be the first to see the connection go: both say why the same way.
+                Err(e) => break match conn.close_reason() {
+                    Some(why) => lost(&why.to_string(), moved.map(|at| heard.saturating_duration_since(at))),
+                    None => e.to_string(),
+                },
             },
             datagram = conn.read_datagram() => { if datagram.is_ok() { heard = Instant::now(); } match datagram {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
@@ -1838,49 +1854,52 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    // Taken over by the same player's new connection: the id, its objects
-    // and the others' view of it carry on there.
-    let taken_over = hub(&shared).peers.get(&id).is_some_and(|p| p.conn.stable_id() != conn.stable_id());
-    if taken_over {
-        log(format!("#{id} {} old connection out: {ended}", me.name));
-        conn.close(0u32.into(), b"bye");
-        return Ok(());
-    }
-    // Gone: its objects go to whoever is nearest each, or away if no one is left.
-    let (zone, handed, removed) = {
-        let mut h = hub(&shared);
-        let zone = h.zone_of(id);
-        h.peers.remove(&id);
-        let (handed, removed) = h.give_up(id, zone);
-        (zone, handed, removed)
-    };
-    {
-        let h = hub(&shared);
-        h.tell_zone(zone, id, &ServerMsg::Left { id });
-        for o in handed {
-            log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner));
-            h.tell_zone(zone, 0, &ServerMsg::Object { object: o });
-        }
-        // Removed ones too: before, the others never heard of those.
-        for &object in &removed {
-            h.tell_zone(zone, 0, &ServerMsg::Removed { object });
-        }
-    }
-    // After the hand-overs: a script removing one now stays the last word.
-    if let Some(s) = scripts() {
-        s.left(&me);
-    }
-    for oid in removed {
-        log(format!("object {oid} removed (no one left)"));
-    }
-    log(format!("#{id} {} out: {ended}", me.name));
+    // Taken over by the same player's new connection: they are still in.
+    let old = if depart(&shared, &me, conn.stable_id(), &log) { "" } else { "old connection " };
+    log(format!("#{id} {} {old}out: {ended}", me.name));
     conn.close(0u32.into(), b"bye");
     Ok(())
+}
+
+// Check the connection and remove its slot in the same critical section.
+fn take_if_current<T>(peers: &mut BTreeMap<u32,T>, id: u32, current: impl FnOnce(&T) -> bool) -> Option<T> {
+    if peers.get(&id).is_some_and(current) { peers.remove(&id) } else { None }
+}
+
+/// Takes a player out, with what was theirs: false if `connection` is not
+/// theirs any more.
+fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> bool {
+    let id = me.id;
+    let (handed, removed, scripts) = {
+        let mut h = hub(shared);
+        let Some(peer) = take_if_current(&mut h.peers, id, |p| p.conn.stable_id() == connection) else { return false };
+        let zone = peer.zone;
+        let (handed, removed) = h.give_up(id, zone);
+        if peer.announced { h.tell_zone(zone, id, &ServerMsg::Left { id }); }
+        for o in &handed { h.tell_zone(zone, 0, &ServerMsg::Object { object: o.clone() }); }
+        for &object in &removed { h.tell_zone(zone, 0, &ServerMsg::Removed { object }); }
+        let scripts = if peer.announced { h.scripts.clone() } else { None };
+        (handed, removed, scripts)
+    };
+    // External callbacks and logs must not run with the hub locked.
+    if let Some(s) = scripts { s.left(me); }
+    for o in handed { log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner)); }
+    for oid in removed { log(format!("object {oid} removed (no one left)")); }
+    true
 }
 
 #[cfg(test)]
 mod object_window_tests {
     use super::*;
+
+    #[test]
+    fn departure_can_only_take_its_own_connection_once() {
+        let mut peers = BTreeMap::from([(8, 13usize)]);
+        assert_eq!(take_if_current(&mut peers, 8, |c| *c == 7), None);
+        assert_eq!(peers.get(&8), Some(&13));
+        assert_eq!(take_if_current(&mut peers, 8, |c| *c == 13), Some(13));
+        assert_eq!(take_if_current(&mut peers, 8, |_| true), None);
+    }
 
     #[test]
     fn outcomes_are_exclusive_and_interval_rotation_is_destructive() {

@@ -299,7 +299,16 @@ mod tests {
                 // A crash inside the allocator: nobody can take memory any more.
                 "heap" => { HeapLock(GetProcessHeap()); TerminateProcess(GetCurrentProcess(), 0xC000_0374); }
                 "left" => { left(); c.close(); TerminateProcess(GetCurrentProcess(), 0); }
-                // "killed" and "hung": the test ends us from outside.
+                // A busy parent may read ready late. Keep this simulated game moving
+                // until the external kill; only the hung case should stop its ticks.
+                "killed" => {
+                    let mut seq = 20u32;
+                    loop {
+                        c.send_state(larp_net::PlayerState { seq, ..Default::default() });
+                        seq = seq.wrapping_add(1);
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
                 _ => std::thread::sleep(Duration::from_secs(60)),
             }
         }
@@ -353,7 +362,8 @@ mod tests {
         let (_, _, took, next) = run("heap", 0, false);
         assert!(took < Duration::from_secs(2) && next.is_some_and(|n| n.contains("how=crash code=c0000374")));
         let (why, _, _, next) = run("killed", 0, true);
-        assert!(why == "timed out" && next.is_some_and(|n| n.contains("how=killed")));
+        assert_eq!(why, "timed out", "killed child: next={next:?}");
+        assert!(next.as_ref().is_some_and(|n| n.contains("how=killed")), "killed child: next={next:?}");
         let (why, _, _, _) = run("hung", 6, true);
         assert!(why.starts_with("timed out, its game had hung "), "{why}");
     }

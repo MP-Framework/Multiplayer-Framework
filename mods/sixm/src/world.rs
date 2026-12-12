@@ -905,10 +905,37 @@ pub fn set_weather(m: &Mod, hash: u32) {
     if hash == 0 {
         m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(false));
         m.call(n::CLEAR_OVERRIDE_WEATHER, &Args::new());
+        m.call(n::CLEAR_WEATHER_TYPE_PERSIST, &Args::new());
         return;
     }
     m.call(n::SET_WEATHER_TYPE, &Args::new().hash(hash).bool(true).bool(true).bool(true).float(0.0).bool(false).bool(false));
     m.call(n::_SET_WEATHER_TYPE_FROZEN, &Args::new().bool(true));
+}
+
+/// The getter returns canonical keys, not script selectors. Its three outputs
+/// are live until the synchronous native call returns (title+0x3EAF0F0).
+pub(crate) fn weather_pair(m: &Mod) -> Option<(u32, u32, f32)> {
+    let (mut a, mut b, mut f) = (0u32, 0u32, f32::NAN);
+    m.call(n::GET_CURR_WEATHER_STATE, &Args::new().ptr(&mut a).ptr(&mut b).ptr(&mut f))?;
+    (f.is_finite() && (0.0..=1.0).contains(&f) && a != 0 && b != 0).then_some((a,b,f))
+}
+
+pub(crate) fn set_weather_pair(m: &Mod, a: u32, b: u32, f: f32) -> bool {
+    // Selectors in, not runtime row indices; freeze keeps our sampled fraction.
+    m.call(n::SET_CURR_WEATHER_STATE, &Args::new().hash(a).hash(b).float(f).bool(true)).is_some()
+}
+
+pub(crate) fn weather_index(selector: u32) -> Option<usize> {
+    [0x614a1f91, 0x36a83d84, 0x30fdaf5c, 0xbb898d2d, 0xd61bde01, 0x995c7f44, 0x54a69840, 0xb677829f, 0x320d0951]
+        .iter().position(|&key| key == selector)
+}
+
+/// Resolve an endpoint through the working instant path once per connection.
+/// Do both in the same game tick, before presenting the requested mixture.
+pub(crate) fn weather_key(m: &Mod, selector: u32) -> Option<u32> {
+    set_weather(m, selector);
+    let (a,b,_) = weather_pair(m)?;
+    (a == b).then_some(a)
 }
 
 /// No ambient people or traffic this frame.

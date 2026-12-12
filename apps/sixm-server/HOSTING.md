@@ -185,7 +185,7 @@ everything.
 | `invite` | the line to send a friend |
 | `players` | who is in |
 | `admin`, `admin add <player>`, `admin remove <player>` | admins |
-| `time 18:30`, `weather rain`, `weather none`, `ambient on\|off`, `world` | the world |
+| `time 18:30`, `weather rain` (fades in over 30 s), `weather instant rain`, `weather none`, `ambient on\|off`, `world` | the world |
 | `objects`, `remove <id>` | the shared cars and objects |
 | `resources` | the resources and whether they run |
 | `start <name>`, `stop <name>`, `restart <name>`, `refresh` | run them; `restart` after editing one sends players the new version at once; `refresh` looks for new folders |
