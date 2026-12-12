@@ -439,14 +439,17 @@ impl State {
                 edit.request_focus();
             }
             let valid = (naming.valid)(self.name.trim());
+            let shown = larp_net::names::softened(self.name.trim());
             ui.add_space(4.0);
             ui.label(RichText::new(naming.hint).color(DIM));
             if let Some(note) = naming.note {
                 ui.colored_label(WARN, note);
-            } else if larp_net::names::offensive(self.name.trim()) {
+            } else if shown.is_none() {
                 ui.colored_label(RED, "That name is not allowed. Choose another.");
             } else if !self.name.is_empty() && !valid {
                 ui.colored_label(WARN, "That name can't be used yet.");
+            } else if let Some(shown) = shown.filter(|s| s != self.name.trim()) {
+                ui.colored_label(WARN, format!("Players will see {shown}"));
             }
             ui.add_space(14.0);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

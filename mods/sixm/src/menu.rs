@@ -60,12 +60,12 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'-'))
         && !s.windows(2).any(|w| w == b"  ")
         && !unset_name(name)
-        && !larp_net::names::offensive(name)
+        && larp_net::names::softened(name).is_some()
 }
 
 /// What to tell the player of a name that cannot be used.
 fn name_note(name: &str) -> &'static str {
-    if larp_net::names::offensive(name) {
+    if larp_net::names::softened(name).is_none() {
         "That name is not allowed. Choose another."
     } else {
         "Enter a valid name (not Player or Unnamed)."
