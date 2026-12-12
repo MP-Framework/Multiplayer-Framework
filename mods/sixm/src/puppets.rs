@@ -1444,7 +1444,13 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     let k = k as f32;
     let lerp = |x: f32, y: f32| x + (y - x) * k;
     let mut s = if k < 0.5 { *a } else { *b };
-    s.driver_inputs = crate::drive::blend(a.driver_inputs, b.driver_inputs, k);
+    // The driver's controls as newly as they came, not DELAY behind with the
+    // body: crate::drive eases them from packet to packet.
+    s.driver_inputs = if same_motion(b, &newest.0) {
+        newest.0.driver_inputs
+    } else {
+        crate::drive::blend(a.driver_inputs, b.driver_inputs, k)
+    };
     if a.vehicle == 0 && b.vehicle == 0 {
         let (pos, vel) = crate::walk::interpolate_on_foot(a.pos, a.velocity, b.pos, b.velocity, span as f32, k);
         s.pos = pos;
@@ -3767,7 +3773,8 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         if p.yields == 0 { m.log(&format!("puppet: vehicle {why}")); }
         p.yields += 1;
         p.ambient_burst = None;
-        crate::drive::release(m, veh, crate::drive::may_leave_parked(local_driver));
+        // Held still, but its wheels still turn as its driver turns them.
+        crate::drive::apply_held(m, veh, s, fresh_owner, local_driver);
         world::set_velocity(m, veh, Vector3::new(0.0, 0.0, 0.0));
         p.doing = why;
         return;

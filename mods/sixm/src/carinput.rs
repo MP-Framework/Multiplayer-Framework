@@ -31,6 +31,11 @@
 //!   a copy whose engine/driver state is managed by SixM's `steer_vehicle` loop
 //!   (confirmed live in GotTwoApples; verify wheels, steering wheel, revs,
 //!   brake/reverse lights, bike lean, and release behavior in SixM).
+//! - **Low confidence (check in game):** the `burnout` key (`0x6C30709D`,
+//!   named in `carinput/NOTES.md` §2, not used by GotTwoApples). The driver's
+//!   car reads it with the other four; a copy whose driver is doing a burnout
+//!   gets it written too, in the type its key definition has, so its driven
+//!   wheels spin on the spot instead of the brake holding them.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -146,6 +151,8 @@ pub const CI_KEY_STEERING: u32 = 0x74D5_E091;
 pub const CI_KEY_THROTTLE: u32 = 0xEA01_51DC;
 pub const CI_KEY_BRAKE: u32 = 0x0E83_633C;
 pub const CI_KEY_HANDBRAKE: u32 = 0x281E_61A5;
+/// `burnout` (`carinput/NOTES.md` §2): written only while the driver does one.
+pub const CI_KEY_BURNOUT: u32 = 0x6C30_709D;
 
 pub const ROAD_CI_KEYS: [u32; 4] = [
     CI_KEY_STEERING,
@@ -266,6 +273,12 @@ pub struct CarInputState {
     pub won_frames: u32,
     pub consecutive_misses: u32,
     pub unavailable_reads: u32,
+    /// The `burnout` key's definition was looked for.
+    pub burnout_probed: bool,
+    /// The `burnout` key's value type (0 float, 1 int), when the car has one.
+    pub burnout_ty: Option<u32>,
+    /// The `burnout` key read as switched off on this car (enabled once on use).
+    pub burnout_disabled: bool,
 }
 
 #[inline]
@@ -501,6 +514,75 @@ unsafe fn fetch_ci_float(base: usize, comp: usize, hash: u32) -> Option<f32> {
     (ty == 0 && v.is_finite()).then_some(v)
 }
 
+/// Whether a key reads as on (a float over one half, or a nonzero int), via
+/// `veh_ci_fetch`; `None` when it cannot be read.
+///
+/// # Safety
+/// As [`fetch_ci_float`].
+unsafe fn fetch_ci_on(base: usize, comp: usize, hash: u32) -> Option<bool> {
+    let f: extern "system" fn(usize, *mut CiValue, u64) -> usize =
+        unsafe { std::mem::transmute(base + VEH_CI_FETCH.0) };
+    let mut out = CiValue::float(0.0);
+    let ptr = f(comp, &mut out, ci_key64(hash));
+    let (bits, ty) = if ptr == (&raw const out) as usize {
+        (out.v.to_bits(), out.ty & 0xFF)
+    } else if pool::readable(ptr, 8) {
+        let bits = unsafe { *(ptr as *const u32) };
+        let ty = u32::from(unsafe { *((ptr + 4) as *const u8) });
+        (bits, ty)
+    } else {
+        return None;
+    };
+    ci_on(bits, ty)
+}
+
+/// A control value's on/off reading from its raw bits and type.
+pub(crate) fn ci_on(bits: u32, ty: u32) -> Option<bool> {
+    match ty {
+        0 => {
+            let v = f32::from_bits(bits);
+            v.is_finite().then_some(v > 0.5)
+        }
+        1 => Some(bits != 0),
+        _ => None,
+    }
+}
+
+/// The value that switches a key on, in its definition's type.
+pub(crate) fn ci_on_value(ty: u32) -> Option<CiValue> {
+    match ty {
+        0 => Some(CiValue::float(1.0)),
+        1 => Some(CiValue { v: f32::from_bits(1), ty: 1, _pad: [0; 2] }),
+        _ => None,
+    }
+}
+
+/// The value type (0 float, 1 int) of `hash`'s definition on `comp`, if it has one.
+///
+/// # Safety
+/// As [`probe_key_def`].
+unsafe fn probe_key_type(base: usize, comp: usize, hash: u32) -> Option<u32> {
+    let def_fn: extern "system" fn(usize, u64) -> usize =
+        unsafe { std::mem::transmute(base + VEH_CI_DEF_OF.0) };
+    let def = def_fn(comp, ci_key64(hash));
+    if !pool::readable(def, 0x18) {
+        return None;
+    }
+    let ty = unsafe { *(def as *const u32) };
+    (ty <= 1).then_some(ty)
+}
+
+/// Writes `hash` on (in type `ty`) with `CI_FORCED` for this frame.
+///
+/// # Safety
+/// As [`write_four`].
+unsafe fn write_on(base: usize, entity_id: u32, hash: u32, ty: u32) {
+    let Some(val) = ci_on_value(ty) else { return };
+    let f: extern "system" fn(u32, u64, *const CiValue, u32) =
+        unsafe { std::mem::transmute(base + VEH_CI_STORE.0) };
+    f(entity_id, ci_key64(hash), &val, CI_FORCED);
+}
+
 /// Probes one key's `(min, max)` range and live `enabled` byte from `comp`.
 ///
 /// # Safety
@@ -595,10 +677,38 @@ pub fn read_inputs(veh: Guid) -> Option<DriverInputs> {
                 throttle: throttle.clamp(-1.0, 1.0),
                 brake: brake.clamp(0.0, 1.0),
                 handbrake: (fn_hb(comp) & 1) != 0,
+                burnout: fetch_ci_on(base, comp, CI_KEY_BURNOUT) == Some(true),
             })
         }
     })
     .flatten()
+}
+
+/// Whether this frame writes the `burnout` key, and in what type: its
+/// definition is looked for once a copy; it is written only while the driver
+/// does a burnout (`want`), on a car that has the key, and switched on first
+/// if the car had it off. Left alone, it falls back to its default next frame.
+fn burnout_write(
+    st: &mut CarInputState,
+    want: bool,
+    probe: impl FnOnce() -> (Option<u32>, Option<u8>),
+    enable: impl FnOnce(),
+) -> Option<u32> {
+    if !st.burnout_probed {
+        st.burnout_probed = true;
+        let (ty, enabled) = probe();
+        st.burnout_ty = ty;
+        st.burnout_disabled = enabled == Some(0);
+    }
+    if !want {
+        return None;
+    }
+    let ty = st.burnout_ty?;
+    if st.burnout_disabled {
+        st.burnout_disabled = false;
+        enable();
+    }
+    Some(ty)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -747,9 +857,19 @@ pub fn apply(m: &Mod, veh: Guid, inputs: DriverInputs) -> bool {
                 // holds the native lock; no logging, allocation, or `m.call` occurs
                 // inside this closure.
                 unsafe {
+                    let lookup = resolve_road_comp(base, veh);
+                    let burnout = match &lookup {
+                        CompLookup::Ready(_, _, comp) => burnout_write(
+                            st,
+                            inputs.burnout,
+                            || (probe_key_type(base, *comp, CI_KEY_BURNOUT), probe_key_def(base, *comp, CI_KEY_BURNOUT).1),
+                            || enable_road_keys(base, veh, &[CI_KEY_BURNOUT]),
+                        ),
+                        _ => None,
+                    };
                     apply_step(
                         st,
-                        resolve_road_comp(base, veh),
+                        lookup,
                         vals,
                         |comp, hash| probe_key_def(base, comp, hash),
                         |comp| {
@@ -761,7 +881,12 @@ pub fn apply(m: &Mod, veh: Guid, inputs: DriverInputs) -> bool {
                             ])
                         },
                         |keys| enable_road_keys(base, veh, keys),
-                        |entity_id, v| write_four(base, entity_id, v),
+                        |entity_id, v| {
+                            write_four(base, entity_id, v);
+                            if let Some(ty) = burnout {
+                                write_on(base, entity_id, CI_KEY_BURNOUT, ty);
+                            }
+                        },
                     )
                 }
             })
@@ -1187,6 +1312,7 @@ mod tests {
             throttle: 2.5,
             brake: -0.5,
             handbrake: true,
+            burnout: false,
         });
         assert_eq!(vals, [0.0, 1.0, 0.0, 1.0]);
     }
@@ -1200,6 +1326,7 @@ mod tests {
             throttle: 0.4,
             brake: 0.0,
             handbrake: false,
+            burnout: false,
         };
 
         struct Harness {
@@ -1324,6 +1451,7 @@ mod tests {
             throttle: 0.2,
             brake: 0.0,
             handbrake: false,
+            burnout: false,
         };
         let mut writes = 0u32;
         let step = |got: Option<[f32; 4]>, writes: &mut u32| {
@@ -1508,7 +1636,7 @@ mod tests {
         assert!(apply_with(
             &store,
             veh,
-            DriverInputs { steer: 0.3, throttle: 0.5, brake: 0.0, handbrake: false },
+            DriverInputs { steer: 0.3, throttle: 0.5, brake: 0.0, handbrake: false, burnout: false },
             |st, vals| {
                 apply_step(
                     st,
@@ -1630,5 +1758,41 @@ mod tests {
             panic!("inactive vehicle must not write neutral inputs")
         }));
         assert!(!store.lock().unwrap().as_ref().unwrap().states.contains_key(&veh));
+    }
+
+    #[test]
+    fn burnout_key_is_probed_once_and_written_only_during_a_burnout() {
+        let mut st = CarInputState::default();
+        let (mut probes, mut enables) = (0, 0);
+        // No burnout: probed once, nothing written.
+        assert_eq!(burnout_write(&mut st, false, || { probes += 1; (Some(0), Some(0)) }, || enables += 1), None);
+        assert_eq!(burnout_write(&mut st, false, || { probes += 1; (Some(0), Some(0)) }, || enables += 1), None);
+        assert_eq!((probes, enables), (1, 0));
+        // A burnout: the key (float, switched off on this car) is enabled once, then written.
+        assert_eq!(burnout_write(&mut st, true, || panic!("probed again"), || enables += 1), Some(0));
+        assert_eq!(burnout_write(&mut st, true, || panic!("probed again"), || enables += 1), Some(0));
+        assert_eq!(enables, 1);
+        // A car without the key never writes it.
+        let mut none = CarInputState::default();
+        assert_eq!(burnout_write(&mut none, true, || (None, None), || panic!("nothing to enable")), None);
+        assert_eq!(burnout_write(&mut none, true, || panic!("probed again"), || panic!("nothing to enable")), None);
+        // An int-typed key is written as int 1.
+        let mut int = CarInputState::default();
+        assert_eq!(burnout_write(&mut int, true, || (Some(1), Some(1)), || panic!("already on")), Some(1));
+    }
+
+    #[test]
+    fn on_values_round_trip_in_both_key_types() {
+        for ty in [0, 1] {
+            let v = ci_on_value(ty).expect("known type");
+            assert_eq!(v.ty, ty);
+            assert_eq!(ci_on(v.v.to_bits(), v.ty), Some(true));
+        }
+        assert_eq!(ci_on(0.0f32.to_bits(), 0), Some(false));
+        assert_eq!(ci_on(0.4f32.to_bits(), 0), Some(false));
+        assert_eq!(ci_on(0, 1), Some(false));
+        assert_eq!(ci_on(f32::NAN.to_bits(), 0), None);
+        assert_eq!(ci_on(1, 7), None);
+        assert!(ci_on_value(2).is_none());
     }
 }

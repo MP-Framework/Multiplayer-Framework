@@ -1691,7 +1691,7 @@ mod tests {
         a.spawn_object(ObjectKind::Vehicle, 0x3d45_e1e6_9ec0_9232, [0.0, 0.0, 0.0], 0.0);
         let oid = *wait_for(&b, |v| !v.objects.is_empty()).objects.keys().next().unwrap();
 
-        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true };
+        let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true, burnout: false };
         a.send_state(PlayerState {
             seq: 1,
             pos: [1.0, 2.0, 3.0],
@@ -1709,7 +1709,7 @@ mod tests {
         assert_eq!(got.seat_parent, oid);
         assert_eq!(got.aim[1], 257.0);
 
-        let obj_inputs = DriverInputs { steer: 1.0, throttle: 0.0, brake: 1.0, handbrake: false };
+        let obj_inputs = DriverInputs { steer: 1.0, throttle: 0.0, brake: 1.0, handbrake: false, burnout: false };
         a.send_object_state(oid, PlayerState {
             seq: 1,
             pos: [1.0, 2.0, 3.0],
