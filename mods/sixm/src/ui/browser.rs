@@ -55,7 +55,13 @@ pub struct View<'a> {
     pub tab_buttons: &'a str,
     /// The pad this frame: up or down the list, join, back, read again, switch mode.
     pub pad: Pad,
+    /// The game is in story mode: no server can be joined, and the list is
+    /// not shown.
+    pub story: bool,
 }
+
+/// What the browser says in story mode, in place of the servers.
+pub const STORY_LOCKED: &str = "Story Mode Active - Type Story Off in console for Online";
 
 #[derive(Clone, Copy, Default)]
 pub struct Pad {
@@ -514,17 +520,19 @@ impl State {
                 ui.label(RichText::new(format!("Playing as {}", view.name)).color(DIM));
             });
         });
-        ui.horizontal(|ui| {
-            for (tab, title) in [
-                (Tab::Servers, "Servers"),
-                (Tab::Favourites, "Favourites"),
-                (Tab::History, "History"),
-                (Tab::Direct, "Direct connect"),
-            ] {
-                ui.selectable_value(&mut self.tab, tab, title);
-            }
+        ui.add_enabled_ui(!view.story, |ui| {
+            ui.horizontal(|ui| {
+                for (tab, title) in [
+                    (Tab::Servers, "Servers"),
+                    (Tab::Favourites, "Favourites"),
+                    (Tab::History, "History"),
+                    (Tab::Direct, "Direct connect"),
+                ] {
+                    ui.selectable_value(&mut self.tab, tab, title);
+                }
+            });
         });
-        if view.pad.tab != 0 {
+        if view.pad.tab != 0 && !view.story {
             const TABS: [Tab; 4] = [Tab::Servers, Tab::Favourites, Tab::History, Tab::Direct];
             let at = TABS.iter().position(|&t| t == self.tab).unwrap_or(0) as i32;
             self.tab = TABS[(at + view.pad.tab).rem_euclid(TABS.len() as i32) as usize];
@@ -534,6 +542,9 @@ impl State {
         let body = ui.available_height() - foot;
         ui.allocate_ui(egui::vec2(ui.available_width(), body), |ui| {
             ui.set_min_height(body);
+            if view.story {
+                return story_locked(ui, view);
+            }
             match self.tab {
                 Tab::Servers | Tab::Favourites => self.servers(ui, view, dir, actions),
                 Tab::History => self.history(ui, view, actions),
@@ -900,9 +911,111 @@ impl State {
     }
 }
 
+/// Story mode: the servers' place says why there are none, and how to go
+/// online.
+fn story_locked(ui: &mut egui::Ui, view: &View) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(ui.available_height() / 3.0);
+        ui.label(RichText::new(STORY_LOCKED).heading().color(PINK));
+        ui.add_space(8.0);
+        ui.label(RichText::new(format!("{}: console", view.console_key)).color(DIM));
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One frame of the browser with `view`: what was asked for, and every
+    /// piece of text drawn.
+    fn frame(state: &mut State, view: &View, dir: &Path) -> (Vec<Action>, Vec<String>) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let context = egui::Context::default();
+        let mut actions = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            actions.clear();
+            state.show(ui, view, dir, &mut actions);
+        });
+        output.textures_delta.clear();
+        let mut drawn = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut drawn);
+        }
+        (actions, drawn)
+    }
+
+    #[test]
+    fn story_mode_shows_why_no_server_can_be_joined() {
+        let dir = std::env::temp_dir().join(format!("sixm-browser-story-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let servers = [Listed {
+            listing: larp_net::list::Listing {
+                name: "Vice nights (free roam)".into(),
+                port: 30120,
+                max_players: 32,
+                version: 7,
+                ..Default::default()
+            },
+            key: "ab12".into(),
+            join: "127.0.0.1:30120".into(),
+            seen: 0,
+        }];
+        let view = |story| View {
+            servers: &servers,
+            reading: false,
+            error: None,
+            note: None,
+            confirm: None,
+            joining: None,
+            naming: None,
+            name: "andy",
+            version: 7,
+            now: 0,
+            menu_key: "F8",
+            console_key: "F9",
+            tab_buttons: "",
+            pad: Pad {
+                accept: true,
+                ..Pad::default()
+            },
+            story,
+        };
+        let mut state = State::load(&dir);
+        let (actions, drawn) = frame(&mut state, &view(true), &dir);
+        assert!(drawn.iter().any(|t| t == STORY_LOCKED), "{drawn:?}");
+        assert!(
+            !drawn.iter().any(|t| t.contains("Vice nights")),
+            "{drawn:?}"
+        );
+        assert!(
+            !actions.iter().any(|a| matches!(a, Action::Join(_))),
+            "joined in story mode"
+        );
+        // Out of story mode the same press joins it.
+        let (actions, drawn) = frame(&mut state, &view(false), &dir);
+        assert!(!drawn.iter().any(|t| t == STORY_LOCKED));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Join(k) if k == "ab12")),
+            "not joined out of story mode"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn times_past_read_as_a_player_would_say_them() {
