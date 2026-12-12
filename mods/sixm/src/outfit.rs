@@ -1,3 +1,4 @@
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), mp/src/sync/players/looks.rs and crates/gottwoapples-game/src/ped/looks.rs, by TideOPL, GPL-3.0-or-later.
 //! Players' clothes. Each game reads what its own player wears and sends the
 //! items' hashes; the others dress that player's puppet in them.
 //!
@@ -5,12 +6,14 @@
 //! native, so this works on the one build they were found in and does
 //! nothing on another.
 
+#[path = "outfit_queue.rs"]
+mod queue;
 #[path = "outfit_variants.rs"]
 mod variants;
 #[allow(unused_imports)]
 pub use variants::{active_variants, variant_context};
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
@@ -36,9 +39,19 @@ const FIRST_BYTES: [(usize, [u8; 8]); 4] = [
 ];
 
 /// The most items sent or put on.
-const MOST: usize = 32;
+const MOST: usize = queue::MAX_LOOKS_ITEMS;
+/// Most items one look puts on the wire. Older clients inspect at most 32 and
+/// take old clothes off only once the whole list is confirmed, so a longer list
+/// would leave them stuck on the old look. Until support for more is negotiated,
+/// a look over this limit is not sent (as on main) and the last one stands.
+const WIRE_ITEMS: usize = 32;
+/// Wire cap on `LookVariants::pairs` so older 32-cap servers and clients keep
+/// colour variants and `preset` intact instead of dropping the whole payload.
+const WIRE_VARIANT_PAIRS: usize = 32;
 /// A puppet is looked over this often, and items not on yet are tried again.
 const AGAIN: Duration = Duration::from_secs(3);
+/// The normal colour key, put on when no key is wanted.
+const BASE_VARIANT: u32 = 0x44e2_1c90;
 
 unsafe extern "system" {
     fn VirtualQuery(at: *const u8, info: *mut [usize; 6], size: usize) -> usize;
@@ -183,7 +196,7 @@ fn worn_slots(m: &Mod, ped: Guid) -> Option<Vec<(u32, u32)>> {
             if hash != 0 && !items.contains(&(slot, hash)) && wearing(m, ped, hash)? {
                 items.push((slot, hash));
                 // Partial wardrobes must not cause removal of omitted garments.
-                if items.len() > MOST { return None; }
+                if items.len() > WIRE_ITEMS { return None; }
             }
         }
     }
@@ -204,6 +217,113 @@ fn put_on(base: usize, object: usize, item: u32, keyed: Option<(u32,u32)>) -> bo
     // SAFETY: as the title's own mask code calls it, with buffers of ours.
     unsafe { call(base, PUT_ON, [out.as_mut_ptr() as u64, object as u64, 1, description.as_ptr() as u64, 0, list.as_ptr() as u64]) };
     true // queued; only a later wearing read proves it was applied
+}
+
+/// Paced MetaPed apply queue shared across all remote puppets.
+struct QueueState {
+    tick: u64,
+    queue: queue::MetaPedItemQueue,
+}
+
+static QUEUE: LazyLock<Mutex<QueueState>> = LazyLock::new(|| {
+    Mutex::new(QueueState { tick: 0, queue: queue::MetaPedItemQueue::default() })
+});
+
+fn enqueue_put_on(
+    ped: Guid,
+    model: u64,
+    item: u32,
+    keyed: Option<(u32, u32)>,
+) -> queue::EnqueueResult {
+    QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .queue
+        .enqueue(ped, model, item, keyed)
+}
+
+/// Whether a queued apply still belongs to the look `items`/`variants`: its
+/// item is still wanted, and a colour key it carries is the one now wanted
+/// (the base key when none is).
+fn still_wanted(item: u32, keyed: Option<(u32, u32)>, items: &[u32], variants: &[(u32, u32)]) -> bool {
+    items.iter().take(MOST).any(|&i| i == item)
+        && keyed.is_none_or(|(_, v)| v == wanted_variant(item, variants).unwrap_or(BASE_VARIANT))
+}
+
+/// On a look change, drops what is still queued for `ped` from the old look,
+/// so it cannot go on after the new look stopped tracking it. The ped's pacing
+/// is left as it is.
+fn reconcile_queue(q: &mut queue::MetaPedItemQueue, ped: Guid, items: &[u32], variants: &[(u32, u32)]) -> usize {
+    q.reconcile_ped(ped, |item, keyed| still_wanted(item, keyed, items, variants))
+}
+
+/// Whether `item` may still appear on `ped` from an earlier request.
+fn in_flight(ped: Guid, item: u32) -> bool {
+    let state = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    state.queue.in_flight(ped, item, state.tick)
+}
+
+fn take_rejected(ped: Guid) -> usize {
+    QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .queue
+        .take_rejected(ped)
+}
+
+/// Cancels any pending queued clothing items for `ped` (on retire or model swap).
+pub(crate) fn cancel_ped(ped: Guid) {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).queue.cancel_ped(ped);
+}
+
+/// Clears all pending queued clothing items (on disconnect or purge).
+pub(crate) fn clear_queue() {
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.queue.clear();
+}
+
+struct GameMetaPedOps<'a> {
+    m: &'a Mod,
+    base: usize,
+}
+
+impl queue::MetaPedOps for GameMetaPedOps<'_> {
+    fn is_local_player(&mut self, ped: Guid) -> bool {
+        game::player_ped(self.m) == Some(ped)
+    }
+
+    fn is_active_puppet(&mut self, ped: Guid, expected_model: u64) -> bool {
+        crate::puppets::is_active_ped_puppet(ped, expected_model)
+    }
+
+    fn is_ped_live(&mut self, ped: Guid) -> bool {
+        crate::world::existence(self.m, ped) == Some(true)
+    }
+
+    fn ped_model(&mut self, ped: Guid) -> Option<u64> {
+        crate::world::model_of(self.m, ped)
+    }
+
+    fn put_on(&mut self, ped: Guid, item: u32, keyed: Option<(u32, u32)>) -> bool {
+        let Some(object) = ped_object(self.base, ped) else { return false };
+        put_on(self.base, object, item, keyed)
+    }
+}
+
+/// Advances the paced clothing apply queue by at most one `PUT_ON` call this tick.
+pub(crate) fn step_queue(m: &Mod) {
+    let mut state = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    state.tick = state.tick.saturating_add(1);
+    if state.queue.is_empty() {
+        return;
+    }
+    let Some(base) = base() else {
+        state.queue.clear();
+        return;
+    };
+    let tick = state.tick;
+    let mut ops = GameMetaPedOps { m, base };
+    let _ = state.queue.step(tick, &mut ops);
 }
 
 /// What a puppet was last dressed in.
@@ -236,13 +356,19 @@ impl Dressed {
 pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32], variants: &[(u32,u32)]) {
     let now = Instant::now();
     if dressed.ped != Some(ped) {
+        if let Some(old) = dressed.ped {
+            cancel_ped(old);
+        }
         *dressed = Dressed { ped: Some(ped), ready: Some(now + Duration::from_secs(1)), ..Default::default() };
     }
     let same = dressed.items == items && dressed.variants == variants;
+    if !same {
+        reconcile_queue(&mut QUEUE.lock().unwrap_or_else(|e| e.into_inner()).queue, ped, items, variants);
+    }
     if !check_due(now, dressed.ready, same, dressed.checked) { return; }
     dressed.checked = Some(now);
     let Some(base) = base() else { return };
-    let Some(object) = ped_object(base, ped) else { return };
+    if ped_object(base, ped).is_none() { return; }
     if !same {
         dressed.variant_attempts.clear();
         dressed.tries = 0;
@@ -251,7 +377,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     let mut put = 0;
     let mut on = 0;
     let mut unknown = 0;
-    let mut rejected = 0;
+    let mut rejected = take_rejected(ped);
     let read_variants = !variants.is_empty() && crate::world::model_of(m,ped) == Some(model);
     let observed = if read_variants { active_variants(ped,items) } else { None };
     let mut variant_on = 0;
@@ -259,6 +385,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     for &item in items.iter().take(MOST) {
         let wanted = if read_variants { wanted_variant(item, variants) } else { None };
         let current = observed.as_ref().and_then(|pairs| wanted_variant(item,pairs));
+        let mut track_managed = true;
         match wearing(m, ped, item) {
             Some(true) => {
                 on += 1;
@@ -266,8 +393,25 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                     if current == Some(v) {
                         variant_on += 1;
                         dressed.variant_attempts.retain(|&(i,_)| i != item);
-                    } else if current.is_some() && reserve_variant_attempt(&mut dressed.variant_attempts, item) {
-                        if variant_context(ped,item,v).is_some_and(|ctx| put_on(base, object, item, Some((ctx,v)))) { variant_put += 1; } else { rejected += 1; }
+                    } else if current.is_some() && has_variant_attempt(&dressed.variant_attempts, item) {
+                        if let Some(ctx) = variant_context(ped, item, v) {
+                            match enqueue_put_on(ped, model, item, Some((ctx, v))) {
+                                queue::EnqueueResult::Queued => {
+                                    reserve_variant_attempt(&mut dressed.variant_attempts, item);
+                                    variant_put += 1;
+                                }
+                                queue::EnqueueResult::Duplicate
+                                | queue::EnqueueResult::PedLimitReached
+                                | queue::EnqueueResult::GlobalLimitReached => {}
+                                queue::EnqueueResult::Invalid => {
+                                    reserve_variant_attempt(&mut dressed.variant_attempts, item);
+                                    rejected += 1;
+                                }
+                            }
+                        } else {
+                            reserve_variant_attempt(&mut dressed.variant_attempts, item);
+                            rejected += 1;
+                        }
                     }
                 }
             }
@@ -275,15 +419,27 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                 // No portable colour key does not imply context zero. Resolve
                 // the normal base key in this replica's model context; do not
                 // advertise this fallback as an exact match to the owner.
-                const BASE_VARIANT: u32 = 0x44e2_1c90;
                 let keyed = wanted.and_then(|v| variant_context(ped,item,v).map(|ctx|(ctx,v)));
                 let context_default = (keyed.is_none() && crate::world::model_of(m,ped)==Some(model))
                     .then(|| variant_context(ped,item,BASE_VARIANT)).flatten().map(|ctx|(ctx,BASE_VARIANT));
-                if put_on(base, object, item, keyed.or(context_default)) { put += 1; if keyed.is_some() {variant_put += 1;} } else { rejected += 1; }
+                match enqueue_put_on(ped, model, item, keyed.or(context_default)) {
+                    queue::EnqueueResult::Queued => {
+                        put += 1;
+                        if keyed.is_some() { variant_put += 1; }
+                    }
+                    queue::EnqueueResult::Duplicate => {}
+                    queue::EnqueueResult::PedLimitReached | queue::EnqueueResult::GlobalLimitReached => {
+                        track_managed = false;
+                    }
+                    queue::EnqueueResult::Invalid => {
+                        rejected += 1;
+                        track_managed = false;
+                    }
+                }
             }
             None => { unknown += 1; continue; }
         }
-        if !dressed.managed.contains(&item) && dressed.managed.len() < MOST * 2 {
+        if track_managed && !dressed.managed.contains(&item) && dressed.managed.len() < MOST * 2 {
             dressed.managed.push(item);
         }
     }
@@ -306,19 +462,21 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                     m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
                     true // confirm on the next pass
                 }
-                Some(false) => false,
+                // Not on yet, but a request may still land: keep it tracked so
+                // a later pass takes it off.
+                Some(false) => in_flight(ped, old),
                 None => true,
             }
         });
     }
-    if !same || dressed.verified != on || (on != items.len() && dressed.tries < 6
+    if !same || dressed.verified != on || (rejected > 0 && dressed.tries < 6) || (on != items.len() && dressed.tries < 6
         && dressed.said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))) {
         dressed.tries += 1;
         dressed.said = Some(now);
         crate::stats::event(format!("ev=outfit_dressed want={} verified={on} requested={put} unknown={unknown} rejected={rejected}", items.len()));
         m.log(&format!("outfit: verified {on}/{} before apply; requested {put}, unreadable {unknown}, rejected {rejected}", items.len()));
     }
-    if !variants.is_empty() && (!same || dressed.variant_verified != variant_on || variant_put > 0) {
+    if !variants.is_empty() && (!same || dressed.variant_verified != variant_on || variant_put > 0 || (rejected > 0 && dressed.tries < 6)) {
         crate::stats::event(format!("ev=outfit_variants want={} verified={variant_on} requested={variant_put} readable={} rejected={rejected}", variants.len(), observed.is_some()));
     }
     dressed.variants.clear();
@@ -337,6 +495,10 @@ fn displaced(visible: &[(u32, u32)], wanted: &[u32]) -> Vec<u32> {
         let matching = visible.iter().filter(|(s,id)| *s == slot && wanted.contains(id)).count();
         (matching == 1).then_some(old)
     }).collect()
+}
+
+fn has_variant_attempt(budget: &[(u32, u8)], item: u32) -> bool {
+    budget.iter().find(|(id, _)| *id == item).is_none_or(|(_, used)| *used < 4)
 }
 
 /// Bound retries per garment and unchanged appearance snapshot; a confirmed
@@ -416,6 +578,7 @@ static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { las
 
 pub fn reset() {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, Capture::default());
+    clear_queue();
 }
 
 impl Capture {
@@ -462,7 +625,7 @@ fn merge_sources(inv:Option<Vec<u32>>, render:Option<&[u32]>, last:Option<&[u32]
         }
     }
     items.sort_unstable(); items.dedup();
-    if items.len()>MOST {return (None,Vec::new());}
+    if items.len()>WIRE_ITEMS {return (None,Vec::new());}
     (Some(items),off)
 }
 
@@ -478,6 +641,17 @@ fn confirmed_render(records: Vec<(u32,Option<u32>)>, mut wearing_now: impl FnMut
     Some((members,variants))
 }
 
+
+fn wire_look_variants(
+    model: u64,
+    mut pairs: Vec<(u32, u32)>,
+    preset: Option<u32>,
+) -> Option<larp_net::proto::LookVariants> {
+    pairs.sort_unstable();
+    pairs.truncate(WIRE_VARIANT_PAIRS);
+    (!pairs.is_empty() || preset.is_some())
+        .then_some(larp_net::proto::LookVariants { model, pairs, preset })
+}
 
 pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants>)> {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -508,8 +682,9 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     let (items,pairs)=sent.1.sampled(sample,variants).or_else(|| {
         (preset!=previous).then(|| (sent.1.last.clone().unwrap_or_default(),sent.1.keys.clone()))
     })?;
-    crate::stats::event(format!("ev=outfit_read items={} variants={} preset={:08x} model={model:x} build_ok=1", items.len(),pairs.len(),preset.unwrap_or(0)));
-    Some((items,(!pairs.is_empty() || preset.is_some()).then_some(larp_net::proto::LookVariants { model, pairs, preset })))
+    let wire = wire_look_variants(model, pairs, preset);
+    crate::stats::event(format!("ev=outfit_read items={} variants={} preset={:08x} model={model:x} build_ok=1", items.len(),wire.as_ref().map_or(0, |v| v.pairs.len()),preset.unwrap_or(0)));
+    Some((items, wire))
 }
 
 /// `mod sixm outfit [player id]` takes a read-only snapshot, not a restyle.
@@ -550,7 +725,7 @@ mod tests {
         assert_eq!(merge_sources(None,Some(&visible),Some(&[10]),&[],|_|None).0,Some(vec![7,8,10]));
         assert_eq!(merge_sources(Some(vec![8]),None,Some(&[10]),&[],|_|None).0,Some(vec![8,10]));
         assert_eq!(merge_sources(None,None,Some(&[10]),&[10],|_|Some(false)),(None,vec![]));
-        assert_eq!(merge_sources(Some((1..=32).collect()),Some(&[100]),None,&[],|_|None).0,None);
+        assert_eq!(merge_sources(Some((1..=WIRE_ITEMS as u32).collect()),Some(&[100]),None,&[],|_|None).0,None);
     }
     #[test]
     fn visible_equipment_survives_an_unknown_named_variant() {
@@ -642,5 +817,153 @@ mod tests {
         assert!(check_due(ready, Some(ready), false, None));
         assert!(!check_due(ready, Some(ready), true, Some(ready)));
         assert!(check_due(ready + AGAIN, Some(ready), true, Some(ready)));
+    }
+
+    /// A live puppet of `model` that takes every item, recording what went on.
+    struct Wears(u64, Vec<(Guid, u32, Option<(u32,u32)>)>);
+    impl queue::MetaPedOps for Wears {
+        fn is_local_player(&mut self, _: Guid) -> bool { false }
+        fn is_active_puppet(&mut self, _: Guid, model: u64) -> bool { model == self.0 }
+        fn is_ped_live(&mut self, _: Guid) -> bool { true }
+        fn ped_model(&mut self, _: Guid) -> Option<u64> { Some(self.0) }
+        fn put_on(&mut self, ped: Guid, item: u32, keyed: Option<(u32,u32)>) -> bool { self.1.push((ped, item, keyed)); true }
+    }
+    #[test]
+    fn queued_outfit_replaced_by_an_empty_one_never_goes_on_and_keeps_its_pacing() {
+        let model = 0x2_0000_0042u64;
+        let (ped, other) = (Guid { low: 1, high: 7 }, Guid { low: 1, high: 8 });
+        let mut q = queue::MetaPedItemQueue::default();
+        let mut ops = Wears(model, Vec::new());
+        for item in 1..=5 { assert_eq!(q.enqueue(ped, model, item, None), queue::EnqueueResult::Queued); }
+        assert_eq!(q.enqueue(other, model, 9, None), queue::EnqueueResult::Queued);
+        // Tick 1: item 1 goes on and the ped's cooldown runs to tick 5.
+        assert_eq!(q.step(1, &mut ops).map(|s| (s.ped, s.item)), Some((ped, 1)));
+        // The look is replaced by an empty one: the four still queued are dropped.
+        assert_eq!(reconcile_queue(&mut q, ped, &[], &[]), 4);
+        assert_eq!(q.pending_for_ped(ped), 0);
+        assert_eq!(q.pending_for_ped(other), 1);
+        // The committed item can still land, so it stays tracked until it is taken off.
+        assert!(q.in_flight(ped, 1, 2));
+        assert!(!q.in_flight(ped, 2, 2));
+        assert!(!q.in_flight(ped, 1, 1 + queue::LANDING_TICKS));
+        // Pacing is not reset: the next item waits out the cooldown from tick 1.
+        assert_eq!(q.enqueue(ped, model, 20, None), queue::EnqueueResult::Queued);
+        assert_eq!(q.step(2, &mut ops).map(|s| (s.ped, s.item)), Some((other, 9)));
+        assert_eq!(q.step(3, &mut ops), None);
+        assert_eq!(q.step(4, &mut ops), None);
+        assert_eq!(q.step(5, &mut ops).map(|s| (s.ped, s.item)), Some((ped, 20)));
+        assert_eq!(ops.1, vec![(ped, 1, None), (other, 9, None), (ped, 20, None)]);
+    }
+    #[test]
+    fn look_change_drops_queued_colour_keys_the_new_look_does_not_want() {
+        let model = 0x2_0000_0042u64;
+        let ped = Guid { low: 1, high: 9 };
+        let mut q = queue::MetaPedItemQueue::default();
+        for (item, keyed) in [(7, Some((3, 0x70))), (8, Some((3, BASE_VARIANT))), (9, None), (10, Some((3, 0xa0)))] {
+            assert_eq!(q.enqueue(ped, model, item, keyed), queue::EnqueueResult::Queued);
+        }
+        // 7 now wants another colour, 8 and 9 no key, 10 is gone.
+        let (items, variants) = ([7, 8, 9], [(7, 0x71)]);
+        assert_eq!(reconcile_queue(&mut q, ped, &items, &variants), 2);
+        assert_eq!(q.pending_for_ped(ped), 2);
+        assert!(!q.in_flight(ped, 7, 0) && !q.in_flight(ped, 10, 0));
+        assert_eq!(q.enqueue(ped, model, 7, Some((3, 0x71))), queue::EnqueueResult::Queued);
+        // The same look again drops nothing.
+        assert_eq!(reconcile_queue(&mut q, ped, &items, &variants), 0);
+        assert_eq!(q.pending_for_ped(ped), 3);
+    }
+
+    /// What an older client does with a look: it inspects at most 32 items and
+    /// takes the old clothes off only once every listed item is confirmed on.
+    fn legacy_takes_old_clothes_off(items: &[u32]) -> bool {
+        items.len() <= 32
+    }
+
+    #[test]
+    fn a_large_look_never_strands_a_legacy_client_on_the_old_one() {
+        let old: Vec<u32> = (100..110).collect();
+        // The wardrobe grows to 40 items: over the wire limit, nothing is sent
+        // and the old look stands for every client (main's behaviour).
+        let large: Vec<u32> = (1..=40).collect();
+        let (sent, _) = merge_sources(Some(large), None, Some(&old), &[], |_| Some(false));
+        assert_eq!(sent, None, "a look a legacy client could never confirm went out");
+        // A look within the limit replaces it. Its first send also lists the old
+        // items once, as evidence they came off (still within the limit); the
+        // next is the new look alone. Every list sent fits an older client.
+        let fits: Vec<u32> = (1..=20).collect();
+        let (first, off) = merge_sources(Some(fits.clone()), None, Some(&old), &[], |_| Some(false));
+        let first = first.expect("a look within the limit is sent");
+        assert_eq!(off, old);
+        assert!(first.len() <= WIRE_ITEMS && legacy_takes_old_clothes_off(&first));
+        let (second, _) = merge_sources(Some(fits.clone()), None, Some(&first), &old, |_| Some(false));
+        let second = second.expect("the new look alone");
+        assert_eq!(second, fits);
+        assert!(legacy_takes_old_clothes_off(&second));
+    }
+
+    #[test]
+    fn a_full_wire_look_reaches_a_thirty_two_cap_reader_with_preset_intact() {
+        let model = 0x2_0000_0042u64;
+        let items: Vec<u32> = (1..=WIRE_ITEMS as u32).collect();
+        let pairs: Vec<(u32, u32)> = (1..=WIRE_ITEMS as u32).map(|i| (i, 1000 + i)).collect();
+        let preset = Some(0x55aa_1234);
+
+        let mut capture = Capture::default();
+        assert!(capture.model_ready(model));
+        let (captured_items, captured_pairs) = capture
+            .sampled(Some(items.clone()), Some(pairs))
+            .expect("32-item outfit captured");
+        assert_eq!(captured_items.len(), WIRE_ITEMS);
+        assert_eq!(captured_pairs.len(), WIRE_ITEMS);
+
+        let wire = wire_look_variants(model, captured_pairs, preset).expect("wire variants");
+        assert_eq!(wire.pairs.len(), WIRE_VARIANT_PAIRS);
+        assert_eq!(wire.preset, preset);
+
+        // Relay through the unmodified 32-cap larp-net server and observer client.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = larp_net::server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 4,
+            ..Default::default()
+        };
+        let server = rt
+            .block_on(larp_net::server::start(options, |_| {}))
+            .unwrap();
+        let addr = server.addr.to_string();
+        let sender =
+            larp_net::Client::connect(&addr, "Sender", larp_net::Identity::generate().unwrap())
+                .unwrap();
+        let observer =
+            larp_net::Client::connect(&addr, "Observer", larp_net::Identity::generate().unwrap())
+                .unwrap();
+        let wait_until = Instant::now() + Duration::from_secs(10);
+        let sender_id = loop {
+            if let Some(id) = sender.view().id && observer.view().players.contains_key(&id) {
+                break id;
+            }
+            assert!(Instant::now() < wait_until, "clients did not join in time");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        sender.look_with_variants(captured_items.clone(), Some(wire.clone()));
+        let observed = loop {
+            let v = observer.view();
+            if v.looks.get(&sender_id) == Some(&captured_items)
+                && v.look_variants.get(&sender_id) == Some(&wire)
+            {
+                break v;
+            }
+            assert!(
+                Instant::now() < wait_until,
+                "32-cap observer did not receive the full look with its variants and preset"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(observed.looks[&sender_id].len(), WIRE_ITEMS);
+        assert_eq!(observed.look_variants[&sender_id].pairs.len(), 32);
+        assert_eq!(observed.look_variants[&sender_id].preset, preset);
+        sender.close();
+        observer.close();
+        drop(server);
     }
 }

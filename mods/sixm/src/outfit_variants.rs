@@ -147,7 +147,7 @@ pub(super) fn ordinary_records(ped:Guid,filter:Option<&[u32]>)->Option<Vec<(u32,
         // 0x4da2350 is identity; conservative cap for inline block pointers.
         // +168 to +2c4 is a hard upper limit, not evidence of a maximum.
         let n=read::<u32>(appearance.checked_add(0x160)?)? as usize;
-        if n > 32 { return None; }
+        if n > MOST { return None; }
         let mut result = Vec::new();
         for i in 0..n {
             let block=read::<usize>(appearance.checked_add(0x168+8*(i/3))?)?;

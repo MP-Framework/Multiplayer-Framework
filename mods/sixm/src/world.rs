@@ -71,7 +71,12 @@ pub fn load_model(m: &Mod, model: u64) -> bool {
 }
 
 pub fn model_valid(m: &Mod, model: u64) -> bool {
-    m.call(n::IS_MODEL_VALID, &Args::new().u64(model)).is_some_and(|r| r.bool())
+    model_validity(m, model) == Some(true)
+}
+
+/// `IS_MODEL_VALID`, or `None` when the call itself did not run.
+pub fn model_validity(m: &Mod, model: u64) -> Option<bool> {
+    m.call(n::IS_MODEL_VALID, &Args::new().u64(model)).map(|r| r.bool())
 }
 
 pub fn model_of(m: &Mod, entity: Guid) -> Option<u64> {
