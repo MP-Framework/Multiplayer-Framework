@@ -33,6 +33,9 @@ use crate::{Error, tls};
 #[path = "character_names.rs"]
 mod character_names;
 use character_names::Claims;
+#[path = "event_allowances.rs"]
+mod event_allowances;
+pub use event_allowances::{MOST_RESOURCES, REPORT_LIMIT};
 
 /// How a server runs.
 #[derive(Clone, Debug)]
@@ -45,7 +48,9 @@ pub struct ServerOptions {
     /// across restarts); `None`, a new one each start.
     pub cert: Option<std::path::PathBuf>,
     /// Events and commands a player may send at once, and how often one
-    /// more comes back ([`Limit`]); `None`, no limit (tests).
+    /// more comes back ([`Limit`]), for each resource on its own (commands
+    /// and chat together; the game's reports get [`REPORT_LIMIT`]); `None`,
+    /// no limit (tests).
     pub event_limit: Option<Limit>,
     /// Persistent character-name registry. None preserves legacy admission.
     pub character_names: Option<std::path::PathBuf>,
@@ -1222,13 +1227,11 @@ struct Allowance {
     limit: Option<Limit>,
     left: f32,
     at: Instant,
-    /// When the player was last told they are over it.
-    told: Option<Instant>,
 }
 
 impl Allowance {
     fn new(limit: Option<Limit>) -> Self {
-        Allowance { limit, left: limit.map_or(0.0, |l| l.burst), at: Instant::now(), told: None }
+        Allowance { limit, left: limit.map_or(0.0, |l| l.burst), at: Instant::now() }
     }
 
     /// Takes one message's worth, if there is one.
@@ -1244,15 +1247,6 @@ impl Allowance {
         } else {
             false
         }
-    }
-
-    /// Whether to tell the player again that they are over (once in 5 s).
-    fn tell(&mut self) -> bool {
-        let tell = self.told.is_none_or(|t| t.elapsed() > Duration::from_secs(5));
-        if tell {
-            self.told = Some(Instant::now());
-        }
-        tell
     }
 }
 
@@ -1548,7 +1542,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         }
     });
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
-    let mut allowance = Allowance::new(hub(&shared).event_limit);
+    let mut allowances = event_allowances::Allowances::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
     // Their big resources go one after another, each read when its turn comes.
     let big_turn = Arc::new(tokio::sync::Semaphore::new(1));
@@ -1573,9 +1567,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         if let Some(peer) = hub(&shared).peers.get_mut(&id) { peer.voice_wideband = true; }
                     }
                     m @ (ClientMsg::Event { .. } | ClientMsg::Command { .. }) => {
-                        if !allowance.take() {
-                            if allowance.tell() {
-                                log(format!("#{id} is sending too much: dropping"));
+                        let taken = match &m {
+                            ClientMsg::Event { name, .. } => allowances.event(name),
+                            _ => allowances.command().then_some(()).ok_or_else(|| "chat and commands".to_owned()),
+                        };
+                        if let Err(which) = taken {
+                            if allowances.tell() {
+                                log(format!("#{id} is sending too much ({which}): dropping"));
                                 send_to(&shared, id, ServerMsg::Notice { text: "you are sending too much: wait a moment".into() });
                             }
                         } else if let Some(s) = scripts() {

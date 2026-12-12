@@ -364,14 +364,17 @@ mod tests {
             vec!["joined alice".to_owned(), format!(r#"event {ia} chat:message ["hello"]"#), format!("command {ia} me waves")]
         );
 
-        // Past the limit (5 at once, one more each 10 s): dropped, told.
+        // Chat and commands past the limit (5 at once, one more each 10 s):
+        // dropped, told; another resource's events still go.
         for i in 0..10 {
-            a.emit("spam", vec![i.into()]);
+            a.emit("chat:message", vec![format!("spam {i}").into()]);
         }
+        a.emit("save:ped", vec![false.into()]);
         let e = events(&a, 300);
         assert!(e.iter().any(|e| matches!(e, Event::Notice(t) if t.contains("too much"))), "{e:?}");
         let spam = told.0.lock().unwrap().iter().filter(|l| l.contains("spam")).count();
         assert_eq!(spam, 3, "5 at once, 2 used before");
+        assert!(told.0.lock().unwrap().contains(&format!("event {ia} save:ped [false]")));
 
         // A big one comes whole too, and the rest is not held up by it.
         let mut files = std::collections::BTreeMap::new();
@@ -407,6 +410,101 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(told.0.lock().unwrap().last().map(String::as_str), Some("left alice"));
         drop(server);
+    }
+
+    /// The server's own limits, and what a game sends at the rates it sends
+    /// it (session 2026-12-12, 16 players): `save:ped` every 2 s, a
+    /// `sixm:stats` line or two a second and one a player every 10 s, now and
+    /// then a flight report of 450 `sixm:flight` lines at once, and chat.
+    /// Every one of them reaches the scripts; the flight report used to take
+    /// the whole allowance, and what came after it was dropped ("you are
+    /// sending too much"). A player who spams chat and commands is still
+    /// held back, and only there.
+    #[test]
+    fn a_games_real_mix_all_comes_and_spam_does_not() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 16, ..Default::default() };
+        assert!(options.event_limit.is_some(), "the server's own limits");
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let told = std::sync::Arc::new(Told::default());
+        server.set_scripts(told.clone());
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let spammer = Client::connect(&addr, "s", Identity::generate().unwrap()).unwrap();
+        let is = wait_for(&spammer, |v| v.id.is_some()).id.unwrap();
+        let notices = |c: &Client| c.events().iter().filter(|e| matches!(e, Event::Notice(t) if t.contains("too much"))).count();
+
+        let mut sent: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut emit = |name: &'static str, args: Vec<serde_json::Value>| {
+            a.emit(name, args);
+            *sent.entry(name).or_default() += 1;
+        };
+        emit("sixm:mode", vec![false.into()]);
+        emit("sixm:stats", vec!["ev=join build=184".into()]);
+        let start = Instant::now();
+        let mut tick = 0u32;
+        // 4.5 s at 30 frames a second.
+        while tick < 135 {
+            if tick % 60 == 0 {
+                emit("save:ped", vec!["8e4ebb60c3234838".into()]);
+            }
+            if tick % 30 == 0 {
+                emit("sixm:stats", vec!["ev=veh_trace car=52932 role=watch secs=21.2".into()]);
+                emit("sixm:stats", vec!["ev=outfit_variants want=31 verified=29".into()]);
+            }
+            if tick == 15 {
+                for peer in 0..15 {
+                    emit("sixm:stats", vec![format!("peer={peer} frames=600 got=200 lost=0").into()]);
+                }
+            }
+            if tick == 45 {
+                for n in 0..450 {
+                    emit("sixm:flight", vec!["6936f1b4".into(), "auto_seat_stuck".into(), n.to_string().into(), "490830 me pos=-2165.8,-1431.8,4.5".into()]);
+                }
+                // Right behind it, as when it happened.
+                emit("save:ped", vec!["8e4ebb60c3234838".into()]);
+                emit("sixm:scene", vec![true.into()]);
+                emit("chat:message", vec!["did that car just vanish".into()]);
+            }
+            if tick == 90 {
+                a.command("me waves");
+                emit("sixm:scene", vec![false.into()]);
+            }
+            tick += 1;
+            let next = start + Duration::from_millis(33 * u64::from(tick));
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+
+        // The spammer: chat and commands as fast as they go, then one event
+        // of the game's own.
+        for i in 0..300 {
+            spammer.emit("chat:message", vec![format!("spam {i}").into()]);
+            spammer.command("me spams");
+        }
+        spammer.emit("save:ped", vec![false.into()]);
+
+        let from = |who: u32, name: &str| {
+            let prefix = format!("event {who} {name} ");
+            told.0.lock().unwrap().iter().filter(|l| l.starts_with(&prefix)).count()
+        };
+        let want: usize = sent.values().sum::<usize>() + 1;
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until && sent.iter().map(|(n, _)| from(ia, n)).sum::<usize>() + told.0.lock().unwrap().iter().filter(|l| l.starts_with(&format!("command {ia} "))).count() < want {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for (name, count) in &sent {
+            assert_eq!(from(ia, name), *count, "every {name} came");
+        }
+        assert!(told.0.lock().unwrap().contains(&format!("command {ia} me waves")));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(notices(&a), 0, "the player with the real mix was never told off");
+
+        let typed = from(is, "chat:message") + told.0.lock().unwrap().iter().filter(|l| l.starts_with(&format!("command {is} "))).count();
+        assert!((60..120).contains(&typed), "{typed} of 600 typed lines went through");
+        assert_eq!(from(is, "save:ped"), 1, "the spammer's game still saves");
+        assert_eq!(notices(&spammer), 1, "told, once");
+        drop((a, spammer, server));
     }
 
     /// A player whose game crashed or reloaded sixm comes back with the same
