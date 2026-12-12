@@ -28,3 +28,5 @@
 .mode-guide strong,.mode-guide span{display:block}.mode-guide strong{color:var(--ink)}
 @media(max-width:720px){.welcome{grid-template-columns:1fr}.welcome .house{border-left:0;border-top:1px solid #ffb29b38}.welcome h2{font-size:clamp(2.8rem,9vw,4.4rem)}}
 @media(max-height:650px) and (min-width:721px){.welcome-form,.welcome .house{padding-block:18px}.welcome h2{font-size:clamp(2.8rem,6.3vh,4rem)}.setup-steps{margin-block:12px}}
+.welcome .house ul,.welcome .house dl{margin-bottom:13px}.welcome .house .community{margin:0;font-size:.85rem}.community strong{color:var(--ink)}
+.guide-grid dd small{color:var(--dim);opacity:.8;margin-left:.5em;white-space:nowrap}

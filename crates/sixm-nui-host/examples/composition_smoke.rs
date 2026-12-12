@@ -229,7 +229,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
           const guideFocused=document.activeElement.id==='guideBack';
           setupModel({name:'server update',note:null,target:null});
           const guideHeld=!document.getElementById('guide').hidden;
-          window.dispatchEvent(new MessageEvent('message',{data:{type:'sixm-directory-pad',control:'back'}}));
+          const pad=action=>window.dispatchEvent(new MessageEvent('message',{data:{type:'sixm-controller',action}}));
+          const page=document.getElementById('app'); pad('down');
+          const guideScrolls=page.scrollHeight<=page.clientHeight || page.scrollTop>0;
+          pad('back');
           const guideBack=document.getElementById('guide').hidden && !document.getElementById('welcome').hidden &&
             document.activeElement.id==='guideOpen' && n.value==='Player';
           chrome.webview.postMessage(JSON.stringify({welcomeChecks:{
@@ -237,7 +240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             directoryHidden:document.getElementById('directoryIntro').hidden && document.getElementById('directory').hidden,
             nameRejected:n.getAttribute('aria-invalid')==='true',
             help:document.getElementById('welcome').textContent.includes('/help'),
-            guideFocused,guideHeld,guideBack,
+            guideFocused,guideHeld,guideBack,guideScrolls,
             fits:document.getElementById('app').scrollWidth<=innerWidth+1
           }}));
         "#), &init)?;
@@ -251,6 +254,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "guideFocused",
             "guideHeld",
             "guideBack",
+            "guideScrolls",
         ] {
             assert_eq!(
                 checks["welcomeChecks"][key], true,

@@ -27,6 +27,8 @@ function guide(open) {
   if(open) shell.push('guide');
   else shell.back();
   render();
+  // The page scrolls, not the guide: start each screen at its top.
+  $('app').scrollTop=0;
 }
 function back() {
   if(shell.current()==='guide'){guide(false);return;}
@@ -199,7 +201,7 @@ window.SixMPad?.bind($('app'),{
     if(!ui.model||shell.current()==='rebinds')return true;if(control==='back')return false;
     if(control==='tertiary'){guide(shell.current()!=='guide');return true;}
     if(shell.current()==='guide'){
-      if(control==='up'||control==='down')$('guide').scrollBy(0,control==='down'?78:-78);
+      if(control==='up'||control==='down')$('app').scrollBy(0,control==='down'?78:-78);
       else if(control==='accept')guide(false);
       return true;
     }

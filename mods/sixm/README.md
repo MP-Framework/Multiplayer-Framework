@@ -40,6 +40,11 @@ connection is closed and leaves as usual.
 | F8 | \`disconnect\` | Leave your session. |
 | Chat (T) | \`/help\`, \`/me <action>\` | See the server's chat commands or describe an action. |
 | Chat (T) | \`/w <player> <message>\` | Whisper to another player on servers with the default chat resource. |
+| F3 | Spawn menu | Spawn a car or change character. \`/ped reset\` restores yours. |
+| N (hold) | Proximity voice | Talk to players nearby. \`/voicerange whisper\|normal\|shout\` sets how far. |
+| H | Passenger seat | Get into a car as a passenger. |
+| Backtick | Player list | See who's online. |
+| Chat (T) | \`/car\`, \`/dv\`, \`/blips\`, \`/bug <what happened>\` | Spawn or remove a car, toggle player markers, report a bug. |
 
 Starter rules: respect other players; no harassment, cheats, or deliberate disruption. Follow any additional rules from the server host. Chat commands depend on the server's resources.
 
