@@ -5,6 +5,9 @@ drive and fight together. Each server's game is made of **resources**,
 Luau scripts the server sends its players (chat is one), so anyone can host
 a server and make their own game modes.
 
+**Community:** join us on Fluxer at **https://fluxer.gg/z3CLmZFE** for help, bug reports,
+servers to play on and news of new builds.
+
 | | |
 |---|---|
 | `mods/sixm` | the mod, `sixm.dll`, loaded by larp |
