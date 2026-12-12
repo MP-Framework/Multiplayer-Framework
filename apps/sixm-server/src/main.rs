@@ -39,6 +39,9 @@
 //! `admin add <player>` / `admin remove <player>` / `admin` change and list
 //! them while the server runs.
 //!
+//! Who can join: `--who home|friends|everyone` ([`reach`]), asked at the first
+//! start; `who` and `invite` in the console.
+//!
 //! The server list: `--list <site>` puts the server on a sixm list (the
 //! website in `apps/sixm-list`) with `--name`, `--description` and `--tags
 //! a,b`, every 30 s, signed with the server's key (`--key`, default
@@ -59,6 +62,7 @@ use std::time::{Duration, Instant};
 
 mod config;
 mod links;
+mod reach;
 mod resources;
 mod weather;
 
@@ -72,6 +76,12 @@ struct Args {
     /// The settings file (each setting as the flag of the same name; a flag given wins).
     #[arg(long, default_value = "server.toml")]
     config: String,
+    /// Who can join: `home`, `friends` (your router lets them in; `invite` shows the address) or `everyone` (on the server list too).
+    #[arg(long, value_enum)]
+    who: Option<reach::Who>,
+    /// Don't ask the router to open the port.
+    #[arg(long)]
+    no_open_port: bool,
     /// Where to listen.
     #[arg(long, default_value = "0.0.0.0:30120")]
     bind: String,
@@ -123,6 +133,22 @@ struct Args {
     admin: Vec<String>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+impl Args {
+    /// `who` and `list` say the same thing: each follows from the other.
+    fn settle(&mut self) {
+        use reach::Who;
+        if self.list.is_some() && self.who.is_none() {
+            self.who = Some(Who::Everyone);
+        }
+        match self.who {
+            Some(Who::Everyone) => {
+                self.list.get_or_insert_with(|| larp_net::list::DEFAULT_LIST.to_owned());
+            }
+            _ => self.list = None,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -241,14 +267,23 @@ fn main() {
     };
     let config_path = std::path::PathBuf::from(&args.config);
     if args.command.is_none() {
+        // The first start, opened by hand: ask, and write the settings.
+        if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            println!("Welcome: this sets up your sixm server.");
+            let Some((who, name)) = reach::ask(&mut std::io::stdin().lock(), &mut std::io::stdout(), "my sixm server") else { return };
+            if let Err(e) = config::init(std::path::Path::new(".")).and_then(|_| config::save(&config_path, who, Some(&name))) {
+                return stop(e);
+            }
+        }
         match config::read(&config_path, given.value_source("config") == Some(clap::parser::ValueSource::CommandLine)) {
             Ok(Some(c)) => {
                 println!("{} settings from {}", stamp(), config_path.display());
                 config::apply(&mut args, &given, c);
             }
             Ok(None) => println!("{} no {} here: the defaults and flags (`sixm-server init` writes one)", stamp(), config_path.display()),
-            Err(e) => return eprintln!("{e}"),
+            Err(e) => return stop(e),
         }
+        args.settle();
     }
     match args.command {
         Some(Command::Init) => match config::init(std::path::Path::new(".")) {
@@ -263,7 +298,7 @@ fn main() {
         None => {
             let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, ..World::default() };
             if let Err(e) = set_time(&mut world, &args.time) {
-                return eprintln!("--time: {e}");
+                return stop(format!("--time: {e}"));
             }
             // One weather for everyone: the cycle unless one is named
             // (`none`: each game's own).
@@ -271,16 +306,15 @@ fn main() {
                 None | Some("cycle") => world.weather = joaat(weather::start()),
                 Some(w) => match weather_hash(w) {
                     Ok(h) => world.weather = h,
-                    Err(e) => return eprintln!("--weather: {e}"),
+                    Err(e) => return stop(format!("--weather: {e}")),
                 },
             }
-            let listed = match &args.list {
-                None => None,
-                Some(site) => match listing_of(&args) {
-                    Ok(l) => Some((site.clone(), l)),
-                    Err(e) => return eprintln!("{e}"),
-                },
+            let to = match listing_of(&args) {
+                Ok(l) => l,
+                Err(e) => return stop(e),
             };
+            let site = args.list.clone().unwrap_or_else(|| larp_net::list::DEFAULT_LIST.to_owned());
+            let who = (args.who, args.public.clone(), !args.no_open_port, config_path.clone());
             let cert = std::path::PathBuf::from(format!("{}.cert", args.key.trim_end_matches(".key")));
             let admins_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("admins.txt");
             let mut admins = config::read_admins(&admins_path);
@@ -291,7 +325,7 @@ fn main() {
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
-            serve(args.bind, args.max_players, world, listed, cert, (dir, admins), args.own_peds, character_names)
+            serve(args.bind, args.max_players, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -307,6 +341,16 @@ fn main() {
             let talk = Talk { line: chat, every: chat_every };
             bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
+    }
+}
+
+/// Says why the server can't run. Opened by a double-click, its window would
+/// close with the reason in it: Enter is waited for.
+fn stop(why: String) {
+    eprintln!("{why}");
+    if std::env::args_os().len() == 1 && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        eprintln!("\nPress Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
 
@@ -454,7 +498,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
+        "help" => "who [home|friends|everyone] | invite | world | time HH:MM | weather <name|hex|none> | ambient on|off | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -530,7 +574,8 @@ fn serve(
     bind: String,
     max_players: usize,
     world: World,
-    listed: Option<(String, ToList)>,
+    (site, mut to): (String, ToList),
+    (who, public, open_port, config_path): (Option<reach::Who>, Option<String>, bool, std::path::PathBuf),
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
@@ -540,32 +585,57 @@ fn serve(
     rt.block_on(async move {
         let bind = match larp_net::client::resolve(&bind) {
             Ok(b) => b,
-            Err(e) => return eprintln!("--bind: {e}"),
+            Err(e) => return stop(format!("--bind: {e}")),
         };
-        let server = match start(ServerOptions { bind, max_players, world, cert: Some(cert), character_names, ..ServerOptions::default() }, |line| println!("{} {line}", stamp())).await {
-            Ok(s) => s,
-            Err(e) => return eprintln!("could not start: {e}"),
+        // Another server on this PC may have the port: the next free one then
+        // (not with a tunnel, which leads to the port it was given).
+        let mut at = bind;
+        let server = loop {
+            let options = ServerOptions { bind: at, max_players, world, cert: Some(cert.clone()), character_names: character_names.clone(), ..ServerOptions::default() };
+            match start(options, |line| println!("{} {line}", stamp())).await {
+                Ok(s) => break s,
+                Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
+                Err(e) => return stop(format!("could not start: {e} (is UDP port {} in use?)", bind.port())),
+            }
         };
+        if server.addr.port() != bind.port() && bind.port() != 0 {
+            println!("{} UDP port {} is in use on this PC: using {} instead", stamp(), bind.port(), server.addr.port());
+        }
         server.set_own_peds(own_peds);
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} world: {}", stamp(), show(&server.world()));
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let port = server.addr.port();
+        if to.listing.port == 0 {
+            to.listing.port = port;
+        }
+        to.listing.fingerprint = server.fingerprint.clone();
+        let with_public = public.is_some();
+        let mut reach = reach::Reach::new(who, public, open_port, port);
+        if who.is_some() {
+            println!("{} {}", stamp(), reach.about());
+        }
+        let (opened, mut openings) = tokio::sync::mpsc::unbounded_channel::<reach::Opened>();
+        // Each entry: what it says, the list's last answer, whose players.
+        let mut entries: Vec<_> = split(to).into_iter().map(|(to, mode)| (std::sync::Arc::new(to), None::<String>, mode)).collect();
+        let entry = |to: &ToList, mode: Option<bool>| {
+            let mut listing = to.listing.clone();
+            listing.players = server
+                .players()
+                .into_iter()
+                .filter(|p| mode.is_none_or(|story| (server.zone(p.id) == Some(STORY_ZONE)) == story))
+                .map(|p| p.name)
+                .collect();
+            listing
+        };
+        // Games on this PC and in this home find it by asking around.
+        let near = larp_net::nearby::About::default();
+        if !larp_net::nearby::answer(server.addr.ip(), near.clone()).await {
+            println!("{} games in your home won't see it by themselves (too many servers on this PC)", stamp());
+        }
+        let mut near_beat = tokio::time::interval(Duration::from_secs(3));
         // On the list: a heartbeat now and every 30 s (a request of its own,
         // off the server's threads).
-        let listed: Vec<_> = listed.map_or_else(Vec::new, |(site, mut to)| {
-            if to.listing.port == 0 {
-                to.listing.port = server.addr.port();
-            }
-            to.listing.fingerprint = server.fingerprint.clone();
-            split(to)
-                .into_iter()
-                .map(|(to, mode)| {
-                    println!("{} listing as \"{}\" on {site} (key {})", stamp(), to.listing.name, &to.identity.public_hex()[..8]);
-                    (site.clone(), std::sync::Arc::new(to), None::<String>, mode)
-                })
-                .collect()
-        });
-        let mut listed = listed;
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
         let mut weather_beat = tokio::time::interval(Duration::from_secs(15));
         let mut console = true;
@@ -581,21 +651,35 @@ fn serve(
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
+                _ = closed() => break,
+                _ = near_beat.tick() => {
+                    let all: Vec<_> = entries.iter().map(|(to, _, mode)| (entry(to, *mode), to.identity.public_hex())).collect();
+                    near.set(&all, port);
+                    reach.known().iter().for_each(|a| near.known_as(a));
+                    if let Some(port) = reach.ask_now() {
+                        let opened = opened.clone();
+                        tokio::spawn(async move { let _ = opened.send(reach::open(port).await); });
+                    }
+                }
+                Some(r) = openings.recv() => {
+                    if let Some(said) = reach.answered(r) {
+                        println!("{} {said}", stamp());
+                    }
+                    near_beat.reset_immediately();
+                    beats.reset_immediately();
+                }
                 _ = weather_beat.tick() => {
                     if let Some(name) = weather::due() {
                         let w = server.set_world(|w| w.weather = joaat(name));
                         println!("{} weather now {name}: {}", stamp(), show(&w));
                     }
                 }
-                _ = beats.tick(), if !listed.is_empty() => {
-                    for (site, to, last, mode) in &mut listed {
-                        let mut listing = to.listing.clone();
-                        listing.players = server
-                            .players()
-                            .into_iter()
-                            .filter(|p| mode.is_none_or(|story| (server.zone(p.id) == Some(STORY_ZONE)) == story))
-                            .map(|p| p.name)
-                            .collect();
+                _ = beats.tick(), if reach.on_list() && !reach.waiting() => {
+                    for (to, last, mode) in &mut entries {
+                        let mut listing = entry(to, *mode);
+                        if !with_public && let Some(port) = reach.outside_port() {
+                            listing.port = port;
+                        }
                         let (s, t) = (site.clone(), to.clone());
                         let said = tokio::task::spawn_blocking(move || larp_net::list::heartbeat(&s, &t.identity, &listing))
                             .await
@@ -603,7 +687,13 @@ fn serve(
                             .and_then(|r| r.map_err(|e| e.to_string()));
                         // Said when it changes: listed, or why not.
                         let now = match said {
-                            Ok(body) => format!("listed: {}", body.trim()),
+                            Ok(body) => {
+                                // Where it is listed is kept, not shown.
+                                if let Some(at) = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v["join"].as_str().map(str::to_owned)) {
+                                    reach.listed(&at);
+                                }
+                                format!("listed: \"{}\" is on {site}", to.listing.name)
+                            }
                             Err(e) => format!("not listed: {e}"),
                         };
                         if last.as_deref() != Some(now.as_str()) {
@@ -613,6 +703,30 @@ fn serve(
                     }
                 }
                 line = lines.recv(), if console => match line {
+                    Some(line) if matches!(line.split_whitespace().next(), Some("who" | "invite")) => {
+                        let mut words = line.split_whitespace();
+                        let said = match (words.next(), words.next()) {
+                            (Some("invite"), _) => reach.invite(),
+                            (_, None) => format!("{}\nwho home | who friends | who everyone: changes it", reach.about()),
+                            (_, Some(w)) => match reach::Who::parse(w) {
+                                None => "who home | who friends | who everyone".into(),
+                                Some(w) => {
+                                    if reach.on_list() && w != reach::Who::Everyone {
+                                        leave_list(&site, &entries).await;
+                                    }
+                                    entries.iter_mut().for_each(|(_, last, _)| *last = None);
+                                    let said = reach.set(w);
+                                    near_beat.reset_immediately();
+                                    beats.reset_immediately();
+                                    match config::save(&config_path, w, None) {
+                                        Ok(()) => said,
+                                        Err(e) => format!("{said}\n(until it stops; not saved: {e})"),
+                                    }
+                                }
+                            },
+                        };
+                        println!("{} {said}", stamp());
+                    }
                     Some(line) => {
                         let said = admin(&server, &admins, &line).unwrap_or_else(|| resources.console(&line));
                         if !said.is_empty() {
@@ -625,13 +739,37 @@ fn serve(
             }
         }
         println!("{} stopping; {} players were in", stamp(), server.players().len());
-        for (site, to, ..) in listed {
-            let gone = tokio::task::spawn_blocking(move || larp_net::list::goodbye(&site, &to.identity)).await;
-            if let Ok(Err(e)) = gone {
-                println!("{} the list was not told: {e}", stamp());
-            }
+        // A closed window leaves a few seconds: both at once.
+        let on_list = reach.on_list();
+        let router = tokio::task::spawn_blocking(move || reach.close());
+        if on_list {
+            leave_list(&site, &entries).await;
         }
+        let _ = router.await;
     });
+}
+
+/// Each entry, what the list last said of it, and whose players it counts.
+type Entry = (std::sync::Arc<ToList>, Option<String>, Option<bool>);
+
+async fn leave_list(site: &str, entries: &[Entry]) {
+    for (to, ..) in entries {
+        let (site, to) = (site.to_owned(), to.clone());
+        let gone = tokio::task::spawn_blocking(move || larp_net::list::goodbye(&site, &to.identity)).await;
+        if let Ok(Err(e)) = gone {
+            println!("{} the list was not told: {e}", stamp());
+        }
+    }
+}
+
+/// The console window is being closed.
+async fn closed() {
+    #[cfg(windows)]
+    if let Ok(mut c) = tokio::signal::windows::ctrl_close() {
+        c.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 /// A bot's fighting: whom it hits, how often it dies, whether it has a car.

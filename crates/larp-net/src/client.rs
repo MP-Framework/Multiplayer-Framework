@@ -21,6 +21,8 @@ pub enum Event {
     Connected { id: u32, players: usize },
     Refused(String),
     Disconnected(String),
+    /// The server is on this PC or in this home: joined there directly.
+    Near,
     Joined(PlayerInfo),
     Left(u32),
     /// Player `from` pinged us (answered already).
@@ -70,6 +72,7 @@ impl std::fmt::Display for Event {
             Event::Bundle(b) => write!(f, "resource {} came ({} files, {} bytes)", b.name, b.files.len(), b.size()),
             Event::Script { name, args } => write!(f, "event {name} ({} args)", args.len()),
             Event::Notice(text) => write!(f, "server: {text}"),
+            Event::Near => write!(f, "this server is on your own network: joining it directly"),
             Event::World(w) => write!(f, "world {:02}:{:02}, weather {:08x}, ambient {}", w.hour, w.minute, w.weather, if w.ambient { "on" } else { "off" }),
             Event::Impact { from, impact } => write!(f, "#{from}: {:?} on {:?} for {}", impact.kind, impact.target, impact.damage),
             Event::Melee { from, target: Some(t) } => write!(f, "#{from} swings at #{t}"),
@@ -205,7 +208,10 @@ pub fn resolve(addr: &str) -> Result<SocketAddr, Error> {
     } else {
         format!("{addr}:{DEFAULT_PORT}")
     };
-    with_port.to_socket_addrs().map_err(|e| Error::Io(format!("{addr}: {e}")))?.next().ok_or_else(|| Error::Io(format!("{addr}: no address")))
+    let all: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|e| Error::Io(format!("{addr}: {e}")))?.collect();
+    // Servers listen on IPv4: a name with both (`localhost` is one) is taken
+    // at that one.
+    all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| Error::Io(format!("{addr}: no address")))
 }
 
 impl Client {
@@ -446,11 +452,30 @@ async fn run(
 ) -> Result<String, Error> {
     let bind: SocketAddr = if to.is_ipv6() { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
     let mut endpoint = quinn::Endpoint::client(bind).map_err(|e| Error::Io(e.to_string()))?;
+    let what = pin.clone().unwrap_or_else(|| to.to_string());
     endpoint.set_default_client_config(tls::client_config_pinned(pin)?);
-    let conn = tokio::time::timeout(Duration::from_secs(8), endpoint.connect(to, "sixm").map_err(|e| Error::Io(e.to_string()))?)
-        .await
-        .map_err(|_| Error::Io(format!("no answer from {to} in 8 s")))?
-        .map_err(|e| Error::Io(e.to_string()))?;
+    // Is it here? Routers rarely lead their own internet address back in, so a
+    // server in this home is joined at its address in it.
+    let near = if crate::nearby::is_private(to.ip()) {
+        None
+    } else {
+        tokio::task::spawn_blocking(move || crate::nearby::ask(&what)).await.ok().and_then(|f| f.first()?.join.parse::<SocketAddr>().ok())
+    };
+    let mut conn = None;
+    if let Some(near) = near
+        && let Ok(connecting) = endpoint.connect(near, "sixm")
+        && let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(3), connecting).await
+    {
+        let _ = events.send(Event::Near);
+        conn = Some(c);
+    }
+    let conn = match conn {
+        Some(c) => c,
+        None => tokio::time::timeout(Duration::from_secs(8), endpoint.connect(to, "sixm").map_err(|e| Error::Io(e.to_string()))?)
+            .await
+            .map_err(|_| Error::Io("the server didn't answer: it may be off, or its router isn't letting players in".into()))?
+            .map_err(|e| Error::Io(e.to_string()))?,
+    };
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, outfits, street:street.then_some(true) }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {

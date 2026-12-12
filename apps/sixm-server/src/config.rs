@@ -10,6 +10,7 @@ use clap::parser::ValueSource;
 use serde::Deserialize;
 
 use crate::Args;
+use crate::reach::Who;
 
 /// The template `init` writes.
 pub const TEMPLATE: &str = include_str!("../server.toml");
@@ -54,6 +55,8 @@ const ADMINS_HEADER: &str = "\
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    who: Option<Who>,
+    open_port: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
     time: Option<String>,
@@ -120,8 +123,18 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     {
         args.no_ambient = !a;
     }
+    if let Some(o) = c.open_port
+        && !flag("no_open_port")
+    {
+        args.no_open_port = !o;
+    }
     let l = c.list;
-    if l.enabled && !flag("list") {
+    // `who` says it all; `enabled` is how older files said "everyone".
+    if !flag("who") && !flag("list") {
+        args.who = c.who;
+    }
+    let listed = if flag("who") || c.who.is_some() { args.who == Some(Who::Everyone) } else { l.enabled };
+    if listed && !flag("list") {
         args.list = Some(l.site.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| larp_net::list::DEFAULT_LIST.to_owned()));
     }
     if let Some(v) = l.name
@@ -149,6 +162,37 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     {
         args.public = Some(v);
     }
+}
+
+/// `server.toml`'s text with `key` (at the top, or in `[list]`) set to the
+/// string `value`, the rest as it was.
+fn with_setting(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {}", toml::Value::String(value.to_owned()));
+    let is = |l: &str| l.trim_start().strip_prefix(key).is_some_and(|r| r.trim_start().starts_with('='));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if let Some(l) = lines.iter_mut().find(|l| is(l)) {
+        *l = line;
+    } else if key == "name" {
+        match lines.iter().position(|l| l.trim() == "[list]") {
+            Some(i) => lines.insert(i + 1, line),
+            None => lines.extend(["[list]".to_owned(), line]),
+        }
+    } else {
+        lines.insert(0, line);
+    }
+    lines.join("\n") + "\n"
+}
+
+/// Keeps who can join (and the name) in the settings file, if there is one.
+pub fn save(path: &Path, who: Who, name: Option<&str>) -> Result<(), String> {
+    let say = |e: String| format!("{}: {e}", path.display());
+    let mut text = with_setting(&std::fs::read_to_string(path).map_err(|e| say(e.to_string()))?, "who", who.name());
+    if let Some(n) = name {
+        text = with_setting(&text, "name", n);
+    }
+    // Never leave a file the next start would refuse.
+    toml::from_str::<Config>(&text).map_err(|e| say(e.to_string()))?;
+    std::fs::write(path, text).map_err(|e| say(e.to_string()))
 }
 
 /// The keys in an admins file (none if it is missing).
@@ -234,6 +278,44 @@ mod tests {
         assert_eq!((a.name.as_str(), a.tags.as_str()), ("x", "a,b"));
 
         assert!(toml::from_str::<Config>("bnid = \"x\"").is_err(), "a misspelt setting is an error, not ignored");
+    }
+
+    #[test]
+    fn who_can_join_is_settled_by_flag_then_file() {
+        let of = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.settle();
+            (a.who, a.list.is_some())
+        };
+        let me = ["sixm-server"];
+        assert_eq!(of(&me, "who = \"everyone\""), (Some(Who::Everyone), true));
+        assert_eq!(of(&me, "who = \"friends\"\n[list]\nenabled = true"), (Some(Who::Friends), false));
+        assert_eq!(of(&me, "[list]\nenabled = true"), (Some(Who::Everyone), true), "an older file");
+        assert_eq!(of(&me, ""), (None, false), "never said");
+        assert_eq!(of(&["sixm-server", "--who", "home"], "who = \"everyone\""), (Some(Who::Home), false));
+        assert_eq!(of(&["sixm-server", "--list"], "who = \"home\""), (Some(Who::Everyone), true));
+        assert_eq!(of(&["sixm-server", "--who", "everyone"], ""), (Some(Who::Everyone), true));
+        assert_eq!(of(&me, TEMPLATE), (Some(Who::Home), false));
+    }
+
+    #[test]
+    fn who_and_the_name_are_saved_in_place() {
+        let dir = std::env::temp_dir().join(format!("sixm-who-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("server.toml");
+        let odd = "Bob's \"best\" \\ server";
+        for before in [TEMPLATE, "bind = \"0.0.0.0:1\"\n", "[list]\nenabled = true\nname = \"old\"\n"] {
+            std::fs::write(&f, before).unwrap();
+            save(&f, Who::Friends, Some(odd)).unwrap();
+            save(&f, Who::Everyone, None).unwrap();
+            let c = read(&f, true).unwrap().unwrap();
+            assert_eq!((c.who, c.list.name.as_deref()), (Some(Who::Everyone), Some(odd)));
+        }
+        std::fs::write(&f, TEMPLATE).unwrap();
+        save(&f, Who::Home, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), TEMPLATE.replace("\r\n", "\n"), "nothing else moves");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -62,10 +62,35 @@ fn read(b: &mut Browse, site: &str) {
         let (tx, rx) = std::sync::mpsc::channel();
         let from = site.to_owned();
         std::thread::spawn(move || {
-            let _ = tx.send(list::fetch(&from).map_err(|e| e.to_string()));
+            let near = std::thread::spawn(|| larp_net::nearby::ask("*"));
+            let listed = list::fetch(&from).map_err(|e| e.to_string());
+            let _ = tx.send(with_near(listed, near.join().unwrap_or_default()));
         });
         b.answer = Some(rx);
     }
+}
+
+/// The tag of a server in this home (shown on its card).
+pub const NEAR_TAG: &str = "your network";
+
+/// The list, with the servers on this PC and in this home: those not on the
+/// list are added, joined where they are. With one of those found, a list that
+/// could not be read is no error.
+fn with_near(listed: Result<Vec<Listed>, String>, near: Vec<Listed>) -> Result<Vec<Listed>, String> {
+    let mut all = match listed {
+        Err(e) if near.is_empty() => return Err(e),
+        listed => listed.unwrap_or_default(),
+    };
+    for mut n in near {
+        match all.iter_mut().find(|s| s.key == n.key) {
+            Some(s) => s.listing.tags.insert(0, NEAR_TAG.into()),
+            None => {
+                n.listing.tags.insert(0, NEAR_TAG.into());
+                all.push(n);
+            }
+        }
+    }
+    Ok(all)
 }
 
 /// For the browser: reads the list again, quietly.
@@ -183,5 +208,20 @@ pub fn join(m: &Mod, args: &[&str]) -> Result<String, String> {
             net::connect_pinned(m, addr, Some(&fp))
         }
         _ => Err("join <n> | join <host:port> <fingerprint>".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn servers_at_home_join_the_list() {
+        let s = |key: &str, join: &str| Listed { key: key.into(), join: join.into(), listing: Default::default(), seen: 0 };
+        let all = with_near(Ok(vec![s("a", "1.2.3.4:1"), s("b", "1.2.3.5:1")]), vec![s("b", "127.0.0.1:1"), s("c", "127.0.0.1:2")]).unwrap();
+        // One on the list keeps its place; the join itself finds it at home.
+        assert_eq!(all.iter().map(|s| (s.key.as_str(), s.join.as_str(), s.listing.tags.len())).collect::<Vec<_>>(), [("a", "1.2.3.4:1", 0), ("b", "1.2.3.5:1", 1), ("c", "127.0.0.1:2", 1)]);
+        assert!(with_near(Err("down".into()), vec![]).is_err());
+        assert_eq!(with_near(Err("down".into()), vec![s("c", "x")]).unwrap().len(), 1);
     }
 }

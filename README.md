@@ -93,7 +93,9 @@ damage, shoves and cars ramming cars, loose objects, explosions and fires.
 
 ## Host a server
 
-Unzip `sixm-server-p<N>.zip`, look over `server.toml`, run `start.bat`.
+Unzip `sixm-server-p<N>.zip`, run `start.bat` and say who may join: home,
+friends or everyone. The server asks your router to let players in; where the
+router allows that, you need no tunnel and no router settings.
 [`apps/sixm-server/HOSTING.md`](apps/sixm-server/HOSTING.md) covers ports,
 tunnels, the server list and admins.
 

@@ -4,14 +4,20 @@
 #
 #   .\apps\sixm-server\package.ps1
 #
-# The zip holds sixm-server.exe, what `sixm-server init` writes (server.toml,
-# admins.txt, resources\ with the chat and its README), HOSTING.md and
-# start.bat. No key or certificate: each server makes its own at first start.
+# The zip holds sixm-server.exe, what `sixm-server init` writes (admins.txt,
+# resources\ with the chat and its README), HOSTING.md and start.bat. No
+# server.toml: the first start asks who may join, and writes it. No key or
+# certificate: each server makes its own then too.
+#
+# -Exe <path>: this program (a release's scrubbed one), and only the hosts' zip.
+
+param([string]$Exe)
 
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'target' }
-$exe = Join-Path $target 'release\sixm-server.exe'
+$serverOnly = [bool]$Exe
+$exe = if ($Exe) { [IO.Path]::GetFullPath($Exe) } else { Join-Path $target 'release\sixm-server.exe' }
 if (-not (Test-Path $exe)) { throw "no ${exe}: build it first (cargo build --release -p sixm-server)" }
 
 $proto = Select-String -Path (Join-Path $root 'crates\larp-net\src\proto.rs') -Pattern '^pub const VERSION: u32 = (\d+);' |
@@ -28,6 +34,7 @@ Copy-Item $exe $stage
 Push-Location $stage
 try { & .\sixm-server.exe init | Out-Null; if ($LASTEXITCODE) { throw "init failed ($LASTEXITCODE)" } }
 finally { Pop-Location }
+Remove-Item (Join-Path $stage 'server.toml')
 Copy-Item (Join-Path $PSScriptRoot 'HOSTING.md') $stage
 Copy-Item (Join-Path $root 'NUI.md') $stage
 # Keep the demo opt-in and outside the live resources folder.
@@ -56,7 +63,7 @@ sixm-server.exe %*
 pause
 '@
 
-foreach ($must in 'sixm-server.exe', 'server.toml', 'admins.txt', 'start.bat', 'HOSTING.md', 'resources\chat\resource.toml', 'resources\README.md') {
+foreach ($must in 'sixm-server.exe', 'admins.txt', 'start.bat', 'HOSTING.md', 'resources\chat\resource.toml', 'resources\README.md') {
     if (-not (Test-Path (Join-Path $stage $must))) { throw "the package lacks $must" }
 }
 foreach ($never in '*.key', '*.cert') {
@@ -99,6 +106,8 @@ New-Zip $stage $zip
 $size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
 "made dist\$name.zip ($size MB)"
 Get-ChildItem $stage -Recurse -File | ForEach-Object { '  ' + $_.FullName.Substring($stage.Length + 1) }
+
+if ($serverOnly) { return }
 
 # The players' zip: the mod and how to use it.
 $dll = Join-Path $target 'release\sixm.dll'

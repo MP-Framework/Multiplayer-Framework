@@ -18,6 +18,8 @@ pub mod client;
 mod feed;
 pub mod identity;
 pub mod list;
+pub mod nearby;
+pub mod portmap;
 pub mod proto;
 pub mod server;
 pub mod update;
@@ -486,6 +488,31 @@ mod tests {
         #[serde(tag = "t", rename_all = "snake_case")]
         enum Old { Bye }
         assert_eq!(serde_json::from_str::<Old>(r#"{"t":"bye","code":5}"#).unwrap(), Old::Bye);
+    }
+
+    /// A server in one's own home, joined from the list: its internet address
+    /// leads nowhere from inside, and the join works all the same.
+    #[test]
+    fn ones_own_server_is_joined_from_the_list() {
+        let (rt, server, addr) = serve();
+        let port = addr.rsplit_once(':').unwrap().1.parse().unwrap();
+        let about = nearby::About::default();
+        about.set(&[(list::Listing { name: "mine".into(), fingerprint: server.fingerprint.clone(), ..Default::default() }, "k".into())], port);
+        about.known_as("192.0.2.50:30120");
+        assert!(rt.block_on(nearby::answer([0, 0, 0, 0].into(), about)));
+        // 192.0.2.0/24 is for documentation: no one is ever there.
+        let began = Instant::now();
+        let listed = Client::connect_pinned("192.0.2.50:30120", "host", Identity::generate().unwrap(), Some(&server.fingerprint)).unwrap();
+        assert!(wait_for(&listed, |v| v.id.is_some()).id.is_some());
+        assert!(began.elapsed() < Duration::from_secs(2));
+        let typed = Client::connect("192.0.2.50:30120", "typed", Identity::generate().unwrap()).unwrap();
+        assert!(wait_for(&typed, |v| v.id.is_some()).id.is_some(), "by its internet address too");
+        drop((listed, typed));
+        // Another server's certificate is not taken for it.
+        let other = Client::connect_pinned("192.0.2.51:30120", "x", Identity::generate().unwrap(), Some(&"00".repeat(32))).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(other.view().id.is_none());
+        drop((other, server));
     }
 
     /// Players ping each other on their own: the list has round trips

@@ -1,8 +1,18 @@
 # sixm server settings. A command-line flag of the same name wins over
 # what is here (`sixm-server --help` lists them). HOSTING.md explains it all.
 
-# Where players reach the server: a UDP port. Forward it on your router, or
-# use a tunnel (HOSTING.md).
+# Who can join:
+#   "home"      you, and people in your home
+#   "friends"   people you send the address to (type `invite` in the server)
+#   "everyone"  anyone: it is on the public server list
+# For the last two the server asks your router to let players in; if the router
+# won't, the server says so and what to do. Typing `who friends` in the running server
+# changes it at once, and here.
+who = "home"
+# false: leave the router alone (you forward the port yourself).
+open_port = true
+
+# The UDP port it listens on.
 bind = "0.0.0.0:30120"
 max_players = 32
 # Opt in to unique, saved character names across Free Roam and Story.
@@ -26,16 +36,15 @@ key = "sixm-server.key"
 # type `admin add <player>` into the server while they are in.
 
 [list]
-# true: put this server on the public server list, where players find it.
-enabled = false
+# How it looks on the server list and under F7.
 name = "my sixm server"
 description = ""
 tags = []          # e.g. ["eu", "chill"]
 # true: listed twice, "(free roam)" and "(story mode)", each with its own
 # player count. Needs the chat resource, which keeps the two apart.
 story = false
-# The address players should use, when it isn't the one the server's
-# heartbeats come from: a tunnel's, such as "something.playit.gg:12345".
+# Only with a tunnel (when your router or provider lets no one in): the
+# tunnel's address, such as "something.playit.gg:12345".
 # public = ""
 # Another list than the public one.
 # site = "https://sixm-servers.vercel.app"
