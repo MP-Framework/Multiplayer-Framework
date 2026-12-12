@@ -160,8 +160,10 @@ pub const CI_READBACK_TOLERANCE: f32 = 0.01;
 pub const CI_ENABLE_FALLBACK_FRAMES: u32 = 60;
 /// Consecutive real misses after enabling before falling back to legacy controls.
 pub const CI_RECOVERY_FAIL_FRAMES: u32 = 15;
-/// Consecutive unavailable readbacks (`veh_ci_fetch` returning `None`) before falling back.
-pub const CI_MAX_UNAVAILABLE_READS: u32 = 60;
+/// Readbacks that came back with nothing (`veh_ci_fetch` returning `None`) are
+/// counted in `unavailable_reads` but never turn the inputs off: they say
+/// nothing about whether the write took. On remote copies in the game every
+/// readback came back empty while the written inputs turned the wheels.
 /// Maximum total neutral-release attempts (initial attempt + queued game-thread retries).
 pub const CI_RELEASE_MAX_ATTEMPTS: u32 = 30;
 /// Maximum wall-clock window for queued neutral-release retries.
@@ -328,15 +330,12 @@ pub const fn should_run_ci_readback_enable(
 }
 
 /// Pure gate deciding whether `carinput` recovery has failed and `apply` must
-/// return `false` so `drive::apply_controls` falls back to legacy controls.
+/// return `false` so `drive::apply_controls` falls back to legacy controls:
+/// only real misses (a readback that differs) after the enable recovery, never
+/// readbacks that could not be read.
 #[inline]
-pub const fn should_fallback_to_legacy(
-    consecutive_misses: u32,
-    unavailable_reads: u32,
-    enable_tried: bool,
-) -> bool {
-    unavailable_reads >= CI_MAX_UNAVAILABLE_READS
-        || (enable_tried && consecutive_misses >= CI_RECOVERY_FAIL_FRAMES)
+pub const fn should_fallback_to_legacy(consecutive_misses: u32, enable_tried: bool) -> bool {
+    enable_tried && consecutive_misses >= CI_RECOVERY_FAIL_FRAMES
 }
 
 fn sanitize(v: f32, lo: f32, hi: f32) -> f32 {
@@ -662,7 +661,7 @@ fn apply_step(
         enable_keys(&ROAD_CI_KEYS);
     }
 
-    if should_fallback_to_legacy(st.consecutive_misses, st.unavailable_reads, st.enable_tried) {
+    if should_fallback_to_legacy(st.consecutive_misses, st.enable_tried) {
         st.fallback = true;
         st.last_written = None;
         return ApplyOutcome::Fallback;
@@ -1122,15 +1121,10 @@ mod tests {
             assert!(!should_run_ci_readback_enable(cls, 120, false));
         }
 
-        // Legacy fallback gate: triggers on post-enable sustained misses or unavailable reads.
-        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, 0, false));
-        assert!(!should_fallback_to_legacy(
-            CI_RECOVERY_FAIL_FRAMES - 1,
-            CI_MAX_UNAVAILABLE_READS - 1,
-            true
-        ));
-        assert!(should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, 0, true));
-        assert!(should_fallback_to_legacy(0, CI_MAX_UNAVAILABLE_READS, false));
+        // Legacy fallback gate: only post-enable sustained real misses.
+        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, false));
+        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES - 1, true));
+        assert!(should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, true));
     }
 
     #[test]
@@ -1322,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_readbacks_are_bounded_and_fall_back() {
+    fn readbacks_that_come_back_empty_never_turn_the_inputs_off() {
         let veh = Guid { low: 15, high: 26 };
         let store = Mutex::new(None);
         let turn = DriverInputs {
@@ -1352,26 +1346,19 @@ mod tests {
             )
         };
 
-        // Initial write primes `last_written`.
+        // In the game every readback on a remote copy came back empty while
+        // the written inputs turned its wheels; it used to fall back after 60
+        // such frames (a second) to steer bias, full lock or none.
         assert!(step(None, &mut writes));
-        // Just below the bound, a valid readback resets `unavailable_reads`.
-        for _ in 0..(CI_MAX_UNAVAILABLE_READS - 1) {
+        for _ in 0..600 {
             assert!(step(None, &mut writes));
         }
+        assert_eq!(writes, 601);
+        let st = *store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap();
+        assert_eq!((st.fallback, st.unavailable_reads), (false, 600));
+        // A readback that does come back still resets the count.
         assert!(step(Some([0.5, 0.2, 0.0, 0.0]), &mut writes));
-        assert_eq!(
-            store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().unavailable_reads,
-            0
-        );
-
-        // Sustained unavailable readbacks hit the bound and fall back without writing.
-        for _ in 0..(CI_MAX_UNAVAILABLE_READS - 1) {
-            assert!(step(None, &mut writes));
-        }
-        let writes_before = writes;
-        assert!(!step(None, &mut writes));
-        assert_eq!(writes, writes_before);
-        assert!(store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().fallback);
+        assert_eq!(store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().unavailable_reads, 0);
     }
 
     #[test]

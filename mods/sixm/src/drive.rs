@@ -618,11 +618,7 @@ mod tests {
                         ci.consecutive_misses = 0;
                         *enable_runs += 1;
                     }
-                    if should_fallback_to_legacy(
-                        ci.consecutive_misses,
-                        ci.unavailable_reads,
-                        ci.enable_tried,
-                    ) {
+                    if should_fallback_to_legacy(ci.consecutive_misses, ci.enable_tried) {
                         ci.fallback = true;
                         ci.last_written = None;
                         return false;
