@@ -263,6 +263,7 @@ fn color(ink: Ink, opacity: f32) -> [i32; 4] {
 }
 
 pub(crate) fn draw(m: &Mod, view: &View) {
+    if crate::map_visibility::open() { return; }
     let Some(me) = game::player_ped(m) else {
         return;
     };

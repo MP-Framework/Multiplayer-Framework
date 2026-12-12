@@ -151,7 +151,21 @@ local function rows(pieces: { Piece }, width: number): { { any } }
 	return out
 end
 
+local native_draft: string? = nil
+local web_edit, web_open = 0, 0
+local resume_web = false
+local fenced = false
+local function overlay(): boolean
+    return type(IsTitleOverlayOpen) == "function" and IsTitleOverlayOpen()
+end
+
 local function open_box(with: string, force_native: boolean?)
+    if overlay() then return end
+    if native_draft ~= nil then
+        with = native_draft
+        native_draft = nil
+        force_native = true
+    end
 	open = true
 	typing = with
 	recall = nil
@@ -161,7 +175,12 @@ local function open_box(with: string, force_native: boolean?)
     if not force_native and ready() then
         SetNuiFocusKeepInput(false)
         web = SetNuiFocus(true, true) == true
-        if web then return end
+        if web then
+            web_open += 1
+            if not resume_web then web_edit += 1 end
+            resume_web = false
+            return
+        end
     end
 	input.capture(true)
 	input.text(true)
@@ -179,6 +198,18 @@ local function close_box()
 	scroll = 0
 	input.text(false)
 	input.capture(false)
+end
+
+local function suspend_box()
+    if open then
+        if web then
+            -- The page owns unsubmitted text. Resume that edit, never its old callbacks.
+            resume_web = true
+            fenced = true
+        else native_draft = typing end
+        close_box()
+    end
+    if shown then ui.hide("left"); shown = false end
 end
 
 -- The last character of `s` off (UTF-8).
@@ -210,7 +241,12 @@ end
 
 if type(RegisterNUICallback) == "function" then
     RegisterNUICallback("server-chat", function(data, cb)
+        -- Callbacks run before the resource tick; do not replay a queued submit.
+        if overlay() then suspend_box(); cb({ok=false,error="Map or menu is open."}); return end
         if not open or not web or type(data) ~= "table" then cb({ok=false,error="Chat is not open."}); return end
+        if (data.session ~= nil or fenced) and data.session ~= web_open then
+            cb({ok=false,error="That chat box has closed."}); return
+        end
         if data.action == "close" then
             cb({ok=true})
             close_box()
@@ -373,12 +409,13 @@ local function draw_web()
         end
     end
     local sent_ok = SendNUIMessage({type="sixm-server-chat",open=interactive,
-        lines=view,initial=interactive and typing or "",history=history,commands=commands})
+        edit=web_edit,session=web_open,lines=view,initial=interactive and typing or "",history=history,commands=commands})
     if sent_ok then last_web = key
     elseif interactive then local saved = typing; close_box(); open_box(saved, true) end
 end
 
 on("tick", function()
+    if overlay() then suspend_box(); return end
 	keys()
     if ready() and (not open or web) then
         if shown then ui.hide("left"); shown = false end

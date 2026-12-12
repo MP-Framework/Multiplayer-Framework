@@ -50,7 +50,7 @@ fn slots(buf: &[u8; 52]) -> Option<Slots> {
 }
 
 /// The pool's numbers as an event line, or why they can't be read.
-pub(super) fn sample() -> Result<String, String> {
+fn read_slots() -> Result<Slots, String> {
     // SAFETY: the exact image name is NUL-terminated. No title code is run.
     let base = unsafe { super::GetModuleHandleA(super::IMAGE.as_ptr()) };
     if base == 0 { return Err("the title's image isn't loaded".into()); }
@@ -65,15 +65,55 @@ pub(super) fn sample() -> Result<String, String> {
     let mut buf = [0; 52];
     if !read(p, &mut buf) || pointer(global) != Some(p) { return Err("the pool moved".into()); }
     let s = slots(&buf).ok_or_else(|| format!("the pool's header doesn't add up: {buf:02x?}"))?;
+    Ok(s)
+}
+
+pub(super) fn sample() -> Result<String, String> {
+    let s = read_slots()?;
     // The allocation site chooses its heap through thread-local state.
     // System RAM, process working set and this pool are not that heap.
     Ok(format!("ev=drawable_health used={} capacity={} slots_left={} heap_known=0",
         s.used, s.capacity, s.capacity - s.used))
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pressure { Normal, PlayersOnly, Hold }
+
+fn pressure(last: Pressure, free: u32) -> Pressure {
+    // Counts are drawable records, not an assumed number of cars. Keep an
+    // extra band for arrivals and hysteresis for ordinary traffic churn.
+    if free <= 20 || (last == Pressure::Hold && free < 26) { Pressure::Hold }
+    else if free <= 40 || (last != Pressure::Normal && free < 46) { Pressure::PlayersOnly }
+    else { Pressure::Normal }
+}
+
+pub(super) fn admits(player: bool) -> bool {
+    use std::{sync::Mutex, time::{Duration, Instant}};
+    static CACHE: Mutex<(Option<Instant>, Pressure)> = Mutex::new((None, Pressure::Normal));
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if c.0.is_none_or(|t| t.elapsed() >= Duration::from_millis(100)) {
+        c.0 = Some(Instant::now());
+        // Unknown at startup preserves the original gates. Never reopen a
+        // previously pressured pool on a transient inconsistent read.
+        if let Ok(s) = read_slots() { c.1 = pressure(c.1, s.capacity - s.used); }
+    }
+    c.1 == Pressure::Normal || (player && c.1 == Pressure::PlayersOnly)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reserve_preserves_player_band_and_has_hysteresis() {
+        use Pressure::*;
+        assert_eq!(pressure(Normal, 71), Normal);
+        assert_eq!(pressure(Normal, 40), PlayersOnly);
+        assert_eq!(pressure(PlayersOnly, 45), PlayersOnly);
+        assert_eq!(pressure(PlayersOnly, 46), Normal);
+        assert_eq!(pressure(PlayersOnly, 20), Hold);
+        assert_eq!(pressure(Hold, 25), Hold);
+        assert_eq!(pressure(Hold, 26), PlayersOnly);
+    }
     fn header(used: u32, head: u32) -> [u8; 52] {
         let mut b = [0u8; 52];
         b[0] = 8;

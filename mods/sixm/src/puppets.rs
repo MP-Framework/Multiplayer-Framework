@@ -400,12 +400,34 @@ fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
 /// priority car last held back).
 static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>, Option<Instant>)> = Mutex::new((None, None, None));
 
+/// Whether a new copy may use the slots kept back for players (theirs, and
+/// the cars they are in).
+fn player_drawable(key: Option<VehicleKey>, background: bool) -> bool {
+    match key {
+        None | Some(VehicleKey::Player(_) | VehicleKey::Manual(_)) => true,
+        // An ordinary shared car can become foreground when its owner boards.
+        Some(VehicleKey::Shared(_)) => !background,
+        Some(VehicleKey::Npc(_)) => false,
+    }
+}
+
+#[test]
+fn drawable_priority_survives_boarding_and_does_not_promote_npc_drivers() {
+    let car = VehicleKey::Shared(1);
+    assert!(!player_drawable(Some(car), true));
+    assert!(player_drawable(Some(car), false));
+    assert!(!player_drawable(Some(VehicleKey::Npc(2)), false));
+    assert!(player_drawable(Some(VehicleKey::Player(3)), false));
+    assert!(player_drawable(None, false));
+}
+
 /// Whether the request budget would let `key` ask for a car now, read
 /// without taking a turn. Checked before a waiting car's spot is searched:
 /// every waiting car searched its spot every tick only to be turned away
 /// by the budget, and 100+ of another player's traffic copies waiting at
 /// once took 550 ms a tick, 1 fps for 25 s (2026-12-12).
 pub(crate) fn vehicle_turn_open(key: VehicleKey, background: bool) -> bool {
+    if !crate::crashfix::admits_drawable(player_drawable(Some(key), background)) { return false; }
     let pending = blocking_pending(&awaited(), crate::direct_car::available());
     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
     let waiting = last.2.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
@@ -505,6 +527,23 @@ pub(crate) enum Slot {
     /// Outcome uncertain: never submit a duplicate for this identity/model.
     HeldVehicle { model: u64 },
     VerifyVehicle { guid: Guid, model: u64, next: Instant },
+}
+
+fn can_service(slot: Slot, admit_new: impl FnOnce() -> bool) -> bool {
+    !matches!(slot, Slot::None) || admit_new()
+}
+
+#[test]
+fn drawable_pressure_never_blocks_existing_peds_or_inflight_receipts() {
+    let now = Instant::now();
+    for slot in [
+        Slot::Asked { model: 1, at: Vector3::default(), before: None, since: now },
+        Slot::Have { guid: Guid::NONE, model: 1 }, Slot::VerifyVehicle { guid: Guid::NONE, model: 1, next: now },
+        Slot::HeldVehicle { model: 1 }, Slot::Failed { since: now },
+    ] {
+        assert!(can_service(slot, || panic!("queried pressure for existing work")));
+    }
+    assert!(!can_service(Slot::None, || false));
 }
 
 impl Slot {
@@ -1793,6 +1832,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
 fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>,background:bool){
     let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
+    if !can_service(*slot, || crate::crashfix::admits_drawable(player_drawable(key, background))) { return; }
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
         Slot::VerifyVehicle {guid,model:had,next} if vehicle => {
@@ -2081,6 +2121,7 @@ fn npc_probe_due(sampled: Instant, submitted: Instant, checked: Option<Instant>)
 }
 
 fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32) {
+    if !can_service(p.ped, || crate::crashfix::admits_drawable(false)) { return; }
     match p.ped {
         Slot::Have { guid, model: had } => {
             match world::existence(m, guid) {

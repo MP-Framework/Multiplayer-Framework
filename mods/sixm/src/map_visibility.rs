@@ -1,0 +1,234 @@
+//! Pause/map application state. Observe the title's UI registry, never game input.
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+const MAP: u32 = 0x8646_b488; // joaat("map")
+const PAUSE: u32 = 0x01c4_6ad2; // joaat("pause_menu")
+const MAX_APPS: usize = 256;
+const STEP: Duration = Duration::from_millis(25);
+const BRIDGE: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+enum App {
+    #[default]
+    Unknown,
+    Missing,
+    Phase(u8),
+}
+type Apps = [App; 2];
+
+fn entry(rows: &[u8], key: u32) -> Option<u64> {
+    if rows.len() % 16 != 0 { return None; }
+    let (mut lo, mut hi) = (0usize, rows.len() / 16);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let row = &rows[mid * 16..][..16];
+        let hash = u32::from_le_bytes(row[..4].try_into().ok()?);
+        match hash.cmp(&key) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Some(u64::from_le_bytes(row[8..].try_into().ok()?)),
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct Monitor {
+    last_poll: Option<Instant>,
+    last_visible: Option<Instant>,
+    apps: Apps,
+    hidden: bool,
+    edges: u64,
+}
+impl Monitor {
+    fn observe(&mut self, now: Instant, apps: Apps) {
+        self.apps = apps;
+        self.last_poll = Some(now);
+        if apps.contains(&App::Phase(2)) { self.last_visible = Some(now); }
+        // Keep the overlays down across a short inter-page gap. Never interpret an
+        // unverified phase as visible; loss of evidence cannot hide chat forever.
+        let hidden = self.last_visible.is_some_and(|t| now.saturating_duration_since(t) < BRIDGE);
+        if hidden && !self.hidden { self.edges = self.edges.saturating_add(1); }
+        self.hidden = hidden;
+    }
+}
+
+static MONITOR: LazyLock<Mutex<Monitor>> = LazyLock::new(|| Mutex::new(Monitor::default()));
+/// Whether the pause menu or the map is up.
+pub(crate) fn open() -> bool {
+    let mut m = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
+    let now = Instant::now();
+    if m.last_poll.is_none_or(|t| now.saturating_duration_since(t) >= STEP) {
+        m.observe(now, sample().unwrap_or_default());
+    }
+    m.hidden
+}
+pub(crate) fn report() -> String {
+    let m = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
+    format!("map or pause menu open {} (map {:?}, pause {:?}, opened {} times)", m.hidden, m.apps[0], m.apps[1], m.edges)
+}
+
+#[cfg(not(windows))]
+fn sample() -> Option<Apps> { None }
+
+#[cfg(windows)]
+fn sample() -> Option<Apps> {
+    use std::sync::OnceLock;
+    unsafe extern "system" {
+        fn ReadProcessMemory(process: isize, at: *const u8, out: *mut u8, size: usize, got: *mut usize) -> i32;
+    }
+    fn copy(at: usize, out: &mut [u8]) -> Option<()> {
+        if out.is_empty() { return Some(()); }
+        if at < 0x10000 || at.checked_add(out.len()).is_none() { return None; }
+        let mut got = 0;
+        // SAFETY: copy from our own process into this slice. Stale/unmapped addresses fail.
+        let ok = unsafe { ReadProcessMemory(-1, at as *const u8, out.as_mut_ptr(), out.len(), &mut got) };
+        (ok != 0 && got == out.len()).then_some(())
+    }
+    fn bytes<const N: usize>(at: usize) -> Option<[u8; N]> {
+        let mut b = [0; N];
+        copy(at, &mut b)?;
+        Some(b)
+    }
+    fn ptr(at: usize) -> Option<usize> { usize::try_from(u64::from_le_bytes(bytes(at)?)).ok() }
+    const GET: usize = 0x4df8430;
+    static BASE: OnceLock<Option<usize>> = OnceLock::new();
+    let base = (*BASE.get_or_init(|| {
+        let b = crate::pool::title()?;
+        // Registry singleton, table layout and both actual call-site keys, default accessor and phase.
+        let guards: &[(usize, &[u8])] = &[
+            (0x4ec8b50, &[0x48,0x8b,5,0x81,0x20,0xad,4,0xc3]),
+            (0x4ec8a8e, &[0x0f,0xb7,0x50,0x28,0x48,0x8b,0x48,0x20,0x41,0xb8,0x88,0xb4,0x46,0x86]),
+            (0x49fdb82, &[0x0f,0xb7,0x50,0x28,0x48,0x8b,0x48,0x20,0x41,0xb8,0xd2,0x6a,0xc4,1]),
+            (GET, &[0x48,0x8d,0x41,0x18,0xc3]),
+            (0x555be07, &[0x48,0x83,0xc1,0x18,0x0f,0xb6,0x49,0x22]),
+            (0x5229600, &[0x80,0xf9,2,0x0f,0x94,0xc0,0xc3]),
+        ];
+        guards.iter().all(|&(at, expected)| {
+            let mut buf = [0; 16];
+            let dst = &mut buf[..expected.len()];
+            copy(b + at, dst).is_some() && dst == expected
+        }).then_some(b)
+    }))?;
+    let root = ptr(base + 0x999abd8)?;
+    if root < 0x10000 { return None; }
+    let header_addr = root.checked_add(0x20)?;
+    let header: [u8; 10] = bytes(header_addr)?;
+    let table = usize::try_from(u64::from_le_bytes(header[..8].try_into().ok()?)).ok()?;
+    let count = usize::from(u16::from_le_bytes(header[8..].try_into().ok()?));
+    if count > MAX_APPS { return None; }
+    let mut rows = [0u8; 16 * MAX_APPS];
+    let rows = &mut rows[..count * 16];
+    copy(table, rows)?;
+    let apps = [MAP, PAUSE].map(|key| {
+        let Some(obj) = entry(rows, key).and_then(|v| usize::try_from(v).ok()).filter(|&v| v != 0) else { return App::Missing };
+        let phase = || {
+            let vt = ptr(obj)?;
+            if ptr(vt.checked_add(0x28)?)? != base + GET { return None; }
+            Some(bytes::<1>(obj.checked_add(0x18 + 0x22)?)?[0])
+        };
+        phase().map_or(App::Unknown, App::Phase)
+    });
+    // A page switch can exchange the backing table; do not apply its stale state.
+    (bytes::<10>(header_addr)? == header && ptr(base + 0x999abd8)? == root).then_some(apps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sorted_entry_lookup_is_bounded_and_exact() {
+        let mut rows = vec![];
+        for (k, p) in [(1u32, 123u64), (PAUSE, 345), (MAP, 678)] {
+            rows.extend(k.to_le_bytes()); rows.extend([0;4]); rows.extend(p.to_le_bytes());
+        }
+        assert_eq!(entry(&rows, MAP), Some(678));
+        assert_eq!(entry(&rows, PAUSE), Some(345));
+        assert_eq!(entry(&rows, MAP - 1), None);
+        assert_eq!(entry(&rows, u32::MAX), None);
+        assert_eq!(entry(&rows[1..], MAP), None);
+        assert_eq!(entry(&[], 0), None);
+    }
+    #[test]
+    fn either_page_hides_and_unsupported_state_recovers() {
+        let t = Instant::now();
+        let mut m = Monitor::default();
+        m.observe(t, [App::Phase(1), App::Unknown]); assert!(!m.hidden);
+        m.observe(t, [App::Phase(2), App::Missing]); assert!(m.hidden);
+        m.observe(t + STEP, [App::Missing, App::Missing]); assert!(m.hidden);
+        m.observe(t + 2*STEP, [App::Missing, App::Phase(2)]); assert!(m.hidden);
+        m.observe(t + 2*STEP + BRIDGE, [App::Unknown; 2]); assert!(!m.hidden);
+        assert_eq!(m.edges, 1);
+    }
+}
+
+#[cfg(test)]
+mod chat_tests {
+    // Exercise the actual resource, not a second implementation of its key handling.
+    fn chat(browser: bool) -> mlua::Lua {
+        let lua = mlua::Lua::new();
+        lua.globals().set("browser", browser).unwrap();
+        lua.load(r#"
+            t=0; key=""; buf=""; over=false; cap=false; text=false; focused=false
+            sent={}; hooks={}; callbacks={}
+            function now() t+=0.3; return t end
+            function on(k,f) hooks[k]=f end
+            function register_command() end
+            net={on=function()end,emit=function(k,v)table.insert(sent,v)end}
+            function execute(v)table.insert(sent,v)end
+            function IsTitleOverlayOpen() return over end
+            function IsNuiReady() return browser end
+            function IsNuiFocused() return focused end
+            function SetNuiFocus(k) focused=k;return true end
+            function SetNuiFocusKeepInput() end
+            function SendNUIMessage(v) view=v; return true end
+            function RegisterNUICallback(k,f) callbacks[k]=f end
+            input={pressed=function(k)return k==key end,capture=function(v)cap=v end,
+                   text=function(v)text=v end,typed=function()local v=buf;buf="";return v end}
+            ui={show=function() shown=true end,hide=function() shown=false end}
+            function tick(k) key=k or "";hooks.tick();key="" end
+        "#).exec().unwrap();
+        lua.load(include_str!("../../../apps/sixm-server/resources/chat/client.luau")).exec().unwrap();
+        lua
+    }
+    #[test]
+    fn native_pause_preserves_edit_without_focus_or_submission() {
+        let lua=chat(false);
+        lua.load(r#"
+            tick("t"); assert(cap and text)
+            buf="draft 42"; tick()
+            over=true; tick("enter"); assert(not cap and not text and not shown and #sent==0)
+            tick("t"); assert(not cap and #sent==0)
+            over=false; tick(); assert(not cap and #sent==0)
+            tick("t"); assert(cap and text)
+            tick("enter"); assert(not cap and #sent==1 and sent[1]=="draft 42")
+        "#).exec().unwrap();
+    }
+    #[test]
+    fn web_draft_identity_survives_pause_but_queued_callbacks_do_not() {
+        let lua=chat(true);
+        lua.load(r#"
+            tick("t"); local first=view; assert(first.open and focused)
+            over=true; tick(); over=false; tick()
+            assert(not view.open and not focused and #sent==0)
+            tick("t"); assert(view.edit==first.edit and view.session~=first.session)
+            local cb=callbacks["server-chat"]
+            cb({action="send",text="/clear",session=first.session},function(r) assert(not r.ok) end)
+            assert(focused and #sent==0)
+            cb({action="send",text="draft 42",session=view.session},function(r) assert(r.ok) end)
+            tick(); tick("t"); assert(view.edit~=first.edit and #sent==1 and sent[1]=="draft 42")
+        "#).exec().unwrap();
+    }
+    #[test]
+    fn browser_submit_racing_pause_is_rejected_before_tick() {
+        let lua=chat(true);
+        lua.load(r#"
+            tick("t"); assert(focused)
+            over=true
+            callbacks["server-chat"]({action="send",text="/clear"},function(r) assert(not r.ok) end)
+            assert(not focused and #sent==0);tick()
+            over=false;tick();assert(not focused and #sent==0)
+        "#).exec().unwrap();
+    }
+}

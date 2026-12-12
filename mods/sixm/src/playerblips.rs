@@ -172,30 +172,44 @@ impl PlayerBlips {
     }
     pub(crate) fn report(&self, m: &Mod, enabled: bool) -> String {
         format!(
-            "Player blips: {} | natives {} | targets {} | live {} | create failed {} | names failed {}",
+            "Player blips: {} | natives {} | targets {} | live {} | create failed {} | names failed {} | {}",
             if enabled { "on" } else { "off" },
             if supported(m) { "ready" } else { "missing" },
             self.targets,
             self.live.len(),
             self.add_failed,
-            self.names_failed
+            self.names_failed,
+            crate::map_visibility::report()
         )
     }
+    /// Removes them all, the map up or not: for when no later tick would.
     pub(crate) fn clear(&mut self, m: &Mod) {
         self.drop_all(&mut Native(m, None));
     }
+    /// Removes them all, once the map is down ([`Self::tick`] comes back here).
+    pub(crate) fn retire(&mut self, m: &Mod) {
+        if !self.live.is_empty() && !crate::map_visibility::open() {
+            self.clear(m);
+        }
+    }
 
-    fn reconcile(&mut self, target: &[(u32, Pos)], engine: &mut impl Backend) {
+    /// With `map_open` markers only move: a player who went keeps theirs and
+    /// one who came gets theirs once it is closed. The map's list loses its
+    /// highlight and its place when a row is added or removed, and keeps
+    /// showing the name of a picked marker that is gone.
+    fn reconcile(&mut self, target: &[(u32, Pos)], map_open: bool, engine: &mut impl Backend) {
         self.targets = target.len().min(MAX_MARKERS);
         self.live.retain(|id, marker| {
             if target.iter().any(|(other, _)| other == id) {
                 engine.exists(marker.handle)
+            } else if map_open {
+                true
             } else {
                 engine.remove(marker.handle);
                 false
             }
         });
-        let mut budget = ADD_PER_UPDATE;
+        let mut budget = if map_open { 0 } else { ADD_PER_UPDATE };
         for &(id, pos) in target.iter().take(MAX_MARKERS) {
             if let Some(marker) = self.live.get_mut(&id) {
                 if d2(marker.pos, pos) >= 0.1225 && engine.move_to(marker.handle, pos) {
@@ -217,7 +231,7 @@ impl PlayerBlips {
 
     pub(crate) fn tick(&mut self, m: &Mod, enabled: bool, view: Option<&View>) {
         let Some(view) = view.filter(|v| enabled && v.id.is_some() && !crate::tp::busy()) else {
-            self.clear(m);
+            self.retire(m);
             return;
         };
         let now = Instant::now();
@@ -229,7 +243,7 @@ impl PlayerBlips {
         }
         self.last = Some(now);
         let targets = map_targets(view, now);
-        self.reconcile(&targets, &mut Native(m, Some(view)));
+        self.reconcile(&targets, crate::map_visibility::open(), &mut Native(m, Some(view)));
     }
 }
 
@@ -334,15 +348,29 @@ mod tests {
         let mut engine = Mock::default();
         let mut tracker = PlayerBlips::default();
         let target = [(2, [1.0; 3]), (3, [2.0; 3])];
-        tracker.reconcile(&target, &mut engine);
-        tracker.reconcile(&target, &mut engine);
+        tracker.reconcile(&target, false, &mut engine);
+        tracker.reconcile(&target, false, &mut engine);
         assert_eq!((engine.next, engine.moved), (2, 0));
         assert_eq!(engine.named, [(1, 2), (2, 3)]);
-        tracker.reconcile(&[(2, [2.0; 3])], &mut engine);
+        tracker.reconcile(&[(2, [2.0; 3])], false, &mut engine);
         assert_eq!((engine.next, engine.moved, engine.removed), (2, 1, 1));
         tracker.drop_all(&mut engine);
         assert!(engine.handles.is_empty());
         assert_eq!(engine.removed, 2);
+    }
+
+    #[test]
+    fn the_list_stays_as_it_is_while_the_map_is_open() {
+        let mut engine = Mock::default();
+        let mut tracker = PlayerBlips::default();
+        tracker.reconcile(&[(2, [1.0; 3]), (3, [2.0; 3])], false, &mut engine);
+        tracker.reconcile(&[(3, [5.0; 3]), (4, [6.0; 3])], true, &mut engine);
+        assert_eq!((engine.removed, engine.moved, engine.handles.len()), (0, 1, 2));
+        // Back before the map closes: the same marker, not a second one.
+        tracker.reconcile(&[(2, [4.0; 3]), (3, [5.0; 3])], true, &mut engine);
+        assert_eq!((engine.next, engine.moved), (2, 2));
+        tracker.reconcile(&[(3, [5.0; 3]), (4, [6.0; 3])], false, &mut engine);
+        assert_eq!((engine.next, engine.removed, engine.handles.len()), (3, 1, 2));
     }
 
     #[test]
@@ -352,10 +380,10 @@ mod tests {
         let targets: Vec<_> = (1..=MAX_MARKERS as u32)
             .map(|i| (i, [i as f32; 3]))
             .collect();
-        tracker.reconcile(&targets, &mut engine);
+        tracker.reconcile(&targets, false, &mut engine);
         assert_eq!(engine.next as usize, ADD_PER_UPDATE);
         engine.handles.remove(&1);
-        tracker.reconcile(&targets, &mut engine);
+        tracker.reconcile(&targets, false, &mut engine);
         assert!(tracker.live[&1].handle > ADD_PER_UPDATE as i32);
         assert!(tracker.live.len() < MAX_MARKERS);
     }

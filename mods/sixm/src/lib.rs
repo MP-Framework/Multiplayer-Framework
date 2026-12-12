@@ -46,6 +46,7 @@ mod modeswitch;
 mod net;
 mod arrival;
 mod npcs;
+mod map_visibility;
 mod nui;
 #[cfg(windows)]
 mod nui_browser;

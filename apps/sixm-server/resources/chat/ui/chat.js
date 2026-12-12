@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id), frame=$('chat'), log=$('history'), form
 const tones={dim:'#d0bacc',warn:'#ffbd90',text:'#fff1e6',accent:'#ffae96',good:'#8cebd7',value:'#f1e2fb'};
 let state=null,recall=null,draft='',pending=false,epoch=0;
 const toBottom=()=>{log.scrollTop=log.scrollHeight;};
+let lastEdit=null;
 let composing=false, lastCompositionEnd=-Infinity;
 line.addEventListener('compositionstart',()=>{composing=true;});
 line.addEventListener('compositionend',()=>{composing=false;lastCompositionEnd=performance.now();});
@@ -21,8 +22,10 @@ function suggestions(){
 }
 function present(next){
   const wasOpen=state?.open===true, wasAtBottom=log.scrollHeight-log.clientHeight-log.scrollTop<18, oldScroll=log.scrollTop;
+  const stateBeforeSession=state?.session;
   state=next;form.hidden=!next.open;frame.hidden=!next.open&&!next.lines.length;
-  if(wasOpen!==next.open){if(!next.open)window.SixMPad?.dismiss(false,false);epoch++;pending=false;$('chat-status').textContent='';}
+  const reopened=next.open&&(!wasOpen||stateBeforeSession!==next.session);
+  if(wasOpen!==next.open||reopened){if(!next.open)window.SixMPad?.dismiss(false,false);epoch++;pending=false;$('chat-status').textContent='';}
   log.replaceChildren();
   for(const msg of next.lines){if(!Array.isArray(msg))continue;
     const row=document.createElement('div');
@@ -33,7 +36,14 @@ function present(next){
     }
     log.append(row);
   }
-  if(!wasOpen&&next.open){line.value=typeof next.initial==='string'?next.initial:'';recall=null;draft='';line.focus();line.setSelectionRange(line.value.length,line.value.length);}
+  if(reopened){
+    // A pause hides the page but keeps its input. A new edit starts empty.
+    if(next.edit==null||next.edit!==lastEdit){
+      line.value=typeof next.initial==='string'?next.initial:'';recall=null;draft='';
+      line.setSelectionRange(line.value.length,line.value.length);
+    }
+    lastEdit=next.edit;line.focus();
+  }
   if(!wasOpen||wasAtBottom)toBottom();else log.scrollTop=oldScroll;
   suggestions();
 }
@@ -41,7 +51,7 @@ async function action(kind){
   if(!state?.open||(pending&&kind==='send'))return;
   const own=++epoch;pending=true;
   try{
-    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:line.value})});
+    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:line.value,session:state.session})});
     const payload=await r.json();
     if(own===epoch&&payload?.error)$('chat-status').textContent=payload.error;
   }catch(_){if(own===epoch)$('chat-status').textContent='Chat could not reach SixM.';}

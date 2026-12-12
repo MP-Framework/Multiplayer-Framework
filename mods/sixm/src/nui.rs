@@ -61,6 +61,7 @@ mod platform {
         mounted_at: Instant,
         ready: bool,
         keep_input: bool,
+        wants_visible: bool,
         queued: VecDeque<Value>,
     }
 
@@ -82,6 +83,8 @@ mod platform {
         controller: crate::controller::Navigation,
         keymap_sent: Option<(u64,u64)>,
         suspended: bool,
+        map_hidden: bool,
+        chat_mask_generation: Option<u64>,
         last_error: Option<String>,
     }
 
@@ -130,6 +133,29 @@ mod platform {
                 && let Err(reason) = engine.browser.focus(&resource, false, false)
             {
                 self.fail(reason);
+            }
+        }
+
+        fn chat_mask(&mut self, hidden: bool) {
+            let changed = self.map_hidden != hidden;
+            self.map_hidden = hidden;
+            if hidden && self.focus.as_ref().is_some_and(|f| f.0 == "chat") {
+                // The stock resource closes its web composer when it loses focus.
+                self.release_focus();
+            }
+            let Some(p) = self.panes.get("chat") else {
+                self.chat_mask_generation = None;
+                return;
+            };
+            if (changed || self.chat_mask_generation != Some(p.generation))
+                && let Some(engine) = self.engine.as_ref()
+            {
+                if let Err(reason) = engine.browser.visibility("chat", !hidden && p.wants_visible) {
+                    self.last_error = Some(reason);
+                    self.chat_mask_generation = None;
+                } else {
+                    self.chat_mask_generation = Some(p.generation);
+                }
             }
         }
 
@@ -189,9 +215,11 @@ mod platform {
                     mounted_at: Instant::now(),
                     ready: false,
                     keep_input: false,
+                    wants_visible: true,
                     queued: VecDeque::new(),
                 },
             );
+            if resource == "chat" && s.map_hidden { s.chat_mask(true); }
             Ok(())
         })
     }
@@ -233,6 +261,11 @@ mod platform {
         with_state(|s| {
             if !s.panes.contains_key(resource) {
                 return Err("No browser page for this resource.".into());
+            }
+            if resource == "chat" && s.map_hidden && (keyboard || cursor) {
+                // Accept then immediately relinquish the request. Returning an error
+                // would make the stock web chat fall back to native keyboard capture.
+                return Ok(());
             }
             if let Some((old, _, _)) = &s.focus {
                 if old == crate::directory::OWNER && old != resource {
@@ -312,7 +345,9 @@ mod platform {
     }
 
     pub fn controller_tick(m: &larp_mod_api::Mod) {
+        let hidden = crate::map_visibility::open();
         with_state(|s| {
+            s.chat_mask(hidden);
             let owner = s.focus.as_ref().and_then(|(name, keys, _)| {
                 (*keys && !s.suspended && crate::controller::foreground())
                     .then(|| s.panes.get(name)).flatten().filter(|p| p.ready).map(|p| p.generation)
@@ -469,9 +504,9 @@ mod platform {
     }
     pub fn visibility(resource: &str, visible: bool) -> Result<(), String> {
         with_state(|s| {
-            if !s.panes.contains_key(resource) {
-                return Err("No page to show.".into());
-            }
+            let pane = s.panes.get_mut(resource).ok_or("No page to show.")?;
+            pane.wants_visible = visible;
+            let visible = visible && !(s.map_hidden && resource == "chat");
             s.engine
                 .as_mut()
                 .ok_or("Browser host closed.")?

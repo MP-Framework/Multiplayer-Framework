@@ -15,6 +15,7 @@ use crate::native_guards as guards;
 
 #[path = "drawable_health.rs"]
 mod drawable_health;
+pub(crate) fn admits_drawable(player: bool) -> bool { drawable_health::admits(player) }
 pub(super) fn drawable_sample() -> Result<String, String> { drawable_health::sample() }
 
 /// The title's image: the same name for every copy of this build.

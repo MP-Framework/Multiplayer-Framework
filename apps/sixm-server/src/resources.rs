@@ -699,7 +699,7 @@ impl Host {
 /// `store.set(key, value)` (nil removes), in `store.json` in its folder.
 fn store_api(vm: &Vm, file: std::path::PathBuf) -> Result<(), String> {
     const MOST: usize = 4 * 1024 * 1024;
-    let all: serde_json::Map<String, Json> = match std::fs::read(&file) {
+    let all: serde_json::Map<String, Json> = match crate::store::read(&file) {
         // A file that can't be read is not written over.
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("store.json: {e}"))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
@@ -723,9 +723,7 @@ fn store_api(vm: &Vm, file: std::path::PathBuf) -> Result<(), String> {
         if text.len() > MOST {
             return Err(mlua::Error::runtime("the store is full"));
         }
-        // Whole or not at all.
-        let new = file.with_extension("new");
-        std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &file)).map_err(|e| mlua::Error::runtime(format!("store.json: {e}")))
+        crate::store::write(&file, text).map_err(|e| mlua::Error::runtime(format!("store.json: {e}")))
     })?;
     Ok(())
 }

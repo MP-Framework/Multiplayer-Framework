@@ -288,6 +288,7 @@ pub fn stop_all(m: &Mod) {
         for n in names {
             rt.stop(m, &n);
         }
+        rt.player_blips.clear(m);
         rt.wanted.clear();
         rt.queue.clear();
         crate::fivem::new_frame();
@@ -535,7 +536,7 @@ impl Runtime {
         }
         if name == crate::playerblips::RESOURCE {
             s.player_blips = false;
-            self.player_blips.clear(m);
+            self.player_blips.retire(m);
         }
         s.capture.remove(name);
         s.text.remove(name);
@@ -784,6 +785,7 @@ impl Runtime {
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
         let name = b.name.clone();
+        vm.function("", "IsTitleOverlayOpen", |_, ()| Ok(crate::map_visibility::open()))?;
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
             vm.function("voice", "wideband", move |_, ()| {

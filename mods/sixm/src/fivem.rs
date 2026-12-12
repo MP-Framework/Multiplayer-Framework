@@ -445,8 +445,7 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
     give!("GetVehicleNumberPlateText", |_g, _e: Value| "");
     give!("GetVehicleNumberPlateTextIndex", |_g, _e: Value| 0);
     give!("IsVehiclePreviouslyOwnedByPlayer", |_g, _e: Value| false);
-    // Not told apart from play yet.
-    give!("IsPauseMenuActive", |_g, (): ()| false);
+    give!("IsPauseMenuActive", |_g, (): ()| crate::map_visibility::open());
     give!("_vehicles", |g, (): ()| g.all(pool::vehicles()));
     give!("_peds", |g, (): ()| g.all(pool::peds()));
     give!("_objects", |_g, (): ()| Vec::<u32>::new());

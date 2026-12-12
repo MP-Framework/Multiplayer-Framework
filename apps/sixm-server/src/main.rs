@@ -64,6 +64,7 @@ mod config;
 mod links;
 mod reach;
 mod resources;
+mod store;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -771,6 +772,9 @@ fn serve(
             leave_list(&site, &entries).await;
         }
         let _ = router.await;
+        if !store::flush(std::time::Duration::from_secs(2)) {
+            println!("{} what resources stored last could not be written", stamp());
+        }
     });
 }
 
