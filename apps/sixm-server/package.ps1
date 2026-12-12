@@ -50,7 +50,6 @@ foreach ($part in 'resource.toml', 'server.luau') {
     Copy-Item (Join-Path (Join-Path $PSScriptRoot 'resources\crash') $part) $crashStage
 }
 Copy-Item (Join-Path $PSScriptRoot 'resources\flight') (Join-Path $stage 'resources') -Recurse
-Copy-Item (Join-Path $PSScriptRoot 'resources\peds') (Join-Path $stage 'resources') -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'resources\save') (Join-Path $stage 'resources') -Recurse
 Remove-Item (Join-Path $stage 'resources\save\store.json') -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $PSScriptRoot 'resources\bug') (Join-Path $stage 'resources') -Recurse
