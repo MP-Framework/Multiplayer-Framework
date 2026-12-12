@@ -384,6 +384,38 @@ pub fn on_its_way(model:u64, at:Vector3)->bool {
 /// Drops the request held for `key`'s `model`, so a new one may go out.
 fn forget_held(key:VehicleKey,model:u64){awaited().retain(|w|!(w.key==key && w.model==model && w.before.is_none()));}
 fn hold_vehicle(key:VehicleKey,model:u64){if let Some(w)=awaited().iter_mut().find(|w|w.key==key && w.model==model){w.before=None;}}
+/// A held request (timed out, refused or ambiguous) is asked for again this
+/// long after its bind window. Held for good, a player's car never showed
+/// once its first request went unanswered, and a direct answer that came
+/// after the window was retired as unclaimed 20 s later (2026-12-12, 16
+/// players). Traffic copies (`Npc`) keep the old hold.
+const HELD_RETRY: Duration = Duration::from_secs(8);
+/// What a held request comes to.
+#[derive(Debug, PartialEq)]
+enum Held { Wait, Late(Guid), Retry }
+fn held_outcome(key:VehicleKey,model:u64)->Held{
+    let entry=awaited().iter().find(|w|w.key==key && w.model==model).map(|w|(w.direct,w.since));
+    // Nothing on its way at all: nothing can come of waiting.
+    let Some((direct,since))=entry else { return Held::Retry };
+    if let Some(id)=direct {
+        match crate::direct_car::take(id) {
+            Some(Some(car))=>return Held::Late(car),
+            Some(None)=>return Held::Retry,
+            None=>{}
+        }
+    }
+    if !matches!(key,VehicleKey::Npc(_)) && since.elapsed()>=key.bind_window()+HELD_RETRY { Held::Retry } else { Held::Wait }
+}
+/// Lets a held request go: its direct answer, if one still comes, is retired
+/// at once as nobody's, and a new request may go out.
+fn release_held(key:VehicleKey,model:u64){
+    let ids:Vec<u32>=awaited().iter().filter(|w|w.key==key && w.model==model).filter_map(|w|w.direct).collect();
+    for id in ids { crate::direct_car::abandon(id); }
+    awaited().retain(|w|!(w.key==key && w.model==model));
+}
+#[cfg(test)]
+#[path = "held_vehicle_tests.rs"]
+mod held_vehicle_tests;
 // Counts only, never coordinates; sent to the server with the gates below.
 static WORK:[std::sync::atomic::AtomicU32;6]=[const {std::sync::atomic::AtomicU32::new(0)};6];
 fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
@@ -391,9 +423,10 @@ fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Re
 /// someone on the spot, a car on the spot, our own car there, another
 /// request for the spot, over the request budget, no pool read, refused.
 /// `site` is a car read on the spot; `site_noread` no answer to the search,
-/// `site_nocoords` a car found whose place could not be read.
-const GATES:[&str;10]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused","site_noread","site_nocoords"];
-static GATE:[std::sync::atomic::AtomicU32;10]=[const {std::sync::atomic::AtomicU32::new(0)};10];
+/// `site_nocoords` a car found whose place could not be read; `drawables` the
+/// game's drawable pool too full for a new copy (it held cars back silently).
+const GATES:[&str;11]=["model","someone","site","own_car","one_at_a_time","budget","pool","refused","site_noread","site_nocoords","drawables"];
+static GATE:[std::sync::atomic::AtomicU32;11]=[const {std::sync::atomic::AtomicU32::new(0)};11];
 fn gate(i:usize){GATE[i].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
 
 /// The shared car-request budget: (last request, last background one, a
@@ -1943,7 +1976,7 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
 fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>,background:bool){
     let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
-    if !can_service(*slot, || crate::crashfix::admits_drawable(player_drawable(key, background))) { return; }
+    if !can_service(*slot, || crate::crashfix::admits_drawable(player_drawable(key, background))) { if vehicle { gate(10); } return; }
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
         Slot::VerifyVehicle {guid,model:had,next} if vehicle => {
@@ -2177,7 +2210,30 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 None => {}
             }
         }
-        Slot::HeldVehicle { model: held } => {if model!=held {*slot=Slot::None}}
+        Slot::HeldVehicle { model: held } => {
+            if model!=held {*slot=Slot::None; return}
+            let Some(key)=key else { return };
+            let kind=match key{VehicleKey::Player(_)=>1,VehicleKey::Npc(_)=>2,VehicleKey::Shared(_)|VehicleKey::Manual(_)=>3};
+            match held_outcome(key,held) {
+                Held::Wait=>{}
+                // The direct answer came after the bind window: that car is ours.
+                Held::Late(guid) if world::model_of(m,guid)==Some(held) && !is_puppet(guid) && !retired(guid)
+                    && !crate::objects::is_object(guid) && game::player_ped(m).is_none_or(|p|world::vehicle_of(m,p)!=Some(guid)) => {
+                    m.call(larp_mod_api::natives::SET_ENTITY_AS_MISSION_ENTITY, &larp_mod_api::Args::new().guid(guid).bool(true).bool(true));
+                    awaited().retain(|w|!(w.key==key && w.model==held));
+                    crate::stats::event(format!("ev=vehicle_hold_late kind={kind} model={held:016x}"));
+                    key.diag(m,6);
+                    *slot=Slot::Have{guid,model:held};
+                }
+                late=>{
+                    if let Held::Late(guid)=late { retire_car(m,guid); }
+                    release_held(key,held);
+                    crate::stats::event(format!("ev=vehicle_hold_retry kind={kind} model={held:016x}"));
+                    key.diag(m,8);
+                    *slot=Slot::None;
+                }
+            }
+        }
         Slot::Failed { since } => {
             if since.elapsed() > Duration::from_secs(3) {
                 *slot = Slot::None;

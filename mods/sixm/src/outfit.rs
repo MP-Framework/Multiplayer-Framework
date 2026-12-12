@@ -342,6 +342,38 @@ pub struct Dressed {
     variants: Vec<(u32,u32)>,
     variant_verified: usize,
     variant_attempts: Vec<(u32,u8)>,
+    /// Requests per wanted item of this look that did not show up on it.
+    item_tries: Vec<(u32,u8)>,
+}
+
+/// Requests a wanted item gets before it is given up for this look (as
+/// GotTwoApples: a round and one retry, never a loop). Items this model will
+/// not take (put on refused: 7 of 18 for one player, every 3 s for the whole
+/// session) or that never show (2 of 31) were asked for again forever, and
+/// held back taking off the last look: the old clothes stayed on beside the
+/// new ones (2026-12-12, 16 players).
+const ITEM_TRIES: u8 = 3;
+
+/// What a pass does with a wanted item that is not on.
+#[derive(Debug, PartialEq)]
+enum Missing { Wait, GiveUp, Ask }
+
+fn missing(tries: &[(u32,u8)], item: u32, in_flight: bool) -> Missing {
+    if in_flight { return Missing::Wait; }
+    if tries.iter().any(|&(i, n)| i == item && n >= ITEM_TRIES) { Missing::GiveUp } else { Missing::Ask }
+}
+
+/// One more request for `item`; `refused` gives it up at once.
+fn note_try(tries: &mut Vec<(u32,u8)>, item: u32, refused: bool) {
+    match tries.iter_mut().find(|(i, _)| *i == item) {
+        Some((_, n)) => *n = if refused { ITEM_TRIES } else { n.saturating_add(1) },
+        None => tries.push((item, if refused { ITEM_TRIES } else { 1 })),
+    }
+}
+
+/// The last look's pieces come off once every wanted item is on or given up.
+fn settled(on: usize, given_up: usize, wanted: usize) -> bool {
+    on + given_up == wanted
 }
 
 impl Dressed {
@@ -371,12 +403,15 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     if ped_object(base, ped).is_none() { return; }
     if !same {
         dressed.variant_attempts.clear();
+        dressed.item_tries.clear();
         dressed.tries = 0;
         dressed.said = None;
     }
     let mut put = 0;
     let mut on = 0;
     let mut unknown = 0;
+    let mut given_up = 0;
+    let mut wearable = Vec::with_capacity(items.len().min(MOST));
     let mut rejected = take_rejected(ped);
     let read_variants = !variants.is_empty() && crate::world::model_of(m,ped) == Some(model);
     let observed = if read_variants { active_variants(ped,items) } else { None };
@@ -415,6 +450,11 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                     }
                 }
             }
+            Some(false) if missing(&dressed.item_tries, item, in_flight(ped, item)) == Missing::Wait => {}
+            Some(false) if missing(&dressed.item_tries, item, false) == Missing::GiveUp => {
+                given_up += 1;
+                continue;
+            }
             Some(false) => {
                 // No portable colour key does not imply context zero. Resolve
                 // the normal base key in this replica's model context; do not
@@ -426,6 +466,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                     queue::EnqueueResult::Queued => {
                         put += 1;
                         if keyed.is_some() { variant_put += 1; }
+                        note_try(&mut dressed.item_tries, item, false);
                     }
                     queue::EnqueueResult::Duplicate => {}
                     queue::EnqueueResult::PedLimitReached | queue::EnqueueResult::GlobalLimitReached => {
@@ -434,21 +475,25 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                     queue::EnqueueResult::Invalid => {
                         rejected += 1;
                         track_managed = false;
+                        note_try(&mut dressed.item_tries, item, true);
                     }
                 }
             }
             None => { unknown += 1; continue; }
         }
+        wearable.push(item);
         if track_managed && !dressed.managed.contains(&item) && dressed.managed.len() < MOST * 2 {
             dressed.managed.push(item);
         }
     }
-    // Only remove old managed items once replacement items are confirmed on.
-    // Never blindly strip a ped or touch a component with an unreadable status.
-    if on == items.len() {
-        if !items.is_empty() {
+    // Only remove old managed items once replacement items are confirmed on
+    // (or given up: this model will not wear them). Never blindly strip a
+    // ped or touch a component with an unreadable status.
+    let wanted = items.len().min(MOST);
+    if settled(on, given_up, wanted) {
+        if !wearable.is_empty() {
             if let Some(slots) = worn_slots(m, ped) {
-                for old in displaced(&slots, items) {
+                for old in displaced(&slots, &wearable) {
                     if !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
                         m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
                     }
@@ -469,12 +514,12 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
             }
         });
     }
-    if !same || dressed.verified != on || (rejected > 0 && dressed.tries < 6) || (on != items.len() && dressed.tries < 6
+    if !same || dressed.verified != on || (rejected > 0 && dressed.tries < 6) || (!settled(on, given_up, wanted) && dressed.tries < 6
         && dressed.said.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))) {
         dressed.tries += 1;
         dressed.said = Some(now);
-        crate::stats::event(format!("ev=outfit_dressed want={} verified={on} requested={put} unknown={unknown} rejected={rejected}", items.len()));
-        m.log(&format!("outfit: verified {on}/{} before apply; requested {put}, unreadable {unknown}, rejected {rejected}", items.len()));
+        crate::stats::event(format!("ev=outfit_dressed want={} verified={on} requested={put} unknown={unknown} rejected={rejected} gave_up={given_up}", items.len()));
+        m.log(&format!("outfit: verified {on}/{} before apply; requested {put}, unreadable {unknown}, rejected {rejected}, given up {given_up}", items.len()));
     }
     if !variants.is_empty() && (!same || dressed.variant_verified != variant_on || variant_put > 0 || (rejected > 0 && dressed.tries < 6)) {
         crate::stats::event(format!("ev=outfit_variants want={} verified={variant_on} requested={variant_put} readable={} rejected={rejected}", variants.len(), observed.is_some()));
@@ -904,6 +949,84 @@ mod tests {
         // The same look again drops nothing.
         assert_eq!(reconcile_queue(&mut q, ped, &items, &variants), 0);
         assert_eq!(q.pending_for_ped(ped), 3);
+    }
+
+    /// A puppet of `model` that will not take the items in `refuses` (put on
+    /// refused) and wears the rest once they are put on.
+    struct Picky { model: u64, refuses: Vec<u32>, worn: Vec<u32>, puts: Vec<u32> }
+    impl queue::MetaPedOps for Picky {
+        fn is_local_player(&mut self, _: Guid) -> bool { false }
+        fn is_active_puppet(&mut self, _: Guid, model: u64) -> bool { model == self.model }
+        fn is_ped_live(&mut self, _: Guid) -> bool { true }
+        fn ped_model(&mut self, _: Guid) -> Option<u64> { Some(self.model) }
+        fn put_on(&mut self, _: Guid, item: u32, _: Option<(u32,u32)>) -> bool {
+            self.puts.push(item);
+            if self.refuses.contains(&item) { return false; }
+            self.worn.push(item);
+            true
+        }
+    }
+
+    /// One pass of `dress` over the items not on, through the real queue,
+    /// then the queue run dry: (verified, given up).
+    fn pass(q: &mut queue::MetaPedItemQueue, tick: &mut u64, ops: &mut Picky, t: &mut Vec<(u32,u8)>, ped: Guid, model: u64, items: &[u32]) -> (usize, usize) {
+        let (mut on, mut given_up) = (0, 0);
+        for &item in items {
+            if ops.worn.contains(&item) { on += 1; continue; }
+            match missing(t, item, q.in_flight(ped, item, *tick)) {
+                Missing::Wait => {}
+                Missing::GiveUp => given_up += 1,
+                Missing::Ask => match q.enqueue(ped, model, item, None) {
+                    queue::EnqueueResult::Queued => note_try(t, item, false),
+                    queue::EnqueueResult::Invalid => note_try(t, item, true),
+                    _ => {}
+                },
+            }
+        }
+        while !q.is_empty() { *tick += 1; let _ = q.step(*tick, ops); }
+        *tick += queue::LANDING_TICKS;
+        (on, given_up)
+    }
+
+    #[test]
+    fn items_a_model_will_not_wear_are_given_up_and_the_old_look_comes_off() {
+        let model = 0x2_0000_0042u64;
+        let ped = Guid { low: 3, high: 17 };
+        let look: Vec<u32> = (1..=6).collect();
+        let mut q = queue::MetaPedItemQueue::default();
+        let mut ops = Picky { model, refuses: vec![5, 6], worn: Vec::new(), puts: Vec::new() };
+        let (mut tick, mut tries) = (0u64, Vec::new());
+        let mut rounds = Vec::new();
+        for _ in 0..6 {
+            let (on, given_up) = pass(&mut q, &mut tick, &mut ops, &mut tries, ped, model, &look);
+            rounds.push((on, given_up, settled(on, given_up, look.len())));
+        }
+        // Round one puts all on; 5 and 6 are refused, asked twice more, then
+        // given up: the old clothes come off from the fourth pass on, and the
+        // refused items are not asked for again (before: every 3 s, forever,
+        // and the old clothes never came off).
+        assert_eq!(rounds, vec![(0, 0, false), (4, 0, false), (4, 0, false), (4, 2, true), (4, 2, true), (4, 2, true)]);
+        assert_eq!(ops.puts.iter().filter(|&&i| i == 5).count(), usize::from(ITEM_TRIES));
+        assert_eq!(ops.puts.iter().filter(|&&i| i <= 4).count(), 4);
+
+        // The model changes mid-way while a new look is queued: the queue
+        // drops what was for the old body, and the new puppet starts with no
+        // tries counted (dress resets them with the ped).
+        let swapped = 0x2_0000_0099u64;
+        let next: Vec<u32> = (10..=13).collect();
+        for &item in &next { assert_eq!(q.enqueue(ped, model, item, None), queue::EnqueueResult::Queued); }
+        ops.model = swapped;
+        tick += 1;
+        assert!(q.step(tick, &mut ops).is_some_and(|s| s.outcome == queue::ApplyOutcome::IdentityMismatch));
+        assert_eq!(q.pending_for_ped(ped), 0);
+        assert!(!ops.puts.iter().any(|i| next.contains(i)), "nothing of the old body's look went on the new one");
+        let fresh = Dressed::default();
+        assert!(next.iter().all(|&i| missing(&fresh.item_tries, i, false) == Missing::Ask));
+        // A refused put on gives an item up at once; a look change clears it.
+        let mut t = Vec::new();
+        note_try(&mut t, 7, true);
+        assert_eq!(missing(&t, 7, false), Missing::GiveUp);
+        assert_eq!(missing(&t, 7, true), Missing::Wait);
     }
 
     /// What an older client does with a look: it inspects at most 32 items and

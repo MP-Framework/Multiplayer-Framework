@@ -47,20 +47,20 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 | NPC copies | spawned again and again (137 in 10 min, several a second); earlier test: one NPC snapped 18 times a second for 2 min at the 6 m snap limit | made once, glide |
 | Traffic copies | ~11,600 removals in 10 min; copies up to 38 m behind (`traffic_stall`) | stable copies |
 | Car wheels / brake lights | fixed on this branch (merged `carinput-guard`) | real-time |
-| Player models / outfits | reported broken in play; to be pinned down | right model, right clothes |
+| Player models / outfits | old clothes kept whenever one item fails (`outfit_dressed` 11/18 with 7 refused, 29/31, 30/32 repeating every 3 s); arms in bodies; player cars held for good, late direct cars retired unclaimed | right model, right clothes, every car shown |
 
 ## Workstreams
 
 | # | Workstream | Main files | GotTwoApples reference | Owner | Status |
 |---|---|---|---|---|---|
-| 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
-| 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | in progress |
+| 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | merged into sync-parity, needs in-game test |
+| 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | merged into sync-parity, needs in-game test |
 | 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, `drive.rs` | `mp/src/sync/players/`, `vehicles/` | | open |
-| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` (one line in `steer_on_foot`) | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | PR open |
-| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | PR open |
-| 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | in progress |
+| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` (one line in `steer_on_foot`) | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
+| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
+| 6 | Player models and outfits: right model, bones and clothes every time; remote cars always appear | `outfit.rs`, `pose.rs`, held cars in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | merged into sync-parity, needs in-game test |
 
-| 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs`, `event_allowances.rs`; flight sender in `mods/sixm/src/net.rs` | - | TideOPL (`sync/ratelimit`) | done, needs in-game test |
+| 7 | Server rate limit: "you are sending too much" drops game-critical events | `crates/larp-net/src/server.rs`, `event_allowances.rs`; flight sender in `mods/sixm/src/net.rs` | - | TideOPL (`sync/ratelimit`) | merged into sync-parity, needs in-game test |
 
 ## Log
 
@@ -84,3 +84,9 @@ per state, the number of snaps, and for NPCs and traffic the counts of
   snap that did not hold (was up to 22 a second). A stalled traffic copy
   more than 12 m behind its moving owner is put back on the owner's road
   (none were before past 28 m or 18 m/s). No wire change.
+- 2026-12-12 `sync/appearance` (workstream 6): wanted items a model will
+  not wear are given up after 3 requests and no longer keep the last look's
+  clothes on; received poses write only bones known as animated, places of
+  the root and hips only, and never a skeleton that changed hands; a held car
+  request claims a late direct car or is asked for again 8 s after its window
+  (`ev=vehicle_hold_late`, `ev=vehicle_hold_retry`, `gate_drawables`).
