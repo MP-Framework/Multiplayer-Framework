@@ -2887,6 +2887,8 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         p.doing = doing;
         return;
     }
+    // An NPC copy is walked to its owner's place; put there only once that holds.
+    let snap = if player_replica { snap } else { crate::npcs::npc_snap_limit(ped, Instant::now(), snap, error) };
     if error > snap || unstick {
         if player_replica {
             let Some(wait) = player_vertical_snap_delay(flat_error, sunk, grounded, stable) else {
@@ -3692,6 +3694,33 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             world::set_coords(m, veh, target);
             world::set_heading(m, veh, s.heading);
             p.doing = "stationary vehicle recovered";
+            return;
+        }
+    }
+    // A stalled NPC traffic copy left behind its moving owner (velocity writes
+    // reading back 0) is put on the owner's road once the nudge further down
+    // has had its chance (crate::npcs::traffic_stall_snap_due).
+    if !protect && fresh_owner && matches!(source, "npc_copy" | "ambient_shared") && !retired(veh) && !crate::tp::busy() {
+        let gap = Vector3::new(target.x - observed_at.x, target.y - observed_at.y, target.z - observed_at.z);
+        let stalled_for = crate::npcs::traffic_stalled_for(veh, now, measured.map(|r| r.x.hypot(r.y)), s.speed);
+        let nudge = world::heading(m, veh).and_then(|h| traffic_forward_nudge(gap, s.velocity, h, 0.0)).is_some();
+        if crate::npcs::traffic_stall_snap_due(gap.x.hypot(gap.y), gap.z, s.speed, stalled_for, nudge,
+                p.freed_at.is_none_or(|t| now.saturating_duration_since(t) >= crate::npcs::STALL_COOLDOWN))
+            && !someone_at(m, target, 2.5, driver) && world::closest_vehicle_read(m, target, 4.0, 0) == Some(None)
+        {
+            p.freed_at = Some(now);
+            p.snaps += 1;
+            p.window.snapped();
+            p.ambient_burst = None;
+            crate::npcs::traffic_unstalled(veh);
+            crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=stall err_m={error:.1} stalled_ms={} owner_mps={:.1} rtt_ms={:.0}", stalled_for.as_millis(), s.speed, p.last_rtt_ms));
+            world::set_coords(m, veh, target);
+            world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
+            world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
+            if let Some(push) = road_push(s.heading, s.velocity) {
+                m.call(larp_mod_api::natives::SET_VEHICLE_FORWARD_SPEED, &larp_mod_api::Args::new().guid(veh).float(push));
+            }
+            p.doing = "put back on its owner's road";
             return;
         }
     }
