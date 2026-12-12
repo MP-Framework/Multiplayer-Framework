@@ -1,7 +1,8 @@
 // Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), mp/src/sync/players/track.rs and crates/gottwoapples-game/src/ped.rs, by TideOPL, GPL-3.0-or-later.
 
 //! Rising-edge take-off sync for jumps, climbs and vaults, mid-air XY follow,
-//! standing-jump velocity fallback, and Euphoria ragdoll triggers.
+//! standing-jump velocity fallback, Euphoria ragdoll triggers, and a
+//! ragdolled copy following its owner's fall ([`ragdoll_follow_velocity`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -1002,6 +1003,59 @@ pub fn should_retrigger_ragdoll(
     sender_ragdoll
         && copy_ragdoll == Some(false)
         && since_trigger_ms.is_none_or(|t| t >= RAGDOLL_RETRIGGER_MS)
+}
+
+/// A ragdolled copy is pulled across the flat gap to its owner's ragdoll at
+/// this rate (1/s) ...
+pub const RAGDOLL_FOLLOW_GAIN: f32 = 3.0;
+/// ... at most this fast (m/s) on top of the owner's own velocity ...
+pub const RAGDOLL_FOLLOW_PULL_MAX_MPS: f32 = 8.0;
+/// ... and never faster than this (m/s) in all.
+pub const RAGDOLL_FOLLOW_MAX_MPS: f32 = 16.0;
+/// Within this (m) of an owner lying still (under [`RAGDOLL_FOLLOW_REST_MPS`])
+/// the copy's own physics is left alone.
+pub const RAGDOLL_FOLLOW_REST_M: f32 = 0.3;
+pub const RAGDOLL_FOLLOW_REST_MPS: f32 = 0.5;
+/// An owner this far (m) above the copy and rising lifts it as fast.
+pub const RAGDOLL_FOLLOW_LIFT_M: f32 = 0.5;
+
+/// The velocity that carries a ragdolled copy along its owner's fall: the
+/// owner's flat velocity plus a bounded pull across the flat gap. Relaxed in
+/// place, a copy lay where it fell while its owner was thrown 8 m (err 4 m
+/// to 12.5 m in 1.5 s, 2026-12-12). The vertical stays the copy's own
+/// (gravity and the ground keep it) unless its owner is above it and rising.
+/// `None`: leave the body alone.
+pub fn ragdoll_follow_velocity(
+    here: [f32; 3],
+    copy_vel: Option<[f32; 3]>,
+    target: [f32; 3],
+    target_vel: [f32; 3],
+) -> Option<[f32; 3]> {
+    if !here.iter().chain(&target).chain(&target_vel).all(|v| v.is_finite()) {
+        return None;
+    }
+    let (dx, dy) = (target[0] - here[0], target[1] - here[1]);
+    let gap = dx.hypot(dy);
+    let owner = target_vel[0].hypot(target_vel[1]);
+    if gap < RAGDOLL_FOLLOW_REST_M && owner < RAGDOLL_FOLLOW_REST_MPS {
+        return None;
+    }
+    let pull = (gap * RAGDOLL_FOLLOW_GAIN).min(RAGDOLL_FOLLOW_PULL_MAX_MPS);
+    let (ux, uy) = if gap > 1e-3 { (dx / gap, dy / gap) } else { (0.0, 0.0) };
+    let (mut vx, mut vy) = (target_vel[0] + ux * pull, target_vel[1] + uy * pull);
+    let flat = vx.hypot(vy);
+    if flat > RAGDOLL_FOLLOW_MAX_MPS {
+        let k = RAGDOLL_FOLLOW_MAX_MPS / flat;
+        vx *= k;
+        vy *= k;
+    }
+    let own = copy_vel.map(|v| v[2]).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let vz = if target[2] - here[2] > RAGDOLL_FOLLOW_LIFT_M && target_vel[2] > 0.0 {
+        target_vel[2].max(own)
+    } else {
+        own
+    };
+    Some([vx, vy, vz])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2307,5 +2361,37 @@ mod tests {
         assert_eq!(&params.0[4..8], &1500i32.to_le_bytes());
         assert_eq!(&params.0[8..12], &4000i32.to_le_bytes());
         assert!(params.0[12..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn a_ragdolled_copy_goes_with_its_owners_fall_and_closes_the_gap() {
+        // Thrown at 10 m/s along +x, the copy 2 m behind: the owner's pace and a pull on top.
+        let v = ragdoll_follow_velocity([0.0, 0.0, 1.0], Some([0.0, 0.0, -0.5]), [2.0, 0.0, 1.0], [10.0, 0.0, 0.0])
+            .expect("follows");
+        assert!((v[0] - (10.0 + 2.0 * RAGDOLL_FOLLOW_GAIN)).abs() < 1e-4, "{v:?}");
+        assert!(v[1].abs() < 1e-6);
+        // The vertical is the copy's own: gravity and the ground keep it.
+        assert_eq!(v[2], -0.5);
+
+        // Far behind, the pull is bounded and the whole never runs away.
+        let far = ragdoll_follow_velocity([0.0; 3], None, [0.0, 30.0, 0.0], [0.0, 14.0, 0.0]).expect("follows");
+        assert!((far[0].hypot(far[1]) - RAGDOLL_FOLLOW_MAX_MPS).abs() < 1e-3, "{far:?}");
+        let near = ragdoll_follow_velocity([0.0; 3], None, [0.0, 30.0, 0.0], [0.0, 0.0, 0.0]).expect("follows");
+        assert!((near[1] - RAGDOLL_FOLLOW_PULL_MAX_MPS).abs() < 1e-4, "{near:?}");
+
+        // Lying still next to an owner lying still: the body is left alone.
+        assert_eq!(ragdoll_follow_velocity([0.0; 3], None, [0.2, 0.0, 0.0], [0.1, 0.0, 0.0]), None);
+        // Next to an owner still sliding: it slides along.
+        assert!(ragdoll_follow_velocity([0.0; 3], None, [0.1, 0.0, 0.0], [3.0, 0.0, 0.0]).is_some());
+
+        // An owner thrown up above the copy lifts it; one above it but falling does not.
+        let up = ragdoll_follow_velocity([0.0; 3], Some([0.0, 0.0, 0.0]), [1.0, 0.0, 2.0], [5.0, 0.0, 4.0]).expect("follows");
+        assert_eq!(up[2], 4.0);
+        let down = ragdoll_follow_velocity([0.0; 3], Some([0.0, 0.0, -1.0]), [1.0, 0.0, 2.0], [5.0, 0.0, -3.0]).expect("follows");
+        assert_eq!(down[2], -1.0);
+
+        // Nothing is written from a broken state.
+        assert_eq!(ragdoll_follow_velocity([f32::NAN, 0.0, 0.0], None, [1.0; 3], [1.0; 3]), None);
+        assert_eq!(ragdoll_follow_velocity([0.0; 3], None, [1.0; 3], [f32::INFINITY, 0.0, 0.0]), None);
     }
 }

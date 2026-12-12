@@ -61,7 +61,12 @@ fn net() -> std::sync::MutexGuard<'static, Net> {
 
 static DELIVERY: std::sync::LazyLock<Mutex<crate::crash_receipt::Delivery>> = std::sync::LazyLock::new(Default::default);
 
-const SEND_EVERY: Duration = Duration::from_millis(50);
+/// How often our state goes out: 30 a second, as GotTwoApples sends. Three
+/// states fall in the [`crate::puppets::DELAY`] others play behind them (two
+/// at 20 Hz), so one coming late is played between two, not guessed past the
+/// newest. The server relays states as they come (no event allowance), and
+/// older games take them as they do any.
+pub(crate) const SEND_EVERY: Duration = Duration::from_micros(33_333);
 static PASSENGER_SEAT: std::sync::LazyLock<Mutex<crate::ride::SeatMemory>> = std::sync::LazyLock::new(Default::default);
 /// A shot seen on some tick since the last state went: states go less often
 /// than ticks, and the game says "shooting" only on the shot's own frame.
