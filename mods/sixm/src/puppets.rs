@@ -689,8 +689,8 @@ struct Puppet {
     look_preset: Option<u32>,
     dressed: crate::outfit::Dressed,
     vehicle: Slot,
-    /// When the last go-to was given, at what pace, along what heading.
-    tasked: Option<(Instant, f32, f32)>,
+    /// On-foot movement smoothing state (`crate::walk`).
+    walk: crate::walk::WalkState,
     health: i16,
     weapon: u64,
     /// When its weapon was last asked for.
@@ -823,7 +823,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -970,7 +970,7 @@ pub fn swing(m: &Mod, player: u32, target: Option<Guid>) -> Result<(), String> {
 fn swung(p: &mut Puppet) {
     p.swung_at = Some(Instant::now());
     p.swing_queued = None;
-    p.tasked = None;
+    p.walk.forget();
     p.swings += 1;
     p.doing = "swinging";
 }
@@ -1359,18 +1359,18 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
         return Some(s);
     }
     let i = history.iter().position(|(s, _)| time(s) >= t);
-    let (a, b, k) = match i {
+    let (a, b, span, k) = match i {
         Some(i) => {
             let (a, b) = (&history[i - 1].0, &history[i].0);
             let span = time(b) - time(a);
-            (a, b, if span > 0.0 { (t - time(a)) / span } else { 1.0 })
+            (a, b, span, if span > 0.0 { (t - time(a)) / span } else { 1.0 })
         }
         None => {
             // Past the newest: go on along the last step, a little.
             let (a, b) = (&history[history.len() - 2].0, &newest.0);
             let span = time(b) - time(a);
             let past = (t - time(b)).min(EXTRAPOLATE);
-            (a, b, if span > 0.0 { 1.0 + past / span } else { 1.0 })
+            (a, b, span, if span > 0.0 { 1.0 + past / span } else { 1.0 })
         }
     };
     // Discrete changes must not blend a ped into a different vehicle or seat.
@@ -1385,7 +1385,16 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     let lerp = |x: f32, y: f32| x + (y - x) * k;
     let mut s = if k < 0.5 { *a } else { *b };
     s.driver_inputs = crate::drive::blend(a.driver_inputs, b.driver_inputs, k);
-    s.pos = [lerp(a.pos[0], b.pos[0]), lerp(a.pos[1], b.pos[1]), lerp(a.pos[2], b.pos[2])];
+    if a.vehicle == 0 && b.vehicle == 0 {
+        let (pos, vel) = crate::walk::interpolate_on_foot(a.pos, a.velocity, b.pos, b.velocity, span as f32, k);
+        s.pos = pos;
+        s.velocity = vel;
+        s.speed = (a.speed + (b.speed - a.speed) * k.clamp(0.0, 1.0)).max(0.0);
+    } else {
+        s.pos = [lerp(a.pos[0], b.pos[0]), lerp(a.pos[1], b.pos[1]), lerp(a.pos[2], b.pos[2])];
+        s.speed = lerp(a.speed, b.speed);
+        s.velocity = [lerp(a.velocity[0], b.velocity[0]), lerp(a.velocity[1], b.velocity[1]), lerp(a.velocity[2], b.velocity[2])];
+    }
     let turn = ((b.heading - a.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
     // Aim is a world point on foot but unrelated vehicle payload in a car.
@@ -1397,12 +1406,13 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
             s.aim = point;
         }
     }
-    s.speed = lerp(a.speed, b.speed);
-    s.velocity = [lerp(a.velocity[0], b.velocity[0]), lerp(a.velocity[1], b.velocity[1]), lerp(a.velocity[2], b.velocity[2])];
     // A vehicle past its newest state is carried on from it.
     let age = t - time(&newest.0);
     if age > 0.0 && newest.0.vehicle != 0 {
         predict_vehicle(&mut s, history, age);
+    } else if age > EXTRAPOLATE && newest.0.vehicle == 0 {
+        s.velocity = [0.0; 3];
+        s.speed = 0.0;
     }
     Some(s)
 }
@@ -1810,7 +1820,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         p.ped = Slot::None;
         p.dead = false;
         p.base = None;
-        p.tasked = None;
+        p.walk.reset(m, None);
         p.doing = "respawning";
         return false;
     }
@@ -1839,7 +1849,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         retire_ped(m, ped, npc);
         p.ped = Slot::None;
         p.base = None;
-        p.tasked = None;
+        p.walk.reset(m, None);
         return false;
     }
     p.died_at = None;
@@ -1863,7 +1873,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     if !swinging && !reacting && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
         world::end_tasks(m, ped);
         p.fight_cleared_at = Some(Instant::now());
-        p.tasked = None;
+        p.walk.reset(m, Some(ped));
         p.fights_stopped += 1;
     }
     let Some(base) = p.base else {
@@ -2490,6 +2500,9 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         game::coords(m, h.vehicle).is_some_and(|c| c.distance(target) < reach)
             && (passenger || theirs || kept || world::ped_in_seat(m, h.vehicle, -1).is_none_or(|at| at == ped))
     };
+    if in_vehicle {
+        p.walk.reset(m, Some(ped));
+    }
     let key=match entity {EntityRef::Player(id)=>VehicleKey::Player(id),EntityRef::Object(id)=>VehicleKey::Npc(id)};
     if exact.is_none() && in_vehicle && pending_host && !hosts.iter().any(|h| p.riding==Some(h.vehicle) && ride(&h)){
         key.diag(m,9);p.doing="waiting for shared vehicle";return
@@ -2658,7 +2671,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         world::set_coords(m, ped, target);
         retire_car(m, veh);
         p.vehicle = Slot::None;
-        p.tasked = None;
+        p.walk.reset(m, Some(ped));
     }
     if s.flags & flags::SHOOTING != 0 && s.aim != [0.0; 3] && p.shot_at.is_none_or(|at| at.elapsed() >= SHOT_EVERY) {
         p.shot_at = Some(Instant::now());
@@ -2672,7 +2685,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             world::duck(m, ped, DUCK_FOR.as_millis() as i32 + 250);
         }
         p.doing = "crouched";
-        p.tasked = None;
+        p.walk.reset(m, Some(ped));
         return;
     }
     p.ducked_at = None;
@@ -2749,7 +2762,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
             retire_ped(m, ped, false);
             p.ped = Slot::None;
             p.base = None;
-            p.tasked = None;
+            p.walk.reset(m, None);
             p.swing_queued = None;
             p.died_at = None;
             p.stale_knockdown = None;
@@ -2780,7 +2793,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
                 p.doing = "corrected player floor";
             }
             p.sunk_since = None;
-            p.tasked = None;
+            p.walk.reset(m, Some(ped));
             return;
         }
     } else {
@@ -2794,7 +2807,12 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         }
     };
     let swinging = p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD);
-    if let crate::takeoff::AirDriveOutcome::Hold(doing) = crate::takeoff::drive_air_and_ragdoll(
+    // The take-off code clears this whenever it takes the copy over (a
+    // ragdoll, a swing, a jump or climb) or hands it back on landing; on main
+    // it is `tasked`. Here the walk order lives in `p.walk`, so the same signal
+    // drops it: an order from before a jump is never taken for one still running.
+    let mut walk_order = Some((Instant::now(), 0.0, 0.0));
+    let outcome = crate::takeoff::drive_air_and_ragdoll(
         m,
         &mut p.air,
         ped,
@@ -2805,9 +2823,13 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         swinging,
         since.elapsed() >= FRESH,
         &mut p.aiming,
-        &mut p.tasked,
+        &mut walk_order,
         &mut p.jumps,
-    ) {
+    );
+    if walk_order.is_none() {
+        p.walk.reset(m, Some(ped));
+    }
+    if let crate::takeoff::AirDriveOutcome::Hold(doing) = outcome {
         p.doing = doing;
         return;
     }
@@ -2815,7 +2837,8 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         if player_replica {
             let Some(wait) = player_vertical_snap_delay(flat_error, sunk, grounded, stable) else {
                 p.doing = "waiting for player floor";
-                p.tasked = None;
+                p.walk.clear_boost(m, ped);
+                p.walk.forget();
                 return;
             };
             if sunk > 0.75 {
@@ -2826,7 +2849,8 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
                     || larp_mod_api::script::entity::has_collision_loaded_around_entity(m, ped) != Some(true)
                 {
                     p.doing = "waiting for player collision";
-                    p.tasked = None;
+                    p.walk.clear_boost(m, ped);
+                    p.walk.forget();
                     return;
                 }
                 p.player_hard_floor_since = None;
@@ -2836,7 +2860,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         p.snaps += 1;
         world::set_coords(m, ped, target);
         world::set_heading(m, ped, s.heading);
-        p.tasked = None;
+        p.walk.reset(m, Some(ped));
         p.doing = "put in place";
         return;
     }
@@ -2846,19 +2870,20 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     if since.elapsed() < FRESH || !world::can_take_task(m, ped) {
         p.held += 1;
         p.doing = "waiting to be steerable";
-        p.tasked = None;
+        p.walk.clear_boost(m, ped);
+        p.walk.forget();
         return;
     }
-    let pace = if s.flags & flags::SPRINTING != 0 {
-        3.0
-    } else if s.flags & flags::RUNNING != 0 {
-        2.0
-    } else if s.flags & flags::WALKING != 0 || s.speed > 0.3 {
-        if s.speed > 5.5 { 3.0 } else if s.speed > 2.6 { 2.0 } else { 1.0 }
-    } else {
-        0.0
-    };
     if s.flags & flags::AIMING != 0 && s.aim != [0.0; 3] {
+        let pace = if s.flags & flags::SPRINTING != 0 {
+            3.0
+        } else if s.flags & flags::RUNNING != 0 {
+            2.0
+        } else if s.flags & flags::WALKING != 0 || s.speed > 0.3 {
+            if s.speed > 5.5 { 3.0 } else if s.speed > 2.6 { 2.0 } else { 1.0 }
+        } else {
+            0.0
+        };
         let aim = v3(s.aim);
         let lead = if pace > 0.0 { (s.speed * 0.75).max(1.5) } else { 0.0 };
         let up = if pace > 0.0 { 0.0 } else { world::STAND };
@@ -2871,7 +2896,8 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         if due {
             if world::go_aiming(m, ped, to, aim, pace.max(1.0), if pace > 0.0 { 0.25 } else { 0.0 }).is_some() {
                 p.aiming = Some((Instant::now(), aim, pace));
-                p.tasked = None;
+                p.walk.clear_boost(m, ped);
+                p.walk.forget();
                 p.doing = "aiming";
                 return;
             }
@@ -2883,58 +2909,15 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     } else if p.aiming.take().is_some() {
         // The weapon comes down; the go-to below starts again.
         world::end_tasks(m, ped);
-        p.tasked = None;
+        p.walk.reset(m, Some(ped));
     }
-    let due = |p: &Puppet, pace: f32, heading: f32| {
-        p.tasked.is_none_or(|(at, was, along)| {
-            facing::retask_due(at.elapsed(), was, pace, along, heading)
-        })
-    };
-    // With the task native gone (larp blocks a native for the run once it
-    // faults) the puppet is put where it should be every tick: no walking
-    // animation, but in sync.
-    let place = |m: &Mod, p: &mut Puppet| {
-        world::set_coords(m, ped, target);
-        world::set_heading(m, ped, s.heading);
-        p.doing = "placed (no go-to native)";
-    };
-    if pace > 0.0 {
-        // Body heading is not direction of travel when strafing or backing up.
-        let course = facing::travel_course(s.velocity, s.heading);
-        let [dx, dy] = travel_lead(s.velocity, facing::foot_lead(s.speed));
-        let aim = Vector3::new(target.x + dx, target.y + dy, target.z);
-        p.doing = if pace >= 3.0 { "sprinting" } else if pace >= 2.0 { "running" } else { "walking" };
-        if due(p, pace, course) {
-            if world::go_to(m, ped, aim, pace).is_none() {
-                return place(m, p);
-            }
-            p.tasked = Some((Instant::now(), pace, course));
-        }
-    } else if error > 0.5 {
-        p.doing = "closing in";
-        if due(p, -1.0, s.heading) {
-            if world::go_to_facing(m, ped, target, 1.0, s.heading).is_none() {
-                return place(m, p);
-            }
-            p.tasked = Some((Instant::now(), -1.0, s.heading));
-        }
-    } else {
-        p.doing = "standing";
-        // Cancel the previous walk once. A zero-distance go-to does not reliably
-        // turn an idle ped, and the sender may turn again without moving.
-        if p.tasked.is_some_and(|(_, was, _)| was != 0.0) {
-            world::end_tasks(m, ped);
-        }
-        if world::heading(m, ped).is_some_and(|h| idle_turn_needed(h, s.heading)) {
-            world::set_heading(m, ped, s.heading);
-        }
-        p.tasked = Some((Instant::now(), 0.0, s.heading));
-    }
+    p.doing = crate::walk::steer(m, &mut p.walk, ped, at, s, player_replica);
 }
 
 #[path = "puppet_facing.rs"]
+#[allow(dead_code)]
 mod facing;
-use facing::{idle_turn_needed, travel_lead};
+use facing::travel_lead;
 
 /// Our player, on foot (not `driver`), within `radius` of `at`. Passers-by
 /// do not count: each game has its own, and a puppet car braking for one the
@@ -4409,6 +4392,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn on_foot_sampler_uses_hermite_on_curves_and_guards_bad_tangents() {
+        let base = Instant::now();
+        let r = 4.0f32;
+        let omega = 1.5f32;
+        let pos = |t: f32| [r * (omega * t).cos(), r * (omega * t).sin(), 2.0];
+        let vel = |t: f32| [-r * omega * (omega * t).sin(), r * omega * (omega * t).cos(), 0.0];
+        let make = |ms: u32, v_override: Option<[f32; 3]>| {
+            let t = ms as f32 / 1000.0;
+            let v = v_override.unwrap_or_else(|| vel(t));
+            PlayerState {
+                time: ms,
+                pos: pos(t),
+                velocity: v,
+                speed: v[0].hypot(v[1]),
+                vehicle: 0,
+                ..PlayerState::default()
+            }
+        };
+
+        let history: VecDeque<_> = [0u32, 200]
+            .into_iter()
+            .map(|ms| (make(ms, None), base + Duration::from_millis(u64::from(ms))))
+            .collect();
+        let sampled = sample_at(&history, base + Duration::from_millis(200), Duration::ZERO, 0.0).unwrap();
+        let truth = pos(0.1);
+        let linear_mid = [
+            0.5 * (pos(0.0)[0] + pos(0.2)[0]),
+            0.5 * (pos(0.0)[1] + pos(0.2)[1]),
+            2.0,
+        ];
+        let hermite_err = (sampled.pos[0] - truth[0]).hypot(sampled.pos[1] - truth[1]);
+        let linear_err = (linear_mid[0] - truth[0]).hypot(linear_mid[1] - truth[1]);
+        assert!(hermite_err < linear_err * 0.15, "hermite {hermite_err} vs linear {linear_err}");
+
+        let noisy = VecDeque::from([
+            (make(0, Some([0.0, 80.0, 0.0])), base),
+            (make(200, Some([0.0, -80.0, 0.0])), base + Duration::from_millis(200)),
+        ]);
+        let guarded = sample_at(&noisy, base + Duration::from_millis(200), Duration::ZERO, 0.0).unwrap();
+        assert!((guarded.pos[0] - linear_mid[0]).hypot(guarded.pos[1] - linear_mid[1]) < 1e-4);
+
+        let stale = sample_at(&history, base + Duration::from_secs(2), Duration::ZERO, 0.0).unwrap();
+        assert_eq!(stale.velocity, [0.0; 3]);
+        assert_eq!(stale.speed, 0.0);
     }
 }
 

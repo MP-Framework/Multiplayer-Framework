@@ -97,6 +97,7 @@ mod tp;
 mod update;
 mod vehtrace;
 mod spawn_trace;
+mod walk;
 mod world;
 mod nameplates;
 mod playerblips;

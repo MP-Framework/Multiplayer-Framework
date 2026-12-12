@@ -649,12 +649,14 @@ fn claim_swap_ped(m: &Mod, swap: &mut PendingSwap, old_guid: Option<Guid>) -> Op
         })
 }
 
-fn reset_ped_state(p: &mut Puppet) {
+fn reset_ped_state(m: &Mod, p: &mut Puppet, s: &PlayerState) {
     p.weapon = 0;
     p.armed_at = None;
     p.base = None;
     p.ped_since = None;
-    p.tasked = None;
+    // The walk order was the old ped's; so was its jump, climb or ragdoll.
+    p.walk.reset(m, None);
+    p.air.reset_active(s.time);
     p.aiming = None;
     p.stale_knockdown = None;
     p.player_floor_attempt = None;
@@ -723,7 +725,7 @@ fn step_pending_swap(
                 model: swap.target_model,
             };
             p.model_swap.reset();
-            reset_ped_state(p);
+            reset_ped_state(m, p, s);
             m.log(&format!(
                 "puppet: #{player} swapped model {had:016x} -> {:016x} (seated={})",
                 swap.target_model,
@@ -746,7 +748,7 @@ fn step_pending_swap(
                 model: swap.target_model,
             };
             p.model_swap.reset();
-            reset_ped_state(p);
+            reset_ped_state(m, p, s);
             m.log(&format!(
                 "puppet: #{player} adopted in-flight swap ped {:016x}",
                 swap.target_model
