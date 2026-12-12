@@ -4,9 +4,10 @@
 //! spawns (asked, then found by place and model), kept obedient, and steered
 //! [`DELAY`] behind the newest state: states are played back on the sender's
 //! clock ([`PlayerState::time`]), between the two around that moment, so the
-//! 20 Hz states make smooth movement. On foot a puppet walks, runs or
+//! 30 Hz states make smooth movement. On foot a puppet walks, runs or
 //! sprints to where it should be (`TASK_GO_STRAIGHT_TO_COORD`, aimed ahead
-//! so it keeps moving); too far off it is put there. In a vehicle the
+//! so it keeps moving); too far off, or still when it should move, it is put
+//! there; ragdolled, it goes with its player's fall. In a vehicle the
 //! puppet gets one of the same model, sits in the driver's seat, and the
 //! vehicle is pushed by velocity (the driver's, plus what closes the gap):
 //! vehicles are synced by their driver. A puppet vehicle stops for anyone on
@@ -26,7 +27,7 @@
 //! source, which queues the game's own damage event, so the game plays its
 //! own reaction). The puppet's local reaction plays for [`IMPACT_HOLD`] (not
 //! steered); it is not steered either while its player's state says
-//! [`flags::RAGDOLL`].
+//! [`flags::RAGDOLL`], only carried along by velocity.
 //!
 //! Phase C: clones of shared NPCs ([`larp_net::ObjectKind::Ped`] objects of
 //! another game's, see [`crate::npcs`]) are puppets too, by object id
@@ -2762,15 +2763,41 @@ fn knockdown_repair_due(stuck: Duration, last: Option<Duration>) -> bool {
     stuck >= Duration::from_secs(2) && last.is_none_or(|d| d >= Duration::from_secs(15))
 }
 
+/// How far (m) a copy on foot may be from where it should be before it is put
+/// in place. A player's copy on its own level: GotTwoApples' `max(4.5 m, 0.3 s
+/// of its speed)`; at 6 m plus its speed (13 m at a sprint) a copy standing
+/// still behind its sprinting owner was moved only at 12.4 m (2026-12-12).
+/// Otherwise, and a floor away
+/// where sixm's floor guards decide, the limit grows with the speed: a
+/// runner's state is farther off without anything wrong (MTA's warp distance
+/// does the same).
+fn foot_snap_m(player_replica: bool, speed: f32, sunk: f32) -> f32 {
+    if player_replica && sunk.abs() <= 0.75 && speed.is_finite() {
+        (speed.max(0.0) * PLAYER_SNAP_PER_SPEED).max(PLAYER_SNAP_MIN)
+    } else {
+        SNAP_ON_FOOT + speed
+    }
+}
+const PLAYER_SNAP_MIN: f32 = 4.5;
+const PLAYER_SNAP_PER_SPEED: f32 = 0.3;
+
 fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_replica: bool) {
     let Some(at) = game::coords(m, ped) else { return };
     let target = v3(s.pos);
     let error = at.distance(target);
     p.note(error);
-    // How far off is too far grows with the speed: a runner's state is farther
-    // off without anything wrong (MTA's warp distance does the same).
-    let snap = SNAP_ON_FOOT + s.speed;
     let sunk = target.z - at.z;
+    let snap = foot_snap_m(player_replica, s.speed, sunk);
+    // Found still with an order on the last tick ([`crate::walk::STUCK_S`]);
+    // asked every tick so that it is never acted on late.
+    let unstick = p.walk.take_stuck() && player_replica;
+    // A ragdolled copy goes with its owner's fall instead of lying where it fell.
+    if player_replica && s.flags & flags::RAGDOLL != 0 && error <= snap * 2.0 && world::is_ragdoll(m, ped) {
+        let own = world::velocity_read(m, ped).map(|v| [v.x, v.y, v.z]);
+        if let Some(v) = crate::takeoff::ragdoll_follow_velocity([at.x, at.y, at.z], own, s.pos, s.velocity) {
+            world::set_velocity(m, ped, v3(v));
+        }
+    }
     let flat_error = (target.x - at.x).hypot(target.y - at.y);
     let climb_delta = p.prev_target_z.map(|z| (z - target.z).abs());
     p.prev_target_z = Some(target.z);
@@ -2860,7 +2887,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         p.doing = doing;
         return;
     }
-    if error > snap {
+    if error > snap || unstick {
         if player_replica {
             let Some(wait) = player_vertical_snap_delay(flat_error, sunk, grounded, stable) else {
                 p.doing = "waiting for player floor";
@@ -2887,8 +2914,12 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         p.snaps += 1;
         world::set_coords(m, ped, target);
         world::set_heading(m, ped, s.heading);
+        // It runs on at its owner's pace (GotTwoApples' snap), not from a stand.
+        if player_replica && let Some(v) = crate::walk::snap_velocity(s.velocity) {
+            world::set_velocity(m, ped, v3(v));
+        }
         p.walk.reset(m, Some(ped));
-        p.doing = "put in place";
+        p.doing = if error > snap { "put in place" } else { "put in place (stuck)" };
         return;
     }
     // A task only when the ped can take one: not just made, not dead,
@@ -3972,6 +4003,10 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
     p.struck_at = Some(Instant::now());
     p.impacts += 1;
 }
+
+#[cfg(test)]
+#[path = "onfoot_sim.rs"]
+mod onfoot_sim;
 
 #[cfg(test)]
 mod tests {

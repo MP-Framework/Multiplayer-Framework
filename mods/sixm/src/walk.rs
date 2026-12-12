@@ -3,9 +3,10 @@
 //! On-foot movement smoothing: cubic Hermite interpolation with a chord-velocity
 //! guard, analog gait (`CTravelSpeed::SpeedToMBR`), EMA heading smoothing,
 //! far-horizon waypoints, bounded sprint move-rate catch-up, animating-only
-//! soft position convergence, 3-step idle turns, and isolated per-frame
-//! player/traffic order pools. Teleporting remains exclusively on sixm's
-//! guarded snap path in `puppets.rs`.
+//! soft position convergence, 3-step idle turns, stuck detection for players'
+//! copies (with the velocity a copy put in place keeps), and isolated
+//! per-frame player/traffic order pools. Teleporting remains exclusively on
+//! sixm's guarded snap path in `puppets.rs`.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +59,16 @@ pub const STAND_RETRY_BACKOFF_FRAMES: u64 = 15;
 pub const STAND_STALL_FRAMES: u64 = 45;
 /// Flat progress (m) toward a stationary target that counts as movement.
 pub const STAND_PROGRESS_M: f32 = 0.05;
+/// A remote player's copy at least this far (m) from where it should be ...
+pub const STUCK_MIN_M: f32 = 2.0;
+/// ... that has not moved this far (m) from where it stood ...
+pub const STUCK_MOVE_M: f32 = 0.1;
+/// ... for this long (s) since it was told to move, and is not going this
+/// fast (m/s), is stuck (GotTwoApples' `Walker::stuck`): sixm puts it in place
+/// and it starts a fresh order. Its go-to can stay "running" while the copy
+/// stands (seen after a knockdown: 5 s still while its owner sprinted off).
+pub const STUCK_S: f32 = 0.5;
+pub const STUCK_MOVING_MPS: f32 = 0.5;
 /// Lag along track (m) above which sprint move-rate boost ramps in.
 pub const SPRINT_RATE_ALONG_M: f32 = 0.8;
 /// Verified engine ceiling for `PED::SET_PED_MOVE_RATE_OVERRIDE`.
@@ -687,6 +698,9 @@ pub struct LocoPlan {
     pub deferred: bool,
     pub err_m: f32,
     pub task_restarted: bool,
+    /// A player's copy has been still for [`STUCK_S`] with an order: put it in
+    /// place (sixm's guarded snap); its order is already dropped.
+    pub stuck: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -715,6 +729,9 @@ pub struct Walker {
     retry_after: u64,
     /// Frame of the last progress toward a stationary target, and the best flat distance.
     stand_best: Option<(u64, f32)>,
+    /// Where a copy that should move stood still, and for how long (s).
+    stuck_ref: Option<[f32; 3]>,
+    stuck_s: f32,
 }
 
 impl Walker {
@@ -726,6 +743,37 @@ impl Walker {
         self.turn_achieve = None;
         self.task_ended_streak = 0;
         self.clear_stand_retry();
+        self.stuck_ref = None;
+        self.stuck_s = 0.0;
+    }
+
+    /// Whether a copy that has been told to move has stood still for
+    /// [`STUCK_S`] at least [`STUCK_MIN_M`] off, on its own level (a floor away
+    /// is sixm's floor guards' to settle). Orders given again meanwhile do not
+    /// reset it: only the copy moving does.
+    fn stuck(&mut self, i: &LocoInput, err: [f32; 3], err_m: f32, off_xy: f32, dt_s: f32) -> bool {
+        let wants = self.moving || off_xy > ARRIVE_M;
+        let going = i
+            .actual_speed_mps
+            .is_some_and(|v| v.is_finite() && v >= STUCK_MOVING_MPS);
+        if !wants
+            || self.last_task.is_none()
+            || going
+            || err_m < STUCK_MIN_M
+            || err[2].abs() > CONVERGE_Z_MAX_M
+        {
+            self.stuck_ref = None;
+            self.stuck_s = 0.0;
+            return false;
+        }
+        match self.stuck_ref {
+            Some(r) if dist_3d(r, i.here) < STUCK_MOVE_M => self.stuck_s += dt_s,
+            _ => {
+                self.stuck_ref = Some(i.here);
+                self.stuck_s = 0.0;
+            }
+        }
+        self.stuck_s >= STUCK_S
     }
 
     fn clear_stand_retry(&mut self) {
@@ -872,6 +920,14 @@ impl Walker {
             }
         } else {
             self.task_ended_streak = 0;
+        }
+
+        // Only remote players' copies: ambient NPCs keep their own steering.
+        if tier == PedOrderTier::Friend && self.stuck(i, err, err_m, off_xy, dt_s) {
+            self.forget();
+            self.last_task = None;
+            plan.stuck = true;
+            return plan;
         }
 
         let free = self
@@ -1139,11 +1195,18 @@ pub(crate) struct WalkState {
     loco_boosted: bool,
     last_tick: Option<Instant>,
     last_ped: Option<Guid>,
+    /// The planner found the copy stuck ([`LocoPlan::stuck`]) on its last tick.
+    stuck: bool,
 }
 
 impl WalkState {
     pub(crate) fn forget(&mut self) {
         self.walker.forget();
+    }
+
+    /// Whether the last tick found the copy stuck; asking clears it.
+    pub(crate) fn take_stuck(&mut self) -> bool {
+        std::mem::take(&mut self.stuck)
     }
 
     pub(crate) fn clear_boost(&mut self, m: &Mod, ped: Guid) {
@@ -1161,7 +1224,17 @@ impl WalkState {
         }
         self.walker.reset_handback();
         self.last_tick = None;
+        self.stuck = false;
     }
+}
+
+/// The velocity a copy put in place keeps, as GotTwoApples' `snap_copy_ped`
+/// gives it: its owner's flat velocity while that one moves, so it runs on
+/// from the new place instead of starting from a stand (and falling behind,
+/// to be put in place again).
+pub fn snap_velocity(vel: [f32; 3]) -> Option<[f32; 3]> {
+    let v = speed_xy(vel);
+    (v.is_finite() && v >= MOVING_ON_MPS).then_some([vel[0], vel[1], 0.0])
 }
 
 /// Runs one on-foot steering tick through [`Walker`] and executes the resulting plan.
@@ -1246,6 +1319,9 @@ pub(crate) fn steer(
         let mut budget = ORDER_BUDGET.lock().unwrap_or_else(|e| e.into_inner());
         state.walker.plan(&settings, &input, &mut budget, tier)
     };
+    if plan.stuck {
+        state.stuck = true;
+    }
 
     // 1. Go-straight order.
     if let Some(go) = plan.go {
