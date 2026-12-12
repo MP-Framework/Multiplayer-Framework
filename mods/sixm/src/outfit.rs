@@ -64,16 +64,22 @@ fn read<T: Copy>(at: usize) -> Option<T> {
 fn base() -> Option<usize> {
     static BASE: OnceLock<Option<usize>> = OnceLock::new();
     *BASE.get_or_init(|| {
+        let is = |start: usize| {
+            let pe = start + read::<u32>(start + 0x3C).unwrap_or(0).min(0x300) as usize;
+            read::<u16>(start) == Some(0x5A4D) && read::<u32>(pe) == Some(0x4550) && read::<u32>(pe + 8) == Some(STAMP) && read::<u32>(pe + 24 + 56) == Some(SIZE)
+        };
+        let checked = |start: usize| FIRST_BYTES.iter().all(|(rva, bytes)| read::<[u8; 8]>(start + rva) == Some(*bytes)).then_some(start);
+        // Found already, without the walk below.
+        if let Some(start) = crate::pool::title().filter(|&b| is(b)) {
+            return checked(start);
+        }
         let mut at = 0x10000usize;
         let mut info = [0usize; 6];
         // SAFETY: walks the address space by asking about it.
         while unsafe { VirtualQuery(at as *const u8, &mut info, size_of_val(&info)) } != 0 {
             let (start, allocation, region) = (info[0], info[1], info[3]);
-            if start == allocation && read::<u16>(start) == Some(0x5A4D) {
-                let pe = start + read::<u32>(start + 0x3C).unwrap_or(0).min(0x300) as usize;
-                if read::<u32>(pe) == Some(0x4550) && read::<u32>(pe + 8) == Some(STAMP) && read::<u32>(pe + 24 + 56) == Some(SIZE) {
-                    return FIRST_BYTES.iter().all(|(rva, bytes)| read::<[u8; 8]>(start + rva) == Some(*bytes)).then_some(start);
-                }
+            if start == allocation && is(start) {
+                return checked(start);
             }
             at = start.checked_add(region)?;
         }

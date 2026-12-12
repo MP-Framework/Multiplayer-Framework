@@ -37,6 +37,19 @@ struct Region {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn VirtualQuery(at: *const u8, info: *mut [usize; 6], size: usize) -> usize;
+    fn ReadProcessMemory(process: isize, at: *const u8, to: *mut u8, size: usize, got: *mut usize) -> i32;
+    fn GetModuleHandleA(name: *const u8) -> usize;
+}
+
+/// Copies `to.len()` bytes from `at`, if all can be read. Asking about one
+/// address with `VirtualQuery` walks every page of the region it is in:
+/// milliseconds in the title's heaps, and a game stood still in one for 30 s
+/// until its own watchdog ended it (2026-12-12).
+fn copy(at: usize, to: &mut [u8]) -> bool {
+    let mut got = 0;
+    // SAFETY: into our own buffer; from ourselves (-1), where a bad address
+    // fails the call.
+    at > 0x1_0000 && unsafe { ReadProcessMemory(-1, at as *const u8, to.as_mut_ptr(), to.len(), &mut got) } != 0 && got == to.len()
 }
 
 fn query(at: usize) -> Option<Region> {
@@ -48,21 +61,27 @@ fn query(at: usize) -> Option<Region> {
 }
 
 fn holds(at: usize, code: &[u8; 8]) -> bool {
-    let readable = query(at).is_some_and(|r| r.state == 0x1000 && r.protect & 0x101 == 0 && at + 8 <= r.base + r.size);
-    // SAFETY: committed and readable, as just asked.
-    readable && unsafe { std::slice::from_raw_parts(at as *const u8, 8) } == code
+    let mut there = [0; 8];
+    copy(at, &mut there) && there == *code
 }
 
 /// Where the title is mapped, if it is the build these addresses are for.
 pub(crate) fn title() -> Option<usize> {
     static BASE: OnceLock<Option<usize>> = OnceLock::new();
     *BASE.get_or_init(|| {
+        let is = |base: usize| [LOCK, UNLOCK, GUID_OF].iter().all(|(rva, code)| holds(base + rva, code));
+        // SAFETY: looks a loaded module up by name.
+        let named = unsafe { GetModuleHandleA(c"larp-image-b99f876b74d4a77f.dll".as_ptr().cast()) };
+        if named != 0 && is(named) {
+            return Some(named);
+        }
+        // Under another name, or mapped by hand.
         let mut at = 0x1_0000;
         let mut last = 0;
         while let Some(r) = query(at) {
             if r.state != 0x1_0000 && r.allocation != last {
                 last = r.allocation;
-                if [LOCK, UNLOCK, GUID_OF].iter().all(|(rva, code)| holds(last + rva, code)) {
+                if is(last) {
                     return Some(last);
                 }
             }
@@ -360,9 +379,32 @@ fn checked_pool_slot_requires_an_exact_bounded_item_base() {
     assert_eq!(item_slot(usize::MAX - 16, 0x80, 3, usize::MAX - 16), None);
 }
 
-/// Whether `n` bytes at `at` can be read (committed, not guarded).
+/// Whether `n` bytes at `at` can be read: a byte of each page is.
 pub fn readable(at: usize, n: usize) -> bool {
-    at > 0x1_0000
-        && at < 0x7FFF_FFFF_0000
-        && query(at).is_some_and(|r| r.state == 0x1000 && r.protect & 0x101 == 0 && r.protect & 0x66 != 0 && at + n <= r.base + r.size)
+    let Some(last) = at.checked_add(n.saturating_sub(1)).filter(|&l| l < 0x7FFF_FFFF_0000) else { return false };
+    let byte = |at| copy(at, &mut [0]);
+    byte(at) && (at / 4096 + 1..=last / 4096).all(|page| byte(page * 4096))
+}
+
+#[cfg(test)]
+#[test]
+fn memory_is_asked_about_a_page_at_a_time_and_quickly() {
+    // SAFETY: address space of our own: three pages, the last not committed.
+    let p = unsafe {
+        let p = VirtualAlloc(std::ptr::null(), 3 * 4096, 0x2000, 1) as usize;
+        assert!(p != 0 && !VirtualAlloc(p as *const _, 2 * 4096, 0x1000, 4).is_null());
+        p
+    };
+    assert!(readable(p, 1) && readable(p + 4095, 2) && readable(p + 8, 2 * 4096 - 8));
+    assert!(!readable(p, 2 * 4096 + 1) && !readable(p + 2 * 4096, 1) && !readable(p + 4096, 2 * 4096));
+    assert!(!readable(0, 8) && !readable(0x10, 8) && !readable(usize::MAX - 3, 8) && !readable(0x7FFF_FFFF_FFF0, 8));
+    assert!(holds(p, &[0; 8]) && !holds(p, &[1; 8]) && !holds(p + 2 * 4096 - 4, &[0; 8]));
+    // In the middle of 4 GB, as in the title's heaps: not a walk of it.
+    // SAFETY: as above.
+    let big = unsafe { VirtualAlloc(std::ptr::null(), 4 << 30, 0x3000, 4) } as usize;
+    if big != 0 {
+        let started = std::time::Instant::now();
+        assert!((0..1000).all(|i| readable(big + (i << 21), 8)));
+        assert!(started.elapsed().as_millis() < 500, "{:?}", started.elapsed());
+    }
 }

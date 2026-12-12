@@ -47,6 +47,7 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" {
     fn VirtualQuery(at: *const u8, info: *mut MemoryInfo, size: usize) -> usize;
+    fn GetModuleHandleA(name: *const u8) -> usize;
 }
 
 #[repr(C)]
@@ -65,9 +66,29 @@ struct MemoryInfo {
 const MEM_COMMIT: u32 = 0x1000;
 const READABLE: u32 = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
 
+/// Whether the readable page at `base` starts with this build's PE header.
+unsafe fn is_title(base: usize) -> bool {
+    unsafe {
+        if (base as *const u16).read() != 0x5A4D {
+            return false;
+        }
+        let pe = ((base + 0x3C) as *const u32).read() as usize;
+        pe < 0xF00
+            && ((base + pe) as *const u32).read() == 0x4550
+            && ((base + pe + 8) as *const u32).read() == TIME_STAMP
+            && ((base + pe + 0x50) as *const u32).read() == IMAGE_SIZE
+    }
+}
+
 /// The title's base: a committed, readable region that starts with this
-/// build's PE header. 0 if there is none.
+/// build's PE header. 0 if there is none. By the name larp gives it, or else
+/// by a walk of all memory, which can take long in a full game.
 fn find_title() -> usize {
+    // SAFETY: a loaded module by its name; its first page is readable.
+    let named = unsafe { GetModuleHandleA(c"larp-image-b99f876b74d4a77f.dll".as_ptr().cast()) };
+    if named != 0 && unsafe { is_title(named) } {
+        return named;
+    }
     let mut at = 0x1_0000usize;
     let mut info = MemoryInfo::default();
     while at < 0x7FFF_FFFF_0000 {
@@ -78,17 +99,8 @@ fn find_title() -> usize {
         let base = info.base;
         if info.state == MEM_COMMIT && info.protect & READABLE != 0 && info.protect & 0x100 == 0 && info.size >= 0x1000 {
             // SAFETY: the first page of a committed, readable region.
-            unsafe {
-                if (base as *const u16).read() == 0x5A4D {
-                    let pe = ((base + 0x3C) as *const u32).read() as usize;
-                    if pe < 0xF00
-                        && ((base + pe) as *const u32).read() == 0x4550
-                        && ((base + pe + 8) as *const u32).read() == TIME_STAMP
-                        && ((base + pe + 0x50) as *const u32).read() == IMAGE_SIZE
-                    {
-                        return base;
-                    }
-                }
+            if unsafe { is_title(base) } {
+                return base;
             }
         }
         at = base + info.size.max(0x1000);
