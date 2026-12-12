@@ -101,21 +101,30 @@ fn commands_run_with_their_arguments() {
 #[test]
 fn timers_fire_when_due() {
     let (vm, _) = vm();
+    let started = Instant::now();
     vm.load(
         "t",
         "count = 0 once = 0
-         local id = set_interval(10, function() count = count + 1 end)
-         set_timeout(0, function() once = once + 1 end)
-         set_timeout(30, function() clear_timer(id) end)",
+         local id
+         id = set_interval(10, function() count = count + 1 if count == 3 then clear_timer(id) end end)
+         set_timeout(0, function() once = once + 1 end)",
     )
     .unwrap();
-    let until = Instant::now() + Duration::from_millis(120);
-    while Instant::now() < until {
+    let count = || vm.eval("return count").unwrap().as_i64().unwrap();
+    // As long as it takes: a busy machine may leave long gaps between ticks.
+    let limit = Duration::from_secs(10);
+    while count() < 3 {
+        assert!(started.elapsed() < limit, "the interval fired {} times", count());
         assert!(vm.tick().is_empty());
         std::thread::sleep(Duration::from_millis(2));
     }
-    let count = vm.eval("return count").unwrap().as_i64().unwrap();
-    assert!((2..=4).contains(&count), "the interval ran until cleared: {count}");
+    assert!(started.elapsed() >= Duration::from_millis(20), "it waited between two runs");
+    // Cleared: several more intervals pass without a run.
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(vm.tick().is_empty());
+    }
+    assert_eq!(count(), 3, "the interval ran until cleared");
     assert_eq!(vm.eval("return once").unwrap(), json!(1));
 }
 
