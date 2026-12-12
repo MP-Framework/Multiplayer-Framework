@@ -506,7 +506,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             }
             // Someone else's: in its driver's seat, ask for it; else follow
             // its owner's states.
-            let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
+            let driving = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1))
+                && !crate::ride::is_remotely_driven(m, view, veh, Some(*id));
             if driving {
                 crate::drive::release(m, veh, false);
                 l.doing = "asked for (we drive it)";

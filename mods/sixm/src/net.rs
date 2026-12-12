@@ -248,6 +248,7 @@ fn clear_replicas(m: &Mod) {
     npcs::clear();
     combat::reset();
     combat::disconnected(m);
+    crate::ride::reset(m);
 }
 
 /// `f` with the client, if there is one.
@@ -268,6 +269,7 @@ pub fn fatal_scope() -> Option<String> {
 
 pub fn disconnect() -> bool {
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+    crate::ride::clear_pending();
     let c = {
         let mut n = net();
         n.server = None;
@@ -308,7 +310,12 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
             s.flags = flags::IN_VEHICLE;
             // A transient seat lookup miss during boarding is not proof of driver authority.
             let seat = world::seat_of(m, player, v);
-            s.seat = PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()).sample(player, v, seat, Instant::now())?;
+            let sampled = PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()).sample(player, v, seat, Instant::now())?;
+            let view = enrolling.map(|c| c.view());
+            let (effective_seat, effective_parent, remote_protected) =
+                crate::ride::protect_local_seat(m, view.as_ref(), player, v, s.vehicle, at, sampled, s.seat_parent);
+            s.seat = effective_seat;
+            s.seat_parent = effective_parent;
             if s.seat == -1 {
                 s.flags |= flags::DRIVER;
                 s.doors = world::open_doors(m, v);
@@ -319,11 +326,13 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
                     s.flags |= flags::ENGINE;
                 }
             }
-            if let Some(c)=enrolling {
-                if s.seat==-1 && s.seat_parent==0 && objects::enroll_driver(m,c,player,v,&s) {
+            if let Some(c) = enrolling {
+                if !remote_protected && s.seat == -1 && s.seat_parent == 0 && objects::enroll_driver(m, c, player, v, &s) {
                     // Old clients ignore the extension; capable peers must not start a private request.
-                    s.seat_parent=u32::MAX;
-                } else if s.seat!=-1 || s.seat_parent!=0 { objects::left_street_driver(); }
+                    s.seat_parent = u32::MAX;
+                } else if s.seat != -1 || s.seat_parent != 0 {
+                    objects::left_street_driver();
+                }
             }
             if let Some(r) = world::rotation(m, v) {
                 (s.pitch, s.roll) = (r.x, r.y);
@@ -337,6 +346,7 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
         None => {
             if game::in_any_vehicle(m, player) != Some(false) { return None; }
             if enrolling.is_some(){objects::left_street_driver();}
+            crate::ride::left_local_vehicle();
             *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
             let at = game::coords(m, player)?;
             s.pos = [at.x, at.y, at.z];

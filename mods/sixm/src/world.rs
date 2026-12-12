@@ -1,3 +1,5 @@
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), crates/gottwoapples-game/src/vehicle/spawn.rs & read.rs, by TideOPL, GPL-3.0-or-later.
+
 //! Spawning and steering characters and vehicles, with the natives this
 //! build takes them by (found in the title; see `larp-mod-api/natives/ours.json`).
 //!
@@ -307,17 +309,30 @@ pub fn in_combat(m: &Mod, ped: Guid) -> bool {
     melee || m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).is_some_and(|r| r.bool())
 }
 
-/// The group a ped made here starts in, which the player likes.
-const LIKED: u32 = 0xA448_EF1C;
+/// The `PLAYER` relationship group (joaat, matching story protagonists Jason
+/// and Lucia): `CTaskEnterVehicle` treats drivers in this group as friendly
+/// companions and routes to passenger entry instead of carjacking.
+pub(crate) const REL_GROUP_PLAYER: u32 = 0x6F07_83F5;
 
-/// Back in the group the player likes: the game's own enter button then takes
-/// a passenger seat in the car `ped` drives, instead of dragging it out
-/// (2026-12-08: in `CRIMINAL` it pulled the driver out).
+/// `CPedConfigFlags` cleared/set for friendly remote drivers so non-story ped
+/// models are never treated as hostile targets to carjack.
+const FLAG_IS_ENEMY: i32 = 183;
+const FLAG_COMPANION_FRIENDLY: i32 = 193;
+const FLAG_HOSTILE_464: i32 = 464;
+
+/// Marks `ped` as a friendly player companion (`PLAYER` relationship group
+/// plus non-hostile config flags): the game's enter AI routes to a passenger
+/// seat in a vehicle `ped` drives instead of carjacking seat -1, even when
+/// `ped` uses a non-story NPC model.
 pub fn make_liked(m: &Mod, ped: Guid) {
-    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(LIKED));
+    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_IS_ENEMY).bool(false));
+    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(true));
+    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_HOSTILE_464).bool(false));
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(REL_GROUP_PLAYER));
 }
 
 pub fn make_fightable(m: &Mod, ped: Guid) {
+    m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(false));
     m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL));
 }
 
@@ -576,9 +591,119 @@ pub fn steer(m: &Mod, vehicle: Guid, angle: f32) {
     m.call(n::SET_VEHICLE_STEER_BIAS, &Args::new().guid(vehicle).float(angle));
 }
 
-/// How many passengers `vehicle` takes.
+/// Maximum seats supported by `CVehicle::GetNumSeats` (1 driver + 15 passengers).
+pub const MAX_SEATS: u8 = 16;
+
+/// Where a vehicle's total seat count came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatCountSource {
+    /// Authoritative `CVehicle::GetNumSeats` via `GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS`.
+    EngineLayout,
+    /// `CModelInfo` seat count via `GET_VEHICLE_MODEL_NUMBER_OF_SEATS`.
+    ModelInfo,
+    /// Safe minimum for ground vehicles when layout queries fail.
+    GroundFallback,
+    /// Conservative fallback for non-ground vehicles when layout queries fail.
+    SingleSeatFallback,
+}
+
+/// Resolves total seats (`1..=16`) from `CVehicle::GetNumSeats` (`max_passengers + 1`),
+/// model-info seat count, and vehicle class fallback.
+pub const fn resolve_seat_count(
+    engine_passengers: Option<i32>,
+    model_seats: Option<i32>,
+    kind: crate::flight::Kind,
+) -> (u8, SeatCountSource) {
+    if let Some(p) = engine_passengers
+        && p >= 0
+        && p < MAX_SEATS as i32
+    {
+        return ((p + 1) as u8, SeatCountSource::EngineLayout);
+    }
+    if let Some(n) = model_seats
+        && n >= 1
+        && n <= MAX_SEATS as i32
+    {
+        return (n as u8, SeatCountSource::ModelInfo);
+    }
+    if matches!(kind, crate::flight::Kind::Ground) {
+        (2, SeatCountSource::GroundFallback)
+    } else {
+        (1, SeatCountSource::SingleSeatFallback)
+    }
+}
+
+/// Authoritative total seats (`1..=16`) of `vehicle` from `CVehicle::GetNumSeats`
+/// (`GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS` + 1), with model-info and class fallbacks.
+pub fn total_seats(m: &Mod, vehicle: Guid) -> (u8, SeatCountSource) {
+    let engine_passengers = m
+        .call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle))
+        .map(|r| r.int());
+    if let Some(p) = engine_passengers
+        && (0..i32::from(MAX_SEATS)).contains(&p)
+    {
+        return ((p + 1) as u8, SeatCountSource::EngineLayout);
+    }
+    let model = model_of(m, vehicle);
+    let model_seats = model.and_then(|mo| {
+        m.call(n::GET_VEHICLE_MODEL_NUMBER_OF_SEATS, &Args::new().u64(mo))
+            .map(|r| r.int())
+    });
+    let kind = model.map_or(crate::flight::Kind::Ground, |mo| crate::flight::kind(m, mo));
+    resolve_seat_count(engine_passengers, model_seats, kind)
+}
+
+/// How many passengers `vehicle` takes (`0..=15`, from `CVehicle::GetNumSeats` up to 16 seats).
 pub fn passenger_seats(m: &Mod, vehicle: Guid) -> i32 {
-    m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle)).map_or(3, |r| r.int()).clamp(0, 15)
+    i32::from(total_seats(m, vehicle).0.saturating_sub(1))
+}
+
+/// Designates `driver` as the exclusive driver of `vehicle` via
+/// `SET_VEHICLE_EXCLUSIVE_DRIVER` (`CVehicleSeatManager::SetExclusiveDriver`).
+/// While set, `CTaskEnterVehicle` routes friendly peds to passenger entry or
+/// refuses driver-seat entry, preventing carjacking of a friend's vehicle.
+pub fn set_exclusive_driver(m: &Mod, vehicle: Guid, driver: Guid) -> bool {
+    let ok = m
+        .call(n::SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(driver).int(0))
+        .is_some();
+    m.call(n::SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(Guid::NONE).int(1));
+    ok
+}
+
+/// Clears both exclusive-driver slots on `vehicle` via
+/// `CLEAR_VEHICLE_EXCLUSIVE_DRIVERS` (`CVehicleSeatManager::ClearExclusiveDrivers`),
+/// falling back to clearing slots 0 and 1 via `SET_VEHICLE_EXCLUSIVE_DRIVER`
+/// so normal driver-seat entry works once a remote driver leaves.
+pub fn clear_exclusive_drivers(m: &Mod, vehicle: Guid) -> bool {
+    if m.call(n::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS, &Args::new().guid(vehicle)).is_some() {
+        return true;
+    }
+    let s0 = m
+        .call(n::SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(Guid::NONE).int(0))
+        .is_some();
+    let s1 = m
+        .call(n::SET_VEHICLE_EXCLUSIVE_DRIVER, &Args::new().guid(vehicle).guid(Guid::NONE).int(1))
+        .is_some();
+    s0 || s1
+}
+
+#[cfg(test)]
+mod seat_count_tests {
+    use super::{SeatCountSource, resolve_seat_count};
+    use crate::flight::Kind;
+
+    #[test]
+    fn seat_count_prefers_engine_then_model_then_class_up_to_sixteen() {
+        assert_eq!(resolve_seat_count(Some(3), None, Kind::Ground), (4, SeatCountSource::EngineLayout));
+        assert_eq!(resolve_seat_count(Some(0), None, Kind::Ground), (1, SeatCountSource::EngineLayout));
+        assert_eq!(resolve_seat_count(Some(15), None, Kind::Plane), (16, SeatCountSource::EngineLayout));
+        assert_eq!(resolve_seat_count(Some(16), Some(6), Kind::Heli), (6, SeatCountSource::ModelInfo));
+        assert_eq!(resolve_seat_count(Some(-1), Some(4), Kind::Ground), (4, SeatCountSource::ModelInfo));
+        assert_eq!(resolve_seat_count(None, Some(16), Kind::Plane), (16, SeatCountSource::ModelInfo));
+        assert_eq!(resolve_seat_count(None, Some(0), Kind::Ground), (2, SeatCountSource::GroundFallback));
+        assert_eq!(resolve_seat_count(None, Some(17), Kind::Plane), (1, SeatCountSource::SingleSeatFallback));
+        assert_eq!(resolve_seat_count(None, None, Kind::Boat), (1, SeatCountSource::SingleSeatFallback));
+    }
 }
 
 /// `TASK_ENTER_VEHICLE(ped, vehicle, no time limit, seat, walking pace, 1)`:

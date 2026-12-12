@@ -7308,6 +7308,12 @@ pub mod vehicle {
     pub fn set_vehicle_density_multiplier_cap(m: &Mod, cap: f32) -> Option<()> {
         m.call(crate::natives::vehicle::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, &Args::new().float(cap)).map(|_| ())
     }
+    /// `void CLEAR_VEHICLE_EXCLUSIVE_DRIVERS(Vehicle vehicle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn clear_vehicle_exclusive_drivers(m: &Mod, vehicle: Guid) -> Option<()> {
+        m.call(crate::natives::vehicle::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS, &Args::new().guid(vehicle)).map(|_| ())
+    }
 }
 
 /// The `VOLUME` namespace.

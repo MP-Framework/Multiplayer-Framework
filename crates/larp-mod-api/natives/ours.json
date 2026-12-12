@@ -600,6 +600,19 @@
    ],
    "comment": "title+0x4A928F0 -> 0x3109200/0x3109210. Caps ambient traffic, moving (title+0xA4A7D1C) and parked (title+0xA4A7D24), until set again: unlike the *_THIS_FRAME multipliers the game never resets it. 0 = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0). Found by GotTwoApples' traffic notes.",
    "tested": true
+  },
+  {
+   "name": "CLEAR_VEHICLE_EXCLUSIVE_DRIVERS",
+   "hash": "0xd7d7c7a6864e6652",
+   "return_type": "void",
+   "params": [
+    {
+     "type": "Vehicle",
+     "name": "vehicle"
+    }
+   ],
+   "comment": "title+0x4A7FCE0 -> 0x4ABB750 -> CVehicleSeatManager::ClearExclusiveDrivers (0x4119BC0). Clears both exclusive-driver slots at [seat_mgr + 0xF30] so normal driver entry works again. Identified from GotTwoApples passenger-models research.",
+   "tested": false
   }
  ],
  "OBJECT": [

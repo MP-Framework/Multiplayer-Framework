@@ -29,6 +29,7 @@
 | 8220BB95272A44A8 |  | slots `-` -> `-` |  | title+0x4a7faf0 |
 | 7DA10FE89C13A666 |  | slots `v i i i` -> `-` |  | title+0x4a7fb30 |
 | EDDCDDDD92A5C845 |  | slots `-` -> `-` |  | title+0x4a7fb90 |
+| D7D7C7A6864E6652 | CLEAR_VEHICLE_EXCLUSIVE_DRIVERS | void CLEAR_VEHICLE_EXCLUSIVE_DRIVERS(Vehicle vehicle) | untested | title+0x4A7FCE0 -> 0x4ABB750 -> CVehicleSeatManager::ClearExclusiveDrivers (0x4119BC0). Clears both exclusive-driver slots at [seat_mgr + 0xF30] so normal driver entry works again. Identified from GotTwoApples passenger-models research. |
 | 3CED96829F482E23 | _GET_TRAIN_CARRIAGE_TRAILER_NUMBER | int _GET_TRAIN_CARRIAGE_TRAILER_NUMBER(Vehicle p0) | db | title+0x4a80060 |
 | E964952958DEF7B3 | CREATE_VEHICLE | Any CREATE_VEHICLE(Any s0, Any s1, Any s2, Any s3, Any s4, Any s5, Any s6, Any s7, Any s8, Any s9, Any s10, Any s11, Any s12, Any s13) | ours | title+0x4A80260. Takes a 60h-byte creation struct by value in slots 0-11 (+0 model, +8 int flag, +20h position x,y,z, +30h heading in radians, bools from +38h), then slot 12 (u64) and 13 (u32). Checks the model's type is 5 (vehicle). Asynchronous like CREATE_PED (found after with GET_CLOSEST_VEHICLE by place and model), and refused the same way for a script class that may not own entities. sixm builds the struct as: +0 model, +18h 0xffffffff00000000, +20h pos, +30h heading (radians), +38h 0xffffffff00010000. |
 | 7A0E80085CEDF5EC | DELETE_ALL_TRAINS | void DELETE_ALL_TRAINS() | db | title+0x4a804a0 |

@@ -4117,6 +4117,14 @@ pub mod vehicle {
     /// = no new ambient cars; 1 = the game's own. Checked live 2026-12-12 (both floats took 0.5, then 1.0).
     /// Found by GotTwoApples' traffic notes.
     pub const _SET_VEHICLE_DENSITY_MULTIPLIER_CAP: u64 = 0x5500241fdeffe663;
+    /// `void CLEAR_VEHICLE_EXCLUSIVE_DRIVERS(Vehicle vehicle)`
+    ///
+    /// title+0x4A7FCE0 -> 0x4ABB750 -> CVehicleSeatManager::ClearExclusiveDrivers (0x4119BC0). Clears both
+    /// exclusive-driver slots at [seat_mgr + 0xF30] so normal driver entry works again. Identified from
+    /// GotTwoApples passenger-models research.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const CLEAR_VEHICLE_EXCLUSIVE_DRIVERS: u64 = 0xd7d7c7a6864e6652;
 }
 
 /// The `VOLUME` namespace.
@@ -4435,6 +4443,7 @@ pub use ped::CLEAR_RAGDOLL_BLOCKING_FLAGS;
 pub use interior::CLEAR_ROOM_FOR_ENTITY;
 pub use task::CLEAR_SEQUENCE_TASK;
 pub use graphics::CLEAR_TIMECYCLE_MODIFIER;
+pub use vehicle::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS;
 pub use misc::CLEAR_WEATHER_TYPE_PERSIST;
 pub use ped::CLONE_PED;
 pub use task::CLOSE_SEQUENCE_TASK;
@@ -7985,6 +7994,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "SET_HELI_BLADES_FULL_SPEED", 0xef04cb3267a60b06),
     ("VEHICLE", "SET_HELI_BLADES_SPEED", 0xa8495f4e84092cc4),
     ("VEHICLE", "_SET_VEHICLE_DENSITY_MULTIPLIER_CAP", 0x5500241fdeffe663),
+    ("VEHICLE", "CLEAR_VEHICLE_EXCLUSIVE_DRIVERS", 0xd7d7c7a6864e6652),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),
