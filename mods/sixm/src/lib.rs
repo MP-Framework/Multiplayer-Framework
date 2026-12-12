@@ -73,6 +73,13 @@ mod ride;
 mod voice;
 #[cfg(not(windows))]
 mod voice {
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Preferences { pub enabled: bool, pub noise_suppression: bool, pub mic: u16, pub output: u16 }
+    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
+    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+    pub const LEVEL_STEP: u16 = 25;
+    pub fn preferences() -> Preferences { Preferences::default() }
+    pub fn set_preferences(_: &larp_mod_api::Mod, _: Preferences) -> Result<(), String> { Err("Voice needs Windows.".into()) }
     pub fn settings_model() -> serde_json::Value { serde_json::Value::Null }
     pub fn save_settings(_: &larp_mod_api::Mod, _: &serde_json::Value) -> Result<(), String> { Err("Voice needs Windows.".into()) }
     pub fn start(_: &larp_mod_api::Mod) {}

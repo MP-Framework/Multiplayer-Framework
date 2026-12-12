@@ -1,7 +1,9 @@
-//! The settings: what each key and pad button does, and the interface's
-//! size. A key is chosen by clicking its binding and pressing the key; a
-//! pad button from a list. Changes are saved at once (`keys`).
+//! The settings: what each key and pad button does, voice chat, and the
+//! interface's size. A key is chosen by clicking its binding and pressing
+//! the key; a pad button from a list. Changes are saved at once (`keys`,
+//! `voice`).
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use larp_mod_api::Mod;
@@ -10,6 +12,7 @@ use sixm_egui::egui::{self, RichText};
 use super::browser::{self, DIM, GOOD, PINK, RED, WARN, panel, region};
 use super::store;
 use crate::keys::Setting;
+use crate::voice::{LEVEL_STEP, MIC_LEVELS, OUTPUT_LEVELS, Preferences};
 
 /// What `menu` knows this frame.
 pub struct View<'a> {
@@ -19,6 +22,15 @@ pub struct View<'a> {
     pub note: Option<(&'a str, bool)>,
     /// The pad this frame: back.
     pub back: bool,
+    pub voice: Voice,
+}
+
+/// Voice chat's settings as they are now.
+pub struct Voice {
+    pub now: Preferences,
+    pub defaults: Preferences,
+    /// Whether the server joined runs voice chat.
+    pub running: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +43,8 @@ pub enum Action {
     },
     /// Every binding back to its default.
     Reset,
+    /// Voice chat's settings changed to these.
+    Voice(Preferences),
     /// Back to the server browser.
     Back,
 }
@@ -43,6 +57,28 @@ pub struct State {
     refused: bool,
     /// Asked to be sure before resetting everything.
     confirm_reset: bool,
+    /// Voice levels while a slider is being dragged: saved once let go.
+    voice: Option<Preferences>,
+}
+
+/// A level slider; whether it moved, and whether the change is done (let
+/// go, or made with a click or a key).
+fn level(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut u16,
+    levels: RangeInclusive<u16>,
+    on: bool,
+) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        ui.add_sized([110.0, 18.0], egui::Label::new(label));
+        let slider = egui::Slider::new(value, levels)
+            .step_by(f64::from(LEVEL_STEP))
+            .suffix("%");
+        let r = ui.add_enabled(on, slider);
+        (r.changed(), r.drag_stopped() || r.changed() && !r.dragged())
+    })
+    .inner
 }
 
 /// Mouse buttons and Escape never become a binding from a press here:
@@ -76,6 +112,61 @@ impl State {
         self.waiting = None;
         self.refused = false;
         self.confirm_reset = false;
+        self.voice = None;
+    }
+
+    /// Voice chat: on or off, noise suppression, and the microphone's and
+    /// headphones' levels.
+    fn voice(
+        &mut self,
+        ui: &mut egui::Ui,
+        voice: &Voice,
+        talk: Option<&str>,
+        actions: &mut Vec<Action>,
+    ) {
+        ui.label(RichText::new("Voice chat").strong().color(PINK));
+        let mut p = self.voice.unwrap_or(voice.now);
+        let (mut moved, mut done) = (false, false);
+        ui.horizontal(|ui| {
+            done |= ui.checkbox(&mut p.enabled, "Voice chat on").changed();
+            done |= ui
+                .add_enabled(
+                    p.enabled,
+                    egui::Checkbox::new(&mut p.noise_suppression, "Noise suppression"),
+                )
+                .on_hover_text("Quietens fans, keyboards and other noise around you")
+                .changed();
+            if p != voice.defaults && ui.small_button("Defaults").clicked() {
+                p = voice.defaults;
+                done = true;
+            }
+        });
+        for (label, value, levels) in [
+            ("Microphone", &mut p.mic, MIC_LEVELS),
+            ("Headphones", &mut p.output, OUTPUT_LEVELS),
+        ] {
+            let (m, d) = level(ui, label, value, levels, p.enabled);
+            (moved, done) = (moved || m, done || d);
+        }
+        let said = match (voice.running, talk) {
+            (false, _) => {
+                "This server has no voice chat. These settings are kept for servers that do."
+                    .to_owned()
+            }
+            (true, Some(key)) if !key.is_empty() => {
+                format!("Hold {key} to talk. Its key is under Shortcuts.")
+            }
+            (true, _) => "Push to talk has no key: give it one under Shortcuts.".to_owned(),
+        };
+        ui.label(RichText::new(said).small().color(DIM));
+        if done {
+            self.voice = None;
+            if p != voice.now {
+                actions.push(Action::Voice(p));
+            }
+        } else if moved {
+            self.voice = Some(p);
+        }
     }
 
     pub fn show(
@@ -137,6 +228,13 @@ impl State {
                 }
                 ui.label(RichText::new("(also Ctrl and + or -)").color(DIM));
             });
+            ui.add_space(6.0);
+            let talk = view
+                .rows
+                .iter()
+                .find(|r| r.id == "talk")
+                .map(|r| r.key.as_str());
+            self.voice(ui, &view.voice, talk, actions);
             ui.add_space(6.0);
 
             let foot = 44.0;
@@ -207,7 +305,7 @@ impl State {
                         ui.colored_label(if ok { GOOD } else { RED }, note);
                     } else {
                         ui.label(
-                            RichText::new("Click a key to change it. Changes are saved at once.")
+                            RichText::new("Click a key or a setting to change it. Changes are saved at once.")
                                 .color(DIM),
                         );
                     }
@@ -293,12 +391,24 @@ mod tests {
         state: State,
         sizes: browser::State,
         time: f64,
+        /// The voice settings saved, as `menu` hands them back.
+        voice: Option<Preferences>,
     }
 
     impl Page {
         fn new() -> Page {
             let context = egui::Context::default();
-            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0 }
+            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None }
+        }
+
+        /// A click on the text `text`; what the page asked for.
+        fn click(&mut self, text: &str) -> Vec<Action> {
+            let (_, out) = self.frame(vec![], None, 0.02);
+            let at = out.shapes.iter().find_map(|s| find_text(&s.shape, text)).expect(text);
+            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(at)], None, 0.02);
+            self.frame(vec![press(true)], None, 0.02);
+            self.frame(vec![press(false)], None, 0.06).0
         }
 
         fn frame(&mut self, events: Vec<egui::Event>, pressed: Option<u32>, step: f64) -> (Vec<Action>, egui::FullOutput) {
@@ -306,7 +416,9 @@ mod tests {
             let rows: Vec<Setting> = ["menu", "console", "ride", "spawn", "chat", "command_chat", "roster", "talk", "up", "down", "left", "right", "accept", "back", "secondary", "tertiary", "page_up", "page_down"]
                 .into_iter().enumerate().map(|(i, id)| { let mut r = row(id, if id == "chat" { "T" } else { "Some key" }); r.menu_control = i > 7; r }).collect();
             let pads = crate::keys::pad_choices();
-            let view = View { rows: &rows, pads: &pads, note: None, back: false };
+            let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
+            let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, voice };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -354,5 +466,19 @@ mod tests {
         assert!(out.shapes.iter().any(|s| find_text(&s.shape, "Not that key...").is_some()));
         let (actions, _) = page.frame(vec![], Some(0x59), 0.02);
         assert_eq!(actions, [Action::Set { id: "chat", pad: false, value: 0x59 }]);
+    }
+
+    #[test]
+    fn voice_chat_is_turned_off_and_back_to_its_defaults_from_the_page() {
+        let mut page = Page::new();
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
+        let off = Preferences { enabled: false, ..on };
+        assert_eq!(page.click("Voice chat on"), [Action::Voice(off)]);
+        page.voice = Some(off);
+        // Off is not the default: the page offers it back.
+        assert_eq!(page.click("Defaults"), [Action::Voice(on)]);
     }
 }
