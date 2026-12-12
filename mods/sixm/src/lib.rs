@@ -64,6 +64,7 @@ mod pool;
 // a puppet of the same rig.
 mod pose;
 mod puppets;
+mod radio;
 mod keys;
 mod ride;
 #[cfg(windows)]

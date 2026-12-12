@@ -1529,6 +1529,11 @@ pub(super) fn player_car(id: u32) -> Option<Guid> {
     p.riding.or_else(|| p.vehicle.guid())
 }
 
+/// Only the player's own private driver replica, never a vehicle they ride in.
+pub(super) fn driver_car(id: u32) -> Option<Guid> {
+    puppets().by_player.get(&id)?.vehicle.guid()
+}
+
 /// Migrate only an already managed driver's replica. No world search, native
 /// creation, ejection or move is performed by this handoff. A live cabin is
 /// admissible only when the exact driver puppet is observed in its wheel.

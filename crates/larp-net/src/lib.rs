@@ -32,7 +32,7 @@ pub mod tls;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
-pub use proto::{Bundle, MAX_POSE, DriverInputs, EntityRef, Impact, ImpactKind, NO_SEAT, PARKED_TAG, ResourceRef, NetObject, VehiclePaint, ObjectKind, PlayerInfo, PlayerState, World, flags};
+pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VehiclePaint, VehicleRadio, World, flags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -1369,5 +1369,92 @@ mod tests {
         assert_eq!(vb.object_states[&oid].0.aim[1], 257.0);
 
         drop((a, b));
+    }
+
+    /// Car radio datagrams reach nearby peers in the same zone for both a
+    /// player's own car and a shared vehicle, enforcing ownership and zones.
+    #[test]
+    fn radio_reaches_nearby_peers_and_enforces_ownership_and_zones() {
+        let (_rt, server, addr) = serve();
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let near = Client::connect(&addr, "near", Identity::generate().unwrap()).unwrap();
+        let far = Client::connect(&addr, "far", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.players.len() == 2).id.unwrap();
+        wait_for(&near, |v| v.players.len() == 2);
+        let ifar = wait_for(&far, |v| v.players.len() == 2).id.unwrap();
+
+        let drive_a = PlayerState {
+            seq: 1,
+            pos: [0.0, 0.0, 0.0],
+            vehicle: 0xABC,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER,
+            ..PlayerState::default()
+        };
+        a.send_state(drive_a);
+        near.send_state(PlayerState { seq: 1, pos: [15.0, 0.0, 0.0], ..PlayerState::default() });
+        far.send_state(PlayerState { seq: 1, pos: [server::RELEVANT + 200.0, 0.0, 0.0], ..PlayerState::default() });
+        wait_for(&a, |v| v.states.len() == 2);
+        wait_for(&near, |v| v.states.contains_key(&ia));
+
+        let song = VehicleRadio {
+            flags: RADIO_ENABLED | RADIO_HAS_TRACK,
+            station_hash: 0x1111_2222,
+            track_list_hash: 0x3333_4444,
+            track_sound_hash: 0x5555_6666,
+            track_time_ms: 12_500,
+        };
+        // Absurd track timestamp is dropped by the server relay.
+        let absurd = VehicleRadio { track_time_ms: u32::MAX, ..song };
+        a.send_radio(EntityRef::Player(0), 1, absurd);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!near.view().player_radios.contains_key(&ia), "absurd track_time_ms dropped");
+
+        // Player car radio: sender passes 0 and server stamps ia.
+        a.send_radio(EntityRef::Player(0), 2, song);
+        let vn = wait_for(&near, |v| v.player_radios.contains_key(&ia));
+        assert_eq!(vn.player_radios[&ia].0, 2);
+        assert_eq!(vn.player_radios[&ia].1, song);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!far.view().player_radios.contains_key(&ia), "far peer out of range");
+
+        // Shared vehicle radio: owner relays; non-owner spoof is dropped.
+        a.spawn_object(ObjectKind::Vehicle, 0xABC, [5.0, 0.0, 0.0], 0.0);
+        let car_id = wait_for(&near, |v| !v.objects.is_empty()).objects.keys().next().copied().unwrap();
+        a.send_radio(EntityRef::Object(car_id), 10, song);
+        let vn = wait_for(&near, |v| v.object_radios.contains_key(&car_id));
+        assert_eq!(vn.object_radios[&car_id].1, song);
+
+        let spoof = VehicleRadio { station_hash: 0xDEAD_BEEF, ..song };
+        near.send_radio(EntityRef::Object(car_id), 11, spoof);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!a.view().object_radios.contains_key(&car_id), "non-owner radio spoof dropped");
+
+        // Zone isolation: a peer in another zone never sees zone 0 radio.
+        assert!(server.handle().set_zone(ifar, 2));
+        far.send_state(PlayerState { seq: 2, pos: [5.0, 0.0, 0.0], ..PlayerState::default() });
+        std::thread::sleep(Duration::from_millis(100));
+        let song2 = VehicleRadio { station_hash: 0x7777_8888, ..song };
+        a.send_radio(EntityRef::Player(0), 3, song2);
+        let vn = wait_for(&near, |v| v.player_radios.get(&ia).is_some_and(|r| r.0 == 3));
+        assert_eq!(vn.player_radios[&ia].1, song2);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!far.view().player_radios.contains_key(&ia), "other zone stays isolated");
+
+        // Stopping driving (riding as a passenger) clears player_radios and blocks new relays.
+        a.send_state(PlayerState {
+            seq: 2,
+            pos: [0.0, 0.0, 0.0],
+            vehicle: 0xABC,
+            seat: 0,
+            flags: flags::IN_VEHICLE,
+            ..PlayerState::default()
+        });
+        wait_for(&near, |v| !v.player_radios.contains_key(&ia));
+        a.send_radio(EntityRef::Player(0), 4, song);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!near.view().player_radios.contains_key(&ia), "passenger cannot publish player radio");
+
+        drop((a, near, far, server));
     }
 }

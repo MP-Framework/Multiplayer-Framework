@@ -262,6 +262,7 @@ fn clear_replicas(m: &Mod) {
     combat::reset();
     combat::disconnected(m);
     crate::ride::reset(m);
+    crate::radio::reset();
 }
 
 /// `f` with the client, if there is one.
@@ -566,6 +567,7 @@ pub fn tick(m: &Mod) {
                 combat::reset();
                 crate::outfit::reset();
                 crate::scene::reset();
+                crate::radio::reset();
                 crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
                 client.emit("sixm:mode", vec![crate::story::active(m).into()]);
@@ -807,6 +809,7 @@ pub fn tick(m: &Mod) {
         combat::hits_given(client, &hits);
         crate::timed(m, "net/combat", || combat::tick(m, client, &view));
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
+        crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
         crate::timed(m, "net/doubles", || crate::parked::sweep_doubles(m));
         crate::timed(m, "net/npcs", || npcs::tick(m, client, &view));
         // Bodies: each pose names its rig and goes only on a puppet of the

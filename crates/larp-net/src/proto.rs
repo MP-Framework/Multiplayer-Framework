@@ -270,6 +270,11 @@ pub struct NetObject {
     pub paint_epoch: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paint: Option<VehiclePaint>,
+    /// Advances on every ownership handoff, so A, then B, then A again are
+    /// three periods: a late car radio datagram from the first is told apart.
+    /// Older servers leave it 0; older clients ignore it.
+    #[serde(default)]
+    pub owner_epoch: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -289,6 +294,7 @@ impl NetObject {
     pub(crate) fn assign_owner(&mut self, next: u32) {
         if self.owner != next {
             self.owner = next;
+            self.owner_epoch = self.owner_epoch.wrapping_add(1);
             self.paint_epoch = self.paint_epoch.map(|v| v.wrapping_add(1).max(1));
         }
     }
@@ -671,6 +677,127 @@ pub fn decode_object_pose(b: &[u8]) -> Option<(u32, u32, &[u8])> {
     Some((u32_at(1)?, u32_at(5)?, &b[9..]))
 }
 
+/// A vehicle's car radio state, as a datagram of its own: tag, target kind
+/// (0: player's car, 1: shared vehicle), target id (0 from a client for its
+/// own player; the server puts the sender in), a count, and the radio fields.
+/// Peers that do not know the tag drop it.
+pub const RADIO: u8 = 7;
+/// Fixed header + payload length of a car radio datagram.
+pub const RADIO_LEN: usize = 27;
+/// Maximum accepted car radio datagram length (allows trailing extensions).
+pub const MAX_RADIO: usize = 64;
+/// Tag of the trailing extension the server puts on a relayed shared vehicle
+/// radio datagram: tag, length 8, the owner it came from and its
+/// [`NetObject::owner_epoch`]. Extensions follow the fixed part as tag,
+/// length, bytes; decoders skip tags they do not know.
+pub const RADIO_EXT_OWNER: u8 = 1;
+/// Upper bound (ms) on a valid track playback timestamp (1 hour).
+pub const MAX_RADIO_TRACK_TIME_MS: u32 = 3_600_000;
+/// [`VehicleRadio::flags`] bit: car radio is powered on.
+pub const RADIO_ENABLED: u8 = 1 << 0;
+/// [`VehicleRadio::flags`] bit: track fields are valid (music track playing).
+pub const RADIO_HAS_TRACK: u8 = 1 << 1;
+
+/// Car radio state for a driven or shared vehicle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VehicleRadio {
+    pub flags: u8,
+    pub station_hash: u32,
+    pub track_list_hash: u32,
+    pub track_sound_hash: u32,
+    pub track_time_ms: u32,
+}
+
+impl VehicleRadio {
+    #[inline]
+    pub const fn enabled(self) -> bool {
+        self.flags & RADIO_ENABLED != 0
+    }
+
+    #[inline]
+    pub const fn has_track(self) -> bool {
+        self.flags & RADIO_HAS_TRACK != 0
+    }
+
+    /// Whether a track timestamp is within a sane bound (`<= 1 h`).
+    #[inline]
+    pub const fn track_time_valid(self) -> bool {
+        !self.has_track() || self.track_time_ms <= MAX_RADIO_TRACK_TIME_MS
+    }
+}
+
+pub fn encode_radio(target: EntityRef, seq: u32, radio: VehicleRadio) -> Vec<u8> {
+    let (kind, id) = match target {
+        EntityRef::Player(id) => (0u8, id),
+        EntityRef::Object(id) => (1u8, id),
+    };
+    let mut b = Vec::with_capacity(RADIO_LEN);
+    b.push(RADIO);
+    b.push(kind);
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(&seq.to_le_bytes());
+    b.push(radio.flags);
+    b.extend_from_slice(&radio.station_hash.to_le_bytes());
+    b.extend_from_slice(&radio.track_list_hash.to_le_bytes());
+    b.extend_from_slice(&radio.track_sound_hash.to_le_bytes());
+    b.extend_from_slice(&radio.track_time_ms.to_le_bytes());
+    b
+}
+
+/// [`encode_radio`] with the owner the server took it from and that owner's
+/// epoch, as a trailing [`RADIO_EXT_OWNER`] extension.
+pub fn encode_radio_owned(target: EntityRef, seq: u32, radio: VehicleRadio, owner: u32, epoch: u32) -> Vec<u8> {
+    let mut b = encode_radio(target, seq, radio);
+    b.push(RADIO_EXT_OWNER);
+    b.push(8);
+    b.extend_from_slice(&owner.to_le_bytes());
+    b.extend_from_slice(&epoch.to_le_bytes());
+    b
+}
+
+/// `(owner, epoch)` stamped on a car radio datagram, if it has a well-formed
+/// stamp.
+pub fn radio_owner(b: &[u8]) -> Option<(u32, u32)> {
+    decode_radio(b)?;
+    let mut ext = &b[RADIO_LEN..];
+    while let [tag, len, rest @ ..] = ext {
+        let body = rest.get(..usize::from(*len))?;
+        if *tag == RADIO_EXT_OWNER {
+            let body: [u8; 8] = body.try_into().ok()?;
+            let u32_at = |i: usize| u32::from_le_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
+            return Some((u32_at(0), u32_at(4)));
+        }
+        ext = &rest[body.len()..];
+    }
+    None
+}
+
+/// `(target, seq, radio)` of a car radio datagram. Ignores trailing bytes up to
+/// [`MAX_RADIO`] for forward compatibility.
+pub fn decode_radio(b: &[u8]) -> Option<(EntityRef, u32, VehicleRadio)> {
+    if *b.first()? != RADIO || b.len() < RADIO_LEN || b.len() > MAX_RADIO {
+        return None;
+    }
+    let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    let id = u32_at(2)?;
+    let target = match *b.get(1)? {
+        0 => EntityRef::Player(id),
+        1 => EntityRef::Object(id),
+        _ => return None,
+    };
+    Some((
+        target,
+        u32_at(6)?,
+        VehicleRadio {
+            flags: *b.get(10)?,
+            station_hash: u32_at(11)?,
+            track_list_hash: u32_at(15)?,
+            track_sound_hash: u32_at(19)?,
+            track_time_ms: u32_at(23)?,
+        },
+    ))
+}
+
 /// A 20 ms frame of a player's voice, as a datagram of its own, laid out as a
 /// pose is: tag, who (0 from a client), a count, then the codec's bytes
 /// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
@@ -910,6 +1037,61 @@ mod tests {
         assert!(decode_object_pose(&encode_pose(7, 9, b"pose")).is_none());
         let state = Datagram::Object { id: 7, state: PlayerState::default() };
         assert!(decode_object_pose(&state.encode()).is_none());
+    }
+
+    #[test]
+    fn radio_round_trips_and_old_decoders_drop_it() {
+        let radio = VehicleRadio {
+            flags: RADIO_ENABLED | RADIO_HAS_TRACK,
+            station_hash: 0x1122_3344,
+            track_list_hash: 0x5566_7788,
+            track_sound_hash: 0x99AA_BBCC,
+            track_time_ms: 42_750,
+        };
+        for target in [EntityRef::Player(7), EntityRef::Object(99)] {
+            let mut b = encode_radio(target, 123, radio);
+            assert_eq!(b.len(), RADIO_LEN);
+            assert_eq!(decode_radio(&b), Some((target, 123, radio)));
+            // Legacy datagram decoders drop unknown tag 7 cleanly.
+            assert!(Datagram::decode(&b).is_none());
+            assert!(decode_pose(&b).is_none());
+            assert!(decode_object_pose(&b).is_none());
+            assert!(decode_voice(&b).is_none());
+            // Truncation is rejected; bounded trailing bytes are accepted.
+            assert!(decode_radio(&b[..RADIO_LEN - 1]).is_none());
+            b.extend_from_slice(&[0xDE, 0xAD]);
+            assert_eq!(decode_radio(&b), Some((target, 123, radio)));
+            b.resize(MAX_RADIO + 1, 0);
+            assert!(decode_radio(&b).is_none());
+        }
+        let mut bad_kind = encode_radio(EntityRef::Player(1), 1, radio);
+        bad_kind[1] = 2;
+        assert!(decode_radio(&bad_kind).is_none());
+    }
+
+    #[test]
+    fn radio_owner_stamp_is_a_trailing_extension() {
+        let radio = VehicleRadio { flags: RADIO_ENABLED, station_hash: 0x1122_3344, ..Default::default() };
+        let target = EntityRef::Object(99);
+        let plain = encode_radio(target, 5, radio);
+        assert_eq!(radio_owner(&plain), None);
+        let owned = encode_radio_owned(target, 5, radio, 42, 3);
+        assert!(owned.len() <= MAX_RADIO);
+        // A decoder without the extension reads the same radio.
+        assert_eq!(decode_radio(&owned), Some((target, 5, radio)));
+        assert_eq!(radio_owner(&owned), Some((42, 3)));
+        // Unknown extensions before it are skipped.
+        let mut skipped = plain.clone();
+        skipped.extend_from_slice(&[9, 2, 0xAA, 0xBB, RADIO_EXT_OWNER, 8]);
+        skipped.extend_from_slice(&7u32.to_le_bytes());
+        skipped.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(radio_owner(&skipped), Some((7, u32::MAX)));
+        // A cut or wrongly sized stamp is no stamp; the owner alone is too short.
+        assert_eq!(radio_owner(&owned[..owned.len() - 1]), None);
+        let mut short = plain.clone();
+        short.extend_from_slice(&[RADIO_EXT_OWNER, 4]);
+        short.extend_from_slice(&7u32.to_le_bytes());
+        assert_eq!(radio_owner(&short), None);
     }
 
     #[test]
@@ -1161,7 +1343,7 @@ mod vehicle_paint_tests {
     #[test]
     fn paint_is_intact_on_handoff_and_late_packets_cannot_overwrite_it() {
         let mut o = NetObject { id: 8, owner: 2, kind: ObjectKind::Vehicle, model: 77,
-            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None };
+            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None, owner_epoch: 0 };
         let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
         assert!(!o.cache_paint(1, 1, 77, paint));
         assert!(!o.cache_paint(2, 1, 78, paint));
@@ -1170,12 +1352,28 @@ mod vehicle_paint_tests {
         assert!(!o.cache_paint(2, 1, 77, paint));
         o.assign_owner(3);
         o.assign_owner(2);
+        o.assign_owner(2);
         assert_eq!(o.paint, Some(paint));
         assert_eq!(o.paint_epoch, Some(3));
+        assert_eq!(o.owner_epoch, 2);
         let updated = VehiclePaint { kit: 19, slots: [2, 3, 4, 8] };
         assert!(!o.cache_paint(2, 1, 77, updated));
         assert!(!o.cache_paint(2, 3, 77, updated));
         assert_eq!(o.paint, Some(paint));
+    }
+
+    #[test]
+    fn owner_epoch_is_optional_on_the_wire() {
+        let old = r#"{"id":8,"owner":2,"kind":"vehicle","model":77,"pos":[0,0,0],"heading":0}"#;
+        let mut o: NetObject = serde_json::from_str(old).unwrap();
+        assert_eq!(o.owner_epoch, 0);
+        o.assign_owner(3);
+        let sent = serde_json::to_value(&o).unwrap();
+        assert_eq!(sent["owner_epoch"], 1);
+        #[derive(Deserialize)]
+        struct LegacyObject { id: u32, owner: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32 }
+        let legacy: LegacyObject = serde_json::from_value(sent).unwrap();
+        assert_eq!((legacy.id, legacy.owner, legacy.kind, legacy.model, legacy.pos, legacy.heading), (8, 3, ObjectKind::Vehicle, 77, [0.0; 3], 0.0));
     }
 }
 #[cfg(test)]

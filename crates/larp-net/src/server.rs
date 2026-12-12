@@ -208,6 +208,8 @@ struct Peer {
     zone: u32,
     /// Voice frames taken from them in the second that began then.
     voice_sent: Option<(Instant, u32)>,
+    /// Car radio datagrams taken from them in the second that began then.
+    radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
     voice_wideband: bool,
     /// Whom they hear talking: who, when last, how far.
@@ -240,6 +242,8 @@ impl VoicePolicy {
 }
 /// The most voice frames a player may send in a second (20 ms each is 50).
 const VOICE_PER_SECOND: u32 = 60;
+/// The most car radio datagrams a player may send in a second.
+const RADIO_PER_SECOND: u32 = 24;
 /// The most talkers a player is sent at once: the nearest.
 const VOICE_TALKERS: usize = 8;
 
@@ -564,6 +568,62 @@ impl Hub {
             out.push((p.conn.clone(), p.voice_wideband));
         }
         out
+    }
+
+    /// Who gets a car radio datagram from player `id` for `target`: peers in
+    /// the same zone within [`RELEVANT`] (or riding in that shared car). Also
+    /// the shared car's [`NetObject::owner_epoch`] (0 for a player's car).
+    fn radio_audience(
+        &mut self,
+        id: u32,
+        conn_id: usize,
+        target: EntityRef,
+        now: Instant,
+    ) -> Option<(EntityRef, u32, Vec<quinn::Connection>)> {
+        let sender = self.peers.get_mut(&id)?;
+        if sender.conn.stable_id() != conn_id {
+            return None;
+        }
+        let (since, count) = match sender.radio_sent {
+            Some((since, count)) if now.duration_since(since).as_secs() < 1 => (since, count + 1),
+            _ => (now, 1),
+        };
+        sender.radio_sent = Some((since, count));
+        if count > RADIO_PER_SECOND {
+            return None;
+        }
+        let (zone, sender_pos, sender_driving) = (
+            sender.zone,
+            sender.pos,
+            sender.car.is_some_and(|(_, driving, seat, _)| driving && seat == -1),
+        );
+        let (stamped, at, street, vehicle, epoch) = match target {
+            EntityRef::Player(_) => {
+                if !sender_driving {
+                    return None;
+                }
+                (EntityRef::Player(id), sender_pos?, false, None, 0)
+            }
+            EntityRef::Object(oid) => {
+                let o = self.objects.get(&oid)?;
+                if o.kind != ObjectKind::Vehicle || o.owner != id {
+                    return None;
+                }
+                (EntityRef::Object(oid), o.pos, o.street.is_some(), Some(oid), o.owner_epoch)
+            }
+        };
+        let out = self
+            .peers
+            .iter()
+            .filter(|(other, p)| **other != id && p.zone == zone && (!street || p.street_session.is_some()))
+            .filter(|(_, p)| {
+                let riding = subscribed_passenger(vehicle, p.seat_parent, p.passenger_at);
+                let near = p.pos.is_none_or(|q| dist(q, at) <= RELEVANT);
+                riding || near
+            })
+            .map(|(_, p)| p.conn.clone())
+            .collect();
+        Some((stamped, epoch, out))
     }
 
     /// Who gets player `id`'s state: the [`Self::state_audience`], and once in
@@ -1223,7 +1283,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0 };
             h.objects.insert(oid, object.clone());
             bump(&mut h.object_window.spawn_ok, kind);
             (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
@@ -1252,7 +1312,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             }
             let oid = h.next_object;
             h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None };
+            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0 };
             h.objects.insert(oid, object.clone());
             if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
@@ -1421,7 +1481,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let objects = h.objects.values().filter(|o| h.zone_of(o.owner) == zone && (o.street.is_none() || (street_session.is_some() && h.object_relays.contains_key(&o.id)))).cloned().collect::<Vec<_>>();
         Ok((id, name, others, h.world_now(), objects, resources, stale))
@@ -1608,7 +1668,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         let oid=h.next_object;
                         h.next_object+=1;
                         let object=NetObject{id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
-                            parked_source:None,street:Some(receipt),paint_epoch:None,paint:None};
+                            parked_source:None,street:Some(receipt),paint_epoch:None,paint:None,owner_epoch:0};
                         h.objects.insert(oid,object.clone());
                         // Nothing is visible to observers until the original handle has produced a real baseline.
                         let _=origin.send(ServerMsg::Object{object});
@@ -1696,6 +1756,26 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         };
                         for o in others {
                             o.send(Kind::Pose(Thing::Object(oid)), bytes.clone());
+                        }
+                    }
+                }
+                Ok(bytes) if crate::proto::decode_radio(&bytes).is_some() => {
+                    if let Some((target, seq, radio)) = crate::proto::decode_radio(&bytes) {
+                        if !radio.track_time_valid() {
+                            continue;
+                        }
+                        let relay = hub(&shared).radio_audience(id, conn.stable_id(), target, Instant::now());
+                        if let Some((stamped, epoch, others)) = relay {
+                            // A shared car carries its owner and ownership epoch, so a
+                            // peer can drop what an earlier owner, or an earlier period
+                            // of the same owner, sent after a handover.
+                            let out = bytes::Bytes::from(match stamped {
+                                EntityRef::Object(_) => crate::proto::encode_radio_owned(stamped, seq, radio, id, epoch),
+                                EntityRef::Player(_) => crate::proto::encode_radio(stamped, seq, radio),
+                            });
+                            for c in others {
+                                let _ = c.send_datagram(out.clone());
+                            }
                         }
                     }
                 }
