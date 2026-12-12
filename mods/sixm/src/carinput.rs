@@ -160,8 +160,10 @@ pub const CI_READBACK_TOLERANCE: f32 = 0.01;
 pub const CI_ENABLE_FALLBACK_FRAMES: u32 = 60;
 /// Consecutive real misses after enabling before falling back to legacy controls.
 pub const CI_RECOVERY_FAIL_FRAMES: u32 = 15;
-/// Consecutive unavailable readbacks (`veh_ci_fetch` returning `None`) before falling back.
-pub const CI_MAX_UNAVAILABLE_READS: u32 = 60;
+/// Readbacks that came back with nothing (`veh_ci_fetch` returning `None`) are
+/// counted in `unavailable_reads` but never turn the inputs off: they say
+/// nothing about whether the write took. On remote copies in the game every
+/// readback came back empty while the written inputs turned the wheels.
 /// Maximum total neutral-release attempts (initial attempt + queued game-thread retries).
 pub const CI_RELEASE_MAX_ATTEMPTS: u32 = 30;
 /// Maximum wall-clock window for queued neutral-release retries.
@@ -328,15 +330,12 @@ pub const fn should_run_ci_readback_enable(
 }
 
 /// Pure gate deciding whether `carinput` recovery has failed and `apply` must
-/// return `false` so `drive::apply_controls` falls back to legacy controls.
+/// return `false` so `drive::apply_controls` falls back to legacy controls:
+/// only real misses (a readback that differs) after the enable recovery, never
+/// readbacks that could not be read.
 #[inline]
-pub const fn should_fallback_to_legacy(
-    consecutive_misses: u32,
-    unavailable_reads: u32,
-    enable_tried: bool,
-) -> bool {
-    unavailable_reads >= CI_MAX_UNAVAILABLE_READS
-        || (enable_tried && consecutive_misses >= CI_RECOVERY_FAIL_FRAMES)
+pub const fn should_fallback_to_legacy(consecutive_misses: u32, enable_tried: bool) -> bool {
+    enable_tried && consecutive_misses >= CI_RECOVERY_FAIL_FRAMES
 }
 
 fn sanitize(v: f32, lo: f32, hi: f32) -> f32 {
@@ -369,8 +368,47 @@ pub fn available() -> bool {
             VEH_SET_CI_ENABLED_H,
         ]
         .iter()
-        .all(|(rva, bytes)| pool::matches_code(*rva, bytes))
+        .all(|(rva, bytes)| pool::matches_code(*rva, bytes) || guarded(*rva, bytes))
     })
+}
+
+/// The first instructions of sixm's own null guard (`native_guards::nothing`):
+/// `test rcx,rcx; jne +3; xor eax,eax; ret`, then the function's own head.
+const NULL_GUARD: [u8; 8] = [0x48, 0x85, 0xC9, 0x75, 3, 0x31, 0xC0, 0xC3];
+
+/// Whether `rva` holds a jump to sixm's null guard over this same function
+/// (crashfix's "vehicle controls" guards `veh_ci_def_of` since build 182).
+/// The guard runs the original code for any non-null first argument, so the
+/// entry is still the one these calls expect; only its bytes moved.
+fn guarded(rva: usize, bytes: &[u8; 16]) -> bool {
+    let Some(at) = pool::title().and_then(|base| base.checked_add(rva)) else { return false };
+    if !pool::readable(at, 14) {
+        return false;
+    }
+    // SAFETY: 14 readable bytes of the title's code, checked above.
+    let jump: [u8; 14] = unsafe { std::ptr::read_unaligned(at as *const [u8; 14]) };
+    let Some(stub) = guard_stub(&jump) else { return false };
+    if !pool::readable(stub, NULL_GUARD.len() + GUARDED_HEAD) {
+        return false;
+    }
+    // SAFETY: the stub's bytes are readable, checked above.
+    let code = unsafe { std::slice::from_raw_parts(stub as *const u8, NULL_GUARD.len() + GUARDED_HEAD) };
+    wraps(code, bytes)
+}
+
+/// How many of the function's first bytes the guard copies (whole instructions).
+const GUARDED_HEAD: usize = 15;
+
+/// The stub an absolute `jmp [rip+0]; dq stub` at a function's entry goes to.
+fn guard_stub(jump: &[u8; 14]) -> Option<usize> {
+    (jump[..6] == [0xFF, 0x25, 0, 0, 0, 0]).then(|| u64::from_le_bytes(jump[6..].try_into().expect("8 bytes")) as usize)
+}
+
+/// Whether `code` is the null guard followed by the function's own head.
+fn wraps(code: &[u8], bytes: &[u8; 16]) -> bool {
+    code.len() >= NULL_GUARD.len() + GUARDED_HEAD
+        && code[..NULL_GUARD.len()] == NULL_GUARD
+        && code[NULL_GUARD.len()..NULL_GUARD.len() + GUARDED_HEAD] == bytes[..GUARDED_HEAD]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,7 +661,7 @@ fn apply_step(
         enable_keys(&ROAD_CI_KEYS);
     }
 
-    if should_fallback_to_legacy(st.consecutive_misses, st.unavailable_reads, st.enable_tried) {
+    if should_fallback_to_legacy(st.consecutive_misses, st.enable_tried) {
         st.fallback = true;
         st.last_written = None;
         return ApplyOutcome::Fallback;
@@ -990,6 +1028,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_crash_guard_over_the_key_lookup_still_counts_as_that_function() {
+        // crashfix guards this very entry since build 182; car inputs were
+        // turned off everywhere because its bytes no longer matched.
+        use crate::native_guards as guards;
+        assert_eq!(guards::CONTROL_AT, VEH_CI_DEF_OF.0);
+        let stub = guards::nothing(&guards::CONTROL_BYTES, 0x1_4000_0000);
+        assert!(wraps(&stub, &VEH_CI_DEF_OF.1));
+        assert_eq!(guard_stub(&guards::jump(0x7FF6_1234_5678)), Some(0x7FF6_1234_5678));
+        // The unguarded entry is not a jump; a guard over another function,
+        // or a jump to code that is not the guard, does not count.
+        assert_eq!(guard_stub(VEH_CI_DEF_OF.1[..14].try_into().unwrap()), None);
+        assert!(!wraps(&stub, &VEH_CI_FETCH.1));
+        assert!(!wraps(&VEH_CI_DEF_OF.1, &VEH_CI_DEF_OF.1));
+        assert!(!wraps(&stub[..20], &VEH_CI_DEF_OF.1));
+    }
+
+    #[test]
     fn ci_value_is_16_byte_aligned_for_vmovaps() {
         assert_eq!(std::mem::align_of::<CiValue>(), 16);
         assert_eq!(std::mem::size_of::<CiValue>(), 16);
@@ -1066,15 +1121,10 @@ mod tests {
             assert!(!should_run_ci_readback_enable(cls, 120, false));
         }
 
-        // Legacy fallback gate: triggers on post-enable sustained misses or unavailable reads.
-        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, 0, false));
-        assert!(!should_fallback_to_legacy(
-            CI_RECOVERY_FAIL_FRAMES - 1,
-            CI_MAX_UNAVAILABLE_READS - 1,
-            true
-        ));
-        assert!(should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, 0, true));
-        assert!(should_fallback_to_legacy(0, CI_MAX_UNAVAILABLE_READS, false));
+        // Legacy fallback gate: only post-enable sustained real misses.
+        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, false));
+        assert!(!should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES - 1, true));
+        assert!(should_fallback_to_legacy(CI_RECOVERY_FAIL_FRAMES, true));
     }
 
     #[test]
@@ -1266,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_readbacks_are_bounded_and_fall_back() {
+    fn readbacks_that_come_back_empty_never_turn_the_inputs_off() {
         let veh = Guid { low: 15, high: 26 };
         let store = Mutex::new(None);
         let turn = DriverInputs {
@@ -1296,26 +1346,19 @@ mod tests {
             )
         };
 
-        // Initial write primes `last_written`.
+        // In the game every readback on a remote copy came back empty while
+        // the written inputs turned its wheels; it used to fall back after 60
+        // such frames (a second) to steer bias, full lock or none.
         assert!(step(None, &mut writes));
-        // Just below the bound, a valid readback resets `unavailable_reads`.
-        for _ in 0..(CI_MAX_UNAVAILABLE_READS - 1) {
+        for _ in 0..600 {
             assert!(step(None, &mut writes));
         }
+        assert_eq!(writes, 601);
+        let st = *store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap();
+        assert_eq!((st.fallback, st.unavailable_reads), (false, 600));
+        // A readback that does come back still resets the count.
         assert!(step(Some([0.5, 0.2, 0.0, 0.0]), &mut writes));
-        assert_eq!(
-            store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().unavailable_reads,
-            0
-        );
-
-        // Sustained unavailable readbacks hit the bound and fall back without writing.
-        for _ in 0..(CI_MAX_UNAVAILABLE_READS - 1) {
-            assert!(step(None, &mut writes));
-        }
-        let writes_before = writes;
-        assert!(!step(None, &mut writes));
-        assert_eq!(writes, writes_before);
-        assert!(store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().fallback);
+        assert_eq!(store.lock().unwrap().as_ref().unwrap().states.get(&veh).unwrap().unavailable_reads, 0);
     }
 
     #[test]
