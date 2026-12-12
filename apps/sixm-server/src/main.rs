@@ -998,6 +998,7 @@ fn bot(
     };
     let mirror = std::env::var_os("BOT_MIRROR").is_some();
     let mut mirror_from = None;
+    let mut mirror_look: Option<Vec<u32>> = None;
     let mut people_poses_sent = std::collections::HashMap::new();
     let mut pose_seen = std::collections::HashMap::new();
     let mut pose_objects = std::collections::HashSet::new();
@@ -1094,10 +1095,15 @@ fn bot(
             }
         }
         let t = start.elapsed().as_secs_f32();
-        // BOT_MIRROR=1: do what the first player heard does.
-        if mirror && mirror_from.is_none_or(|id| !v.players.contains_key(&id)) {
-            mirror_from = v.poses.iter().filter(|(id, _)| v.players.contains_key(*id))
-                .min_by_key(|(id, (_, _, at))| (*at, **id)).map(|(&id, _)| id);
+        // BOT_MIRROR=1: do what the player nearest `--at` does, in their clothes.
+        if mirror {
+            let far = |id: &u32| v.states.get(id).map_or(f32::INFINITY, |(s, _)| (s.pos[0] - centre[0]).hypot(s.pos[1] - centre[1]));
+            mirror_from = v.poses.iter().filter(|(id, (_, _, at))| v.players.contains_key(*id) && Some(**id) != v.id && at.elapsed().as_secs() < 2).map(|(id, _)| id)
+                .min_by(|a, b| far(a).total_cmp(&far(b))).copied();
+        }
+        if mirror && let Some(items) = mirror_from.and_then(|id| v.looks.get(&id)) && mirror_look.as_ref() != Some(items) {
+            client.look_with_variants(items.clone(), mirror_from.and_then(|id| v.look_variants.get(&id).cloned()));
+            mirror_look = Some(items.clone());
         }
         let mirror_pose = mirror_from.and_then(|id| v.poses.get(&id).map(|p| (id, p)));
         if let Some((_, (seq, pose, _))) = mirror_pose {

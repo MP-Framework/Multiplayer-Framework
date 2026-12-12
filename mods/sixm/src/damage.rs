@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Args, Guid, Mod, game, natives as n};
@@ -59,6 +60,18 @@ struct Car {
     body: Option<f32>,
     broken: u32,
     wanted: Option<Damage>,
+    /// When it was last brought back from what it took here.
+    healed: Option<Instant>,
+}
+
+/// A copy is brought back to its owner's health at most this often.
+const HEAL_EVERY: Duration = Duration::from_secs(2);
+static SETS: AtomicU64 = AtomicU64::new(0);
+
+/// `mod sixm damage`: how often a car's health was written.
+pub fn report() -> String {
+    let (cars, behind) = with(|c| (c.len(), c.values().filter(|c| c.healed.is_some()).count()));
+    format!("{} cars followed, {behind} ever brought back, health written {} times", cars, SETS.load(Ordering::Relaxed))
 }
 
 static CARS: Mutex<Option<HashMap<Guid, Car>>> = Mutex::new(None);
@@ -81,7 +94,16 @@ fn body(m: &Mod, car: Guid) -> Option<f32> {
 
 /// Makes the car's body read `want`. The game reads back 0.2 + 0.8 of what
 /// is set (checked live).
+///
+/// Each call makes the title keep a 6 KB record (title+0x1D68D90), for good
+/// as far as seen: only for a real change, and never every tick. A copy that
+/// did not heal was set again each tick and the title ran out of memory
+/// (its stop at title+0x22106E0 under this call, 2026-12-12).
 fn set_body(m: &Mod, car: Guid, want: f32) {
+    if body(m, car).is_some_and(|now| (now - want).abs() < HURT / 2.0) {
+        return;
+    }
+    SETS.fetch_add(1, Ordering::Relaxed);
     m.call(n::SET_VEHICLE_BODY_HEALTH, &Args::new().guid(car).float(((want - 0.2) / 0.8).clamp(0.0, 1.0)));
 }
 
@@ -178,7 +200,8 @@ pub fn taken(m: &Mod, car: Guid) -> Option<i32> {
     if wanted.parts & EXPLODED != 0 {
         return None;
     }
-    let lost = was - body(m, car)?;
+    let now = body(m, car)?;
+    let lost = was - now;
     if lost < HURT {
         return None;
     }
@@ -186,7 +209,19 @@ pub fn taken(m: &Mod, car: Guid) -> Option<i32> {
     let me = game::player_ped(m)?;
     let ours = world::damaged_by(m, car, me) || world::vehicle_of(m, me).is_some_and(|v| world::damaged_by(m, car, v));
     world::clear_damage(m, car);
-    set_body(m, car, replica_body(wanted));
+    // From here on, only what it loses next counts, whether it heals or not.
+    let heal = with(|c| {
+        let c = c.get_mut(&car)?;
+        c.body = Some(now);
+        let due = c.healed.is_none_or(|at| at.elapsed() >= HEAL_EVERY);
+        if due { c.healed = Some(Instant::now()) }
+        Some(due)
+    });
+    if heal == Some(true) {
+        set_body(m, car, replica_body(wanted));
+        let read = body(m, car);
+        with(|c| if let Some(c) = c.get_mut(&car) { c.body = read });
+    }
     ours.then(|| (lost * WHOLE).round() as i32)
 }
 

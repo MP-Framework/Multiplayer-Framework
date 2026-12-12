@@ -524,6 +524,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Some("on") => pose::set_on(true),
             _ => pose::report(m, net::view().as_ref()),
         }),
+        "damage" => Ok(damage::report()),
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),

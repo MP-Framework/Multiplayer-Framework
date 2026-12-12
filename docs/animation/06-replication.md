@@ -73,3 +73,25 @@ Do not make a raw graph snapshot the wire contract. Capture producing nodes and 
 - **Continuous:** for a supported typed lane, send ordered source tick and revision, admitted local recipe/asset identity, normalized phase or verified resource-time units, and explicitly distinguish source weight, weight rate and clip rate. On the receiver consume the relevant graph parameter at its proven write boundary, then sample actual output on the target tick. Do not set an independent rate each frame if the game owns a marker-driven rate controller; disable exact replay for that recipe until the writer order is established. Weight job coefficients are readbacks, not authoritative commands.
 - **Reliable:** task/branch identity changes, verified resolved selection for action families, scene instance/actor/role bindings and their generations, and gameplay events each carry their own revision. Do not resend historic gameplay events as part of a seek or join. A scene baseline is applied only if the receiver has both role bindings, scene content, origin, matching branch, and a verified functioning phase recipe. If any is missing, do not advertise exact paired restoration.
 - **Readback:** record requested and actually sampled identity separately; compare the first evaluation and following two evaluations for phase, rate, source and effective weight, marker dispatches, and actor poses. Reject the recipe if its selected branch differs, a native writer overrides a promised constant, or an event is duplicated. See [clip evidence](02-clips.md), [role/transform evidence](05-scenes.md) and [validation probes](07-validation.md).
+
+
+## Since build 173: the game works out muscles and clothes
+
+A person's skeleton has ~560 shared bones and ~300 for what is worn. An
+animation sets ~80 to 130 of them. The title works out the rest (turn, place
+and size) from those in the job at `title+0x48B3530`, about six runs per body
+and frame, then builds the skeleton (`title+0x4DA5740`). Nothing changes the
+pose data in between (111 runs captured, 2026-12-12).
+
+- A bone with no value before the job and one after it is *driven*. `pose.rs`
+  learns which those are per rig, live, and never sends or writes them.
+- The bones an animation moves all fit in one pose packet, every time.
+- The receiver writes them into the puppet's pose data before the job, so its
+  own game works out the muscles and clothes for the pose shown.
+- Pose data: each bone has 12 bytes in the map (u16 offsets of place, turn and
+  size, in 4-byte units; the top bit means no room for that value). All ones
+  in the data means no value: the rest pose is used.
+
+Before this, driven bones were sent as turns only. The puppet kept its own
+places and sizes for them, and bodies and shirts tore. Measured with a mirror
+bot over all 856 drawn bones: 0.9 cm off on average standing, 1 cm moving.
