@@ -1,10 +1,31 @@
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), master/src, by TideOPL, GPL-3.0-or-later.
 // GET /api/servers: every listed server, most players first.
 
 import * as store from "../lib/store.js";
+import { fromAddress } from "../lib/listing.js";
+import { readLimits } from "../lib/limits.js";
 
-export async function GET() {
+export async function GET(request) {
+  if (request) {
+    const limits = readLimits();
+    const ip = fromAddress(request, limits.trustedProxy);
+    if (ip) {
+      const rl = await store.takeToken("list", ip, limits.listRatePerMin, limits.listBurst);
+      if (!rl.ok) {
+        return new Response(JSON.stringify({ error: "too many requests" }), {
+          status: 429,
+          headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+            "Retry-After": String(rl.retryAfter),
+          },
+        });
+      }
+    }
+  }
   const servers = (await store.all())
-    .map(({ time, ...s }) => s)
+    .map(({ time, owner, ...s }) => s)
     .sort((a, b) => b.players.length - a.players.length || a.name.localeCompare(b.name));
   return new Response(JSON.stringify({ servers, store: store.kind }), {
     headers: {

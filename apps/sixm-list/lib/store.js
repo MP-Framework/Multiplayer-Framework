@@ -1,76 +1,593 @@
-// Where listings live: Upstash Redis over its REST API when the deployment
-// has it (Vercel's Upstash integration sets the variables), else memory (for
-// `node dev.js`; on Vercel memory isn't shared between requests, so a real
-// deployment needs the database).
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), master/src, by TideOPL, GPL-3.0-or-later.
+// Where listings and rate-limit buckets live: Upstash Redis over its REST API
+// when the deployment has it (Vercel's Upstash integration sets the variables),
+// else memory (for `node dev.js`; on Vercel memory isn't shared between
+// requests, so a real deployment needs the database).
+
+import { DEFAULT_MAX_SERVERS, DEFAULT_MAX_SERVERS_PER_IP, TOKEN_UNITS, refillUnitsPerMs } from "./limits.js";
 
 const URL_ = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
 const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
 
-const KEYS = "sixm:keys";
-const entry = (key) => `sixm:srv:${key}`;
+const DEFAULT_PREFIX = "sixm:";
 
-// Memory: key -> { value, until (ms) }.
-const memory = new Map();
+const MAX_TRACKED_IPS = 65_536;
+const STALE_BUCKET_MS = 300_000;
 
-async function redis(commands) {
-  const r = await fetch(`${URL_}/pipeline`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify(commands),
-  });
-  if (!r.ok) throw new Error(`database: ${r.status}`);
-  const out = await r.json();
-  for (const o of out) if (o.error) throw new Error(`database: ${o.error}`);
-  return out.map((o) => o.result);
-}
+/**
+ * Atomic per-IP token bucket in Redis (Lua 5.1).
+ * KEYS[1]: bucket key
+ * ARGV: [now_ms, capacity_units, refill_units_per_ms, ttl_secs, token_units]
+ * Returns {1, 0} if allowed, or {0, retry_after_secs} if limited.
+ */
+export const TOKEN_BUCKET_LUA = `
+local now_ms = tonumber(ARGV[1])
+local cap = tonumber(ARGV[2])
+local rate = tonumber(ARGV[3])
+local ttl = tonumber(ARGV[4])
+local unit = tonumber(ARGV[5])
 
-export const kind = URL_ && TOKEN ? "upstash" : "memory";
+local tokens = cap
+local last_ms = now_ms
 
-/** The stored entry for `key`, or null. */
-export async function get(key) {
-  if (kind === "memory") {
-    const m = memory.get(key);
-    return m && m.until > Date.now() ? m.value : null;
-  }
-  const [v] = await redis([["GET", entry(key)]]);
-  return v ? JSON.parse(v) : null;
-}
+local cur = redis.call('GET', KEYS[1])
+if cur then
+  local sep = string.find(cur, ':', 1, true)
+  if sep then
+    local t = tonumber(string.sub(cur, 1, sep - 1))
+    local ts = tonumber(string.sub(cur, sep + 1))
+    if t and ts then
+      tokens = t
+      last_ms = ts
+    end
+  end
+end
 
-/** Keeps `value` for `key` for `seconds`. */
-export async function put(key, value, seconds) {
-  if (kind === "memory") {
-    memory.set(key, { value, until: Date.now() + seconds * 1000 });
-    return;
-  }
-  await redis([
-    ["SET", entry(key), JSON.stringify(value), "EX", String(seconds)],
-    ["SADD", KEYS, key],
-  ]);
-}
+local elapsed = now_ms - last_ms
+if elapsed > 0 then
+  local max_elapsed = math.ceil(cap / rate)
+  if elapsed > max_elapsed then
+    elapsed = max_elapsed
+  end
+  tokens = tokens + elapsed * rate
+  if tokens > cap then
+    tokens = cap
+  end
+  last_ms = now_ms
+end
 
-export async function remove(key) {
-  if (kind === "memory") {
-    memory.delete(key);
-    return;
-  }
-  await redis([["DEL", entry(key)], ["SREM", KEYS, key]]);
-}
+if tokens >= unit then
+  tokens = tokens - unit
+  redis.call('SET', KEYS[1], string.format('%.0f:%.0f', tokens, last_ms), 'EX', ttl)
+  return {1, 0}
+end
 
-/** Every live entry. */
-export async function all() {
-  if (kind === "memory") {
-    const now = Date.now();
-    const out = [];
-    for (const [k, m] of memory) {
-      if (m.until > now) out.push(m.value);
-      else memory.delete(k);
+redis.call('SET', KEYS[1], string.format('%.0f:%.0f', tokens, last_ms), 'EX', ttl)
+local deficit = unit - tokens
+local wait_ms = math.ceil(deficit / rate)
+local retry_after = math.ceil(wait_ms / 1000)
+if retry_after < 1 then
+  retry_after = 1
+end
+return {0, retry_after}
+`.trim();
+
+/**
+ * Atomic server upsert with timestamp/interval validation, owner tracking,
+ * and per-IP / global active-server caps in Redis (Lua 5.1).
+ * KEYS: [srv_key, keys_set, owner_key, (optional ip_set)]
+ * ARGV: [key, json_val, ttl_secs, max_servers, max_per_ip, entry_prefix, ip_prefix, owner_ip, beat_time, now_sec, min_interval, now_ms]
+ *
+ * `<keys_set>:exp` is a sorted set of each listing's expiry time (ms). At the
+ * global cap only listings already past it are checked and dropped (at most
+ * 512 a call), instead of every member of `keys_set`. Members written before
+ * the index existed are indexed (or dropped if gone) a bounded batch per call,
+ * resuming from `<keys_set>:exp:scan`; a larger batch runs at the cap.
+ * Returns:
+ *   {1, 'ok'}               stored
+ *   {0, 'old'}              beat_time <= previous entry's time
+ *   {0, 'interval', retry}  now_sec - previous entry's seen < min_interval
+ *   {0, 'ip'}               per-IP active server cap reached
+ *   {0, 'global'}           global active server cap reached
+ */
+export const PUT_SERVER_LUA = `
+local key = ARGV[1]
+local val = ARGV[2]
+local ttl = tonumber(ARGV[3])
+local max_servers = tonumber(ARGV[4])
+local max_per_ip = tonumber(ARGV[5])
+local entry_prefix = ARGV[6]
+local ip_prefix = ARGV[7]
+local owner_ip = ARGV[8]
+local beat_time = tonumber(ARGV[9])
+local now_sec = tonumber(ARGV[10])
+local min_interval = tonumber(ARGV[11]) or 0
+local now_ms = tonumber(ARGV[12])
+local exp_key = KEYS[2] .. ':exp'
+
+local cur_val = redis.call('GET', KEYS[1])
+local existing = cur_val ~= false
+
+if existing and (beat_time or (min_interval > 0 and now_sec)) then
+  local ok, prev = pcall(cjson.decode, cur_val)
+  if ok and type(prev) == 'table' then
+    if beat_time and type(prev.time) == 'number' and beat_time <= prev.time then
+      return {0, 'old'}
+    end
+    if min_interval > 0 and now_sec and type(prev.seen) == 'number' then
+      local delta = now_sec - prev.seen
+      if delta < min_interval then
+        local retry = math.ceil(min_interval - delta)
+        if retry < 1 then
+          retry = 1
+        end
+        return {0, 'interval', retry}
+      end
+    end
+  end
+end
+
+local old_owner = redis.call('GET', KEYS[3])
+if not old_owner or old_owner == '' then
+  old_owner = nil
+end
+
+local has_ip = owner_ip ~= nil and owner_ip ~= ''
+local ip_key = nil
+if has_ip then
+  ip_key = KEYS[4] or (ip_prefix .. owner_ip)
+end
+
+-- The owner keys share KEYS[3]'s prefix.
+local owner_prefix = string.sub(KEYS[3], 1, #KEYS[3] - #key)
+
+-- Counts the set's live members and drops the rest. For a per-IP set
+-- (set_ip given) a member only counts while that IP still owns it: the set
+-- outlives its listings by a minute, so a listing that expired here and came
+-- back from another address must not count against this one.
+local function prune_and_count(set_key, set_ip)
+  local members = redis.call('SMEMBERS', set_key)
+  local live = 0
+  for _, m in ipairs(members) do
+    local keep = redis.call('EXISTS', entry_prefix .. m) == 1
+    if keep and set_ip ~= nil then
+      keep = redis.call('GET', owner_prefix .. m) == set_ip
+    end
+    if keep then
+      live = live + 1
+    else
+      redis.call('SREM', set_key, m)
+    end
+  end
+  return live
+end
+
+local same_ip = existing and has_ip and (old_owner == owner_ip or redis.call('SISMEMBER', ip_key, key) == 1)
+
+if ip_key ~= nil and not same_ip then
+  local ip_count = redis.call('SCARD', ip_key)
+  if ip_count >= max_per_ip then
+    ip_count = prune_and_count(ip_key, owner_ip)
+  end
+  if ip_count >= max_per_ip then
+    return {0, 'ip'}
+  end
+end
+
+-- Drops listings the expiry index says are over (and EXISTS confirms), then
+-- counts what is left: work in proportion to what expired, not to the cap.
+local function prune_expired(set_key)
+  if now_ms then
+    local due = redis.call('ZRANGEBYSCORE', exp_key, '-inf', now_ms, 'LIMIT', 0, 512)
+    for _, m in ipairs(due) do
+      if redis.call('EXISTS', entry_prefix .. m) == 0 then
+        redis.call('SREM', set_key, m)
+        redis.call('ZREM', exp_key, m)
+      end
+    end
+  end
+  return redis.call('SCARD', set_key)
+end
+
+-- A keys set written before the expiry index existed has members the index
+-- does not know, so prune_expired cannot see them expire. Each call walks a
+-- bounded part of the set (resuming where the last call stopped), indexes
+-- live listings at their real remaining time and drops gone ones, until a
+-- full pass finds nothing left to do; that pass is not repeated for an hour.
+local scan_key = exp_key .. ':scan'
+local done_key = exp_key .. ':done'
+local function reconcile(budget, below)
+  if not now_ms or redis.call('GET', done_key) then
+    return
+  end
+  local cursor = redis.call('GET', scan_key) or '0'
+  local seen = 0
+  repeat
+    local page = redis.call('SSCAN', KEYS[2], cursor, 'COUNT', 64)
+    cursor = page[1]
+    for _, m in ipairs(page[2]) do
+      seen = seen + 1
+      if not redis.call('ZSCORE', exp_key, m) then
+        local left = redis.call('PTTL', entry_prefix .. m)
+        if left == -2 then
+          redis.call('SREM', KEYS[2], m)
+        else
+          if left < 0 then
+            left = ttl * 1000
+          end
+          redis.call('ZADD', exp_key, now_ms + left, m)
+        end
+      end
+    end
+  until cursor == '0' or seen >= budget or (below and redis.call('SCARD', KEYS[2]) < below)
+  if cursor == '0' then
+    redis.call('DEL', scan_key)
+    redis.call('SET', done_key, '1', 'EX', 3600)
+  else
+    redis.call('SET', scan_key, cursor)
+  end
+end
+
+reconcile(64, nil)
+
+if not existing then
+  local g_count = redis.call('SCARD', KEYS[2])
+  if g_count >= max_servers then
+    g_count = prune_expired(KEYS[2])
+  end
+  if g_count >= max_servers then
+    -- At the cap, spend more on the old members, stopping once one frees.
+    reconcile(512, max_servers)
+    g_count = redis.call('SCARD', KEYS[2])
+  end
+  if g_count >= max_servers then
+    return {0, 'global'}
+  end
+end
+
+redis.call('SET', KEYS[1], val, 'EX', ttl)
+redis.call('SADD', KEYS[2], key)
+if now_ms then
+  redis.call('ZADD', exp_key, now_ms + ttl * 1000, key)
+end
+if old_owner ~= nil and old_owner ~= owner_ip then
+  redis.call('SREM', ip_prefix .. old_owner, key)
+end
+if has_ip then
+  redis.call('SET', KEYS[3], owner_ip, 'EX', ttl)
+  redis.call('SADD', ip_key, key)
+  redis.call('EXPIRE', ip_key, ttl + 60)
+else
+  redis.call('DEL', KEYS[3])
+end
+return {1, 'ok'}
+`.trim();
+
+/**
+ * Atomic server removal in Redis (Lua 5.1).
+ * Reads `sixm:owner:<key>` inside the script so the listing is always removed
+ * from its current per-IP set even across concurrent address changes.
+ * Optionally rejects stale removals when `beat_time <= previous entry's time`.
+ * KEYS: [srv_key, keys_set, owner_key]
+ * ARGV: [key, ip_prefix, beat_time]
+ * Returns {1, 'ok'} if removed, or {0, 'old'} if beat_time <= previous entry's time.
+ */
+export const REMOVE_SERVER_LUA = `
+local key = ARGV[1]
+local ip_prefix = ARGV[2]
+local beat_time = tonumber(ARGV[3])
+
+if beat_time then
+  local cur_val = redis.call('GET', KEYS[1])
+  if cur_val then
+    local ok, prev = pcall(cjson.decode, cur_val)
+    if ok and type(prev) == 'table' and type(prev.time) == 'number' and beat_time <= prev.time then
+      return {0, 'old'}
+    end
+  end
+end
+
+local old_owner = redis.call('GET', KEYS[3])
+redis.call('DEL', KEYS[1], KEYS[3])
+redis.call('SREM', KEYS[2], key)
+redis.call('ZREM', KEYS[2] .. ':exp', key)
+if old_owner and old_owner ~= '' then
+  redis.call('SREM', ip_prefix .. old_owner, key)
+end
+return {1, 'ok'}
+`.trim();
+
+/**
+ * Atomic stale-member cleanup for `sixm:keys` in Redis (Lua 5.1).
+ * Rechecks EXISTS for each candidate before SREM so a listing renewed between
+ * MGET and cleanup is never dropped.
+ * KEYS: [keys_set]
+ * ARGV: [entry_prefix, candidate_key_1, ...]
+ * Returns the number of stale keys removed.
+ */
+export const PRUNE_KEYS_LUA = `
+local prefix = ARGV[1]
+local removed = 0
+for i = 2, #ARGV do
+  local k = ARGV[i]
+  if redis.call('EXISTS', prefix .. k) == 0 then
+    removed = removed + redis.call('SREM', KEYS[1], k)
+    redis.call('ZREM', KEYS[1] .. ':exp', k)
+  end
+end
+return removed
+`.trim();
+
+/** In-memory store (used by `dev.js` and tests). */
+export function createMemoryStore({ now = () => Date.now() } = {}) {
+  // key -> { value, owner, until (ms) }
+  const servers = new Map();
+  // `${bucket}:${ip}` -> { tokenUnits, lastRefillMs }
+  const buckets = new Map();
+
+  function purgeExpired(nowMs) {
+    for (const [k, m] of servers) {
+      if (m.until <= nowMs) servers.delete(k);
     }
-    return out;
   }
-  const [keys] = await redis([["SMEMBERS", KEYS]]);
-  if (!keys || keys.length === 0) return [];
-  const [values] = await redis([["MGET", ...keys.map(entry)]]);
-  const gone = keys.filter((_, i) => !values[i]);
-  if (gone.length) await redis([["SREM", KEYS, ...gone]]);
-  return values.filter(Boolean).map((v) => JSON.parse(v));
+
+  return {
+    kind: "memory",
+    now,
+
+    async get(key) {
+      const m = servers.get(key);
+      if (!m) return null;
+      if (m.until <= now()) {
+        servers.delete(key);
+        return null;
+      }
+      return m.value;
+    },
+
+    async put(key, value, seconds, opts = {}) {
+      const nowMs = now();
+      purgeExpired(nowMs);
+      const existing = servers.get(key);
+      if (existing) {
+        if (Number.isInteger(opts.beatTime) && typeof existing.value?.time === "number" && opts.beatTime <= existing.value.time) {
+          return { ok: false, reason: "old" };
+        }
+        if (opts.minInterval > 0 && Number.isInteger(opts.nowSec) && typeof existing.value?.seen === "number") {
+          const delta = opts.nowSec - existing.value.seen;
+          if (delta < opts.minInterval) {
+            return { ok: false, reason: "interval", retryAfter: Math.max(1, Math.ceil(opts.minInterval - delta)) };
+          }
+        }
+      }
+      const ownerIp = opts.ownerIp || "";
+      const maxServers = opts.maxServers ?? DEFAULT_MAX_SERVERS;
+      const maxServersPerIp = opts.maxServersPerIp ?? DEFAULT_MAX_SERVERS_PER_IP;
+
+      if (ownerIp && (!existing || existing.owner !== ownerIp)) {
+        let countForIp = 0;
+        for (const m of servers.values()) {
+          if (m.owner === ownerIp) countForIp++;
+        }
+        if (countForIp >= maxServersPerIp) return { ok: false, reason: "ip" };
+      }
+
+      if (!existing && servers.size >= maxServers) {
+        return { ok: false, reason: "global" };
+      }
+
+      servers.set(key, { value, owner: ownerIp, until: nowMs + seconds * 1000 });
+      return { ok: true };
+    },
+
+    async remove(key, opts = {}) {
+      const m = servers.get(key);
+      if (m && m.until > now() && Number.isInteger(opts?.beatTime) && typeof m.value?.time === "number" && opts.beatTime <= m.value.time) {
+        return { ok: false, reason: "old" };
+      }
+      servers.delete(key);
+      return { ok: true };
+    },
+
+    async all() {
+      const nowMs = now();
+      const out = [];
+      for (const [k, m] of servers) {
+        if (m.until > nowMs) out.push(m.value);
+        else servers.delete(k);
+      }
+      return out;
+    },
+
+    async takeToken(bucket, ip, ratePerMin, burst) {
+      if (!ip) return { ok: true };
+      const nowMs = now();
+      const bKey = `${bucket}:${ip}`;
+      const cap = Math.max(1, Math.floor(burst)) * TOKEN_UNITS;
+      const rate = refillUnitsPerMs(ratePerMin);
+
+      if (!buckets.has(bKey) && buckets.size >= MAX_TRACKED_IPS) {
+        for (const [k, b] of buckets) {
+          if (nowMs - b.lastRefillMs >= STALE_BUCKET_MS) buckets.delete(k);
+        }
+        if (buckets.size >= MAX_TRACKED_IPS) {
+          let oldestKey = null;
+          let oldestMs = Infinity;
+          for (const [k, b] of buckets) {
+            if (b.lastRefillMs < oldestMs) {
+              oldestMs = b.lastRefillMs;
+              oldestKey = k;
+            }
+          }
+          if (oldestKey !== null) buckets.delete(oldestKey);
+        }
+      }
+
+      let b = buckets.get(bKey);
+      if (!b) {
+        b = { tokenUnits: cap, lastRefillMs: nowMs };
+        buckets.set(bKey, b);
+      }
+
+      const elapsed = nowMs - b.lastRefillMs;
+      if (elapsed > 0) {
+        const maxElapsed = Math.ceil(cap / rate);
+        const clamped = Math.min(elapsed, maxElapsed);
+        b.tokenUnits = Math.min(cap, b.tokenUnits + clamped * rate);
+        b.lastRefillMs = nowMs;
+      }
+
+      if (b.tokenUnits >= TOKEN_UNITS) {
+        b.tokenUnits -= TOKEN_UNITS;
+        return { ok: true };
+      }
+
+      const deficit = TOKEN_UNITS - b.tokenUnits;
+      const waitMs = Math.ceil(deficit / rate);
+      return { ok: false, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) };
+    },
+  };
 }
+
+/** Upstash Redis REST store (atomic Lua scripts across serverless instances). */
+export function createUpstashStore({ url, token, fetchImpl = fetch, now = () => Date.now(), prefix = DEFAULT_PREFIX }) {
+  const baseUrl = url.replace(/\/+$/, "");
+  const keysSet = `${prefix}keys`;
+  const entryPrefix = `${prefix}srv:`;
+  const ownerPrefix = `${prefix}owner:`;
+  const ipPrefix = `${prefix}ip:`;
+  const entry = (key) => `${entryPrefix}${key}`;
+  const ownerKey = (key) => `${ownerPrefix}${key}`;
+  const ipSet = (ip) => `${ipPrefix}${ip}`;
+  const rateKey = (bucket, ip) => `${prefix}rl:${bucket}:${ip}`;
+
+  async function redis(commands) {
+    const r = await fetchImpl(`${baseUrl}/pipeline`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(commands),
+    });
+    if (!r.ok) throw new Error(`database: ${r.status}`);
+    const out = await r.json();
+    for (const o of out) if (o.error) throw new Error(`database: ${o.error}`);
+    return out.map((o) => o.result);
+  }
+
+  return {
+    kind: "upstash",
+    now,
+
+    async get(key) {
+      const [v] = await redis([["GET", entry(key)]]);
+      return v ? JSON.parse(v) : null;
+    },
+
+    async put(key, value, seconds, opts = {}) {
+      const ownerIp = opts.ownerIp || "";
+      const maxServers = opts.maxServers ?? DEFAULT_MAX_SERVERS;
+      const maxServersPerIp = opts.maxServersPerIp ?? DEFAULT_MAX_SERVERS_PER_IP;
+      const beatTime = Number.isInteger(opts.beatTime) ? String(opts.beatTime) : "";
+      const nowSec = Number.isInteger(opts.nowSec) ? String(opts.nowSec) : "";
+      const minInterval = Number.isInteger(opts.minInterval) && opts.minInterval > 0 ? opts.minInterval : 0;
+
+      const keys = [entry(key), keysSet, ownerKey(key)];
+      if (ownerIp) keys.push(ipSet(ownerIp));
+
+      const [res] = await redis([[
+        "EVAL",
+        PUT_SERVER_LUA,
+        String(keys.length),
+        ...keys,
+        key,
+        JSON.stringify(value),
+        String(seconds),
+        String(maxServers),
+        String(maxServersPerIp),
+        entryPrefix,
+        ipPrefix,
+        ownerIp,
+        beatTime,
+        nowSec,
+        String(minInterval),
+        String(now()),
+      ]]);
+      if (Array.isArray(res) && Number(res[0]) === 1) return { ok: true };
+      const reason = res?.[1] || "global";
+      if (reason === "interval") {
+        return { ok: false, reason, retryAfter: Math.max(1, Number(res?.[2]) || 1) };
+      }
+      return { ok: false, reason };
+    },
+
+    async remove(key, opts = {}) {
+      const beatTime = Number.isInteger(opts?.beatTime) ? String(opts.beatTime) : "";
+      const [res] = await redis([[
+        "EVAL",
+        REMOVE_SERVER_LUA,
+        "3",
+        entry(key),
+        keysSet,
+        ownerKey(key),
+        key,
+        ipPrefix,
+        beatTime,
+      ]]);
+      if (Array.isArray(res) && Number(res[0]) === 1) return { ok: true };
+      return { ok: false, reason: res?.[1] || "old" };
+    },
+
+    async all() {
+      const [keys] = await redis([["SMEMBERS", keysSet]]);
+      if (!keys || keys.length === 0) return [];
+      const [values] = await redis([["MGET", ...keys.map(entry)]]);
+      const gone = keys.filter((_, i) => !values[i]);
+      if (gone.length) {
+        await redis([["EVAL", PRUNE_KEYS_LUA, "1", keysSet, entryPrefix, ...gone]]);
+      }
+      return values.filter(Boolean).map((v) => JSON.parse(v));
+    },
+
+    async takeToken(bucket, ip, ratePerMin, burst) {
+      if (!ip) return { ok: true };
+      const nowMs = now();
+      const cap = Math.max(1, Math.floor(burst)) * TOKEN_UNITS;
+      const rate = refillUnitsPerMs(ratePerMin);
+      const ttl = Math.max(60, Math.ceil(cap / rate / 1000) + 10);
+      const [res] = await redis([[
+        "EVAL",
+        TOKEN_BUCKET_LUA,
+        "1",
+        rateKey(bucket, ip),
+        String(nowMs),
+        String(cap),
+        String(rate),
+        String(ttl),
+        String(TOKEN_UNITS),
+      ]]);
+      if (Array.isArray(res) && Number(res[0]) === 1) return { ok: true };
+      return { ok: false, retryAfter: Math.max(1, Number(res?.[1]) || 1) };
+    },
+  };
+}
+
+const defaultStore = URL_ && TOKEN ? createUpstashStore({ url: URL_, token: TOKEN }) : createMemoryStore();
+let active = defaultStore;
+
+export let kind = active.kind;
+
+/** Replace the active store (for tests). Pass null to restore the default store. */
+export function setStore(custom) {
+  active = custom || defaultStore;
+  kind = active.kind;
+}
+
+export const now = () => active.now();
+/** The stored entry for `key`, or null. */
+export const get = (key) => active.get(key);
+/** Keeps `value` for `key` for `seconds`, enforcing optional caps. */
+export const put = (key, value, seconds, opts) => active.put(key, value, seconds, opts);
+export const remove = (key, opts) => active.remove(key, opts);
+/** Every live entry. */
+export const all = () => active.all();
+/** Consume one per-IP rate-limit token. */
+export const takeToken = (bucket, ip, ratePerMin, burst) => active.takeToken(bucket, ip, ratePerMin, burst);

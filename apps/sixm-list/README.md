@@ -25,9 +25,13 @@ use. Plain files, no dependencies: `public/index.html` (the browser), `api/heart
 - The game checks the server's certificate against the listed fingerprint on every connection to
   it, so a listing can't send players to a server that stands in for another. A server keeps its
   certificate (`sixm-server.cert`) so the fingerprint stays the same across restarts.
-- Limits: one heartbeat per server every 10 s, heartbeats timed within 5 minutes of the list's
-  clock, a replayed heartbeat is refused; names up to 48 characters, descriptions up to 300,
-  8 tags, 256 player names. All text a server sends is shown as text, never as markup.
+- Limits: one heartbeat per server every 10 s (`HEARTBEAT_MIN_INTERVAL_SECS`), heartbeats timed
+  within 5 minutes of the list's clock, a replayed heartbeat is refused; 32 KiB heartbeat body cap
+  (`MAX_BODY_BYTES`), per-IP token-bucket rate limits (`HEARTBEAT_RATE_PER_MIN`, `HEARTBEAT_BURST`,
+  `LIST_RATE_PER_MIN`, `LIST_BURST`), at most 20 active servers per IP (`MAX_SERVERS_PER_IP`) and
+  2,000 globally (`MAX_SERVERS`); client IP is taken from Vercel's headers or the rightmost
+  untrusted `X-Forwarded-For` hop (`TRUSTED_PROXY`); names up to 48 characters, descriptions up to
+  300, 8 tags, 256 player names. All text a server sends is shown as text, never as markup.
 
 ## Run it locally
 

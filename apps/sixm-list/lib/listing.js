@@ -1,8 +1,10 @@
+// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), master/src, by TideOPL, GPL-3.0-or-later.
 // Checking a heartbeat: the signature, the time, and what a listing may say.
 // The format is larp-net's `list` module: { payload: "<json>", sig: "<hex>" },
 // the payload signed (Ed25519) by the server's key, which it names.
 
 import { createPublicKey, verify } from "node:crypto";
+import { clientAddress, readLimits } from "./limits.js";
 
 /** How long a server stays listed after its last heartbeat (s). */
 export const KEEP_FOR = 120;
@@ -70,9 +72,7 @@ export function listingOf(p, from) {
   };
 }
 
-/** The address a request came from (Vercel's headers, or `dev.js`'s). */
-export function fromAddress(request) {
-  const xff = request.headers.get("x-forwarded-for");
-  const ip = (xff ? xff.split(",")[0] : request.headers.get("x-real-ip") || "").trim();
-  return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+/** The address a request came from (Vercel's headers, or right-to-left XFF). */
+export function fromAddress(request, trustedProxy) {
+  return clientAddress(request, trustedProxy ?? readLimits().trustedProxy);
 }
