@@ -416,6 +416,11 @@ fn release_held(key:VehicleKey,model:u64){
 #[cfg(test)]
 #[path = "held_vehicle_tests.rs"]
 mod held_vehicle_tests;
+#[path = "traffic_wake.rs"]
+mod traffic_wake;
+#[cfg(test)]
+#[path = "traffic_wake_tests.rs"]
+mod traffic_wake_tests;
 // Counts only, never coordinates; sent to the server with the gates below.
 static WORK:[std::sync::atomic::AtomicU32;6]=[const {std::sync::atomic::AtomicU32::new(0)};6];
 fn workload(index:usize){WORK[index].fetch_add(1,std::sync::atomic::Ordering::Relaxed);}
@@ -1840,6 +1845,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
         p.air.ingest_history(history);
+        p.last_rtt_ms = view.player_rtt.get(&o.owner).map_or(-1.0, |r| r.as_secs_f32() * 1000.0);
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id), false, confirmed_stationary(history, now), owner_fresh(history, now));
         if let Some(i) = p.impact.take() {
             hits.push(i);
@@ -3320,21 +3326,23 @@ fn traffic_follow_through_has_a_fixed_end_and_rate() {
     assert!(!traffic_burst_due(D::from_millis(1400), D::from_millis(120), 10));
 }
 
+/// Pushes a stalled traffic copy on, or says which check refused it (for
+/// `ev=traffic_stall`: it never pushed in the 2026-12-12 sessions).
 fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: Vector3,
-    s: &PlayerState, readback: f32) -> bool {
+    s: &PlayerState, readback: f32) -> Result<(), &'static str> {
     use larp_mod_api::{Args, natives as n};
-    let Some(h) = world::heading(m, veh) else { return false; };
+    let Some(h) = world::heading(m, veh) else { return Err("heading"); };
     let Some((dir, speed)) = traffic_forward_nudge(
         Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, readback)
-    else { return false; };
+    else { return Err("reach"); };
     let args = Args::new().guid(veh);
-    if retired(veh) || crate::tp::busy() || world::model_of(m, veh) != Some(s.vehicle)
-        || !replica_seats_match(m, veh, driver)
-        || [n::_IS_ENTITY_FROZEN, n::IS_ENTITY_STATIC, n::_IS_VEHICLE_BROUGHT_TO_HALT]
-            .into_iter().any(|native| !m.call(native, &args).is_some_and(|r| !r.bool()))
-        || !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
-        || !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
-    { return false; }
+    if retired(veh) || crate::tp::busy() { return Err("busy"); }
+    if world::model_of(m, veh) != Some(s.vehicle) { return Err("model"); }
+    if !replica_seats_match(m, veh, driver) { return Err("seats"); }
+    if [n::_IS_ENTITY_FROZEN, n::IS_ENTITY_STATIC, n::_IS_VEHICLE_BROUGHT_TO_HALT]
+        .into_iter().any(|native| !m.call(native, &args).is_some_and(|r| !r.bool())) { return Err("latch"); }
+    if !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool()) { return Err("air"); }
+    if !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool()) { return Err("collision"); }
     // Expand the clearance check with the commanded speed instead of
     // pushing faster into the old short check. Unknown queries block it.
     let checks = ((speed + 3.0) / 2.5).ceil() as u32;
@@ -3344,7 +3352,8 @@ fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: V
         !someone_at(m, point, 2.5, driver)
             && world::closest_vehicle_read(m, point, 2.5, 0) == Some(None)
     });
-    clear && m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false)).is_some()
+    if !clear { return Err("lane"); }
+    m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false)).map(|_| ()).ok_or("native")
 }
 
 fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
@@ -3798,6 +3807,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
             p.window.snapped();
             p.ambient_burst = None;
             crate::npcs::traffic_unstalled(veh);
+            traffic_wake::put_back(veh, now);
             crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=stall err_m={error:.1} stalled_ms={} owner_mps={:.1} rtt_ms={:.0}", stalled_for.as_millis(), s.speed, p.last_rtt_ms));
             world::set_coords(m, veh, target);
             world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
@@ -3827,6 +3837,14 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     {
         p.road_woken = Some(now);
         m.call(larp_mod_api::natives::SET_VEHICLE_FORWARD_SPEED, &larp_mod_api::Args::new().guid(veh).float(push));
+    }
+    // NPC and shared traffic copies get the same push, after a put-back and
+    // while asleep, where their lane is clear (traffic_wake).
+    if !protect && fresh_owner && grounded && matches!(source, "ambient_shared" | "npc_copy") && !crate::flight::floats(m, s.vehicle)
+        && !retired(veh) && !crate::tp::busy()
+    {
+        let born_for = p.road_born.map_or(Duration::ZERO, |(_, t)| now.saturating_duration_since(t));
+        traffic_wake::step(m, veh, driver, observed_at, s, measured, born_for, now, source, car_id);
     }
     // Real control-component inputs on Road/Bike copies when sent; else steer bias + handbrake.
     let guessed = wheel_angle(&mut p.steering, s, Instant::now());
@@ -3981,7 +3999,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         if burst.guid == veh && can_push && age < TRAFFIC_RECOVERY_WINDOW && burst.attempts < TRAFFIC_RECOVERY_ATTEMPTS {
             if traffic_burst_due(age, now.saturating_duration_since(burst.last), burst.attempts) {
                 burst.last = now;
-                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity()) {
+                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity()).is_ok() {
                     burst.attempts += 1;
                 }
             }
@@ -3993,14 +4011,15 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     }
     if let Some((known, active, released, woke)) = ambient_latches {
         let after = if dispatched { probe_velocity() } else { -1.0 };
-        let pushed = known == 7 && active == 0 && can_push
-            && p.ambient_burst.is_none() && traffic_push(m, veh, driver, observed_at, target, s, after);
+        let push = if known != 7 || active != 0 { Err("latch") } else if !can_push { Err("owner") }
+            else if p.ambient_burst.is_some() { Err("burst") } else { traffic_push(m, veh, driver, observed_at, target, s, after) };
+        let pushed = push.is_ok();
         if pushed {
             p.ambient_burst = Some(TrafficBurst { guid: veh, start: now, last: now, origin: observed_at, gap: error, attempts: 1 });
         }
         let kick_read = if pushed { probe_velocity() } else { -1.0 };
-        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1}",
-            s.speed, v.x.hypot(v.y), u8::from(woke), u8::from(pushed)));
+        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1} refused={}",
+            s.speed, v.x.hypot(v.y), u8::from(woke), u8::from(pushed), push.err().unwrap_or("-")));
     }
     if let Some((woke, known, latch, released)) = cabin_report {
         let angle = yaw_delta.unwrap_or(0.0);
