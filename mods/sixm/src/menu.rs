@@ -911,7 +911,7 @@ fn choose(m: &Mod, server: &Listed) {
 
 /// The key settings as egui draws them.
 fn settings_tick(m: &Mod) {
-    use crate::ui::settings::{Action, View};
+    use crate::ui::settings::{Action, View, Voice};
     let rows = keys::settings(m);
     let pads = keys::pad_choices();
     let note = with(|s| s.settings_note.clone());
@@ -920,11 +920,19 @@ fn settings_tick(m: &Mod) {
         pads: &pads,
         note: note.as_ref().map(|(text, ok)| (text.as_str(), *ok)),
         back: keys::pad_pressed(m, keys::Action::Back),
+        voice: Voice {
+            now: crate::voice::preferences(),
+            defaults: crate::voice::Preferences::default(),
+            running: crate::resources::voice_running(),
+        },
     };
     for action in crate::ui::settings(m, &view) {
         let said = match action {
             Action::Set { id, pad, value } => keys::set(m, id, pad, value).map_err(|e| e.to_string()),
             Action::Reset => keys::reset(m).map(|()| "Every key and button is back to its default.".to_owned()),
+            Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
+                if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
+            }),
             Action::Back => {
                 crate::ui::stop_choosing();
                 with(|s| {

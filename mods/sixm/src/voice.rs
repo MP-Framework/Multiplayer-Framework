@@ -30,23 +30,34 @@ static NOISE_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static MIC_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_MIC as u32);
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT as u32);
 
+/// The player's voice settings: on or off, noise suppression, and the
+/// microphone's and the headphones' levels in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Preferences {
-    enabled: bool,
-    noise_suppression: bool,
-    mic: u16,
-    output: u16,
+pub struct Preferences {
+    pub enabled: bool,
+    pub noise_suppression: bool,
+    pub mic: u16,
+    pub output: u16,
 }
 
 impl Default for Preferences {
     fn default() -> Self { Self { enabled: true, noise_suppression: true, mic: DEFAULT_MIC, output: DEFAULT_OUTPUT } }
 }
 
+/// The microphone's level (percent) can be set from 50 to 400.
+pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
+/// The headphones' level (percent) can be set from 0 to 200.
+pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+/// Both levels go in steps of this many percent.
+pub const LEVEL_STEP: u16 = 25;
+
 fn valid(p: Preferences) -> bool {
-    (50..=400).contains(&p.mic) && p.mic % 25 == 0 && p.output <= 200 && p.output % 25 == 0
+    MIC_LEVELS.contains(&p.mic) && p.mic.is_multiple_of(LEVEL_STEP)
+        && OUTPUT_LEVELS.contains(&p.output) && p.output.is_multiple_of(LEVEL_STEP)
 }
 
-fn preferences() -> Preferences {
+/// The voice settings in use now.
+pub fn preferences() -> Preferences {
     Preferences { enabled: ENABLED.load(Ordering::Acquire),
         noise_suppression: NOISE_SUPPRESSION.load(Ordering::Relaxed),
         mic: MIC_GAIN.load(Ordering::Relaxed) as u16,
@@ -81,6 +92,14 @@ pub fn settings_model() -> serde_json::Value {
 pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
     if !crate::resources::voice_running() { return Err("This server isn't running the voice resource.".into()); }
     let p = decode(body).ok_or("Invalid or out-of-range voice settings.")?;
+    set_preferences(m, p)
+}
+
+/// Saves `p` and puts it to use at once: levels change while talking, and
+/// turning voice off stops the microphone and the speakers. Kept for every
+/// server, also when this one runs no voice.
+pub fn set_preferences(m: &Mod, p: Preferences) -> Result<(), String> {
+    if !valid(p) { return Err("Invalid or out-of-range voice settings.".into()); }
     save_preferences(&m.data_dir(), p).map_err(|err|format!("Could not save voice settings: {err}"))?;
     apply(p);
     if !p.enabled { stop(); }
