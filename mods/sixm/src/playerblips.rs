@@ -12,11 +12,13 @@ const STALE: Duration = Duration::from_secs(5);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_MARKERS: usize = 64;
 const ADD_PER_UPDATE: usize = 3;
-/// `blip_style_friendly`: a dot on the minimap and on the pause map. Until
-/// build 172 this was `blip_style_debug_pink` (0x9a7fb0bf), which the pause
-/// map never draws; its companion and buddy styles show there too
-/// (2026-12-12, placed side by side).
-const STYLE: u32 = 0xfaab_68a9;
+/// `blip_style_companion`: one of the styles the pause map's Personal list
+/// takes (its filter looks for a listed style among all those a marker has,
+/// title+0x2A72CC0), so a player has a row there to pick and cycle to. Alone
+/// it is teal and sticks to the edge of the minimap.
+const STYLE: u32 = 0x1936_5607;
+/// `blip_style_friendly` on top: a blue dot, only on the maps themselves.
+const LOOK: u32 = 0xfaab_68a9;
 /// `(handle, text)`: the label shown when the marker is pointed at.
 const SET_LABEL: u64 = 0x6D50_6409_F43F_5177;
 
@@ -105,7 +107,11 @@ impl Backend for Native<'_> {
                 &Args::new().int(STYLE as i32).vector(vec(pos)),
             )?
             .int();
-        (h != 0 && self.exists(h)).then_some(h)
+        if h == 0 || !self.exists(h) {
+            return None;
+        }
+        let _ = self.0.call(n::BLIP_ADD_MODIFIER, &Args::new().int(h).int(LOOK as i32));
+        Some(h)
     }
     fn name(&mut self, handle: i32, player: u32) -> bool {
         self.1.and_then(|v| v.players.get(&player)).is_some_and(|p| label(self.0, handle, &p.name))
@@ -134,6 +140,7 @@ impl Backend for Native<'_> {
 pub(crate) fn supported(m: &Mod) -> bool {
     [
         n::BLIP_ADD_FOR_COORDS,
+        n::BLIP_ADD_MODIFIER,
         SET_LABEL,
         n::SET_BLIP_COORDS,
         n::DOES_BLIP_EXIST,
