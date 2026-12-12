@@ -1,0 +1,66 @@
+# sync-parity: other players, NPCs and traffic as smooth as GotTwoApples MP
+
+Working branch for making sixm's sync match GotTwoApples MP
+(https://github.com/TideOPL/GotTwoApples, branch `mp-v2`, `mp/src/sync/`).
+This file is the shared board: claim a workstream before starting so two
+agents never edit the same files.
+
+## How to work here
+
+1. Branch off `sync-parity` as `sync/<workstream>` (for example `sync/onfoot`).
+2. Claim the workstream: put your GitHub handle in the Owner column below
+   and push that edit to `sync-parity` first.
+3. Stay inside the workstream's files. If you need a shared file
+   (`net.rs`, `puppets.rs`, `proto.rs`, `Cargo.toml`), say so in the row
+   and keep the change small.
+4. Open a PR into `sync-parity` (not `main`). Each PR shows its before and
+   after numbers from the flight recorder (below).
+5. Keep the wire compatible with build 184 clients, or bump the protocol
+   version on purpose and say so in the PR.
+6. Code ported from GotTwoApples is GPL-3.0-or-later, by TideOPL: credit it
+   in the module's doc comment.
+
+Tests (one cargo at a time):
+
+```
+cargo +1.98.1-x86_64-pc-windows-msvc test --no-fail-fast -j 2 -p larp-net -p sixm-script -p sixm-server -p sixm -- --skip shared_drive_on_a_bad_link
+```
+
+## How to measure
+
+The client's flight recorder writes `%LOCALAPPDATA%\larp\logs\sixm-flight.txt`
+(the last 90 s, every 250 ms) and `sixm-flight-prev.txt` (the run before).
+Each remote player line has `do=` (state), `err=` (metres between the copy
+and where it should be), `snaps=`, `rtt=` and `age=`. Report `err` p50/p95
+per state, the number of snaps, and for NPCs and traffic the counts of
+`object N removed` / `owned by` and `puppet: found ...; placing` in
+`sixm-host.log`.
+
+## Baseline (build 184, 16 players, public server, RTT 30-250 ms)
+
+| What | Now | GotTwoApples feel |
+|---|---|---|
+| On foot, sprinting | err p50 2-5 m, p95 up to 12 m | under 1 m |
+| Ragdolled / knocked over | err p50 9 m, p95 12 m | follows the fall |
+| Boarding a car | err p95 6-7 m; `waiting_for_host_position` 40 m | seat taken in place |
+| Walking / standing | err p50 0.3-1 m | ok already |
+| NPC copies | spawned again and again (137 in 10 min, several a second); earlier test: one NPC snapped 18 times a second for 2 min at the 6 m snap limit | made once, glide |
+| Traffic copies | ~11,600 removals in 10 min; copies up to 38 m behind (`traffic_stall`) | stable copies |
+| Car wheels / brake lights | fixed on this branch (merged `carinput-guard`) | real-time |
+| Player models / outfits | reported broken in play; to be pinned down | right model, right clothes |
+
+## Workstreams
+
+| # | Workstream | Main files | GotTwoApples reference | Owner | Status |
+|---|---|---|---|---|---|
+| 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | | open |
+| 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | | open |
+| 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, `drive.rs` | `mp/src/sync/players/`, `vehicles/` | | open |
+| 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` | `mp/src/sync/population.rs`, `entities.rs` | | open |
+| 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `world.rs`, `crates/larp-net/src/feed.rs` | `mp/src/sync/vehicles/`, `population.rs` | | open |
+| 6 | Player models and outfits: right model and clothes every time | `outfit_queue.rs`, model swap in `puppets.rs` | `mp/src/sync/players/` | | open |
+
+## Log
+
+- Branch made from `main` 2ee90db (build 184, frame generation fix) with
+  `carinput-guard` merged (driver inputs work under build 182's crash guard).
