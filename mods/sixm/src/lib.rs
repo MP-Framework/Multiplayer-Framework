@@ -526,7 +526,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),
         "directcars" => {
             match w.next() { Some("off") => direct_car::OFF.store(true, std::sync::atomic::Ordering::Relaxed), Some("on") => direct_car::OFF.store(false, std::sync::atomic::Ordering::Relaxed), _ => {} }
-            Ok(format!("car copies made by the title's queue: {}", if direct_car::available() { "on" } else { "off (the search path)" }))
+            Ok(format!("car copies made by the title's queue: {}; {}", if direct_car::available() { "on" } else { "off (the search path)" }, direct_car::counts()))
         }
         "vehicles" => Ok(parked::report(m)),
         "paint" => vehicle_paint::report(m, w.next()),

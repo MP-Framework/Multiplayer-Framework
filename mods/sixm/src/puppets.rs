@@ -236,6 +236,22 @@ struct Awaited {
     direct: Option<u32>,
 }
 const MAX_REQUESTS: usize = 8;
+/// Cars asked for directly that may be on their way at once: the title's
+/// queue answers each by its id, so they cannot be mixed up, and it says
+/// busy (status 1) itself when full.
+const DIRECT_IN_FLIGHT: usize = 3;
+
+/// Requests in flight as the budget counts them. Searched-for requests allow
+/// one at a time; direct ones [`DIRECT_IN_FLIGHT`], but none beside a search
+/// (the search could take a direct car for its own).
+fn blocking_pending(waits: &[Awaited], direct: bool) -> usize {
+    let pending = waits.iter().filter(|w| w.before.is_some()).count();
+    let searching = waits.iter().any(|w| w.before.is_some() && w.direct.is_none());
+    direct_budget(pending, searching, direct)
+}
+fn direct_budget(pending: usize, searching: bool, direct: bool) -> usize {
+    if !direct || searching { pending } else { usize::from(pending >= DIRECT_IN_FLIGHT) }
+}
 const BACKGROUND_MAX_REQUESTS: usize = 3;
 
 /// Whether a car copy may be asked for now. `pending`: requests in flight;
@@ -323,6 +339,10 @@ fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     let manual = VehicleKey::Manual(3);
     let player = VehicleKey::Player(4);
     let ready = Some(D::from_secs(1));
+    assert_eq!(direct_budget(2, false, true), 0);
+    assert_eq!(direct_budget(3, false, true), 1);
+    assert_eq!(direct_budget(1, true, true), 1);
+    assert_eq!(direct_budget(1, false, false), 1);
     assert!(vehicle_spawn_ready(parked, true, 0, ready, ready, false));
     assert!(vehicle_spawn_ready(moving, true, 0, ready, ready, false));
     // One in flight at a time, for every kind.
@@ -386,7 +406,7 @@ static LAST_CAR: Mutex<(Option<Instant>, Option<Instant>, Option<Instant>)> = Mu
 /// by the budget, and 100+ of another player's traffic copies waiting at
 /// once took 550 ms a tick, 1 fps for 25 s (2026-12-12).
 pub(crate) fn vehicle_turn_open(key: VehicleKey, background: bool) -> bool {
-    let pending = awaited().iter().filter(|w| w.before.is_some()).count();
+    let pending = blocking_pending(&awaited(), crate::direct_car::available());
     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
     let waiting = last.2.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
     let open = vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed()), waiting);
@@ -1870,8 +1890,10 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     let waits=awaited();
                     use vehicle_binding::Admission;
                     let existing=waits.iter().find(|w|w.key==key && w.model==model);
-                    pending = waits.iter().filter(|w|w.before.is_some()).count();
-                    let overlap=waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
+                    let direct_ok=crate::direct_car::available();
+                    pending = blocking_pending(&waits, direct_ok);
+                    // A direct car comes back by its id: a request beside it is no ambiguity.
+                    let overlap=!direct_ok && waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
                     match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,false){
                         Admission::Resume=>{gate(4);if let Some(w)=existing{*slot=Slot::Asked{model,at:w.at,before:None,since:w.since};}return}
                         Admission::Hold=>{gate(4);*slot=Slot::HeldVehicle{model};return}
@@ -1898,6 +1920,12 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 // Asked directly, the car comes back by its request id: no
                 // pool snapshot to tell it from the cars already there.
                 let direct = if vehicle { crate::direct_car::submit(model, [at.x, at.y, at.z], heading) } else { None };
+                // Refused directly while others are on their way: try again
+                // later rather than search beside them.
+                if vehicle && direct.is_none() && crate::direct_car::available()
+                    && awaited().iter().any(|w| w.before.is_some()) {
+                    gate(5); *slot=Slot::Failed{since:Instant::now()}; return;
+                }
                 let there = if direct.is_some() { std::collections::HashSet::new() } else {
                     let Some(pool)=crate::pool::vehicle_snapshot() else {
                         gate(6); workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return

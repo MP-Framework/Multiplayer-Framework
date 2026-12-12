@@ -128,8 +128,28 @@ pub(crate) fn available() -> bool {
     }) && !OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// `mod sixm directcars off` turns it off (the search path again).
-pub(crate) static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Counts since load: asked, queued, cars handed back, no car, handed back
+/// but not resolvable, unclaimed and retired.
+static COUNTS: [std::sync::atomic::AtomicU32; 6] = [const { std::sync::atomic::AtomicU32::new(0) }; 6];
+/// Answers other than queued, by status (0..=5, 6 for anything else).
+static STATUS: [std::sync::atomic::AtomicU32; 7] = [const { std::sync::atomic::AtomicU32::new(0) }; 7];
+fn count(i: usize) { COUNTS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+pub(crate) fn counts() -> String {
+    let c: Vec<u32> = COUNTS.iter().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).collect();
+    let st: Vec<String> = STATUS.iter().enumerate().filter_map(|(i, n)| {
+        let n = n.load(std::sync::atomic::Ordering::Relaxed);
+        (n > 0).then(|| format!("{}x{n}", if i == 6 { "other".into() } else { i.to_string() }))
+    }).collect();
+    format!("asked {}, queued {}, cars back {}, refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]", c[0], c[1], c[2], c[3], c[4], c[5], st.join(" "))
+}
+
+/// Off by default: a car the queue makes is a mission entity of no script,
+/// which larp's script cannot delete (DELETE_VEHICLE is refused and
+/// SET_ENTITY_AS_MISSION_ENTITY does not take it over). Retired copies
+/// stayed, reached the title's 100 script cars and every later car request,
+/// either path, was refused (status 2; 2026-12-12, build 164). `mod sixm
+/// directcars on` for tests until the request names our script as owner.
+pub(crate) static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// What came back for each request, and when, on the game thread.
 #[derive(Default)]
@@ -157,6 +177,7 @@ pub(crate) fn submit(model: u64, at: [f32; 3], heading_degrees: f32) -> Option<u
         f(&mut r, callbacks.as_ptr(), &mut status)
     };
     let queued = status == QUEUED && id != u32::MAX;
+    count(0); if queued { count(1); } else { STATUS[(status as usize).min(6)].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     crate::stats::event(format!("ev=direct_car phase=submit model={model:016x} status={status} queued={}", u8::from(queued)));
     queued.then(|| { answers(|a| a.asked.insert(id, Instant::now())); id })
 }
@@ -185,13 +206,15 @@ pub(crate) fn take(id: u32) -> Option<Option<Guid>> {
     drain();
     let (car, _) = answers(|a| { let got = a.got.remove(&id); if got.is_some() { a.asked.remove(&id); } got })?;
     if car == 0 {
+        count(3);
         crate::stats::event("ev=direct_car phase=failed".to_string());
         return Some(None);
     }
     // SAFETY: the game thread, outside the native lock; the car was just
     // made for us (a mission car of owner 6) and nothing else removes it.
     let guid = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) };
-    if guid.is_none() { crate::stats::event("ev=direct_car phase=unresolved".to_string()); }
+    if guid.is_some() { count(2); }
+    if guid.is_none() { count(4); crate::stats::event("ev=direct_car phase=unresolved".to_string()); }
     Some(guid)
 }
 
@@ -216,6 +239,7 @@ pub(crate) fn tick(m: &larp_mod_api::Mod) {
         if car == 0 { continue; }
         // SAFETY: as in [`take`].
         if let Some(g) = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) } {
+            count(5);
             crate::stats::event("ev=direct_car phase=unclaimed_retired".to_string());
             crate::puppets::retire_car(m, g);
         }
