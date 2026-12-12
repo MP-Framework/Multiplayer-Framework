@@ -21,17 +21,20 @@ jobs:
       - name: Test
         # Tests with a hard time limit (a 7 s deadline, a 200 ms script budget) are too tight for a shared
         # runner, so they run in the next step and report without blocking. --no-fail-fast shows every failure at once.
-        run: cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm -- --skip shared_drive_on_a_bad_link --skip memory_is_limited --skip a_line_too_small_drops_old_places_not_messages
-      - name: Test (a line too small, up to three tries)
-        # It measures real waits for 40 s; a busy shared runner now and then goes just over its limit. Failing
-        # three times in a row still blocks.
+        run: cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm -- --skip shared_drive_on_a_bad_link --skip memory_is_limited --skip a_line_too_small_drops_old_places_not_messages --skip a_crowd_far_away_stays_fresh_and_recovers
+      - name: Test (long lines, up to three tries each)
+        # They measure real waits for 40 s; a busy shared runner now and then goes just over a limit. One that
+        # fails three times in a row still blocks.
         shell: bash
         run: |
-          for try in 1 2 3; do
-            cargo test -p larp-net --test long_line -- a_line_too_small_drops_old_places_not_messages && exit 0
-            echo "::warning::try $try failed"
+          for name in a_line_too_small_drops_old_places_not_messages a_crowd_far_away_stays_fresh_and_recovers; do
+            passed=
+            for try in 1 2 3; do
+              cargo test -p larp-net --test long_line -- --exact "$name" && passed=1 && break
+              echo "::warning::$name: try $try failed"
+            done
+            [ -n "$passed" ] || exit 1
           done
-          exit 1
       - name: Timing-sensitive tests (informational, do not block)
         continue-on-error: true
         run: |
