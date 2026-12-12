@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in SixM broke or behaves wrongly
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't paste names, home-folder paths, IP addresses or accounts. Replace them with `...`.
+  - type: input
+    id: build
+    attributes:
+      label: SixM build
+      description: The release (for example p11.182) and the build number the game log prints.
+    validations:
+      required: true
+  - type: dropdown
+    id: runner
+    attributes:
+      label: What runs the game
+      options:
+        - Stock larp
+        - Vodka
+        - LarpCity
+        - Another fork or loader
+    validations:
+      required: true
+  - type: input
+    id: loader
+    attributes:
+      label: Loader or launcher, if any
+      description: Whatever loads sixm.dll, and how (the SixM launcher, a mod loader, by hand).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where were you
+      options:
+        - Free roam, in a server
+        - Story mode, in a server
+        - Not connected
+        - Hosting my own server
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: The lines around the problem from the game log (and the server log if you host). Lines that start with `[sixm]` or `mods:` are the useful ones.
+      render: text
