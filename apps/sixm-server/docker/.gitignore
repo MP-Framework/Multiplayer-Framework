@@ -1,0 +1,2 @@
+# The running server's files (settings, admins, key and certificate): never commit them.
+data/

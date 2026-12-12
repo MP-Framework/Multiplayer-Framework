@@ -331,6 +331,13 @@ mod tests {
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
+        // The Docker entrypoint runs init on every start: a host's edits must survive it.
+        let edited = "max_players = 5\n";
+        std::fs::write(dir.join("server.toml"), edited).unwrap();
+        std::fs::write(dir.join("resources/chat/client.luau"), "-- mine\n").unwrap();
+        init(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("server.toml")).unwrap(), edited);
+        assert_eq!(std::fs::read_to_string(dir.join("resources/chat/client.luau")).unwrap(), "-- mine\n");
 
         let admins = dir.join("admins.txt");
         assert!(read_admins(&admins).is_empty());

@@ -217,6 +217,41 @@ start it again. Keep `server.toml`, `admins.txt`, the key and certificate,
 and your own resources. Look at the new package's `resources/chat` for
 changes to the chat, if you changed your copy.
 
+## 9. On Linux, in Docker
+
+`apps/sixm-server/docker/` builds the server for Linux and runs it in a
+container: for a rented server or a box that is always on. From the
+repository's root, on the machine that will run it:
+
+```
+git clone https://github.com/traidy2222/sixm.git && cd sixm
+mkdir -p apps/sixm-server/docker/data
+sudo chown 10001:10001 apps/sixm-server/docker/data   # the container's user
+docker compose -f apps/sixm-server/docker/compose.yml up -d --build
+```
+
+The first build takes some minutes. The first start writes `server.toml`,
+`admins.txt` and the resources into `apps/sixm-server/docker/data/`: change
+`who` and the `[list]` part there (a rented server has no router to ask, so
+set `open_port = false`), then
+`docker compose -f apps/sixm-server/docker/compose.yml restart -t 15`. Let UDP 30120
+through the machine's firewall (`sudo ufw allow 30120/udp`, and any firewall
+in your provider's panel).
+
+| | |
+|---|---|
+| `docker attach sixm-server` | the console (`who`, `invite`, `players`, `admin add`): leave it with Ctrl+P then Ctrl+Q. Ctrl+C there stops the server, but `restart: unless-stopped` starts it again straight away |
+| `docker logs -f sixm-server` | what it says |
+| `docker compose -f apps/sixm-server/docker/compose.yml restart -t 15` | restart it; it gets 15 s to leave the list cleanly |
+| `docker compose -f apps/sixm-server/docker/compose.yml stop` | stop it until you start it again (`... start`), also after a reboot |
+| `git pull`, then the `up -d --build` line again | update it; `data/` is kept |
+
+Every start runs `sixm-server init`, which only writes files that are
+missing: your edited `server.toml`, `admins.txt` and resources are kept. The
+server makes its key and certificate (`sixm-server.key`, `sixm-server.cert`)
+in `data/` on its first start and reuses them after. Keep `data/` backed up:
+the key and certificate are your server's identity.
+
 ## Troubleshooting
 
 - **People outside can't join:** part 3.

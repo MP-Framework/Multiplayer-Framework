@@ -1,0 +1,21 @@
+# docker compose -f apps/sixm-server/docker/compose.yml up -d --build   (from the repository's root)
+services:
+  sixm:
+    build:
+      context: ../../..
+      dockerfile: apps/sixm-server/docker/Dockerfile
+    image: sixm-server
+    container_name: sixm-server
+    restart: unless-stopped
+    # The host's own network: the server learns its real outside address, and UDP isn't translated twice.
+    network_mode: host
+    volumes:
+      - ./data:/data
+    # `docker attach sixm-server` is the console; Ctrl+P then Ctrl+Q leaves it running.
+    stdin_open: true
+    tty: true
+    # Ctrl+C is how the server stops cleanly (it tells the list it is gone).
+    stop_signal: SIGINT
+    stop_grace_period: 15s
+    security_opt:
+      - no-new-privileges:true

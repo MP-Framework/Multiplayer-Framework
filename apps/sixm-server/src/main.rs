@@ -297,7 +297,11 @@ fn main() {
                 }
                 println!("next: look over server.toml, then run sixm-server (HOSTING.md has the rest)");
             }
-            Err(e) => eprintln!("init: {e}"),
+            Err(e) => {
+                eprintln!("init: {e}");
+                // A script (the Docker entrypoint) must not start a half-written server.
+                std::process::exit(1);
+            }
         },
         None => {
             let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, ..World::default() };

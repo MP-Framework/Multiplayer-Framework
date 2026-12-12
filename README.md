@@ -129,6 +129,9 @@ GPL-3.0-or-later (`LICENSE`). The natives list in
 `crates/larp-mod-api/natives` comes from the community GTAVI-Native-Database
 (MIT, its licence beside it). Pages can use jQuery
 3.6.0 (`crates/sixm-nui-host/src/jquery-3.6.0.min.js`, MIT, its notice in the file).
+The Docker files in `apps/sixm-server/docker/` are ported from GotTwoApples
+(https://github.com/TideOPL/GotTwoApples) by TideOPL (GPL-3.0-or-later); the
+Dockerfile names its source in its header.
 
 ## Launcher development
 
