@@ -18,6 +18,8 @@ use larp_mod_api::{Mod, vk};
 use sixm_egui::egui;
 
 /// Virtual keys `larp_mod_api::vk` has no names for.
+/// Shift and Ctrl, either side: larp reports the left and right keys, not
+/// these (see [`either_down`]).
 const SHIFT: u32 = 0x10;
 const CONTROL: u32 = 0x11;
 const PAGE_UP: u32 = 0x21;
@@ -295,13 +297,26 @@ fn key(
     }
 }
 
+/// Whether [`SHIFT`] or [`CONTROL`] is held, by the left or the right key.
+/// Not Ctrl while the right Alt is: Windows reports AltGr as both, and it
+/// types characters (`@` on a German keyboard).
+fn either_down(m: &Mod, virtual_key: u32) -> bool {
+    held(virtual_key, |k| m.key_down(k))
+}
+
+fn held(virtual_key: u32, down: impl Fn(u32) -> bool) -> bool {
+    const RIGHT_ALT: u32 = 0xA5;
+    let left = 0xA0 + (virtual_key - SHIFT) * 2;
+    !(virtual_key == CONTROL && down(RIGHT_ALT)) && [virtual_key, left, left + 1].into_iter().any(down)
+}
+
 /// What the player did since the last frame, as egui takes it.
 fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> egui::RawInput {
     let mut events = Vec::new();
     let modifiers = egui::Modifiers {
-        ctrl: m.key_down(CONTROL),
-        shift: m.key_down(SHIFT),
-        command: m.key_down(CONTROL),
+        ctrl: either_down(m, CONTROL),
+        shift: either_down(m, SHIFT),
+        command: either_down(m, CONTROL),
         ..Default::default()
     };
     events.push(egui::Event::ModifiersChanged(modifiers));
@@ -438,6 +453,15 @@ mod tests {
     use super::points_per_pixel;
 
     #[test]
+    fn either_ctrl_is_ctrl_but_altgr_is_not() {
+        use super::{CONTROL, SHIFT, held};
+        let with = |keys: &'static [u32]| move |k| keys.contains(&k);
+        assert!(held(CONTROL, with(&[0xA2])) && held(CONTROL, with(&[0xA3])) && held(CONTROL, with(&[0x11])));
+        assert!(held(SHIFT, with(&[0xA1])) && !held(SHIFT, with(&[0xA2])));
+        assert!(!held(CONTROL, with(&[0xA2, 0xA5])), "AltGr");
+    }
+
+    #[test]
     fn the_interface_follows_the_resolution_and_the_size_chosen() {
         let near = |size, percent, want: f32| {
             let got = points_per_pixel(size, percent);
@@ -477,10 +501,9 @@ pub fn browse(m: &Mod, view: &browser::View) -> Vec<browser::Action> {
 pub fn settings(m: &Mod, view: &settings::View) -> Vec<settings::Action> {
     let mut actions = Vec::new();
     // A key being chosen is taken before anything else sees it.
-    let chosen = with_settings(|s| s.waiting().is_some())
-        .unwrap_or(false)
-        .then(|| settings::pressed_key(m))
-        .flatten();
+    let chosen = with_settings(|s| s.waiting())
+        .flatten()
+        .and_then(|id| settings::pressed_key(m, id));
     frame(m, true, |ui, u, dir| {
         actions.clear();
         u.settings
@@ -533,7 +556,7 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     let status = sixm_egui::status();
     let Some(size) = status.size else { return };
     // Ctrl and + or - (or 0 for the default) change the size while it is shown.
-    if screen && m.key_down(CONTROL) {
+    if screen && either_down(m, CONTROL) {
         let now = u.browser.size();
         let wanted = if m.key_pressed(0xBB) || m.key_pressed(0x6B) {
             store::step_size(now, true)
