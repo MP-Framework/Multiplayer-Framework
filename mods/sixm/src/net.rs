@@ -526,6 +526,9 @@ pub fn tick(m: &Mod) {
                 for line in crate::ending::joined(client.farewell()) {
                     crate::stats::event(line);
                 }
+                if let Some(line) = crate::crash_place::joined() {
+                    crate::stats::event(line);
+                }
                 crate::titlecrash::watch_native_faults();
                 if let Some((name, line)) = crate::titlecrash::pending() {
                     crate::stats::event(line);

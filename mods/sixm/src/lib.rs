@@ -23,6 +23,7 @@ mod anim;
 mod browse;
 mod combat;
 mod crash;
+mod crash_place;
 mod crash_receipt;
 mod fatal;
 mod ending;
@@ -223,6 +224,7 @@ fn main(m: Mod) {
     story::start(&m);
     let ticker = m.clone();
     m.on_tick(move || {
+        let _working = crash_place::Working::now();
         pad_source::begin_frame();
         story::tick(&ticker);
         if modeswitch::tick(&ticker) {
@@ -255,6 +257,8 @@ fn main(m: Mod) {
     m.on_unload(titlecrash::stop);
     ending::start(&m);
     m.on_unload(ending::unhook);
+    crash_place::start(&m);
+    m.on_unload(crash_place::stop);
     m.on_unload(pose::unhook);
     m.on_unload(anim::unhook);
     let replier = m.clone();
@@ -498,7 +502,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             },
             Some("off") => crash::set_enabled(false),
             Some("on") => crash::set_enabled(true),
-            _ => format!("crash reports are {}: `mod sixm reports on|off`; terminal metadata: `mod sixm reports fatal on|off`", if crash::enabled() { "on" } else { "off" }),
+            _ => format!("crash reports are {}: after a crash, the next server you join hears its number and where in the code it was, nothing else (`mod sixm reports on|off`); fault metadata from larp's log is separate: `mod sixm reports fatal on|off`", if crash::enabled() { "on" } else { "off" }),
         }),
         "loopback" => {
             let arg = w.next().unwrap_or("on");

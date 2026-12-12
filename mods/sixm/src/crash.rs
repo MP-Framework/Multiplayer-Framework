@@ -35,6 +35,7 @@ pub fn set_enabled(on: bool) -> String {
         std::fs::write(f, b"off")
     };
     super::ending::set_reports(enabled());
+    super::crash_place::set_reports(enabled());
     match changed {
         Err(_) => "could not save crash reporting preference".into(),
         Ok(()) if on => "crash reports on: the next join can send the newest crash summary's numeric run stamp and exception code".into(),

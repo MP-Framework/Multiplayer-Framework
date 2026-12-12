@@ -53,6 +53,14 @@ and how many minutes ago it began. These are words and numbers from a fixed list
 files or log text. `mod sixm reports off` keeps crashes and the last session to yourself; closing
 the game is still an ordinary goodbye.
 
+After a crash, the next server you join also hears where in the code it was: the exception's number,
+which module it was in (the game, larp, sixm, the graphics driver, or "other") and how far into that
+module, and the same for up to 16 calls that led there. If the game was reading or writing next to
+address zero, that small number too, and whether sixm was at work at the time. These are places in
+code, the same on every PC. No names, files, memory contents or real addresses, and nothing about
+you. It is kept in `crash-place.txt` next to sixm's settings until it is sent.
+`mod sixm reports off` stops it and empties that file.
+
 ## Optional fatal crash metadata
 
 Fatal reporting is off by default. While connected to the server you want to report to, enter
