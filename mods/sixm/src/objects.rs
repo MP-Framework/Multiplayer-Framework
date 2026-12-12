@@ -107,6 +107,9 @@ struct Local {
     looks_sender: crate::vehicle_looks::LocalVehicleLooksTracker,
     looks_receiver: crate::vehicle_looks::RemoteVehicleLooksState,
     local_sync: crate::vehicle_lights::LocalOwnerSync,
+    /// Ours, driven off by this player before the server hands it to them,
+    /// and since when (see [`crate::ride::handover_driver`]).
+    following: Option<(u32, Instant)>,
 }
 
 struct Objects {
@@ -385,12 +388,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), steered: None, copied: Default::default(),
                 received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
-                looks_sender: Default::default(), looks_receiver: Default::default(), local_sync: Default::default() }
+                looks_sender: Default::default(), looks_receiver: Default::default(), local_sync: Default::default(), following: None }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
         if l.owner != net.owner {
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
+            if let Some((driver, since)) = l.following.take() {
+                crate::stats::event(format!("ev=car_handover_done car={id} driver={driver} to={} secs={:.1}", net.owner, since.elapsed().as_secs_f32()));
+            }
             if let Some(g) = l.slot.guid() {
                 l.copied.stop_horn_and_reset_lights(m, g);
             }
@@ -465,9 +471,34 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             l.bound = true;
         }
         if net.owner == me {
-            crate::drive::release(m, veh, false);
-            l.copied.stop_horn_and_reset_lights(m, veh);
-            l.doing = "ours";
+            // Another player in its driver's seat drives it off before the
+            // server hands it to them: it goes with them, played back from
+            // their states like a copy, and what we send says so.
+            let ours_driven = player.is_some_and(|p| world::vehicle_of(m, p) == Some(veh) && world::seat_of(m, p, veh) == Some(-1));
+            let driver = (!ours_driven).then(|| crate::ride::handover_driver(view, *id, net.model)).flatten();
+            if driver != l.following.map(|(d, _)| d) {
+                // How far the car stood from its driver when we began to follow.
+                let gap = driver.and_then(|d| view.states.get(&d)).zip(game::coords(m, veh))
+                    .map_or(-1.0, |((s, _), c)| c.distance(Vector3::new(s.pos[0], s.pos[1], s.pos[2])));
+                match (l.following, driver) {
+                    (_, Some(d)) => crate::stats::event(format!("ev=car_handover_follow car={id} driver={d} gap_m={gap:.1}")),
+                    (Some((d, since)), None) => crate::stats::event(format!("ev=car_handover_end car={id} driver={d} secs={:.1}", since.elapsed().as_secs_f32())),
+                    (None, None) => {}
+                }
+                l.following = driver.map(|d| (d, Instant::now()));
+                l.copied = Default::default();
+            }
+            let followed = driver.and_then(|d| {
+                let history = view.history.get(&d)?;
+                puppets::steer_copy(m, veh, *id, history, view.player_rtt.get(&d).copied(), false, &mut l.copied)
+            });
+            if followed.is_some() {
+                l.doing = "ours, going with its driver";
+            } else {
+                crate::drive::release(m, veh, false);
+                l.copied.stop_horn_and_reset_lights(m, veh);
+                l.doing = "ours";
+            }
             // Capture on initial ownership only for now. Do not overwrite the
             // retained owner appearance with a newly generated local copy.
             let now = Instant::now();

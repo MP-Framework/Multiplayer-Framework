@@ -1190,6 +1190,52 @@ mod tests {
         assert_eq!(wait_for(&c,|v|v.objects[&car.id].owner==bid).objects[&car.id].owner,bid);
     }
 
+    /// Session 2026-12-12-2034: a player got into a car another game had
+    /// spawned and drove it off, asking for it once a second. The owner's
+    /// states kept it where it was parked, so from 40 m every request was
+    /// refused (their copy logged `waiting_for_host_position` 42-48 m off).
+    /// Once the owner's copy goes with its driver (sixm `objects.rs` /
+    /// `ride::handover_driver`), the next request is granted, with no change
+    /// to the server's rule above.
+    #[test]
+    fn driver_of_anothers_parked_car_gets_it_once_the_owner_follows() {
+        let (_rt,_server,addr)=serve();
+        let join=|n|Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();
+        let (a,b,c)=(join("owner"),join("driver"),join("witness"));
+        let aid=wait_for(&a,|v|v.players.len()==2).id.unwrap();
+        let bid=wait_for(&b,|v|v.id.is_some()).id.unwrap();
+        a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
+        let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
+        let owner_says=|seq,x:f32|{
+            a.send_object_state(car.id,PlayerState{seq,pos:[x,0.,0.],vehicle:99,..Default::default()});
+            assert_eq!(wait_for(&c,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.seq==seq)).object_states[&car.id].0.pos[0],x);
+        };
+        let drive=|seq,x:f32|{
+            b.send_state(PlayerState{seq,pos:[x,0.,0.],speed:24.5,seat:-1,seat_parent:car.id,vehicle:99,
+                flags:flags::IN_VEHICLE|flags::DRIVER,..Default::default()});
+            let v=wait_for(&c,|v|v.states.get(&bid).is_some_and(|(s,_)|s.seq==seq));
+            assert_eq!(v.states[&bid].0.seat_parent,car.id);
+        };
+        let asked=|count|{
+            b.take(car.id);
+            // A reliable command on the same stream is the ordering barrier.
+            b.spawn_object(ObjectKind::Vehicle,101,[0.;3],0.);
+            wait_for(&c,|v|v.objects.len()==count).objects[&car.id].owner
+        };
+        owner_says(1,0.);
+        // In beside it, then off down the road while the owner's game still
+        // has it parked: too far by the time they ask.
+        drive(1,2.);
+        drive(2,20.);
+        drive(3,42.);
+        owner_says(2,0.);
+        assert_eq!(asked(2),aid);
+        // The owner's copy goes with its driver: granted on the next ask.
+        owner_says(3,40.);
+        drive(4,43.);
+        assert_eq!(asked(3),bid);
+    }
+
     #[test]
     fn active_driver_keeps_vehicle_against_repeated_takes_until_exit() {
         let (_rt,_server,addr)=serve();
