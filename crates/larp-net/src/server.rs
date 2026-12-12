@@ -167,6 +167,23 @@ fn lost(error: &str, still: Option<Duration>) -> String {
     }
 }
 
+/// What a client whose connection just went had still said: a goodbye and the
+/// end of the connection can come together, and either may be seen first.
+async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientMsg>, Error>>) -> Option<String> {
+    let words = async {
+        while let Some(Ok(Some(msg))) = incoming.recv().await {
+            match msg {
+                ClientMsg::Bye { code } => return Some(goodbye(code)),
+                ClientMsg::Away => return Some("away for a moment".to_owned()),
+                _ => {}
+            }
+        }
+        None
+    };
+    // The reader ends with the connection, so this only guards against one that does not.
+    tokio::time::timeout(Duration::from_millis(500), words).await.ok().flatten()
+}
+
 /// How long a player who said [`ClientMsg::Away`] keeps their place: the
 /// others see them leave only if no connection with their key comes by then.
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
@@ -1909,7 +1926,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                     None => {}
                 },
-                Err(e) => break lost(&e.to_string(), moved.map(|at| heard.saturating_duration_since(at))),
+                Err(e) => break match last_words(&mut incoming).await {
+                    Some(said) => said,
+                    None => lost(&e.to_string(), moved.map(|at| heard.saturating_duration_since(at))),
+                },
             } },
         }
     };
@@ -1954,6 +1974,34 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
     for o in handed { log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner)); }
     for oid in removed { log(format!("object {oid} removed (no one left)")); }
     true
+}
+
+#[cfg(test)]
+mod last_words_tests {
+    use super::*;
+
+    #[test]
+    fn a_goodbye_still_waiting_is_heard_when_the_connection_goes() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let after = |said: Vec<Result<Option<ClientMsg>, Error>>| {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            for s in said {
+                tx.send(s).unwrap();
+            }
+            drop(tx);
+            rt.block_on(last_words(&mut rx))
+        };
+        let gone = || Err(Error::Io("connection lost".into()));
+        let ping = || Ok(Some(ClientMsg::Ping { to: 1, nonce: 2 }));
+        assert_eq!(after(vec![ping(), Ok(Some(ClientMsg::Bye { code: Some(0) })), Ok(None)]).as_deref(), Some("closed the game"));
+        assert_eq!(after(vec![Ok(Some(ClientMsg::Bye { code: None })), gone()]).as_deref(), Some("said bye"));
+        // Keeps their place, as when it is read in time.
+        assert_eq!(after(vec![Ok(Some(ClientMsg::Away)), gone()]).as_deref(), Some("away for a moment"));
+        // Gone without a word.
+        assert_eq!(after(vec![ping(), gone()]), None);
+        assert_eq!(after(vec![Ok(None)]), None);
+        assert_eq!(after(vec![]), None);
+    }
 }
 
 #[cfg(test)]
