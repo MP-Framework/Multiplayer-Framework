@@ -82,6 +82,11 @@ mod titlecrash;
 mod scene;
 mod skin;
 mod story;
+#[path = "../../larp-freemode/src/markers.rs"]
+#[allow(dead_code)]
+mod markers;
+#[path = "../../larp-freemode/src/roam.rs"]
+mod roam;
 mod resources;
 mod tp;
 mod update;
@@ -95,6 +100,7 @@ mod leftovers;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn larp_mod_main(api: &'static larp_mod_api::Api) {
+    story::host(api);
     let api = native_task_order::wrap(api);
     if let Some(m) = Mod::new(api, "sixm") {
         main(m);
@@ -214,9 +220,11 @@ fn main(m: Mod) {
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     direct_create::report(&m);
+    story::start(&m);
     let ticker = m.clone();
     m.on_tick(move || {
         pad_source::begin_frame();
+        story::tick(&ticker);
         if modeswitch::tick(&ticker) {
             return;
         }
