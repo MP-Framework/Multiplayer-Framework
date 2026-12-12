@@ -925,7 +925,7 @@ pub(super) fn step_model_swap(
         ModelSwapAction::SwapNow { to_model, .. } => {
             let spawn_pos = game::coords(m, old_guid).unwrap_or(target);
             let spawn_heading = world::heading(m, old_guid).unwrap_or(s.heading);
-            if !crate::crashfix::admits_drawable(true) || pending_ped_at(to_model, spawn_pos) {
+            if !crate::crashfix::admits_person(true) || pending_ped_at(to_model, spawn_pos) {
                 return;
             }
             let Some(full) = crate::pool::ped_snapshot() else {
