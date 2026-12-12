@@ -137,7 +137,7 @@ pub fn style(context: &egui::Context) {
     });
 }
 
-/// The pointer, drawn by us: the game hides the system's.
+/// The pointer, drawn by us while the system shows none (the game hides it).
 pub fn cursor(ui: &egui::Ui) {
     let Some(at) = ui.ctx().pointer_latest_pos() else {
         return;
