@@ -997,6 +997,7 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
         (a, b) => format!("{a} / {b}"),
     };
+    let story = story::active(m);
     let view = View {
         servers,
         reading,
@@ -1012,10 +1013,13 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         console_key: &console_key,
         tab_buttons: &tab_buttons,
         pad,
+        story,
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
     for action in crate::ui::browse(m, &view) {
         match action {
+            // Story mode: no server is joined from here (`story off` first).
+            Action::Join(_) | Action::Switch(_) | Action::Direct { .. } if story => {}
             Action::Close => {
                 if !unset_name(&net::name(m)) {
                     return set_open(m, false);
