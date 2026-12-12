@@ -305,9 +305,9 @@
 | FA37CC1E975D99EE |  | slots `v i` -> `-` |  | title+0x3c13470 |
 | F6BAC47309907DF6 | SET_ENTITY_COLLISION | void SET_ENTITY_COLLISION(Entity p0, bool p1, bool p2, bool p3) | db | title+0x3c134d0 |
 | B7EC78A51FA7F137 | SET_ENTITY_COMPLETELY_DISABLE_COLLISION | void SET_ENTITY_COMPLETELY_DISABLE_COLLISION(Entity p0, bool p1, bool p2) | db | title+0x3c13540 |
-| A3DF0FC3F6E71CA9 | _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET | void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5) | db | title+0x3c135b0 |
+| A3DF0FC3F6E71CA9 | _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET | void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity entity, Vector3 coords, float heading, bool keepTasks, int p4, float p5) | untested | title+0x3C135B0. Moves entity and sets heading without ground-height offset. Heading (p2) is in radians (like SET_ENTITY_HEADING; world::set_coords_heading_no_offset converts from degrees); keepTasks (p3) keeps active tasks when true. |
 | 41ED1695DFC41002 | _SET_ENTITY_COORDS_AND_HEADING | void _SET_ENTITY_COORDS_AND_HEADING(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5) | db | title+0x3c13640 |
-| 53E25C7ADC65CCAE | SET_ENTITY_COORDS_NO_OFFSET | void SET_ENTITY_COORDS_NO_OFFSET(Entity p0, Vector3 p1, bool p2, bool p3, int p4, float p5) | db | title+0x3c136d0 |
+| 53E25C7ADC65CCAE | SET_ENTITY_COORDS_NO_OFFSET | void SET_ENTITY_COORDS_NO_OFFSET(Entity entity, Vector3 coords, bool keepTasks, bool p3, int p4, float p5) | untested | title+0x3C136D0. Moves entity without ground-height offset; argument 3 (keepTasks, p2) keeps active tasks when true. |
 | F9F5FD94F97BC258 | SET_ENTITY_COORDS | void SET_ENTITY_COORDS(Entity p0, Vector3 p1, bool p2, bool p3, int p4, int p5, float p6) | db | title+0x3c13760 |
 | 9D8C4DD8A91F8CA2 | _SET_ENTITY_DISABLE_FIRE | void _SET_ENTITY_DISABLE_FIRE(Entity p0, int p1) | db | title+0x3c13800 |
 | 194761E6759EF93A |  | slots `v i` -> `-` |  | title+0x3c13880 |

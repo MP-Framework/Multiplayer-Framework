@@ -719,7 +719,12 @@ pub mod entity {
     pub const SET_ENTITY_COLLISION: u64 = 0xf6bac47309907df6;
     /// `void SET_ENTITY_COMPLETELY_DISABLE_COLLISION(Entity p0, bool p1, bool p2)`
     pub const SET_ENTITY_COMPLETELY_DISABLE_COLLISION: u64 = 0xb7ec78a51fa7f137;
-    /// `void SET_ENTITY_COORDS_NO_OFFSET(Entity p0, Vector3 p1, bool p2, bool p3, int p4, float p5)`
+    /// `void SET_ENTITY_COORDS_NO_OFFSET(Entity entity, Vector3 coords, bool keepTasks, bool p3, int p4, float p5)`
+    ///
+    /// title+0x3C136D0. Moves entity without ground-height offset; argument 3 (keepTasks, p2) keeps active
+    /// tasks when true.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const SET_ENTITY_COORDS_NO_OFFSET: u64 = 0x53e25c7adc65ccae;
     /// `void SET_ENTITY_COORDS(Entity p0, Vector3 p1, bool p2, bool p3, int p4, int p5, float p6)`
     pub const SET_ENTITY_COORDS: u64 = 0xf9f5fd94f97bc258;
@@ -829,7 +834,13 @@ pub mod entity {
     pub const _SET_CARRIABLE_PICKUP_LIGHT: u64 = 0x2142081b5b71b7fe;
     /// `void _SET_ENTITY_CARRYING_FLAG(Entity p0, Any p1, bool p2)`
     pub const _SET_ENTITY_CARRYING_FLAG: u64 = 0x30b8eea2e700ceef;
-    /// `void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5)`
+    /// `void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity entity, Vector3 coords, float heading, bool keepTasks, int p4, float p5)`
+    ///
+    /// title+0x3C135B0. Moves entity and sets heading without ground-height offset. Heading (p2) is in
+    /// radians (like SET_ENTITY_HEADING; world::set_coords_heading_no_offset converts from degrees);
+    /// keepTasks (p3) keeps active tasks when true.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET: u64 = 0xa3df0fc3f6e71ca9;
     /// `void _SET_ENTITY_COORDS_AND_HEADING(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5)`
     pub const _SET_ENTITY_COORDS_AND_HEADING: u64 = 0x41ed1695dfc41002;
@@ -3367,7 +3378,12 @@ pub mod task {
     pub const TASK_CLEAR_LOOK_AT: u64 = 0x4e646976f07fb0e2;
     /// `void TASK_CLIMB_LADDER(Entity p0, float p1, bool p2, bool p3, float p4, bool p5, Entity p6)`
     pub const TASK_CLIMB_LADDER: u64 = 0xd7a5c7eb49367806;
-    /// `void TASK_CLIMB(Entity p0, Any p1)`
+    /// `void TASK_CLIMB(Ped ped, bool p1)`
+    ///
+    /// title+0x44C4720. TASK_CLIMB(ped, true) starts a climb or vault (CTaskJump climb flag); the community
+    /// catalogue lists p1 as Any.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const TASK_CLIMB: u64 = 0xbcaeed0e7626033d;
     /// `void TASK_COMBAT_ANIMAL_CHARGE_PED(Entity p0, Entity p1, Any p2, Any p3)`
     pub const TASK_COMBAT_ANIMAL_CHARGE_PED: u64 = 0x30660c9711c55beb;
@@ -3468,8 +3484,8 @@ pub mod task {
     /// `void TASK_JUMP(Ped ped)`
     ///
     /// title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right
-    /// after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s
-    /// (puppets.rs JUMP_HOLD).
+    /// after. A go-to task given while airborne cuts the jump short: sixm's puppets hold normal steering in
+    /// takeoff::AirTracker until landing (or the 1.8 s air timeout).
     pub const TASK_JUMP: u64 = 0xfb1f984ef51bf79e;
     /// `void TASK_KNOCKED_OUT(Entity p0, int p1, bool p2)`
     pub const TASK_KNOCKED_OUT: u64 = 0xf5b6a5d706fbd80f;

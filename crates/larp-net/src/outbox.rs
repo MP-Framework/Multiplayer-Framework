@@ -199,6 +199,24 @@ mod tests {
     }
 
     #[test]
+    fn takeoff_flag_changes_are_never_coalesced_away() {
+        use crate::proto::flags;
+        let mut w = Waiting::default();
+        let grounded = Kind::State(Thing::Player(1), said(&PlayerState { flags: flags::RUNNING, ..Default::default() }));
+        let climb = Kind::State(Thing::Player(1), said(&PlayerState { flags: flags::CLIMBING, ..Default::default() }));
+        let vault = Kind::State(Thing::Player(1), said(&PlayerState { flags: flags::VAULTING, ..Default::default() }));
+        let air = Kind::State(Thing::Player(1), said(&PlayerState { flags: flags::IN_AIR, ..Default::default() }));
+        w.put(grounded, Bytes::from_static(b"run"));
+        w.put(climb, Bytes::from_static(b"climb"));
+        w.put(vault, Bytes::from_static(b"vault"));
+        w.put(air, Bytes::from_static(b"air"));
+        w.put(grounded, Bytes::from_static(b"land"));
+        for want in ["run", "climb", "vault", "air", "land"] {
+            assert_eq!(w.take().unwrap(), want);
+        }
+    }
+
+    #[test]
     fn it_takes_its_share_and_no_more() {
         let now = Instant::now();
         let mut a = Allowed { at: now, bytes: 0.0 };

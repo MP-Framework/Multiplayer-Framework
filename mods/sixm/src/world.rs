@@ -242,6 +242,29 @@ pub fn set_coords(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
     game::teleport(m, entity, to)
 }
 
+/// Moves `entity` to `to` without ground-height adjustment while keeping active tasks
+/// (`SET_ENTITY_COORDS_NO_OFFSET`, `keep_tasks = true`).
+pub fn set_coords_no_offset(m: &Mod, entity: Guid, to: Vector3) -> Option<()> {
+    let args = Args::new().guid(entity).vector(to).bool(true).bool(false).int(0).float(0.0);
+    m.call(n::SET_ENTITY_COORDS_NO_OFFSET, &args).map(|_| ())
+}
+
+/// Aligns `entity` to `to` and `degrees` without ground-height adjustment while keeping tasks
+/// (`_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET`, heading in radians).
+pub fn set_coords_heading_no_offset(m: &Mod, entity: Guid, to: Vector3, degrees: f32) -> Option<()> {
+    let args = Args::new()
+        .guid(entity)
+        .vector(to)
+        .float(degrees.to_radians())
+        .bool(true)
+        .int(0)
+        .float(0.0);
+    m.call(n::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET, &args).map(|_| ()).or_else(|| {
+        set_coords_no_offset(m, entity, to)?;
+        set_heading(m, entity, degrees)
+    })
+}
+
 /// Headings: this build's natives take and give radians (0 north,
 /// counter-clockwise; facing `(-sin h, cos h)`); sixm and larp-net speak
 /// degrees, converted here.
@@ -940,9 +963,35 @@ pub fn is_jumping(m: &Mod, ped: Guid) -> bool {
     m.call(n::IS_PED_JUMPING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
 }
 
+pub fn is_climbing(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_CLIMBING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+pub fn is_vaulting(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_VAULTING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+pub fn is_falling(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_FALLING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+pub fn is_in_air(m: &Mod, entity: Guid) -> bool {
+    m.call(n::IS_ENTITY_IN_AIR, &Args::new().guid(entity)).is_some_and(|r| r.bool())
+}
+
+pub fn is_swimming(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_SWIMMING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+        || m.call(n::IS_PED_SWIMMING_UNDER_WATER, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
 /// `TASK_JUMP(ped)`: this build's takes the ped alone (title+0x44C6EF0).
-pub fn jump(m: &Mod, ped: Guid) {
-    m.call(n::TASK_JUMP, &Args::new().guid(ped));
+pub fn jump(m: &Mod, ped: Guid) -> bool {
+    m.call(n::TASK_JUMP, &Args::new().guid(ped)).is_some()
+}
+
+/// `TASK_CLIMB(ped, true)`: starts a climb or vault (`CTaskJump` climb flag).
+pub fn climb(m: &Mod, ped: Guid) -> bool {
+    m.call(n::TASK_CLIMB, &Args::new().guid(ped).bool(true)).is_some()
 }
 
 /// Whether `ped` is crouched. No native says so in this build (no
@@ -1123,6 +1172,35 @@ pub fn can_take_task(m: &Mod, ped: Guid) -> bool {
 /// Whether `ped` is ragdolled (`IS_PED_RAGDOLL`).
 pub fn is_ragdoll(m: &Mod, ped: Guid) -> bool {
     m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// Triggers Euphoria ragdoll (`CTaskNMRelax`) on `ped` via `GIVE_PED_NM_MESSAGE`
+/// (title+0x04BE4600), after verifying its 16-byte entry signature and ensuring
+/// `SET_PED_CAN_RAGDOLL(ped, 1)`.
+///
+/// Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples),
+/// crates/gottwoapples-game/src/ped.rs, by TideOPL, GPL-3.0-or-later.
+pub fn trigger_nm_ragdoll(m: &Mod, ped: Guid, min_ms: i32, max_ms: i32) -> bool {
+    if !crate::pool::matches_code(
+        crate::takeoff::RVA_GIVE_PED_NM_MESSAGE,
+        &crate::takeoff::GIVE_PED_NM_MESSAGE_BYTES,
+    ) {
+        return false;
+    }
+    let Some(fn_addr) = crate::pool::title().and_then(|base| base.checked_add(crate::takeoff::RVA_GIVE_PED_NM_MESSAGE)) else {
+        return false;
+    };
+    m.call(n::SET_PED_CAN_RAGDOLL, &Args::new().guid(ped).int(1));
+    let params = crate::takeoff::NmRagdollParams::relax(crate::takeoff::HASH_NM_RELAX_TASK, min_ms, max_ms);
+    crate::pool::with_item(ped, |ped_ptr| {
+        // SAFETY: `pool::matches_code` verified the 16-byte entry signature of
+        // `GIVE_PED_NM_MESSAGE` in the build-checked title image, `ped_ptr` is a live ped pool
+        // item locked under `NATIVE_LOCK`, and `params` is a 16-byte-aligned 0x90-byte
+        // `NmRagdollParams` block.
+        let give_nm: unsafe extern "system" fn(usize, *const u8) -> u8 = unsafe { std::mem::transmute(fn_addr) };
+        unsafe { give_nm(ped_ptr, params.0.as_ptr()) != 0 }
+    })
+    .unwrap_or(false)
 }
 
 /// The bone `ped` was last hit on, if the game says

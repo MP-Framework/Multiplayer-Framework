@@ -113,7 +113,7 @@ const PLAYER_FLOOR_RETRY: Duration = Duration::from_secs(2);
 
 fn player_airborne(flags: u16, vertical_speed: f32) -> bool {
     !vertical_speed.is_finite() || vertical_speed.abs() > 0.8
-        || flags & (flags::JUMPING | flags::RAGDOLL) != 0
+        || flags & (flags::JUMPING | flags::CLIMBING | flags::VAULTING | flags::IN_AIR | flags::RAGDOLL) != 0
 }
 
 fn player_floor_candidate(player_replica: bool, xy: f32, dz: f32, grounded: bool, stable: bool) -> bool {
@@ -173,8 +173,6 @@ const AIM_EVERY: Duration = Duration::from_millis(250);
 /// And again after this long regardless: one given before the weapon was in
 /// its hand raises nothing.
 const AIM_AGAIN: Duration = Duration::from_secs(2);
-/// How long a jumping puppet is left to its jump before it is steered again.
-const JUMP_HOLD: Duration = Duration::from_millis(1100);
 /// How long a swing its player threw is left to play before the steering
 /// tasks the puppet again.
 const SWING_HOLD: Duration = Duration::from_millis(1200);
@@ -745,12 +743,9 @@ struct Puppet {
     ambient_burst: Option<TrafficBurst>,
     /// Ticks its vehicle stood still for someone in the way, since the last report.
     yields: u32,
-    /// Whether the last state had [`flags::JUMPING`]: a jump starts when it turns on.
-    jumping: bool,
-    /// When its last jump began: a new go-to task in the next second would
-    /// cancel the jump, so on-foot steering waits that long.
-    jumped_at: Option<Instant>,
-    /// Jumps since the last report.
+    /// Take-off queue, air/climb state machine, and Euphoria ragdoll state.
+    air: crate::takeoff::PuppetAirState,
+    /// Jumps/climbs since the last report.
     jumps: u32,
     /// The aiming task it has: when it was given, at what point, what pace.
     aiming: Option<(Instant, Vector3, f32)>,
@@ -821,7 +816,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, jumping: false, jumped_at: None, jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { player_spawn: Default::default(), npc_spawn: Default::default(), ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, tasked: None, health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, struck_at: None, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -836,6 +831,14 @@ static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { on: true, by_player: BTree
 
 fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
     PUPPETS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A player joined again under the same id (a reload before the old connection
+/// timed out): their sequence numbers start over, so the take-off state starts over.
+pub fn peer_rejoined(id: u32) {
+    if let Some(p) = puppets().by_player.get_mut(&id) {
+        p.air.session_replaced();
+    }
 }
 
 /// Player `player`'s puppet ped here.
@@ -1480,6 +1483,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        p.air.ingest_history(history);
         p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
             && owner_walking(newest);
         p.last_rtt_ms = rtt.map_or(-1.0, |r| r.as_secs_f32() * 1000.0);
@@ -1703,6 +1707,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let Some(s) = sample(history, now, lead(view.player_rtt.get(&o.owner).copied(), history.back().is_some_and(|(s, _)| s.vehicle != 0))) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        p.air.ingest_history(history);
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id), false, confirmed_stationary(history, now), owner_fresh(history, now));
         if let Some(i) = p.impact.take() {
             hits.push(i);
@@ -2292,6 +2297,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.stale_knockdown = None;
         p.player_floor_attempt = None;
         p.player_hard_floor_since = None;
+        p.air.reset_active(s.time);
     }
     if let (EntityRef::Player(_), Slot::Have { guid, model: had }) = (entity, p.ped) {
         match player_ped_presence(&mut p.ped_missing_since, Instant::now(), world::existence(m, guid)) {
@@ -2351,6 +2357,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     p.health = s.health;
     if !fight(m, p, ped, s, matches!(entity, EntityRef::Object(_))) {
         if let EntityRef::Player(id) = entity { crate::ride::release_driver(m, id); }
+        p.air.reset_active(s.time);
         // A locally lethal hit must be sent from this guid now, not a later replacement.
         if p.hurt > 0 { struck(m, p, ped, entity); }
         return;
@@ -2483,6 +2490,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         let _ = host.player;
         if let EntityRef::Player(id) = entity { crate::ride::sync_driver(m, id, ped, (!passenger).then_some(host.vehicle)); }
         keep_aboard(m, p, ped, host.vehicle);
+        p.air.reset_active(s.time);
         p.doing=p.ride_status;
         return;
     }
@@ -2557,6 +2565,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, false, source, object_id);
         if let EntityRef::Player(id) = entity { crate::ride::sync_driver(m, id, ped, Some(veh)); }
         keep_aboard(m, p, ped, veh);
+        p.air.reset_active(s.time);
         return;
     }
     if let EntityRef::Player(id) = entity { crate::ride::sync_driver(m, id, ped, None); }
@@ -2564,13 +2573,6 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         // Was riding, now on foot: out where the player is.
         world::set_coords(m, ped, target);
     }
-    let jump = s.flags & flags::JUMPING != 0;
-    if jump && !p.jumping {
-        world::jump(m, ped);
-        p.jumped_at = Some(Instant::now());
-        p.jumps += 1;
-    }
-    p.jumping = jump;
     if let Some(veh) = p.vehicle.guid() {
         // Out of the vehicle: the puppet steps out where the player is.
         world::set_coords(m, ped, target);
@@ -2631,7 +2633,7 @@ fn replica_health(owner: i32, npc: bool) -> i32 {
 }
 
 fn owner_walking(s: &PlayerState) -> bool {
-    s.health > 0 && s.flags & (flags::DEAD | flags::RAGDOLL | flags::IN_VEHICLE | flags::JUMPING) == 0
+    s.health > 0 && s.flags & (flags::DEAD | flags::RAGDOLL | flags::IN_VEHICLE | flags::JUMPING | flags::CLIMBING | flags::VAULTING | flags::IN_AIR) == 0
         && s.vehicle == 0 && s.speed > 0.35 && s.velocity[2].abs() < 1.5
         && s.flags & (flags::WALKING | flags::RUNNING | flags::SPRINTING) != 0
 }
@@ -2653,11 +2655,10 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     let climb_delta = p.prev_target_z.map(|z| (z - target.z).abs());
     p.prev_target_z = Some(target.z);
     let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
-    let down = s.flags & flags::RAGDOLL != 0;
-    let jumping = p.jumped_at.is_some_and(|at| at.elapsed() < JUMP_HOLD);
+    let airborne_task = p.air.is_active();
     // Do not task or teleport a body across the map when its owner has already
     // recovered. Only a sustained disagreement with fresh walking samples qualifies.
-    let stuck = player_replica && p.owner_walking_now && owner_walking(s) && !jumping && !reacting
+    let stuck = player_replica && p.owner_walking_now && owner_walking(s) && !airborne_task && !reacting
         && world::is_ragdoll(m, ped);
     let now = Instant::now();
     if stuck {
@@ -2679,7 +2680,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         return;
     }
     p.stale_knockdown = None;
-    let grounded = !player_airborne(s.flags, s.velocity[2]) && !jumping && !reacting;
+    let grounded = !player_airborne(s.flags, s.velocity[2]) && !airborne_task && !reacting;
     let stable = climb_delta.is_some_and(|delta| delta <= 0.05);
     if error <= snap || sunk <= 0.75 || !grounded || !stable {
         p.player_hard_floor_since = None;
@@ -2705,23 +2706,29 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     } else {
         p.sunk_since = None;
     }
-    if (reacting || down) && error <= snap * if down { 2.0 } else { 1.0 } {
-        // Its own reaction to what we did plays (or its player is down):
-        // steering now would stand it up mid-fall.
-        p.doing = if down { "ragdolled" } else { "reacting" };
-        p.tasked = None;
-        return;
-    }
-    if (p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD)) && error <= snap {
-        // Its player's swing is playing: a go-to now would cut it short.
-        p.doing = "swinging";
-        p.tasked = None;
-        return;
-    }
-    if jumping && error <= snap {
-        // In the air: a go-to now would cut the jump short. Re-task on landing.
-        p.doing = "jumping";
-        p.tasked = None;
+    let since = match p.ped_since {
+        Some((g, at)) if g == ped => at,
+        _ => {
+            p.ped_since = Some((ped, Instant::now()));
+            Instant::now()
+        }
+    };
+    let swinging = p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD);
+    if let crate::takeoff::AirDriveOutcome::Hold(doing) = crate::takeoff::drive_air_and_ragdoll(
+        m,
+        &mut p.air,
+        ped,
+        at,
+        s,
+        snap,
+        reacting,
+        swinging,
+        since.elapsed() >= FRESH,
+        &mut p.aiming,
+        &mut p.tasked,
+        &mut p.jumps,
+    ) {
+        p.doing = doing;
         return;
     }
     if error > snap {
@@ -2756,13 +2763,6 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
     // A task only when the ped can take one: not just made, not dead,
     // ragdolling, falling or getting up (a refused task faults the title's
     // task helper).
-    let since = match p.ped_since {
-        Some((g, at)) if g == ped => at,
-        _ => {
-            p.ped_since = Some((ped, Instant::now()));
-            Instant::now()
-        }
-    };
     if since.elapsed() < FRESH || !world::can_take_task(m, ped) {
         p.held += 1;
         p.doing = "waiting to be steerable";
@@ -3871,7 +3871,7 @@ mod tests {
         assert_eq!(replica_health(10, true), 10);
         let mut s=PlayerState { health:10, speed:1.0, flags:flags::WALKING, ..Default::default() };
         assert!(owner_walking(&s));
-        for bit in [flags::DEAD, flags::RAGDOLL, flags::JUMPING, flags::IN_VEHICLE] {
+        for bit in [flags::DEAD, flags::RAGDOLL, flags::JUMPING, flags::CLIMBING, flags::VAULTING, flags::IN_AIR, flags::IN_VEHICLE] {
             s.flags |= bit; assert!(!owner_walking(&s)); s.flags &= !bit;
         }
         s.health=0; assert!(!owner_walking(&s));
@@ -3898,6 +3898,9 @@ mod tests {
         assert!(!player_floor_candidate(true, 0.5, 0.8, false, true));
         assert!(!player_floor_candidate(true, 0.5, 0.8, true, false));
         assert!(player_airborne(flags::JUMPING, 0.0));
+        assert!(player_airborne(flags::CLIMBING, 0.0));
+        assert!(player_airborne(flags::VAULTING, 0.0));
+        assert!(player_airborne(flags::IN_AIR, 0.0));
         assert!(player_airborne(flags::RAGDOLL, 0.0));
         assert!(player_airborne(0, -2.0));
         assert!(player_airborne(0, f32::NAN));

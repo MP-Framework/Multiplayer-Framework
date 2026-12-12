@@ -1240,9 +1240,11 @@ pub mod entity {
     pub fn set_entity_completely_disable_collision(m: &Mod, p0: Guid, p1: bool, p2: bool) -> Option<()> {
         m.call(crate::natives::entity::SET_ENTITY_COMPLETELY_DISABLE_COLLISION, &Args::new().guid(p0).bool(p1).bool(p2)).map(|_| ())
     }
-    /// `void SET_ENTITY_COORDS_NO_OFFSET(Entity p0, Vector3 p1, bool p2, bool p3, int p4, float p5)`
-    pub fn set_entity_coords_no_offset(m: &Mod, p0: Guid, p1: Vector3, p2: bool, p3: bool, p4: i32, p5: f32) -> Option<()> {
-        m.call(crate::natives::entity::SET_ENTITY_COORDS_NO_OFFSET, &Args::new().guid(p0).vector(p1).bool(p2).bool(p3).int(p4).float(p5)).map(|_| ())
+    /// `void SET_ENTITY_COORDS_NO_OFFSET(Entity entity, Vector3 coords, bool keepTasks, bool p3, int p4, float p5)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_entity_coords_no_offset(m: &Mod, entity: Guid, coords: Vector3, keeptasks: bool, p3: bool, p4: i32, p5: f32) -> Option<()> {
+        m.call(crate::natives::entity::SET_ENTITY_COORDS_NO_OFFSET, &Args::new().guid(entity).vector(coords).bool(keeptasks).bool(p3).int(p4).float(p5)).map(|_| ())
     }
     /// `void SET_ENTITY_COORDS(Entity p0, Vector3 p1, bool p2, bool p3, int p4, int p5, float p6)`
     pub fn set_entity_coords(m: &Mod, p0: Guid, p1: Vector3, p2: bool, p3: bool, p4: i32, p5: i32, p6: f32) -> Option<()> {
@@ -1444,9 +1446,11 @@ pub mod entity {
     pub fn set_entity_carrying_flag(m: &Mod, p0: Guid, p1: u64, p2: bool) -> Option<()> {
         m.call(crate::natives::entity::_SET_ENTITY_CARRYING_FLAG, &Args::new().guid(p0).u64(p1).bool(p2)).map(|_| ())
     }
-    /// `void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5)`
-    pub fn set_entity_coords_and_heading_no_offset(m: &Mod, p0: Guid, p1: Vector3, p2: f32, p3: bool, p4: i32, p5: f32) -> Option<()> {
-        m.call(crate::natives::entity::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET, &Args::new().guid(p0).vector(p1).float(p2).bool(p3).int(p4).float(p5)).map(|_| ())
+    /// `void _SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET(Entity entity, Vector3 coords, float heading, bool keepTasks, int p4, float p5)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_entity_coords_and_heading_no_offset(m: &Mod, entity: Guid, coords: Vector3, heading: f32, keeptasks: bool, p4: i32, p5: f32) -> Option<()> {
+        m.call(crate::natives::entity::_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET, &Args::new().guid(entity).vector(coords).float(heading).bool(keeptasks).int(p4).float(p5)).map(|_| ())
     }
     /// `void _SET_ENTITY_COORDS_AND_HEADING(Entity p0, Vector3 p1, float p2, bool p3, int p4, float p5)`
     pub fn set_entity_coords_and_heading(m: &Mod, p0: Guid, p1: Vector3, p2: f32, p3: bool, p4: i32, p5: f32) -> Option<()> {
@@ -5994,9 +5998,11 @@ pub mod task {
     pub fn task_climb_ladder(m: &Mod, p0: Guid, p1: f32, p2: bool, p3: bool, p4: f32, p5: bool, p6: Guid) -> Option<()> {
         m.call(crate::natives::task::TASK_CLIMB_LADDER, &Args::new().guid(p0).float(p1).bool(p2).bool(p3).float(p4).bool(p5).guid(p6)).map(|_| ())
     }
-    /// `void TASK_CLIMB(Entity p0, Any p1)`
-    pub fn task_climb(m: &Mod, p0: Guid, p1: u64) -> Option<()> {
-        m.call(crate::natives::task::TASK_CLIMB, &Args::new().guid(p0).u64(p1)).map(|_| ())
+    /// `void TASK_CLIMB(Ped ped, bool p1)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn task_climb(m: &Mod, ped: Guid, p1: bool) -> Option<()> {
+        m.call(crate::natives::task::TASK_CLIMB, &Args::new().guid(ped).bool(p1)).map(|_| ())
     }
     /// `void TASK_COMBAT_ANIMAL_CHARGE_PED(Entity p0, Entity p1, Any p2, Any p3)`
     pub fn task_combat_animal_charge_ped(m: &Mod, p0: Guid, p1: Guid, p2: u64, p3: u64) -> Option<()> {

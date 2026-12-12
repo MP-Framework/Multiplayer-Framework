@@ -938,6 +938,74 @@
     }
    ],
    "comment": "title+0x3C0A740. World axes, rad/s. Live 2026-12-11: reads small live values on parked cars."
+  },
+  {
+   "name": "SET_ENTITY_COORDS_NO_OFFSET",
+   "hash": "0x53e25c7adc65ccae",
+   "return_type": "void",
+   "refines": true,
+   "tested": false,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "coords"
+    },
+    {
+     "type": "bool",
+     "name": "keepTasks"
+    },
+    {
+     "type": "bool",
+     "name": "p3"
+    },
+    {
+     "type": "int",
+     "name": "p4"
+    },
+    {
+     "type": "float",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x3C136D0. Moves entity without ground-height offset; argument 3 (keepTasks, p2) keeps active tasks when true."
+  },
+  {
+   "name": "_SET_ENTITY_COORDS_AND_HEADING_NO_OFFSET",
+   "hash": "0xa3df0fc3f6e71ca9",
+   "return_type": "void",
+   "refines": true,
+   "tested": false,
+   "params": [
+    {
+     "type": "Entity",
+     "name": "entity"
+    },
+    {
+     "type": "Vector3",
+     "name": "coords"
+    },
+    {
+     "type": "float",
+     "name": "heading"
+    },
+    {
+     "type": "bool",
+     "name": "keepTasks"
+    },
+    {
+     "type": "int",
+     "name": "p4"
+    },
+    {
+     "type": "float",
+     "name": "p5"
+    }
+   ],
+   "comment": "title+0x3C135B0. Moves entity and sets heading without ground-height offset. Heading (p2) is in radians (like SET_ENTITY_HEADING; world::set_coords_heading_no_offset converts from degrees); keepTasks (p3) keeps active tasks when true."
   }
  ],
  "TASK": [
@@ -986,7 +1054,25 @@
      "name": "ped"
     }
    ],
-   "comment": "title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s (puppets.rs JUMP_HOLD)."
+   "comment": "title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given while airborne cuts the jump short: sixm's puppets hold normal steering in takeoff::AirTracker until landing (or the 1.8 s air timeout)."
+  },
+  {
+   "name": "TASK_CLIMB",
+   "hash": "0xbcaeed0e7626033d",
+   "return_type": "void",
+   "refines": true,
+   "tested": false,
+   "params": [
+    {
+     "type": "Ped",
+     "name": "ped"
+    },
+    {
+     "type": "bool",
+     "name": "p1"
+    }
+   ],
+   "comment": "title+0x44C4720. TASK_CLIMB(ped, true) starts a climb or vault (CTaskJump climb flag); the community catalogue lists p1 as Any."
   },
   {
    "name": "TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD",

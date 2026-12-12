@@ -248,7 +248,7 @@
 | 0CA3380A0F4B08A6 | TASK_CARRIABLE | void TASK_CARRIABLE(Entity p0, int p1, Entity p2, int p3, int p4) | db | title+0x44c45b0 |
 | CE2E6E826A593B95 | TASK_CLEAR_DEFENSIVE_AREA | void TASK_CLEAR_DEFENSIVE_AREA(Entity p0) | db | title+0x44c4630 |
 | D7A5C7EB49367806 | TASK_CLIMB_LADDER | void TASK_CLIMB_LADDER(Entity p0, float p1, bool p2, bool p3, float p4, bool p5, Entity p6) | db | title+0x44c4690 |
-| BCAEED0E7626033D | TASK_CLIMB | void TASK_CLIMB(Entity p0, Any p1) | db | title+0x44c4720 |
+| BCAEED0E7626033D | TASK_CLIMB | void TASK_CLIMB(Ped ped, bool p1) | untested | title+0x44C4720. TASK_CLIMB(ped, true) starts a climb or vault (CTaskJump climb flag); the community catalogue lists p1 as Any. |
 | 30660C9711C55BEB | TASK_COMBAT_ANIMAL_CHARGE_PED | void TASK_COMBAT_ANIMAL_CHARGE_PED(Entity p0, Entity p1, Any p2, Any p3) | db | title+0x44c4780 |
 | 8499F169069F0C2A | TASK_COMBAT_ANIMAL_WARN | void TASK_COMBAT_ANIMAL_WARN(Entity p0, Entity p1, int p2) | db | title+0x44c4800 |
 | 5D642A687E7D4A9E | TASK_COMBAT_HATED_TARGETS | void TASK_COMBAT_HATED_TARGETS(Entity p0, Entity p1, float p2, int p3, int p4, int p5, int p6, float p7) | db | title+0x44c4890 |
@@ -309,7 +309,7 @@
 | F2D80404A37AEBAB | TASK_INVESTIGATE | void TASK_INVESTIGATE(Entity p0, Entity p1, Any p2, int p3) | db | title+0x44c6d90 |
 | 1787362C8E3DD9D5 |  | slots `v q` -> `-` |  | title+0x44c6e00 |
 | EC828DAB6EF7CEFC | _TASK_JUMP_2 | void _TASK_JUMP_2(Entity p0, Entity p1, Entity p2) | db | title+0x44c6e60 |
-| FB1F984EF51BF79E | TASK_JUMP | void TASK_JUMP(Ped ped) | ours | title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given in the next second cuts the jump short: sixm's puppets wait 1.1 s (puppets.rs JUMP_HOLD). |
+| FB1F984EF51BF79E | TASK_JUMP | void TASK_JUMP(Ped ped) | ours | title+0x44C6EF0. The ped alone (no unused bools as in other games). IS_PED_JUMPING is true right after. A go-to task given while airborne cuts the jump short: sixm's puppets hold normal steering in takeoff::AirTracker until landing (or the 1.8 s air timeout). |
 | 3CE6C12574E0209C | _TASK_KNOCKED_OUT_SET_TUNING | void _TASK_KNOCKED_OUT_SET_TUNING(Entity p0, float p1) | db | title+0x44c6f50 |
 | 1E908484004ADF5C | _TASK_KNOCKED_OUT_SET_DURATION | void _TASK_KNOCKED_OUT_SET_DURATION(Entity p0, int p1) | db | title+0x44c6fb0 |
 | F5B6A5D706FBD80F | TASK_KNOCKED_OUT | void TASK_KNOCKED_OUT(Entity p0, int p1, bool p2) | db | title+0x44c7010 |

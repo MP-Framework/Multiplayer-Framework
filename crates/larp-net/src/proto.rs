@@ -604,6 +604,12 @@ pub mod flags {
     pub const RELOADING: u16 = 2048;
     /// The vehicle's engine runs; the driver's to send.
     pub const ENGINE: u16 = 4096;
+    /// Climbing a ledge or obstacle (`TASK_CLIMB` on rising edge).
+    pub const CLIMBING: u16 = 8192;
+    /// Vaulting a low obstacle (`TASK_CLIMB` on rising edge).
+    pub const VAULTING: u16 = 16384;
+    /// Airborne (jumping, falling or off the ground).
+    pub const IN_AIR: u16 = 32768;
 }
 
 /// An unreliable message.
@@ -1021,6 +1027,63 @@ mod tests {
         // On foot (vehicle == 0), DI01 is never emitted.
         let foot = Datagram::State { from: 1, state: PlayerState { driver_inputs: Some(inputs), ..Default::default() } };
         assert_eq!(foot.encode().len(), STATE_LEN);
+    }
+
+    #[test]
+    fn takeoff_flags_round_trip_and_stay_compatible_with_old_payloads() {
+        const NEW_FLAGS: u16 = flags::CLIMBING | flags::VAULTING | flags::IN_AIR;
+        // 1. Old build payload: 95-byte STATE datagram with only legacy flag bits (0..=12).
+        let legacy_state = PlayerState {
+            seq: 11,
+            time: 4200,
+            pos: [10.5, -20.25, 3.0],
+            heading: 135.0,
+            speed: 4.2,
+            velocity: [1.5, -2.0, 0.25],
+            health: 180,
+            flags: flags::RUNNING | flags::JUMPING,
+            weapon: 0x362c_337e,
+            vehicle: 0,
+            seat_parent: 0,
+            model: 0xfbf1_dae4_1545_b75d,
+            pitch: 0.0,
+            roll: 0.0,
+            driver_inputs: None,
+            seat: NO_SEAT,
+            aim: [0.0; 3],
+            doors: 0,
+        };
+        let old_bytes = Datagram::State { from: 4, state: legacy_state }.encode();
+        assert_eq!(old_bytes.len(), STATE_LEN);
+        let decoded_old = Datagram::decode(&old_bytes).unwrap();
+        assert_eq!(decoded_old, Datagram::State { from: 4, state: legacy_state });
+        if let Datagram::State { state, .. } = decoded_old {
+            assert_eq!(state.flags & NEW_FLAGS, 0);
+        }
+
+        // 2. New build payload: setting CLIMBING / VAULTING / IN_AIR keeps exact STATE_LEN,
+        // survives server relay (`from_player`), and leaves every legacy field identical.
+        let new_state = PlayerState {
+            flags: legacy_state.flags | flags::CLIMBING | flags::VAULTING | flags::IN_AIR,
+            ..legacy_state
+        };
+        let new_bytes = Datagram::State { from: 0, state: new_state }.encode();
+        assert_eq!(new_bytes.len(), STATE_LEN);
+        // Every byte outside the sender id (1..5) and flags (47..49) matches the old payload.
+        assert_eq!(&new_bytes[5..47], &old_bytes[5..47]);
+        assert_eq!(&new_bytes[49..], &old_bytes[49..]);
+
+        let relayed = Datagram::decode(&new_bytes).unwrap().from_player(9);
+        let relayed_bytes = relayed.encode();
+        assert_eq!(relayed_bytes.len(), STATE_LEN);
+        let decoded_new = Datagram::decode(&relayed_bytes).unwrap();
+        assert_eq!(decoded_new, Datagram::State { from: 9, state: new_state });
+
+        // 3. An old reader masks/ignores unknown high bits and recovers exact legacy state.
+        if let Datagram::State { mut state, .. } = decoded_new {
+            state.flags &= !NEW_FLAGS;
+            assert_eq!(state, legacy_state);
+        }
     }
 
     #[test]
