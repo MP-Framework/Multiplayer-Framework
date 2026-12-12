@@ -260,6 +260,21 @@ pub fn with_item<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
 }
 
 
+/// Runs `f(title base)` with the title's native lock held (the lock natives
+/// run under). `None` when the title or its lock functions do not check out.
+pub(crate) fn with_native_lock<T>(f: impl FnOnce(usize) -> T) -> Option<T> {
+    let base = title()?;
+    // SAFETY: title() verified the lock entry points.
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        lock(base + NATIVE_LOCK);
+        let out = f(base);
+        unlock(base + NATIVE_LOCK);
+        Some(out)
+    }
+}
+
 /// Recheck guarded entry bytes without calling the target.
 pub(crate) fn matches_code(rva: usize, bytes: &[u8]) -> bool {
     let Some(at) = title().and_then(|base| base.checked_add(rva)) else { return false };

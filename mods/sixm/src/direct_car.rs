@@ -34,6 +34,60 @@ const SUCCESS_DISPATCH: usize = 0x2E7E900;
 const SUCCESS_DISPATCH_BYTES: [u8; 11] = [0x48, 0x8B, 0x01, 0x89, 0xD1, 0x4C, 0x89, 0xC2, 0x48, 0xFF, 0xE0];
 const OTHER_DISPATCH: usize = 0x6127E0;
 const OTHER_DISPATCH_BYTES: [u8; 8] = [0x48, 0x89, 0xC8, 0x89, 0xD1, 0x48, 0xFF, 0x20];
+/// `register(entity, mission, script, 0, owner, 0)`: gives a new entity to a
+/// script (its record in the script's entity list), as the completion of
+/// CREATE_VEHICLE does (title+0x4AB8FC0) with the request's bytes +0x39 and
+/// +0x38 as the flags. The queue itself registers nothing: its caller's
+/// callback does, and ours only records, so a car left unregistered was a
+/// mission entity of no script that larp's DELETE_VEHICLE refused.
+const REGISTER: usize = 0xCB5900;
+const REGISTER_BYTES: [u8; 16] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x85, 0xC9, 0x0F];
+/// `thread_of(id)`: the script thread object for a thread id.
+const THREAD_OF: usize = 0x4F61F30;
+const THREAD_OF_BYTES: [u8; 16] = [0x56, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xC9, 0x75, 0x08, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x20, 0x5E];
+/// The global pool `register` takes its record from; it breaks (int3 at
+/// title+0xCB5A5B) when the free list is empty, so that is checked first.
+const RECORD_POOL: usize = 0x7BC4FD8;
+const EMPTY_LIST: u32 = 0x1FFFE;
+/// Thread object: state (7: ending), owner object.
+const THREAD_STATE: usize = 0x344;
+const THREAD_OWNER: usize = 0x378;
+
+/// The thread larp runs our natives as (GET_ID_OF_THIS_THREAD), learnt on
+/// the game tick.
+static OWNER_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Gives `car` to the script larp runs our natives as, so they may delete it.
+fn register(car: usize) -> bool {
+    let tid = OWNER_THREAD.load(std::sync::atomic::Ordering::Relaxed);
+    if tid == 0 || car == 0 || !crate::pool::matches_code(REGISTER, &REGISTER_BYTES)
+        || !crate::pool::matches_code(THREAD_OF, &THREAD_OF_BYTES) { return false; }
+    crate::pool::with_native_lock(|base| {
+        // SAFETY: entry bytes checked above; every pointer read is checked
+        // readable first; the call is what the title's own completion makes.
+        unsafe {
+            let pool_at = base + RECORD_POOL;
+            if !crate::pool::readable(pool_at, 8) { return false; }
+            let pool = (pool_at as *const usize).read();
+            if !crate::pool::readable(pool, 0x28) { return false; }
+            let capacity = ((pool + 0xC) as *const u32).read();
+            let used = ((pool + 0x10) as *const u32).read();
+            let head = ((pool + 0x20) as *const u64).read() as u32;
+            // Keep a margin: the title's own creations take from it too.
+            if head == EMPTY_LIST || used.saturating_add(16) >= capacity { return false; }
+            let thread_of: extern "system" fn(u32) -> usize = std::mem::transmute(base + THREAD_OF);
+            let thread = thread_of(tid);
+            if thread == 0 || !crate::pool::readable(thread + THREAD_STATE, 4) || !crate::pool::readable(thread + THREAD_OWNER, 8) { return false; }
+            if ((thread + THREAD_STATE) as *const u32).read() == 7 { return false; }
+            let owner = ((thread + THREAD_OWNER) as *const usize).read();
+            if owner == 0 || !crate::pool::readable(owner, 8) { return false; }
+            let f: extern "system" fn(usize, u32, u32, u64, usize, u8) = std::mem::transmute(base + REGISTER);
+            f(car, 1, 1, 0, owner, 0);
+            true
+        }
+    }).unwrap_or(false)
+}
+
 /// The queue answered "queued" (the request id is real).
 const QUEUED: u32 = 5;
 
@@ -130,7 +184,7 @@ pub(crate) fn available() -> bool {
 
 /// Counts since load: asked, queued, cars handed back, no car, handed back
 /// but not resolvable, unclaimed and retired.
-static COUNTS: [std::sync::atomic::AtomicU32; 6] = [const { std::sync::atomic::AtomicU32::new(0) }; 6];
+static COUNTS: [std::sync::atomic::AtomicU32; 7] = [const { std::sync::atomic::AtomicU32::new(0) }; 7];
 /// Answers other than queued, by status (0..=5, 6 for anything else).
 static STATUS: [std::sync::atomic::AtomicU32; 7] = [const { std::sync::atomic::AtomicU32::new(0) }; 7];
 fn count(i: usize) { COUNTS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
@@ -140,16 +194,15 @@ pub(crate) fn counts() -> String {
         let n = n.load(std::sync::atomic::Ordering::Relaxed);
         (n > 0).then(|| format!("{}x{n}", if i == 6 { "other".into() } else { i.to_string() }))
     }).collect();
-    format!("asked {}, queued {}, cars back {}, refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]", c[0], c[1], c[2], c[3], c[4], c[5], st.join(" "))
+    format!("asked {}, queued {}, cars back {} ({} given to our script), refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]", c[0], c[1], c[2], c[6], c[3], c[4], c[5], st.join(" "))
 }
 
-/// Off by default: a car the queue makes is a mission entity of no script,
-/// which larp's script cannot delete (DELETE_VEHICLE is refused and
-/// SET_ENTITY_AS_MISSION_ENTITY does not take it over). Retired copies
-/// stayed, reached the title's 100 script cars and every later car request,
-/// either path, was refused (status 2; 2026-12-12, build 164). `mod sixm
-/// directcars on` for tests until the request names our script as owner.
-pub(crate) static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// `mod sixm directcars off` turns it off (the search path again). Each car
+/// is given to our script on arrival ([`register`]); without that (build 164)
+/// it was a mission entity of no script that larp could not delete, and the
+/// title's script cars filled up. 136 copies made and retired in a row with
+/// the count of script cars flat (2026-12-12).
+pub(crate) static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// What came back for each request, and when, on the game thread.
 #[derive(Default)]
@@ -213,7 +266,7 @@ pub(crate) fn take(id: u32) -> Option<Option<Guid>> {
     // SAFETY: the game thread, outside the native lock; the car was just
     // made for us (a mission car of owner 6) and nothing else removes it.
     let guid = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) };
-    if guid.is_some() { count(2); }
+    if guid.is_some() { count(2); if register(car) { count(6); } }
     if guid.is_none() { count(4); crate::stats::event("ev=direct_car phase=unresolved".to_string()); }
     Some(guid)
 }
@@ -226,6 +279,11 @@ pub(crate) fn abandon(id: u32) {
 /// Every tick: cars that came for requests nobody wants any more are retired.
 pub(crate) fn tick(m: &larp_mod_api::Mod) {
     if stubs().is_none() { return; }
+    test_tick(m);
+    if OWNER_THREAD.load(std::sync::atomic::Ordering::Relaxed) == 0
+        && let Some(r) = m.call(larp_mod_api::natives::GET_ID_OF_THIS_THREAD, &larp_mod_api::Args::new()) {
+        OWNER_THREAD.store(r.int() as u32, std::sync::atomic::Ordering::Relaxed);
+    }
     drain();
     let stale: Vec<(u32, usize)> = answers(|a| {
         let now = Instant::now();
@@ -237,12 +295,55 @@ pub(crate) fn tick(m: &larp_mod_api::Mod) {
     });
     for (_, car) in stale {
         if car == 0 { continue; }
+        register(car);
         // SAFETY: as in [`take`].
         if let Some(g) = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) } {
             count(5);
             crate::stats::event("ev=direct_car phase=unclaimed_retired".to_string());
             crate::puppets::retire_car(m, g);
         }
+    }
+}
+
+/// `mod sixm directcars test`: one car from the queue beside the player,
+/// checked to be ours and deleted again.
+static TEST: Mutex<Option<(u32, Instant, Option<Guid>)>> = Mutex::new(None);
+
+pub(crate) fn test(m: &larp_mod_api::Mod) -> String {
+    let Some(player) = crate::game::player_ped(m) else { return "no player".into() };
+    let Some((at, _)) = crate::world::ahead_of(m, player, 6.0) else { return "no position".into() };
+    let model = crate::world::DEFAULT_CAR;
+    if !crate::world::load_model(m, model) { return "the model is loading; ask again".into() }
+    let was = OFF.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let id = submit(model, [at.x, at.y, at.z], 0.0);
+    OFF.store(was, std::sync::atomic::Ordering::Relaxed);
+    match id {
+        Some(id) => { *TEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Instant::now(), None)); format!("asked: request {id}") }
+        None => format!("not queued; {}", counts()),
+    }
+}
+
+fn test_tick(m: &larp_mod_api::Mod) {
+    let mut t = TEST.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((id, since, car)) = t.as_mut() else { return };
+    match car {
+        None => match take(*id) {
+            Some(Some(g)) => {
+                let ours = m.call(larp_mod_api::natives::DOES_ENTITY_BELONG_TO_THIS_SCRIPT, &larp_mod_api::Args::new().guid(g).bool(false)).is_some_and(|r| r.bool());
+                m.log(&format!("direct car test: request {id} made {g}; belongs to our script: {ours}"));
+                *car = Some(g); *since = Instant::now();
+            }
+            Some(None) => { m.log(&format!("direct car test: request {id} failed")); *t = None; }
+            None if since.elapsed() > Duration::from_secs(10) => { m.log(&format!("direct car test: request {id} no answer in 10 s")); *t = None; }
+            None => {}
+        },
+        Some(g) if since.elapsed() > Duration::from_secs(4) => {
+            let g = *g;
+            let asked = crate::world::delete(m, g, true);
+            m.log(&format!("direct car test: delete asked {asked}"));
+            *t = None;
+        }
+        Some(_) => {}
     }
 }
 
