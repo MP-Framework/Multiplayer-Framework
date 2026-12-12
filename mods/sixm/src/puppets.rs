@@ -231,6 +231,9 @@ struct Awaited {
     probe: vehicle_binding::ProbeState,
     key: VehicleKey, model: u64, at: Vector3, since: Instant,
     before: Option<std::collections::HashSet<(u64,u64)>>,
+    /// The title's request id when the car was asked for directly
+    /// ([`crate::direct_car`]): it is handed back, not searched for.
+    direct: Option<u32>,
 }
 const MAX_REQUESTS: usize = 8;
 const BACKGROUND_MAX_REQUESTS: usize = 3;
@@ -433,6 +436,16 @@ fn can_probe(key:VehicleKey,model:u64)->bool{
 }
 /// Only a new, unclaimed full handle may match; a second viable candidate is ambiguity.
 fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
+    let direct=awaited().iter().find(|w|w.key==key && w.model==model).and_then(|w|w.direct);
+    if let Some(id)=direct {
+        return match crate::direct_car::take(id) {
+            None => Choice::Wait,
+            Some(Some(g)) => Choice::Unique(g),
+            // No car: the request goes, and the slot's wait runs out into a
+            // fresh request as after any unanswered one.
+            Some(None) => { awaited().retain(|w|w.direct!=Some(id)); Choice::Wait }
+        };
+    }
     if !can_probe(key,model){return Choice::Wait}
     workload(1);
     let Some(all)=crate::pool::vehicle_snapshot() else{return Choice::Wait};
@@ -1882,12 +1895,21 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     if priority(key) { last.2 = None; }
                     if background || matches!(key, VehicleKey::Npc(_)) { last.1 = Some(now); }
                 }
-                let Some(pool)=crate::pool::vehicle_snapshot() else {
-                    gate(6); workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
+                // Asked directly, the car comes back by its request id: no
+                // pool snapshot to tell it from the cars already there.
+                let direct = if vehicle { crate::direct_car::submit(model, [at.x, at.y, at.z], heading) } else { None };
+                let there = if direct.is_some() { std::collections::HashSet::new() } else {
+                    let Some(pool)=crate::pool::vehicle_snapshot() else {
+                        gate(6); workload(4); key.diag(m,0); *slot=Slot::Failed{since:Instant::now()}; return
+                    };
+                    pool.into_iter().map(|g|(g.low,g.high)).collect()
                 };
-                let there=pool.into_iter().map(|g|(g.low,g.high)).collect();
-                awaited().push(Awaited { probe:vehicle_binding::ProbeState::new(Instant::now()),key,model,at,since:Instant::now(),before:Some(there) });
+                awaited().push(Awaited { probe:vehicle_binding::ProbeState::new(Instant::now()),key,model,at,since:Instant::now(),before:Some(there),direct });
                 workload(0);
+                if direct.is_some() {
+                    *slot = Slot::Asked { model, at, before, since: Instant::now() };
+                    return;
+                }
             }
             let asked = if vehicle {
                 world::request_vehicle(m, model, at, heading, if background { "ambient" } else { "priority" }, pending)

@@ -51,6 +51,8 @@ mod objects;
 mod outfit;
 mod flight;
 mod parked;
+mod direct_create;
+mod direct_car;
 mod pool;
 // Poses carry their rig (model, shared bones, parents print) and go only on
 // a puppet of the same rig.
@@ -207,6 +209,7 @@ fn main(m: Mod) {
     m.on_unload(voice::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
+    direct_create::report(&m);
     let ticker = m.clone();
     m.on_tick(move || {
         pad_source::begin_frame();
@@ -286,6 +289,7 @@ fn tick(m: &Mod) {
         return;
     }
     leftovers::tick(m);
+    direct_car::tick(m);
     let pending: Vec<Pending> = std::mem::take(&mut state().pending);
     let mut keep = Vec::new();
     for p in pending {
@@ -520,6 +524,10 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "npctasks" => Ok(puppets::set_npc_tasks(w.next() != Some("off"))),
         "npcbare" => Ok(puppets::set_npc_bare(w.next() != Some("off"))),
         "clearing" => Ok(npcs::set_clearing(w.next() != Some("off"))),
+        "directcars" => {
+            match w.next() { Some("off") => direct_car::OFF.store(true, std::sync::atomic::Ordering::Relaxed), Some("on") => direct_car::OFF.store(false, std::sync::atomic::Ordering::Relaxed), _ => {} }
+            Ok(format!("car copies made by the title's queue: {}", if direct_car::available() { "on" } else { "off (the search path)" }))
+        }
         "vehicles" => Ok(parked::report(m)),
         "paint" => vehicle_paint::report(m, w.next()),
         "drop" => {
