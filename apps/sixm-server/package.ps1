@@ -5,7 +5,7 @@
 #   .\apps\sixm-server\package.ps1
 #
 # The zip holds sixm-server.exe, what `sixm-server init` writes (admins.txt,
-# resources\ with the chat and its README), HOSTING.md and start.bat. No
+# resources\ with every default resource), HOSTING.md and start.bat. No
 # server.toml: the first start asks who may join, and writes it. No key or
 # certificate: each server makes its own then too.
 #
@@ -41,19 +41,6 @@ Copy-Item (Join-Path $root 'NUI.md') $stage
 $exampleStage = Join-Path $stage 'examples'
 New-Item -ItemType Directory -Force $exampleStage | Out-Null
 Copy-Item (Join-Path $root 'examples/nui_demo') $exampleStage -Recurse
-# The stutter reports' resource, which `init` does not write.
-Copy-Item (Join-Path $PSScriptRoot 'resources\stats') (Join-Path $stage 'resources') -Recurse
-# Package runtime resources only; never ship synthetic test harnesses or fixtures.
-$crashStage = Join-Path $stage 'resources\crash'
-New-Item -ItemType Directory -Force $crashStage | Out-Null
-foreach ($part in 'resource.toml', 'server.luau') {
-    Copy-Item (Join-Path (Join-Path $PSScriptRoot 'resources\crash') $part) $crashStage
-}
-Copy-Item (Join-Path $PSScriptRoot 'resources\flight') (Join-Path $stage 'resources') -Recurse
-Copy-Item (Join-Path $PSScriptRoot 'resources\save') (Join-Path $stage 'resources') -Recurse
-Remove-Item (Join-Path $stage 'resources\save\store.json') -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $PSScriptRoot 'resources\bug') (Join-Path $stage 'resources') -Recurse
-Remove-Item (Join-Path $stage 'resources\bug\store.json') -ErrorAction SilentlyContinue
 Set-Content -Path (Join-Path $stage 'start.bat') -Encoding ascii -Value @'
 @echo off
 rem Starts the sixm server with server.toml's settings. Close the window (or Ctrl+C) to stop it.
@@ -65,7 +52,10 @@ pause
 foreach ($must in 'sixm-server.exe', 'admins.txt', 'start.bat', 'HOSTING.md', 'resources\chat\resource.toml', 'resources\README.md') {
     if (-not (Test-Path (Join-Path $stage $must))) { throw "the package lacks $must" }
 }
-foreach ($never in '*.key', '*.cert') {
+foreach ($r in Get-ChildItem (Join-Path $PSScriptRoot 'resources') -Directory) {
+    if (-not (Test-Path (Join-Path $stage "resources\$($r.Name)\resource.toml"))) { throw "the package lacks the resource $($r.Name)" }
+}
+foreach ($never in '*.key', '*.cert', 'store.json') {
     if (Get-ChildItem $stage -Recurse -Filter $never) { throw "the package holds a $never file" }
 }
 

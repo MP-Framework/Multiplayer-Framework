@@ -198,8 +198,23 @@ scripts. Server scripts run on the server; client scripts are sent to every
 player who joins and run in their game. Chat is one, and the place to start
 from: copy `resources/chat` to `resources/mychat` and change it. Then in the
 console: `stop chat`, `refresh`, `start mychat` (two chats would both
-answer `/me`). Set `autostart = false` in the old one's `resource.toml`, or
-delete its folder, so it doesn't start again with the server.
+answer `/me`). Set `autostart = false` in the old one's `resource.toml`, so it
+doesn't start again with the server.
+
+A new server has these:
+
+| | |
+|---|---|
+| `chat`, `voice`, `roster` | text chat, nearby voice, the player list |
+| `car`, `peds` | `/car` and `/dv`; the spawn menu (F3 or `/ped`) |
+| `playerblips` | nearby players on the radar and map (`/blips on\|off`) |
+| `save` | players come back where they left, as the ped they were |
+| `traffic` | players near each other see the same moving cars |
+| `bug`, `crash`, `flight`, `stats` | `/bug`, and crash and stutter reports, into the server's log |
+
+To turn one off for good, set `autostart = false` in its `resource.toml`.
+Deleting its folder works too, but `sixm-server init` (which Docker runs at
+each start) puts a missing default one back.
 
 `resources/README.md` describes everything scripts can do. Scripts run in a
 sandbox (no files, no network, time and memory limits), so a server's
@@ -214,8 +229,10 @@ shows a server of another version as such.
 
 To update: stop the server, replace `sixm-server.exe` with the new one, and
 start it again. Keep `server.toml`, `admins.txt`, the key and certificate,
-and your own resources. Look at the new package's `resources/chat` for
-changes to the chat, if you changed your copy.
+and your own resources. Then run `sixm-server init` in its folder: it adds the
+default resources the server doesn't have yet and changes none of your files.
+Look at the new package's `resources/chat` for changes to the chat, if you
+changed your copy.
 
 ## 9. On Linux, in Docker
 

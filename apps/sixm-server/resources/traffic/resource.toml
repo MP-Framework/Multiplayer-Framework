@@ -1,5 +1,6 @@
 # Players near each other see the same moving cars: one game runs the area's
-# traffic and the others show it. Delete this folder to turn that off.
+# traffic and the others show it. To turn that off, add the line
+# autostart = false
 description = "Shared traffic"
 version = "1.0"
 server_scripts = ["server.luau"]

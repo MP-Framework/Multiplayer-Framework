@@ -15,7 +15,8 @@ use crate::reach::Who;
 /// The template `init` writes.
 pub const TEMPLATE: &str = include_str!("../server.toml");
 
-/// The resources every server starts with (`init` writes them).
+/// The resources every server starts with (`init` writes them): all of
+/// `resources/`, so the zip, Docker and a server set up by hand are the same.
 const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("voice/resource.toml", include_str!("../resources/voice/resource.toml")),
     ("voice/server.luau", include_str!("../resources/voice/server.luau")),
@@ -43,6 +44,21 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("roster/ui/roster.css", include_str!("../resources/roster/ui/roster.css")),
     ("roster/ui/roster.js", include_str!("../resources/roster/ui/roster.js")),
     ("roster/ui/coast.svg", include_str!("../resources/roster/ui/coast.svg")),
+    ("bug/resource.toml", include_str!("../resources/bug/resource.toml")),
+    ("bug/server.luau", include_str!("../resources/bug/server.luau")),
+    ("crash/resource.toml", include_str!("../resources/crash/resource.toml")),
+    ("crash/server.luau", include_str!("../resources/crash/server.luau")),
+    ("flight/resource.toml", include_str!("../resources/flight/resource.toml")),
+    ("flight/server.luau", include_str!("../resources/flight/server.luau")),
+    ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
+    ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
+    ("save/resource.toml", include_str!("../resources/save/resource.toml")),
+    ("save/server.luau", include_str!("../resources/save/server.luau")),
+    ("save/client.luau", include_str!("../resources/save/client.luau")),
+    ("stats/resource.toml", include_str!("../resources/stats/resource.toml")),
+    ("stats/server.luau", include_str!("../resources/stats/server.luau")),
+    ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
+    ("traffic/server.luau", include_str!("../resources/traffic/server.luau")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 
@@ -320,6 +336,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every resource in the repository is one a new server gets, with all its
+    /// files: not its tests, its notes or what it saved while running here.
+    #[test]
+    fn every_resource_is_a_default_one() {
+        fn files(dir: &Path, root: &Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if path.is_dir() {
+                    if name != "tests" {
+                        files(&path, root, found);
+                    }
+                } else if name != "store.json" && (name != "README.md" || dir == root) {
+                    found.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let mut found = Vec::new();
+        files(&root, &root, &mut found);
+        found.sort();
+        let mut given: Vec<String> = DEFAULT_RESOURCES.iter().map(|(path, _)| (*path).to_owned()).collect();
+        given.sort();
+        assert_eq!(given, found, "DEFAULT_RESOURCES and resources/ differ");
+    }
+
     #[test]
     fn init_and_admins() {
         let dir = std::env::temp_dir().join(format!("sixm-init-{}", std::process::id()));
@@ -328,6 +370,7 @@ mod tests {
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
         assert!(dir.join("resources/voice/server.luau").exists());
+        assert!(dir.join("resources/playerblips/client.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
