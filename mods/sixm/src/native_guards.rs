@@ -23,6 +23,25 @@ pub(super) const CONTACT_EMPTY_BYTES: [u8; 18] = [
     0x4D, 0x8D, 0x8C, 0x3E, 0x10, 0x1C, 0, 0, // normal per-part continuation
 ];
 
+/// A state machine's running update uses the object at its +780h, calls four
+/// helpers, then uses it again without looking: a read of 0 at title+0x812893
+/// (2026-12-12, in a car as ~30 shared people and cars went away).
+pub(super) const LINK_AT: usize = 0x81_2884;
+pub(super) const LINK_BYTES: [u8; 24] = [
+    0x48, 0x8B, 0x8E, 0x80, 7, 0, 0, // mov rcx,[rsi+780h]
+    0x48, 0x8D, 0x7C, 0x24, 0x20, // lea rdi,[rsp+20h]
+    0x48, 0x89, 0xFA, // mov rdx,rdi
+    0x48, 0x8B, 0x01, // mov rax,[rcx]
+    0xFF, 0x90, 0xB0, 0, 0, 0, // call [rax+B0h]
+];
+/// Where the same update goes when the object is gone before it starts: it
+/// clears its flag, moves to its last state and returns. It needs RSI only.
+pub(super) const LINK_GONE: usize = 0x81_299C;
+pub(super) const LINK_GONE_BYTES: [u8; 26] = [
+    0x80, 0xA6, 4, 8, 0, 0, 0xDF, 0x48, 0x89, 0xF1, 0x66, 0xBA, 4, 0,
+    0xE8, 0xB1, 0x0C, 0, 0, 0x31, 0xFF, 0xE9, 0x52, 0xFF, 0xFF, 0xFF,
+];
+
 pub(super) const VEHICLE_AT: usize = 0x35F_43BA;
 pub(super) const COLLISION_AT: usize = 0x505_AC22;
 pub(super) const COLLISION_BYTES: [u8; 19] = [
@@ -124,6 +143,19 @@ pub(super) fn contact(resume: usize, empty: usize, sampler: usize) -> Vec<u8> {
     let fallback = code.len();
     near_target(&mut code, absent, fallback);
     code.extend_from_slice(&jump(empty));
+    code
+}
+
+/// The linked object, looked at again after the helpers ([`LINK_AT`]).
+pub(super) fn link(resume: usize, gone: usize) -> Vec<u8> {
+    let mut code = LINK_BYTES[..7].to_vec();
+    code.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx,rcx
+    let absent = conditional(&mut code, 0x84);
+    code.extend_from_slice(&LINK_BYTES[7..]);
+    code.extend_from_slice(&jump(resume));
+    let fallback = code.len();
+    near_target(&mut code, absent, fallback);
+    code.extend_from_slice(&jump(gone));
     code
 }
 
@@ -461,6 +493,34 @@ mod tests {
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
             let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
+        }
+    }
+
+    extern "system" fn link_place(me: *const usize, out: *mut [u32; 4]) {
+        unsafe { out.write([me.add(1).read() as u32, 2, 3, 4]); }
+    }
+
+    #[test]
+    fn a_link_gone_midway_takes_the_updates_own_way_out() {
+        // The real frame's scratch at +20h, with RSI and RDI kept.
+        let wrapper = [0x56, 0x57, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x89, 0xCE];
+        let end = [0x48, 0x83, 0xC4, 0x48, 0x5F, 0x5E, 0xC3];
+        let valid = [&[0x48, 0x8B, 0x07][..], &end].concat(); // mov rax,[rdi]
+        // and byte [rsi+804h],DFh as the title has it; xor eax,eax.
+        let gone = [&LINK_GONE_BYTES[..7], &[0x31, 0xC0], &end].concat();
+        let h = Harness::new(&wrapper, &valid, &gone, link);
+        let mut table = [0usize; 0xB0 / 8 + 1];
+        table[0xB0 / 8] = link_place as *const () as usize;
+        let object = [table.as_ptr() as usize, 7];
+        let mut update = [0usize; 0x810 / 8];
+        update[0x780 / 8] = object.as_ptr() as usize;
+        update[0x800 / 8] = 0x21 << 32;
+        unsafe {
+            assert_eq!(h.call(update.as_mut_ptr() as usize, 0), (2 << 32) | 7);
+            assert_eq!(update.as_ptr().add(0x800 / 8).read_volatile(), 0x21 << 32);
+            update.as_mut_ptr().add(0x780 / 8).write_volatile(0);
+            assert_eq!(h.call(update.as_mut_ptr() as usize, 0), 0);
+            assert_eq!(update.as_ptr().add(0x800 / 8).read_volatile(), 0x01 << 32);
         }
     }
 

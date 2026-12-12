@@ -89,6 +89,11 @@ reaction, stagger, knockdown). The result reaches everyone in our state.
 - **Scope**: a state datagram goes only to the players within `RELEVANT`
   (400 m) of the entity (never back to its owner). A player out of range
   hears of it again when they come near.
+- **Rate**: within that, each player has a feed (`larp-net/src/feed.rs`): states
+  of things within 60 m come as sent (20 a second), to 150 m ten a second,
+  beyond ~7; one that says more than a new place comes at once. Body poses
+  come of the nearest 4 players each time, of the next 6 every other time, of
+  the next 10 every third; so a player's download stops growing with the crowd.
 - Ownership as today for objects; NPCs come in phase C.
 
 ## Phases

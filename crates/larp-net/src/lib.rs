@@ -15,6 +15,7 @@
 #[allow(dead_code)]
 mod ambient_registry;
 pub mod client;
+mod feed;
 pub mod identity;
 pub mod list;
 pub mod proto;
