@@ -55,7 +55,7 @@ per state, the number of snaps, and for NPCs and traffic the counts of
 |---|---|---|---|---|---|
 | 1 | On-foot fast movement: 30 Hz send, clock offset (4-timestamp), velocity extrapolation, adaptive interpolation delay | `mods/sixm/src/net.rs` (send rate), `puppets.rs` (foot part), `walk.rs`, `crates/larp-net` (clock) | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | merged into sync-parity, needs in-game test |
 | 2 | Ragdoll, falls and hits: copy follows the ragdoll instead of snapping | `puppets.rs` (ragdoll), `combat` | `mp/src/sync/players/` | TideOPL (`sync/onfoot`) | merged into sync-parity, needs in-game test |
-| 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, `drive.rs` | `mp/src/sync/players/`, `vehicles/` | | open |
+| 3 | Boarding and leaving cars: no 40 m `waiting_for_host_position`, no 6 m boarding error | `ride.rs`, owner branch of `objects.rs`; shared: one gate in `puppets.rs` (vehicle part); test in `crates/larp-net/src/lib.rs` | `mp/src/sync/players/`, `vehicles/` | TideOPL (`sync/boarding`) | PR into sync-parity, needs in-game test |
 | 4 | NPC copies: made once and kept; no spawn loop, no snap loop | `npcs.rs`, NPC part of `puppets.rs` (one line in `steer_on_foot`) | `mp/src/sync/population.rs`, `entities.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
 | 5 | Traffic copies: stable ownership, no remove/re-add churn, no stalls | `npcs.rs` (traffic), `parked.rs`, `world.rs`, `crates/larp-net/src/feed.rs`; shared: `AMBIENT_ADMIT` by `PED_FAR` in `server.rs`, one block in `steer_vehicle` (`puppets.rs`) | `mp/src/sync/vehicles/`, `population.rs` | TideOPL (`sync/world`) | merged into sync-parity, needs in-game test |
 | 6 | Player models and outfits: right model, bones and clothes every time; remote cars always appear | `outfit.rs`, `pose.rs`, held cars in `puppets.rs` | `mp/src/sync/players/` | TideOPL (`sync/appearance`) | merged into sync-parity, needs in-game test |
@@ -90,3 +90,17 @@ per state, the number of snaps, and for NPCs and traffic the counts of
   the root and hips only, and never a skeleton that changed hands; a held car
   request claims a late direct car or is asked for again 8 s after its window
   (`ev=vehicle_hold_late`, `ev=vehicle_hold_retry`, `gate_drawables`).
+- 2026-12-12 `sync/boarding` (workstream 3): the 40 m `waiting_for_host_position`
+  in session 2026-12-12-2034 was #44 driving off in car 61078, which this
+  game (#16) had spawned and still owned. The owner's copy stood where it was
+  parked (one fixed point fits all 19 waiting samples to 0.4 m, 1.3 m from
+  our player), the server refused #44's requests for it from more than 15 m
+  of that spot, and their copy waited 42-48 m away until they drove back
+  past it; the car changed hands at flight 495.7 s, the moment the copy went
+  from waiting to boarding. Now the owner's copy goes with a player who
+  drives it off (`ride::handover_driver`, `ev=car_handover_follow` /
+  `_done` / `_end`), so the server has the car where they are and their
+  next request (1 a second) goes through; the server rule is unchanged. A
+  copy already kept with its car no longer falls back to waiting when the car
+  lags in a turn (11.9 m at 506 s), up to `RIDE_KEPT`. No wire change; needs
+  an owner on this build.

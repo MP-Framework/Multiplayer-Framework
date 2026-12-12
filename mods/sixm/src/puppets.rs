@@ -2636,7 +2636,8 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                     p.doing=p.ride_status;
                     return;
                 }
-                if exact.is_some() && !can_reseat(residual,s.speed,p.last_rtt_ms) {
+                let aboard = p.riding == Some(host.vehicle) && p.seat_fails.0 == Some(host.vehicle) && p.seat_fails.1 >= ABOARD_AFTER;
+                if exact.is_some() && !may_enter(residual,s.speed,p.last_rtt_ms,aboard) {
                     p.boarding=None;
                     p.ride_status="waiting for host position";
                     p.riding=Some(host.vehicle);
@@ -3183,6 +3184,15 @@ fn can_reseat(residual:Option<f32>,speed:f32,rtt_ms:f32)->bool {
     let reach=RIDE_NEAR+(speed.abs().min(70.)*(0.5*rtt_ms/1000.).clamp(0.,0.20)).min(8.);
     residual.is_some_and(|d|d.is_finite() && (0.0..=reach).contains(&d))
 }
+/// Whether a copy may be seated in its player's car `residual` metres from
+/// them. One already kept with that car (`aboard`) stays with it through a
+/// turn the car copy lags in: seen 2026-12-12, a copy riding along fell back
+/// to `waiting_for_host_position` at 11.9 m in a hard turn and was left
+/// behind until the car caught up. Never past [`RIDE_KEPT`].
+fn may_enter(residual:Option<f32>,speed:f32,rtt_ms:f32,aboard:bool)->bool {
+    can_reseat(residual,speed,rtt_ms)
+        || (aboard && residual.is_some_and(|d|d.is_finite() && (0.0..=RIDE_KEPT).contains(&d)))
+}
 #[cfg(test)]
 #[test]
 fn never_issue_seat_command_to_displaced_or_unreadable_host() {
@@ -3190,6 +3200,25 @@ fn never_issue_seat_command_to_displaced_or_unreadable_host() {
     assert!(can_reseat(Some(13.),45.,300.));
     assert!(can_reseat(Some(RIDE_NEAR),0.,0.));
     for miss in [Some(34.7),Some(314.),None,Some(f32::NAN),Some(-1.)]{assert!(!can_reseat(miss,70.,1800.));}
+}
+#[cfg(test)]
+#[test]
+fn a_copy_riding_along_is_not_dropped_in_a_turn_but_never_boards_from_afar() {
+    // Session 2026-12-12-2034, p44 in car 61078 (err, speed, rtt) as logged.
+    // Not yet with the car: far is waiting, near enough boards.
+    for (err,spd,rtt) in [(42.16,24.5,65.),(48.62,12.9,65.),(11.96,22.0,65.)] {
+        assert!(!may_enter(Some(err),spd,rtt,false));
+    }
+    assert!(may_enter(Some(6.61),24.6,65.,false));
+    // Riding along (kept aboard after the seat fell back): the car copy lags
+    // 6.8-11.9 m in the hard turn at 506 s; the copy stays with it.
+    for (err,spd,rtt) in [(6.81,33.1,69.),(11.91,27.0,69.),(11.01,23.5,72.),(8.66,17.8,72.)] {
+        assert!(may_enter(Some(err),spd,rtt,true));
+    }
+    // Still no distant, unreadable or nonsense host.
+    for miss in [Some(RIDE_KEPT+0.1),Some(314.),None,Some(f32::NAN),Some(-1.)] {
+        assert!(!may_enter(miss,27.,69.,true));
+    }
 }
 
 /// The vertical speed written to a copy that keeps its own (`local`, read

@@ -721,6 +721,58 @@ pub(crate) fn is_remotely_driven(m: &Mod, view: &View, veh: Guid, object_id: Opt
     false
 }
 
+/// How fresh a driver's state must be to have our car follow them: the
+/// server's own window for an admitted driver (`driver_at`, 2 s).
+pub(crate) const HANDOVER_FRESH: Duration = Duration::from_secs(2);
+
+/// The other player driving our shared car `object` (model `model`), by
+/// their fresh state, while the server has not yet handed it to them.
+///
+/// Seen 2026-12-12: #44 got into a car this game had spawned and drove it
+/// off. The server gives a car to whoever asks for it only within 15 m of
+/// where its owner says it is, and the owner here kept it standing where it
+/// was parked: from a few seconds after they drove off, every request was
+/// too far, and their copy stood 40-48 m from them waiting for the car
+/// (`waiting_for_host_position`) until they happened to drive back past it.
+/// GotTwoApples hands a car to its last driver at once; here the owner's
+/// copy follows that driver instead, so its states (where the server has
+/// the car) stay with them and their next request goes through.
+pub(crate) fn handover_driver(view: &View, object: u32, model: u64) -> Option<u32> {
+    handover_driver_of(
+        view.id,
+        view.states.iter()
+            .filter(|(id, _)| view.players.contains_key(id))
+            .map(|(id, (s, seen))| (*id, s, seen.elapsed())),
+        object,
+        model,
+    )
+}
+
+/// [`handover_driver`] over `(player, state, age)`: one claimant only (two
+/// drivers of one car is a conflict for the server, not for us to pick).
+pub(crate) fn handover_driver_of<'a>(
+    me: Option<u32>,
+    states: impl IntoIterator<Item = (u32, &'a larp_net::PlayerState, Duration)>,
+    object: u32,
+    model: u64,
+) -> Option<u32> {
+    let driving = flags::IN_VEHICLE | flags::DRIVER;
+    let mut found = None;
+    for (id, s, age) in states {
+        if Some(id) == me || object == 0 || age > HANDOVER_FRESH {
+            continue;
+        }
+        if s.seat_parent != object || s.seat != -1 || s.flags & driving != driving || s.vehicle != model {
+            continue;
+        }
+        if found.is_some_and(|other| other != id) {
+            return None;
+        }
+        found = Some(id);
+    }
+    found
+}
+
 fn active_remote_candidates(m: &Mod, view: &View, me: Option<Guid>) -> Vec<RemoteCandidate> {
     let mut out = Vec::new();
     let mut push_unique = |cand: RemoteCandidate| {
@@ -1181,6 +1233,49 @@ mod tests {
     use std::ffi::{c_char, c_void};
 
     static RIDE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Session 2026-12-12-2034: #44 drove car 61078 (model
+    /// 9132b1fa6b156c7c), which this game (#16) had spawned and still
+    /// owned. Their states, as the flight recorder had them (`seat=-1
+    /// fl=1018`, ages 0-122 ms), name them as its driver.
+    #[test]
+    fn our_car_follows_the_player_who_drives_it_off() {
+        use larp_net::PlayerState;
+        const CAR: u32 = 61078;
+        const MODEL: u64 = 0x9132_b1fa_6b15_6c7c;
+        let logged = PlayerState {
+            pos: [-2164.5, -1474.6, 4.5],
+            speed: 24.5,
+            heading: 254.0,
+            seat: -1,
+            seat_parent: CAR,
+            vehicle: MODEL,
+            flags: 0x1018,
+            ..PlayerState::default()
+        };
+        let fresh = Duration::from_millis(122);
+        assert_eq!(handover_driver_of(Some(16), [(44, &logged, fresh)], CAR, MODEL), Some(44));
+        // Others standing about (on foot, other cars) change nothing.
+        let on_foot = PlayerState { seat: -128, ..PlayerState::default() };
+        let elsewhere = PlayerState { seat_parent: 52932, ..logged };
+        assert_eq!(
+            handover_driver_of(Some(16), [(6, &on_foot, fresh), (44, &logged, fresh), (41, &elsewhere, fresh)], CAR, MODEL),
+            Some(44)
+        );
+        // Our own state, a passenger, another model, a stale or unlinked
+        // state, or two claimants: nobody to follow.
+        assert_eq!(handover_driver_of(Some(44), [(44, &logged, fresh)], CAR, MODEL), None);
+        let passenger = PlayerState { seat: 0, flags: 0x1008, ..logged };
+        assert_eq!(handover_driver_of(Some(16), [(44, &passenger, fresh)], CAR, MODEL), None);
+        assert_eq!(handover_driver_of(Some(16), [(44, &logged, fresh)], CAR, MODEL ^ 1), None);
+        assert_eq!(handover_driver_of(Some(16), [(44, &logged, HANDOVER_FRESH + Duration::from_millis(1))], CAR, MODEL), None);
+        assert_eq!(handover_driver_of(Some(16), [(44, &logged, fresh)], 0, MODEL), None);
+        let unresolved = PlayerState { seat_parent: larp_net::proto::UNRESOLVED_SEAT_PARENT, ..logged };
+        assert_eq!(handover_driver_of(Some(16), [(44, &unresolved, fresh)], CAR, MODEL), None);
+        assert_eq!(handover_driver_of(Some(16), [(44, &logged, fresh), (31, &logged, fresh)], CAR, MODEL), None);
+        let no_driver_flag = PlayerState { flags: 0x1008, ..logged };
+        assert_eq!(handover_driver_of(Some(16), [(44, &no_driver_flag, fresh)], CAR, MODEL), None);
+    }
 
     #[test]
     fn passenger_grace_never_leaks_to_a_driver_another_car_or_a_later_trip() {
