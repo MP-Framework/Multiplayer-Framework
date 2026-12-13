@@ -28,6 +28,9 @@ def main(paths):
         ours = sum("sixm_working" in f for _, f in hits)
         print(f"{module}+0x{off}  {code}  {len(hits)} crashes, {len({w for w, _ in hits})} players, builds {','.join(sorted({f['build'] for _, f in hits}))}"
               + (f", {'/'.join(sorted(touch))}" if touch else "") + (f", during sixm's work {ours}x" if ours else ""))
+        last = collections.Counter(f["last"] for _, f in hits if "last" in f)
+        if last:
+            print("    nearest known caller: " + ", ".join(f"{tag} {n}x" for tag, n in last.most_common()))
         for calls, n in collections.Counter(f.get("calls", "") for _, f in hits).most_common(2):
             print(f"    {n}x  {calls.replace('.', ' < ')}")
 
