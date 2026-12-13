@@ -2023,6 +2023,48 @@ fn gives_way(distance: f32, driving: bool, blocked: bool) -> bool {
     (!driving || blocked) && distance > 200.0
 }
 
+/// Cars looked at in one tick for whether they may give way.
+const CARS_LOOKED_AT: usize = 8;
+
+/// Whether a copy may give its place back, as far as the network tells. Not
+/// one just handed to us: `crate::npcs` takes it over later this tick. And
+/// only one that is made: a request under way still needs its answer.
+fn yields(theirs: bool, ped: Slot, vehicle: Slot, distance: f32, driving: bool, blocked: bool) -> bool {
+    theirs && matches!(ped, Slot::Have { .. })
+        && (matches!(vehicle, Slot::None) || (blocked && matches!(vehicle, Slot::Have { .. })))
+        && gives_way(distance, driving, blocked)
+}
+
+/// Whether its car may go with it: the car itself is far off too, whatever
+/// the network says, and nobody else sits in it. Not known: it stays.
+fn car_yields(here: Vector3, car: Option<Vector3>, only_the_driver: bool) -> bool {
+    only_the_driver && car.is_some_and(|at| gives_way(here.distance(at), true, true))
+}
+
+#[test]
+fn copies_handed_to_us_or_under_way_never_give_way() {
+    let have = Slot::Have { guid: Guid::NONE, model: 1 };
+    let asked = Slot::Asked { model: 1, at: Vector3::default(), before: None, since: Instant::now() };
+    // A driver with a car, and a walker, far off with no room for players.
+    assert!(yields(true, have, have, 500.0, true, true) && yields(true, have, Slot::None, 500.0, false, true));
+    // The same two, just handed to us.
+    assert!(!yields(false, have, have, 500.0, true, true) && !yields(false, have, Slot::None, 500.0, false, true));
+    assert!(!yields(true, asked, Slot::None, 500.0, false, true) && !yields(true, have, asked, 500.0, true, true));
+    // Cars only when players have no room.
+    assert!(!yields(true, have, have, 500.0, true, false) && !yields(true, have, have, 500.0, false, false));
+    assert!(yields(true, have, Slot::None, 500.0, false, false));
+}
+
+#[test]
+fn a_car_gives_way_only_far_off_and_with_nobody_but_its_driver() {
+    let here = Vector3::default();
+    let at = |x| Some(Vector3::new(x, 0.0, 0.0));
+    assert!(car_yields(here, at(500.0), true));
+    assert!(!car_yields(here, at(500.0), false), "somebody else in it, or not known");
+    assert!(!car_yields(here, at(50.0), true), "near, though its driver's last place was far");
+    assert!(!car_yields(here, None, true));
+}
+
 #[test]
 fn only_walkers_out_of_reach_give_way() {
     assert!(gives_way(500.0, false, false));
@@ -2092,15 +2134,29 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     let here = game::player_ped(m).and_then(|g| game::coords(m, g));
     if let Some(here) = here && crate::crashfix::people_short() {
         let blocked = crate::crashfix::players_blocked();
+        let mut far: Vec<(u32, Option<Guid>, Option<Guid>)> = puppets().by_object.iter().filter_map(|(id, p)| {
+            let (s, _) = view.object_history.get(id)?.back()?;
+            let distance = here.distance(v3(s.pos));
+            yields(theirs(id), p.ped, p.vehicle, distance, s.vehicle != 0, blocked)
+                .then(|| (*id, p.ped.guid(), p.vehicle.guid()))
+        }).collect();
+        // Few cars a tick, as each is looked at first, and others the next
+        // one: those that have to stay must not keep the rest from their turn.
+        static TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        if !far.is_empty() {
+            let turn = TURN.fetch_add(CARS_LOOKED_AT, std::sync::atomic::Ordering::Relaxed) % far.len();
+            far.sort_unstable_by_key(|f| f.0);
+            far.rotate_left(turn);
+        }
+        let mut cars = 0;
+        far.retain(|&(_, ped, car)| {
+            let Some(car) = car else { return true };
+            if cars >= CARS_LOOKED_AT { return false; }
+            cars += 1;
+            car_yields(here, game::coords(m, car), ped.is_some_and(|ped| crate::npcs::only_driver_in(m, car, ped)))
+        });
         let mut p = puppets();
-        let far: Vec<u32> = p.by_object.iter().filter(|(id, p)| {
-            let latest = view.object_history.get(id).and_then(|h| h.back());
-            // Only what is made: a request under way still needs its answer.
-            let made = matches!(p.ped, Slot::Have { .. })
-                && (matches!(p.vehicle, Slot::None) || (blocked && matches!(p.vehicle, Slot::Have { .. })));
-            made && latest.is_some_and(|(s, _)| gives_way(here.distance(v3(s.pos)), s.vehicle != 0, blocked))
-        }).map(|(id, _)| *id).collect();
-        gone.extend(far.iter().filter_map(|id| p.by_object.remove(id)));
+        gone.extend(far.iter().filter_map(|(id, ..)| p.by_object.remove(id)));
     }
     for p in &mut gone {
         remove_object(m, p);

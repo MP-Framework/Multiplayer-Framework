@@ -820,6 +820,15 @@ fn traffic_group_is_driver_only(
     seat(-1) == Some(Some(driver)) && (0..count).all(|index| seat(index) == Some(None))
 }
 
+/// Whether `driver` is in `car` and every other seat is known to be empty.
+pub(crate) fn only_driver_in(m: &Mod, car: Guid, driver: Guid) -> bool {
+    traffic_group_is_driver_only(
+        driver,
+        m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int()),
+        |seat| world::seat_occupant(m, car, seat),
+    )
+}
+
 /// Retires traffic through the occupancy check before hiding or freezing it.
 pub fn delete_car(m: &Mod, car: Guid) {
     puppets::retire_car(m, car);
