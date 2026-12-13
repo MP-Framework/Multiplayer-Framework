@@ -624,6 +624,8 @@ fn serve(
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
 ) -> Option<restart::Prepared> {
+    // A new build that ended before it had started last time gives way.
+    restart::starting();
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
         let bind = match larp_net::client::resolve(&bind) {
@@ -900,6 +902,13 @@ fn serve(
         let _ = router.await;
         if !store::flush(std::time::Duration::from_secs(2)) {
             println!("{} what resources stored last could not be written", stamp());
+            // Starting again would carry on without it: the host decides.
+            if let Some(next) = restart_next.take() {
+                if let restart::Prepared::Update(s) = next {
+                    s.discard();
+                }
+                println!("{} not restarting: check the storage, then start the server again", stamp());
+            }
         }
         restart_next
     })

@@ -6,8 +6,9 @@
 //! Where the new program goes, and who starts it again:
 //!
 //! - **As a plain process** (the default): beside the running program. The
-//!   new one is downloaded as `sixm-server.new[.exe]` and must run
-//!   (`--help`) before anything changes. After the clean stop the running
+//!   new one is downloaded as `sixm-server.new<n>[.exe]` (a name for each
+//!   request) and must run (`--help`) before anything changes. Only a
+//!   program whose SHA-256 the release key signed is taken. After the clean stop the running
 //!   program is renamed `sixm-server.previous[.exe]` (Windows lets a running
 //!   program be renamed, not replaced) and the new one takes its name. The
 //!   server then starts itself again: on Linux in place (`exec`: the same
@@ -16,15 +17,18 @@
 //!   back and starts that ([`failed_start`]).
 //!   With `SIXM_RESTART=exit` (the release zip's `start.bat`, a service
 //!   manager) it exits with [`EXIT_CODE`] instead, for that to start it
-//!   again; a note beside the program then names the previous one.
+//!   again. A note beside the program (`sixm-server.unproven`) names the
+//!   previous one until the new build has started; a new build that ends
+//!   before that (a crash) is found out at the next start ([`starting`])
+//!   and gives way the same way, so nothing starts it over and over.
 //! - **In Docker** (`SIXM_UPDATE_DIR` and `SIXM_RESTART=exit`, set by the
 //!   image): the image's own program can't be replaced, so the new one goes
-//!   into the data volume, `SIXM_UPDATE_DIR/sixm-server`, with its build in
-//!   `build` beside it. The server exits with [`EXIT_CODE`]; the restart
+//!   into the data volume, `SIXM_UPDATE_DIR/sixm-server`, with its build and
+//!   signed SHA-256 in `build` beside it. The server exits with [`EXIT_CODE`]; the restart
 //!   policy starts the container again, and the entrypoint asks the image's
 //!   program which to run (`sixm-server pick-binary`, [`pick`]): the
-//!   downloaded one only when it is newer than the image's, runs, and has
-//!   not failed to start before.
+//!   downloaded one only when it is newer than the image's, still has its
+//!   signed hash, runs, and has not failed to start before.
 //!
 //! `SIXM_SERVER_UPDATE=off` restarts without looking for an update; a URL
 //! there is another release folder to look in (for tests).
@@ -196,6 +200,16 @@ impl Place {
         }
     }
 
+    /// The same place, with a staged name of its own: a restart called off
+    /// while its download runs cleans up only its own file, never the next
+    /// request's.
+    pub fn for_request(mut self) -> Place {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.staged = sibling(&self.current, &format!("new{n}"));
+        self
+    }
+
     /// Where this server's updates go.
     pub fn here() -> Result<Place, String> {
         if let Some(dir) = std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
@@ -214,7 +228,8 @@ impl Place {
 pub struct Staged {
     pub build: u32,
     pub place: Place,
-    pub checked_by: &'static str,
+    /// Its SHA-256, which the release key signed.
+    pub sha256: String,
 }
 
 impl Staged {
@@ -279,7 +294,7 @@ pub fn prepare(have: u32) -> Prepared {
         ));
     };
     let place = match Place::here() {
-        Ok(p) => p,
+        Ok(p) => p.for_request(),
         Err(e) => return Prepared::Same(e),
     };
     let found = match larp_net::update::server_binary(
@@ -313,7 +328,7 @@ pub fn prepare(have: u32) -> Prepared {
     Prepared::Update(Staged {
         build: found.build,
         place,
-        checked_by: found.checked_by,
+        sha256: found.sha256,
     })
 }
 
@@ -341,17 +356,52 @@ pub fn swap(current: &Path, new: &Path, previous: &Path) -> std::io::Result<bool
     Ok(had)
 }
 
-/// Installs a staged build, after the clean stop. `Err`: the old one stays.
+/// The `build` file's text: the build and the signed SHA-256 of the program
+/// beside it.
+fn build_line(build: u32, sha256: &str) -> String {
+    format!("{build} {sha256}\n")
+}
+
+/// Installs a staged build, after the clean stop. `Err`: the old program is
+/// in place again, with its own build number.
 pub fn install(staged: &Staged) -> Result<bool, String> {
     let p = &staged.place;
-    let had = swap(&p.current, &p.staged, &p.previous)
-        .map_err(|e| format!("couldn't put build {} in place: {e}", staged.build))?;
-    if let Some(file) = &p.build_file {
-        if let Err(e) = std::fs::write(file, format!("{}\n", staged.build)) {
-            // Without its build the folder's program is never picked: as if not installed.
-            let _ = swap(&p.current, &p.staged, &p.previous);
+    // In a folder, the build and hash are written beside first and put in
+    // place with the program, so the two always go together.
+    let pending = p.build_file.as_ref().map(|f| (f, sibling(f, "new")));
+    if let Some((_, next)) = &pending {
+        std::fs::write(next, build_line(staged.build, &staged.sha256))
+            .map_err(|e| format!("couldn't write {}: {e}", next.display()))?;
+    }
+    let had = match swap(&p.current, &p.staged, &p.previous) {
+        Ok(had) => had,
+        Err(e) => {
+            if let Some((_, next)) = &pending {
+                let _ = std::fs::remove_file(next);
+            }
+            return Err(format!("couldn't put build {} in place: {e}", staged.build));
+        }
+    };
+    if let Some((file, next)) = pending {
+        if let Err(e) = std::fs::rename(&next, file) {
+            let _ = std::fs::remove_file(&next);
+            // Without its build the folder's program is never picked: the
+            // previous one goes back, and the build file was never changed.
+            let undone = std::fs::rename(&p.current, &p.staged).and_then(|()| {
+                if had {
+                    std::fs::rename(&p.previous, &p.current)
+                } else {
+                    Ok(())
+                }
+            });
             let _ = std::fs::remove_file(&p.staged);
-            return Err(format!("couldn't write {}: {e}", file.display()));
+            return Err(match undone {
+                Ok(()) => format!("couldn't write {}: {e}", file.display()),
+                Err(u) => format!(
+                    "couldn't write {}: {e}; and couldn't put the previous program back: {u}",
+                    file.display()
+                ),
+            });
         }
         let _ = std::fs::remove_file(&p.failed);
     }
@@ -391,19 +441,20 @@ fn leave_to_supervisor() -> bool {
 /// After the clean stop: installs the update, if any, and starts again.
 pub fn relaunch(prepared: Prepared, log: impl Fn(String)) -> ! {
     let mut previous = None;
+    let mut installed = false;
     let mut program = STARTED_AS.0.clone();
     match prepared {
         Prepared::Same(why) => log(format!("restarting on build {} ({why})", larp_net::BUILD)),
         Prepared::Update(staged) => match install(&staged) {
             Ok(had) => {
                 log(format!(
-                    "restarting on build {} (checked by {}; the previous program is kept as {})",
+                    "restarting on build {} (signed; the previous program is kept as {})",
                     staged.build,
-                    staged.checked_by,
                     staged.place.previous.display()
                 ));
                 previous = had.then(|| staged.place.previous.clone());
                 program = Some(staged.place.current.clone());
+                installed = true;
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&staged.place.staged);
@@ -411,14 +462,22 @@ pub fn relaunch(prepared: Prepared, log: impl Fn(String)) -> ! {
             }
         },
     }
+    // Until the new build has started, a note beside it says what to go back
+    // to (if anything): for a start without `SIXM_PREVIOUS`, and to find out
+    // a build that ended before it started.
+    if installed
+        && let Some(exe) = &program
+        && let Err(e) = std::fs::write(
+            unproven(exe),
+            previous
+                .as_ref()
+                .map(|p| p.as_os_str().as_encoded_bytes())
+                .unwrap_or_default(),
+        )
+    {
+        log(format!("couldn't note the previous program: {e}"));
+    }
     if leave_to_supervisor() {
-        // Started again by someone else, without `SIXM_PREVIOUS`: a note
-        // beside the program says what to go back to until it has started.
-        if let (Some(p), Some(exe)) = (&previous, &program)
-            && let Err(e) = std::fs::write(unproven(exe), p.as_os_str().as_encoded_bytes())
-        {
-            log(format!("couldn't note the previous program: {e}"));
-        }
         log(format!(
             "exiting with code {EXIT_CODE} for start.bat or the restart policy to start it again"
         ));
@@ -435,50 +494,98 @@ pub fn relaunch(prepared: Prepared, log: impl Fn(String)) -> ! {
 
 /// A server that could not start. If it is a build `restart` has just put
 /// in, the previous one goes back and starts (in place), or the download is
-/// marked so the entrypoint goes back to the image's (Docker). Returns only
-/// when there is nothing to go back to.
-pub fn failed_start() {
+/// marked so the entrypoint goes back to the image's (Docker: then gives
+/// true). Returns only when it didn't start anything.
+pub fn failed_start() -> bool {
     let Some(exe) = STARTED_AS.0.clone() else {
-        return;
+        return false;
     };
-    let noted = std::fs::read(unproven(&exe))
-        .ok()
-        .and_then(|b| String::from_utf8(b).ok())
-        .map(PathBuf::from);
-    if let Some(previous) = std::env::var_os(PREVIOUS_VAR).map(PathBuf::from).or(noted) {
-        let place = Place::beside(&exe);
-        if !previous.is_file() {
-            return;
-        }
-        eprintln!(
-            "build {} didn't start: going back to {}",
-            larp_net::BUILD,
-            previous.display()
-        );
-        // Keep the failed one aside (a running program can be renamed, not deleted, on Windows).
-        let _ = std::fs::remove_file(&place.failed);
-        if std::fs::rename(&exe, &place.failed).is_err()
-            || std::fs::rename(&previous, &exe).is_err()
-        {
-            eprintln!("couldn't put {} back: start it by hand", previous.display());
-            return;
-        }
-        let _ = std::fs::remove_file(unproven(&exe));
-        if leave_to_supervisor() {
-            std::process::exit(EXIT_CODE);
-        }
-        starts_again(&exe, None);
-    }
+    let note = unproven(&exe);
+    // In Docker the image's program is what to go back to.
     if let Some(dir) = std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
         let place = Place::folder(Path::new(&dir));
         if same_file(&exe, &place.current) {
             let _ = std::fs::write(&place.failed, format!("{}\n", larp_net::BUILD));
+            let _ = std::fs::remove_file(&note);
             eprintln!(
                 "build {} didn't start: the next start uses the image's own program",
                 larp_net::BUILD
             );
+            return true;
         }
     }
+    let noted = std::fs::read(&note)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .and_then(|t| t.lines().next().map(str::to_owned))
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from);
+    let Some(previous) = std::env::var_os(PREVIOUS_VAR).map(PathBuf::from).or(noted) else {
+        return false;
+    };
+    if !previous.is_file() {
+        return false;
+    }
+    let place = Place::beside(&exe);
+    eprintln!(
+        "build {} didn't start: going back to {}",
+        larp_net::BUILD,
+        previous.display()
+    );
+    // Keep the failed one aside (a running program can be renamed, not deleted, on Windows).
+    let _ = std::fs::remove_file(&place.failed);
+    if std::fs::rename(&exe, &place.failed).is_err() || std::fs::rename(&previous, &exe).is_err() {
+        eprintln!("couldn't put {} back: start it by hand", previous.display());
+        return false;
+    }
+    let _ = std::fs::remove_file(&note);
+    if leave_to_supervisor() {
+        std::process::exit(EXIT_CODE);
+    }
+    starts_again(&exe, None);
+}
+
+/// What the note says once a start of the new build has begun.
+const TRIED: &str = "started once";
+
+/// Whether the build the note is about began a start before and never
+/// finished it (it crashed, or was killed); else marks that this start
+/// has begun.
+fn ended_before_starting(note: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(note) else {
+        return false;
+    };
+    if text.lines().any(|l| l == TRIED) {
+        return true;
+    }
+    let _ = std::fs::write(
+        note,
+        format!("{}\n{TRIED}\n", text.lines().next().unwrap_or("")),
+    );
+    false
+}
+
+/// Call before the server starts: a new build `restart` put in that ended
+/// before it had started last time gives way to the previous program (or,
+/// in Docker, to the image's), rather than being started over and over.
+pub fn starting() {
+    let Some(exe) = STARTED_AS.0.clone() else {
+        return;
+    };
+    let note = unproven(&exe);
+    if !ended_before_starting(&note) {
+        return;
+    }
+    eprintln!(
+        "build {} ended before it had started, last time",
+        larp_net::BUILD
+    );
+    if failed_start() {
+        // Docker: the entrypoint picks again.
+        std::process::exit(EXIT_CODE);
+    }
+    // Nothing to go back to: try this one again.
+    let _ = std::fs::remove_file(&note);
 }
 
 /// `sixm-server.exe` → `sixm-server.unproven`: names the previous program
@@ -496,6 +603,45 @@ pub fn started() {
     if let Some(exe) = &STARTED_AS.0 {
         let _ = std::fs::remove_file(unproven(exe));
     }
+    // No restart is asked for yet: downloads left by one called off (its
+    // cleanup ends with the process) go.
+    if let Ok(place) = Place::here() {
+        for stale in left_downloads(&place.current) {
+            let _ = std::fs::remove_file(stale);
+        }
+    }
+}
+
+/// The downloads beside `program` that requests left: `<stem>.new<n>[.<ext>]`.
+fn left_downloads(program: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (program.parent(), program.file_stem()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.new", stem.to_string_lossy());
+    let ext = program
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()));
+    let Ok(entries) = std::fs::read_dir(if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    }) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rest = name.strip_prefix(&prefix).unwrap_or("");
+            let n = match &ext {
+                Some(ext) => rest.strip_suffix(ext.as_str()).unwrap_or(""),
+                None => rest,
+            };
+            !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -519,14 +665,18 @@ pub fn pick(
     if !place.current.is_file() {
         return keep(String::new());
     }
-    let Some(build) = place
+    let line = place
         .build_file
         .as_ref()
         .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|b| b.trim().parse::<u32>().ok())
-    else {
+        .unwrap_or_default();
+    let mut words = line.split_whitespace();
+    let (Some(build), Some(sha256)) = (
+        words.next().and_then(|b| b.parse::<u32>().ok()),
+        words.next(),
+    ) else {
         return keep(format!(
-            "{} has no build number: running the image's build {own}",
+            "{} has no build number and signed hash: running the image's build {own}",
             place.current.display()
         ));
     };
@@ -539,6 +689,15 @@ pub fn pick(
         return keep(format!(
             "the downloaded build {build} failed to start: running the image's build {own}"
         ));
+    }
+    // Checked again on every start: the volume may have been changed since.
+    match std::fs::read(&place.current) {
+        Ok(bytes) if larp_net::update::sha256_hex(&bytes) == sha256.to_ascii_lowercase() => {}
+        _ => {
+            return keep(format!(
+                "the downloaded build {build} is not the program the release signed: running the image's build {own}"
+            ));
+        }
     }
     match check(&place.current) {
         Ok(()) => (
@@ -639,7 +798,7 @@ mod tests {
         let staged = Staged {
             build: 9,
             place: place.clone(),
-            checked_by: "signed",
+            sha256: String::new(),
         };
         assert!(install(&staged).unwrap());
         assert_eq!(std::fs::read_to_string(&place.current).unwrap(), "new");
@@ -662,7 +821,7 @@ mod tests {
             !install(&Staged {
                 build: 9,
                 place: place.clone(),
-                checked_by: "signed"
+                sha256: "ab".repeat(32)
             })
             .unwrap(),
             "nothing before it"
@@ -671,7 +830,7 @@ mod tests {
             std::fs::read_to_string(place.build_file.as_ref().unwrap())
                 .unwrap()
                 .trim(),
-            "9"
+            format!("9 {}", "ab".repeat(32))
         );
         assert!(!place.failed.exists(), "a new download gets a new chance");
         let _ = std::fs::remove_dir_all(&d);
@@ -692,17 +851,32 @@ mod tests {
         let (p, why) = pick(image, 188, &place, fine);
         assert_eq!(p, image, "no build number: not trusted");
         assert!(why.contains("no build number"));
-        std::fs::write(place.build_file.as_ref().unwrap(), "188\n").unwrap();
+        let signed = larp_net::update::sha256_hex(b"program");
+        std::fs::write(place.build_file.as_ref().unwrap(), "190\n").unwrap();
+        assert_eq!(
+            pick(image, 188, &place, fine).0,
+            image,
+            "no signed hash: not trusted"
+        );
+        std::fs::write(
+            place.build_file.as_ref().unwrap(),
+            build_line(190, &"0".repeat(64)),
+        )
+        .unwrap();
+        let (p, why) = pick(image, 188, &place, fine);
+        assert_eq!(p, image, "changed since it was installed");
+        assert!(why.contains("not the program the release signed"));
+        std::fs::write(place.build_file.as_ref().unwrap(), build_line(188, &signed)).unwrap();
         assert_eq!(
             pick(image, 188, &place, fine).0,
             image,
             "not newer than the image"
         );
-        std::fs::write(place.build_file.as_ref().unwrap(), "190\n").unwrap();
+        std::fs::write(place.build_file.as_ref().unwrap(), build_line(190, &signed)).unwrap();
         assert_eq!(
             pick(image, 188, &place, fine).0,
             place.current,
-            "newer and runs"
+            "newer, signed and runs"
         );
         assert_eq!(
             pick(image, 191, &place, fine).0,
@@ -720,6 +894,104 @@ mod tests {
             image,
             "failed to start before"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_build_file_write_puts_the_previous_program_and_build_back() {
+        let d = temp("buildfile");
+        let place = Place::folder(&d).for_request();
+        let build_file = place.build_file.clone().unwrap();
+        std::fs::write(&place.current, "188 program").unwrap();
+        std::fs::write(&build_file, build_line(188, "aa")).unwrap();
+        std::fs::write(&place.staged, "190 program").unwrap();
+        // The build file can't be replaced: a folder is in the way of the rename.
+        std::fs::remove_file(&build_file).unwrap();
+        std::fs::create_dir(&build_file).unwrap();
+        std::fs::write(build_file.join("x"), "").unwrap();
+        let staged = Staged {
+            build: 190,
+            place: place.clone(),
+            sha256: "bb".into(),
+        };
+        let e = install(&staged).unwrap_err();
+        assert!(e.contains("couldn't write"), "{e}");
+        assert!(!e.contains("couldn't put the previous"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(&place.current).unwrap(),
+            "188 program"
+        );
+        assert!(!place.staged.exists() && !place.previous.exists());
+        assert!(!sibling(&build_file, "new").exists());
+        // The same with nothing before it: no program is left in place.
+        std::fs::remove_file(&place.current).unwrap();
+        std::fs::write(&place.staged, "190 program").unwrap();
+        assert!(install(&staged).is_err());
+        assert!(!place.current.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cancelled_request_cleans_up_only_its_own_download() {
+        let d = temp("cancel");
+        let base = Place::beside(&d.join("sixm-server.exe"));
+        let (first, second) = (base.clone().for_request(), base.for_request());
+        assert_ne!(first.staged, second.staged);
+        std::fs::write(&first.staged, "first").unwrap();
+        std::fs::write(&second.staged, "second").unwrap();
+        // The cancelled request's cleanup runs after the next one's download.
+        Staged {
+            build: 9,
+            place: first.clone(),
+            sha256: String::new(),
+        }
+        .discard();
+        assert!(!first.staged.exists());
+        assert_eq!(std::fs::read_to_string(&second.staged).unwrap(), "second");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_downloads_left_by_requests_are_cleaned_up() {
+        let d = temp("left");
+        let program = d.join("sixm-server.exe");
+        for name in [
+            "sixm-server.exe",
+            "sixm-server.new3.exe",
+            "sixm-server.new12.exe",
+            "sixm-server.previous.exe",
+            "sixm-server.new.exe",
+            "sixm-server.newer.exe",
+            "other.new1.exe",
+        ] {
+            std::fs::write(d.join(name), "").unwrap();
+        }
+        let mut left: Vec<_> = left_downloads(&program)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["sixm-server.new12.exe", "sixm-server.new3.exe"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_build_that_ends_before_it_starts_is_found_out_at_the_next_start() {
+        let d = temp("crash");
+        let note = d.join("sixm-server.unproven");
+        assert!(!ended_before_starting(&note), "no note: nothing new");
+        std::fs::write(&note, "C:/servers/sixm-server.previous.exe").unwrap();
+        assert!(
+            !ended_before_starting(&note),
+            "the first start of a new build"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&note).unwrap().lines().next(),
+            Some("C:/servers/sixm-server.previous.exe"),
+            "still names the previous program"
+        );
+        // That start crashed before `started` removed the note.
+        assert!(ended_before_starting(&note));
         let _ = std::fs::remove_dir_all(&d);
     }
 

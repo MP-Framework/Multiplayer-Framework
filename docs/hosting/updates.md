@@ -19,14 +19,14 @@ restarts on the build it has and prints why:
 - The release has a server program for this system: `sixm-server.exe` (Windows),
   `sixm-server-linux-x86_64` or `sixm-server-linux-aarch64`. Releases so far
   ship only the Windows one.
-- The downloaded program has the SHA-256 the signed manifest gives it. For a
-  release that signs only the game's DLL, it is checked against the release's
-  `SHA256SUMS.txt` instead, which proves a whole download but carries no signature.
+- The signed manifest gives the program's SHA-256, and the download matches
+  it. A release that signs only the game's DLL has no server update: the
+  release's `SHA256SUMS.txt` carries no signature, so it is not enough.
 - It runs on this machine (`--help`) before anything is replaced.
 
 **Plain process (Windows or Linux).** The download is checked as
-`sixm-server.new.exe` (`sixm-server.new` on Linux) beside the running
-program. After the clean stop the running program becomes
+`sixm-server.new1.exe` (`sixm-server.new1` on Linux; the number counts the
+restarts asked for) beside the running program. After the clean stop the running program becomes
 `sixm-server.previous.exe` and the new one takes its name. On Linux the
 server starts again in the same process: the same terminal, and a service
 manager such as systemd sees no stop. On Windows it starts again in the same
@@ -38,18 +38,23 @@ start `sixm-server.exe` directly. Under another service manager, set
 `SIXM_RESTART=exit` and have it restart the server on exit code 75. The program's folder must be writable by the
 server; if it is not, it restarts on the old build. If the new build then
 can't start (a setting it doesn't accept, say), the previous program is put
-back and started, and the new one is kept as `sixm-server.failed.exe`. To
-go back by hand, stop the server and rename `sixm-server.previous.exe` to
+back and started, and the new one is kept as `sixm-server.failed.exe`. The
+same happens at the next start if the new build ended before it had started
+(a crash), so `start.bat` or a service manager doesn't start it over and
+over; until it has started, `sixm-server.unproven` beside it names the
+previous program. If the last save fails while stopping, the server doesn't
+restart: it says so and stays stopped. To go back by hand, stop the server and rename `sixm-server.previous.exe` to
 `sixm-server.exe`.
 
 **Docker.** The image's own program can't be replaced, so a newer build is
 downloaded into the data volume, `server-update/` (`SIXM_UPDATE_DIR`), with
-its build number in `server-update/build`. The server exits with code 75 and
+its build number and signed SHA-256 in `server-update/build`. The server exits with code 75 and
 the container's restart policy starts it again: `compose.yml` has
 `restart: unless-stopped`; with `docker run`, give `--restart unless-stopped`
 or the container stays stopped. On every start the entrypoint runs the
-downloaded build only if it is newer than the image's build, runs, and
-hasn't failed to start before. Otherwise it runs the image's build. Building
+downloaded build only if it is newer than the image's build, still has the
+signed hash, runs, and hasn't failed to start (or ended before it started)
+before. Otherwise it runs the image's build. Building
 a newer image wins over an older download. Delete `server-update/` to always
 use the image's build. A restart ends `docker attach`: attach again.
 

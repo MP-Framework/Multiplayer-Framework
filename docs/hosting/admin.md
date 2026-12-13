@@ -83,8 +83,8 @@ shows a `restarting` tag during the countdown and is told the server is gone
 when it stops, as with Ctrl+C.
 
 The update is looked for while the countdown runs. Nothing is replaced unless
-the release key signed the newer build number and the downloaded program
-matches the hash the release gives for it and runs. Otherwise the server
+the release key signed the newer build number and the program's hash, and
+the downloaded program matches that hash and runs. Otherwise the server
 restarts on the build it has, and says why. [Updating a server](updates.md#restart-from-the-console)
 covers where the new program goes, Docker, and going back by hand.
 

@@ -221,25 +221,17 @@ pub struct ServerHashes {
 pub struct ServerBinary {
     pub build: u32,
     pub bytes: Vec<u8>,
-    /// How its bytes were checked: `signed` (the hash is in the signed
-    /// manifest) or `SHA256SUMS.txt` (the release's checksum list).
-    pub checked_by: &'static str,
-}
-
-/// The hash `SHA256SUMS.txt` (`<sha256> *<name>` or `<sha256>  <name>` lines) gives `name`.
-pub fn listed_sum(sums: &str, name: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (hash, file) = line.trim().split_once(char::is_whitespace)?;
-        let file = file.trim_start().trim_start_matches('*');
-        (file == name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| hash.to_ascii_lowercase())
-    })
+    /// Its SHA-256, as the signed manifest gives it: kept beside it to check
+    /// it again before it runs.
+    pub sha256: String,
 }
 
 /// The release file `asset` (a server program), if the latest release is a
 /// build newer than `have` that the release key signed. Its bytes must match
-/// the hash the signed manifest gives it or, for releases that sign only the
-/// mod, the release's own `SHA256SUMS.txt`. Every file comes from one tagged
-/// release, as the mod's update does.
+/// the hash the signed manifest gives it: a release that signs only the mod
+/// has no server update (an unsigned checksum list would let whoever can
+/// change the release files run their program on every server). Every file
+/// comes from one tagged release, as the mod's update does.
 pub fn server_binary(from: &str, key: &str, have: u32, asset: &str) -> Result<Option<ServerBinary>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
@@ -269,19 +261,16 @@ pub fn server_binary(from: &str, key: &str, have: u32, asset: &str) -> Result<Op
     let sig = String::from_utf8(get("update.sig", MOST_TEXT)?).map_err(|_| "invalid signature encoding".to_owned())?;
     let signed = newer(&manifest, &sig, key, have)?.ok_or("not a newer signed build")?;
     let hashes: ServerHashes = serde_json::from_slice(&manifest).unwrap_or_default();
-    let (want, checked_by) = match hashes.servers.get(asset) {
-        Some(h) => (h.to_ascii_lowercase(), "signed"),
-        None => {
-            let sums = String::from_utf8(get("SHA256SUMS.txt", 64 << 10)?).map_err(|_| "SHA256SUMS.txt is not text".to_owned())?;
-            let h = listed_sum(&sums, asset).ok_or_else(|| format!("build {} has no {asset} for this system", signed.build))?;
-            (h, "SHA256SUMS.txt")
-        }
-    };
+    let want = hashes
+        .servers
+        .get(asset)
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or_else(|| format!("build {} has no signed {asset} for this system", signed.build))?;
     let bytes = get(asset, MOST_SERVER)?;
     if sha256_hex(&bytes) != want {
         return Err(format!("the downloaded {asset} is not the one the release lists"));
     }
-    Ok(Some(ServerBinary { build: signed.build, bytes, checked_by }))
+    Ok(Some(ServerBinary { build: signed.build, bytes, sha256: want }))
 }
 
 pub fn fetch(from: &str, key: &str, have: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
@@ -342,19 +331,9 @@ mod tests {
         ])
     }
 
-    #[test]
-    fn a_checksum_list_names_each_file_once() {
-        let a = "a".repeat(64);
-        let b = "B".repeat(64);
-        let sums = format!("{a} *sixm.dll\n{b}  sixm-server.exe\nshort sixm-server-linux-x86_64\n");
-        assert_eq!(listed_sum(&sums, "sixm.dll").as_deref(), Some(a.as_str()));
-        assert_eq!(listed_sum(&sums, "sixm-server.exe"), Some("b".repeat(64)));
-        assert_eq!(listed_sum(&sums, "sixm-server-linux-x86_64"), None, "not a sha256");
-        assert_eq!(listed_sum(&sums, "sixm-server"), None, "whole names only");
-    }
-
-    /// A release with the mod signed, and a server program signed in the
-    /// manifest (`signed`) or listed only in SHA256SUMS.txt.
+    /// A release with the mod signed and, if `signed`, a server program's
+    /// hash (of `listed`) in the signed manifest. Its checksum list always
+    /// names the program: it must not be enough.
     fn server_release(key: &Identity, build: u32, program: &[u8], signed: bool, listed: &[u8]) -> String {
         let mut manifest = serde_json::json!({"build": build, "sha256": sha256_hex(b"dll")});
         if signed {
@@ -371,20 +350,20 @@ mod tests {
     }
 
     #[test]
-    fn a_server_takes_only_a_newer_signed_build_that_matches_its_list() {
+    fn a_server_takes_only_a_newer_build_whose_hash_is_signed() {
         let key = Identity::generate().unwrap();
         let public = key.public_hex();
-        for signed in [true, false] {
-            let at = server_release(&key, 9, b"server", signed, b"server");
-            let got = server_binary(&at, &public, 8, "sixm-server.exe").unwrap().unwrap();
-            assert_eq!((got.build, got.bytes.as_slice()), (9, &b"server"[..]));
-            assert_eq!(got.checked_by, if signed { "signed" } else { "SHA256SUMS.txt" });
-            assert!(server_binary(&at, &public, 9, "sixm-server.exe").unwrap().is_none(), "not newer");
-            let swapped = server_release(&key, 9, b"swapped", signed, b"server");
-            assert!(server_binary(&swapped, &public, 8, "sixm-server.exe").unwrap_err().contains("not the one"));
-        }
         let at = server_release(&key, 9, b"server", true, b"server");
-        assert!(server_binary(&at, &public, 8, "sixm-server-linux-x86_64").unwrap_err().contains("has no sixm-server-linux-x86_64"));
+        let got = server_binary(&at, &public, 8, "sixm-server.exe").unwrap().unwrap();
+        assert_eq!((got.build, got.bytes.as_slice()), (9, &b"server"[..]));
+        assert_eq!(got.sha256, sha256_hex(b"server"));
+        assert!(server_binary(&at, &public, 9, "sixm-server.exe").unwrap().is_none(), "not newer");
+        let swapped = server_release(&key, 9, b"swapped", true, b"server");
+        assert!(server_binary(&swapped, &public, 8, "sixm-server.exe").unwrap_err().contains("not the one"));
+        // Listed only in the unsigned checksum list: no update.
+        let unsigned = server_release(&key, 9, b"server", false, b"server");
+        assert!(server_binary(&unsigned, &public, 8, "sixm-server.exe").unwrap_err().contains("no signed sixm-server.exe"));
+        assert!(server_binary(&at, &public, 8, "sixm-server-linux-x86_64").unwrap_err().contains("no signed sixm-server-linux-x86_64"));
         let other = Identity::generate().unwrap();
         let forged = server_release(&other, 9, b"server", true, b"server");
         assert!(server_binary(&forged, &public, 8, "sixm-server.exe").unwrap_err().contains("not signed"));
