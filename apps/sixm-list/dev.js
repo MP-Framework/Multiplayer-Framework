@@ -8,13 +8,14 @@ import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as fluxer from "./api/fluxer.js";
 import * as heartbeat from "./api/heartbeat.js";
 import * as servers from "./api/servers.js";
 import { readLimits } from "./lib/limits.js";
 import { kind } from "./lib/store.js";
 
 const root = fileURLToPath(new URL("./public/", import.meta.url));
-const routes = { "/api/heartbeat": heartbeat, "/api/servers": servers };
+const routes = { "/api/fluxer": fluxer, "/api/heartbeat": heartbeat, "/api/servers": servers };
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png" };
 const POSITIVE_INT = /^\d+$/;
 
