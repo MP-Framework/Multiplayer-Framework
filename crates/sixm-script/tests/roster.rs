@@ -115,3 +115,69 @@ fn roster_routes_backtick_and_controller_and_chunks_a_full_session() {
         "sixm-roster-close"
     );
 }
+
+#[test]
+fn roster_mutes_only_where_there_is_voice() {
+    let vm = Vm::new("roster-mute", Limits::CLIENT, |_| {}).unwrap();
+    vm.enable_nui_callbacks().unwrap();
+    vm.function("", "IsNuiReady", |_, ()| Ok(true)).unwrap();
+    vm.function("", "SetNuiFocusKeepInput", |_, _: bool| Ok(true)).unwrap();
+    vm.function("", "SetNuiFocus", |_, _: (bool, bool)| Ok(true)).unwrap();
+    vm.function("", "IsNuiFocused", |_, ()| Ok(true)).unwrap();
+    vm.function("input", "action_pressed", |_, _: String| Ok(false)).unwrap();
+    vm.function("", "me", |lua, ()| lua.to_value(&json!({"id":1}))).unwrap();
+    vm.function("", "players", |lua, ()| {
+        lua.to_value(&json!([{"id":1,"name":"One"},{"id":2,"name":"Two"},{"id":3,"name":"Three"}]))
+    })
+    .unwrap();
+    // `None`: this server runs no voice.
+    let mutes = Rc::new(RefCell::new(None::<Vec<u32>>));
+    let m = mutes.clone();
+    vm.function("voice", "mutes", move |_, ()| Ok(m.borrow().clone())).unwrap();
+    let m = mutes.clone();
+    vm.function("voice", "mute", move |_, (id, mute): (u32, bool)| {
+        let mut m = m.borrow_mut();
+        let list = m.as_mut().unwrap();
+        list.retain(|x| *x != id);
+        if mute {
+            list.push(id);
+        }
+        Ok(true)
+    })
+    .unwrap();
+    let messages = Rc::new(RefCell::new(Vec::<Json>::new()));
+    let outputs = messages.clone();
+    vm.function("", "SendNUIMessage", move |lua, msg: Value| {
+        outputs.borrow_mut().push(lua.from_value(msg)?);
+        Ok(true)
+    })
+    .unwrap();
+    vm.load("client.luau", ROSTER).unwrap();
+    let ask = |body: Json| {
+        let ok = Rc::new(Cell::new(false));
+        let answered = ok.clone();
+        vm.dispatch_nui("roster-mute", &body, move |a| answered.set(a.unwrap()["ok"] == true)).unwrap();
+        ok.get()
+    };
+    // The last list sent: whether it has voice, and who is muted in it.
+    let shown = || {
+        let list = messages.borrow();
+        let start = list.iter().rposition(|m| m["type"] == "sixm-roster-start").unwrap();
+        let muted: Vec<u64> = list[start + 1]["rows"].as_array().unwrap().iter()
+            .filter(|r| r["muted"] == true).map(|r| r["id"].as_u64().unwrap()).collect();
+        (list[start]["voice"] == true, muted)
+    };
+    assert!(vm.command("roster", 1, &[], "roster").unwrap().is_ok());
+    assert_eq!(shown(), (false, vec![]));
+    assert!(!ask(json!({"id":2,"muted":true})), "no voice, nothing to mute");
+
+    *mutes.borrow_mut() = Some(vec![3]);
+    assert!(ask(json!({"id":2,"muted":true})));
+    assert_eq!(shown(), (true, vec![2, 3]));
+    assert!(ask(json!({"id":3,"muted":false})));
+    assert_eq!(shown(), (true, vec![2]));
+    for bad in [json!({"id":"2","muted":true}), json!({"id":2.5,"muted":true}), json!({"id":0,"muted":true}), json!({"id":2}), json!({})] {
+        assert!(!ask(bad.clone()), "{bad}");
+    }
+    assert_eq!(*mutes.borrow(), Some(vec![2]));
+}

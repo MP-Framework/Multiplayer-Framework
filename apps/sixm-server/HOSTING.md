@@ -205,7 +205,7 @@ A new server has these:
 
 | | |
 |---|---|
-| `chat`, `voice`, `roster` | text chat, nearby voice, the player list |
+| `chat`, `voice`, `roster` | text chat, nearby voice, the player list (with a button to mute a player) |
 | `car`, `peds` | `/car` and `/dv`; the spawn menu (F3 or `/ped`) |
 | `playerblips` | nearby players on the radar and map (`/blips on\|off`) |
 | `save` | players come back where they left, as the ped they were |

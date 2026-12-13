@@ -13,6 +13,10 @@ FiveM script or a TeamSpeak plugin. No extra client install or voice port.
 - The default ranges are 8, 30 and 60 metres. Edit the [voice] table and
   restart the resource to configure them. Each new session starts in normal mode.
 
+Players mute someone with the microphone next to their name in the player list
+(needs the `roster` resource), or with `voice mute <id>` in F9. It is theirs
+alone: the one muted is not told, and it ends with the session.
+
 The server owns range, same-zone routing, rate limits, and switching the
 relay on and off. SixM's native backend owns capture, playback, and player
 preferences; Luau has no raw audio access and no way to re-enable a muted

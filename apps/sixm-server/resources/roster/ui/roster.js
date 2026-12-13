@@ -2,7 +2,50 @@
 const $=id=>document.getElementById(id);
 const root=$('roster'),list=$('members'),search=$('search');
 const MAX=1024;
+const SVG='http://www.w3.org/2000/svg';
 let pending=null, newest=0, model=null, closing=false;
+// Rows are kept and changed in place: the list is sent again whenever the ping
+// changes, and a button replaced under the pointer would miss its click.
+const kept=new Map();
+function make(tag,className,...children){
+  const el=document.createElement(tag);el.className=className;el.append(...children);return el;
+}
+function microphone(){
+  const svg=document.createElementNS(SVG,'svg');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+  for(const [d,name] of [['M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z'],['M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6'],['M4 3l16 18','slash']]){
+    const path=document.createElementNS(SVG,'path');path.setAttribute('d',d);if(name)path.setAttribute('class',name);svg.append(path);
+  }
+  return svg;
+}
+function build(id){
+  const avatar=make('span','avatar'),label=make('span','label'),you=make('span','you','You'),session=make('span','session-id','#'+id),mic=make('button','mic',microphone());
+  avatar.setAttribute('aria-hidden','true');
+  mic.type='button';
+  mic.addEventListener('click',()=>mute(id));
+  return {avatar,label,you,mic,item:make('li','',make('span','name',avatar,label,you),make('span','side',mic,session))};
+}
+function row(r){
+  let k=kept.get(r.id);
+  if(!k)kept.set(r.id,k=build(r.id));
+  k.avatar.textContent=(Array.from(r.name)[0]||'?').toUpperCase();
+  k.label.textContent=r.name;
+  k.you.hidden=!r.self;
+  if(r.self)k.item.setAttribute('aria-current','true');else k.item.removeAttribute('aria-current');
+  // Only others: what this player says is turned on and off in Settings.
+  k.mic.hidden=!model.voice||r.self;
+  k.mic.setAttribute('aria-pressed',String(r.muted));
+  k.mic.setAttribute('aria-label','Mute '+r.name);
+  k.mic.title=r.muted?'Muted for you. Click to hear them again':'Mute for you';
+  return k.item;
+}
+async function mute(id){
+  const r=model?.rows.find(r=>r.id===id);
+  if(!r||r.self||!model.voice)return;
+  // The game answers with the list as it is now.
+  try{await fetch('https://'+GetParentResourceName()+'/roster-mute',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,muted:!r.muted})});}
+  catch(_){}
+}
 function draw(){
   if(!model)return;
   const query=search.value.trim().toLowerCase().replace(/^#/, '');
@@ -14,35 +57,29 @@ function draw(){
   $('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
   $('empty').hidden=found.length>0;
   list.hidden=found.length===0;
-  const rows=document.createDocumentFragment();
-  for(const r of found){
-    const item=document.createElement('li'), name=document.createElement('span'), avatar=document.createElement('span'), label=document.createElement('span'), session=document.createElement('span');
-    name.className='name';avatar.className='avatar';label.className='label';session.className='session-id';
-    avatar.setAttribute('aria-hidden','true');
-    avatar.textContent=(Array.from(r.name)[0]||'?').toUpperCase();
-    label.textContent=r.name;
-    session.textContent='#'+r.id;
-    name.append(avatar,label);
-    if(r.self){
-      item.setAttribute('aria-current','true');const you=document.createElement('span');you.className='you';you.textContent='You';name.append(you);
-    }
-    item.append(name,session);rows.append(item);
+  const here=new Set(model.rows.map(r=>r.id));
+  for(const id of kept.keys())if(!here.has(id))kept.delete(id);
+  const rows=found.map(row);
+  if(rows.length!==list.children.length||rows.some((item,i)=>item!==list.children[i])){
+    const active=document.activeElement, inside=list.contains(active)&&active!==list;
+    list.replaceChildren(...rows);
+    list.scrollTop=previous;
+    // Moving a row takes the focus from its button.
+    if(inside&&!list.hidden)(list.contains(active)?active:list).focus({preventScroll:true});
   }
-  list.replaceChildren(rows);
-  list.scrollTop=previous;
 }
 function accept(data){
   switch(data?.type){
     case 'sixm-roster-close':
-      pending=null;model=null;root.hidden=true;list.replaceChildren();window.SixMPad?.dismiss?.(false);return;
+      pending=null;model=null;root.hidden=true;list.replaceChildren();kept.clear();window.SixMPad?.dismiss?.(false);return;
     case 'sixm-roster-start':
       if(!Number.isSafeInteger(data.id)||data.id<=newest||!Number.isInteger(data.total)||data.total<1||data.total>MAX)return;
-      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,closeKey:data.closeKey,rows:[]};return;
+      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,voice:data.voice===true,closeKey:data.closeKey,rows:[]};return;
     case 'sixm-roster-part':
       if(!pending||data.id!==pending.id||data.first!==pending.rows.length+1||!Array.isArray(data.rows)||pending.rows.length+data.rows.length>pending.total)return;
       for(const r of data.rows){
         if(!r||!Number.isSafeInteger(r.id)||r.id<1||typeof r.name!=='string'||r.name.length>80)return;
-        pending.rows.push({id:r.id,name:r.name||'Player',self:r.self===true});
+        pending.rows.push({id:r.id,name:r.name||'Player',self:r.self===true,muted:r.muted===true});
       }
       return;
     case 'sixm-roster-commit':
@@ -68,11 +105,21 @@ window.addEventListener('keydown',e=>{
 });
 $('close').addEventListener('click',close);
 search.addEventListener('input',()=>{list.scrollTop=0;draw();});
+// A controller goes from one microphone to the next; without voice there are
+// none, and it scrolls.
+function step(by,active){
+  const mics=[...list.querySelectorAll('.mic:not([hidden])')], at=mics.indexOf(active);
+  if(!mics.length){list.focus();list.scrollBy(0,by*43);return;}
+  const top=list.getBoundingClientRect().top;
+  const next=at<0?mics.find(m=>m.getBoundingClientRect().top>=top)||mics[mics.length-1]:mics[Math.max(0,Math.min(at+by,mics.length-1))];
+  next.focus({preventScroll:true});
+  if(next===mics[0])list.scrollTop=0;else next.closest('li').scrollIntoView({block:'nearest'});
+}
 window.SixMPad?.bind(root,{
   back:close,
   preferred:()=>search,
   handle(action,active){
-    if(action==='up'||action==='down'){if(!list.hidden){list.focus();list.scrollBy(0,action==='up'?-43:43);}return true;}
+    if(action==='up'||action==='down'){if(!list.hidden)step(action==='up'?-1:1,active);return true;}
     if(action==='left'||action==='right'||action==='page_up'||action==='page_down'){if(!list.hidden){list.focus();list.scrollBy(0,(action==='left'||action==='page_up'?-1:1)*list.clientHeight*.9);}return true;}
     if(action==='secondary'){search.focus();window.SixMPad.openKeyboard(search);return true;}
     if(action==='accept'&&active===list){search.focus();window.SixMPad.openKeyboard(search);return true;}

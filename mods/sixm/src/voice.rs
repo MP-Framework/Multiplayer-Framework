@@ -98,6 +98,20 @@ static SEQ: AtomicU32 = AtomicU32::new(1);
 static AUDIO: Mutex<Option<Audio>> = Mutex::new(None);
 static MUTED: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 
+/// The players this one muted, in this session.
+pub fn mutes() -> Vec<u32> {
+    let mut ids: Vec<u32> = MUTED.lock().unwrap_or_else(|e| e.into_inner()).iter().flatten().copied().collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// Mutes player `id`, or hears them again, until this session ends.
+pub fn set_muted(id: u32, mute: bool) {
+    let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+    let muted = muted.get_or_insert_with(HashSet::new);
+    if mute { muted.insert(id); } else { muted.remove(&id); }
+}
+
 pub(crate) fn new_session() {
     *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // The next game's decoder and wideband negotiation also start clean.
@@ -700,9 +714,7 @@ pub fn command(m: &Mod, arg: Option<&str>, id: Option<&str>) -> Result<String, S
         }
         Some(op @ ("mute" | "unmute")) => {
             let id: u32 = id.and_then(|s| s.trim_start_matches('#').parse().ok()).ok_or("voice mute/unmute <player ID>")?;
-            let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
-            let muted = muted.get_or_insert_with(HashSet::new);
-            if op == "mute" { muted.insert(id); } else { muted.remove(&id); }
+            set_muted(id, op == "mute");
             Ok(format!("Player #{id} voice {}", if op == "mute" { "muted" } else { "unmuted" }))
         }
         None | Some("status") => {
@@ -794,9 +806,13 @@ mod tests {
 
     #[test]
     fn new_connection_does_not_mute_previous_sessions_number() {
-        *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashSet::from([7]));
+        set_muted(7, true);
+        set_muted(3, true);
+        assert_eq!(mutes(), [3, 7]);
+        set_muted(3, false);
+        assert_eq!(mutes(), [7]);
         new_session();
-        assert!(MUTED.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        assert!(mutes().is_empty());
     }
 
     #[test]

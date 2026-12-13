@@ -138,6 +138,10 @@ fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
 static VOICE_WIDEBAND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn wideband_voice() -> bool { VOICE_WIDEBAND.load(std::sync::atomic::Ordering::Acquire) }
 
+/// The resource with the player list.
+#[cfg(windows)]
+const ROSTER_RESOURCE: &str = "roster";
+
 static VOICE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn voice_running() -> bool {
@@ -823,6 +827,19 @@ impl Runtime {
             vm.function("voice", "settings", move |_, ()| {
                 crate::menu::open_rebinds(&settings, false);
                 Ok(())
+            })?;
+        }
+        // The player list's microphone buttons. Who this player muted is theirs
+        // to say: no other resource can read or change it.
+        #[cfg(windows)]
+        if name == ROSTER_RESOURCE {
+            vm.function("voice", "mutes", |_, ()| Ok(voice_running().then(crate::voice::mutes)))?;
+            let shared = self.shared.clone();
+            vm.function("voice", "mute", move |_, (id, mute): (u32, bool)| {
+                let here = shared.borrow().view.as_ref().is_some_and(|v| v.players.contains_key(&id));
+                if !here || !voice_running() { return Ok(false); }
+                crate::voice::set_muted(id, mute);
+                Ok(true)
             })?;
         }
         if name == crate::playerblips::RESOURCE {
