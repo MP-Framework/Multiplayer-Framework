@@ -553,6 +553,11 @@ unsafe fn waiting_value(comp: usize, hash: u32) -> Option<usize> {
 /// car at rest is updated about once a second only: our own write that still
 /// waits is given the newer value where it is.
 ///
+/// The title's own store (`title+5299CA0`, which [`VEH_CI_STORE`] and every
+/// steering native end in) overwrites a waiting entry in place too, with no
+/// lock of its own. Ours changes four aligned bytes of one, on the same thread
+/// and under the same lock, so it adds no case that a call of it has not.
+///
 /// # Safety
 /// Caller must hold the native lock, have verified [`available()`], and pass a
 /// validated Road/Bike `entity_id` and its component.
