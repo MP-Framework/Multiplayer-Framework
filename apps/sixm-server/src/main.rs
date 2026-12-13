@@ -1007,7 +1007,9 @@ fn serve(
         // come first, the router meanwhile, the list last.
         let on_list = reach.on_list();
         let router = tokio::task::spawn_blocking(move || reach.close());
-        if !(server.goodbye().await && resources.settle(std::time::Duration::from_secs(1))) {
+        let left = server.goodbye().await;
+        // Those who did leave in time are handled in any case.
+        if !(resources.settle(std::time::Duration::from_secs(1)) && left) {
             println!("{} the resources didn't hear of every player leaving in time", stamp());
         }
         if !store::flush(std::time::Duration::from_secs(2)) {
