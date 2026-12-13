@@ -83,6 +83,8 @@ pub struct Config {
     introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
+    stream_player_kib: Option<u32>,
+    stream_server_kib: Option<u32>,
     min_build: Option<u32>,
     old_builds: Option<OldBuilds>,
     time: Option<String>,
@@ -134,6 +136,8 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(bind);
     take!(max_players);
+    take!(stream_player_kib);
+    take!(stream_server_kib);
     take!(min_build);
     take!(old_builds);
     take!(time);

@@ -553,6 +553,8 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        streams: Option<bool>,
     },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },
@@ -615,7 +617,11 @@ pub enum ClientMsg {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
     /// Sign these bytes (hex) with your key: proves the key is yours.
-    Challenge { nonce: String },
+    Challenge {
+        nonce: String,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        catalogue: Option<String>,
+    },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {
         id: u32,
@@ -1340,7 +1346,7 @@ mod tests {
 
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX),
+            outfits: Some(true), street: Some(true), streams: Some(true), build: Some(u32::MAX),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);

@@ -28,6 +28,7 @@ pub mod portmap;
 pub mod socket;
 pub mod proto;
 pub mod server;
+pub mod streams;
 pub mod update;
 pub mod tls;
 

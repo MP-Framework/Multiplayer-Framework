@@ -436,7 +436,7 @@ fn a_fivem_folder_becomes_a_bundle_without_its_server_code() {
     assert!(b.files.contains_key("locale.json") && b.files.contains_key("ui/img/a.png"));
     assert!(!b.files.contains_key("server.lua"), "{:?}", b.files.keys());
     let notes = fx.notes.join("\n");
-    for n in ["@other/lib.lua", "client/*.lua", "stream/", "other: exports"] {
+    for n in ["@other/lib.lua", "client/*.lua", "other: exports"] {
         assert!(notes.contains(n), "{n} in {notes}");
     }
     let (page, assets) = sixm_script::nui::unpack(&b.files, &b.scripts).unwrap().unwrap();

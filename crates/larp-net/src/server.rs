@@ -402,6 +402,7 @@ struct Hub {
     character_names: Option<Claims>,
     /// The resources players run: their client bundles, by name.
     resources: BTreeMap<String, Bundle>,
+    streams: Arc<crate::streams::Store>,
     voice_policy: Option<VoicePolicy>,
     scripts: Option<Arc<dyn Scripts>>,
     objects: BTreeMap<u32, NetObject>,
@@ -961,6 +962,10 @@ impl Handle {
         }
     }
 
+    pub fn streams(&self) -> Arc<crate::streams::Store> {
+        hub(&self.hub).streams.clone()
+    }
+
     /// The resources players run.
     pub fn resources(&self) -> Vec<ResourceRef> {
         hub(&self.hub).resources.values().map(Bundle::reference).collect()
@@ -992,6 +997,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
+        streams: Arc::default(),
         voice_policy: None,
         scripts: None,
     }));
@@ -1483,7 +1489,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, streams }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1515,7 +1521,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut n).map_err(|_| Error::Key("no randomness".into()))?;
         n
     };
-    write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce) }).await?;
+    let store = hub(&shared).streams.clone();
+    let offer = store.offer(streams == Some(true));
+    let catalogue = offer.as_ref().map(|o| o.json.clone());
+    write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce), catalogue }).await?;
     let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
@@ -1523,6 +1532,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
         return Err(Error::Refused("bad signature".into()));
     }
+    let _serving = if let Some(offer) = offer.clone() {
+        Some(store.begin(&conn, &mut recv, offer, &key).await?)
+    } else { None };
     // The same key again, proven: the player came back (a game that crashed,
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
@@ -1531,6 +1543,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let admitted = (|| -> Result<_, String> {
         let mut h = hub(&shared);
+        // Serialize the snapshot comparison and ID allocation with stream publication.
+        // No network or disk waits while either lock is held.
+        let _catalogue = if streams==Some(true) {
+            Some(store.admission(&offer)?)
+        } else { None };
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
         if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {

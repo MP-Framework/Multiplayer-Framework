@@ -138,6 +138,10 @@ struct Args {
     /// The folder of resources (a folder each, with a resource.toml).
     #[arg(long, default_value = "resources")]
     resources: String,
+    #[arg(long, default_value_t = 512)]
+    stream_player_kib: u32,
+    #[arg(long, default_value_t = 4096)]
+    stream_server_kib: u32,
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
@@ -342,7 +346,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names)
+            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), (args.stream_player_kib, args.stream_server_kib), args.own_peds, character_names)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -603,6 +607,7 @@ fn serve(
     (who, public, open_port, introduce, config_path): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf),
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
+    rates: (u32, u32),
     own_peds: bool,
     character_names: Option<std::path::PathBuf>,
 ) {
@@ -630,6 +635,7 @@ fn serve(
         if server.addr.port() != bind.port() && bind.port() != 0 {
             println!("{} UDP port {} is in use on this PC: using {} instead", stamp(), bind.port(), server.addr.port());
         }
+        server.handle().streams().rates(rates);
         server.set_own_peds(own_peds);
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });

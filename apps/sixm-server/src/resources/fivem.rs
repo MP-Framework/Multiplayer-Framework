@@ -39,7 +39,7 @@ fn walk(dir: &Path, under: &str, depth: usize, out: &mut Vec<String>) -> Result<
     for e in all {
         let Ok(kind) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
-        if kind.is_symlink() || name.starts_with('.') || name == "node_modules" {
+        if (under.is_empty() && larp_net::streams::reserved(&name)) || kind.is_symlink() || name.starts_with('.') || name == "node_modules" {
             continue;
         }
         let path = if under.is_empty() { name } else { format!("{under}/{name}") };
@@ -118,7 +118,7 @@ pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
         return Err(format!("ui_page: no file {p}"));
     }
     // The server's own scripts stay on the server whatever a pattern says.
-    named.retain(|f| !client.contains(f) && !server.contains(f) && f != FILE && f != OLD_FILE && Some(f) != page.as_ref());
+    named.retain(|f| !larp_net::streams::reserved(f) && !client.contains(f) && !server.contains(f) && f != FILE && f != OLD_FILE && Some(f) != page.as_ref());
     let (mut assets, mut texts, mut unused) = (Vec::new(), Vec::new(), BTreeSet::new());
     for f in named {
         if page.is_some() && nui::valid_path(&f) {
@@ -129,9 +129,6 @@ pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
             unused.insert(f.rsplit_once('.').map_or(f.clone(), |(_, e)| format!(".{e}")));
         }
     }
-    if files.iter().any(|f| f.starts_with("stream/")) {
-        unused.insert("stream/".into());
-    }
     if !unused.is_empty() {
         x.notes.push(format!("files sixm can't use (models, maps, sounds of GTA V): {}", unused.into_iter().collect::<Vec<_>>().join(" ")));
     }
@@ -141,6 +138,8 @@ pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
         }
     }
     let manifest = Manifest {
+        stream: true,
+        stream_required: false,
         description: said.one("description").unwrap_or_default().to_owned(),
         version: said.one("version").unwrap_or_default().to_owned(),
         server_scripts: server,

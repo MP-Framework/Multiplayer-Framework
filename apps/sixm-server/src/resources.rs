@@ -58,6 +58,10 @@ mod fivem;
 #[serde(deny_unknown_fields)]
 struct Manifest {
     #[serde(default)]
+    stream: bool,
+    #[serde(default)]
+    stream_required: bool,
+    #[serde(default)]
     description: String,
     #[serde(default)]
     version: String,
@@ -238,6 +242,10 @@ fn ui_asset(resource: &Path, path: &str, remaining: usize) -> Result<Vec<u8>, St
 fn client_bundle(name: &str, dir: &Path, manifest: &Manifest, fx: Option<&fivem::Fx>) -> Result<Bundle, String> {
     use sixm_script::nui;
     let mut files = BTreeMap::new();
+    if manifest.files.iter().chain(&manifest.client_scripts).chain(&manifest.ui_page)
+        .any(|p| larp_net::streams::reserved(p)) {
+        return Err("stream/ is reserved for binary data".into());
+    }
     if manifest
         .files
         .iter()
@@ -508,6 +516,7 @@ impl Host {
             }
             "restart" if !rest.is_empty() => self.start(rest),
             "stop" if !rest.is_empty() => self.stop(rest),
+            "downloads" => self.handle.streams().status(),
             "refresh" => {
                 let found = self.found();
                 format!("{} resources: {}", found.len(), found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))
@@ -522,6 +531,7 @@ impl Host {
     fn stop(&mut self, name: &str) -> String {
         match self.running.remove(name) {
             Some(r) => {
+                self.handle.streams().remove(name);
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
                 r.vm.fire("resource_stopping", &[]);
                 if r.has_client {
@@ -549,6 +559,9 @@ impl Host {
                 }
             };
             let voice = manifest.voice_policy(name)?;
+            let store = self.handle.streams();
+            let files = store.scan(name, &dir, manifest.stream, manifest.stream_required)?;
+            let publication = store.preflight(name, files)?;
             // The client's files, checked before anything runs.
             let bundle = client_bundle(name, &dir, &manifest, fx.as_ref())?;
             let log = self.log.clone();
@@ -583,6 +596,7 @@ impl Host {
                 }
             }
             let has_client = manifest.ui_page.is_some() || !manifest.client_scripts.is_empty();
+            store.publish(publication)?;
             if name == VOICE_RESOURCE { self.handle.set_voice_policy(voice); }
             if has_client {
                 self.handle.start_resource(bundle);
