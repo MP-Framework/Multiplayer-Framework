@@ -236,38 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_needs_fluxer_names_players_by_their_fluxer_account() {
-        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let issuer = Identity::generate().unwrap();
-        let options = server::ServerOptions {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            fluxer: Some(server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
-            ..Default::default()
-        };
-        let server = rt.block_on(server::start(options, |_| {})).unwrap();
-        let addr = server.addr.to_string();
-        // Each joins with a pass for its own key, under a name of its own.
-        let join = |typed: &str, shown: Option<&str>, username: &str| {
-            let player = Identity::generate().unwrap();
-            let account = fluxer::Account { id: "42".into(), username: username.into(), global_name: shown.map(Into::into), avatar: None };
-            fluxer::offer(Some(fluxer::Pass::issue(&issuer, account, &player.public_hex(), fluxer::now())));
-            let c = Client::connect_listed(&addr, typed, player, Some(&server.fingerprint), None, true).unwrap();
-            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{typed:?} got in");
-            c
-        };
-        let named = |v: &View, name: &str| v.players.values().any(|p| p.name == name);
-        // The display name, not the name the game typed.
-        let sam = join("Custom Name", Some("Sam the Great"), "sam");
-        // No display name: the username. No name typed at all is fine here.
-        let riley = join("", None, "riley");
-        assert!(named(&wait_for(&riley, |v| named(v, "Sam the Great")), "Sam the Great"));
-        let seen = wait_for(&sam, |v| named(v, "riley"));
-        assert!(named(&seen, "riley") && !named(&seen, "Custom Name"));
-        fluxer::offer(None);
-    }
-
-    #[test]
     fn character_names_are_required_unique_and_persistent_when_enabled() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let dir = std::env::temp_dir().join(format!(

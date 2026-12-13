@@ -196,12 +196,6 @@ pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, 
     connect_listed(m, addr, pin, false)
 }
 
-/// Whether the server joined (or being joined) has the player's Fluxer
-/// account: one that requires Fluxer, joined from F8.
-pub fn sharing_fluxer() -> bool {
-    net().share_fluxer
-}
-
 pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool) -> Result<String, String> {
     if disconnect() {
         // The old receiver is gone; it can no longer deliver its disconnect event.

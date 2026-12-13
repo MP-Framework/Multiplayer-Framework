@@ -1686,24 +1686,6 @@ fn signed_in(options: Option<&FluxerOptions>, key: &str, pass: Option<crate::flu
         .map_err(|_| crate::fluxer::REQUIRED.to_owned())
 }
 
-/// Why a player signed in with Fluxer can't join a server that requires it
-/// under their Fluxer name.
-pub const FLUXER_NAME_REFUSED: &str =
-    "Your Fluxer name is not allowed on this server: change your display name on Fluxer, then sign in again.";
-
-/// The name a player plays under on a server that requires Fluxer: the
-/// account's display name, or its username where that one is empty or not
-/// allowed. The name the game sent is not used there.
-fn fluxer_name(account: &crate::fluxer::Account, blocked: impl Fn(&str) -> bool) -> Result<String, String> {
-    [account.global_name.as_deref(), Some(account.username.as_str())]
-        .into_iter()
-        .flatten()
-        .map(|n| n.trim().chars().filter(|c| !c.is_control()).take(32).collect::<String>())
-        .map(|n| n.trim_end().to_owned())
-        .find(|n| !n.is_empty() && !crate::names::offensive(n) && !blocked(n))
-        .ok_or_else(|| FLUXER_NAME_REFUSED.to_owned())
-}
-
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
@@ -1716,17 +1698,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let supplied_name = name;
     let name: String = supplied_name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
     let gated = hub(&shared).character_names.is_some();
-    // Where Fluxer is required, the Fluxer name replaces this one once the
-    // pass is checked: this one is not checked at all.
-    let fluxer_names = hub(&shared).fluxer.as_ref().is_some_and(|o| o.required);
     let mut warning = builds.notice(build);
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
     } else if version > VERSION {
         Some(format!("this server runs an older sixm (protocol {VERSION}, yours {version}): it needs updating"))
-    } else if name.is_empty() && !gated && !fluxer_names {
+    } else if name.is_empty() && !gated {
         Some("no name".into())
-    } else if !fluxer_names && crate::names::offensive(&name) {
+    } else if crate::names::offensive(&name) {
         Some(crate::names::REFUSED.into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
@@ -1774,10 +1753,6 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let admitted = (|| -> Result<_, String> {
         let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
-        let name = match &account {
-            Some(account) => fluxer_name(account, |n| h.rules.blocks(n))?,
-            None => name,
-        };
         // After proof, before invitation refusal history or a name claim.
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let Hub { bans, whitelist, .. } = &mut *h;
@@ -1800,10 +1775,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             objects: Vec::new(), resources, street_session, vehicle_looks: Some(true),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
-        // A Fluxer name is the account's, not a character name to claim.
-        let name = match (&account, &mut h.character_names) {
-            (None, Some(claims)) => claims.claim(&key, &supplied_name)?,
-            _ => name,
+        let name = match &mut h.character_names {
+            Some(claims) => claims.claim(&key, &supplied_name)?,
+            None => name,
         };
         let id = match h.ids.get(&key) {
             Some(id) => *id,
@@ -2425,34 +2399,6 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     assert!(objects.iter().eq(all.iter().rev()));
     assert_eq!(rx.try_recv().unwrap(), ServerMsg::Removed { object: 1 });
     assert!(rx.try_recv().is_err());
-}
-
-#[cfg(test)]
-mod fluxer_name_tests {
-    use super::*;
-
-    #[test]
-    fn the_display_name_is_used_then_the_username() {
-        let account = |shown: Option<&str>, username: &str| crate::fluxer::Account {
-            id: "42".into(),
-            username: username.into(),
-            global_name: shown.map(Into::into),
-            avatar: None,
-        };
-        let open = |_: &str| false;
-        assert_eq!(fluxer_name(&account(Some("Sam the Great"), "sam"), open).as_deref(), Ok("Sam the Great"));
-        assert_eq!(fluxer_name(&account(None, "sam"), open).as_deref(), Ok("sam"));
-        assert_eq!(fluxer_name(&account(Some("  "), "sam"), open).as_deref(), Ok("sam"));
-        // Control characters go, and a long name is cut as typed names are.
-        assert_eq!(fluxer_name(&account(Some(" Sam\u{7}  "), "sam"), open).as_deref(), Ok("Sam"));
-        assert_eq!(fluxer_name(&account(Some(&"x".repeat(40)), "sam"), open).unwrap().len(), 32);
-        // A display name the host blocks: the username.
-        let blocks_great = |n: &str| n.contains("Great");
-        assert_eq!(fluxer_name(&account(Some("Sam the Great"), "sam"), blocks_great).as_deref(), Ok("sam"));
-        // Neither allowed: refused, saying what to do.
-        let blocks_all = |_: &str| true;
-        assert_eq!(fluxer_name(&account(Some("Sam"), "sam"), blocks_all), Err(FLUXER_NAME_REFUSED.to_owned()));
-    }
 }
 
 #[cfg(test)]

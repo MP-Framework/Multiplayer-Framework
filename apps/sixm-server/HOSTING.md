@@ -125,10 +125,7 @@ it checks the pass's signature against the list's key, built into sixm.
 - `[fluxer] required = true` (or `--fluxer-required`): only players with a
   pass get in. Others are refused with a reason that starts
   `Fluxer sign-in required:`, and their game offers to sign in. Listed with a
-  `fluxer-required` tag. Players there play under their Fluxer name: the
-  account's display name, or its username when that one is empty or blocked
-  (by `names.txt` or SixM's own filter). The name a player chose in the game
-  isn't used, and character names (`first_join`) aren't claimed.
+  `fluxer-required` tag.
 - `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
   signed by another key (64 hex digits), for a list of your own that signs
   passes. The SixM list's are always taken.

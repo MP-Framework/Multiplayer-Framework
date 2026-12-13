@@ -64,7 +64,7 @@ sixm. A `secret` key in this table stops startup. See
 
 | Key | Type | Default | Allowed values and effect | Example value |
 | --- | --- | --- | --- | --- |
-| `fluxer.required` | boolean | false | true/false: let in only players signed in with Fluxer. Others are refused with a reason that starts `Fluxer sign-in required:`, and the listing gets a `fluxer-required` tag. Players play under their Fluxer display name, or their username when that one is empty or blocked, not the name chosen in the game. Same as `--fluxer-required`. | `true` |
+| `fluxer.required` | boolean | false | true/false: let in only players signed in with Fluxer. Others are refused with a reason that starts `Fluxer sign-in required:`, and the listing gets a `fluxer-required` tag. Same as `--fluxer-required`. | `true` |
 | `fluxer.trust` | string array | `[]` | Public keys of other signers (64 hex digits each) whose passes are taken too. The server list's passes are always taken. Same as `--fluxer-trust`. | `["<64 hex digits>"]` |
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)

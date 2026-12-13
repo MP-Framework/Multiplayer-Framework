@@ -43,25 +43,6 @@ fn named_join(server: &Listed) -> bool {
     server.listing.tags.iter().any(|tag| tag == SETUP_TAG)
 }
 
-fn fluxer_required(server: &Listed) -> bool {
-    server.listing.tags.iter().any(|t| t == "fluxer-required")
-}
-
-/// A join the player asked for in F8: its Join buttons, History, Favourites,
-/// a double click or Enter, or a mode switch started there. A server that
-/// requires Fluxer gets the account, signing in first when signed out: F8
-/// says such a server sees the Fluxer name and ID. Joins F8 did not start
-/// (the console, rejoining the last server) still never send it.
-fn join_asked(m: &Mod, server: &Listed, signed_in: bool) {
-    if !fluxer_required(server) {
-        choose(m, server);
-    } else if signed_in {
-        choose_listed(m, server, true);
-    } else {
-        crate::fluxer::sign_in(m, Some((server.key.clone(), server.listing.fingerprint.clone())));
-    }
-}
-
 pub(crate) fn unset_name(name: &str) -> bool {
     let name = name.trim();
     name.is_empty()
@@ -554,18 +535,6 @@ fn submit_name(m: &Mod, input: &str) {
         }
     });
 }
-/// Saves `name` as the player's name from outside the name box (F8's "Use
-/// as name"), and says so.
-fn use_name(m: &Mod, name: &str) {
-    let note = match net::set_name(m, name) {
-        Ok(_) => (format!("Your name is now {name}, from your next join."), Tone::Good),
-        Err(e) => {
-            m.log(&format!("menu: could not save character name: {e}"));
-            ("Could not save that name on this PC.".to_owned(), Tone::RED)
-        }
-    };
-    with(|s| s.note = Some(note));
-}
 fn back(m: &Mod) {
     let close = with(|s| s.setup.take().is_none_or(|p| p.server.is_none()));
     if close {
@@ -752,19 +721,11 @@ pub fn tick(m: &Mod) {
     // Process a join while the console is open too; it may have started there.
     let refused = with(State::take_refusal);
     if let Some((server, reason)) = refused {
-        let shared = net::sharing_fluxer();
         net::disconnect_and_clear(m);
         if let Some(hint) = name_refusal(&reason) {
             set_setup(m, Some(&server), Some(hint));
-        } else if reason.starts_with("Fluxer sign-in required") && !shared && crate::fluxer::view().account.is_some() {
-            // Signed in, but joined some way that does not send the account
-            // (an address typed in, the console).
-            with(|s| s.note = Some(("This server requires Fluxer: join it from the F8 server list.".into(), Tone::Warn)));
         } else if reason.starts_with("Fluxer sign-in required") {
             with(|s| s.note = Some(("This server needs a Fluxer sign-in: sign in with Fluxer, then join again.".into(), Tone::Warn)));
-        } else if reason.starts_with("Your Fluxer name") {
-            // Says what to change on Fluxer: shown whole.
-            with(|s| s.note = Some((reason.clone(), Tone::Warn)));
         } else {
             with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
         }
@@ -960,8 +921,7 @@ fn choose_listed(m: &Mod, server: &Listed, share: bool) {
             s.note = Some((format!("M (pad Y): {to} from your last save"), Tone::Warn));
         });
     }
-    // Where the Fluxer name is used, the name typed here is not.
-    if named_join(server) && !share && !valid_name(&net::name(m)) {
+    if named_join(server) && !valid_name(&net::name(m)) {
         set_setup(m, Some(server), None);
     } else {
         begin_listed(m, server, share);
@@ -1249,7 +1209,7 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Join(key) => {
                 if let Some(server) = listed(&key) {
                     with(|s| s.chosen = Some(key.clone()));
-                    join_asked(m, server, fluxer.account.is_some());
+                    choose(m, server);
                 }
             }
             Action::Switch(key) => {
@@ -1270,27 +1230,18 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::FluxerSignIn => crate::fluxer::sign_in(m, None),
             Action::FluxerJoin(key) => {
                 if let Some(server) = listed(&key) {
-                    join_asked(m, server, fluxer.account.is_some());
+                    if fluxer.account.is_some() {
+                        choose_listed(m, server, true);
+                    } else {
+                        crate::fluxer::sign_in(m, Some((key, server.listing.fingerprint.clone())));
+                    }
                 }
             }
             Action::FluxerCancel => crate::fluxer::cancel(),
-            Action::FluxerSignOut => {
-                // A server that requires Fluxer took this player for their
-                // account: signed out, they leave it.
-                if net::sharing_fluxer() && net::disconnect_and_clear(m) {
-                    with(|s| s.note = Some(("Signed out of Fluxer, so you left the server: it requires Fluxer.".into(), Tone::Warn)));
-                }
-                crate::fluxer::sign_out(m);
-            }
+            Action::FluxerSignOut => crate::fluxer::sign_out(m),
             Action::FluxerName => {
                 if let Some(username) = fluxer.username.as_deref().filter(|u| valid_name(u)) {
-                    if with(|s| s.setup.is_some()) {
-                        // The name box is open, and a join may wait on it:
-                        // as if typed there.
-                        submit_name(m, username);
-                    } else {
-                        use_name(m, username);
-                    }
+                    submit_name(m, username);
                 }
             }
         }
@@ -1302,7 +1253,7 @@ fn begin_join(m: &Mod, server: &Listed) {
 }
 
 fn begin_listed(m: &Mod, server: &Listed, share: bool) {
-    let required = fluxer_required(server);
+    let required = server.listing.tags.iter().any(|t| t == "fluxer-required");
     // History, shortcuts and automatic joins cannot grant permission.
     if required && !share {
         return with(|s| {
@@ -1497,7 +1448,7 @@ fn switch(m: &Mod, server: &Listed) {
 pub fn resume(m: &Mod, server: &Listed) {
     set_open(m, true);
     with(|s| s.chosen = Some(server.key.clone()));
-    join_asked(m, server, crate::fluxer::view().account.is_some());
+    choose(m, server);
 }
 
 fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {

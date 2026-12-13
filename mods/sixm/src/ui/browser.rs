@@ -806,14 +806,6 @@ impl State {
         let fluxer_required = l.tags.iter().any(|t| t == "fluxer-required");
         if fluxer_required {
             ui.colored_label(PINK, "Fluxer required: this server sees your Fluxer name and ID.");
-            // The server names its players after their Fluxer account.
-            ui.label(
-                RichText::new(match view.fluxer.account {
-                    Some(account) => format!("You play here as {account}, your Fluxer name."),
-                    None => "You play here under your Fluxer name.".to_owned(),
-                })
-                .color(DIM),
-            );
         }
         // Signing in first, then joining, where the server needs it and the
         // player has nothing to show it.
