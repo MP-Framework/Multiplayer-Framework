@@ -29,7 +29,7 @@ use crate::identity::{self, Identity};
 pub const CLIENT_ID: &str = "1581318667008737280";
 /// The public half of the server list's pass key: every server takes passes
 /// it signed.
-pub const ISSUER: &str = "568550d2db8bd69bf31afe63264579588bec24177cba30586b14ffd8a302344d";
+pub const ISSUER: &str = "98e4cfd583c96b5de152ed33a48c44050c50c15b7bdaeab7d1fc16def7917012";
 /// Fluxer's public API (`endpoints.api_public` in
 /// `https://fluxer.com/.well-known/fluxer`).
 pub const API: &str = "https://fluxer.com/api";
