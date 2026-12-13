@@ -1297,7 +1297,7 @@ pub fn swing(m: &Mod, player: u32, target: Option<Guid>) -> Result<(), String> {
     }
     // TASK_MELEE requires a real target. Never redirect an untargeted hit at a bystander.
     let target = target.ok_or("no target")?;
-    let ready = world::can_take_task(m, ped) && world::exists(m, target);
+    let ready = game::in_any_vehicle(m, ped) == Some(false) && world::can_take_task(m, ped) && world::exists(m, target);
     if ready && world::melee(m, ped, target).is_some() {
         if let Some(p) = puppets().by_player.get_mut(&player) {
             swung(p);
@@ -2397,7 +2397,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
 /// A player replica measures local hit deltas with a health reserve: its NPC
 /// injury threshold must not decide that a living player is dead. NPC replicas
 /// retain their original health behavior; only player replicas use the reserve.
-fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool {
+fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot: bool) -> bool {
     let owner_hp = i32::from(s.health).max(1);
     let want = replica_health(owner_hp, npc);
     if s.flags & flags::DEAD != 0 {
@@ -2457,18 +2457,23 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     // again. Gently (`CLEAR_PED_TASKS`, at most every FIGHT_CLEAR_EVERY):
     // clearing a ped's tasks at once mid-melee with the player crashed the
     // game in the player's melee update (title+0x8119FD, 2026-12-07).
-    throw_queued(m, p, ped);
+    if on_foot {
+        throw_queued(m, p, ped);
+    } else if p.swing_queued.take().is_some() {
+        p.swing_dropped += 1;
+    }
     let swinging = p.swing_queued.is_some() || p.swung_at.is_some_and(|at| at.elapsed() < SWING_HOLD);
     // Near our player it reacts to events, so a hit plays the game's own
     // reaction on it; farther, it ignores them.
-    let near = game::player_ped(m).and_then(|me| game::coords(m, me)).zip(game::coords(m, ped)).is_some_and(|(a, b)| a.distance(b) < REACT_RANGE);
+    // A nearby occupant must not react independently to a local threat.
+    let near = on_foot && game::player_ped(m).and_then(|me| game::coords(m, me)).zip(game::coords(m, ped)).is_some_and(|(a, b)| a.distance(b) < REACT_RANGE);
     if near != p.events_open {
         world::block_events(m, ped, !near);
         p.events_open = near;
     }
     // A hit's reaction is the game's melee playing on it: left alone.
     let reacting = p.struck_at.is_some_and(|at| at.elapsed() < IMPACT_HOLD);
-    if !swinging && !reacting && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
+    if on_foot && !swinging && !reacting && p.fight_cleared_at.is_none_or(|at| at.elapsed() >= FIGHT_CLEAR_EVERY) && world::in_combat(m, ped) {
         world::end_tasks(m, ped);
         p.fight_cleared_at = Some(Instant::now());
         p.walk.reset(m, Some(ped));
@@ -3016,6 +3021,16 @@ mod npc_discovery_tests {
     }
 }
 
+// Vehicle payload is not an aim point. A foot sample may also arrive
+// before the local body has finished leaving its seat.
+fn foot_sample(s: &PlayerState) -> bool {
+    s.vehicle == 0 && s.seat_parent == 0 && s.flags & (flags::IN_VEHICLE | flags::DRIVER) == 0
+}
+
+fn foot_tasks_allowed(s: &PlayerState, seated: Option<bool>) -> bool {
+    foot_sample(s) && seated == Some(false)
+}
+
 fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], player: u32, entity: EntityRef, pending_host: bool, authority_parked: bool, fresh_owner: bool, motion: Option<Instant>) {
     let target = v3(s.pos);
     let in_vehicle = s.flags & flags::IN_VEHICLE != 0 && s.vehicle != 0;
@@ -3106,20 +3121,24 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
     // Its player's health is theirs to keep (their game applies the hits):
     // here the puppet only carries the buffer.
     p.health = s.health;
-    if !fight(m, p, ped, s, matches!(entity, EntityRef::Object(_))) {
+    let seated = if foot_sample(s) { game::in_any_vehicle(m, ped) } else { None };
+    let on_foot = foot_tasks_allowed(s, seated);
+    if !on_foot {
+        // Forget the old task without clearing the new seat task.
+        p.aiming = None;
+    }
+    if !fight(m, p, ped, s, matches!(entity, EntityRef::Object(_)), on_foot) {
         if let EntityRef::Player(id) = entity { crate::ride::release_driver(m, id); }
         p.air.reset_active(s.time);
         // A locally lethal hit must be sent from this guid now, not a later replacement.
         if p.hurt > 0 { struck(m, p, ped, entity); }
         return;
     }
-    if s.weapon != p.weapon && p.armed_at.is_none_or(|at| at.elapsed() >= ARM_EVERY) {
-        p.armed_at = Some(Instant::now());
-        if world::set_weapon(m, ped, s.weapon) {
-            p.weapon = s.weapon;
-        }
-    }
     struck(m, p, ped, entity);
+    if !in_vehicle && !foot_sample(s) {
+        p.doing = "waiting for consistent seat state";
+        return;
+    }
     // A player in a vehicle is liked, so that others get in beside them; on
     // foot they can be fought.
     if !matches!(entity, EntityRef::Object(_)) && p.liked != in_vehicle {
@@ -3350,7 +3369,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         return;
     }
     if let EntityRef::Player(id) = entity { crate::ride::sync_driver(m, id, ped, None); }
-    if p.vehicle.guid().is_none() && game::in_any_vehicle(m, ped).unwrap_or(false) {
+    if p.vehicle.guid().is_none() && seated == Some(true) {
         // Was riding, now on foot: out where the player is.
         world::set_coords(m, ped, target);
     }
@@ -3361,6 +3380,17 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         retire_car(m, veh);
         p.vehicle = Slot::None;
         p.walk.reset(m, Some(ped));
+    }
+    // A move request isn't proof of exit. Wait for next tick's readback.
+    if !on_foot {
+        p.doing = "waiting for confirmed exit";
+        return;
+    }
+    if s.weapon != p.weapon && p.armed_at.is_none_or(|at| at.elapsed() >= ARM_EVERY) {
+        p.armed_at = Some(Instant::now());
+        if world::set_weapon(m, ped, s.weapon) {
+            p.weapon = s.weapon;
+        }
     }
     if s.flags & flags::SHOOTING != 0 && s.aim != [0.0; 3] && p.shot_at.is_none_or(|at| at.elapsed() >= SHOT_EVERY) {
         p.shot_at = Some(Instant::now());
@@ -4913,6 +4943,31 @@ fn struck(m: &Mod, p: &mut Puppet, ped: Guid, target: EntityRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foot_tasks_require_consistent_sample_and_confirmed_exit() {
+        let mut s = PlayerState {
+            flags: flags::AIMING | flags::SHOOTING, aim: [2.0, 3.0, 4.0], ..Default::default()
+        };
+        assert!(foot_tasks_allowed(&s, Some(false)));
+        assert!(!foot_tasks_allowed(&s, Some(true)));
+        assert!(!foot_tasks_allowed(&s, None));
+        s.seat_parent = 7;
+        assert!(!foot_tasks_allowed(&s, Some(false)));
+        s.seat_parent = 0;
+        s.vehicle = 9;
+        assert!(!foot_tasks_allowed(&s, Some(false)));
+        for seat in [-1, 0, 1, 2] {
+            s.seat = seat;
+            s.flags |= flags::IN_VEHICLE;
+            assert!(!foot_tasks_allowed(&s, Some(false)));
+            assert!(!foot_tasks_allowed(&s, Some(true)));
+        }
+        s.vehicle = 0;
+        assert!(!foot_tasks_allowed(&s, Some(false)));
+        s.flags = flags::DRIVER;
+        assert!(!foot_tasks_allowed(&s, Some(false)));
+    }
 
     #[test]
     fn replica_combat_reserve_and_knockdown_recovery() {
