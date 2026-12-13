@@ -509,10 +509,7 @@ fn submit_name(m: &Mod, input: &str) {
         } else {
             with(|s| {
                 s.setup = None;
-                s.note = Some((
-                    "Name saved. Pick Free Roam or Story Mode.".into(),
-                    Tone::Good,
-                ));
+                s.note = Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
             });
         }
         return;
@@ -893,13 +890,14 @@ fn choose(m: &Mod, server: &Listed) {
     if let Some(wants) = wants
         && story::must_switch(m, wants)
     {
-        let to = if wants { "story mode" } else { "free roam" };
+        let to = if wants {
+            "switch to story mode"
+        } else {
+            "go online"
+        };
         return with(|s| {
             s.confirm = Some(server.key.clone());
-            s.note = Some((
-                format!("M (pad Y): switch to {to} from your last save"),
-                Tone::Warn,
-            ));
+            s.note = Some((format!("M (pad Y): {to} from your last save"), Tone::Warn));
         });
     }
     if named_join(server) && !valid_name(&net::name(m)) {
@@ -1205,10 +1203,8 @@ fn setup_tick(m: &Mod) {
                 } else {
                     with(|s| {
                         s.setup = None;
-                        s.note = Some((
-                            "Name saved. Pick Free Roam or Story Mode.".into(),
-                            Tone::Good,
-                        ));
+                        s.note =
+                            Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
                     });
                 }
                 return;
@@ -1261,7 +1257,7 @@ fn setup_tick(m: &Mod) {
     if let Some(entry) = &entry {
         p.text(cut(entry, 50), Tone::Value);
     } else {
-        p.text("Free Roam or Story Mode. Start with a name.", Tone::Text);
+        p.text("Online or Story Mode. Start with a name.", Tone::Text);
     }
     p.rule();
     p.row(Band::Plain, [(1, "01   CHARACTER NAME".into(), PINK)]);
@@ -1377,7 +1373,7 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         );
         let (badge, colour) = match wants {
             Some(true) => ("STORY MODE", STORY),
-            Some(false) => ("FREE ROAM", Tone::Value),
+            Some(false) => ("ONLINE", Tone::Value),
             None => ("ANY MODE", Tone::Dim),
         };
         let players = format!("{} / {} players", l.players.len(), l.max_players);
@@ -1462,12 +1458,12 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         [(
             1,
             format!(
-                "{} opens this again    You are in {}",
+                "{} opens this again    You are {}",
                 keys::name(m, keys::Action::Menu),
                 if story::active(m) {
-                    "story mode"
+                    "in story mode"
                 } else {
-                    "free roam"
+                    "online"
                 }
             ),
             Tone::Dim,

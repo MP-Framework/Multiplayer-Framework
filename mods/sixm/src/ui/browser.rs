@@ -335,7 +335,7 @@ fn server_row(
     let (story, name) = list::mode(&server.listing.name);
     if let Some(story) = story {
         let tag = painter.layout_no_wrap(
-            (if story { "story" } else { "free roam" }).to_owned(),
+            (if story { "story" } else { "online" }).to_owned(),
             small,
             DIM,
         );
@@ -685,12 +685,12 @@ impl State {
                 .selected_text(match self.filter.mode {
                     Mode::Any => "Any mode",
                     Mode::Story => "Story",
-                    Mode::Free => "Free roam",
+                    Mode::Free => "Online",
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.filter.mode, Mode::Any, "Any mode");
                     ui.selectable_value(&mut self.filter.mode, Mode::Story, "Story");
-                    ui.selectable_value(&mut self.filter.mode, Mode::Free, "Free roam");
+                    ui.selectable_value(&mut self.filter.mode, Mode::Free, "Online");
                 });
             ui.checkbox(&mut self.filter.hide_empty, "Hide empty");
             ui.checkbox(&mut self.filter.hide_full, "Hide full");
@@ -815,7 +815,7 @@ impl State {
         ui.label(RichText::new(name).heading());
         ui.horizontal_wrapped(|ui| {
             if let Some(story) = story {
-                ui.label(RichText::new(if story { "Story mode" } else { "Free roam" }).color(PINK));
+                ui.label(RichText::new(if story { "Story mode" } else { "Online" }).color(PINK));
             }
             for tag in l.tags.iter().take(8) {
                 ui.label(RichText::new(tag).small().color(DIM));

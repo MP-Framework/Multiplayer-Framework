@@ -228,7 +228,7 @@ pub fn choose(m: &Mod, story: bool) -> Result<(), String> {
     std::fs::create_dir_all(&folder).map_err(said)?;
     let (wanted, active) = (folder.join("story.txt"), folder.join("active.txt"));
     if story {
-        std::fs::write(&wanted, "story mode is on; delete this file for free roam\n").map_err(said)?;
+        std::fs::write(&wanted, "story mode is on; delete this file to play online\n").map_err(said)?;
     } else if wanted.exists() {
         std::fs::remove_file(&wanted).map_err(said)?;
     }
@@ -275,7 +275,7 @@ pub fn take_over(m: &Mod, story: bool) -> Result<(), String> {
 pub fn command(m: &Mod, arg: Option<&str>) -> Result<String, String> {
     match arg {
         Some(to @ ("on" | "off")) if must_switch(m, to == "on") => crate::modeswitch::begin(m, to == "on", None),
-        Some("on" | "off") | None => Ok(format!("this game is in {} (story on|off switches; your last save loads)", match mode(m) { STORY => "story mode", UNKNOWN => "a mode that isn't known", _ => "free roam" }) + &if OWN.load(Ordering::Relaxed) == FREE { format!("; sixm keeps it: {}", roam::said()) } else { String::new() }),
+        Some("on" | "off") | None => Ok(format!("this game is {} (story on|off switches; your last save loads)", match mode(m) { STORY => "in story mode", UNKNOWN => "in a mode that isn't known", _ => "online" }) + &if OWN.load(Ordering::Relaxed) == FREE { format!("; sixm keeps it: {}", roam::said()) } else { String::new() }),
         Some(_) => Err("story [on|off]".into()),
     }
 }
