@@ -1006,6 +1006,8 @@ fn settings_tick(m: &Mod) {
             now: crate::voice::preferences(),
             defaults: crate::voice::Preferences::default(),
             running: crate::resources::voice_running(),
+            microphone: crate::microphones::chosen(),
+            microphones: crate::microphones::connected(),
         },
         general: General {
             name: if unset_name(&name) { "" } else { &name },
@@ -1027,6 +1029,8 @@ fn settings_tick(m: &Mod) {
             Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
                 if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
             }),
+            Action::Microphone(chosen) => crate::microphones::choose(m, chosen)
+                .map(|()| "Microphone saved: it's used the next time you talk.".to_owned()),
             // What is said is what was saved, read back.
             Action::Autojoin(on) => net::keep_autojoin(m, on).map(|_| {
                 if net::autojoin_on(m) {

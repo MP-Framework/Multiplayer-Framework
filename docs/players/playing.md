@@ -32,6 +32,9 @@ to speak. Release to stop. Voice and noise suppression default to on.
 8 m for `/voicerange whisper`, 30 m for `/voicerange normal` and 60 m
 for `/voicerange shout`. Even a whisper is audible to others in range.
 
+To talk through another microphone than Windows' default, choose it under
+Settings, Voice chat, **Input device**. It's kept for every server.
+
 Use the roster's mute control or type `voice mute 12` in F9. Undo with
 `voice unmute 12`. Mutes are for this session. `voice off` in F9 saves
 a preference to stop voice altogether; `voice on` restores it.
