@@ -72,6 +72,11 @@ mod tests {
         }
     }
 
+    /// Its number, once the server has given it one.
+    fn id_of(c: &Client) -> u32 {
+        wait_for(c, |v| v.id.is_some()).id.unwrap()
+    }
+
     #[test]
     fn old_build_gets_one_private_notice_or_a_refusal_before_welcome() {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -295,15 +300,15 @@ mod tests {
         assert!(near.take_voice().is_empty(), "relay defaults off");
         assert!(server::VoicePolicy::new(30.0, 8.0, 60.0).is_none());
         handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
-        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 0), Some(8.0));
+        assert_eq!(handle.set_voice_mode(id_of(&a), 0), Some(8.0));
         a.send_voice(901, vec![1, 2, 3]);
         std::thread::sleep(Duration::from_millis(200));
         assert!(near.take_voice().is_empty(), "10 m peer outside whisper range");
-        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 1), Some(30.0));
+        assert_eq!(handle.set_voice_mode(id_of(&a), 1), Some(30.0));
         a.send_voice(1, vec![1, 2, 3]);
         let heard = wait_for(&near, |v| !v.voice.is_empty());
         assert_eq!(heard.voice.len(), 1);
-        assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (a.view().id.unwrap(), 1, &[1u8, 2, 3][..]));
+        assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (id_of(&a), 1, &[1u8, 2, 3][..]));
         assert_eq!(near.take_voice().len(), 1);
         let mut dual = vec![128; proto::LEGACY_VOICE_LEN];
         dual[0] = proto::LEGACY_VOICE_MARKER;
@@ -327,7 +332,7 @@ mod tests {
         assert!(got > 0 && got <= 120, "{got} of a flood got through");
         assert!(far.take_voice().is_empty() && a.take_voice().is_empty());
         handle.set_voice_policy(None);
-        assert_eq!(handle.set_voice_mode(a.view().id.unwrap(), 2), None);
+        assert_eq!(handle.set_voice_mode(id_of(&a), 2), None);
         a.send_voice(902, vec![1, 2, 3]);
         std::thread::sleep(Duration::from_millis(200));
         assert!(near.take_voice().is_empty(), "stop silences connected clients");
@@ -520,7 +525,7 @@ mod tests {
         assert_eq!(wait_for(&c, |v| v.id.is_some()).id, Some(first));
         let other = Client::connect(&addr, "o", Identity::generate().unwrap()).unwrap();
         let oid = wait_for(&other, |v| v.id.is_some()).id.unwrap();
-        assert!(oid != first && oid != watcher.view().id.unwrap());
+        assert!(oid != first && oid != id_of(&watcher));
         drop((a, c, other, watcher, server));
     }
 
@@ -1142,7 +1147,7 @@ mod tests {
         let join=|n|Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();
         let (a,b,c)=(join("owner"),join("rider"),join("witness"));
         let aid=wait_for(&a,|v|v.players.len()==2).id.unwrap();
-        let bid=b.view().id.unwrap();
+        let bid=id_of(&b);
         a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
         let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
         a.send_object_state(car.id,PlayerState{seq:1,..Default::default()});
@@ -1178,7 +1183,7 @@ mod tests {
         let join=|n| Client::connect(&addr,n,Identity::generate().unwrap()).unwrap();
         let (a,b,c)=(join("owner"),join("challenger"),join("observer"));
         let aid=wait_for(&a,|v|v.players.len()==2).id.unwrap();
-        let bid=b.view().id.unwrap();
+        let bid=id_of(&b);
         a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
         let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
         let driving=PlayerState{seq:1,seat:-1,vehicle:99,seat_parent:car.id,
@@ -1218,7 +1223,7 @@ mod tests {
         ride(2,car.id,0.); assert_eq!(seen(2).pos[0],205.);
         // The next move puts the rider's last interest centre >400m from the owner.
         // Object packets (unlike players) have no periodic far broadcast.
-        let observer_id=observer.view().id.unwrap();
+        let observer_id=id_of(&observer);
         observer.send_state(PlayerState{seq:1,pos:[350.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&driver,|v|v.states.contains_key(&observer_id)).states[&observer_id].0.pos[0],350.);
         driver.send_object_state(car.id,PlayerState{seq:2,pos:[615.,0.,0.],..Default::default()});
