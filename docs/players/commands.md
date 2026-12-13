@@ -80,6 +80,7 @@ apply, including permissions on commands sent through `execute`.
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
 | `players` | none | Show your session and visible players, including round trips when measured. |
 | `peoplestate` | none | Show the game's counts of people and of requests that wait, for a report about invisible players. |
+| `pause` | `[status/trace]` | Show whether the world keeps running behind the pause menu, the game's pause tokens and clock, or the last calls for a pause token (`trace`), for reports about pausing. |
 | `ping` | `[id]` or `all` | Request round trips, default all. See `players`. |
 | `tp` | `#id` or `name` | Move near another visible player. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |

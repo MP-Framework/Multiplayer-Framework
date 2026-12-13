@@ -20,6 +20,10 @@ this connection. If alone in Story Mode, check the roster hint. To switch,
 select a Free Roam server and confirm the mode change.
 `/blips status` checks nearby player markers.
 
+On a server in free roam, the pause menu and the map don't stop the game:
+traffic, people and other players keep moving behind them, and you can
+still be hit. Offline and in Story Mode they pause as before.
+
 These controls assume the server runs the corresponding supplied resources.
 A host can choose a different chat, for example, or no spawn menu at all.
 
