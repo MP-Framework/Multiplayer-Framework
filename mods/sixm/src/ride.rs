@@ -924,12 +924,14 @@ fn scan_seats(
             ("seat_unknown", "couldn't check the seats, try again")
         } else if count <= 0 {
             ("seat_unconfirmed", "no passenger seat found")
+        // `taken` holds friends who sit there as well as those boarding: the
+        // reason tells them apart for us, the player reads the same.
         } else if !occupied {
-            ("seat_reserved", "somebody is already getting into the last free seat")
+            ("seat_reserved", "all passenger seats are taken")
         } else if taken & ((1u16 << count) - 1) != 0 {
-            ("seat_mixed", "the seats are taken, or somebody is getting in")
+            ("seat_mixed", "all passenger seats are taken")
         } else {
-            ("seat_occupied", "all passenger seats found are taken")
+            ("seat_occupied", "all passenger seats are taken")
         }
     })
 }
