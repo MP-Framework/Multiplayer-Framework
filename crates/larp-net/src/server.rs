@@ -822,18 +822,9 @@ impl Server {
         hub(&self.hub).world_now()
     }
 
-    /// Changes the world (from now) and tells everyone.
+    /// [`Handle::set_world`].
     pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
-        let world = {
-            let mut h = hub(&self.hub);
-            let mut w = h.world_now();
-            change(&mut w);
-            h.world = w;
-            h.world_at = Instant::now();
-            w
-        };
-        broadcast(&self.hub, 0, &ServerMsg::World { world });
-        world
+        self.handle().set_world(change)
     }
 
     pub fn objects(&self) -> Vec<NetObject> {
@@ -1016,6 +1007,25 @@ impl Handle {
                 send_to(&self.hub, id, msg);
             }
         }
+    }
+
+    /// The world now, its clock run on.
+    pub fn world(&self) -> World {
+        hub(&self.hub).world_now()
+    }
+
+    /// Changes the world (from now) and tells everyone.
+    pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
+        let world = {
+            let mut h = hub(&self.hub);
+            let mut w = h.world_now();
+            change(&mut w);
+            h.world = w;
+            h.world_at = Instant::now();
+            w
+        };
+        broadcast(&self.hub, 0, &ServerMsg::World { world });
+        world
     }
 
     /// A line to player `id` alone, from the server.

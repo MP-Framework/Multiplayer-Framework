@@ -631,3 +631,71 @@ fn equipment_categories_are_navigation_not_grants() {
     assert!(vm.fire_net("weapons:pick", Some(7), &[json!("fishing-rod")]).is_empty());
     assert_eq!(vm.eval("return grants").unwrap(), json!(1));
 }
+
+/// `/time` and `/weather`: an admin's change reaches every player, another
+/// player's is refused, and a wrong value changes nothing.
+#[test]
+fn admins_set_the_time_and_weather() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    server.set_world(|w| w.ms_per_minute = 0);
+    let boss = Identity::generate().unwrap();
+    let admins = Admins::default();
+    admins.write().unwrap().insert(boss.public_hex());
+    let resources = Resources::start(&server, shipped(), admins, |_| {});
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", boss).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    wait(&b, 500);
+    wait(&a, 100);
+    let clock = || { let w = server.world(); (w.hour, w.minute, w.ms_per_minute) };
+    let notices = |c: &Client| -> Vec<String> {
+        wait(c, 400).into_iter().filter_map(|e| match e { Event::Notice(t) => Some(t), _ => None }).collect()
+    };
+
+    b.command("time 03:00");
+    b.command("weather thunder now");
+    assert!(notices(&b).iter().any(|t| t.contains("admin")));
+    assert_eq!((clock(), server.world().weather), ((12, 0, 0), 0));
+
+    a.command("time 21:30");
+    assert!(notices(&a).iter().any(|t| t.contains("21:30")));
+    assert_eq!(clock(), (21, 30, 0));
+    let seen = b.world_now().unwrap();
+    assert_eq!((seen.hour, seen.minute), (21, 30), "the other player has it too");
+    a.command("time 25:00");
+    assert!(notices(&a).iter().any(|t| t.contains("didn't work")));
+    assert_eq!(clock(), (21, 30, 0));
+
+    // Run starts a stopped clock, and leaves a running one's pace alone.
+    a.command("time run");
+    wait(&a, 300);
+    assert_eq!(clock().2, 2000);
+    server.set_world(|w| w.ms_per_minute = 5000);
+    a.command("time run");
+    wait(&a, 300);
+    assert_eq!(clock().2, 5000);
+    a.command("time freeze");
+    wait(&a, 300);
+    assert_eq!(clock().2, 0);
+    a.command("time run");
+    wait(&a, 300);
+    assert_eq!(clock().2, 5000, "back to the pace before the freeze");
+
+    a.command("weather Rain now");
+    wait(&a, 400);
+    assert_eq!(server.world().weather, crate::joaat("rain"));
+    assert_eq!(b.world_now().unwrap().weather, crate::joaat("rain"));
+    a.command("weather snowstorm");
+    assert!(notices(&a).iter().any(|t| t.contains("no weather")));
+    assert_eq!(server.world().weather, crate::joaat("rain"), "a wrong name changes nothing");
+    a.command("weather fog");
+    wait(&a, 300);
+    a.command("weather clear");
+    assert!(notices(&a).iter().any(|t| t.contains("Next weather")), "a blend is not cut short");
+    assert_eq!(server.world().weather, crate::joaat("fog"));
+    a.command("weather none");
+    wait(&a, 300);
+    drop((a, b, resources, server));
+}

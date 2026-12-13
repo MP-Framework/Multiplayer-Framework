@@ -50,6 +50,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `stats/`: Client statistics receiver.
 - `traffic/`: Traffic event on mode announcement.
 - `voice/`: Voice resource scripts.
+- `world/`: Admin commands for the time and weather.
 
 ## crates
 

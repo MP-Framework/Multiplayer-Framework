@@ -121,6 +121,41 @@ pub fn due() -> Option<&'static str> {
     (to != current).then_some(to)
 }
 
+/// Whether the weather changes by itself.
+pub fn cycling() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// The weathers scripts and admins may name: the cycle's and `hurricane`.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    STEPS.iter().map(|(w, _)| *w).chain(["hurricane"])
+}
+
+/// The name of a weather's hash, `none` for each game's own.
+pub fn name_of(hash: u32) -> Option<&'static str> {
+    if hash == 0 { Some("none") } else { names().find(|n| crate::joaat(n) == hash) }
+}
+
+/// A weather by name, `none` or `cycle`, for scripts. `Ok(true)`: it waits for
+/// the running change to end. A name the game doesn't have is refused, since
+/// its hash would quietly do nothing.
+pub fn choose(server: &larp_net::server::Handle, name: &str, instant: bool) -> Result<bool, String> {
+    let name = name.trim().to_ascii_lowercase();
+    let to = match name.as_str() {
+        "cycle" if cycling() => return Ok(false),
+        "cycle" => start(),
+        "none" => "none",
+        n => names().find(|w| *w == n).ok_or_else(|| format!("no weather `{n}`: {} none cycle", names().collect::<Vec<_>>().join(" ")))?,
+    };
+    if name != "cycle" {
+        stop();
+    }
+    let hash = if to == "none" { 0 } else { crate::joaat(to) };
+    let mut queued = false;
+    server.set_world(|w| queued = request(w, hash, instant));
+    Ok(queued)
+}
+
 /// `weather` with nothing after it: what the cycle is doing.
 pub fn report() -> String {
     match *NOW.lock().unwrap_or_else(|e| e.into_inner()) {

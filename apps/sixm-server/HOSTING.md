@@ -220,6 +220,7 @@ A new server has these:
 | `chat`, `voice`, `roster` | text chat, nearby voice, the player list (with a button to mute a player) |
 | `car`, `peds` | `/car` and `/dv`; the spawn menu (F3 or `/ped`) |
 | `playerblips` | nearby players on the radar and map (`/blips on\|off`) |
+| `world` | `/time` and `/weather` for admins |
 | `save` | players come back where they left, as the ped they were |
 | `traffic` | players near each other see the same moving cars |
 | `bug`, `crash`, `flight`, `stats` | `/bug`, and crash and stutter reports, into the server's log |

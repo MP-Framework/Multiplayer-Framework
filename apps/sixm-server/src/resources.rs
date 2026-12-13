@@ -26,6 +26,8 @@
 //! - `store.get(key)`, `store.set(key, value)`: kept between runs.
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
+//! - `world.get()`, `world.set_time("21:30")`, `world.set_minute_ms(ms)`,
+//!   `world.set_weather(name, instant)`: the time and weather, for everyone;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
 //!   resource}`), for suggestions;
 //! - `execute(line)`: runs a command as the console;
@@ -707,6 +709,40 @@ impl Host {
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
         vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
+        let h = self.handle.clone();
+        vm.function("world", "get", move |lua, ()| {
+            let w = h.world();
+            let weather = crate::weather::name_of(w.weather).map_or_else(|| format!("0x{:08x}", w.weather), str::to_owned);
+            sixm_script::to_lua(lua, &serde_json::json!({
+                "hour": w.hour, "minute": w.minute, "minute_ms": w.ms_per_minute,
+                "weather": weather, "cycle": crate::weather::cycling(),
+            }))
+        })?;
+        // The three setters answer true, or false and why.
+        let h = self.handle.clone();
+        vm.function("world", "set_time", move |_, time: String| {
+            // Tried on a copy first: a refused time is not sent to everyone.
+            if let Err(e) = crate::set_time(&mut h.world(), &time) {
+                return Ok((false, Some(e)));
+            }
+            h.set_world(|w| { let _ = crate::set_time(w, &time); });
+            Ok((true, None))
+        })?;
+        let h = self.handle.clone();
+        vm.function("world", "set_minute_ms", move |_, ms: f64| {
+            let ok = ms == 0.0 || (100.0..=3_600_000.0).contains(&ms);
+            if ok {
+                h.set_world(|w| w.ms_per_minute = ms as u32);
+            }
+            Ok((ok, (!ok).then_some("give 0 to stop the clock, or 100 to 3600000")))
+        })?;
+        let h = self.handle.clone();
+        vm.function("world", "set_weather", move |_, (name, instant): (String, Option<bool>)| {
+            Ok(match crate::weather::choose(&h, &name, instant.unwrap_or(false)) {
+                Ok(queued) => (true, queued.then(|| "queued".to_owned())),
+                Err(e) => (false, Some(e)),
+            })
+        })?;
         let commands = self.commands.clone();
         vm.function("", "commands", move |lua: &Lua, ()| {
             let list: Vec<Json> = commands

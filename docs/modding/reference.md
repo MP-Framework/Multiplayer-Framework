@@ -71,6 +71,10 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `remove_held_car` | `id` | Boolean. Deletes one opt-in car held in this resource instance, seated car first then newest ID, even if occupied. No effect on ordinary spawns. | |
 | `remove_object` | `obj` | Boolean success; takes an object ID, not a model. | `remove_object(obj)` |
 | `set_zone` | `id, zone` | Boolean success, including unchanged; false for absent or unannounced player. Not the chat command's range check. | `set_zone(id, 0)` |
+| `world.get` | none | `{hour, minute, minute_ms, weather, cycle}`. `weather` is a name, `none`, or a `0x` hash set in the server window. `cycle`: it changes by itself. | `world.get().weather` |
+| `world.set_time` | `"HH:MM"` | `true`, or `false` and why. For every player on the server, in every zone. | `world.set_time("21:30")` |
+| `world.set_minute_ms` | `ms` | `true`, or `false` and why. Real milliseconds a game minute: 100 to 3600000, 0 stops the clock. | `world.set_minute_ms(0)` |
+| `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
 
 ## Client

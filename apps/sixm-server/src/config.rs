@@ -73,6 +73,8 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("waypoint/resource.toml", include_str!("../resources/waypoint/resource.toml")),
     ("waypoint/server.luau", include_str!("../resources/waypoint/server.luau")),
     ("waypoint/client.luau", include_str!("../resources/waypoint/client.luau")),
+    ("world/resource.toml", include_str!("../resources/world/resource.toml")),
+    ("world/server.luau", include_str!("../resources/world/server.luau")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 
@@ -460,6 +462,7 @@ mod tests {
         assert!(dir.join("resources/voice/server.luau").exists());
         assert!(dir.join("resources/peds/server.luau").exists());
         assert!(dir.join("resources/playerblips/client.luau").exists());
+        assert!(dir.join("resources/world/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");

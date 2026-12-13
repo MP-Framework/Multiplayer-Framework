@@ -134,6 +134,12 @@ both while stopped and restart. Losing **both** looks like a fresh open server.
 
 These changes don't rewrite the startup world settings.
 
+Admins can do the same from inside the game with `/time 21:30`,
+`/time freeze`, `/time run`, `/weather rain`, `/weather rain now` and
+`/weather cycle`. The [world](../../apps/sixm-server/resources/world/server.luau)
+resource adds them. It comes with every new server; on an older one, copy its
+folder from a fresh `init`. The change is for everyone on the server.
+
 ## Fix and flip cars
 
 `ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
