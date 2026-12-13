@@ -262,6 +262,7 @@ fn main(m: Mod) {
     if ended > 0 {
         m.log(&format!("ended {ended} log watcher(s) an older sixm left running"));
     }
+    limp_guard::init_trace();
     pad_source::start();
     m.on_unload(pad_source::stop);
     voice::start(&m);
@@ -385,6 +386,7 @@ fn main(m: Mod) {
 
 /// Asks for the spawns whose models have loaded, and finds those made.
 fn tick(m: &Mod) {
+    limp_guard::flush(m);
     // Nothing is asked of the title while the screen is faded out: at the
     // start of free roam the story's script still has to fade it in, and a
     // spawn made as that script then (see larp's `creating_id`) leaves it

@@ -108,16 +108,65 @@ fn own_player(guid: [u64; 2], player: Guid) -> bool {
     player.is_some() && [player.low, player.high] == guid
 }
 
+// Diagnostic only: coalesce categories until the next mod tick. No extra
+// entity reads, no log calls under native locks, no identifiers.
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static LEFT: AtomicU32 = AtomicU32::new(36_000);
+pub(super) fn init_trace() {
+    ENABLED.store(std::env::var("SIXM_LIMP_TRACE").as_deref() == Ok("1"), Ordering::Relaxed);
+}
+
+static SEEN: AtomicU32 = AtomicU32::new(0);
+
+fn category(hash: u64) -> u32 {
+    match hash {
+        n::CLEAR_PED_TASKS_IMMEDIATELY => 1,
+        n::SET_PED_INTO_VEHICLE => 2,
+        _ => 4, // remaining guarded coordinate setters
+    }
+}
+
+pub(super) fn flush(m: &larp_mod_api::Mod) {
+    if !ENABLED.load(Ordering::Relaxed) || SEEN.load(Ordering::Relaxed) == 0 { return; }
+    {
+        let Ok(mut last) = LAST.try_lock() else { return; };
+        let now = std::time::Instant::now();
+        if last.is_some_and(|t| now.duration_since(t).as_millis() < 100) { return; }
+        if LEFT.load(Ordering::Relaxed) == 0 { return; }
+        if LEFT.fetch_sub(1, Ordering::Relaxed) == 1 { ENABLED.store(false, Ordering::Relaxed); }
+        *last = Some(now);
+    }
+    let bits = SEEN.swap(0, Ordering::Relaxed);
+    if bits != 0 {
+        m.log(&format!("limp-check: state2={} own_limp={} delete_ped={}",
+            bits & 7, (bits >> 3) & 7, bits >> 6));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn diagnostic_masks_keep_observations_separate() {
+    let bits = category(n::SET_PED_INTO_VEHICLE) | category(n::SET_ENTITY_COORDS)
+        | (category(n::CLEAR_PED_TASKS_IMMEDIATELY) << 3) | 64;
+    assert_eq!((bits & 7, (bits >> 3) & 7, bits >> 6), (6, 1, 1));
+}
+
 /// What to do with a native call on the entity in its first two slots.
 /// `player` asks the game who our own person is.
 pub(super) fn check(hash: u64, args: &[u64], player: impl FnOnce() -> Guid) -> Do {
+    if hash == n::DELETE_PED && ENABLED.load(Ordering::Relaxed) { SEEN.fetch_or(64, Ordering::Relaxed); }
     if !ends_ragdoll(hash) || args.len() < 2 { return Do::Call; }
     let guid = [args[0], args[1]];
-    let what = decide(
-        hash,
-        || crate::pool::with_native_lock(|_| state(guid)).flatten(),
-        || own_player(guid, player()),
-    );
+    let sample = crate::pool::with_native_lock(|_| state(guid)).flatten();
+    let what = decide(hash, || sample, || own_player(guid, player()));
+    if ENABLED.load(Ordering::Relaxed) {
+        if sample.is_some_and(|s| s & 15 == 2) {
+            SEEN.fetch_or(category(hash), Ordering::Relaxed);
+        } else if what == Do::Call && sample.is_some_and(limp) {
+            SEEN.fetch_or(category(hash) << 3, Ordering::Relaxed);
+        }
+    }
     WATCH.set(observed(WATCH.get(), hash, guid, what));
     if what != Do::Call { HELD.fetch_add(1, Ordering::Relaxed); }
     what
