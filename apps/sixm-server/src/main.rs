@@ -304,7 +304,6 @@ fn main() {
         args.settle();
     }
     match args.command {
-        Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Init) => match config::init(std::path::Path::new(".")) {
             Ok(did) => {
                 for d in did {
@@ -357,6 +356,7 @@ fn main() {
             Ok(said) => println!("{said}"),
             Err(e) => eprintln!("links: {e}"),
         },
+        Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
             server, name, key, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
