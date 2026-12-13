@@ -95,17 +95,23 @@ impl Host {
         host.endpoint = addr.to_string();
         // Wait for all fresh defaults before sending any console command.
 
-        let expected =
-            fs::read_dir(dir.join("resources")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("resource.toml").is_file()).count();
-        assert!(expected > 0);
-        for _ in 0..expected {
+        // Some defaults, like races, only run once the host starts them.
+        let starts: Vec<bool> = fs::read_dir(dir.join("resources"))
+            .unwrap()
+            .filter_map(|e| fs::read_to_string(e.unwrap().path().join("resource.toml")).ok())
+            .map(|toml| !toml.lines().any(|l| l.split('#').next().unwrap().replace(' ', "").trim() == "autostart=false"))
+            .collect();
+        let (expected, running) = (starts.len(), starts.iter().filter(|s| **s).count());
+        assert!(running > 0);
+        for _ in 0..running {
             host.output(" started:");
         }
         host.console("resources");
         host.output(&format!("{expected} resources in "));
-        for _ in 0..expected {
-            host.output(": running");
-        }
+        // They come by name, so the running and the stopped ones are mixed.
+        let states: Vec<String> = (0..expected).map(|_| host.output("  ")).collect();
+        let count = |word: &str| states.iter().filter(|l| l.contains(word)).count();
+        assert_eq!((count(": running"), count(": stopped (autostart off)")), (running, expected - running), "{states:?}");
         host
     }
 
