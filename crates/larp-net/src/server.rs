@@ -2260,10 +2260,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
-                            peer.drive_run.update(&state);
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
+                            peer.drive_run.update(&state);
                             if let (Some(car),Some(at))=(admitted,peer.driver_at) {
                                 peer.driver_hold=Some((car,at));
                             } else if (state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0)
