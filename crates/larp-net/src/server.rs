@@ -1763,7 +1763,40 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer {
+            admitted_at: Instant::now(),
+            session,
+            announced,
+            info: PlayerInfo { id, name: name.clone(), key: key.clone() },
+            conn: conn.clone(),
+            tx,
+            pos: None,
+            far_sent: None,
+            last_state_seq: None,
+            street_session,
+            last_enroll:0,
+            last_share:[None;3],
+            raw_pose:None,
+            driver_hold:None,
+            seat_parent: None,
+            passenger_at: None,
+            driver_at: None,
+            seat: crate::proto::NO_SEAT,
+            car: None,
+            heading: 0.0,
+            population: None,
+            look: None,
+            receives_looks,
+            zone,
+            voice_sent: None,
+            radio_sent: None,
+            voice_mode: 1,
+            voice_wideband:false,
+            voice_heard: Vec::new(),
+            feed: Feed::default(),
+            out: Outbox::new(conn.clone(), GATHER),
+            said: None,
+        });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
