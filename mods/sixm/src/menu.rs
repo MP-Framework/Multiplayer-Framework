@@ -535,6 +535,18 @@ fn submit_name(m: &Mod, input: &str) {
         }
     });
 }
+/// Saves `name` as the player's name from outside the name box (F8's "Use
+/// as name"), and says so.
+fn use_name(m: &Mod, name: &str) {
+    let note = match net::set_name(m, name) {
+        Ok(_) => (format!("Your name is now {name}, from your next join."), Tone::Good),
+        Err(e) => {
+            m.log(&format!("menu: could not save character name: {e}"));
+            ("Could not save that name on this PC.".to_owned(), Tone::RED)
+        }
+    };
+    with(|s| s.note = Some(note));
+}
 fn back(m: &Mod) {
     let close = with(|s| s.setup.take().is_none_or(|p| p.server.is_none()));
     if close {
@@ -726,6 +738,9 @@ pub fn tick(m: &Mod) {
             set_setup(m, Some(&server), Some(hint));
         } else if reason.starts_with("Fluxer sign-in required") {
             with(|s| s.note = Some(("This server needs a Fluxer sign-in: sign in with Fluxer, then join again.".into(), Tone::Warn)));
+        } else if reason.starts_with("Your Fluxer name") {
+            // Says what to change on Fluxer: shown whole.
+            with(|s| s.note = Some((reason.clone(), Tone::Warn)));
         } else {
             with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
         }
@@ -1241,7 +1256,13 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::FluxerSignOut => crate::fluxer::sign_out(m),
             Action::FluxerName => {
                 if let Some(username) = fluxer.username.as_deref().filter(|u| valid_name(u)) {
-                    submit_name(m, username);
+                    if with(|s| s.setup.is_some()) {
+                        // The name box is open, and a join may wait on it:
+                        // as if typed there.
+                        submit_name(m, username);
+                    } else {
+                        use_name(m, username);
+                    }
                 }
             }
         }
