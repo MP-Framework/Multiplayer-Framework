@@ -112,6 +112,8 @@ static FLEET: Mutex<Fleet> = Mutex::new(Fleet { cars: Vec::new(), last: None, he
 fn fleet() -> MutexGuard<'static, Fleet> { FLEET.lock().unwrap_or_else(|e| e.into_inner()) }
 
 pub(crate) fn count() -> usize { fleet().cars.iter().filter(|c| c.on).count() }
+/// How far `at` is from our player, once a car was observed in this frame.
+pub(crate) fn from_us(at: Vector3) -> Option<f32> { fleet().here.flatten().map(|here| here.distance(at)) }
 pub(crate) fn active(car: Guid) -> bool { fleet().cars.iter().any(|c| c.car == car && c.on) }
 
 pub(crate) fn forget(m: &Mod, car: Guid) {

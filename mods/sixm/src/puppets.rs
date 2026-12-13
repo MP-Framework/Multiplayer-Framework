@@ -3603,6 +3603,29 @@ fn desync_due(far: f32, for_: Option<Duration>, eligible: bool, cooldown: bool) 
     eligible && cooldown && far > DESYNC_M && for_.is_some_and(|d| d >= Duration::from_secs(1))
 }
 
+/// Whether a copy the game froze far from us is put on its owner's place.
+/// No ground is loaded there, and asking for it helps only before the
+/// freeze (measured 2026-12-13): a copy that first appears beyond 150 m, or
+/// found no place in far_cars.rs, would stay behind for good.
+fn frozen_far_due(from_us: Option<f32>, gap: f32, still: Duration, fresh: bool, cooldown: bool) -> bool {
+    fresh && cooldown && gap > DESYNC_M && still >= Duration::from_secs(1)
+        && from_us.is_some_and(|d| d.is_finite() && d >= 145.0)
+}
+
+#[test]
+fn only_a_copy_frozen_far_away_is_put_in_place() {
+    let s = Duration::from_secs;
+    assert!(frozen_far_due(Some(150.0), 13.0, s(1), true, true));
+    for (off, gap, still, fresh, cooldown) in [
+        (None, 13.0, s(1), true, true), (Some(144.0), 13.0, s(1), true, true),
+        (Some(f32::NAN), 13.0, s(1), true, true), (Some(150.0), 12.0, s(1), true, true),
+        (Some(150.0), 13.0, Duration::from_millis(900), true, true),
+        (Some(150.0), 13.0, s(1), false, true), (Some(150.0), 13.0, s(1), true, false),
+    ] {
+        assert!(!frozen_far_due(off, gap, still, fresh, cooldown));
+    }
+}
+
 fn vehicle_recovery_due(error: f32, speed: f32, still_for: Duration, cooldown: bool) -> bool {
     error > 35.0 && speed.abs() < 1.0 && still_for >= Duration::from_secs(1) && cooldown
 }
@@ -4107,6 +4130,18 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
         world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
         p.doing = "put back where its owner is";
+        return;
+    }
+    if !protect && frozen_far_due(crate::far_cars::from_us(observed_at), far, still_for, fresh_owner,
+        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
+        && !someone_at(m, target, 2.5, driver) {
+        p.freed_at = Some(now);
+        p.snaps += 1;
+        p.window.snapped();
+        crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=frozen_far err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
+        world::set_coords(m, veh, target);
+        world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
+        p.doing = "frozen far away, put in place";
         return;
     }
     // Never teleport normal moving traffic as a correction. Only allow a
