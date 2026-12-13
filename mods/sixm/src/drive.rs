@@ -288,14 +288,16 @@ fn dispatch_controls_with(
 /// Writes nothing, and releases what SixM holds, unless [`may_force`].
 pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading_dead_band: f32, fresh_owner: bool, local_driver: Option<bool>) {
     let road_model = !crate::flight::flies(m, s.vehicle) && !crate::flight::floats(m, s.vehicle);
+    let force = may_force(fresh_owner, local_driver);
     let Some(angle) = dispatch_controls_with(
         road_model,
-        may_force(fresh_owner, local_driver),
+        force,
         may_leave_parked(local_driver),
         s,
         guessed,
         |inputs| crate::carinput::apply(m, veh, inputs),
-        |leave_parked| crate::carinput::release(veh, leave_parked, false),
+        // Wheels that are about to be set again are not straightened first.
+        |leave_parked| if force { crate::carinput::release_inputs(veh, leave_parked, false) } else { crate::carinput::release(veh, leave_parked, false) },
         |requested| apply_brake(m, veh, requested),
     ) else {
         return;
@@ -309,7 +311,9 @@ pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading
     } else {
         angle
     };
-    crate::world::steer(m, veh, angle);
+    if !(road_model && crate::carinput::steer(veh, angle)) {
+        crate::world::steer(m, veh, angle);
+    }
 }
 
 /// Stops driving `car` as a remote copy: releases any legacy native handbrake

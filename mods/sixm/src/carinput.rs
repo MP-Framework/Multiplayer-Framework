@@ -136,6 +136,11 @@ const OFF_VEH_CLASS_BYTE: usize = 0xFA;
 const OFF_MODEL_INFO_VEH_TYPE: usize = 0x1DC;
 const OFF_CI_VALUES_COUNT: usize = 0x1C;
 const OFF_CI_VALUES_PTR: usize = 0x20;
+/// The writes that wait for the component's next update: how many, where, and
+/// of each (18h bytes) its 64-bit key, value (f32, u32 type) and flags.
+const OFF_CI_WAITING_COUNT: usize = 0x5C;
+const OFF_CI_WAITING_PTR: usize = 0x60;
+const CI_WAITING_SIZE: usize = 0x18;
 
 // ---- Control-input constants ----
 
@@ -254,6 +259,8 @@ pub const fn classify_raw(veh_type: Option<u8>, class_byte: Option<u8>) -> Vehic
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CarInputState {
     pub active: bool,
+    /// Only the front wheels are ours ([`steer`]).
+    pub steered: bool,
     pub engine_primed: bool,
     pub defs_probed: bool,
     pub enable_tried: bool,
@@ -369,7 +376,12 @@ pub fn available() -> bool {
             VEH_SET_CI_ENABLED_H,
         ]
         .iter()
-        .all(|(rva, bytes)| pool::matches_code(*rva, bytes))
+        .all(|(rva, bytes)| {
+            // Our own crash guard sits in front of this one (since build 182, which
+            // turned all of this off): it runs the same code for a part that is there.
+            pool::matches_code(*rva, bytes)
+                || *rva == VEH_CI_DEF_OF.0 && pool::title().is_some_and(crate::crashfix::control_guarded)
+        })
     })
 }
 
@@ -449,17 +461,12 @@ unsafe fn resolve_road_comp(base: usize, veh: Guid) -> CompLookup {
 unsafe fn fetch_ci_float(base: usize, comp: usize, hash: u32) -> Option<f32> {
     let f: extern "system" fn(usize, *mut CiValue, u64) -> usize =
         unsafe { std::mem::transmute(base + VEH_CI_FETCH.0) };
-    let mut out = CiValue::float(0.0);
-    let ptr = f(comp, &mut out, ci_key64(hash));
-    let (v, ty) = if ptr == (&raw const out) as usize {
-        (out.v, out.ty & 0xFF)
-    } else if pool::readable(ptr, 8) {
-        let v = unsafe { *(ptr as *const f32) };
-        let ty = u32::from(unsafe { *((ptr + 4) as *const u8) });
-        (v, ty)
-    } else {
-        return None;
-    };
+    // The value goes to `out` on every way through. What is returned is no
+    // address: the value itself where the key is there. Taken for one, no
+    // read ever came back and each car was given up on after 60 frames.
+    let mut out = CiValue { v: f32::NAN, ty: 0, _pad: [0; 2] };
+    let _ = f(comp, &mut out, ci_key64(hash));
+    let (v, ty) = (out.v, out.ty & 0xFF);
     (ty == 0 && v.is_finite()).then_some(v)
 }
 
@@ -509,15 +516,44 @@ unsafe fn enable_road_keys(base: usize, veh: Guid, keys: &[u32]) {
     }
 }
 
-/// Writes all four Road/Bike control keys with `CI_FORCED` (`0x20000`).
+/// Where `key`'s forced write waits in `list` (the raw entries), as a byte offset.
+fn forced_in(list: &[u8], key: u64) -> Option<usize> {
+    list.chunks_exact(CI_WAITING_SIZE).position(|e| {
+        e[..8] == key.to_le_bytes() && e[12..16] == [0; 4] && e[16..20] == CI_FORCED.to_le_bytes()
+    }).map(|k| k * CI_WAITING_SIZE)
+}
+
+/// The address of the value of `hash`'s forced write that still waits on `comp`.
+///
+/// # Safety
+/// As for [`fetch_ci_float`].
+unsafe fn waiting_value(comp: usize, hash: u32) -> Option<usize> {
+    let count = (unsafe { *((comp + OFF_CI_WAITING_COUNT) as *const u32) }).min(64) as usize;
+    let entries = unsafe { *((comp + OFF_CI_WAITING_PTR) as *const usize) };
+    if count == 0 || !pool::readable(entries, count * CI_WAITING_SIZE) {
+        return None;
+    }
+    let list = unsafe { std::slice::from_raw_parts(entries as *const u8, count * CI_WAITING_SIZE) };
+    forced_in(list, ci_key64(hash)).map(|at| entries + at + 8)
+}
+
+/// Writes `keys` with `CI_FORCED` (`0x20000`).
+///
+/// A forced write refuses every later one until the component takes it, and a
+/// car at rest is updated about once a second only: our own write that still
+/// waits is given the newer value where it is.
 ///
 /// # Safety
 /// Caller must hold the native lock, have verified [`available()`], and pass a
-/// validated Road/Bike `entity_id`.
-unsafe fn write_four(base: usize, entity_id: u32, vals: [f32; 4]) {
+/// validated Road/Bike `entity_id` and its component.
+unsafe fn write_forced(base: usize, entity_id: u32, comp: usize, keys: &[u32], vals: &[f32]) {
     let f: extern "system" fn(u32, u64, *const CiValue, u32) =
         unsafe { std::mem::transmute(base + VEH_CI_STORE.0) };
-    for (hash, v) in ROAD_CI_KEYS.into_iter().zip(vals) {
+    for (&hash, &v) in keys.iter().zip(vals) {
+        if let Some(at) = unsafe { waiting_value(comp, hash) } {
+            unsafe { *(at as *mut f32) = v };
+            continue;
+        }
         let val = CiValue::float(v);
         f(entity_id, ci_key64(hash), &val, CI_FORCED);
     }
@@ -583,7 +619,8 @@ fn apply_step(
     mut probe_def: impl FnMut(usize, u32) -> (Option<(f32, f32)>, Option<u8>),
     mut read_back: impl FnMut(usize) -> Option<[f32; 4]>,
     mut enable_keys: impl FnMut(&[u32]),
-    mut write_vals: impl FnMut(u32, [f32; 4]),
+    mut waiting: impl FnMut(usize) -> bool,
+    mut write_vals: impl FnMut(u32, usize, [f32; 4]),
 ) -> ApplyOutcome {
     let CompLookup::Ready(class, entity_id, comp) = lookup else {
         return match lookup {
@@ -612,7 +649,8 @@ fn apply_step(
         }
     }
 
-    if st.last_written.is_some() {
+    // Nothing to check while the last write waits: the component was not updated.
+    if st.last_written.is_some() && !waiting(comp) {
         let got = read_back(comp);
         st.record_readback(got);
     }
@@ -629,7 +667,7 @@ fn apply_step(
         return ApplyOutcome::Fallback;
     }
 
-    write_vals(entity_id, vals);
+    write_vals(entity_id, comp, vals);
     st.active = true;
     st.last_written = Some(vals);
     ApplyOutcome::Applied
@@ -723,7 +761,8 @@ pub fn apply(m: &Mod, veh: Guid, inputs: DriverInputs) -> bool {
                             ])
                         },
                         |keys| enable_road_keys(base, veh, keys),
-                        |entity_id, v| write_four(base, entity_id, v),
+                        |comp| ROAD_CI_KEYS.iter().any(|&k| waiting_value(comp, k).is_some()),
+                        |entity_id, comp, v| write_forced(base, entity_id, comp, &ROAD_CI_KEYS, &v),
                     )
                 }
             })
@@ -737,6 +776,37 @@ pub fn apply(m: &Mod, veh: Guid, inputs: DriverInputs) -> bool {
             );
         },
     )
+}
+
+/// Turns only the front wheels of a Road/Bike copy (a fraction of full lock,
+/// left positive), for an owner who sends no inputs. `SET_VEHICLE_STEER_BIAS`
+/// is not for that: it *adds* to what is there, and a car at rest keeps what
+/// it has, so its wheels went to full lock and stayed there.
+///
+/// `false` where that can't be done, as for [`apply`].
+pub fn steer(veh: Guid, value: f32) -> bool {
+    if !veh.is_some() || !available() {
+        return false;
+    }
+    let given_up = STORE.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+        .and_then(|s| s.states.get(&veh)).is_some_and(|st| st.fallback);
+    if given_up {
+        return false;
+    }
+    let value = sanitize(value, -1.0, 1.0);
+    let done = pool::with_native_lock(|base| {
+        // SAFETY: as in `apply`.
+        unsafe {
+            let CompLookup::Ready(_, entity_id, comp) = resolve_road_comp(base, veh) else { return false };
+            write_forced(base, entity_id, comp, &[CI_KEY_STEERING], &[value]);
+        }
+        true
+    }).unwrap_or(false);
+    if done {
+        STORE.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Store::default)
+            .states.entry(veh).or_default().steered = true;
+    }
+    done
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -766,8 +836,8 @@ fn try_release_live(veh: Guid, vals: [f32; 4]) -> ReleaseOutcome {
         // re-checks that `veh` is still a live Road/Bike entity before writing.
         unsafe {
             match resolve_road_comp(base, veh) {
-                CompLookup::Ready(_class, entity_id, _comp) => {
-                    write_four(base, entity_id, vals);
+                CompLookup::Ready(_class, entity_id, comp) => {
+                    write_forced(base, entity_id, comp, &ROAD_CI_KEYS, &vals);
                     ReleaseOutcome::Written
                 }
                 CompLookup::Gone => ReleaseOutcome::EntityGone,
@@ -783,6 +853,7 @@ fn finalize_state(states: &mut HashMap<Guid, CarInputState>, veh: Guid, remove: 
         states.remove(&veh);
     } else if let Some(st) = states.get_mut(&veh) {
         st.active = false;
+        st.steered = false;
         st.last_written = None;
     }
 }
@@ -963,6 +1034,21 @@ fn tick_retries_checked(
 /// clears stale/latched values. Transient failures queue bounded retries
 /// processed by [`tick`] on the game thread.
 pub fn release(veh: Guid, leave_parked: bool, remove: bool) {
+    take_wheels(&STORE, veh);
+    release_inputs(veh, leave_parked, remove);
+}
+
+/// Wheels [`steer`] turned are let go of as four driven controls are.
+fn take_wheels(store: &Mutex<Option<Store>>, veh: Guid) {
+    let mut guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(st) = guard.as_mut().and_then(|s| s.states.get_mut(&veh)) {
+        st.active |= st.steered;
+    }
+}
+
+/// [`release`], but a car that only has its wheels from us keeps them: for
+/// before [`steer`] sets them again.
+pub fn release_inputs(veh: Guid, leave_parked: bool, remove: bool) {
     let _ = release_with(
         &STORE,
         veh,
@@ -1183,7 +1269,8 @@ mod tests {
                             |_, _| (Some((-1.0, 1.0)), Some(1)),
                             |_| got,
                             |keys| enable_calls.push(keys.to_vec()),
-                            |_, v| writes.push(v),
+                            |_| false,
+                            |_, _, v| writes.push(v),
                         )
                     },
                     || *primes += 1,
@@ -1289,7 +1376,8 @@ mod tests {
                         |_, _| (Some((-1.0, 1.0)), Some(1)),
                         |_| got,
                         |_| panic!("unavailable reads must not call enable_road_keys"),
-                        |_, _| *writes += 1,
+                        |_| false,
+                            |_, _, _| *writes += 1,
                     )
                 },
                 || {},
@@ -1474,7 +1562,8 @@ mod tests {
                     |_, _| (None, Some(1)),
                     |_| None,
                     |_| {},
-                    |_, _| {},
+                    |_| false,
+                        |_, _, _| {},
                 )
             },
             || {},
@@ -1518,7 +1607,8 @@ mod tests {
                     |_, _| unreachable!(),
                     |_| unreachable!(),
                     |_| unreachable!(),
-                    |_, _| unreachable!(),
+                    |_| unreachable!(),
+                    |_, _, _| unreachable!(),
                 )
             },
             || {},
@@ -1587,5 +1677,79 @@ mod tests {
             panic!("inactive vehicle must not write neutral inputs")
         }));
         assert!(!store.lock().unwrap().as_ref().unwrap().states.contains_key(&veh));
+    }
+
+    /// A car at rest takes its controls about once a second. Each frame in
+    /// between counted as a write that failed, and after 75 the car was on the
+    /// old steering for good, its wheels at full lock (2026-12-14).
+    #[test]
+    fn a_write_that_still_waits_is_no_miss() {
+        let mut st = CarInputState::default();
+        let mut step = |waits: bool, got: f32| apply_step(
+            &mut st,
+            CompLookup::Ready(VehicleClass::Road, 0x4_0001, 0x1000),
+            [0.5, 0.0, 0.0, 0.0],
+            |_, _| (Some((-1.0, 1.0)), Some(1)),
+            |_| Some([got, 0.0, 0.0, 0.0]),
+            |_| panic!("nothing to enable"),
+            |_| waits,
+            |_, _, _| {},
+        );
+        for _ in 0..1000 {
+            assert_eq!(step(true, 0.0), ApplyOutcome::Applied);
+        }
+        assert_eq!(step(false, 0.5), ApplyOutcome::Applied);
+        assert_eq!((st.checked_frames, st.won_frames, st.fallback), (1, 1, false));
+    }
+
+    /// The list as the game had it (2026-12-14).
+    #[test]
+    fn only_our_own_forced_write_is_found_in_the_waiting_list() {
+        let entry = |hash: u32, v: f32, flags: u32| {
+            let mut e = ci_key64(hash).to_le_bytes().to_vec();
+            e.extend(v.to_le_bytes());
+            e.extend([0; 4]);
+            e.extend(flags.to_le_bytes());
+            e.extend([0; 4]);
+            e
+        };
+        let list = [entry(CI_KEY_STEERING, 1.0, 0x1002), entry(CI_KEY_THROTTLE, 0.0, CI_FORCED), entry(CI_KEY_STEERING, 0.5, CI_FORCED)].concat();
+        assert_eq!(forced_in(&list, ci_key64(CI_KEY_STEERING)), Some(2 * CI_WAITING_SIZE));
+        assert_eq!(forced_in(&list, ci_key64(CI_KEY_THROTTLE)), Some(CI_WAITING_SIZE));
+        assert_eq!(forced_in(&list, ci_key64(CI_KEY_BRAKE)), None);
+        assert_eq!(forced_in(&[], ci_key64(CI_KEY_BRAKE)), None);
+    }
+
+    /// Wheels alone are kept while they are set again and let go of with the car.
+    #[test]
+    fn turned_wheels_are_released_with_the_car_only() {
+        let veh = Guid { low: 5, high: 6 };
+        let store = Mutex::new(Some(Store::default()));
+        store.lock().unwrap().as_mut().unwrap().states.entry(veh).or_default().steered = true;
+        let now = Instant::now();
+        assert!(!release_with(&store, veh, false, false, now, |_, _| panic!("the wheels are ours still")));
+        take_wheels(&store, veh);
+        let mut wrote = Vec::new();
+        assert!(release_with(&store, veh, false, false, now, |_, v| { wrote.push(v); ReleaseOutcome::Written }));
+        assert_eq!(wrote, vec![[0.0; 4]]);
+        let state = store.lock().unwrap().as_ref().unwrap().states[&veh];
+        assert!(!state.active && !state.steered);
+    }
+
+    /// Our crash guards change the first bytes of what they guard, which is
+    /// what is checked here: one nobody knew of turned all of this off in
+    /// builds 182 to 188. Whoever guards another of these has to let its
+    /// check know, as `crashfix::control_guarded` does.
+    #[test]
+    fn crash_guards_leave_the_checked_functions_alone() {
+        assert_eq!(VEH_CI_DEF_OF.0, crate::native_guards::CONTROL_AT);
+        assert_eq!(VEH_CI_DEF_OF.1[..15], crate::native_guards::CONTROL_BYTES);
+        let guards = [include_str!("native_guards.rs"), include_str!("crashfix.rs")].concat();
+        let starts: Vec<usize> = guards.split("_AT: usize = 0x").skip(1)
+            .filter_map(|x| usize::from_str_radix(&x[..x.find(';')?].replace('_', ""), 16).ok()).collect();
+        assert!(starts.len() > 20);
+        for checked in [RESOLVE_GUID.0, VEH_STEER_COMP.0, VEH_GET_STEERING.0, VEH_GET_THROTTLE.0, VEH_GET_BRAKE.0, VEH_GET_HANDBRAKE.0, VEH_CI_STORE.0, VEH_CI_FETCH.0, VEH_SET_CI_ENABLED_H.0] {
+            assert!(!starts.iter().any(|&s| s + 24 > checked && s < checked + 16), "a guard lies over {checked:#x}");
+        }
     }
 }
