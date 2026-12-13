@@ -32,6 +32,10 @@ fn is(m: &Mod, native: u64) -> Option<bool> {
     m.call(native, &Args::new()).map(|r| r.bool())
 }
 
+pub(crate) fn alone() -> bool {
+    SCENE.lock().unwrap_or_else(PoisonError::into_inner).alone
+}
+
 pub fn tick(m: &Mod, client: &Client) {
     if !story::active(m) {
         return;
@@ -45,6 +49,7 @@ pub fn tick(m: &Mod, client: &Client) {
     let alone = s.last_seen.is_some_and(|at| at.elapsed() < BACK);
     if alone != s.alone {
         s.alone = alone;
+        crate::far_cars::clear(m);
         client.emit("sixm:scene", vec![alone.into()]);
         m.log(if alone { "scene: a cutscene; on our own" } else { "scene: over; back with the others" });
     }

@@ -804,6 +804,12 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             }
             l.blocked_until = None;
         }
+        l.copied.far_tier = (net.owner != me && !l.street_native && !l.parked_native
+            && view.players.contains_key(&net.owner)).then_some((net.owner,
+            if owner_driving { crate::far_cars::Tier::Driven } else { crate::far_cars::Tier::Traffic }));
+        if l.copied.far_tier.is_none() && let Some(car) = l.slot.guid() {
+            crate::far_cars::forget(m, car);
+        }
         puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None, background);
         let Some(veh) = l.slot.guid() else {
             l.settle = None;
