@@ -1304,8 +1304,14 @@ mod tests {
         let driving=PlayerState{seq:1,seat:-1,vehicle:99,seat_parent:car.id,
             flags:flags::DRIVER|flags::IN_VEHICLE,..Default::default()};
         a.send_state(driving);
+        wait_for(&c,|v|v.states.get(&aid).is_some_and(|(s,_)|s.seat_parent==car.id));
         b.send_state(driving);
-        let v=wait_for(&c,|v|[aid,bid].iter().all(|id|v.states.get(id).is_some_and(|(s,_)|s.seat_parent==car.id)));
+        let expected=if server::EXCLUSIVE_SEATS { proto::UNRESOLVED_SEAT_PARENT } else { car.id };
+        let v=wait_for(&c,|v|v.states.get(&bid).is_some_and(|(s,_)|s.seat_parent==expected));
+        if server::EXCLUSIVE_SEATS {
+            assert_eq!(_server.handle().seat(bid),Some(None));
+            assert_eq!(_server.handle().seat(aid),Some(Some((car.id,true))));
+        }
         assert_eq!(v.objects[&car.id].owner,aid);
         // One unresolved snapshot must not release an active owner.
         a.send_state(PlayerState{seq:2,seat_parent:u32::MAX,..driving});
@@ -1317,8 +1323,13 @@ mod tests {
         assert_eq!(v.objects[&car.id].owner,aid);
         a.send_state(PlayerState{seq:3,..Default::default()});
         assert_eq!(wait_for(&c,|v|v.states[&aid].0.seq==3).states[&aid].0.seat_parent,0);
+        b.send_state(PlayerState{seq:2,..driving});
+        wait_for(&c,|v|v.states[&bid].0.seq==2 && v.states[&bid].0.seat_parent==car.id);
+        assert_eq!(_server.handle().seat(bid),Some(Some((car.id,true))));
         b.take(car.id);
         assert_eq!(wait_for(&c,|v|v.objects[&car.id].owner==bid).objects[&car.id].owner,bid);
+        assert!(_server.handle().set_zone(bid,1));
+        assert_eq!(_server.handle().seat(bid),Some(None));
     }
 
     #[test]

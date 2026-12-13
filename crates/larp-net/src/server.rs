@@ -354,7 +354,7 @@ struct ObjectWindow {
     pedestrian_updates: u64,
     traffic_driver_updates: u64,
     // Vehicle registry audit (docs/vehicle-replication-system.md, step 2).
-    // Accepted player states that put a second player in a seat another
+    // Player states requesting a seat another
     // player holds (passenger seats) or in a car another player drives.
     seat_conflict_states: u64,
     driver_conflict_states: u64,
@@ -382,8 +382,33 @@ fn seat_clash(holders: impl IntoIterator<Item = SeatHolder>, id: u32, car: u32, 
     holders.into_iter().any(held).then_some(driving)
 }
 
+// Trial only until the shared ride and race reset checks pass in game.
+pub(crate) const EXCLUSIVE_SEATS: bool = false;
+
 fn seat_holders(peers: &BTreeMap<u32, Peer>) -> impl Iterator<Item = SeatHolder> + '_ {
-    peers.iter().map(|(id, p)| (*id, p.seat_parent, p.seat, p.driver_at, p.passenger_at))
+    peers.iter().map(|(id, p)| {
+        // A driver's unresolved update drops the public link but not the
+        // short reservation used by owner_driving. Never renew it here.
+        if EXCLUSIVE_SEATS && let Some((car, at)) = p.driver_hold {
+            return (*id, Some(car), -1, Some(at), None);
+        }
+        (*id, p.seat_parent, p.seat, p.driver_at, p.passenger_at)
+    })
+}
+
+fn resolve_seat(state: &mut PlayerState, raw: [f32; 3], candidate: Option<u32>,
+    clash: Option<bool>, exclusive: bool) -> (Option<u32>, Option<(u64, bool, i8, Instant)>) {
+    use crate::proto::flags::{DRIVER, IN_VEHICLE};
+    if exclusive && clash.is_some() {
+        // Keep the pose stream and vehicle prefix, but undo passenger
+        // anchoring. No local car either: rides could match it by model.
+        state.pos = raw;
+        state.seat_parent = crate::proto::UNRESOLVED_SEAT_PARENT;
+        return (None, None);
+    }
+    let car = (state.vehicle != 0 && state.flags & IN_VEHICLE != 0)
+        .then(|| (state.vehicle, state.seat == -1 && state.flags & DRIVER != 0, state.seat, Instant::now()));
+    (candidate, car)
 }
 
 fn bump(pair: &mut [u64; 2], kind: ObjectKind) {
@@ -614,6 +639,10 @@ impl Hub {
             p.raw_pose=None;
             p.driver_hold=None;
             p.seat_parent=None;
+            if EXCLUSIVE_SEATS {
+                p.car=None;
+                p.seat=crate::proto::NO_SEAT;
+            }
             p.passenger_at=None;
             p.driver_at=None;
             p.population = None;
@@ -1210,10 +1239,13 @@ impl Handle {
     /// The shared car player `id`'s last admitted state has them in, and
     /// whether they drive it (a driving state within the last 2 s); None
     /// inside when they are in no shared car, outside when there is no such
-    /// player.
+    /// player. In the exclusive trial expired links also read as no car.
     pub fn seat(&self, id: u32) -> Option<Option<(u32, bool)>> {
         hub(&self.hub).peers.get(&id).map(|p| {
-            p.seat_parent.map(|car| (car, p.driver_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))))
+            let fresh = |at: Instant| at.elapsed() < Duration::from_secs(2);
+            let driver = p.driver_at.is_some_and(fresh);
+            p.seat_parent.filter(|_| !EXCLUSIVE_SEATS || driver || p.passenger_at.is_some_and(fresh))
+                .map(|car| (car, driver))
         })
     }
 
@@ -2525,12 +2557,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                     state.seat_parent=crate::proto::UNRESOLVED_SEAT_PARENT;
                                 }
                             }
-                            if let Some(car)=admitted {
-                                if let Some(clash)=seat_clash(seat_holders(&h.peers),id,car,state.seat,state.flags) {
-                                    let n=if clash { &mut h.object_window.driver_conflict_states } else { &mut h.object_window.seat_conflict_states };
-                                    *n=n.saturating_add(1);
-                                }
+                            let clash=admitted.and_then(|car| seat_clash(seat_holders(&h.peers),id,car,state.seat,state.flags));
+                            if let Some(driver)=clash {
+                                let n=if driver { &mut h.object_window.driver_conflict_states } else { &mut h.object_window.seat_conflict_states };
+                                *n=n.saturating_add(1);
                             }
+                            let (admitted,car)=resolve_seat(&mut state,raw,admitted,clash,EXCLUSIVE_SEATS);
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.on_foot=state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0 && admitted.is_none();
@@ -2548,8 +2580,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 peer.driver_hold=None;
                             } // An unresolved link is not proof the previous driver exited.
                             peer.passenger_at=(admitted.is_some() && state.seat>=0).then(Instant::now);
-                            peer.car=(state.vehicle!=0 && state.flags & crate::proto::flags::IN_VEHICLE!=0)
-                                .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
+                            peer.car=car;
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
                             let before=peer.things_ready;
@@ -2820,6 +2851,34 @@ mod object_window_tests {
         assert!(!follower_ambient_overlap(f, l, [1.0, 0.0, 6.0]));
         assert!(!follower_ambient_overlap(f, [10.0, 0.0, 6.0], [1.0, 0.0, 0.0]));
         assert!(!follower_ambient_overlap(f, [85.0, 0.0, 0.0], [10.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn decline_only_the_duplicate_link_then_allow_handover() {
+        use crate::proto::flags::{DRIVER, IN_VEHICLE};
+        let now = Some(Instant::now());
+        let raw = [2., 3., 4.];
+        let holders = [(1, Some(9), -1, now, None), (2, Some(9), 0, None, now)];
+        let sample = |seat, flags, occupants: &[SeatHolder], exclusive| {
+            let mut state = PlayerState { seq: 17, seat, flags, vehicle: 91, seat_parent: 9,
+                pos: [10.; 3], ..Default::default() };
+            let clash = seat_clash(occupants.iter().copied(), 3, 9, seat, flags);
+            let (parent, car) = resolve_seat(&mut state, raw, Some(9), clash, exclusive);
+            (parent, car.is_some(), state.seat_parent, state.pos, state.seq)
+        };
+        let accepted = (Some(9), true, 9, [10.; 3], 17);
+        for (seat, flags) in [(-1, DRIVER | IN_VEHICLE), (0, IN_VEHICLE)] {
+            assert_eq!(sample(seat, flags, &holders, true),
+                (None, false, crate::proto::UNRESOLVED_SEAT_PARENT, raw, 17));
+            assert_eq!(sample(seat, flags, &holders, false), accepted);
+            assert_eq!(sample(seat, flags, &[], true), accepted);
+        }
+        assert_eq!(sample(1, IN_VEHICLE, &holders, true), accepted);
+        let old = Instant::now().checked_sub(Duration::from_secs(3));
+        assert_eq!(sample(0, IN_VEHICLE, &[(2, Some(9), 0, None, old)], true), accepted);
+        let mut legacy = PlayerState { vehicle: 91, flags: IN_VEHICLE, ..Default::default() };
+        assert!(resolve_seat(&mut legacy, raw, None, None, true).1.is_some());
+        assert_eq!(legacy.seat_parent, 0);
     }
 
     #[test]
