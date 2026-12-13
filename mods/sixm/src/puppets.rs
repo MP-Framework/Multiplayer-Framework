@@ -1461,6 +1461,7 @@ fn remove_object(m: &Mod, p: &mut Puppet) {
 }
 
 fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
+    p.dressed.clear_hat(m);
     let _freeze = crate::Freeze(m, "remove_player", Instant::now());
     crate::ride::release_driver(m, id);
     model_swap::stash_orphan(p.pending_swap.take());
@@ -2001,6 +2002,9 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             &mut p.look_variants,
             &mut p.look_preset,
         );
+        p.dressed.mark_hat(model, view.look_variants.get(id)
+            .filter(|v| v.model == model && p.look.is_some())
+            .and_then(|v| v.knocked_off.first().copied()));
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now));
         if let Some(i) = p.impact.take() {
@@ -2408,6 +2412,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     if p.dead {
         // Respawned: a new ped, where the player is now.
         m.log("puppet: its player respawned; a new ped");
+        p.dressed.clear_hat(m);
         retire_ped(m, ped, true, if npc { PedExit::Other } else { PedExit::Player });
         p.ped = Slot::None;
         p.dead = false;
@@ -2438,6 +2443,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         }
         p.died_at = None;
         m.log("puppet: died here, its player did not; a new ped");
+        p.dressed.clear_hat(m);
         retire_ped(m, ped, npc, if npc { PedExit::Other } else { PedExit::Player });
         p.ped = Slot::None;
         p.base = None;
@@ -3480,6 +3486,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         if g != ped { p.stale_knockdown = Some((ped, now)); }
         else if knockdown_repair_due(now.saturating_duration_since(since), p.knockdown_repair_at.map(|t| now.saturating_duration_since(t))) {
             // No immediate task clear on an active melee/ragdoll ped.
+            p.dressed.clear_hat(m);
             retire_ped(m, ped, false, PedExit::Player);
             p.ped = Slot::None;
             p.base = None;
