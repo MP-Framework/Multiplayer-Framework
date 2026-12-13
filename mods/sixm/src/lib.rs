@@ -73,6 +73,7 @@ mod pose;
 mod puppets;
 mod radio;
 mod keys;
+mod microphones;
 mod ride;
 #[cfg(windows)]
 mod voice;
@@ -271,6 +272,8 @@ fn main(m: Mod) {
     limp_guard::init_trace();
     pad_source::start();
     m.on_unload(pad_source::stop);
+    microphones::start(&m);
+    m.on_unload(microphones::stop);
     voice::start(&m);
     m.on_unload(voice::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }

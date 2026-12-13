@@ -13,6 +13,7 @@ use sixm_egui::egui::{self, RichText};
 use super::browser::{self, DIM, GOOD, PINK, RED, WARN, panel, region};
 use super::store;
 use crate::keys::Setting;
+use crate::microphones::{Microphone, matching};
 use crate::voice::{LEVEL_STEP, MIC_LEVELS, OUTPUT_LEVELS, Preferences};
 
 /// What `menu` knows this frame.
@@ -123,6 +124,10 @@ pub struct Voice {
     pub defaults: Preferences,
     /// Whether the server joined runs voice chat.
     pub running: bool,
+    /// The microphone chosen (none: Windows' default), and those connected
+    /// (none: not looked up yet).
+    pub microphone: Option<Microphone>,
+    pub microphones: Option<Vec<Microphone>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -137,6 +142,8 @@ pub enum Action {
     Reset,
     /// Voice chat's settings changed to these.
     Voice(Preferences),
+    /// Talk through this microphone, or Windows' default.
+    Microphone(Option<Microphone>),
     /// The name prompt, to change the name.
     Rename,
     /// The last server joined at start, or not.
@@ -194,6 +201,50 @@ fn level(
         (r.changed(), r.drag_stopped() || r.changed() && !r.dragged())
     })
     .inner
+}
+
+const DEFAULT_MICROPHONE: &str = "Windows' default";
+
+/// The microphone to talk through, from those connected.
+fn microphones(ui: &mut egui::Ui, voice: &Voice, on: bool, actions: &mut Vec<Action>) {
+    let chosen = voice.microphone.as_ref();
+    let found = voice.microphones.as_deref().unwrap_or_default();
+    let at = chosen.and_then(|c| matching(c, found));
+    let shown = match (chosen, at) {
+        (None, _) => DEFAULT_MICROPHONE,
+        (Some(_), Some(i)) => &found[i].name,
+        (Some(c), None) => &c.name,
+    };
+    ui.horizontal(|ui| {
+        ui.add_sized([110.0, 18.0], egui::Label::new("Input device"));
+        ui.add_enabled_ui(on, |ui| {
+            egui::ComboBox::from_id_salt("microphone")
+                .width(360.0)
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(chosen.is_none(), DEFAULT_MICROPHONE).clicked() && chosen.is_some() {
+                        actions.push(Action::Microphone(None));
+                    }
+                    for (i, m) in found.iter().enumerate() {
+                        if ui.selectable_label(at == Some(i), &m.name).clicked() && at != Some(i) {
+                            actions.push(Action::Microphone(Some(m.clone())));
+                        }
+                    }
+                });
+        });
+    });
+    // Nothing is said before the first look.
+    if voice.microphones.is_some() {
+        let said = if found.is_empty() {
+            "No microphone is connected, or Windows doesn't let apps use it."
+        } else if chosen.is_some() && at.is_none() {
+            "It isn't connected: Windows' default is used until it's back."
+        } else {
+            return;
+        };
+        ui.label(RichText::new(said).small().color(WARN));
+    }
 }
 
 /// Mouse buttons and Escape never become a binding from a press here:
@@ -376,8 +427,8 @@ impl State {
         }
     }
 
-    /// Voice chat: on or off, noise suppression, and the microphone's and
-    /// headphones' levels.
+    /// Voice chat: on or off, noise suppression, the microphone used, and
+    /// its and the headphones' levels.
     fn voice(
         &mut self,
         ui: &mut egui::Ui,
@@ -401,6 +452,7 @@ impl State {
                 done = true;
             }
         });
+        microphones(ui, voice, p.enabled, actions);
         for (label, value, levels) in [
             ("Microphone", &mut p.mic, MIC_LEVELS),
             ("Headphones", &mut p.output, OUTPUT_LEVELS),
@@ -838,6 +890,9 @@ mod tests {
         time: f64,
         /// The voice settings saved, as `menu` hands them back.
         voice: Option<Preferences>,
+        /// The microphone chosen, and those connected.
+        microphone: Option<Microphone>,
+        microphones: Vec<Microphone>,
         /// The pad's category turn next frame, and opened for the keys.
         tab: i32,
         keys_first: bool,
@@ -861,6 +916,8 @@ mod tests {
                 sizes: browser::State::default(),
                 time: 1.0,
                 voice: None,
+                microphone: None,
+                microphones: ["Headset", "Webcam"].map(|n| Microphone { id: n.to_lowercase(), name: n.into() }).into(),
                 tab: 0,
                 keys_first: false,
                 updates: true,
@@ -897,7 +954,7 @@ mod tests {
                 .into_iter().enumerate().map(|(i, id)| { let mut r = row(id, if id == "chat" { "T" } else { "Some key" }); r.menu_control = i > 7; r }).collect();
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
-            let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
+            let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true, microphone: self.microphone.clone(), microphones: Some(self.microphones.clone()) };
             let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
             let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref() };
             let mut actions = Vec::new();
@@ -972,6 +1029,32 @@ mod tests {
         page.voice = Some(off);
         // Off is not the default: the page offers it back.
         assert_eq!(page.click("Defaults"), [Action::Voice(on)]);
+    }
+
+    #[test]
+    fn a_microphone_is_chosen_and_a_missing_one_is_said() {
+        let mut page = Page::new();
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        page.click("Voice chat");
+        assert!(page.click(DEFAULT_MICROPHONE).is_empty(), "only opens the list");
+        page.frame(vec![], None, 0.02);
+        let webcam = page.microphones[1].clone();
+        assert_eq!(page.click("Webcam"), [Action::Microphone(Some(webcam.clone()))]);
+        let gone = "It isn't connected: Windows' default is used until it's back.";
+        let says = |page: &mut Page| {
+            let (_, out) = page.frame(vec![], None, 0.02);
+            out.shapes.iter().any(|s| find_text(&s.shape, gone).is_some())
+        };
+        page.microphone = Some(webcam);
+        assert!(!says(&mut page));
+        // Unplugged: its name stays, and the default is one click away.
+        page.microphones.pop();
+        assert!(says(&mut page));
+        assert!(page.click("Webcam").is_empty());
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.click(DEFAULT_MICROPHONE), [Action::Microphone(None)]);
     }
 
     #[test]

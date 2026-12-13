@@ -471,7 +471,7 @@ impl Mixer {
 }
 
 fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
-    let device = cpal::default_host().default_input_device()?;
+    let device = crate::microphones::device()?;
     let supported = device.default_input_config().ok()?;
     let config = supported.config();
     let ch = usize::from(config.channels);

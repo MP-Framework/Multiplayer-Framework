@@ -119,7 +119,9 @@ zones, return to `/zone 0`. If you turned player copies off, use F9
 
 ## No sound or microphone
 
-Check Windows' default input and output devices. For SixM voice, check
+Check Windows' default input and output devices. If you have more than
+one microphone, choose the one to talk through under Settings, Voice
+chat, **Input device**. For SixM voice, check
 `voice status` in F9. `This server isn't running the voice resource.`
 means the host must enable it. Otherwise try `voice on`, check levels and
 mutes, stand close together in the same zone, close F9 and other menus,
