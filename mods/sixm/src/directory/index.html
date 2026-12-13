@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
 <body><div id="app" class="shell" hidden>
-  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Free Roam</span></span><button id="settingsOpen" class="quiet" type="button">Settings</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
+  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Online</span></span><button id="settingsOpen" class="quiet" type="button">Settings</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
   <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
   <main class="split" id="directory" data-menu-screen="directory">
     <section class="catalog" aria-label="Server directory">
-      <div class="tools"><div class="tabs" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All servers</button><button type="button" data-filter="free" aria-pressed="false">Free Roam</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>Refresh</span></button></div>
+      <div class="tools"><div class="tabs" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All servers</button><button type="button" data-filter="free" aria-pressed="false">Online</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>Refresh</span></button></div>
       <div class="query"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="Search servers or tags" aria-label="Search servers or tags"></label><label class="sort"><span class="sr">Sort servers</span><select id="sort"><option value="recommended">Recommended</option><option value="players">Most players</option><option value="name">Name A–Z</option></select></label></div>
       <div class="list-label" aria-hidden="true"><span>Server</span><span>Players</span></div>
       <div id="list" class="list" aria-label="Servers"></div><div id="empty" class="empty" hidden><strong id="emptyTitle"></strong><p id="emptyCopy"></p></div>
@@ -33,7 +33,7 @@
     </div>
     <aside class="house" aria-label="Before you join">
       <h3>Where to play</h3>
-      <div class="mode-guide"><p><strong>Free Roam</strong><span>One shared city: the same players, traffic and people.</span></p><p><strong>Story Mode</strong><span>Use your Story Mode session to play online.</span></p></div>
+      <div class="mode-guide"><p><strong>Online</strong><span>One shared city: the same players, traffic and people.</span></p><p><strong>Story Mode</strong><span>Use your Story Mode session to play online.</span></p></div>
       <h3>Once you&rsquo;re in</h3>
       <dl><dt><kbd>F3</kbd></dt><dd>Spawn a car or change character</dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk to players nearby</dd><dt><kbd>T</kbd></dt><dd>Open chat. <code>/help</code> lists commands</dd><dt><kbd>H</kbd></dt><dd>Get in as a passenger</dd><dt><kbd>`</kbd></dt><dd>See who&rsquo;s online (Backtick key)</dd><dt><kbd>F8</kbd></dt><dd>Servers, settings and the full guide</dd></dl>
       <h3>House rules</h3>
@@ -45,7 +45,7 @@
     <header><div><h1 id="guideTitle">Player guide</h1><p>From first spawn to your next session.</p></div>
       <button class="quiet" id="guideBack" data-menu-focus type="button">Go back <kbd>Esc</kbd></button></header>
     <div class="guide-grid">
-      <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Free Roam is one shared city. Story Mode uses your story session. Choose the server that matches your current mode.</p>
+      <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Online is one shared city. Story Mode uses your story session. Choose the server that matches your current mode.</p>
       <h2>What you share</h2><p>Players, outfits, traffic, people, fights, time and weather. Police, car damage, explosions and fires still run separately in each player&rsquo;s game.</p>
       <h2>Voice</h2><p>Hold <kbd data-talk-key>N</kbd> to talk. Your microphone stays off until you do. <code>/voicerange</code> sets whisper, normal or shout. Volume and noise suppression are in Settings.</p>
       <h2>Updates</h2><p>SixM updates itself when you leave a server or next start the game, never while you&rsquo;re connected.</p>
