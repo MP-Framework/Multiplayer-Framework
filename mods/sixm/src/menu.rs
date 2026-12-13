@@ -928,25 +928,15 @@ fn choose(m: &Mod, server: &Listed) {
 /// pinged every few seconds while the settings are open, for their ping.
 fn server_players(m: &Mod) -> Option<Vec<crate::ui::settings::Player>> {
     use crate::ui::settings::Player;
-    static PINGED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     let me = net::name(m);
     let ms = |d: std::time::Duration| d.as_millis().min(9_999) as u32;
     net::with_client(|c| {
         if !c.joined() {
             return None;
         }
-        let mut pinged = PINGED.lock().unwrap_or_else(|e| e.into_inner());
-        let due = pinged.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3));
-        if due {
-            *pinged = Some(std::time::Instant::now());
-        }
         let muted = crate::voice::mutes();
+        // The client keeps the players' pings fresh itself.
         c.with_view(|v| {
-            if due {
-                for &id in v.players.keys() {
-                    c.ping(id);
-                }
-            }
             let mut list = vec![Player {
                 id: v.id.unwrap_or(0),
                 name: me,
