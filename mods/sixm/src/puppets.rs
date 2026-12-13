@@ -2017,15 +2017,19 @@ fn ambient_replica_rank(continuing: bool, distance: Option<f32>, driving: bool, 
 
 /// Whether the copy of a walker is so far off that it gives its room to
 /// nearer ones while there is little. Well past where one is made (120 m),
-/// so that none is made and removed in turn.
-fn gives_way(distance: f32, driving: bool) -> bool {
-    !driving && distance > 200.0
+/// so that none is made and removed in turn. One driving keeps its place (it
+/// may be here in seconds) unless not even players have room (`blocked`).
+fn gives_way(distance: f32, driving: bool, blocked: bool) -> bool {
+    (!driving || blocked) && distance > 200.0
 }
 
 #[test]
 fn only_walkers_out_of_reach_give_way() {
-    assert!(gives_way(500.0, false));
-    assert!(!gives_way(500.0, true) && !gives_way(200.0, false) && !gives_way(f32::NAN, false));
+    assert!(gives_way(500.0, false, false));
+    assert!(!gives_way(500.0, true, false) && !gives_way(200.0, false, false) && !gives_way(f32::NAN, false, false));
+    // With no room for players, far traffic goes too, never what is near.
+    assert!(gives_way(500.0, true, true) && gives_way(500.0, false, true));
+    assert!(!gives_way(200.0, true, true) && !gives_way(f32::NAN, true, true));
     // One that gave way is not asked for again where it stands.
     assert_eq!(ambient_replica_rank(false, Some(200.1), false, Duration::ZERO), None);
 }
@@ -2087,11 +2091,14 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     let now = Instant::now();
     let here = game::player_ped(m).and_then(|g| game::coords(m, g));
     if let Some(here) = here && crate::crashfix::people_short() {
+        let blocked = crate::crashfix::players_blocked();
         let mut p = puppets();
         let far: Vec<u32> = p.by_object.iter().filter(|(id, p)| {
             let latest = view.object_history.get(id).and_then(|h| h.back());
-            matches!(p.ped, Slot::Have { .. }) && matches!(p.vehicle, Slot::None)
-                && latest.is_some_and(|(s, _)| gives_way(here.distance(v3(s.pos)), s.vehicle != 0))
+            // Only what is made: a request under way still needs its answer.
+            let made = matches!(p.ped, Slot::Have { .. })
+                && (matches!(p.vehicle, Slot::None) || (blocked && matches!(p.vehicle, Slot::Have { .. })));
+            made && latest.is_some_and(|(s, _)| gives_way(here.distance(v3(s.pos)), s.vehicle != 0, blocked))
         }).map(|(id, _)| *id).collect();
         gone.extend(far.iter().filter_map(|id| p.by_object.remove(id)));
     }
@@ -2320,7 +2327,10 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
     let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
     let admits = if vehicle { crate::crashfix::admits_drawable } else { crate::crashfix::admits_person };
-    if !can_service(*slot, || admits(player_drawable(key, background))) { return; }
+    if !can_service(*slot, || admits(player_drawable(key, background))) {
+        if proof.is_some() { crate::crashfix::player_refused(); }
+        return;
+    }
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
         Slot::VerifyVehicle {guid,model:had,next} if vehicle => {

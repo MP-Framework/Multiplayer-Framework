@@ -151,6 +151,7 @@ fn pressure(pool: &Pool, last: Pressure, free: u32) -> Pressure {
 
 type Cached = std::sync::Mutex<(Option<std::time::Instant>, Pressure)>;
 static MOVEMENT_STATE: Cached = Cached::new((None, Pressure::Normal));
+static DRAWABLE_STATE: Cached = Cached::new((None, Pressure::Normal));
 
 /// How short a pool is, looked at again when the last look is old.
 fn look(pool: &Pool, cache: &Cached) -> Pressure {
@@ -174,18 +175,70 @@ fn room(pool: &Pool, cache: &Cached, player: bool) -> bool {
 /// own people take them too, so those are held off meanwhile where another
 /// player's are shown, and copies far away give theirs back.
 pub(super) fn people_short() -> bool {
-    look(&MOVEMENTS, &MOVEMENT_STATE) != Pressure::Normal
+    look(&MOVEMENTS, &MOVEMENT_STATE) != Pressure::Normal || look(&DRAWABLES, &DRAWABLE_STATE) != Pressure::Normal
+}
+
+/// Whether the drawables are so short that not even a player gets a body.
+/// Then far traffic gives its places back too, cars and all, and the game
+/// makes none of its own: otherwise the players wait for good, as nothing
+/// else frees a place.
+pub(super) fn players_blocked() -> bool {
+    look(&DRAWABLES, &DRAWABLE_STATE) == Pressure::Hold
 }
 
 /// Whether there is room for one more copy of a car.
 pub(super) fn admits(player: bool) -> bool {
-    static CACHE: Cached = Cached::new((None, Pressure::Normal));
-    room(&DRAWABLES, &CACHE, player)
+    room(&DRAWABLES, &DRAWABLE_STATE, player)
 }
 
 /// Whether there is room for one more copy of a person.
 pub(super) fn admits_person(player: bool) -> bool {
     admits(player) && room(&MOVEMENTS, &MOVEMENT_STATE, player)
+}
+
+/// Players who get no body because a pool is short: told once when it has
+/// lasted, and once when it is over. Until now nobody could see it.
+#[derive(Default)]
+struct Waiting { since: Option<std::time::Instant>, last: Option<std::time::Instant>, told: bool }
+
+impl Waiting {
+    const TELL_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+    /// Asked again every frame while it lasts.
+    const OVER_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+
+    fn refused(&mut self, now: std::time::Instant) {
+        self.since.get_or_insert(now);
+        self.last = Some(now);
+    }
+
+    /// `Some(None)`: it has begun. `Some(Some(how long))`: it is over.
+    fn change(&mut self, now: std::time::Instant) -> Option<Option<std::time::Duration>> {
+        let (since, last) = (self.since?, self.last?);
+        if now.saturating_duration_since(last) >= Self::OVER_AFTER {
+            let told = self.told;
+            *self = Self::default();
+            return told.then(|| Some(last.saturating_duration_since(since)));
+        }
+        if !self.told && last.saturating_duration_since(since) >= Self::TELL_AFTER {
+            self.told = true;
+            return Some(None);
+        }
+        None
+    }
+}
+
+static WAITING: std::sync::Mutex<Waiting> = std::sync::Mutex::new(Waiting { since: None, last: None, told: false });
+
+/// A player was due a body and there was no room for one.
+pub(super) fn player_refused() {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).refused(std::time::Instant::now());
+}
+
+/// What to tell about players waiting for room, when that has changed.
+pub(super) fn waiting_report() -> Option<String> {
+    let change = WAITING.lock().unwrap_or_else(|e| e.into_inner()).change(std::time::Instant::now())?;
+    let state = change.map_or_else(|| "begin".to_string(), |d| format!("end secs={}", d.as_secs()));
+    Some(format!("ev=player_no_room phase={state} {}", people_free()))
 }
 
 #[cfg(test)]
@@ -212,6 +265,27 @@ mod tests {
         assert_eq!([60, 0].map(|free| pressure(Normal, free)), [Hold; 2]);
         assert_eq!([319, 320].map(|free| pressure(PlayersOnly, free)), [PlayersOnly, Normal]);
         assert_eq!([89, 90].map(|free| pressure(Hold, free)), [Hold, PlayersOnly]);
+    }
+    #[test]
+    fn players_without_room_are_told_about_once_each_way() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let mut w = Waiting::default();
+        assert_eq!(w.change(t), None);
+        // A short squeeze is nothing to tell about.
+        w.refused(at(0));
+        w.refused(at(1000));
+        assert_eq!(w.change(at(1000)), None);
+        assert_eq!(w.change(at(3000)), None);
+        // A long one is: once when it lasts, once when it is over.
+        for ms in (4000..=9000).step_by(100) {
+            w.refused(at(ms));
+            assert_eq!(w.change(at(ms)), (ms == 7000).then_some(None));
+        }
+        assert_eq!(w.change(at(10_900)), None);
+        assert_eq!(w.change(at(11_000)), Some(Some(Duration::from_secs(5))));
+        assert_eq!(w.change(at(12_000)), None);
     }
     #[test]
     fn the_movement_pool_is_read_as_the_title_lays_it_out() {

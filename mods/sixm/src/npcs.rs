@@ -544,8 +544,12 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // With copies waiting for room, the gap they leave is not the game's to
     // fill: its own people would take that room.
     let short = leader.is_some() && crate::crashfix::people_short();
-    let foot = foot || short;
-    let lanes = [foot, traffic_source.is_some(), traffic_source.is_some()];
+    // With no room even for players, the game makes nobody of its own, whoever
+    // leads the traffic here, until there is.
+    let blocked = crate::crashfix::players_blocked();
+    let foot = foot || short || blocked;
+    let cars = traffic_source.is_some() || blocked;
+    let lanes = [foot, cars, cars];
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
@@ -688,7 +692,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     } else { RealizedPopulation::default() };
     let (expected, ready) = traffic_source.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
     let next = with(|s| Coverage::next(s.coverage.as_ref(), now, here, leader, expected, ready));
-    let new_lanes = [next.foot(now) || short, lanes[MOVING], lanes[PARKED]];
+    let new_lanes = [next.foot(now) || short || blocked, lanes[MOVING], lanes[PARKED]];
     if new_lanes != lanes || old_source != traffic_source || (traffic_source.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
         with(|s| s.last_coverage_report = Some(now));
         let status = format!("ev=population_coverage foot_ready={} foot_expected={} moving_ready={} moving_expected={} parked_ready={} parked_expected={} suppress={:03b}",
@@ -702,7 +706,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // cleanup using an old position.
     let vehicle_leader_at = source_pose.filter(|(_, age)| *age <= REPLICA_MAX_AGE).map(|(at, _)| at);
     // Clear only inside the actual overlap, not on a separate road or deck.
-    let shared_vehicle_spot = |at| new_lanes[MOVING]
+    // Not `new_lanes`: short of room is no reason to clear the game's cars.
+    let shared_vehicle_spot = |at| traffic_source.is_some()
         && vehicle_leader_at.is_some_and(|p| in_authoritative_vehicle_scope(here, p, at));
     crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others,
         &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT), &shared_vehicle_spot);
