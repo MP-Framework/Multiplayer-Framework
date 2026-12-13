@@ -1499,8 +1499,8 @@ impl Runtime {
         );
         vm.function("input", "action_pressed", move |_, id: String| {
             Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !under()
-                && (!busy() || crate::keys::types_nothing(&actions, &id, false))
-                && (crate::keys::resource_pressed(&actions,&id,false) || turned(&id)))
+                && if busy() { crate::keys::pressed_past_box(&actions, &id) }
+                    else { crate::keys::resource_pressed(&actions,&id,false) || turned(&id) })
         })?;
         let (buttons, busy, under) = (m.clone(), others_typing.clone(), covered.clone());
         vm.function("input", "action_pad_pressed", move |_, id: String| {
