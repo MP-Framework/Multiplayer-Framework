@@ -12,7 +12,7 @@
 //! - otherwise left alone, as the host changed it: the new version goes to
 //!   `resources/.new/<path>` for them to compare and merge.
 //!
-//! An update is all or nothing: every new file is written beside its target
+//! An update stages before activation: every new file is written beside its target
 //! first, and only once all are written are they renamed into place. The
 //! files it replaces, what it added and the record before it go to
 //! `resources/.previous/`, which takes the place of the last update's backup
@@ -219,30 +219,33 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// A backup an update made and then couldn't put in place of the last one
-/// (it stopped at the very end) is put there now; one from an update that
-/// never finished goes.
-fn settle_backup(dir: &Path, build: u32) {
+/// is published only after the corresponding record commits. An interrupted
+/// transaction may hold the only originals; require manual recovery.
+fn settle_backup(dir: &Path, build: u32) -> Result<(), String> {
     let next = dir.join(PREVIOUS_NEXT);
-    if !next.exists() {
-        return;
+    if !next.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
     }
     let finished = std::fs::read(next.join(ABOUT))
         .ok()
         .and_then(|b| serde_json::from_slice::<About>(&b).ok())
         .is_some_and(|a| a.to == build);
-    if finished {
-        let previous = dir.join(PREVIOUS);
-        if !previous.exists() || std::fs::remove_dir_all(&previous).is_ok() {
-            let _ = std::fs::rename(&next, &previous);
-        }
-    } else {
-        let _ = std::fs::remove_dir_all(&next);
+    if !finished {
+        return Err(format!(
+            "interrupted resource update: recover {} manually before updating",
+            next.display()
+        ));
     }
+    let previous = dir.join(PREVIOUS);
+    if previous.try_exists().map_err(|e| e.to_string())? {
+        std::fs::remove_dir_all(&previous).map_err(|e| format!("{}: {e}", previous.display()))?;
+    }
+    std::fs::rename(&next, &previous).map_err(|e| format!("{}: {e}", next.display()))
 }
 
 /// Brings the bundled `files` in `dir` to `build`'s versions. With `replace`
 /// off (`update_resources = false`) only missing files are written, as
-/// `init` always did. On `Err` nothing in the folder has changed.
+/// `init` always did. An activation error can require manual recovery.
 pub fn update(
     dir: &Path,
     build: u32,
@@ -252,12 +255,13 @@ pub fn update(
     when: When,
 ) -> Result<Report, String> {
     let record_path = dir.join(RECORD);
-    let old_record = std::fs::read(&record_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Record>(&b).ok());
+    let old_record = read_existing(&record_path)?
+        .map(|b| serde_json::from_slice::<Record>(&b))
+        .transpose()
+        .map_err(|e| format!("{}: {e}", record_path.display()))?;
     let had_record = old_record.is_some();
     let record = old_record.unwrap_or_default();
-    settle_backup(dir, record.build);
+    settle_backup(dir, record.build)?;
     let mut report = Report {
         from: record.build,
         ..Report::default()
@@ -311,11 +315,33 @@ pub fn update(
         .filter(|(.., a)| matches!(a, Action::Replace | Action::Write))
         .collect();
 
+    // Preserve unrecognised merge work. Prepare offers before committing
+    // the build record, otherwise a failed offer cannot retry on Start.
+    for (path, text, _, _, action) in &plan {
+        if !matches!(action, Action::Edited | Action::Current) {
+            continue;
+        }
+        let pending = dir.join(NEW).join(path);
+        let existing = read_existing(&pending)?;
+        let same = existing.as_deref() == Some(text.as_bytes());
+        if *action == Action::Current {
+            if same {
+                let _ = std::fs::remove_file(&pending);
+            }
+        } else if !same {
+            if let Some(bytes) = existing {
+                if !in_history(history, path, &text_hash(&bytes)) {
+                    return Err(format!("move {} aside before updating", pending.display()));
+                }
+            }
+            put(&pending, text.as_bytes())?;
+        }
+    }
+
     // 1. The backup, beside the last one.
     let backup = dir.join(PREVIOUS_NEXT);
     let backing_up = upgrade && !changing.is_empty();
     if backing_up {
-        let _ = std::fs::remove_dir_all(&backup);
         let mut about = About {
             from: record.build,
             to: build,
@@ -368,21 +394,21 @@ pub fn update(
         }
     }
 
-    // 3. All into place, or none.
+    // 3. Activate. Keep the originals if undo fails.
     for (i, (_, _, target, ..)) in changing.iter().enumerate() {
         if let Err(e) = std::fs::rename(waiting(target), target) {
+            let mut undone = true;
             for (_, _, t, on_disk, _) in &changing[..i] {
-                match on_disk {
-                    Some(bytes) => {
-                        let _ = std::fs::write(t, bytes);
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(t);
-                    }
-                }
+                undone &= match on_disk {
+                    Some(bytes) => put(t, bytes).is_ok(),
+                    None => std::fs::remove_file(t).is_ok(),
+                };
             }
             for (_, _, t, ..) in &changing[i..] {
                 let _ = std::fs::remove_file(waiting(t));
+            }
+            if !undone {
+                return Err(format!("{}: {e}; incomplete undo, recover manually", target.display()));
             }
             return Err(give_up(format!("{}: {e}", target.display())));
         }
@@ -410,25 +436,9 @@ pub fn update(
         put(&record_path, &bytes)?;
     }
     if backing_up {
-        settle_backup(dir, next.build);
+        settle_backup(dir, next.build)?;
     }
 
-    // 5. What waits for the host to merge.
-    for (path, text, _, _, action) in &plan {
-        let pending = dir.join(NEW).join(path);
-        match action {
-            Action::Edited => {
-                if std::fs::read(&pending).ok().as_deref() != Some(text.as_bytes()) {
-                    write(&pending, text.as_bytes())?;
-                }
-            }
-            // Merged by the host: what waited in `.new` is done with.
-            Action::Current => {
-                let _ = std::fs::remove_file(&pending);
-            }
-            _ => {}
-        }
-    }
     Ok(report)
 }
 
@@ -445,7 +455,7 @@ pub fn restore(dir: &Path, build: u32) -> Option<String> {
     }
     let mut failed = Vec::new();
     let mut kept = Vec::new();
-    // What is at `path` now: as the update wrote it (or no hash to tell),
+    // What is at `path` now: as the update wrote it,
     // as it was before (already put back), or changed since.
     let state = |path: &str, before: Option<&[u8]>| -> Result<Option<bool>, String> {
         let now = read_existing(&dir.join(path))?;
@@ -454,7 +464,7 @@ pub fn restore(dir: &Path, build: u32) -> Option<String> {
             return Ok(None);
         }
         Ok(Some(match (about.wrote.get(path), &now_hash) {
-            (None, _) => true,
+            (None, _) => false,
             (Some(w), Some(h)) => w == h,
             (Some(_), None) => false,
         }))
@@ -846,6 +856,35 @@ mod tests {
         .unwrap();
         assert_eq!(read(&d, ".previous/chat/server.luau"), "chat 1");
         assert!(!d.join(".previous.next").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn interrupted_activation_keeps_the_only_original() {
+        let d = temp("interrupted-activation");
+        let files = &[("chat/server.luau", "new")];
+        update(&d, 188, &[("chat/server.luau", "old")], "", true, When::Init).unwrap();
+        update(&d, 189, files, "", true, When::Start).unwrap();
+        // Simulate stopping after the live rename but before record commit.
+        std::fs::rename(d.join(PREVIOUS), d.join(PREVIOUS_NEXT)).unwrap();
+        std::fs::copy(d.join(PREVIOUS_NEXT).join(RECORD), d.join(RECORD)).unwrap();
+        assert!(update(&d, 189, files, "", true, When::Start).is_err());
+        assert_eq!(read(&d, ".previous.next/chat/server.luau"), "old");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pending_host_edits_are_neither_replaced_nor_removed() {
+        let d = temp("pending-host");
+        let files = &[("chat/server.luau", "new")];
+        write(&d.join("chat/server.luau"), b"mine").unwrap();
+        write(&d.join(".new/chat/server.luau"), b"draft").unwrap();
+        assert!(update(&d, 189, files, "", true, When::Start).is_err());
+        assert_eq!(read(&d, ".new/chat/server.luau"), "draft");
+        assert!(!d.join(RECORD).exists());
+        write(&d.join("chat/server.luau"), b"new").unwrap();
+        update(&d, 189, files, "", true, When::Start).unwrap();
+        assert_eq!(read(&d, ".new/chat/server.luau"), "draft");
         let _ = std::fs::remove_dir_all(&d);
     }
 
