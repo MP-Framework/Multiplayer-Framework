@@ -84,7 +84,7 @@ impl Route {
 
 /// None is an unreadable layout or seat, never evidence of an empty car.
 fn occupied(count: Option<i32>, mut read: impl FnMut(i32) -> Option<Option<Guid>>) -> Option<bool> {
-    let n = count.filter(|n| (0..i32::from(world::MAX_SEATS)).contains(n))?;
+    let n = count.and_then(world::capped_passengers)?;
     let mut known = Some(false);
     for i in 0..n {
         match read(i) {
@@ -742,6 +742,7 @@ mod tests {
     fn legacy_solo_without_a_grant_but_not_pending_remote_or_unreadable() {
         let car = Guid { low: 7, high: 2 };
         let grant = Seat { car, id: 5, model: 6, owner: 1, epoch: 2, seat: -1 };
+        assert_eq!(occupied(Some(30), |i| Some((i == 14).then_some(car))), Some(true));
         let alone = occupied(Some(3), |_| Some(None));
         assert_eq!(choose(car, alone, None, true), Some(Route::Solo { car, grant: None }));
         assert_eq!(choose(car, alone, None, false), None);

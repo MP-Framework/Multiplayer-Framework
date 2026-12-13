@@ -519,6 +519,9 @@ pub(crate) fn clamp_protected_seat(
 
 #[derive(Default)]
 struct RideState {
+    dispute: Dispute,
+    exit: Option<(Guid, Guid, Instant)>,
+    ambient_exits: HashMap<Guid, Instant>,
     pending: Option<PendingWarp>,
     last_press: Option<(Guid, Instant)>,
     last_passenger: Option<(Guid, i8, Instant)>,
@@ -670,6 +673,8 @@ pub(crate) fn clear_pending() {
     s.last_press = None;
     s.last_passenger = None;
     s.last_rescue = None;
+    s.dispute = Dispute::default();
+    s.exit = None;
     s.local_driver.clear();
 }
 
@@ -681,6 +686,9 @@ pub(crate) fn reset(m: &Mod) {
         s.last_press = None;
         s.last_passenger = None;
         s.last_rescue = None;
+        s.dispute = Dispute::default();
+        s.exit = None;
+        s.ambient_exits.clear();
         s.local_driver.clear();
         let mut vehicles = s.exclusive.clear_all();
         vehicles.extend(s.entry_overrides.drain().map(|(car, _)| car));
@@ -856,17 +864,142 @@ fn warp_passenger(m: &Mod, me: Guid, car: Guid, seat: i32, driver: Option<Guid>)
     world::put_in(m, me, car, seat)
 }
 
-fn free_seat(m: &Mod, car: Guid) -> Option<i32> {
-    (0..world::passenger_seats(m, car)).find(|&s| world::seat_occupant(m, car, s) == Some(None))
+#[derive(Default)]
+struct Dispute {
+    watch: Option<((Guid, u32, i8, u32), Instant)>,
+    moved: Option<Instant>,
+    exit_requested: bool,
 }
 
-/// The seat a retried warp may use: `seat` while it is still confirmed empty,
-/// else another free passenger seat, else none (the retry is cancelled).
+impl Dispute {
+    fn yield_now(&mut self, key: (Guid, u32, i8, u32), me: u32, seen: Instant, now: Instant) -> bool {
+        if self.watch.is_none_or(|(old, _)| old != key) {
+            self.watch = Some((key, now));
+            return false;
+        }
+        // Waiting for a safe exit is not evidence of a legacy client.
+        if key.3 >= me || seen.saturating_duration_since(self.watch.unwrap().1) < Duration::from_millis(450)
+            || self.moved.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(2))
+        { return false; }
+        self.moved = Some(now);
+        self.watch = None;
+        true
+    }
+}
+
+fn claims(view: &View, id: u32) -> impl Iterator<Item=(i8, u32, Instant)> + '_ {
+    view.states.iter().filter_map(move |(&pid, (s, seen))| {
+        (id != 0 && id != u32::MAX && s.seat_parent == id && s.seat >= 0
+            && Some(pid) != view.id && view.players.contains_key(&pid)
+            && s.flags & flags::IN_VEHICLE != 0 && seen.elapsed() < Duration::from_secs(1)
+            && view.objects.get(&id).is_some_and(|o| o.model == s.vehicle))
+            .then_some((s.seat, pid, *seen))
+    })
+}
+
+fn choose(count: i32, preferred: i32, taken: u16, mut free: impl FnMut(i32) -> bool) -> Option<i32> {
+    std::iter::once(preferred).chain((0..count).filter(|s| *s != preferred))
+        .find(|&i| (0..count).contains(&i) && taken & (1 << i) == 0 && free(i))
+}
+
+fn free_seat(m: &Mod, car: Guid) -> Option<i32> {
+    retry_seat(m, car, -1)
+}
+
+fn reserved(view: &View, id: u32) -> u16 {
+    claims(view, id).filter(|x| i32::from(x.0) < world::MAX_PASSENGERS)
+        .fold(0, |bits, (s, _, _)| bits | (1 << s))
+}
+
 fn retry_seat(m: &Mod, car: Guid, seat: i32) -> Option<i32> {
-    if seat >= 0 && world::seat_occupant(m, car, seat) == Some(None) {
-        Some(seat)
-    } else {
-        free_seat(m, car)
+    let taken = objects::object_id_for_vehicle(car).and_then(|id| net::view().map(|v| reserved(&v,id))).unwrap_or(0);
+    choose(world::passenger_seats(m, car), seat, taken, |i| world::seat_occupant(m, car, i) == Some(None))
+}
+
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
+fn check_exit(m: &Mod) {
+    let Some((ped, car, at)) = ride_state().exit else { return };
+    if game::player_ped(m) != Some(ped) || game::in_any_vehicle(m, ped) == Some(false)
+        || world::vehicle_of(m, ped).is_some_and(|v| v != car) {
+        ride_state().exit = None;
+    } else if at.elapsed() >= EXIT_WAIT {
+        ride_state().exit = None;
+        crate::stats::event("ev=ride_refused reason=exit_unconfirmed dist=-1 len=-1".into());
+        crate::ui::notify(m, "exit not confirmed; try the normal exit control", 3000);
+    }
+}
+
+fn step_out(m: &Mod, car: Guid, ped: Guid, seat: i32) -> Option<()> {
+    use larp_mod_api::{Args, natives as n};
+    let args = Args::new().guid(car);
+    let model = world::model_of(m, car)?;
+    if seat < 0 || model == 0 || [n::IS_THIS_MODEL_A_HELI, n::IS_THIS_MODEL_A_PLANE, n::IS_THIS_MODEL_A_BOAT]
+        .into_iter().any(|h| m.call(h, &Args::new().u64(model)).is_none_or(|v| v.bool()))
+        || !(0.0..0.5).contains(&m.call(n::GET_ENTITY_SPEED, &args)?.float())
+        || !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args)?.bool() { return None; }
+    let local = game::player_ped(m)? == ped;
+    if !world::can_take_task(m, ped) || world::vehicle_of(m, ped) != Some(car)
+        || world::seat_occupant(m, car, seat) != Some(Some(ped)) { return None; }
+    // Let the engine choose the path and ground. A queued task is not
+    // confirmation; never manufacture an exit by setting coordinates.
+    m.call(n::TASK_LEAVE_VEHICLE, &Args::new().guid(ped).guid(car).int(0).guid(Guid::NONE).u64(0).int(0))?;
+    if local { ride_state().exit = Some((ped, car, Instant::now())); }
+    Some(())
+}
+
+fn ambient(player: Option<bool>, mission: Option<bool>) -> bool {
+    player == Some(false) && mission == Some(false)
+}
+
+pub(super) fn make_room(m: &Mod, car: Guid, seat: i32, ped: Guid) {
+    use larp_mod_api::{Args, natives as n};
+    if seat < 0 || game::player_ped(m).is_none_or(|me| me == ped) || puppets::is_puppet(ped)
+        || crate::skin::is_own(ped) || crate::is_ours(ped) || crate::npcs::is_shared(ped)
+        || objects::is_object(ped) { return; }
+    let args = Args::new().guid(ped);
+    let flag = |hash| m.call(hash, &args).map(|r| r.bool());
+    if ambient(flag(n::IS_PED_A_PLAYER), flag(n::IS_ENTITY_A_MISSION_ENTITY)) {
+        {
+            let mut state = ride_state();
+            state.ambient_exits.retain(|_, at| at.elapsed() < EXIT_WAIT);
+            if state.ambient_exits.contains_key(&ped) { return; }
+        }
+        if step_out(m, car, ped, seat).is_some() {
+            ride_state().ambient_exits.insert(ped, Instant::now());
+        }
+    }
+}
+
+fn settle(m: &Mod, view: &View, me: Guid, car: Guid, seat: Option<i8>) {
+    let conflict = seat.filter(|s| *s >= 0).and_then(|seat| {
+        let id = objects::object_id_for_vehicle(car)?;
+        let (_, pid, seen) = claims(view, id).filter(|x| x.0 == seat).min_by_key(|x| x.1)?;
+        Some(((car,id,seat,pid),seen))
+    });
+    let (Some((key, seen)), Some(local)) = (conflict, view.id) else {
+        let mut state = ride_state();
+        state.dispute.watch = None;
+        if seat.is_some() { state.dispute.exit_requested = false; }
+        return;
+    };
+    if ride_state().exit.is_some() { return; }
+    if !ride_state().dispute.yield_now(key, local, seen, Instant::now()) { return; }
+    let mut unread = false;
+    let next = choose(world::passenger_seats(m, car), -1, reserved(view, key.1), |i| {
+        let at = world::seat_occupant(m, car, i);
+        unread |= at.is_none();
+        at == Some(None)
+    });
+    if let Some(i) = next {
+        warp_passenger(m, me, car, i, current_driver(m, me, car));
+    } else if !unread {
+        if ride_state().dispute.exit_requested { return; }
+        let msg = if step_out(m, car, me, key.2.into()).is_some() {
+            ride_state().dispute.exit_requested = true;
+            "seat taken, no free seat; exit requested"
+        } else { "seat taken, waiting for a safe stop" };
+        crate::ui::notify(m, msg, 3000);
     }
 }
 
@@ -947,9 +1080,7 @@ fn rescue_from_driver_seat(
     preferred_seat: Option<i32>,
     driver: Option<Guid>,
 ) -> Option<i8> {
-    let target_seat = preferred_seat
-        .filter(|&s| s >= 0 && world::seat_occupant(m, car, s) == Some(None))
-        .or_else(|| free_seat(m, car))?;
+    let target_seat = retry_seat(m, car, preferred_seat.unwrap_or(-1))?;
     warp_passenger(m, me, car, target_seat, driver);
     let after = world::seat_of(m, me, car);
     let recorded = after.filter(|&s| s >= 0).unwrap_or(target_seat as i8);
@@ -1027,11 +1158,15 @@ fn guard_driver_seat(m: &Mod) {
     };
     let Some(car) = world::vehicle_of(m, me) else {
         if game::in_any_vehicle(m, me) == Some(false) {
-            ride_state().local_driver.clear();
+            let mut state = ride_state();
+            state.local_driver.clear();
+            state.dispute.watch = None;
+            state.dispute.exit_requested = false;
         }
         return;
     };
     let seat = world::seat_of(m, me, car);
+    settle(m, &view, me, car, seat);
     if seat != Some(-1) {
         if seat.is_some_and(|s| s >= 0) {
             ride_state().local_driver.clear();
@@ -1077,6 +1212,7 @@ pub fn tick(m: &Mod) {
         release_entry_override(m);
         return;
     }
+    check_exit(m);
     advance_pending_warp(m);
     release_entry_override(m);
     guard_driver_seat(m);
@@ -1090,46 +1226,101 @@ pub fn tick(m: &Mod) {
     }
 }
 
-/// The nearest vehicle of another player within its class reach
-/// (`REACH_GROUND` 5.5 m, `REACH_AIRCRAFT` 12 m) of `me`.
-fn beside(m: &Mod, me: Guid) -> Option<(Guid, flight::Kind)> {
-    let view = net::view()?;
-    let here = game::coords(m, me)?;
-    let mut cars = puppets::vehicles();
-    cars.extend(
-        objects::vehicles(&view)
-            .into_iter()
-            .filter(|c| Some(c.0) != view.id)
-            .map(|c| c.1),
-    );
+fn bounds(m: &Mod, model: u64) -> Option<([f32; 8], [f32; 8])> {
+    use larp_mod_api::{Args, natives as n};
+    let (mut lo, mut hi) = ([0f32; 8], [0f32; 8]);
+    m.call(n::GET_MODEL_DIMENSIONS, &Args::new().u64(model).ptr(lo.as_mut_ptr()).ptr(hi.as_mut_ptr()))?;
+    (0..3).all(|i| lo[i] > -100. && hi[i] < 100. && lo[i] < hi[i]).then_some((lo, hi))
+}
+
+fn gap(delta: Vector3, degrees: f32, lo: &[f32], hi: &[f32]) -> f32 {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let local = [delta.x*c + delta.y*s, delta.y*c - delta.x*s, delta.z];
+    (0..3).map(|i| (local[i] - local[i].clamp(lo[i], hi[i])).powi(2)).sum::<f32>().sqrt()
+}
+
+fn refused(reason: &str, dist: f32, len: f32, message: &str) -> String {
+    crate::stats::event(format!("ev=ride_refused reason={reason} dist={dist:.1} len={len:.1}"));
+    message.into()
+}
+
+fn reachable(dist: f32, centre: f32, kind: flight::Kind) -> bool {
+    dist <= 2.5 || centre <= reach_for(kind)
+}
+
+fn eligible_owner(local: Option<u32>, owner: u32, remote_driver: bool) -> bool {
+    local.is_some_and(|me| owner != me || remote_driver)
+}
+
+fn beside(m: &Mod, me: Guid, view: &View) -> Result<(Guid, flight::Kind, bool), String> {
+    let here = game::coords(m, me).ok_or("player position unavailable")?;
+    let mut eligible: Vec<_> = puppets::player_vehicles().into_iter().filter_map(|(pid, car)| {
+        let (s, seen) = view.states.get(&pid)?;
+        (Some(pid) != view.id && view.players.contains_key(&pid) && seen.elapsed() < EXCL_TIMEOUT
+            && s.seat_parent == 0 && s.flags & flags::IN_VEHICLE != 0 && s.seat == -1
+            && world::model_of(m, car) == Some(s.vehicle)).then_some(car)
+    }).collect();
+    for (owner, car, model) in objects::vehicles(view) {
+        if world::model_of(m, car) != Some(model) { continue; }
+        // A driver can arrive before ownership changes. Never infer this from
+        // proximity, matching models or an arbitrary local traffic driver.
+        let Some(id) = objects::object_id_for_vehicle(car) else { continue };
+        let driven = view.states.iter().any(|(&pid, (st, seen))| {
+                Some(pid) != view.id && view.players.contains_key(&pid)
+                    && seen.elapsed() < Duration::from_secs(2) && st.seat_parent == id
+                    && st.vehicle == model && st.seat == -1 && st.flags & flags::IN_VEHICLE != 0
+            });
+        if eligible_owner(view.id, owner, driven) { eligible.push(car); }
+    }
+    // The ambient pool can veto boarding through another car, never grant it.
+    let mut cars = crate::pool::vehicles().unwrap_or_default();
+    cars.extend_from_slice(&eligible);
     cars.sort_unstable_by_key(|g| (g.high, g.low));
     cars.dedup();
-    cars.into_iter()
-        .filter_map(|g| {
-            let at = game::coords(m, g)?;
-            let d = at.distance(here);
-            let kind = world::model_of(m, g).map_or(flight::Kind::Ground, |mo| flight::kind(m, mo));
-            (d.is_finite() && d <= reach_for(kind)).then_some((d, g, kind))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, g, kind)| (g, kind))
+    let nearest = cars.into_iter().filter_map(|g| {
+        let at = game::coords(m, g)?;
+        let centre = at.distance(here);
+        if !centre.is_finite() || centre > 100. { return None; }
+        let model = world::model_of(m, g)?;
+        let delta = Vector3::new(here.x-at.x, here.y-at.y, here.z-at.z);
+        let (dist, len) = bounds(m, model).zip(world::heading(m, g))
+            .filter(|(_, h)| h.is_finite()).map_or((centre, -1.), |((lo, hi), h)|
+                (gap(delta, h, &lo, &hi), hi[1]-lo[1]));
+        Some((dist, centre, g, model, len))
+    }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let Some((dist, centre, car, model, len)) = nearest else {
+        return Err(refused("no_copy", -1., -1., "no player vehicle here yet"));
+    };
+    if !eligible.contains(&car) {
+        return Err(refused("not_player", dist, len, "this vehicle isn't a player's or isn't synced yet"));
+    }
+    let kind = flight::kind(m, model);
+    let long = kind == flight::Kind::Ground && len >= 7.;
+    if !reachable(dist, centre, kind) {
+        return Err(refused("too_far", dist, len, if long { "too far from the bus" } else { "too far from the vehicle" }));
+    }
+    Ok((car, kind, long || dist == 0. || world::passenger_seats(m, car) > 5))
 }
 
 /// `ride`.
 pub fn get_in(m: &Mod) -> Result<String, String> {
     if crate::tp::busy() { return Err("still teleporting".into()); }
-    net::view().ok_or("not connected")?;
+    let view = net::view().ok_or("not connected")?;
     let me = game::player_ped(m).ok_or("no player")?;
-    if world::vehicle_of(m, me).is_some() {
-        return Err("you are in a car already".into());
+    if let Some(car) = world::vehicle_of(m, me) {
+        let seat = world::seat_of(m, me, car).filter(|s| *s >= 0).ok_or("already in a vehicle")?;
+        if ride_state().exit.is_some() { return Err("exit already requested".into()); }
+        step_out(m, car, me, seat.into()).ok_or("wait for a safe stop or use normal exit")?;
+        ride_state().pending = None;
+        return Ok("exit requested".into());
     }
-    let (car, kind) = beside(m, me).ok_or("no other player's car beside you")?;
+    let (car, kind, direct) = beside(m, me, &view)?;
     let Some((seat, driver)) = claim_seat(m, me, car) else {
         // A climb-in from an earlier press must not go on to the driver's door.
         if world::ped_in_seat(m, car, -1).is_some_and(|d| d != me) {
             world::end_tasks(m, me);
         }
-        return Err("no free seat".into());
+        return Err(refused("full", -1., -1., "no free seat"));
     };
     let local_story = is_story_protagonist(world::model_of(m, me).unwrap_or(0));
     let driver_story = driver.map_or(true, |d| {
@@ -1138,7 +1329,7 @@ pub fn get_in(m: &Mod) -> Result<String, String> {
     let now = Instant::now();
     let double_press = is_double_press(ride_state().last_press, car, now);
 
-    match decide_entry_mode(local_story, driver_story, kind, double_press) {
+    match decide_entry_mode(local_story, driver_story, kind, direct || double_press) {
         EntryMode::DirectWarp => {
             ride_state().last_press = None;
             let ok = warp_passenger(m, me, car, seat, driver);
@@ -1185,6 +1376,56 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::HashSet;
     use std::ffi::{c_char, c_void};
+
+    #[test]
+    fn boxes_cover_both_doors_and_inside_without_stealing_a_nearer_car() {
+        let (lo,hi) = ([-1.3,-6.,-1.], [1.3,6.,2.]);
+        for y in [-6., 6.] {
+            let d = gap(Vector3::new(-y, 3., 0.), 90., &lo, &hi);
+            assert!((d-1.7).abs() < 0.001 && reachable(d, 6.7, flight::Kind::Ground));
+            assert!(gap(Vector3::new(1.5,0.,0.), 0., &lo, &hi) < d);
+        }
+        assert_eq!(gap(Vector3::new(0.,0.,0.), 0., &lo, &hi), 0.);
+        assert!(!reachable(2.51, 7., flight::Kind::Boat));
+        assert!(reachable(4., 5.5, flight::Kind::Ground));
+        assert!(reachable(9., 12., flight::Kind::Plane));
+        assert!(!eligible_owner(Some(3), 3, false));
+        assert!(eligible_owner(Some(3), 3, true));
+        assert!(eligible_owner(Some(3), 4, false));
+    }
+
+    #[test]
+    fn reservations_precede_local_emptiness_even_for_retries() {
+        assert_eq!(choose(3, 0, 1, |i| i != 1), Some(2));
+        assert_eq!(choose(2, -1, 3, |_| true), None);
+        assert_eq!(choose(15, -1, 0x3fff, |_| true), Some(14));
+        assert_eq!(world::capped_passengers(i32::MAX), Some(15));
+        assert_eq!(world::capped_passengers(-1), None);
+        assert!(ambient(Some(false), Some(false)));
+        assert!(!ambient(Some(true), Some(false)));
+        assert!(!ambient(None, Some(false)));
+        assert!(!ambient(Some(false), Some(true)));
+    }
+
+    #[test]
+    fn clash_needs_new_samples_and_respects_priority_and_cooldown() {
+        let mut d = Dispute::default();
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let car = Guid { low: 31, high: 1 };
+        let key = (car, 17, 0, 2);
+        assert!(!d.yield_now(key, 3, t, t));
+        assert!(!d.yield_now(key, 3, t, at(500)));
+        assert!(d.yield_now(key, 3, at(510), at(510)));
+        let next = (car, 17, 1, 2);
+        assert!(!d.yield_now(next, 3, at(600), at(600)));
+        assert!(!d.yield_now(next, 3, at(1600), at(1600)));
+        assert!(d.yield_now(next, 3, at(2600), at(2600)));
+        assert!(!d.yield_now(key, 1, at(3000), at(3000)));
+        assert!(!d.yield_now(key, 1, at(5000), at(5000)));
+        assert!(!d.yield_now(key, 1, at(8000), at(8000)));
+        assert!(!d.yield_now(key, 1, at(60000), at(60000)));
+    }
 
     static RIDE_TEST_LOCK: Mutex<()> = Mutex::new(());
 

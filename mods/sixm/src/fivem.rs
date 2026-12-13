@@ -174,7 +174,7 @@ impl Game {
     }
 
     fn passenger_seats(&self, vehicle: Guid) -> i32 {
-        self.of(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, vehicle).map_or(0, |r| r.int()).clamp(0, 15)
+        self.of(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, vehicle).map_or(0, |r| r.int()).clamp(0, crate::world::MAX_PASSENGERS)
     }
 
     /// Who sits in `seat` (-1 the driver's), if the vehicle has it.

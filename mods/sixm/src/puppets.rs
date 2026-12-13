@@ -2668,7 +2668,16 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         if check_due {
             p.seated_check = Some(Instant::now());
             p.last_ride_seat = Some(s.seat);
-            let observed = world::seat_occupant(m, host.vehicle, i32::from(s.seat));
+            let seat = i32::from(s.seat);
+            if !(-1..world::MAX_PASSENGERS).contains(&seat) { return; }
+            let observed = world::seat_occupant(m, host.vehicle, seat);
+            if fresh_owner && exact.is_some() && passenger && seat < world::passenger_seats(m, host.vehicle)
+                && can_reseat(residual,s.speed,p.last_rtt_ms)
+                && let Some(Some(other)) = observed && other != ped
+            {
+                crate::ride::make_room(m, host.vehicle, seat, other);
+                // Wait for an empty read on a later tick, even if a move was issued.
+            }
             if observed == Some(Some(ped)) {
                 p.seat_fails = (Some(host.vehicle), 0);
                 p.ride_status="riding (seat verified)";
@@ -3381,8 +3390,7 @@ fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
     use larp_mod_api::{Args, natives as n};
     let args = Args::new().guid(car);
     let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).map(|r| r.int());
-    count.is_some_and(|n| (0..=15).contains(&n)
-        && world::seat_occupant(m, car, -1) == Some(driver)
+    count.and_then(world::capped_passengers).is_some_and(|n| world::seat_occupant(m, car, -1) == Some(driver)
         && (0..n).all(|i| world::seat_occupant(m, car, i) == Some(None)))
 }
 

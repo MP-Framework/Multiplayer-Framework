@@ -624,8 +624,13 @@ pub fn steer(m: &Mod, vehicle: Guid, angle: f32) {
     m.call(n::SET_VEHICLE_STEER_BIAS, &Args::new().guid(vehicle).float(angle));
 }
 
-/// Maximum seats supported by `CVehicle::GetNumSeats` (1 driver + 15 passengers).
+/// title+0x4AAE900 checks seat + 1 < 16; +0x4DB6390 rejects indices > 15.
 pub const MAX_SEATS: u8 = 16;
+pub const MAX_PASSENGERS: i32 = MAX_SEATS as i32 - 1;
+
+pub fn capped_passengers(n: i32) -> Option<i32> {
+    (n >= 0).then_some(n.min(MAX_PASSENGERS))
+}
 
 /// Where a vehicle's total seat count came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -649,15 +654,13 @@ pub const fn resolve_seat_count(
 ) -> (u8, SeatCountSource) {
     if let Some(p) = engine_passengers
         && p >= 0
-        && p < MAX_SEATS as i32
     {
-        return ((p + 1) as u8, SeatCountSource::EngineLayout);
+        return (if p >= MAX_PASSENGERS { MAX_SEATS } else { (p + 1) as u8 }, SeatCountSource::EngineLayout);
     }
     if let Some(n) = model_seats
         && n >= 1
-        && n <= MAX_SEATS as i32
     {
-        return (n as u8, SeatCountSource::ModelInfo);
+        return (if n > MAX_SEATS as i32 { MAX_SEATS } else { n as u8 }, SeatCountSource::ModelInfo);
     }
     if matches!(kind, crate::flight::Kind::Ground) {
         (2, SeatCountSource::GroundFallback)
@@ -672,9 +675,7 @@ pub fn total_seats(m: &Mod, vehicle: Guid) -> (u8, SeatCountSource) {
     let engine_passengers = m
         .call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle))
         .map(|r| r.int());
-    if let Some(p) = engine_passengers
-        && (0..i32::from(MAX_SEATS)).contains(&p)
-    {
+    if let Some(p) = engine_passengers.and_then(capped_passengers) {
         return ((p + 1) as u8, SeatCountSource::EngineLayout);
     }
     let model = model_of(m, vehicle);
@@ -730,11 +731,11 @@ mod seat_count_tests {
         assert_eq!(resolve_seat_count(Some(3), None, Kind::Ground), (4, SeatCountSource::EngineLayout));
         assert_eq!(resolve_seat_count(Some(0), None, Kind::Ground), (1, SeatCountSource::EngineLayout));
         assert_eq!(resolve_seat_count(Some(15), None, Kind::Plane), (16, SeatCountSource::EngineLayout));
-        assert_eq!(resolve_seat_count(Some(16), Some(6), Kind::Heli), (6, SeatCountSource::ModelInfo));
+        assert_eq!(resolve_seat_count(Some(i32::MAX), Some(6), Kind::Heli), (16, SeatCountSource::EngineLayout));
         assert_eq!(resolve_seat_count(Some(-1), Some(4), Kind::Ground), (4, SeatCountSource::ModelInfo));
         assert_eq!(resolve_seat_count(None, Some(16), Kind::Plane), (16, SeatCountSource::ModelInfo));
         assert_eq!(resolve_seat_count(None, Some(0), Kind::Ground), (2, SeatCountSource::GroundFallback));
-        assert_eq!(resolve_seat_count(None, Some(17), Kind::Plane), (1, SeatCountSource::SingleSeatFallback));
+        assert_eq!(resolve_seat_count(None, Some(17), Kind::Plane), (16, SeatCountSource::ModelInfo));
         assert_eq!(resolve_seat_count(None, None, Kind::Boat), (1, SeatCountSource::SingleSeatFallback));
     }
 }
@@ -934,7 +935,7 @@ pub fn go_to_facing(m: &Mod, ped: Guid, to: Vector3, speed: f32, heading: f32) -
 /// an unavailable seat read is not evidence that the vehicle is empty.
 pub fn empty_vehicle(m: &Mod, vehicle: Guid) -> Option<bool> {
     let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(vehicle))?.int();
-    if !(0..=64).contains(&count) { return None; }
+    let count = capped_passengers(count)?;
     let mut occupants = Vec::new();
     for seat in -1..count {
         let ped = m.call(n::GET_PED_IN_VEHICLE_SEAT, &Args::new().guid(vehicle).int(seat))?.guid();

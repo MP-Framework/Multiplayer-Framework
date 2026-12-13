@@ -383,7 +383,7 @@ fn seats_empty(m: &Mod, car: Guid) -> Option<bool> {
             &Args::new().guid(car),
         )
         .map(|r| r.int())
-        .filter(|n| (0..=15).contains(n))?;
+        .and_then(crate::world::capped_passengers)?;
     let mut unknown = false;
     for seat in -1..count {
         match crate::world::seat_occupant(m, car, seat) {
