@@ -36,7 +36,7 @@ runs init on startup, so the same resource comparison still matters.
 
 ## Which clients can join?
 
-**Protocol must match.** This source uses protocol 11 and build 185.
+**Protocol must match.** This source uses protocol 11 and build 186.
 If the client's protocol is lower, update the client. If higher, update
 the server. Neither setting below fixes a protocol mismatch.
 
