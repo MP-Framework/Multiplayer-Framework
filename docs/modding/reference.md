@@ -1,5 +1,7 @@
 # Resource script reference
 
+[Offline search, client cards and local map data](offline.md)
+
 Writing a new script? Start with the [eight recipes](recipes.md). For an existing Lua resource see [porting](fivem.md) and [compatibility functions](#compatibility-functions). This describes SixM's additions to sandboxed Luau, not the language library or the [native mod API](native-mods.md).
 
 Each resource has a separate VM per side. Client: 64 MiB and 100 ms per guarded call. Server: 256 MiB and 500 ms. Nested work shares the deadline. No general filesystem, process or web API. Use short handlers, not blocking loops. A result of **void** means no return values; `?` marks optional arguments. Examples are fragments: `id` is a current player number, `fn` a function, `obj` an object number. Never trust client arguments; use the sender ID supplied by the server.
