@@ -52,16 +52,20 @@ pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
 pub const LEVEL_STEP: u16 = 25;
 
 fn valid(p: Preferences) -> bool {
-    MIC_LEVELS.contains(&p.mic) && p.mic.is_multiple_of(LEVEL_STEP)
-        && OUTPUT_LEVELS.contains(&p.output) && p.output.is_multiple_of(LEVEL_STEP)
+    MIC_LEVELS.contains(&p.mic)
+        && p.mic.is_multiple_of(LEVEL_STEP)
+        && OUTPUT_LEVELS.contains(&p.output)
+        && p.output.is_multiple_of(LEVEL_STEP)
 }
 
 /// The voice settings in use now.
 pub fn preferences() -> Preferences {
-    Preferences { enabled: ENABLED.load(Ordering::Acquire),
+    Preferences {
+        enabled: ENABLED.load(Ordering::Acquire),
         noise_suppression: NOISE_SUPPRESSION.load(Ordering::Relaxed),
         mic: MIC_GAIN.load(Ordering::Relaxed) as u16,
-        output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16 }
+        output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16,
+    }
 }
 
 fn apply(p: Preferences) {
@@ -99,10 +103,15 @@ pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
 /// turning voice off stops the microphone and the speakers. Kept for every
 /// server, also when this one runs no voice.
 pub fn set_preferences(m: &Mod, p: Preferences) -> Result<(), String> {
-    if !valid(p) { return Err("Invalid or out-of-range voice settings.".into()); }
-    save_preferences(&m.data_dir(), p).map_err(|err|format!("Could not save voice settings: {err}"))?;
+    if !valid(p) {
+        return Err("Invalid or out-of-range voice settings.".into());
+    }
+    save_preferences(&m.data_dir(), p)
+        .map_err(|err| format!("Could not save voice settings: {err}"))?;
     apply(p);
-    if !p.enabled { stop(); }
+    if !p.enabled {
+        stop();
+    }
     Ok(())
 }
 

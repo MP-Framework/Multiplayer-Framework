@@ -682,14 +682,33 @@ mod tests {
     impl Page {
         fn new() -> Page {
             let context = egui::Context::default();
-            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None, tab: 0, keys_first: false, updates: true, story: false }
+            Page {
+                context,
+                state: State::default(),
+                sizes: browser::State::default(),
+                time: 1.0,
+                voice: None,
+                tab: 0,
+                keys_first: false,
+                updates: true,
+                story: false,
+            }
         }
 
         /// A click on the text `text`; what the page asked for.
         fn click(&mut self, text: &str) -> Vec<Action> {
             let (_, out) = self.frame(vec![], None, 0.02);
-            let at = out.shapes.iter().find_map(|s| find_text(&s.shape, text)).expect(text);
-            let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let at = out
+                .shapes
+                .iter()
+                .find_map(|s| find_text(&s.shape, text))
+                .expect(text);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
             self.frame(vec![egui::Event::PointerMoved(at)], None, 0.02);
             self.frame(vec![press(true)], None, 0.02);
             self.frame(vec![press(false)], None, 0.06).0
@@ -761,8 +780,16 @@ mod tests {
         for _ in 0..3 {
             page.frame(vec![], None, 0.02);
         }
-        let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
-        let off = Preferences { enabled: false, ..on };
+        let on = Preferences {
+            enabled: true,
+            noise_suppression: true,
+            mic: 250,
+            output: 150,
+        };
+        let off = Preferences {
+            enabled: false,
+            ..on
+        };
         page.click("Voice chat");
         assert_eq!(page.click("Voice chat on"), [Action::Voice(off)]);
         page.voice = Some(off);
