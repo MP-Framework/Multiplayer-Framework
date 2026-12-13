@@ -4380,6 +4380,66 @@ pub(crate) fn appearance_replica(m: &Mod, id: u32) -> Option<Guid> {
         && game::player_ped(m) != Some(g)).then_some(g)
 }
 
+// A snapshot of current membership, accepted history and the local ped slot.
+// A retained slot (even across a same-id rejoin) is not proof of visibility.
+fn peer_summary(view: &View, bodies: &BTreeMap<u32, Puppet>, now: Instant) -> String {
+    let mut counts = [[0usize; 3]; 3];
+    if let Some(me) = view.id {
+        for &id in view.players.keys() {
+            if id == me { continue; }
+            let row = match view.history.get(&id).and_then(|h| h.back()) {
+                None => 0,
+                Some((_, at)) if now.saturating_duration_since(*at) > STALE => 1,
+                Some(_) => 2,
+            };
+            let column = match bodies.get(&id).map(|p| p.ped) {
+                Some(Slot::Asked { .. }) => 0,
+                Some(Slot::Have { .. }) => 1,
+                _ => 2,
+            };
+            counts[row][column] += 1;
+        }
+    }
+    let [absent, stale, fresh] = counts;
+    format!("peer slots pending/bound/neither: absent {absent:?} stale {stale:?} fresh {fresh:?}")
+}
+
+#[test]
+fn peer_summary_tracks_one_frozen_pair_among_advancing_peers() {
+    let start = Instant::now();
+    let mut view = View::default();
+    view.id = Some(1);
+    let mut bodies = BTreeMap::new();
+    for id in 1..=6 {
+        if id != 6 { // Left, but its history and puppet still exist.
+            view.players.insert(id, larp_net::PlayerInfo { id, name: String::new(), key: String::new() });
+        }
+        if id != 5 {
+            view.history.entry(id).or_default().push_back((PlayerState::default(), start));
+        }
+        if id != 4 {
+            let mut p = Puppet::new();
+            p.ped = if id == 3 {
+                Slot::Asked { model: 1, at: Vector3::default(), before: None, since: start }
+            } else {
+                Slot::Have { guid: Guid::NONE, model: 1 }
+            };
+            bodies.insert(id, p);
+        }
+    }
+    assert_eq!(peer_summary(&view, &bodies, start + STALE),
+        "peer slots pending/bound/neither: absent [0, 1, 0] stale [0, 0, 0] fresh [1, 1, 1]");
+    let later = start + STALE + Duration::from_millis(1);
+    for id in [3, 4] {
+        view.history.get_mut(&id).unwrap().push_back((PlayerState { time: 1, ..PlayerState::default() }, later));
+    }
+    assert_eq!(peer_summary(&view, &bodies, later),
+        "peer slots pending/bound/neither: absent [0, 1, 0] stale [0, 1, 0] fresh [1, 0, 1]");
+    view.id = None;
+    assert_eq!(peer_summary(&view, &bodies, later),
+        "peer slots pending/bound/neither: absent [0, 0, 0] stale [0, 0, 0] fresh [0, 0, 0]");
+}
+
 pub fn report(view: &View) -> String {
     let mut p = puppets();
     let mut lines = vec![format!(
@@ -4405,6 +4465,7 @@ pub fn report(view: &View) -> String {
         (q.ticks, q.error_sum, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.fights_stopped) = (0, 0.0, 0.0, 0, 0, 0, 0, 0, 0);
         (q.swing_retried, q.swing_dropped) = (0, 0);
     }
+    lines.push(peer_summary(view, &p.by_player, Instant::now()));
     lines.join("\n")
 }
 
