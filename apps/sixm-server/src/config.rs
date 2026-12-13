@@ -236,7 +236,11 @@ pub fn read_admins(path: &Path) -> HashSet<String> {
 
 /// Adds `key` (with `name`, as a comment) to the admins file.
 pub fn add_admin(path: &Path, key: &str, name: &str) -> Result<(), String> {
-    let mut text = std::fs::read_to_string(path).unwrap_or_else(|_| ADMINS_HEADER.to_owned());
+    let mut text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ADMINS_HEADER.to_owned(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
@@ -246,7 +250,11 @@ pub fn add_admin(path: &Path, key: &str, name: &str) -> Result<(), String> {
 
 /// Takes `key`'s lines out of the admins file.
 pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     let kept: String = text
         .lines()
         .filter(|l| l.split('#').next().unwrap_or("").trim().to_lowercase() != key)
@@ -388,6 +396,25 @@ mod tests {
         let mut given: Vec<String> = DEFAULT_RESOURCES.iter().map(|(path, _)| (*path).to_owned()).collect();
         given.sort();
         assert_eq!(given, found, "DEFAULT_RESOURCES and resources/ differ");
+    }
+
+    #[test]
+    fn admin_edits_preserve_unreadable_files() {
+        let dir = std::env::temp_dir().join(format!("sixm-admin-edit-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let f = dir.join("admins.txt");
+        remove_admin(&f, "ab12").unwrap();
+        assert!(!f.exists());
+        add_admin(&f, "ab12", "").unwrap();
+        assert!(read_admins(&f).contains("ab12"));
+        let original = b"ab12\n# \xff\n";
+        std::fs::write(&f, original).unwrap();
+        assert!(add_admin(&f, "cd34", "").is_err());
+        assert_eq!(std::fs::read(&f).unwrap().as_slice(), original);
+        assert!(remove_admin(&f, "ab12").is_err());
+        assert_eq!(std::fs::read(&f).unwrap().as_slice(), original);
+        std::fs::remove_file(f).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

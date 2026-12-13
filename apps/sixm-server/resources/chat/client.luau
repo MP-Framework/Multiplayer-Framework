@@ -99,7 +99,8 @@ register_command("clear", function()
 end, { help = "empties the chat box" })
 
 register_command("help", function()
-	system("T: chat | Enter: send | Esc: close | Up/Down: what you sent | PgUp/PgDn: scroll")
+	system("Chat defaults to T. See Settings > Controls.")
+	system("Enter: send | Esc: close | Up/Down: what you sent | PgUp/PgDn: scroll")
 	system("/clear | /help")
 	for _, s in suggestions do
 		system("/" .. s.name .. (s.help ~= "" and ("  " .. s.help) or ""))

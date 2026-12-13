@@ -163,6 +163,7 @@ window.XMLHttpRequest = class XMLHttpRequest extends RawXHR {
     const hint=document.createElement('small');hint.textContent='D-pad / stick: move   A: select   X: delete   Y: shift   B: cancel';
     board.append(title,preview,grid,hint);overlay.append(board);document.body.append(overlay);
     const k={field:target,overlay,done,draft:target.value,shift:!!nameOnly,row:0,col:0,rows:[]};keyboard=k;
+    const points=Number(target.dataset.codepoints);
     const limit=target.maxLength>=0?target.maxLength:200;
     function render(){
       if(keyboard!==k)return;
@@ -191,7 +192,7 @@ window.XMLHttpRequest = class XMLHttpRequest extends RawXHR {
       else if(key==='Shift')k.shift=!k.shift;
       else {
         const add=key==='Space'?' ':key;
-        if(k.draft.length+add.length<=limit)k.draft+=add;
+        if(points>0?[...k.draft+add].length<=points:k.draft.length+add.length<=limit)k.draft+=add;
       }
       render();
     }

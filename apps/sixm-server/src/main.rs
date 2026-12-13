@@ -681,10 +681,12 @@ fn serve(
                 }
             }
         });
+        let closing = closed();
+        tokio::pin!(closing);
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
-                _ = closed() => break,
+                _ = &mut closing => break,
                 _ = near_beat.tick() => {
                     let all: Vec<_> = entries.iter().map(|(to, _, mode)| (entry(to, *mode), to.identity.public_hex())).collect();
                     near.set(&all, port);
@@ -804,8 +806,17 @@ async fn leave_list(site: &str, entries: &[Entry]) {
     }
 }
 
-/// The console window is being closed.
+/// Console window close or a Unix service manager's normal stop request.
 async fn closed() {
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut term) => {
+            if term.recv().await.is_some() {
+                return;
+            }
+        }
+        Err(e) => eprintln!("cannot listen for SIGTERM: {e}"),
+    }
     #[cfg(windows)]
     if let Ok(mut c) = tokio::signal::windows::ctrl_close() {
         c.recv().await;

@@ -6,7 +6,22 @@ const toBottom=()=>{log.scrollTop=log.scrollHeight;};
 let lastEdit=null;
 let composing=false, lastCompositionEnd=-Infinity;
 line.addEventListener('compositionstart',()=>{composing=true;});
-line.addEventListener('compositionend',()=>{composing=false;lastCompositionEnd=performance.now();});
+// HTML maxlength counts UTF-16 units, but the chat resource counts code points.
+const limit=Number(line.dataset.codepoints);
+function checkLength(){
+  let count=0;
+  for(const ch of line.value){
+    if(++count>limit){
+      $('chat-status').textContent='Shorten your message to '+limit+' characters.';
+      return false;
+    }
+  }
+  $('chat-status').textContent='';
+  return true;
+}
+line.addEventListener('compositionend',()=>{
+  composing=false;lastCompositionEnd=performance.now();checkLength();suggestions();
+});
 function sendOnEnter(){
   if(state?.open&&!composing&&performance.now()-lastCompositionEnd>=160&&!document.querySelector('[role=dialog]')){
     void action('send');
@@ -49,9 +64,10 @@ function present(next){
 }
 async function action(kind){
   if(!state?.open||(pending&&kind==='send'))return;
+  if(kind==='send'&&(composing||!checkLength()))return;
   const own=++epoch;pending=true;
   try{
-    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:line.value,session:state.session})});
+    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:kind==='send'?line.value:'',session:state.session})});
     const payload=await r.json();
     if(own===epoch&&payload?.error)$('chat-status').textContent=payload.error;
   }catch(_){if(own===epoch)$('chat-status').textContent='Chat could not reach SixM.';}
@@ -63,7 +79,7 @@ window.addEventListener('message',({data:d})=>{
   const list=x=>Array.isArray(x)?x:[];
   present({...d,lines:list(d.lines),commands:list(d.commands),history:list(d.history)});
 });
-line.oninput=()=>{recall=null;suggestions();};
+line.oninput=e=>{recall=null;if(!composing&&!e.isComposing){checkLength();suggestions();}};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
 $('send').onclick=()=>void action('send');
 $('close').onclick=()=>action('close');
@@ -84,7 +100,7 @@ window.addEventListener('keydown',e=>{
   e.preventDefault();
   if(e.key==='ArrowUp'){if(recall===null){draft=line.value;recall=sent.length-1;}else recall=Math.max(0,recall-1);}
   else if(recall!==null){recall++;if(recall>=sent.length)recall=null;}else return;
-  line.value=recall===null?draft:sent[recall];line.setSelectionRange(line.value.length,line.value.length);suggestions();
+  line.value=recall===null?draft:sent[recall];checkLength();line.setSelectionRange(line.value.length,line.value.length);suggestions();
 });
 
 

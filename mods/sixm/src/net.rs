@@ -117,15 +117,29 @@ pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, 
         // The old receiver is gone; it can no longer deliver its disconnect event.
         CLEAR_ON_TICK.store(true, Ordering::Release);
     }
-    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     net().pin = pin.map(str::to_owned);
-    let said = open(m, addr)?;
-    let _ = std::fs::create_dir_all(m.data_dir());
-    let _ = std::fs::write(m.data_dir().join(LAST_FILE), match pin { Some(p) => format!("{addr} {p}"), None => addr.to_owned() });
-    let mut n = net();
-    n.server = Some(addr.to_owned());
-    n.retry = None;
-    Ok(said)
+    open(m, addr)
+}
+
+fn joined_note(event: &Event, server: Option<&str>, pin: Option<&str>) -> Option<String> {
+    if !matches!(event, Event::Connected { .. }) {
+        return None;
+    }
+    let addr = server?;
+    Some(match pin { Some(p) => format!("{addr} {p}"), None => addr.to_owned() })
+}
+
+#[test]
+fn only_an_accepted_join_replaces_the_last_destination_and_pin() {
+    let accepted = Event::Connected { id: 1, players: 0 };
+    let last = joined_note(&accepted, Some("A"), Some("first"));
+    let refused = Event::Disconnected("refused".into());
+    let last = joined_note(&refused, Some("B"), Some("second")).or(last);
+    assert_eq!(last.as_deref(), Some("A first"));
+    let last = joined_note(&accepted, Some("B"), Some("second")).or(last);
+    assert_eq!(last.as_deref(), Some("B second"));
+    assert_eq!(joined_note(&accepted, Some("C"), None).as_deref(), Some("C"));
+    assert_eq!(joined_note(&accepted, None, None), None);
 }
 
 /// A new client to `addr`, kept as the one in use.
@@ -142,6 +156,8 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     {
         let mut n = net();
         n.send_gate.reset();
+        // Publish the destination with its receiver, including on retries.
+        n.server = Some(addr.to_owned());
         n.client = Some(client);
     }
     let checked = if pin.is_some() { ", checking its certificate" } else { "" };
@@ -182,12 +198,37 @@ const NO_AUTOJOIN_FILE: &str = "no-autojoin.txt";
 /// The server to join once our player is in the world.
 static AUTOJOIN: Mutex<Option<String>> = Mutex::new(None);
 
+// Claim only after the world checks, so cancellation during them wins.
+fn take_startup(queue: &Mutex<Option<String>>, ready: bool) -> Option<String> {
+    if !ready { return None; }
+    queue.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn cancel_startup(queue: &Mutex<Option<String>>) {
+    *queue.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[test]
+fn cancelled_startup_cannot_be_claimed_when_the_world_appears() {
+    let queue = Mutex::new(Some("first pin".to_owned()));
+    assert_eq!(take_startup(&queue, false), None);
+    cancel_startup(&queue);
+    assert_eq!(take_startup(&queue, true), None);
+    *queue.lock().unwrap() = Some("second".to_owned());
+    assert_eq!(take_startup(&queue, true).as_deref(), Some("second"));
+    assert_eq!(take_startup(&queue, true), None);
+}
+
 /// `mod sixm autojoin [on|off]`.
 pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
     let off = m.data_dir().join(NO_AUTOJOIN_FILE);
     match on {
         Some(true) => { let _ = std::fs::remove_file(&off); }
-        Some(false) => { let _ = std::fs::create_dir_all(m.data_dir()); let _ = std::fs::write(&off, "off"); }
+        Some(false) => {
+            cancel_startup(&AUTOJOIN);
+            let _ = std::fs::create_dir_all(m.data_dir());
+            let _ = std::fs::write(&off, "off");
+        }
         None => {}
     }
     let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().and_then(|l| l.split_whitespace().next().map(str::to_owned));
@@ -198,18 +239,15 @@ pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
 /// Once the world is up (our ped there, the screen faded in): into the
 /// last server, unless already in one.
 fn autojoin_tick(m: &Mod) {
-    let note = {
-        let a = AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner());
-        match a.as_ref() { Some(n) => n.clone(), None => return }
-    };
+    if AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return;
+    }
     if net().client.is_some() {
-        *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        cancel_startup(&AUTOJOIN);
         return;
     }
-    if game::player_ped(m).is_none() || !world::screen_faded_in(m) {
-        return;
-    }
-    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let ready = game::player_ped(m).is_some() && world::screen_faded_in(m);
+    let Some(note) = take_startup(&AUTOJOIN, ready) else { return };
     let mut parts = note.split_whitespace();
     let addr = parts.next().unwrap_or_default().to_owned();
     match connect_pinned(m, &addr, parts.next()) {
@@ -245,7 +283,6 @@ pub fn rejoin(m: &Mod) {
 
 /// Out of the server, and not back in by ourselves.
 pub fn leave_for_good(m: &Mod) {
-    *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     disconnect_and_clear(m);
 }
 
@@ -291,6 +328,7 @@ pub fn fatal_scope() -> Option<String> {
 }
 
 pub fn disconnect() -> bool {
+    cancel_startup(&AUTOJOIN);
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::ride::clear_pending();
     crate::vehicle_lights::reset_local();
@@ -585,6 +623,10 @@ pub fn tick(m: &Mod) {
             send_flight(m, client, why, crate::recorder::current(), "auto");
         }
         for e in events {
+            if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
+                let _ = std::fs::create_dir_all(m.data_dir());
+                let _ = std::fs::write(m.data_dir().join(LAST_FILE), note);
+            }
             if matches!(e, Event::Connected { .. }) {
                 puppets::ped_admission::reset();
                 combat::reset();

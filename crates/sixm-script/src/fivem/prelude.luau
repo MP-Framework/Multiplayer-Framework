@@ -325,25 +325,31 @@ local cancelled = false
 local function run(name, src, ...)
     local list = handlers[name]
     if not list then return end
-    for _, f in table.clone(list) do spawn(name, src, f, ...) end
+    for _, entry in table.clone(list) do spawn(name, src, entry.f, ...) end
 end
 
 function AddEventHandler(name, f)
     name = tostring(name)
     if raw_type(f) ~= "function" then error(`AddEventHandler("{name}"): a function is needed`, 2) end
     handlers[name] = handlers[name] or {}
-    table.insert(handlers[name], f)
+    local handle = { name = name, f = f }
+    table.insert(handlers[name], { handle = handle, f = f })
     -- Other resources' events reach this one through sixm.
     if not heard[name] then
         heard[name] = true
         sixm_on(name, function(...) run(name, if SIDE_SERVER then 0 else "", revived(...)) end)
     end
-    return { name = name, f = f }
+    return handle
 end
 function RemoveEventHandler(h)
     local list = h and handlers[h.name]
-    local i = list and table.find(list, h.f)
-    if i then table.remove(list, i) end
+    if not list then return end
+    for i, entry in list do
+        if rawequal(entry.handle, h) then
+            table.remove(list, i)
+            return
+        end
+    end
 end
 function RegisterNetEvent(name, f)
     name = tostring(name)
@@ -372,18 +378,28 @@ local function chat_line(name, ...)
 end
 local CHAT = { ["chat:addMessage"] = true, chatMessage = true }
 
-function TriggerEvent(name, ...)
-    cancelled = false
+local function dispatch(name, ...)
     run(name, source, ...)
     if CHAT[name] and not SIDE_SERVER then
         host.others("chat:add", chat_line(name, ...))
     else
         host.others(name, cleaned(...))
     end
-    return not cancelled
 end
-function CancelEvent() cancelled = true end
-function WasEventCanceled() return cancelled end
+
+-- Only synchronous handlers can change this call's result. A nested
+-- trigger publishes its own status without replacing its caller's flag.
+local last_cancelled = false
+function TriggerEvent(name, ...)
+    local outer = cancelled
+    cancelled, last_cancelled = false, false
+    local ok, err = pcall(dispatch, name, ...)
+    last_cancelled, cancelled = cancelled, outer
+    if not ok then error(err, 0) end
+    return not last_cancelled
+end
+function CancelEvent() cancelled, last_cancelled = true, true end
+function WasEventCanceled() return last_cancelled end
 
 if SIDE_SERVER then
     function TriggerClientEvent(name, target, ...)
@@ -446,17 +462,18 @@ function SetResourceKvpFloat(key, v) host.kvp_set(key, tonumber(v) or 0) end
 function DeleteResourceKvp(key) host.kvp_set(key, nil) end
 SetResourceKvpNoSync, SetResourceKvpIntNoSync, SetResourceKvpFloatNoSync, DeleteResourceKvpNoSync =
     SetResourceKvp, SetResourceKvpInt, SetResourceKvpFloat, DeleteResourceKvp
-local finds = {}
+local finds, next_find = {}, 0
 function StartFindKvp(prefix)
     local keys = {}
     for _, k in host.kvp_keys() do
         if k:sub(1, #prefix) == prefix then table.insert(keys, k) end
     end
-    table.insert(finds, keys)
-    return #finds
+    next_find += 1
+    finds[next_find] = keys
+    return next_find
 end
 function FindKvp(h) return if finds[h] then table.remove(finds[h], 1) else nil end
-function EndFindKvp(h) if finds[h] then finds[h] = {} end end
+function EndFindKvp(h) if finds[h] then finds[h] = nil end end
 
 function GetConvar(_, default) return default end
 function GetConvarInt(_, default) return default end

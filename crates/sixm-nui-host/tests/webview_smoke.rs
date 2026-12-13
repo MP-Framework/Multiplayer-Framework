@@ -255,9 +255,25 @@ window.addEventListener('message', ({data}) => {
         window._padKeyboard=keyboard;
     }
     if(data?.type === 'chat-test-key'&&window._padKeyboard===false){
-        document.getElementById('line').dispatchEvent(new KeyboardEvent('keydown',{
+        const input=document.getElementById('line'), saved=input.value;
+        const status=document.getElementById('chat-status');
+        if(input.maxLength>=0)throw new Error('chat must not truncate UTF-16 units');
+        input.value='a'.repeat(199)+String.fromCodePoint(0x1f642);
+        input.dispatchEvent(new InputEvent('input',{inputType:'insertFromPaste'}));
+        if(status.textContent)throw new Error('200 code points rejected');
+        input.dispatchEvent(new CompositionEvent('compositionstart'));
+        input.value+='b';
+        input.dispatchEvent(new InputEvent('input',{isComposing:true}));
+        if(status.textContent)throw new Error('composition interrupted');
+        input.dispatchEvent(new CompositionEvent('compositionend'));
+        if(!status.textContent)throw new Error('201 code points accepted');
+        document.getElementById('send').click();
+        input.value=saved;
+        input.dispatchEvent(new Event('input'));
+        if(status.textContent)throw new Error('valid draft still blocked');
+        setTimeout(()=>input.dispatchEvent(new KeyboardEvent('keydown',{
             key:'Enter',bubbles:true,cancelable:true
-        }));
+        })),200);
     }
 });
 "#

@@ -117,10 +117,70 @@ fn file_patterns_stay_in_their_folder() {
 }
 
 #[test]
+fn remove_only_the_registered_listener() {
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem(
+        "listeners.lua",
+        r#"
+        local seen = ""
+        local function f() seen = seen .. "F" end
+        local first = AddEventHandler("order", f)
+        local middle = AddEventHandler("order", function() seen = seen .. "G" end)
+        local last = RegisterNetEvent("order", f)
+        local function check(expected)
+            seen = ""
+            TriggerEvent("order")
+            assert(seen == expected)
+        end
+        check("FGF")
+        RemoveEventHandler(last)
+        check("FG")
+        RemoveEventHandler(last)
+        check("FG")
+        RemoveEventHandler(first)
+        check("G")
+        RemoveEventHandler(middle)
+        check("")
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn cfx_words_become_luau_and_lines_stay() {
     assert_eq!(joaat("adder"), -1_216_765_807);
     let (out, _) = translate("local a <const> = `adder` -- `x`\nlocal s = 'a `b`' .. [[ `c`\n ]]\nif a <b then end");
     assert_eq!(out, "local a  = (-1216765807) -- `x`\nlocal s = 'a `b`' .. [[ `c`\n ]]\nif a <b then end");
+}
+
+#[test]
+fn nested_events_keep_their_own_cancellation() {
+    for server in [false, true] {
+        let (vm, said) = vm(server, &Info::default());
+        vm.load_fivem(
+            "nested.lua",
+            r#"
+            AddEventHandler("inner", function(stop) if stop then CancelEvent() end end)
+            AddEventHandler("outer", function(stop)
+                if stop then CancelEvent() end
+                inner_ok = TriggerEvent("inner", not stop)
+                inner_stop = WasEventCanceled()
+            end)
+            for _, stop in ipairs({true, false}) do
+                assert(TriggerEvent("outer", stop) == (not stop))
+                assert(WasEventCanceled() == stop)
+                assert(inner_ok == stop and inner_stop == (not stop))
+            end
+            AddEventHandler("later", function() Wait(0); CancelEvent(); resumed = true end)
+            assert(TriggerEvent("later") and not WasEventCanceled())
+            "#,
+        )
+        .unwrap();
+        assert_eq!(said.borrow().len(), 5);
+        assert!(run_for(&vm, 10).is_empty());
+        assert_eq!(vm.eval("return resumed").unwrap(), json!(true));
+        vm.load_fivem("clean.lua", "assert(TriggerEvent('clean') and not WasEventCanceled())").unwrap();
+    }
 }
 
 #[test]
@@ -156,6 +216,38 @@ fn threads_wait_and_handlers_have_a_source() {
     assert_eq!(find("net 3 back"), json!([4, "vector3", 1, true]));
     assert_eq!(find("net 3 cmd"), json!(["p", "one", {"x": 1, "y": 2, "z": 3}]));
     assert_eq!(find("others gone"), json!([3, "left"]));
+}
+
+#[test]
+fn closed_kvp_searches_release_their_slots() {
+    let vm = Vm::new("search", Limits { per_call: Duration::from_millis(500), ..Limits::CLIENT }, |_| {}).unwrap();
+    vm.set("SERVER", true).unwrap();
+    vm.function("__fivem", "kvp_keys", |_, ()| Ok(vec!["a1", "b1", "a2"])).unwrap();
+    vm.enable_fivem(&Info::default()).unwrap();
+    vm.load_fivem(
+        "search.lua",
+        r#"
+        local a, b = StartFindKvp("a"), StartFindKvp("b")
+        assert(FindKvp(a) == "a1")
+        EndFindKvp(a)
+        local c = StartFindKvp("a")
+        EndFindKvp(a)
+        assert(FindKvp(a) == nil and FindKvp(b) == "b1")
+        assert(FindKvp(c) == "a1" and FindKvp(c) == "a2" and FindKvp(c) == nil)
+        EndFindKvp(b)
+        EndFindKvp(c)
+        "#,
+    )
+    .unwrap();
+
+    let scan = || {
+        vm.load_fivem("repeat.lua", "for i = 1, 4096 do EndFindKvp(StartFindKvp('z')) end").unwrap();
+        vm.lua().gc_collect().unwrap();
+        vm.lua().used_memory()
+    };
+    let warm = scan();
+    // Allow allocator noise, but not thousands of retained empty tables.
+    assert!(scan() < warm + 64 * 1024);
 }
 
 #[test]
