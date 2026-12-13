@@ -80,7 +80,96 @@ fn spawn_event(m: &Mod, id: u32, mine: bool, phase: u8, model: u64) {
     crate::stats::event(data);
 }
 
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+const SETTLE_STEP: Duration = Duration::from_millis(150);
+
+struct Settle {
+    car: Guid,
+    start: Instant,
+    next: Instant,
+    initial: Vector3,
+}
+
+#[derive(Debug, PartialEq)]
+enum Placement { Stop, Wait, Try, Wake }
+
+fn placement(age: Duration, safe: bool, due: bool, height: Option<f32>) -> Placement {
+    if !safe { return Placement::Stop; }
+    // Never snap on timeout or from a deliberately elevated spawn.
+    if age >= SETTLE_LIMIT { return Placement::Wake; }
+    if !due { return Placement::Wait; }
+    match height {
+        Some(h) if h.is_finite() && h > 3.0 => Placement::Wake,
+        Some(h) if h.is_finite() && h >= 0.0 => Placement::Try,
+        _ => Placement::Wait,
+    }
+}
+
+fn first_owner(ours: bool, epoch: u32, prior_pose: bool) -> bool {
+    ours && epoch == 0 && !prior_pose
+}
+
+// Keep the first pose back only while ground placement is pending.
+// Safety checks run every tick, including between native attempts.
+fn settling(m: &Mod, veh: Guid, model: u64, pending: &mut Option<Settle>, now: Instant) -> bool {
+    use larp_mod_api::{Args, natives as n};
+    let Some(mut job) = pending.take() else { return false };
+    let args = Args::new().guid(veh);
+    let safe = job.car == veh && world::model_of(m, veh) == Some(model)
+        && game::coords(m, veh).is_some_and(|p| p.distance(job.initial) < 0.05)
+        && m.call(n::GET_ENTITY_SPEED, &args).is_some_and(|v| (0.0..0.01).contains(&v.float()))
+        && m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).is_some_and(|r| {
+            let count = r.int();
+            (0..i32::from(world::MAX_SEATS)).contains(&count)
+                && (-1..count).all(|i| world::seat_occupant(m, veh, i) == Some(None))
+        });
+    let age = now.duration_since(job.start);
+    let due = now >= job.next;
+    let height = if safe && due && age < SETTLE_LIMIT {
+        job.next = now + SETTLE_STEP;
+        m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).filter(|r| r.bool())
+            .and_then(|_| m.call(n::GET_ENTITY_HEIGHT_ABOVE_GROUND, &Args::new().guid(veh).bool(false)))
+            .map(|r| r.float())
+    } else { None };
+    match placement(age, safe, due, height) {
+        Placement::Stop => return false,
+        Placement::Try if world::on_ground(m, veh) => {}
+        Placement::Try | Placement::Wait => { *pending = Some(job); return true; }
+        Placement::Wake => {}
+    }
+    if m.call(n::_IS_ENTITY_FROZEN, &args).is_some_and(|r| r.bool()) {
+        m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(veh).bool(false));
+    }
+    if m.call(n::IS_ENTITY_STATIC, &args).is_some_and(|r| r.bool()) {
+        m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(veh).bool(true));
+    }
+    if m.call(n::_IS_VEHICLE_BROUGHT_TO_HALT, &args).is_some_and(|r| r.bool()) {
+        m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args);
+    }
+    m.call(n::ACTIVATE_PHYSICS, &args);
+    false
+}
+
+#[test]
+fn only_fresh_owners_place_still_empty_cars_within_a_bounded_window() {
+    use Placement::*;
+    assert!(first_owner(true, 0, false));
+    assert!(!first_owner(false, 0, false));
+    assert!(!first_owner(true, 1, false));
+    assert!(!first_owner(true, 0, true));
+    let zero = Duration::ZERO;
+    assert_eq!(placement(zero, true, true, None), Wait);
+    assert_eq!(placement(zero, true, true, Some(1.21)), Try);
+    assert_eq!(placement(SETTLE_STEP / 2, true, false, Some(1.21)), Wait);
+    assert_eq!(placement(SETTLE_STEP, true, true, Some(2.07)), Try);
+    assert_eq!(placement(SETTLE_STEP, true, true, Some(3.01)), Wake);
+    assert_eq!(placement(SETTLE_LIMIT, true, false, None), Wake);
+    assert_eq!(placement(zero, false, false, None), Stop);
+    assert_eq!(placement(SETTLE_LIMIT, false, true, Some(1.0)), Stop);
+}
+
 struct Local {
+    settle: Option<Settle>,
     slot: Slot,
     last_sent: Option<Instant>,
     asked_take: Option<Instant>,
@@ -383,13 +472,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             let own = original.or(parked_original);
             let slot = promoted.unwrap_or_else(||own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model }));
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
-            Local { slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), steered: None, copied: Default::default(),
+            Local { settle: None, slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), steered: None, copied: Default::default(),
                 received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
                 looks_sender: Default::default(), looks_receiver: Default::default(), local_sync: Default::default() }
         });
         // Taken by a driver, it is parked no more.
         l.parked = net.tag & larp_net::PARKED_TAG != 0;
         if l.owner != net.owner {
+            l.settle = None;
             m.log(&format!("objects: {id} now #{}'s{}", net.owner, if net.owner == me { " (ours)" } else { "" }));
             if let Some(g) = l.slot.guid() {
                 l.copied.stop_horn_and_reset_lights(m, g);
@@ -445,6 +535,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None, background);
         let Some(veh) = l.slot.guid() else {
+            l.settle = None;
             let held = matches!(l.slot, Slot::HeldVehicle { .. });
             l.doing = if held { "creation could not be confirmed" } else { "waiting for local creation" };
             if manual(net) && !l.bound && ((held && !l.unconfirmed)
@@ -462,6 +553,18 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         if manual(net) && !l.bound {
             spawn_event(m, *id, net.owner == me, 1, net.model);
             if net.owner == me { crate::ui::notify(&m, "SixM: your car is ready.", 3000); }
+            // flight::kind falls back to Ground on an unanswered query.
+            // Require all three negatives before touching a newly bound model.
+            use larp_mod_api::{Args, natives as n};
+            if first_owner(net.owner == me, net.owner_epoch, state.is_some())
+                && net.street.is_none() && net.model != 0
+                && [n::IS_THIS_MODEL_A_HELI, n::IS_THIS_MODEL_A_PLANE, n::IS_THIS_MODEL_A_BOAT]
+                    .iter().all(|&q| m.call(q, &Args::new().u64(net.model)).is_some_and(|r| !r.bool()))
+                && let Some(initial) = game::coords(m, veh)
+            {
+                let start = Instant::now();
+                l.settle = Some(Settle { car: veh, start, next: start, initial });
+            }
             l.bound = true;
         }
         if net.owner == me {
@@ -514,7 +617,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             // spotted a door/lights change or scheduled a 250 ms settle tick.
             let every = if l.parked && world::speed(m, veh) < 0.3 { Duration::from_secs(1) } else { SEND_EVERY };
             let send_due = post_exit_sample.is_some() || l.last_sent.is_none_or(|t| t.elapsed() >= every);
-            if send_due
+            // A remote rider can be announced before their ped appears here.
+            if l.settle.is_some() && (net.owner_epoch != 0 || view.states.values().any(|(s, seen)| {
+                seen.elapsed() <= Duration::from_secs(2) && s.seat_parent == *id
+                    && s.flags & larp_net::flags::IN_VEHICLE != 0
+            })) {
+                l.settle = None;
+            }
+            let waiting_ground = settling(m, veh, net.model, &mut l.settle, Instant::now());
+            if send_due && !waiting_ground
                 && let Some(c) = game::coords(m, veh)
             {
                 let switches = post_exit_sample.unwrap_or_else(|| {
