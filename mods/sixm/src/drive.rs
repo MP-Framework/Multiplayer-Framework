@@ -124,6 +124,15 @@ fn lock_fraction(angle: f32, from_stick: bool) -> f32 {
     (angle / if from_stick { LOCK } else { FULL_LOCK }).clamp(-1.0, 1.0)
 }
 
+/// The same for a copy: its owner's own value where there is one, which the
+/// game has already made less for the speed.
+fn component_steering(s: &PlayerState, angle: f32) -> f32 {
+    match s.driver_inputs {
+        Some(d) if d.steer.is_finite() => d.steer,
+        _ => lock_fraction(angle, unpack(s).is_some()),
+    }
+}
+
 /// Most game-thread ticks a failed legacy handbrake release is retried.
 const BRAKE_RELEASE_TRIES: u32 = 30;
 
@@ -321,7 +330,7 @@ pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading
     } else {
         angle
     };
-    if !(road_model && crate::carinput::steer(veh, lock_fraction(angle, unpack(s).is_some()))) {
+    if !(road_model && crate::carinput::steer(veh, component_steering(s, angle))) {
         crate::world::steer(m, veh, angle);
     }
 }
@@ -352,6 +361,10 @@ mod tests {
         assert!((lock_fraction(angle(-1.0, 20.0), true) - 0.5).abs() < 1e-6);
         assert!((lock_fraction(0.379, false) - 0.5).abs() < 1e-6);
         assert_eq!(lock_fraction(-2.0, false), -1.0);
+        let mut s = PlayerState { speed: 20.0, ..PlayerState::default() };
+        assert!((component_steering(&s, 0.379) - 0.5).abs() < 1e-6);
+        s.driver_inputs = Some(DriverInputs { steer: 0.3, ..DriverInputs::default() });
+        assert_eq!(component_steering(&s, 0.1), 0.3);
     }
 
     #[test]

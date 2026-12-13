@@ -273,6 +273,11 @@ pub struct CarInputState {
     pub unavailable_reads: u32,
 }
 
+/// How far the steering may be from what was written and still be ours: the
+/// game adds some of its own to a car that moves (up to 0.16 seen, 2026-12-14).
+/// The other three come back as written.
+const CI_STEERING_TOLERANCE: f32 = 0.3;
+
 #[inline]
 fn is_neutral(vals: [f32; 4]) -> bool {
     vals.iter().all(|v| v.abs() <= CI_READBACK_TOLERANCE)
@@ -307,11 +312,14 @@ impl CarInputState {
             return;
         }
 
+        let off: [f32; 4] = std::array::from_fn(|i| (expected[i] - got[i]).abs());
+        let others = off[1..].iter().all(|&o| o <= CI_READBACK_TOLERANCE);
+        let matched = others && off[0] <= CI_STEERING_TOLERANCE;
+        // A little steering and nothing else: no proof of a write that arrived.
+        if matched && off[0] > CI_READBACK_TOLERANCE && expected[1..].iter().all(|v| v.abs() <= CI_READBACK_TOLERANCE) {
+            return;
+        }
         self.checked_frames = self.checked_frames.saturating_add(1);
-        let matched = expected
-            .iter()
-            .zip(got.iter())
-            .all(|(&e, &g)| (e - g).abs() <= CI_READBACK_TOLERANCE);
         if matched {
             self.won_frames = self.won_frames.saturating_add(1);
             self.consecutive_misses = 0;
@@ -785,7 +793,9 @@ pub fn apply(m: &Mod, veh: Guid, inputs: DriverInputs) -> bool {
 /// is not for that: it *adds* to what is there, and a car at rest keeps what
 /// it has, so its wheels went to full lock and stayed there.
 ///
-/// `false` where that can't be done, as for [`apply`].
+/// Also for a car [`apply`] has given up on: the old command writes to the
+/// same place, so it gets no further and leaves the wheels turned.
+/// `false` on aircraft, boats and unsupported builds.
 pub fn steer(veh: Guid, value: f32) -> bool {
     if !veh.is_some() || !available() {
         return false;
@@ -808,11 +818,7 @@ pub fn steer(veh: Guid, value: f32) -> bool {
 fn steer_with(store: &Mutex<Option<Store>>, veh: Guid, value: f32, write: impl FnOnce(&[u32], &[f32]) -> bool) -> bool {
     let waiting = {
         let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
-        let s = guard.as_ref();
-        if s.and_then(|s| s.states.get(&veh)).is_some_and(|st| st.fallback) {
-            return false;
-        }
-        s.and_then(|s| s.pending_releases.get(&veh)).copied()
+        guard.as_ref().and_then(|s| s.pending_releases.get(&veh)).copied()
     };
     let mut vals = neutral_vals(waiting.is_some_and(|w| w.leave_parked));
     vals[0] = sanitize(value, -1.0, 1.0);
@@ -1721,6 +1727,36 @@ mod tests {
         }
         assert_eq!(step(false, 0.5), ApplyOutcome::Applied);
         assert_eq!((st.checked_frames, st.won_frames, st.fallback), (1, 1, false));
+    }
+
+    /// A long curve as the game had it (2026-12-14): its own steering on top of
+    /// ours made the car be given up on, which left it on the old steering.
+    #[test]
+    fn the_games_own_bit_of_steering_is_no_miss() {
+        let mut st = CarInputState::default();
+        for (wrote, read) in [(-0.116, 0.039), (-0.097, 0.015), (-0.087, -0.023), (-0.199, -0.173)].repeat(50) {
+            st.last_written = Some([wrote, 0.4, 0.0, 0.0]);
+            st.record_readback(Some([read, 0.4, 0.0, 0.0]));
+        }
+        assert_eq!((st.checked_frames, st.won_frames, st.consecutive_misses), (200, 200, 0));
+        // Too far off, or a throttle that did not arrive, still is.
+        st.last_written = Some([0.6, 0.4, 0.0, 0.0]);
+        st.record_readback(Some([0.0, 0.4, 0.0, 0.0]));
+        st.last_written = Some([0.1, 0.4, 0.0, 0.0]);
+        st.record_readback(Some([0.1, 0.0, 0.0, 0.0]));
+        assert_eq!(st.consecutive_misses, 2);
+        // Slight steering alone proves nothing either way.
+        st.last_written = Some([0.1, 0.0, 0.0, 0.0]);
+        st.record_readback(Some([0.0; 4]));
+        assert_eq!((st.checked_frames, st.consecutive_misses), (202, 2));
+    }
+
+    #[test]
+    fn a_car_that_was_given_up_on_still_gets_its_wheels_set() {
+        let veh = Guid { low: 9, high: 1 };
+        let store = Mutex::new(Some(Store::default()));
+        store.lock().unwrap().as_mut().unwrap().states.insert(veh, CarInputState { fallback: true, ..CarInputState::default() });
+        assert!(steer_with(&store, veh, 0.2, |_, v| v == [0.2]));
     }
 
     /// The list as the game had it (2026-12-14).
