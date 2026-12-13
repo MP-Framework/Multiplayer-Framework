@@ -116,6 +116,7 @@ pub struct Config {
     first_join: Option<bool>,
     welcome: Option<String>,
     name_filter: Option<bool>,
+    block_player_impacts: Option<bool>,
     resources: Option<String>,
     update_resources: Option<bool>,
     key: Option<String>,
@@ -165,6 +166,7 @@ impl Config {
             if words.len() > 65536 { return Err("names.txt exceeds 64 KiB.".into()); }
         }
         larp_net::server::HostRules::new(self.welcome.as_deref().unwrap_or(""), &words, enabled)
+            .map(|r| r.with_block_player_impacts(self.block_player_impacts.unwrap_or(false)))
     }
 }
 
@@ -381,6 +383,16 @@ mod tests {
     fn parse(line: &[&str]) -> (Args, ArgMatches) {
         let m = Args::command().get_matches_from(line);
         (Args::from_arg_matches(&m).unwrap(), m)
+    }
+
+    #[test]
+    fn impact_rule_is_resolved_before_start() {
+        for (file, blocked) in [("", false), ("block_player_impacts = false", false), ("block_player_impacts = true", true)] {
+            let c: Config = toml::from_str(file).unwrap();
+            let policy = c.rules(std::path::Path::new("server.toml")).unwrap();
+            assert_eq!(policy.blocks_player_impacts(), blocked);
+        }
+        assert!(toml::from_str::<Config>("block_player_impacts = 1").is_err());
     }
 
     #[test]

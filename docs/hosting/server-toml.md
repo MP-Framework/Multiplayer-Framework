@@ -23,6 +23,7 @@ without a file asks for visibility and name, then writes the setup.
 | `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. | `0` |
 | `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. See [updates](updates.md). | `"refuse"` |
 | `welcome` | string | empty | Private stock chat greeting at join. | `"Welcome, {name}!"` |
+| `block_player_impacts` | boolean | false | Experimental: drop direct network impacts targeting players. Restart required. | `true` |
 | `name_filter` | boolean | false | Enable additional whole-word refusals from `names.txt`. | `true` |
 | `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
 | `time` | string | `"12:00"` | Initial clock, hour 0–23 and minute 0–59 separated by a colon. | `"18:30"` |
@@ -69,6 +70,15 @@ sixm. A `secret` key in this table stops startup. See
 | `fluxer.trust` | string array | `[]` | Public keys of other signers (64 hex digits each) whose passes are taken too. The server list's passes are always taken. Same as `--fluxer-trust`. | `["<64 hex digits>"]` |
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
+
+## Player impacts
+
+Set block_player_impacts to true before starting to refuse player-targeted
+impact messages before scripts or delivery, starting with the first join.
+This blocks the whole impact, including impulse. False or omitted preserves
+normal handling. This does not change object impacts, animations, local
+game damage or script effects. It is not invincibility. The rules command
+shows the active value; rules reload leaves it unchanged.
 
 ## A welcome message and your own blocked names
 

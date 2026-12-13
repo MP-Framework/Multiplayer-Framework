@@ -1828,6 +1828,9 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
 /// Whose `impact` from player `from` is, or why it goes no further (an
 /// empty reason: dropped without a word, as an impact on one's own entity).
 fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
+    if h.rules.refuses_impact(impact.target) {
+        return (0, Some(String::new()));
+    }
     let Some((owner, at)) = h.entity(impact.target) else {
         return (0, Some(format!("no {}", impact.target)));
     };

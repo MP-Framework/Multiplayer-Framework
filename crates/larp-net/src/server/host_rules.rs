@@ -7,6 +7,7 @@ pub struct HostRules {
     welcome: String,
     words: BTreeSet<String>,
     enabled: bool,
+    block_player_impacts: bool,
 }
 
 // Keep word boundaries: don't silently turn a fragment into a substring rule.
@@ -24,6 +25,19 @@ fn folded(word: &str) -> String {
 }
 
 impl HostRules {
+    pub fn with_block_player_impacts(mut self, block: bool) -> Self {
+        self.block_player_impacts = block;
+        self
+    }
+
+    pub fn blocks_player_impacts(&self) -> bool {
+        self.block_player_impacts
+    }
+
+    pub(super) fn refuses_impact(&self, target: super::EntityRef) -> bool {
+        self.block_player_impacts && matches!(target, super::EntityRef::Player(_))
+    }
+
     pub fn new(template: &str, file: &str, enabled: bool) -> Result<Self, String> {
         let mut words = BTreeSet::new();
         if enabled {
@@ -40,7 +54,7 @@ impl HostRules {
         if template.chars().count() > 160 || template.chars().any(odd) {
             return Err("welcome must be one line of up to 160 characters.".into());
         }
-        Ok(Self { welcome: template.trim().into(), words, enabled })
+        Ok(Self { welcome: template.trim().into(), words, enabled, block_player_impacts: false })
     }
 
     pub(super) fn blocks(&self, name: &str) -> bool {
@@ -74,12 +88,18 @@ impl Server {
     }
 
     pub fn rules_summary(&self) -> String {
-        hub(&self.hub).rules.summary()
+        let h = hub(&self.hub);
+        format!("{}; block_player_impacts: {}", h.rules.summary(), h.rules.blocks_player_impacts())
     }
 
     pub fn replace_rules(&self, next: HostRules) -> String {
-        let summary = next.summary();
-        let previous = std::mem::replace(&mut hub(&self.hub).rules, next);
+        let mut h = hub(&self.hub);
+        let block = h.rules.blocks_player_impacts();
+        let changed = block != next.blocks_player_impacts();
+        let previous = std::mem::replace(&mut h.rules, next.with_block_player_impacts(block));
+        drop(h);
+        let mut summary = self.rules_summary();
+        if changed { summary.push_str("; restart to change block_player_impacts"); }
         drop(previous);
         summary
     }
@@ -88,6 +108,17 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_impact_respects_the_initial_choice_and_leaves_objects_alone() {
+        use super::super::EntityRef;
+        assert!(!HostRules::default().refuses_impact(EntityRef::Player(1)));
+        for block in [true, false] {
+            let policy = HostRules::default().with_block_player_impacts(block);
+            assert_eq!(policy.refuses_impact(EntityRef::Player(1)), block);
+            assert!(!policy.refuses_impact(EntityRef::Object(1)));
+        }
+    }
 
     #[test]
     fn disabled_is_silent() {
