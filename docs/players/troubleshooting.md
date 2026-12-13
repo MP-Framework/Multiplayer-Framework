@@ -33,8 +33,21 @@ recovery console even if you've changed the keys.
 ## The browser opens but I can't join
 
 Check F9 for the full reason after `refused:` or `disconnected:`. The
-browser's `Couldn't join` notice can shorten it. Below, numbers, addresses
+browser shortens some reasons or shows an action instead. A refusal is not a timeout. Below, numbers, addresses
 and server-supplied details vary.
+
+If a browser join ends, select Join again after checking the cause. If an
+established connection drops, SixM may be trying again already. Check
+`players` in the console before rejoining. Use `disconnect` to stop retries.
+
+### Host access and resources
+
+| Message or symptom | What to do |
+|---|---|
+| `Invite only` or `This server is for invited players only.` | Ask the host to check your invitation and their list. This does not prove you were banned or that the list loaded correctly. |
+| `Banned:` | Read the reason in the console. Contact the host privately. Changing your name won't restore access. |
+| `its files don't match their hash; not run` or `resource <item> not run` | You can be connected without that feature. Tell the host which resource failed. Don't replace files or disable checks. |
+| Joined but an expected command is missing | Ask the host if the resource is running and available to you. A missing command alone doesn't prove a failed download. |
 
 ### Name or capacity
 
@@ -56,6 +69,8 @@ and server-supplied details vary.
 | `this server runs an older sixm (protocol …, yours …): it needs updating` | The host needs to update. |
 | `Runs protocol … (yours is …)` or `… speaks protocol …, this game …` | The lower protocol needs updating. Refresh the list after that. |
 | `Your SixM (build …) is older than build …`, sometimes without your build | This can be a warning **or** a refusal. Leave to allow an automatic update or type `update now` in F9, then restart. Verify the loaded build with `update`. |
+| `Protocol matches` | This checks only the network version, not build policy, invitations or available places. |
+| `That server runs another version of sixm` | Compare the two protocol numbers in the listing or console; the lower one needs updating. |
 | `Select Join first to review the mode switch.`, `no switch to confirm (menu enter first)` | Select the server again and review the reload prompt before confirming. |
 | `already switching` or `couldn't switch here. Restart the game to play …` | Wait for the current switch; if it failed, restart and check `story`. |
 
@@ -74,6 +89,7 @@ and server-supplied details vary.
 
 | Message | What to do |
 |---|---|
+| `no answer in 15 s` or `No reply in time` | Confirm the host and port and check your connection. This doesn't prove that a firewall blocked you. |
 | `the server didn't answer: it may be off, or a router isn't letting you through`, `timed out` or `connection lost` | Check your network and ask whether the host is online and accepting connections. Confirm the UDP port (default 30120). |
 | `the introducer is not on the server list`, `the introducer didn't answer`, `the introducer: …` or `our own internet address could not be learnt` | The service that helps connect by invitation couldn't complete its part. Retry later or ask for a verified direct address and fingerprint. |
 | `that server isn't running, or isn't open to others` | Check the invite and ask the host about availability and visibility. |
@@ -89,6 +105,11 @@ after the prefix. The fixed reasons above come from the [client](../../crates/la
 and [connection service](../../crates/larp-net/src/meet.rs).
 
 ## Connected, but nobody is visible
+
+Story Mode isn't a connection failure. To meet friends in Free Roam,
+select their Free Roam listing and confirm the mode change only when
+ready to reload. A long load can cancel a pending join; once the world
+is visible, check `players` and select the listing again if needed. A direct address does not carry that listing's mode.
 
 Compare `/players` with `/roster` and F9 `players`. Check `/zone` and F9
 `story` on both clients. Wait for story cutscenes to end. Free roam
