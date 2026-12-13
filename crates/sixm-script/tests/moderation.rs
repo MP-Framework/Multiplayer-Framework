@@ -55,7 +55,7 @@ fn announcement_policy() {
 }
 
 #[test]
-fn kick_checks_source_and_input() {
+fn moderation_checks_source_and_input() {
     let vm = Vm::new("moderation", Limits::SERVER, |_| {}).unwrap();
     vm.function("", "is_admin", |_, id: u32| Ok(id == 0 || id == 7)).unwrap();
     vm.function("", "notice", |_, _: (u32, String)| Ok(())).unwrap();
@@ -63,7 +63,8 @@ fn kick_checks_source_and_input() {
     let calls = Rc::new(Cell::new(0));
     let seen = calls.clone();
     vm.function("", "moderate", move |_, (src, kind, id, text): (u32, String, u32, String)| {
-        assert_eq!((src, kind.as_str(), id, text.as_str()), (7, "kick", 3, "test"));
+        let expected = if seen.get() == 0 { (7,"kick",3,"test") } else { (3,"acceptbring",7,"42") };
+        assert_eq!((src, kind.as_str(), id, text.as_str()), expected);
         seen.set(seen.get() + 1);
         Ok("OK")
     }).unwrap();
@@ -73,4 +74,13 @@ fn kick_checks_source_and_input() {
         vm.command("kick", id, &[target.into(), "test".into()], "kick").unwrap().unwrap();
     }
     assert_eq!(calls.get(), 1);
+    for cmd in ["bring","goto"] {
+        assert!(vm.command_info(cmd).unwrap().restricted);
+        vm.command(cmd,3,&["#7".into()],cmd).unwrap().unwrap();
+    }
+    assert!(!vm.command_info("acceptbring").unwrap().restricted);
+    for src in [0,3,3] {
+        vm.command("acceptbring",src,&["#7".into(),"42".into()],"acceptbring").unwrap().unwrap();
+    }
+    assert_eq!(calls.get(),2);
 }

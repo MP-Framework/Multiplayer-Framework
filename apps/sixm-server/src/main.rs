@@ -454,6 +454,7 @@ fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str)
             Some(p) => match config::add_admin(&admins.file, &p.key, &p.name) {
                 Ok(()) => {
                     keys.insert(p.key.clone());
+                    server.handle().role_changed(&p.key);
                     server.handle().notice(p.id, "you are an admin of this server now");
                     format!("{} is an admin (saved in {})", p.name, admins.file.display())
                 }
@@ -465,6 +466,7 @@ fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str)
             if !keys.remove(&key) {
                 return format!("`{who}` is no admin");
             }
+            server.handle().role_changed(&key);
             match config::remove_admin(&admins.file, &key) {
                 Ok(()) => format!("`{who}` is no admin now"),
                 Err(e) => format!("removed until the server stops, but not from the file: {e}"),

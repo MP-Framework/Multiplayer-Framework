@@ -107,8 +107,6 @@ struct Net {
     story_notice: Option<Instant>,
     send_gate: crate::takeoff::SenderThrottle,
     seq: u32,
-    /// Our clock for [`PlayerState::time`].
-    start: Option<Instant>,
     /// A path being recorded: the file, when it started, points so far.
     record: Option<(std::fs::File, Instant, u32, String)>,
     /// The server last connected to, while we mean to stay in.
@@ -126,7 +124,6 @@ static NET: Mutex<Net> = Mutex::new(Net {
     story_notice: None,
     send_gate: crate::takeoff::SenderThrottle::new(SEND_EVERY),
     seq: 0,
-    start: None,
     record: None,
     server: None,
     retry: None,
@@ -1080,8 +1077,7 @@ pub fn tick(m: &Mod) {
     // The sampler consumes edge-triggered events (e.g. a single shot). The
     // unreadable-state diagnostic must inspect this sample, not take another.
     let snapshot = if send_now && (connected || n.record.is_some()) {
-        let start = *n.start.get_or_insert_with(Instant::now);
-        let time = start.elapsed().as_millis() as u32;
+        let time = sample_clock();
         // No fallback to the airborne native pose, even on a failed seat read.
         crate::tp::public_state(m, time, n.client.as_ref())
             .unwrap_or_else(|| player_state(m, time, n.client.as_ref()))
@@ -1198,6 +1194,12 @@ pub fn record(m: &Mod, what: &str) -> Result<String, String> {
 pub fn has_client() -> bool { net().client.is_some() }
 
 pub fn joined() -> bool { net().client.as_ref().is_some_and(Client::joined) }
+
+// Same origin as outgoing player states. Never re-lock NET from the resource tick.
+pub(crate) fn sample_clock() -> u32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
 
 pub fn view() -> Option<larp_net::View> {
     net().client.as_ref().map(Client::view)

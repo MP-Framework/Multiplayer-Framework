@@ -153,7 +153,7 @@ fn authority(me: Option<u32>, owner: u32, seat: i8) -> bool {
     me.is_some_and(|me| (seat == -1 && me == owner) || (seat >= 0 && me != owner))
 }
 
-fn alive(m: &Mod, g: Guid) -> bool {
+pub(crate) fn alive(m: &Mod, g: Guid) -> bool {
     world::exists(m, g) && m.call(n::IS_ENTITY_DEAD, &Args::new().guid(g)).is_some_and(|r| !r.bool())
 }
 
@@ -301,6 +301,11 @@ fn v3(p: [f32; 3]) -> Vector3 {
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let v = net::view().ok_or("not connected")?;
     let (id, notice) = target::resolve(who, &v)?;
+    visit(m, &v, id, notice, false)
+}
+
+// Resource calls already hold NET. Only use their snapshot, not a name lookup.
+pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool) -> Result<String, String> {
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
@@ -317,30 +322,38 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     };
     let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
     let to=Vector3::new(x,y,z);
-    start(m, to, &format!("#{}", player.id), false)?;
+    start(m, to, &format!("#{}", player.id), false, admin.then_some(v))?;
     Ok(format!("{notice}Teleporting to {} (#{})", player.name, player.id))
 }
 
 
-fn start(m: &Mod, to: Vector3, what: &str, probe: bool) -> Result<(), String> {
+fn start(m: &Mod, to: Vector3, what: &str, probe: bool, admin: Option<&View>) -> Result<(), String> {
     if busy() { return Err("still teleporting".into()); }
     let me = game::player_ped(m).ok_or("no player")?;
-    crate::ride::clear_pending();
-    *RIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    if admin.is_none() {
+        crate::ride::clear_pending();
+        *RIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
     let mut route = Route::Foot;
     if game::in_any_vehicle(m, me) != Some(false) {
         let car = world::vehicle_of(m, me).ok_or("wait for a confirmed seat")?;
-        let view = net::view().ok_or("not connected")?;
+        let owned = if admin.is_none() { net::view() } else { None };
+        let view = admin.or(owned.as_ref()).ok_or("not connected")?;
         let index = world::seat_of(m, me, car).ok_or("wait for a confirmed seat")?;
         if index >= 0 {
+            if admin.is_some() { return Err("Get out of the car first.".into()); }
             world::stop(m, me).ok_or("could not leave the car")?;
             *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now(), probe));
             return Ok(());
         }
         // Leave normal enrollment/Take running until any pending grant settles.
-        route = driver(m, &view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
+        route = driver(m, view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
+        if admin.is_some() && matches!(route, Route::Together(_)) {
+            return Err("Let your passengers out first.".into());
+        }
     }
     depart(m, me, route, to, probe)?;
+    if admin.is_some() { *RIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = None; }
     m.log(&format!("tp: to {what} at {to}"));
     Ok(())
 }
@@ -568,7 +581,7 @@ pub fn tick(m: &Mod) {
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some((to, probe)) = place
-        && let Err(e) = start(m, to, "a place", probe)
+        && let Err(e) = start(m, to, "a place", probe, None)
     {
         crate::ui::notify(&m, &e, 4000);
     }
