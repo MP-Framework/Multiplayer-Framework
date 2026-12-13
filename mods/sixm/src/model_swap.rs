@@ -1580,6 +1580,7 @@ mod tests {
         #[derive(Default)]
         struct Host {
             in_combat: bool,
+            unreadable_combat: bool,
             visible_calls: Vec<bool>,
             teleported_z: Vec<f32>,
             cleared_immediately: bool,
@@ -1598,7 +1599,9 @@ mod tests {
                         out.add(1).write(200);
                     },
                     n::DOES_ENTITY_EXIST => unsafe { out.write(1) },
+                    n::GET_ENTITY_MODEL => unsafe { out.write(42) },
                     n::IS_PED_IN_ANY_VEHICLE => unsafe { out.write(0) },
+                    n::IS_PED_IN_COMBAT if h.unreadable_combat => return false,
                     n::IS_PED_IN_COMBAT | n::IS_PED_IN_MELEE_COMBAT => unsafe {
                         out.write(u64::from(h.in_combat));
                     },
@@ -1709,10 +1712,43 @@ mod tests {
             assert_eq!(h.teleported_z, vec![230.0]);
         });
 
+        // Re-entry may bind a new body immediately. The exact old binding
+        // must already be hidden, but still queued for the normal grace.
+        let departing = Guid { low: 903, high: 903 };
+        let mut p = Puppet::new();
+        let remove = |p: &mut Puppet| crate::puppets::remove_player(&m, u32::MAX, p);
+        HOST.with_borrow_mut(|h| *h = Host::default());
+        p.ped = Slot::Have { guid: departing, model: 43 };
+        remove(&mut p);
+        assert!(!retired(departing)); // recycled GUID: wrong full model
+        HOST.with_borrow(|h| assert!(h.visible_calls.is_empty()));
+        p.ped = Slot::Have { guid: departing, model: 42 };
+        remove(&mut p);
+        assert!(retired(departing));
+        HOST.with_borrow(|h| assert_eq!(h.visible_calls, vec![false]));
+
+        // Recovery must not clear tasks immediately or move a limp body.
+        let recovering = Guid { low: 904, high: 904 };
+        HOST.with_borrow_mut(|h| *h = Host::default());
+        crate::puppets::retire_ped(&m, recovering, false, crate::puppets::PedExit::Player);
+        HOST.with_borrow(|h| {
+            assert_eq!(h.visible_calls, vec![false]);
+            assert!(h.cleared_gracefully && !h.cleared_immediately);
+            assert!(h.teleported_z.is_empty());
+        });
+        let unknown = Guid { low: 905, high: 905 };
+        HOST.with_borrow_mut(|h| *h = Host { unreadable_combat: true, ..Host::default() });
+        p.ped = Slot::Have { guid: unknown, model: 42 };
+        remove(&mut p);
+        HOST.with_borrow(|h| {
+            assert!(h.visible_calls.is_empty() && h.teleported_z.is_empty());
+            assert!(h.cleared_gracefully && !h.cleared_immediately);
+        });
+
         // Clean up global RETIRED test entries.
         crate::puppets::RETIRED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(g, _, _)| *g != peaceful && *g != combat);
+            .retain(|(g, _, _)| ![peaceful, combat, departing, recovering, unknown].contains(g));
     }
 }

@@ -1392,7 +1392,7 @@ fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
         if world::existence(m, guid) == Some(true)
             && ped_identity::bound(model, model, world::model_of(m, guid), game::player_ped(m) == Some(guid)) == ped_identity::Bound::Keep
         {
-            retire(m, guid);
+            retire_ped(m, guid, true, PedExit::Player);
         }
     }
     if let Some(g) = p.vehicle.guid() {
@@ -1413,7 +1413,7 @@ const AIRCRAFT_HOLD: Duration = Duration::from_secs(8);
 /// little later. Deleted at once while walking, the game went on reading what
 /// it had and faulted (shared people coming and going, 2026-12-09).
 pub(crate) fn retire(m: &Mod, ped: Guid) {
-    retire_ped(m, ped, true);
+    retire_ped(m, ped, true, PedExit::Other);
 }
 
 /// Retires the predecessor (or a late stale replacement) during a model swap:
@@ -1421,18 +1421,19 @@ pub(crate) fn retire(m: &Mod, ped: Guid) {
 /// keeping combat peds visible per the combat-task rule and moving them out of
 /// view until deletion.
 pub(super) fn retire_for_swap(m: &Mod, ped: Guid) {
-    retire_ped_inner(m, ped, true, true);
+    retire_ped(m, ped, true, PedExit::Swap);
 }
 
-fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool) {
-    retire_ped_inner(m, ped, interrupt_tasks, false);
-}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PedExit { Other, Player, Swap }
 
-fn retire_ped_inner(m: &Mod, ped: Guid, interrupt_tasks: bool, hide_for_swap: bool) {
+fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool, exit: PedExit) {
     use larp_mod_api::{Args, natives as n};
     crate::outfit::cancel_ped(ped);
-    if retired(ped) || game::player_ped(m) == Some(ped) || crate::skin::is_own(ped) || !world::exists(m, ped) { return; }
-    let combat = world::in_combat(m, ped);
+    if retired(ped) { return; }
+    let local = game::player_ped(m);
+    if local == Some(ped) || crate::skin::is_own(ped) || !world::exists(m, ped) { return; }
+    let combat = world::combat_read(m, ped).unwrap_or(exit == PedExit::Player);
     let _ = world::detach_for_retirement(m, ped, false);
     // The native may leave a combat task alive while the removal is pending.
     // Never make that actor invisible. A busy deletion queue or failed delete
@@ -1445,12 +1446,13 @@ fn retire_ped_inner(m: &Mod, ped: Guid, interrupt_tasks: bool, hide_for_swap: bo
         world::end_tasks(m, ped);
     }
     m.call(n::SET_ENTITY_COLLISION, &Args::new().guid(ped).bool(false).bool(false));
-    if hide_for_swap {
-        if !combat {
-            m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
-        } else if let Some(at) = game::coords(m, ped) {
-            let _ = world::set_coords(m, ped, Vector3::new(at.x, at.y, at.z + 200.0));
-        }
+    // Re-entry or recovery can bind a new body before the deletion grace
+    // expires. Hide only the retiring replica, never a nearby lookalike.
+    // Only model swaps move combat peds; recovery may involve a limp ped.
+    if !combat && (exit == PedExit::Swap || (exit == PedExit::Player && local.is_some())) {
+        m.call(n::SET_ENTITY_VISIBLE, &Args::new().guid(ped).bool(false).bool(false));
+    } else if combat && exit == PedExit::Swap && let Some(at) = game::coords(m, ped) {
+        let _ = world::set_coords(m, ped, Vector3::new(at.x, at.y, at.z + 200.0));
     }
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Some(Instant::now()), false));
@@ -2178,7 +2180,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
     if p.dead {
         // Respawned: a new ped, where the player is now.
         m.log("puppet: its player respawned; a new ped");
-        retire(m, ped);
+        retire_ped(m, ped, true, if npc { PedExit::Other } else { PedExit::Player });
         p.ped = Slot::None;
         p.dead = false;
         p.base = None;
@@ -2208,7 +2210,7 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool) -> bool
         }
         p.died_at = None;
         m.log("puppet: died here, its player did not; a new ped");
-        retire_ped(m, ped, npc);
+        retire_ped(m, ped, npc, if npc { PedExit::Other } else { PedExit::Player });
         p.ped = Slot::None;
         p.base = None;
         p.walk.reset(m, None);
@@ -3233,7 +3235,7 @@ fn steer_on_foot(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, player_rep
         if g != ped { p.stale_knockdown = Some((ped, now)); }
         else if knockdown_repair_due(now.saturating_duration_since(since), p.knockdown_repair_at.map(|t| now.saturating_duration_since(t))) {
             // No immediate task clear on an active melee/ragdoll ped.
-            retire_ped(m, ped, false);
+            retire_ped(m, ped, false, PedExit::Player);
             p.ped = Slot::None;
             p.base = None;
             p.walk.reset(m, None);

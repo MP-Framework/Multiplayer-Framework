@@ -333,8 +333,19 @@ const CRIMINAL: u32 = 0xB94F_C338;
 /// 40 health off): the puppets clear that every tick ([`in_combat`]).
 /// `IS_PED_IN_COMBAT(ped, nobody)` or `IS_PED_IN_MELEE_COMBAT(ped)`.
 pub fn in_combat(m: &Mod, ped: Guid) -> bool {
-    let melee = m.call(n::IS_PED_IN_MELEE_COMBAT, &Args::new().guid(ped)).is_some_and(|r| r.bool());
-    melee || m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).is_some_and(|r| r.bool())
+    combat_read(m, ped).unwrap_or(false)
+}
+
+/// Only two negative reads establish that a retired player can be hidden.
+pub(crate) fn combat_read(m: &Mod, ped: Guid) -> Option<bool> {
+    let melee = m.call(n::IS_PED_IN_MELEE_COMBAT, &Args::new().guid(ped)).map(|r| r.bool());
+    if melee == Some(true) { return Some(true); }
+    let fighting = m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).map(|r| r.bool());
+    match (melee, fighting) {
+        (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
 }
 
 /// The group a ped made by a script starts in, which the player likes. The
