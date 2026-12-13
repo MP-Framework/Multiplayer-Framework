@@ -581,7 +581,7 @@ fn equipment_grants_are_local_to_one_recipient_and_limited() {
 #[test]
 fn equipment_polls_once_and_older_clients_do_not_need_the_bridge() {
     let vm = Vm::new("weapons", Limits::CLIENT, |_| {}).unwrap();
-    vm.load("fixture", "ui = { notify = function() end }; starts, polls = 0, 0").unwrap();
+    vm.load("fixture", "ui = { notify = function(text) notice = text end }; starts, polls = 0, 0").unwrap();
     vm.load("client.luau", include_str!("../../resources/weapons/client.luau")).unwrap();
     let receive = || assert!(vm.fire_net("weapons:apply", None, &[json!("362c337e")]).is_empty());
     receive();
@@ -593,7 +593,41 @@ fn equipment_polls_once_and_older_clients_do_not_need_the_bridge() {
         end
     "#).unwrap();
     receive();
-    receive();
+    assert!(vm.fire_net("weapons:apply", None, &[json!("ccca787d")]).is_empty());
+    assert_eq!(vm.eval("return notice").unwrap(), json!("Still waiting for your last choice. Try again when it finishes."));
     for _ in 0..3 { assert!(vm.fire("tick", &[]).is_empty()); }
     assert_eq!(vm.eval("return {starts, polls}").unwrap(), json!([1, 1]));
+}
+
+#[test]
+fn equipment_categories_are_navigation_not_grants() {
+    let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();
+    vm.set("weapon_list", include_str!("../../resources/weapons/weapons.txt")).unwrap();
+    vm.load("fixture", r#"
+        clock, grants = 0, 0
+        function now() return clock end
+        function is_admin(id) return id == 7 end
+        function player(id) return {pos={}} end
+        function net.emit(id, event, data, restricted)
+            assert(id == 7)
+            if event == "weapons:apply" then
+                assert(data == "ccca787d")
+                grants += 1
+            elseif event == "weapons:page" then
+                assert(restricted and table.find(data.tools, "fishing-rod"))
+                assert(not table.find(data.tools, "camera"))
+            else
+                assert(event == "chat:add")
+            end
+        end
+    "#).unwrap();
+    vm.load("server.luau", include_str!("../../resources/weapons/server.luau")).unwrap();
+    assert!(vm.fire_net("weapons:list", Some(7), &[]).is_empty());
+    for query in ["", "tools", "camera", "grenade", "ccca787d", "fishing-rod"] {
+        vm.load("advance", "clock += 3").unwrap();
+        vm.command("weapon", 7, &[query.to_owned()], "").unwrap().unwrap();
+    }
+    vm.load("advance", "clock += 2").unwrap();
+    assert!(vm.fire_net("weapons:pick", Some(7), &[json!("fishing-rod")]).is_empty());
+    assert_eq!(vm.eval("return grants").unwrap(), json!(1));
 }

@@ -30,8 +30,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
 | `/tp` | `#id` or `name` | Teleport near a visible player. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
-| `/weapon` | `[name]` | List equipment or choose by name or unique fragment. Admins by default. Alive, on foot, in free roam. Wait two seconds between requests. |
-| `/ammo` | none | Reports unavailable until a verified refill exists. No inventory change. |
+| `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
 | `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Toggle the F3 vehicle and character menu. If enabled, **Local tools** lets you find models by initial letters, pin up to eight cars and eight characters this session, revisit recent requests, refresh a player snapshot, open settings or rebind controls. Browser menus also offer larger text. **Show in** highlights a stock item; select it separately to request it. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |

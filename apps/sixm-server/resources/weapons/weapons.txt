@@ -1,1 +1,31 @@
+# Confirmed on own character. Remove unwanted rows; keep group headers.
+[rifles]
+rifle 13a8dc79
+[pistols]
 pistol 362c337e
+[melee]
+bat 29e48687
+golf-club 0208ac5f
+sledgehammer 027df103
+machete ed6e6008
+hunting-knife 6b992eee
+crowbar d39bacd9
+[thrown]
+molotov 517ab3f0
+sticky-bomb 25eae03c
+frag-grenade c24e18bf
+flash-grenade 82ace2d4
+[tools]
+flashlight eba4bbde
+binoculars 9b1c613c
+fishing-rod ccca787d
+
+# Confirmed arrival, kind not verified: W-10 241c85a2, Hind 01b42dd9.
+# Unproven on own character. Disabled; comments are not grants.
+# rifles: assault-rifle a13bcf8e
+# pistols: spare-pistol 7f0243fe
+# melee: metal-bat a856495a, baton 304358ed, mallet 72e7b75c, cue 25dcbacc
+# melee: diving-knife ec26da4a, kitchen-knife 98e79c22, cleaver d5b28de0
+# thrown: basketball 665a20b5, football 300aea9f, volleyball c35c9bf1
+# tools: camera a6023444, metal-detector d17e2826, shovel fb1f3128
+# tools: spade 44b3e022, torque-wrench c64cc482, pipe-wrench 2ada4ba0

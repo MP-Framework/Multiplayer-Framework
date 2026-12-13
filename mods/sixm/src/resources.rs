@@ -586,6 +586,38 @@ fn panel(columns: u16, rows: Table) -> mlua::Result<Panel> {
     Ok(p)
 }
 
+// Sample on the deadline tick too: the title may have completed between frames.
+fn equipment_result(
+    deadline: bool, selected: &mut bool,
+    held: impl Fn() -> bool, equip: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if held() { return Some("Equipment selected."); }
+    let just_selected = !*selected && equip();
+    *selected |= just_selected;
+    if !deadline { return None; }
+    Some(if just_selected && held() {
+        "Equipment selected."
+    } else if *selected {
+        "Couldn't confirm it was selected. Try choosing it again."
+    } else {
+        "Couldn't confirm delivery. You may already carry too many of that kind."
+    })
+}
+
+#[test]
+fn equipment_deadline_observes_the_last_frame() {
+    let mut selected = false;
+    assert_eq!(equipment_result(false, &mut selected, || false, || true), None);
+    assert_eq!(equipment_result(true, &mut selected, || true, || panic!()), Some("Equipment selected."));
+    assert!(equipment_result(true, &mut selected, || false, || panic!()).unwrap().contains("selected"));
+    let arrived = std::cell::Cell::new(false);
+    assert_eq!(equipment_result(true, &mut false, || arrived.get(), || {
+        arrived.set(true);
+        true
+    }), Some("Equipment selected."));
+    assert!(equipment_result(true, &mut false, || false, || false).unwrap().contains("may already"));
+}
+
 impl Runtime {
     fn change_server(&mut self) {
         self.queue.clear();
@@ -1007,9 +1039,14 @@ impl Runtime {
         if name == "weapons" {
             use crate::world;
             use std::time::{Duration, Instant};
-            const ITEM: u64 = 0x362c_337e;
+            // Only local-player grants witnessed on this title, even on a custom server.
+            const VERIFIED: &[&str] = &[
+                "13a8dc79", "362c337e", "29e48687", "0208ac5f", "027df103",
+                "ed6e6008", "6b992eee", "d39bacd9", "517ab3f0", "25eae03c",
+                "c24e18bf", "82ace2d4", "eba4bbde", "9b1c613c", "ccca787d",
+            ];
             let mm = m.clone();
-            let pending = RefCell::new(None::<(larp_mod_api::Guid, Instant, bool)>);
+            let pending = RefCell::new(None::<(larp_mod_api::Guid, Instant, bool, u64)>);
             vm.function("", "weapon_step", move |_, key: Option<String>| {
                 let mut slot = pending.borrow_mut();
                 let old = slot.take();
@@ -1020,16 +1057,24 @@ impl Runtime {
                 {
                     return Ok("Equipment needs free roam, alive and on foot.");
                 }
-                let (start, selected, first) = match (old, key.as_deref()) {
-                    (None, Some("362c337e")) => (Instant::now(), false, true),
-                    (Some((owner, start, selected)), None) if owner == ped && start.elapsed() < Duration::from_secs(2) => {
-                        (start, selected, false)
+                let (start, selected, first, item) = match (old, key.as_deref()) {
+                    (None, Some(id)) if VERIFIED.contains(&id) => {
+                        (Instant::now(), false, true, u64::from_str_radix(id, 16).unwrap())
+                    }
+                    (Some((owner, start, selected, item)), None) if owner == ped => {
+                        (start, selected, false, item)
                     }
                     _ => return Ok("Equipment change not confirmed."),
                 };
-                if world::weapon(&mm, ped) == ITEM { return Ok("Equipment selected."); }
-                let selected = selected || world::equip(&mm, ped, ITEM, first);
-                *slot = Some((ped, start, selected));
+                let mut selected = selected;
+                if let Some(result) = equipment_result(
+                    start.elapsed() >= Duration::from_secs(3), &mut selected,
+                    || world::weapon(&mm, ped) == item,
+                    || world::equip(&mm, ped, item, first),
+                ) {
+                    return Ok(result);
+                }
+                *slot = Some((ped, start, selected, item));
                 Ok("waiting")
             })?;
         }
