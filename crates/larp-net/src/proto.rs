@@ -543,9 +543,34 @@ impl LookVariants {
     }
 }
 
+/// Cosmetic only. A synthetic hat is never also sent in Look. A receiver
+/// must suppress Head if its actual wardrobe slot is occupied or unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Prop { Hat, Bottle }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Slot { Left, Right, Head }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    Attached { holder:u32, slot:Slot },
+    Loose { pos:[f32;3], moving:bool, seq:u32 },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmallThing { pub id:u64, pub rev:u64, pub prop:Prop, pub place:Place }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ThingAction {
+    Make { prop:Prop, slot:Slot },
+    Take { id:u64, rev:u64, slot:Slot },
+    Drop { id:u64, rev:u64, pos:[f32;3] },
+    Rest { id:u64, rev:u64, pos:[f32;3] },
+}
+/// Datagram: ASCII TH1: then JSON. Apply only to matching moving revisions.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ThingMotion { pub id:u64, pub rev:u64, pub seq:u32, pub pos:[f32;3] }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
+    Things { action: ThingAction },
     /// First thing sent: who this is (name, public key hex) and the version.
     Hello {
         name: String, key: String, version: u32,
@@ -559,6 +584,8 @@ pub enum ClientMsg {
         street: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         mod_v1: Option<u32>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        things: Option<bool>,
     },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },
@@ -620,6 +647,8 @@ pub enum ClientMsg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
+    Thing { item: SmallThing },
+    ThingGone { id: u64, rev: u64 },
     ModPage { page: crate::world::Page },
     /// Sign these bytes (hex) with your key: proves the key is yours.
     Challenge { nonce: String },
@@ -637,6 +666,8 @@ pub enum ServerMsg {
         vehicle_looks: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         mod_v1: Option<u32>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        things: Option<bool>,
     },
     StreetDenied { request:u32 },
     Refused { reason: String },
@@ -1360,7 +1391,7 @@ mod tests {
 
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1),
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None,
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
@@ -1961,7 +1992,7 @@ mod vehicle_paint_tests {
             objects: vec![o.clone()],
             resources: Vec::new(),
             street_session: None,
-            vehicle_looks: Some(true), mod_v1: Some(1),
+            vehicle_looks: Some(true), mod_v1: Some(1), things: None,
         };
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
