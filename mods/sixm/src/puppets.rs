@@ -518,7 +518,7 @@ fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
                 awaited().retain(|w| w.direct != Some(id));
                 Choice::Wait
             }
-            Some(Some(g)) => Choice::Unique(g),
+            Some(Some(g)) => { crate::damage::direct(g, model); Choice::Unique(g) },
             // No car: the request goes, and the slot asks again.
             Some(None) => { awaited().retain(|w|w.direct!=Some(id)); Choice::Wait }
         };
@@ -1881,6 +1881,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Player(*id), history);
         p.air.ingest_history(history);
         p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
             && owner_walking(newest);
@@ -2141,6 +2142,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let Some(s) = sample(history, now, ahead) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Object(*id), history);
         // Observe the previous body before step can replace it. No seating or motion calls.
         if let Some(car) = p.vehicle.guid().filter(|_| s.vehicle != 0)
             && !retired(car) && world::exists(m, car) && world::model_of(m, car) == Some(s.vehicle)
