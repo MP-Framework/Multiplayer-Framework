@@ -393,6 +393,7 @@ impl ObjectRelay {
 
 struct Hub {
     bans: bans::Bans,
+    whitelist: bans::Whitelist,
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
@@ -910,6 +911,27 @@ impl Handle {
         let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
         let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && admins.contains(&p.info.key));
         if src != 0 && actor.is_none() { return "Admin access required.".into() }
+        if action == "whitelist" {
+            let tx = actor.map(|p| p.tx.clone());
+            let Hub { whitelist, peers, .. } = &mut *h;
+            let online = peers.values().filter(|p| p.conn.close_reason().is_none())
+                .map(|p| (p.info.id, p.info.key.as_str(), p.info.name.as_str(), p.announced && p.admitted_at <= queued));
+            let lines = match whitelist.command(reason, online) {
+                Ok(change) => {
+                    drop(h);
+                    let saved = change.save();
+                    let result = hub(&self.hub).whitelist.finish(saved);
+                    (self.log)(format!("#{src}: {result}"));
+                    vec![result]
+                }
+                Err(lines) => lines,
+            };
+            if let Some(tx) = tx {
+                for text in lines { let _ = tx.send(ServerMsg::Notice { text }); }
+                return String::new()
+            }
+            return lines.join("\n")
+        }
         if action == "bans" {
             let lines = h.bans.list(id);
             if let Some(actor) = actor {
@@ -1088,6 +1110,15 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
 }
 
 pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::PathBuf>, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_admins(options, file, Default::default(), log).await
+}
+
+type Roles = Arc<std::sync::RwLock<std::collections::HashSet<String>>>;
+
+pub async fn start_with_admins(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
+    log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    let whitelist = file.as_ref().map(|p| bans::Whitelist::open(p)).unwrap_or_default();
+    if let Some(warning) = whitelist.warning() { log(warning.into()); }
     let bans = file.map(bans::Bans::open).unwrap_or_default();
     if bans.broken { log(bans::WARNING.into()); }
     let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
@@ -1099,7 +1130,7 @@ pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::Pat
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
-        bans,
+        bans, whitelist,
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
@@ -1126,6 +1157,7 @@ pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::Pat
         while let Some(incoming) = endpoint.accept().await {
             let (shared, log, max, builds) = (hub2.clone(), log2.clone(), options.max_players, options.builds);
             let introduce = options.introduce.clone();
+            let roles = admins.clone();
             tokio::spawn(async move {
                 let from = incoming.remote_address();
                 match incoming.await {
@@ -1139,7 +1171,7 @@ pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::Pat
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, shared, log.clone(), max, builds).await {
+                        if let Err(e) = serve(conn, shared, log.clone(), max, builds, roles).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -1614,7 +1646,7 @@ async fn write_update(send: &mut quinn::SendStream, msg: &ServerMsg) -> Result<(
     }
 }
 
-async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy) -> Result<(), Error> {
+async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
@@ -1667,8 +1699,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let street_session=(street==Some(true)).then(||u64::from_le_bytes(nonce[..8].try_into().unwrap()).max(1));
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let admitted = (|| -> Result<_, String> {
+        let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
-        h.bans.check(&key)?;
+        let Hub { bans, whitelist, .. } = &mut *h;
+        whitelist.admit(bans, &key, &name, admins.contains(&key))?;
+        drop(admins);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
         if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {

@@ -130,6 +130,11 @@ impl Bans {
         let path = self.path.as_ref().ok_or(())?;
         let mut original = self.original.lock().map_err(|_| ())?;
         let data = serde_json::to_vec(&self.records).map_err(|_| ())?;
+        replace(path, &mut *original, data)
+    }
+}
+
+fn replace(path: &Path, original: &mut Option<Vec<u8>>, data: Vec<u8>) -> Result<(), ()> {
         if data.len() > LIMIT || read(path)? != *original { return Err(()) }
         let temp = path.with_extension("json.new");
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| ())?;
@@ -141,8 +146,10 @@ impl Bans {
         }
         *original = Some(data);
         Ok(())
-    }
 }
+
+mod whitelist;
+pub(super) use whitelist::Whitelist;
 
 #[cfg(test)]
 mod tests {

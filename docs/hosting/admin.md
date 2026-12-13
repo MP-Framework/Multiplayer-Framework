@@ -75,6 +75,7 @@ These work in the server window, and with a leading slash for admins in chat.
 | --- | --- | --- |
 | `kick` | `#id [reason]` | Disconnect a player, who reads the reason. Admins can only be removed from the server window. |
 | `ban` | `#id [reason]` | Disconnect a player and refuse them from now on. Admins can only be banned from the server window. |
+| `whitelist` | `[on/off/add/remove/refused/after number]` | Manage invitations privately. |
 | `bans` | `[after number]` | Five bans at a time: number, name, day, who and why. |
 | `unban` | `number` | Lift a ban by its number in `bans`, not by player ID. |
 | `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
@@ -97,6 +98,27 @@ servers, and edit it only while the server is stopped. If the file can't be
 read, the server says so at startup and in `bans`, leaves it as it is, and the
 saved bans **don't** hold until you repair it. If a ban can't be saved, you are
 told, and it holds until the restart.
+
+### Invitations
+
+Open by default. Check who is online first: `whitelist on` invites **everyone
+connected** and tells you how many it added. Admins always pass the invitation
+check, but bans win even for admins. Stopping moderation stops commands only.
+`whitelist off` opens the server without deleting invitations.
+
+- `whitelist` shows five at a time. Follow the prompt, e.g. `whitelist 5`.
+- `whitelist add #7` invites a connected player. Or use `whitelist add <full key>`
+  in the server window. Append an optional short label to either.
+- `whitelist refused` shows up to ten recent refusals since startup, one per
+  key, at most one new entry every three seconds. If missing, try joining again
+  later. Verify the person separately, since names are not proof. Use
+  `whitelist add r1` with the current refusal number, not one from a prior run.
+- `whitelist remove 2` removes invitation 2. Use kick separately to disconnect.
+
+Keep `whitelist-enabled.json` (true or false) and `whitelist.json` (invitations)
+private beside the settings. Back them up together. If enabled and the list is
+missing or unreadable, or the switch is damaged, only admins get in. Restore
+both while stopped and restart. Losing **both** looks like a fresh open server.
 
 ## World
 
