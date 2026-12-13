@@ -68,7 +68,7 @@ mod store;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use larp_net::server::{BuildPolicy, ServerOptions, start_with_admins};
+use larp_net::server::{BuildPolicy, ServerOptions, HostRules, start_with_rules};
 use larp_net::{Client, Event, Identity, Impact, ImpactKind, ObjectKind, PlayerState, World, flags};
 
 #[derive(Parser)]
@@ -276,6 +276,7 @@ fn main() {
         Err(e) => e.exit(),
     };
     let config_path = std::path::PathBuf::from(&args.config);
+    let mut rules = HostRules::default();
     if args.command.is_none() {
         // The first start, opened by hand: ask, and write the settings.
         if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -288,6 +289,10 @@ fn main() {
         match config::read(&config_path, given.value_source("config") == Some(clap::parser::ValueSource::CommandLine)) {
             Ok(Some(c)) => {
                 println!("{} settings from {}", stamp(), config_path.display());
+                rules = match c.rules(&config_path) {
+                    Ok(r) => r,
+                    Err(e) => return stop(e),
+                };
                 config::apply(&mut args, &given, c);
             }
             Ok(None) => println!("{} no {} here: the defaults and flags (`sixm-server init` writes one)", stamp(), config_path.display()),
@@ -342,7 +347,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names)
+            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names, rules)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -475,6 +480,8 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
     let (cmd, rest) = line.trim().split_once(' ').map_or((line.trim(), ""), |(c, r)| (c, r.trim()));
     Some(match cmd {
         "" => String::new(),
+        "rules" if rest.is_empty() => server.rules_summary(),
+        "rules" => "rules | rules reload".into(),
         "world" => show(&server.world()),
         "introducing" => match server.introducing() {
             Some(n) => format!("{n} servers are signed in to be led to"),
@@ -522,7 +529,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
+        "help" => "rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -605,6 +612,7 @@ fn serve(
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
     character_names: Option<std::path::PathBuf>,
+    rules: HostRules,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -621,7 +629,7 @@ fn serve(
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
             let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
-            match start_with_admins(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), |line| println!("{} {line}", stamp())).await {
+            match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
                 Err(e) => return stop(format!("could not start: {e} (is UDP port {} in use?)", bind.port())),
@@ -769,6 +777,13 @@ fn serve(
                         println!("{} {said}", stamp());
                     }
                     Some(line) => {
+                        if line.trim() == "rules reload" {
+                            match config::read(&config_path, true).ok().flatten().and_then(|c| c.rules(&config_path).ok()) {
+                                Some(next) => println!("{} {}", stamp(), server.replace_rules(next)),
+                                None => println!("{} Check server.toml and names.txt. Rules unchanged.", stamp()),
+                            }
+                            continue;
+                        }
                         let said = admin(&server, &admins, &line).unwrap_or_else(|| resources.console(&line));
                         if !said.is_empty() {
                             println!("{} {said}", stamp());

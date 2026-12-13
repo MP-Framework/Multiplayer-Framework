@@ -124,6 +124,7 @@ both while stopped and restart. Losing **both** looks like a fresh open server.
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
+| `rules` | [reload] | Show greeting and name filter status, or reread both for future joins. |
 | `world` | none | Clock, rate, weather hash or local mode, and ambient state. |
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
