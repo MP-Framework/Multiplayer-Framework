@@ -7,7 +7,7 @@
 //! the normal 45?75 second interval; errors and rate limits lengthen it.
 //! `no-update.txt` in the mod's data folder turns it off.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ struct State {
     manual: bool,
     apply_requested: bool,
     server_wait: Duration,
-    install_failed: bool,
+    install_failed: Option<InstallError>,
     validator: Option<Validator>,
     waiting: Option<(u32, Vec<u8>)>,
     said: String,
@@ -44,7 +44,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     manual: false,
     apply_requested: false,
     server_wait: Duration::ZERO,
-    install_failed: false,
+    install_failed: None,
     validator: None,
     waiting: None,
     said: String::new(),
@@ -112,6 +112,9 @@ pub fn start(m: &Mod) {
 pub fn tick(m: &Mod, playing: bool) {
     let done = {
         let mut s = state();
+        // Install runs with no check in flight. Don't let a later poll overwrite
+        // recovery instructions or replace the remaining backup before restart.
+        if s.install_failed == Some(InstallError::Recovery) { return; }
         if s.check.as_ref().is_some_and(JoinHandle::is_finished) {
             let t = s.check.take().unwrap();
             let manual = std::mem::take(&mut s.manual);
@@ -128,6 +131,7 @@ pub fn tick(m: &Mod, playing: bool) {
             None
         }
     };
+    let mut pending_notice = None;
     if let Some((result, manual)) = done {
         let disabled = off(m);
         let mut s = state();
@@ -135,7 +139,7 @@ pub fn tick(m: &Mod, playing: bool) {
         if disabled {
             s.waiting = None;
             s.apply_requested = false;
-            s.install_failed = false;
+            s.install_failed = None;
             s.server_wait = Duration::ZERO;
             s.validator = None;
             s.failures = 0;
@@ -155,7 +159,7 @@ pub fn tick(m: &Mod, playing: bool) {
                     && s.waiting.as_ref().is_none_or(|(had, _)| b > *had)
                 {
                     s.waiting = Some((b, dll));
-                    s.install_failed = false;
+                    s.install_failed = None;
                     new = true;
                 }
                 (
@@ -192,8 +196,8 @@ pub fn tick(m: &Mod, playing: bool) {
         if changed || manual {
             m.log(&format!("update: {note}"));
         }
-        if notify {
-            crate::ui::notify(&m, &note, 8000);
+        if notify && !apply {
+            pending_notice = Some(note);
         }
         if apply {
             install_waiting(m);
@@ -204,13 +208,16 @@ pub fn tick(m: &Mod, playing: bool) {
     let (ready, due) = {
         let s = state();
         (
-            policy::auto_install(s.waiting.is_some() && !s.install_failed, s.check.is_some(), playing),
+            policy::auto_install(s.waiting.is_some() && s.install_failed.is_none(), s.check.is_some(), playing),
             s.check.is_none() && s.finished.is_some_and(|t| t.elapsed() >= s.interval),
         )
     };
     if ready && quiet(m) {
         install_waiting(m);
         return;
+    }
+    if let Some(note) = pending_notice {
+        crate::ui::notify(m, &note, 8000);
     }
     if due {
         let mut s = state();
@@ -252,16 +259,19 @@ fn install_waiting(m: &Mod) {
     let Some((build, dll))=waiting else { return };
     match install(&dll) {
         Ok(()) => {
-            state().install_failed=false;
+            state().install_failed = None;
             say(m, format!("build {build} written to disk; waiting for the game to reload it"));
             crate::ui::notify(&m, &format!("SixM build {build} installed; reloading"), 6000);
         }
         Err(e) => {
             let mut s=state();
             s.waiting=Some((build,dll));
-            s.install_failed=true;
+            s.install_failed = Some(e);
+            let note = e.notice(build);
+            s.said = note.clone();
             drop(s);
-            say(m, format!("build {build} still staged; could not replace files: {e}. F9: update now to retry"));
+            m.log(&format!("update: {note}"));
+            crate::ui::notify(m, &note, 12000);
         }
     }
 }
@@ -269,6 +279,9 @@ fn install_waiting(m: &Mod) {
 fn manual(m: &Mod, apply: bool) -> String {
     let disabled = off(m);
     let mut s = state();
+    if !disabled && s.install_failed == Some(InstallError::Recovery) {
+        return s.said.clone();
+    }
     if !disabled && apply && s.waiting.is_some() && s.check.is_none() {
         drop(s);
         install_waiting(m);
@@ -302,30 +315,95 @@ pub fn stop() {
     }
 }
 
-/// Written beside it first, so a half-written file is never loaded.
-fn install(dll: &[u8]) -> Result<(), String> {
-    let file = file().ok_or("sixm.dll is not in the mods' folder")?;
-    let new = file.with_extension("dll.new");
-    std::fs::write(&new, dll).map_err(|e| e.to_string())?;
-    let _ = std::fs::copy(&file, file.with_extension("dll.previous"));
-    if std::fs::rename(&new, &file).is_ok() {
-        return Ok(());
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallError { Locate, Write, MoveAside, Restored, Recovery }
+
+impl InstallError {
+    fn notice(self, build: u32) -> String {
+        let why = match self {
+            Self::Locate => "its file wasn't found",
+            Self::Write => "Windows didn't let it save the new file",
+            Self::MoveAside => "another program is using the old file",
+            Self::Restored => "the new file couldn't be put in place, the old one is back",
+            Self::Recovery => return format!(
+                "SixM build {build} is not installed, and the old file couldn't be put back. Close the game and reinstall SixM from its release page before you play again."
+            ),
+        };
+        format!("SixM build {build} is ready but not installed: {why}. Close other programs that may use it, then press F9 and type: update now")
     }
-    // Some runners load sixm.dll from the mods folder itself, and Windows
-    // replaces no DLL in use: the new one was left as `sixm.dll.new`, to be
-    // renamed by hand. One in use can be renamed, so it makes way.
-    make_way(&new, &file).map_err(|e| e.to_string())
 }
 
-/// Puts `new` in `file`'s place with `file` moved aside, or leaves both.
-fn make_way(new: &std::path::Path, file: &std::path::Path) -> std::io::Result<()> {
+/// Written beside it first, so a half-written file is never loaded.
+fn install(dll: &[u8]) -> Result<(), InstallError> {
+    install_at(&file().ok_or(InstallError::Locate)?, dll)
+}
+
+fn install_at(file: &std::path::Path, dll: &[u8]) -> Result<(), InstallError> {
+    let new = file.with_extension("dll.new");
+    std::fs::write(&new, dll).map_err(|_| InstallError::Write)?;
+    let _ = std::fs::copy(file, file.with_extension("dll.previous"));
+    if std::fs::rename(&new, file).is_ok() {
+        return Ok(());
+    }
+    // A loaded DLL can sometimes be moved aside but not replaced directly.
+    make_way(&new, file)
+}
+
+fn make_way(new: &Path, file: &Path) -> Result<(), InstallError> {
+    move_with(new, file, |a, b| std::fs::rename(a, b))
+}
+
+fn move_with(new: &Path, file: &Path, mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>) -> Result<(), InstallError> {
     let aside = file.with_extension("dll.old");
     let _ = std::fs::remove_file(&aside);
     let aside = if aside.exists() { file.with_extension(format!("dll.old{}", std::process::id())) } else { aside };
-    std::fs::rename(file, &aside)?;
-    std::fs::rename(new, file).inspect_err(|_| {
-        let _ = std::fs::rename(&aside, file);
-    })
+    rename(file, &aside).map_err(|_| InstallError::MoveAside)?;
+    if rename(new, file).is_err() {
+        rename(&aside, file).map_err(|_| InstallError::Recovery)?;
+        return Err(InstallError::Restored);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::{InstallError::*, install_at, move_with};
+    use std::fs;
+
+    #[test]
+    fn distinguish_failed_write_and_each_rename() {
+        let dir = std::env::temp_dir().join(format!("sixm-failure-{}-{}", std::process::id(), super::roll()));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("sixm.dll");
+        let new = file.with_extension("dll.new");
+        fs::write(&file, b"old").unwrap();
+        fs::create_dir(&new).unwrap();
+        assert_eq!(install_at(&file, b"next"), Err(Write));
+        fs::remove_dir(&new).unwrap();
+        fs::write(&new, b"next").unwrap();
+        for expected in [MoveAside, Restored, Recovery] {
+            let result = move_with(&new, &file, |from, to| {
+                if from == new || expected == MoveAside || (from != file && expected == Recovery) {
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                } else {
+                    fs::rename(from, to)
+                }
+            });
+            assert_eq!(result, Err(expected));
+            let note = expected.notice(187);
+            assert_eq!(note.contains("update now"), expected != Recovery);
+            assert!(note.contains("not installed"));
+            assert_eq!(fs::read(&new).unwrap(), b"next");
+            if expected == Recovery {
+                assert!(!file.exists());
+                assert_eq!(fs::read(file.with_extension("dll.old")).unwrap(), b"old");
+                assert!(note.contains("reinstall"));
+            } else {
+                assert_eq!(fs::read(&file).unwrap(), b"old");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Query status, check only, or explicitly request check and apply.
@@ -333,7 +411,14 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
     match arg {
         Some("now") => manual(m, true),
         Some("check") => manual(m, false),
-        _ => format!("sixm build {BUILD}: {}", state().said),
+        _ => {
+            let s = state();
+            let status = match (&s.waiting, s.install_failed) {
+                (Some((build, _)), Some(error)) => error.notice(*build),
+                _ => s.said.clone(),
+            };
+            format!("sixm build {BUILD}: {status}")
+        }
     }
 }
 
