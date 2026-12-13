@@ -55,6 +55,7 @@ use sixm_script::{Json, Limits, Vm, to_json};
 mod fivem;
 mod registry;
 mod places;
+mod areas;
 mod projection;
 
 #[derive(Deserialize, Default)]
@@ -585,6 +586,7 @@ impl Host {
             let lease = self.world.load(name)?;
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
+            if fx.is_none(){ areas::bind(&vm, lease.0.clone(), self.handle.clone())?; }
             store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;

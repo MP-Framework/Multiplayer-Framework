@@ -18,9 +18,12 @@ struct Budget {
     name: String,
     serial: u64,
     rejected: u64,
+    meter: Meter,
+    watches: u32,
 }
 struct Book {
     epoch: u128,
+    meter: Meter,
     generation: u64,
     loads: BTreeMap<u64, Budget>,
     records: BTreeMap<String, Record>,
@@ -54,6 +57,7 @@ impl Default for World {
                 .unwrap_or_default()
                 .as_nanos(),
             generation: 0,
+            meter: Default::default(),
             loads: BTreeMap::new(),
             records: BTreeMap::new(),
             members: Default::default(),
@@ -123,7 +127,60 @@ impl Drop for Lease {
         self.seal()
     }
 }
+#[derive(Default)]
+struct Meter {
+    start: Option<std::time::Instant>,
+    calls: u32,
+    edits: u32,
+}
+impl Meter {
+    fn allow(&mut self, edit: bool, scale: u32) -> bool {
+        if self
+            .start
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        {
+            *self = Self {
+                start: Some(std::time::Instant::now()),
+                ..Self::default()
+            };
+        }
+        if self.calls >= 128 * scale || (edit && self.edits >= 32 * scale) {
+            return false;
+        }
+        self.calls += 1;
+        if edit {
+            self.edits += 1;
+        }
+        true
+    }
+}
 impl Owner {
+    pub fn charge(&self, edit: bool) -> Result<(), &'static str> {
+        let mut b = self.world.0.borrow_mut();
+        let l = b.loads.get_mut(&self.generation).ok_or("not_running")?;
+        if !l.meter.allow(edit, 1) {
+            l.rejected = l.rejected.saturating_add(1);
+            return Err("busy");
+        }
+        if !b.meter.allow(edit, 16) {
+            return Err("busy");
+        }
+        Ok(())
+    }
+    pub fn watch(&self, add: bool) -> Result<(), &'static str> {
+        let mut b = self.world.0.borrow_mut();
+        if add && b.loads.values().map(|x| x.watches).sum::<u32>() >= 1024 {
+            return Err("limit");
+        }
+        let l = b.loads.get_mut(&self.generation).ok_or("not_running")?;
+        if add {
+            l.watches += 1;
+        } else {
+            l.watches = l.watches.saturating_sub(1);
+        }
+        Ok(())
+    }
+
     pub fn create(
         &self,
         scope: Scope,
