@@ -58,6 +58,7 @@ mod nui_browser;
 mod objects;
 mod outfit;
 mod fivem;
+mod far_cars;
 mod flight;
 mod parked;
 mod direct_create;
@@ -285,6 +286,7 @@ fn main(m: Mod) {
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
         timed(&ticker, "tp", || tp::tick(&ticker));
+        far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
