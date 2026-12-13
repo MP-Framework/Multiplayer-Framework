@@ -824,9 +824,23 @@ fn traffic_group_is_driver_only(
 pub(crate) fn only_driver_in(m: &Mod, car: Guid, driver: Guid) -> bool {
     traffic_group_is_driver_only(
         driver,
-        m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).map(|r| r.int()),
+        m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).and_then(|r| every_seat_readable(r.int())),
         |seat| world::seat_occupant(m, car, seat),
     )
+}
+
+/// A count past what the game lets us ask about: somebody could sit where
+/// nobody can look, so it is as good as not known.
+fn every_seat_readable(passengers: i32) -> Option<i32> {
+    (0..=world::MAX_PASSENGERS).contains(&passengers).then_some(passengers)
+}
+
+#[test]
+fn a_car_with_more_seats_than_can_be_read_is_not_known_to_be_empty() {
+    assert_eq!(every_seat_readable(0), Some(0));
+    assert_eq!(every_seat_readable(world::MAX_PASSENGERS), Some(world::MAX_PASSENGERS));
+    assert_eq!(every_seat_readable(world::MAX_PASSENGERS + 1), None);
+    assert_eq!(every_seat_readable(-1), None);
 }
 
 /// Retires traffic through the occupancy check before hiding or freezing it.

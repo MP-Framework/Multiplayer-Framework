@@ -2037,8 +2037,62 @@ fn yields(theirs: bool, ped: Slot, vehicle: Slot, distance: f32, driving: bool, 
 
 /// Whether its car may go with it: the car itself is far off too, whatever
 /// the network says, and nobody else sits in it. Not known: it stays.
-fn car_yields(here: Vector3, car: Option<Vector3>, only_the_driver: bool) -> bool {
-    only_the_driver && car.is_some_and(|at| gives_way(here.distance(at), true, true))
+/// The seats are only read for a car that is far enough.
+fn car_yields(here: Vector3, car: Option<Vector3>, only_the_driver: impl FnOnce() -> bool) -> bool {
+    car.is_some_and(|at| gives_way(here.distance(at), true, true)) && only_the_driver()
+}
+
+/// The cars to look at this tick: on from the one looked at `last`, by id, and
+/// round again. By id and not by place in the list: that changes size all the
+/// time, and a car could be passed over for good.
+fn cars_in_turn(mut ids: Vec<u32>, last: Option<u32>) -> Vec<u32> {
+    ids.sort_unstable();
+    let from = last.map_or(0, |last| ids.partition_point(|id| *id <= last));
+    ids.rotate_left(from);
+    ids.truncate(CARS_LOOKED_AT);
+    ids
+}
+
+/// Whether a copy is still made of just this person and this car (or none).
+fn still_made_of(ped: Slot, vehicle: Slot, was: Option<Guid>, car: Option<Guid>) -> bool {
+    matches!(ped, Slot::Have { guid, .. } if Some(guid) == was)
+        && match car {
+            Some(car) => matches!(vehicle, Slot::Have { guid, .. } if guid == car),
+            None => matches!(vehicle, Slot::None),
+        }
+}
+
+#[test]
+fn every_car_gets_its_turn_however_the_list_changes() {
+    // From review: 32 and 16 cars in turn, eight lower and eight higher ids
+    // coming and going, and none of them may go. By place, car 115 was never
+    // looked at.
+    let small: Vec<u32> = (108..124).collect();
+    let large: Vec<u32> = (100..132).collect();
+    let (mut last, mut seen) = (None, std::collections::HashSet::new());
+    for tick in 0..12 {
+        let turn = cars_in_turn(if tick % 2 == 0 { large.clone() } else { small.clone() }, last);
+        assert_eq!(turn.len(), CARS_LOOKED_AT);
+        last = turn.last().copied();
+        seen.extend(turn);
+    }
+    assert!(small.iter().all(|id| seen.contains(id)));
+    // The last one looked at is gone: on from where it was.
+    assert_eq!(cars_in_turn(vec![9, 3, 7, 1], Some(5)), [7, 9, 1, 3]);
+    assert_eq!(cars_in_turn(vec![3, 1], Some(9)), [1, 3]);
+    assert!(cars_in_turn(Vec::new(), Some(9)).is_empty());
+}
+
+#[test]
+fn only_the_very_person_and_car_looked_at_are_taken() {
+    let guid = |low| Guid { low, high: 1 };
+    let have = |low| Slot::Have { guid: guid(low), model: 1 };
+    let (ped, car) = (Some(guid(1)), Some(guid(2)));
+    assert!(still_made_of(have(1), have(2), ped, car) && still_made_of(have(1), Slot::None, ped, None));
+    assert!(!still_made_of(have(3), have(2), ped, car), "another person by now");
+    assert!(!still_made_of(have(1), have(3), ped, car), "another car by now");
+    assert!(!still_made_of(have(1), have(2), ped, None) && !still_made_of(have(1), Slot::None, ped, car));
+    assert!(!still_made_of(Slot::None, Slot::None, None, None));
 }
 
 #[test]
@@ -2059,10 +2113,11 @@ fn copies_handed_to_us_or_under_way_never_give_way() {
 fn a_car_gives_way_only_far_off_and_with_nobody_but_its_driver() {
     let here = Vector3::default();
     let at = |x| Some(Vector3::new(x, 0.0, 0.0));
-    assert!(car_yields(here, at(500.0), true));
-    assert!(!car_yields(here, at(500.0), false), "somebody else in it, or not known");
-    assert!(!car_yields(here, at(50.0), true), "near, though its driver's last place was far");
-    assert!(!car_yields(here, None, true));
+    let unread = || -> bool { panic!("its seats are read though it stays anyway") };
+    assert!(car_yields(here, at(500.0), || true));
+    assert!(!car_yields(here, at(500.0), || false), "somebody else in it, or not known");
+    assert!(!car_yields(here, at(50.0), unread), "near, though its driver's last place was far");
+    assert!(!car_yields(here, None, unread));
 }
 
 #[test]
@@ -2142,21 +2197,25 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         }).collect();
         // Few cars a tick, as each is looked at first, and others the next
         // one: those that have to stay must not keep the rest from their turn.
-        static TURN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        if !far.is_empty() {
-            let turn = TURN.fetch_add(CARS_LOOKED_AT, std::sync::atomic::Ordering::Relaxed) % far.len();
-            far.sort_unstable_by_key(|f| f.0);
-            far.rotate_left(turn);
-        }
-        let mut cars = 0;
-        far.retain(|&(_, ped, car)| {
+        static LOOKED_AT: Mutex<Option<u32>> = Mutex::new(None);
+        let turn = {
+            let mut last = LOOKED_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = cars_in_turn(far.iter().filter(|f| f.2.is_some()).map(|f| f.0).collect(), *last);
+            *last = turn.last().copied().or(*last);
+            turn
+        };
+        far.retain(|&(id, ped, car)| {
             let Some(car) = car else { return true };
-            if cars >= CARS_LOOKED_AT { return false; }
-            cars += 1;
-            car_yields(here, game::coords(m, car), ped.is_some_and(|ped| crate::npcs::only_driver_in(m, car, ped)))
+            turn.contains(&id) && car_yields(here, game::coords(m, car),
+                || ped.is_some_and(|ped| crate::npcs::only_driver_in(m, car, ped)))
         });
         let mut p = puppets();
-        gone.extend(far.iter().filter_map(|(id, ..)| p.by_object.remove(id)));
+        for (id, ped, car) in far {
+            // Still the very two that were looked at.
+            if p.by_object.get(&id).is_some_and(|p| still_made_of(p.ped, p.vehicle, ped, car)) {
+                gone.extend(p.by_object.remove(&id));
+            }
+        }
     }
     for p in &mut gone {
         remove_object(m, p);
