@@ -73,6 +73,30 @@ fn ordered_vehicles(objects: &BTreeMap<u32, larp_net::NetObject>) -> impl Iterat
     }))
 }
 
+// The current grant may be inherited. It is not the player's /car record.
+fn queue_notice(id: u32, slot: Slot, mine: bool, warned: &mut bool) -> Option<String> {
+    if !mine || *warned || !matches!(slot, Slot::NotQueued { .. }) { return None; }
+    *warned = true;
+    Some(format!("SixM: the game did not queue car #{id} for local creation."))
+}
+
+#[test]
+fn local_queue_warnings_follow_the_grant_not_the_command() {
+    let since = Instant::now();
+    let refused = Slot::NotQueued { since };
+    let (mut a, mut b) = (false, false);
+    assert!(queue_notice(7, Slot::Failed { since }, true, &mut a).is_none());
+    assert!(queue_notice(7, Slot::None, true, &mut a).is_none());
+    assert!(queue_notice(7, refused, true, &mut a).unwrap().contains("#7 "));
+    // Grant for the second car changes during the cooldown.
+    assert!(queue_notice(8, refused, false, &mut b).is_none());
+    assert_eq!(queue_notice(8, refused, true, &mut b).as_deref(),
+        Some("SixM: the game did not queue car #8 for local creation."));
+    assert!(queue_notice(8, refused, false, &mut b).is_none());
+    assert!(queue_notice(8, refused, true, &mut b).is_none());
+    assert!(queue_notice(7, refused, true, &mut a).is_none());
+}
+
 fn spawn_event(m: &Mod, id: u32, mine: bool, phase: u8, model: u64) {
     let event = match phase { 0 => "received", 1 => "ready", 2 => "waiting", 4 => "blocked", _ => "unconfirmed" };
     let data = format!("ev=carspawn_{event} id={id} own={} model={model:016x}", u8::from(mine));
@@ -257,6 +281,8 @@ struct Local {
     received: Instant,
     waited: bool,
     unconfirmed: bool,
+    queue_notice: bool,
+    spot_notice: bool,
     bound: bool,
     // A blocked spawn retries without scanning every frame.
     blocked_until: Option<Instant>,
@@ -703,7 +729,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             let slot = promoted.unwrap_or_else(||own.map_or(Slot::None, |guid| Slot::Have { guid, model: net.model }));
             if manual(net) { spawn_event(m, *id, net.owner == me, 0, net.model); }
             Local { settle: None, slot, last_sent: None, asked_take: None, owner: net.owner, doing: "new", parked: false, parked_native:parked_original.is_some(), street_native:original.is_some(), away: false, owner_epoch: net.owner_epoch, granted_at: None, steered: None, copied: Default::default(),
-                received: Instant::now(), waited: false, unconfirmed: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
+                received: Instant::now(), waited: false, unconfirmed: false, queue_notice: false, spot_notice: false, bound: false, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
                 looks_sender: Default::default(), looks_receiver: Default::default(), local_sync: Default::default() }
         });
         // Taken by a driver, it is parked no more.
@@ -795,8 +821,12 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             }) {
                 if !waiting { l.blocked_until = Some(now + Duration::from_millis(350)); }
                 l.doing = "waiting for occupied spawn position";
-                if manual(net) && !l.waited && l.received.elapsed() >= SPAWN_NOTICE {
+                if manual(net) && !l.bound && !l.spot_notice && l.received.elapsed() >= SPAWN_NOTICE {
                     spawn_event(m, *id, net.owner == me, 4, net.model);
+                    l.spot_notice = true;
+                    if net.owner == me {
+                        crate::ui::notify(m, &format!("SixM: the local spawn spot for car #{id} is occupied."), 5400);
+                    }
                     l.waited = true;
                 }
                 objects().by_id.insert(*id, l);
@@ -807,14 +837,19 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
         puppets::drive_slot(m, &mut l.slot, Some(key), net.model, at, heading, None, background);
         let Some(veh) = l.slot.guid() else {
             l.settle = None;
+            if manual(net) && !l.bound
+                && let Some(text) = queue_notice(*id, l.slot, net.owner == me, &mut l.queue_notice)
+            {
+                crate::ui::notify(m, &text, 6500);
+            }
             let held = matches!(l.slot, Slot::HeldVehicle { .. });
             l.doing = if held { "creation could not be confirmed" } else { "waiting for local creation" };
             if manual(net) && !l.bound && ((held && !l.unconfirmed)
-                || (!held && !l.waited && l.received.elapsed() >= SPAWN_NOTICE)) {
+                || (!held && !l.queue_notice && !l.waited && l.received.elapsed() >= SPAWN_NOTICE)) {
                 spawn_event(m, *id, net.owner == me, if held { 3 } else { 2 }, net.model);
                 if net.owner == me {
-                    crate::ui::notify(&m, if held { "SixM: car creation could not be confirmed. Try a different model." }
-                        else { "SixM: the server accepted your car. Waiting for it to appear locally." }, 5400);
+                    crate::ui::notify(m, &if held { format!("SixM: local creation of car #{id} could not be confirmed.") }
+                        else { format!("SixM: waiting for car #{id} to appear locally.") }, 5400);
                 }
                 if held { l.unconfirmed = true; } else { l.waited = true; }
             }
@@ -823,7 +858,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
         };
         if manual(net) && !l.bound {
             spawn_event(m, *id, net.owner == me, 1, net.model);
-            if net.owner == me { crate::ui::notify(&m, "SixM: your car is ready.", 3000); }
+            if net.owner == me { crate::ui::notify(m, &format!("SixM: car #{id} is ready locally."), 3000); }
             // flight::kind falls back to Ground on an unanswered query.
             // Require all three negatives before touching a newly bound model.
             use larp_mod_api::{Args, natives as n};

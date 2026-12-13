@@ -559,6 +559,8 @@ pub(crate) enum Slot {
     Have { guid: Guid, model: u64 },
     /// Gave up (the model did not load or nothing was made); tried again after a while.
     Failed { since: Instant },
+    // Same cooldown, but the local queue did not take this manual request.
+    NotQueued { since: Instant },
     /// Outcome uncertain: never submit a duplicate for this identity/model.
     HeldVehicle { model: u64 },
     VerifyVehicle { guid: Guid, model: u64, next: Instant },
@@ -2422,7 +2424,12 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 // was then given up for good: a car its owner drove and one
                 // in seven others never saw (builds 167-183).
                 if vehicle && direct.is_none() && crate::direct_car::available() {
-                    gate(7); *slot=Slot::Failed{since:Instant::now()}; return;
+                    gate(7);
+                    let since = Instant::now();
+                    *slot = if matches!(key, VehicleKey::Manual(_)) {
+                        Slot::NotQueued { since }
+                    } else { Slot::Failed { since } };
+                    return;
                 }
                 let there = if direct.is_some() { std::collections::HashSet::new() } else {
                     let Some(pool)=crate::pool::vehicle_snapshot() else {
@@ -2559,7 +2566,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
         }
         // Held only while its request is: a direct one runs out and is asked again.
         Slot::HeldVehicle { model: held } => {if model!=held || key.is_some_and(|k| !asked_for(k, held)) {*slot=Slot::None}}
-        Slot::Failed { since } => {
+        Slot::Failed { since } | Slot::NotQueued { since } => {
             if since.elapsed() > Duration::from_secs(3) {
                 *slot = Slot::None;
             }
