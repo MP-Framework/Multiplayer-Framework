@@ -192,17 +192,30 @@ pub fn autojoin_on(m: &Mod) -> bool {
     !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
 }
 
+/// Joining the last server at start turned on or off, kept in
+/// `no-autojoin.txt`; why it could not be saved, if not.
+pub fn keep_autojoin(m: &Mod, on: bool) -> Result<(), String> {
+    let off = m.data_dir().join(NO_AUTOJOIN_FILE);
+    let saved = if on {
+        match std::fs::remove_file(&off) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        std::fs::create_dir_all(m.data_dir()).and_then(|()| std::fs::write(&off, "off"))
+    };
+    saved.map_err(|e| format!("couldn't save that: {e}"))
+}
+
 /// `mod sixm autojoin [on|off]`.
 pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
     let off = m.data_dir().join(NO_AUTOJOIN_FILE);
-    match on {
-        Some(true) => { let _ = std::fs::remove_file(&off); }
-        Some(false) => { let _ = std::fs::create_dir_all(m.data_dir()); let _ = std::fs::write(&off, "off"); }
-        None => {}
-    }
+    let failed = on.and_then(|on| keep_autojoin(m, on).err());
     let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().and_then(|l| l.split_whitespace().next().map(str::to_owned));
-    format!("joining the last server at start: {}{}", if off.exists() { "off" } else { "on" },
-        last.map_or(String::new(), |a| format!(" (last: {a})")))
+    format!("joining the last server at start: {}{}{}", if off.exists() { "off" } else { "on" },
+        last.map_or(String::new(), |a| format!(" (last: {a})")),
+        failed.map_or(String::new(), |e| format!("; {e}")))
 }
 
 /// Once the world is up (our ped there, the screen faded in): into the
@@ -237,6 +250,11 @@ pub fn rejoin(m: &Mod) {
     let _ = std::fs::remove_file(&path);
     if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
         let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+        // Story mode starts on your own: a story server is joined from the list.
+        if crate::story::active(m) && last.is_some() && autojoin_on(m) {
+            m.log("net: story mode: the last server is not joined at start");
+            return;
+        }
         if let Some(last) = last.filter(|_| !m.data_dir().join(NO_AUTOJOIN_FILE).exists()) {
             m.log("net: will join the last server once the world is up");
             *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);

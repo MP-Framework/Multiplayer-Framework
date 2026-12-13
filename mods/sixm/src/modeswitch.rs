@@ -100,6 +100,8 @@ pub fn begin(m: &Mod, story: bool, then: Option<Listed>) -> Result<String, Strin
         return Err("already switching".into());
     }
     net::leave_for_good(m);
+    // A join still being let in is over: its "Joining..." never answers.
+    crate::menu::forget_join();
     *switch() = Some(Switch { story, step: Step::Leaving, since: Instant::now(), then });
     m.log(&format!("mode: switching to {}", called(story)));
     crate::ui::notify(&m, &format!("sixm: {}; the game loads your last save", going(story)), 8000);

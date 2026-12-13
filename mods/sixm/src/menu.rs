@@ -189,6 +189,15 @@ impl Setup {
 }
 
 impl State {
+    fn forget_join(&mut self) {
+        if self.joining.take().is_some() {
+            self.note = None;
+        }
+        self.refusal = None;
+        self.join_error = None;
+        self.confirm = None;
+    }
+
     fn clear_for_name_setup(&mut self) {
         self.joining = None;
         self.refusal = None;
@@ -218,6 +227,12 @@ impl State {
             None
         }
     }
+}
+
+/// A mode switch left the server: a join still being let in is dropped, so
+/// the browser never goes on saying it is joining.
+pub fn forget_join() {
+    with(State::forget_join);
 }
 
 // Called on the network tick: never acquire the net mutex from here.
@@ -929,6 +944,12 @@ fn settings_tick(m: &Mod) {
         back: keys::pad_pressed(m, keys::Action::Back),
         tab: i32::from(keys::pad_pressed(m, keys::Action::PageDown))
             - i32::from(keys::pad_pressed(m, keys::Action::PageUp)),
+        step: i32::from(keys::pad_pressed(m, keys::Action::Down))
+            - i32::from(keys::pad_pressed(m, keys::Action::Up)),
+        accept: keys::pad_pressed(m, keys::Action::Accept),
+        accept_held: keys::pad_held(m, keys::Action::Accept)
+            || m.key_down(vk::ENTER)
+            || m.key_down(vk::SPACE),
         tab_buttons: &tab_buttons,
         keys_first: with(|s| s.settings_controls),
         voice: Voice {
@@ -954,15 +975,15 @@ fn settings_tick(m: &Mod) {
             Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
                 if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
             }),
-            Action::Autojoin(on) => {
-                net::set_autojoin(m, Some(on));
-                Ok(if on {
+            // What is said is what was saved, read back.
+            Action::Autojoin(on) => net::keep_autojoin(m, on).map(|_| {
+                if net::autojoin_on(m) {
                     "The last server is joined when the game starts."
                 } else {
                     "No server is joined when the game starts."
                 }
-                .to_owned())
-            }
+                .to_owned()
+            }),
             Action::Updates(on) => crate::update::set_enabled(m, on),
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
@@ -1063,9 +1084,6 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
         (a, b) => format!("{a} / {b}"),
     };
-    // Story mode locks the browser, unless already on a server (joined at
-    // start, or a story server): then there is nothing to go online for.
-    let story = story::active(m) && !net::joined();
     let view = View {
         servers,
         reading,
@@ -1081,14 +1099,10 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         console_key: &console_key,
         tab_buttons: &tab_buttons,
         pad,
-        story,
-        switching: crate::modeswitch::busy(),
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
     for action in crate::ui::browse(m, &view) {
         match action {
-            // Story mode: no server is joined from here ("Go online" first).
-            Action::Join(_) | Action::Switch(_) | Action::Direct { .. } if story => {}
             Action::Close => {
                 if !unset_name(&net::name(m)) {
                     return set_open(m, false);
@@ -1119,12 +1133,6 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Back => with(|s| s.setup = None),
             Action::Rename => set_setup(m, None, None),
             Action::Settings => return open_rebinds(m, false),
-            // Story mode's "Go online": free roam, after the last save loads.
-            Action::GoOnline if story => match crate::modeswitch::begin(m, false, None) {
-                Ok(_) => return set_open(m, false),
-                Err(e) => with(|s| s.note = Some((cut(&e, 50), Tone::RED))),
-            },
-            Action::GoOnline => {}
         }
     }
 }
@@ -1538,6 +1546,29 @@ mod tests {
         assert_eq!(accepted.server.key, story.key);
         assert!(ok);
         assert!(state.joining.is_none());
+    }
+
+    #[test]
+    fn a_mode_switch_drops_a_join_still_being_let_in() {
+        let mut state = State {
+            joining: Some(Join {
+                server: listed("story mode"),
+                since: Instant::now(),
+            }),
+            note: Some(("joining".into(), Tone::Dim)),
+            refusal: Some("full".into()),
+            ..Default::default()
+        };
+        state.forget_join();
+        assert!(state.joining.is_none() && state.note.is_none() && state.refusal.is_none());
+        // With no join, a note of its own stays.
+        state.note = Some(("hello".into(), Tone::Dim));
+        state.forget_join();
+        assert!(state.note.is_some());
+        assert!(
+            state.join_result(true, Instant::now()).is_none(),
+            "nothing answers late"
+        );
     }
 
     #[test]
