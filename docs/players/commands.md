@@ -33,6 +33,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
 | `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Toggle the F3 vehicle and character menu. If enabled, **Local tools** lets you find models by initial letters, pin up to eight cars and eight characters this session, revisit recent requests, refresh a player snapshot, open settings or rebind controls. Browser menus also offer larger text. **Show in** highlights a stock item; select it separately to request it. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
+| `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
+| `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/settings` | none | Open SixM settings. |
 | `/rebinds` | none | Open the controls page. |
 | `/voice` | none | Open voice settings. |
@@ -140,3 +142,16 @@ for the current character model. A queued request doesn't guarantee a spawn.
 | `health` | `id [hp]` | Read or set health. |
 | `del` | `id` or `all` | Request deletion of one or all tracked entities. |
 | `delete` | `id` or `all` | Same as `del`. |
+
+## Map marker and meeting friends
+
+Set a marker on the pause map first (**A** on a controller), in free roam.
+
+- `/tpwp` takes you there. If you drive, your car comes along, as with `/tp`.
+- `/meet` invites everyone in free roam to your marker, `/meet #2` only player 2.
+- Invited? `/meet go` takes you there, `/meet off` declines. An invitation ends
+  after five minutes. Nobody is moved without accepting.
+- `/meet off` also takes your own invitations back.
+
+All of it is in **F3 → Map marker** too. If the place can't be reached safely,
+you are brought back. A host can turn this off.

@@ -222,6 +222,7 @@ struct Held {
     from: Vector3,
     to: Vector3,
     clearance: f32,
+    probe: bool,
     adjusted: bool,
     stage: Stage,
     started: Instant,
@@ -246,7 +247,7 @@ pub(crate) fn note_ground(m: &Mod, me: Guid, at: Vector3) {
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
-static EXIT: Mutex<Option<(Guid, Guid, Vector3, Instant)>> = Mutex::new(None);
+static EXIT: Mutex<Option<(Guid, Guid, Vector3, Instant, bool)>> = Mutex::new(None);
 static RIDDEN: Mutex<Option<follow::Watch<(Guid, Seat)>>> = Mutex::new(None);
 
 fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
@@ -296,12 +297,12 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     };
     let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
     let to=Vector3::new(x,y,z);
-    start(m, to, &format!("#{}", player.id))?;
+    start(m, to, &format!("#{}", player.id), false)?;
     Ok(format!("{notice}Teleporting to {} (#{})", player.name, player.id))
 }
 
 
-fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
+fn start(m: &Mod, to: Vector3, what: &str, probe: bool) -> Result<(), String> {
     if busy() { return Err("still teleporting".into()); }
     let me = game::player_ped(m).ok_or("no player")?;
     crate::ride::clear_pending();
@@ -313,13 +314,13 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
         let index = world::seat_of(m, me, car).ok_or("wait for a confirmed seat")?;
         if index >= 0 {
             world::stop(m, me).ok_or("could not leave the car")?;
-            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now()));
+            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now(), probe));
             return Ok(());
         }
         // Leave normal enrollment/Take running until any pending grant settles.
         route = driver(m, &view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
     }
-    depart(m, me, route, to)?;
+    depart(m, me, route, to, probe)?;
     m.log(&format!("tp: to {what} at {to}"));
     Ok(())
 }
@@ -336,7 +337,7 @@ fn stationary(mut s: PlayerState, time: u32) -> PlayerState {
 
 const WAIT_GROUND: &str = "wait for loaded ground";
 
-fn depart(m: &Mod, me: Guid, route: Route, to: Vector3) -> Result<(), String> {
+fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool) -> Result<(), String> {
     let rider = route.grant().is_some_and(|s| s.seat >= 0);
     let g = route.car().unwrap_or(me);
     let from = game::coords(m, g).ok_or("no position")?;
@@ -357,12 +358,12 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3) -> Result<(), String> {
         if s.flags & flags::DEAD != 0 || !same { return Err("seat changed".into()); }
         Some(stationary(s, 0))
     };
-    let far = from.distance(to) >= NEAR;
+    let far = probe || from.distance(to) >= NEAR;
     let stage = if far && !rider { Stage::Leaving } else { Stage::Landing };
     let now = Instant::now();
     let refuge = (*FOOT.lock().unwrap_or_else(PoisonError::into_inner))
         .filter(|(ped, p, _)| *ped == me && p.distance(from) > 2.5).map(|(_, p, _)| p);
-    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge,
+    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge, probe,
         adjusted: false, stage, started: now, since: now, released: false, detached: None, rescued: false };
     // No stage starts without a positive freeze readback. A dispatch whose
     // readback failed may still need undoing at the verified origin.
@@ -427,7 +428,7 @@ pub fn watch(m: &Mod, view: &View) {
         Step::Lost => { help(); return; }
         Step::Attempt => {}
     }
-    let result = depart(m, me, Route::Together(seat), v3(seen.pos));
+    let result = depart(m, me, Route::Together(seat), v3(seen.pos), false);
     // Only this refusal is transient and guaranteed pre-freeze. Never
     // restart a failed placement or interfere with an active return.
     if result.as_ref().err().is_some_and(|e| e == WAIT_GROUND) { return; }
@@ -461,10 +462,21 @@ pub fn underway(m: &Mod, client: &Client) {
 }
 
 /// A place a server's script asked for, kept for [`tick`].
-static PLACE: Mutex<Option<Vector3>> = Mutex::new(None);
+static PLACE: Mutex<Option<(Vector3, bool)>> = Mutex::new(None);
 
 pub fn ask_at(x: f32, y: f32, z: f32) {
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vector3::new(x, y, z));
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, z), false));
+}
+
+// Keep the map's untrusted z out of both streaming and placement.
+pub(crate) fn ask_ground(x: f32, y: f32) {
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, 0.), true));
+}
+
+fn probe_floor(height: f32, clearance: f32) -> Option<f32> {
+    // A zero / near-zero reading in the sky cannot establish terrain.
+    let z = HIGH - height + clearance;
+    (height > 2. && z.abs() < HIGH).then_some(z)
 }
 
 /// Whether a teleport is asked for or under way.
@@ -491,20 +503,20 @@ pub fn tick(m: &Mod) {
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(to) = place
-        && let Err(e) = start(m, to, "a place")
+    if let Some((to, probe)) = place
+        && let Err(e) = start(m, to, "a place", probe)
     {
         crate::ui::notify(&m, &e, 4000);
     }
     let exit = EXIT.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some((me, car, to, since)) = exit {
+    if let Some((me, car, to, since, probe)) = exit {
         let result = if game::player_ped(m) != Some(me) || since.elapsed() >= GET_OUT {
             Err("could not confirm exit".to_owned())
         } else if game::in_any_vehicle(m, me) == Some(false) {
-            depart(m, me, Route::Foot, to)
+            depart(m, me, Route::Foot, to, probe)
         } else if world::vehicle_of(m, me) == Some(car) {
             world::stop(m, me);
-            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, since));
+            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, since, probe));
             return;
         } else {
             Err("seat changed".to_owned())
@@ -554,7 +566,16 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     if h.stage != Stage::Leaving { request(m, h.to); }
     let (next, at) = match h.stage {
         Stage::Leaving if elapsed >= LEAVE => (Stage::Above, high(h.to)),
-        Stage::Above if elapsed >= APPROACH => (Stage::Landing, h.to),
+        Stage::Above if elapsed >= APPROACH => {
+            if h.probe {
+                let g = h.body.guid;
+                if !close(game::coords(m, g), high(h.to)) { return !finish(m, h, true); }
+                let Some(z) = altitude(m, g).and_then(|height| probe_floor(height, h.clearance))
+                    else { return true }; // keep original trip deadline
+                h.to.z = z;
+            }
+            (Stage::Landing, h.to)
+        }
         Stage::Landing if elapsed >= LAND => {
             if finish(m, h, false) {
                 h.stage = Stage::Settling;
@@ -768,6 +789,14 @@ pub fn stop(m: &Mod) { cancel(m, true); }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waypoint_requires_a_ground_read_before_descent() {
+        assert_eq!(probe_floor(575., 1.), Some(26.));
+        for h in [0., 1., f32::NAN, f32::INFINITY, 1500.] {
+            assert_eq!(probe_floor(h, 1.), None);
+        }
+    }
 
     #[test]
     fn legacy_solo_without_a_grant_but_not_pending_remote_or_unreadable() {

@@ -60,6 +60,9 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("stats/server.luau", include_str!("../resources/stats/server.luau")),
     ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
     ("traffic/server.luau", include_str!("../resources/traffic/server.luau")),
+    ("waypoint/resource.toml", include_str!("../resources/waypoint/resource.toml")),
+    ("waypoint/server.luau", include_str!("../resources/waypoint/server.luau")),
+    ("waypoint/client.luau", include_str!("../resources/waypoint/client.luau")),
     ("README.md", include_str!("../resources/README.md")),
 ];
 
