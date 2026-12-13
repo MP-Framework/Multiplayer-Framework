@@ -241,7 +241,7 @@ fn patch(m: &Mod, what: &str, at: usize, expect: &[u8], len: usize, stub: &[u8])
 }
 
 /// The same; what came of it.
-fn install(at: usize, expect: &[u8], len: usize, stub: &[u8]) -> String {
+pub(crate) fn install(at: usize, expect: &[u8], len: usize, stub: &[u8]) -> String {
     let at = at as *mut u8;
     // SAFETY: inside the title's code, which is mapped and readable.
     let now = unsafe { std::slice::from_raw_parts(at, len) };
