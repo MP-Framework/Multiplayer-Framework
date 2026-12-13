@@ -41,6 +41,7 @@ use std::sync::Mutex;
 #[path="ped_identity.rs"] pub(crate) mod ped_identity;
 #[path="ped_request.rs"] mod ped_request;
 #[path="ped_admission.rs"] pub(crate) mod ped_admission;
+#[path="late_people.rs"] mod late_people;
 #[path="model_swap.rs"] mod model_swap;
 use std::time::{Duration, Instant};
 
@@ -594,7 +595,11 @@ struct PlayerSpawnProof {
     before: std::collections::HashSet<Guid>,
     next_probe: Option<Instant>,
     ambiguous: bool,
-    retried_here: bool,
+    retries: u8,
+    owner: u64,
+    wanted: Option<u64>,
+    archived: bool,
+    next_drain: Option<Instant>,
     waiting_reported: bool,
 }
 
@@ -629,10 +634,12 @@ impl PlayerSpawnProof {
         let local=game::player_ped(m)?;
         let all=crate::pool::ped_snapshot()?;
         let eligible=ped_identity::new_handles(&self.before,all.into_iter()).map(|g|{
-            if local==g || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g) {return Ok(None);}
+            if local==g || crate::skin::is_own(g) || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g) {return Ok(None);}
             let live=world::model_of(m,g).filter(|v| *v!=0);
             if live.is_some_and(|v|v!=model) {return Ok(None);}
-            let site=game::coords(m,g).and_then(|v| ped_spawn_distance(at, v));
+            let loc=game::coords(m,g);
+            if loc.is_some_and(|v| late_people::reserved(g,model,v)) { return Err(()); }
+            let site=loc.and_then(|v| ped_spawn_distance(at, v));
             let evidence=vehicle_binding::candidate(g,model,live,site.map(|(d,_)|d),FIND_RADIUS);
             if site.is_some_and(|(_, grounded)| grounded) && !matches!(evidence, Ok(None)) {
                 match is_script_spawn(m, g) {
@@ -643,6 +650,8 @@ impl PlayerSpawnProof {
             } else { evidence }
         });
         match vehicle_binding::resolve(eligible) {
+            // Never narrow a multi-candidate set to manufacture a unique match.
+            Choice::Unique(g) if self.retries != 0 && is_script_spawn(m,g) != Some(true) => None,
             Choice::Unique(g) => Some(g),
             Choice::Wait => None,
             Choice::Ambiguous => {
@@ -654,13 +663,29 @@ impl PlayerSpawnProof {
         }
     }
 }
-fn stationary_retry(age:Duration,retried:bool,ambiguous:bool)->bool {
-    !retried && !ambiguous && age>=PLAYER_SPAWN_PROOF
+fn retry_after(retries:u8) -> Duration {
+    PLAYER_SPAWN_PROOF + Duration::from_secs(8 * u64::from(retries.min(2)))
+}
+fn stationary_retry(age:Duration,retries:u8,ambiguous:bool)->bool {
+    !ambiguous && age>=retry_after(retries)
+}
+fn may_replace(age: Duration, retries: u8,
+               drained: impl FnOnce() -> Option<bool>, free: impl FnOnce() -> Option<u32>) -> bool {
+    if age < retry_after(retries) { return false; }
+    let grace = Duration::from_secs(if retries == 0 { 10 } else { 30 });
+    let drained = drained();
+    if drained == Some(true) { return true; }
+    if age < retry_after(retries) + grace { return false; }
+    match (drained,free()) {
+        (_,Some(0 | 1)) => false,
+        (Some(false),Some(_)) => true,
+        _ => retries == 0,
+    }
 }
 /// An expected player replica must not be exported or retired as ambient
 /// traffic between asynchronous creation and its first successful bind probe.
 pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
-    puppets().by_player.values().any(|p| {
+    late_people::reserved(g,model,at) || puppets().by_player.values().any(|p| {
         matches!(p.ped,
             Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=PLAYER_SPAWN_PROOF &&
             !p.player_spawn.before.contains(&g) && ped_spawn_distance(there, at).is_some_and(|(d,_)| d < FIND_RADIUS))
@@ -671,13 +696,38 @@ pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
 mod player_spawn_recovery_tests {
     use super::*;
     #[test] fn stationary_retry_is_bounded_and_never_resolves_ambiguity_by_respawning(){
-        assert!(!stationary_retry(SPAWN_WAIT,false,false));
-        assert!(!stationary_retry(SPAWN_WAIT*2,false,false));
-        assert!(stationary_retry(PLAYER_SPAWN_PROOF,false,false));
+        assert!(!stationary_retry(SPAWN_WAIT,0,false));
+        assert!(!stationary_retry(SPAWN_WAIT*2,0,false));
+        assert!(stationary_retry(PLAYER_SPAWN_PROOF,0,false));
         assert_eq!(player_spawn_preset(Some(17), false), Some(17));
         assert_eq!(player_spawn_preset(Some(17), true), None);
-        assert!(!stationary_retry(SPAWN_WAIT*10,true,false));
-        assert!(!stationary_retry(SPAWN_WAIT*10,false,true));
+        for (tries, deadline) in [(0,24),(1,52),(2,60),(255,60)] {
+            let at = Duration::from_secs(deadline);
+            assert!(may_replace(retry_after(tries),tries,||Some(true),||panic!()));
+            assert!(!may_replace(at-Duration::from_millis(1),tries,||Some(false),||Some(2)));
+            assert!(!may_replace(at,tries,||Some(false),||Some(1)));
+            assert_eq!(may_replace(at,tries,||None,||None),tries==0);
+            assert_eq!(may_replace(at,tries,||None,||Some(2)),tries==0);
+            assert_eq!(may_replace(at,tries,||Some(false),||None),tries==0);
+            assert!(may_replace(at,tries,||Some(false),||Some(2)));
+        }
+        let (mut last,mut retries) = (0,0u8);
+        for second in 1..=600 {
+            let age = Duration::from_secs(second-last);
+            assert!(age <= Duration::from_secs(60));
+            if may_replace(age,retries,||Some(false),||Some(2)) {
+                if retries == 0 { assert_eq!(second,24); }
+                last = second;
+                retries += 1;
+            }
+        }
+        assert_eq!(retries,10);
+        for (tries,seconds) in [(1,22),(2,30),(255,30)] {
+            let wait=Duration::from_secs(seconds);
+            assert!(!stationary_retry(wait-Duration::from_secs(1),tries,false));
+            assert!(stationary_retry(wait,tries,false));
+            assert!(!stationary_retry(wait*2,tries,true));
+        }
     }
 }
 fn player_spawn_preset(preset: Option<u32>, retry: bool) -> Option<u32> {
@@ -886,6 +936,11 @@ fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
 /// timed out): their sequence numbers start over, so the take-off state starts over.
 pub fn peer_rejoined(id: u32) {
     if let Some(p) = puppets().by_player.get_mut(&id) {
+        if matches!(p.ped,Slot::Asked{..}) {
+            late_people::abandon(&mut p.player_spawn,p.ped);
+            p.ped = Slot::None;
+        }
+        p.player_spawn = Default::default();
         p.air.session_replaced();
     }
 }
@@ -1161,6 +1216,7 @@ fn remove_object(m: &Mod, p: &mut Puppet) {
 fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
     let _freeze = crate::Freeze(m, "remove_player", Instant::now());
     crate::ride::release_driver(m, id);
+    late_people::abandon(&mut p.player_spawn,p.ped);
     model_swap::stash_orphan(p.pending_swap.take());
     // Stream-out/disconnect can happen before the next identity check in step().
     if let Slot::Have { guid, model } = p.ped {
@@ -1682,12 +1738,14 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             &mut p.look_preset,
         );
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
+        p.player_spawn.wanted = Some(model);
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now));
         if let Some(i) = p.impact.take() {
             hits.push(i);
         }
         puppets().by_player.insert(*id, p);
     }
+    let _ = late_people::sweep(m, now);
     crate::timed(m, "outfit queue", || crate::outfit::step_queue(m));
     hits
 }
@@ -2137,6 +2195,12 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 let Some(full)=crate::pool::ped_snapshot() else { crate::stats::event(format!("ev=player_spawn phase=baseline_unavailable model={model:016x}")); *slot=Slot::Failed{since:Instant::now()};return };
                 state.before=full.into_iter().collect();
                 state.next_probe=None;
+                state.next_drain=None;
+                if state.owner == 0 {
+                    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                    state.owner = SERIAL.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                }
+                state.archived=false;
                 state.ambiguous=false;
                 state.waiting_reported=false;
             }
@@ -2204,8 +2268,8 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 world::request_vehicle(m, model, at, heading, if background { "ambient" } else { "priority" }, pending)
             } else {
                 let result=if let Some((state,preset))=proof.as_mut(){
-                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retried_here));
-                    if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
+                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retries!=0));
+                    if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retries!=0))); }
                     ok
                 }else{world::request_ped(m, model, at, heading)};
                 ped_admission::returned(result, model, at, false);
@@ -2219,29 +2283,40 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             // Never move, condition or retire an unidentified late ped from an
             // obsolete request. Failed is a three-second, non-mutating cooldown.
             if !vehicle && ped_request::stale(asked_model, model) {
+                if let Some((state,_))=proof.as_mut() {
+                    late_people::abandon(state,*slot);
+                    state.retries=0;
+                }
                 *slot = Slot::Failed { since: Instant::now() };
                 return;
             }
-            // Keep one bounded stationary recovery; every resubmission takes a
+            // Back off repeated stationary recovery; every resubmission takes a
             // new complete baseline, so earlier, already-present actors are excluded.
             if let Some((state,_))=proof.as_mut() {
                 let age = since.elapsed();
                 if age >= SPAWN_WAIT && !state.waiting_reported {
                     state.waiting_reported = true;
-                    crate::stats::event(format!("ev=player_spawn phase=awaiting_confirmation model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
+                    crate::stats::event(format!("ev=player_spawn phase=awaiting_confirmation model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retries!=0)));
                 }
-                // Keep the original baseline and continue probing after the
-                // first warning; clearing it made late arrivals unbindable.
+                // After the normal probe window only the strict late pass may claim.
                 if age >= PLAYER_SPAWN_PROOF {
-                    if !state.before.is_empty() {
-                        state.before.clear();
-                        crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
+                    if !state.archived {
+                        late_people::abandon(state,*slot);
+                        crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retries!=0)));
                     }
-                    if asked_at.distance(at)>2.0*FIND_RADIUS {
-                        state.retried_here=false;
+                    if asked_at.distance(at)>2.0*FIND_RADIUS && !ped_spawn_sites_overlap(asked_at,at) {
+                        state.retries=0;
                         *slot=Slot::None;
-                    } else if stationary_retry(age,state.retried_here,state.ambiguous) {
-                        state.retried_here=true;
+                    } else if stationary_retry(age,state.retries,state.ambiguous) {
+                        let now = Instant::now();
+                        let deadline = retry_after(state.retries)
+                            + Duration::from_secs(if state.retries==0 {10} else {30});
+                        if state.next_drain.is_some_and(|t| now<t) { return; }
+                        let interval=Duration::from_millis(500);
+                        state.next_drain=Some(now+if age<deadline { interval.min(deadline-age) } else { interval });
+                        if !may_replace(age,state.retries,
+                            crate::pool::ped_drained,crate::pool::request_room) { return; }
+                        state.retries=state.retries.saturating_add(1);
                         *slot=Slot::None;
                     }
                     return;
@@ -2268,7 +2343,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             match found {
                 Some(guid) => {
                     if !vehicle { ped_admission::matched(); }
-                    if let Some((state,_))=proof.as_mut(){state.before.clear();state.retried_here=false;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
+                    if let Some((state,_))=proof.as_mut(){state.before.clear();state.retries=0;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
                     m.log(&format!("puppet: found {guid}; placing"));
                     if !vehicle {
                         world::set_coords(m, guid, at);
