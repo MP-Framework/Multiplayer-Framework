@@ -384,6 +384,16 @@ impl Vm {
         Ok(out)
     }
 
+    /// Separate from script emit/net events. Host supplies only committed crossings.
+    pub fn dispatch_place(&self, kind: &str, args: &[Json]) -> Result<(), String> {
+        let a = self.args(None, args)?;
+        self.guarded(|| {
+            let f: Option<Function> = self.lua.named_registry_value(kind)?;
+            if let Some(f) = f { f.call::<()>(a)?; }
+            Ok(())
+        })
+    }
+
     /// Fires local event `event` with `args`. Returns the handlers' errors.
     pub fn fire(&self, event: &str, args: &[Json]) -> Vec<String> {
         self.fire_with_rollback(event, args, || || ())

@@ -27,6 +27,7 @@ mod outbox;
 pub mod portmap;
 pub mod socket;
 pub mod proto;
+pub mod world;
 pub mod server;
 pub mod update;
 pub mod tls;

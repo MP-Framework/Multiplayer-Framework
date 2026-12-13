@@ -553,6 +553,8 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        mod_v1: Option<u32>,
     },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },
@@ -614,6 +616,7 @@ pub enum ClientMsg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
+    ModPage { page: crate::world::Page },
     /// Sign these bytes (hex) with your key: proves the key is yours.
     Challenge { nonce: String },
     /// In: your id, everyone already here, and the resources to run.
@@ -628,6 +631,8 @@ pub enum ServerMsg {
         street_session:Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vehicle_looks: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        mod_v1: Option<u32>,
     },
     StreetDenied { request:u32 },
     Refused { reason: String },
@@ -1346,12 +1351,12 @@ mod tests {
         }
         let old = r#"{"t":"hello","name":"test","key":"key","version":11}"#;
         let msg: ClientMsg = serde_json::from_str(old).unwrap();
-        assert!(matches!(msg, ClientMsg::Hello { build: None, .. }));
+        assert!(matches!(msg, ClientMsg::Hello { build: None, mod_v1: None, .. }));
         assert!(serde_json::to_value(&msg).unwrap().get("build").is_none());
 
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX),
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
@@ -1909,7 +1914,7 @@ mod vehicle_paint_tests {
 
         let old_welcome = r#"{"t":"welcome","id":1,"players":[],"world":{"hour":12,"minute":0,"second":0,"ms_per_minute":2000,"weather":0,"ambient":true},"objects":[]}"#;
         let parsed: ServerMsg = serde_json::from_str(old_welcome).unwrap();
-        assert!(matches!(parsed, ServerMsg::Welcome { vehicle_looks: None, .. }));
+        assert!(matches!(parsed, ServerMsg::Welcome { vehicle_looks: None, mod_v1: None, .. }));
 
         let v1 = VehicleLooks {
             version: 1,
@@ -1952,7 +1957,7 @@ mod vehicle_paint_tests {
             objects: vec![o.clone()],
             resources: Vec::new(),
             street_session: None,
-            vehicle_looks: Some(true),
+            vehicle_looks: Some(true), mod_v1: Some(1),
         };
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
