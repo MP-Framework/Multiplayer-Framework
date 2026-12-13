@@ -261,12 +261,12 @@ fn one_race_at_a_time_and_a_racer_who_drops_comes_back_home() {
 }
 
 #[test]
-fn an_admin_adds_points_where_they_are_with_a_button() {
+fn an_admin_adds_points_where_they_are_with_a_key() {
     let vm = server();
     let draft = "local s = sent_named('race:draft') local l = s[#s] return {l[1], l[3], l[4], l[5]}";
     run(&vm, 1, "new docks");
     assert_eq!(vm.eval(draft).unwrap(), json!([1, "docks", 0, false]));
-    // D-pad left: a point where the server has them, the start line first.
+    // E (race:cp): a point where the server has them, the start line first.
     vm.load("p", "at(1, 0, 500)").unwrap();
     assert!(vm.fire_net("race:cp", Some(1), &[]).is_empty());
     assert!(last_said(&vm, 1).starts_with("Start line set."));
@@ -475,25 +475,31 @@ fn the_client_shows_race_starts_and_opens_one_at_its_start() {
 }
 
 #[test]
-fn defining_a_race_shows_it_and_d_pad_left_adds_a_point() {
+fn defining_a_race_shows_it_and_e_or_d_pad_left_adds_a_point() {
     let vm = client(true);
     tell(&vm, "race:draft", &[json!("docks"), json!(0), json!(false)]);
     frame(&vm, 1.0);
-    assert_eq!(vm.eval("return hud[2].spans[1][2]").unwrap(), json!("D-pad left: set the start line"));
+    assert_eq!(vm.eval("return hud[2].spans[1][2]").unwrap(), json!("E: set the start line"));
     // A press asks once, however long it is seen.
-    vm.load("p", "pad = 'left'").unwrap();
+    vm.load("p", "pressed = true").unwrap();
     frame(&vm, 2.0);
     frame(&vm, 2.1);
     assert_eq!(vm.eval("return emitted").unwrap(), json!([["race:cp"]]));
-    vm.load("p", "pad = nil").unwrap();
+    vm.load("p", "pressed = false").unwrap();
     tell(&vm, "race:draft", &[json!("docks"), json!(3), json!(true)]);
     frame(&vm, 3.0);
-    assert_eq!(vm.eval("return {hud[2].spans[2][2], hud[3].spans[1][2]}").unwrap(), json!(["3", "D-pad left: add a checkpoint"]));
-    // Done: the panel goes.
+    assert_eq!(vm.eval("return {hud[2].spans[2][2], hud[3].spans[1][2]}").unwrap(), json!(["3", "E: add a checkpoint"]));
+    // D-pad left does the same, on a pad sixm reads.
+    vm.load("p", "pad = 'left'").unwrap();
+    frame(&vm, 4.0);
+    vm.load("p", "pad = nil").unwrap();
+    assert_eq!(vm.eval("return #emitted").unwrap(), json!(2));
+    // Done: the panel goes, and E is the game's again.
     tell(&vm, "race:draft", &[json!(null)]);
     assert_eq!(vm.eval("return hud == nil").unwrap(), json!(true));
-    frame(&vm, 4.0);
-    assert_eq!(vm.eval("return #emitted").unwrap(), json!(1));
+    vm.load("p", "pressed = true").unwrap();
+    frame(&vm, 5.0);
+    assert_eq!(vm.eval("return #emitted").unwrap(), json!(2));
 }
 
 #[test]

@@ -484,7 +484,7 @@ local function draft(src)
 end
 
 -- The admin's game is told what they are defining (or nil), so it can show
--- it and add a checkpoint at a button (D-pad left) as well as at /race cp.
+-- it and add a checkpoint at a key (E, or D-pad left) as well as at /race cp.
 local function drafting(src)
     local d = drafts[src]
     if d then net.emit(src, "race:draft", d.name, math.max(0, #d.points - 1), #d.points > 0)
@@ -513,7 +513,7 @@ function commands.new(src, args)
     if not name then return end
     if saved_races()[name] then return tell(src, "There is a race by that name. /race edit " .. name .. " changes it.") end
     drafts[src] = {name = name, points = {}, car = DEFAULT_CAR, carName = "tulip", hour = 12, minute = 0, weather = "clear"}
-    tell(src, string.format("Defining the %s race. /race cp (or D-pad left) at the start line, then at each "
+    tell(src, string.format("Defining the %s race. /race cp (or E) at the start line, then at each "
         .. "checkpoint in order; /race car, /race time and /race weather set the rest; /race save when done.", name))
     drafting(src)
 end
@@ -538,7 +538,7 @@ local function add_point(src, d, pos)
         return tell(src, string.format("Too close to the last point: keep %d m apart.", GAP))
     end
     table.insert(d.points, {x = pos.x, y = pos.y, z = pos.z})
-    tell(src, if #d.points == 1 then "Start line set. Drive on and add checkpoints with /race cp or D-pad left."
+    tell(src, if #d.points == 1 then "Start line set. Drive on and add checkpoints with E or /race cp."
         else string.format("Checkpoint %d added.", #d.points - 1))
     drafting(src)
 end
@@ -556,7 +556,7 @@ net.on("race:ask", function(src)
     if drafts[src] then drafting(src) end
 end)
 
--- D-pad left while defining a race: a point where the admin is, as /race cp.
+-- E (or D-pad left) while defining a race: a point where the admin is, as /race cp.
 net.on("race:cp", function(src)
     local d = drafts[src]
     if d and is_admin(src) then add_here(src, d) end
