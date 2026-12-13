@@ -127,8 +127,9 @@ const STORY: u8 = 2;
 static READY: AtomicU8 = AtomicU8::new(0);
 /// A world is about to be loaded: the time to make our save, or a new one.
 static LOADS: AtomicBool = AtomicBool::new(false);
-/// This mod came when a world was up already.
-static LATE: AtomicBool = AtomicBool::new(false);
+/// The title hasn't looked for its saves since this mod came: the world that
+/// is up, or that comes up, isn't one it loaded through us.
+static LATE: AtomicBool = AtomicBool::new(true);
 /// This world comes from the player's own save, as they asked.
 static FROM_OWN: AtomicBool = AtomicBool::new(false);
 /// The save interface's provider as last seen.
@@ -215,8 +216,12 @@ fn goes_to(m: &Mod, asked: &CStr) -> CString {
     let to = written_to(asked, moving, world_free(m), story::online_now(m));
     // A world from before this mod could bring its save: that one is still to
     // come, and this world isn't to take its place.
-    if to == OURS && LATE.load(Ordering::Acquire) && !ready(m) && start_from(m).is_some() {
-        return NOWHERE.into();
+    if to == OURS && LATE.load(Ordering::Acquire) {
+        // Nor is it to be taken for a load later on: the next start is one.
+        LOADS.store(false, Ordering::Release);
+        if !ready(m, false) && start_from(m).is_some() {
+            return NOWHERE.into();
+        }
     }
     to.into()
 }
@@ -245,7 +250,8 @@ fn asked(this: This, provider: Handle, name: *const c_char) -> Option<(Mod, CStr
         return None;
     }
     let m = lock(&MOD).clone()?;
-    let ours = loads_free(&m) && ready(&m);
+    // A switch opens the save it loads; else only a list says it is a load.
+    let ours = loads_free(&m) && ready(&m, COMING.load(Ordering::Acquire) != 0);
     Some((m, name.into(), ours))
 }
 
@@ -328,7 +334,7 @@ extern "system" fn list(this: This, provider: Handle, context: *mut c_void, told
     let real: List = unsafe { real(LIST) };
     let Some(told) = told else { return real(this, provider, context, told) };
     let m = lock(&MOD).clone();
-    let online = m.is_some_and(|m| loads_free(&m) && ready(&m));
+    let online = m.is_some_and(|m| loads_free(&m) && ready(&m, true));
     let mut asked = Asked { told, context, name: std::ptr::null(), online };
     real(this, provider, (&raw mut asked).cast(), Some(tell))
 }
@@ -412,8 +418,9 @@ fn plan(there: Option<bool>, loads: bool, next: &str, brought: bool) -> Plan {
     }
 }
 
-/// Whether free roam reads our save; made now if a load is to start from it.
-fn ready(m: &Mod) -> bool {
+/// Whether free roam reads our save; made now if this is a load (`load`) that
+/// is to start from it.
+fn ready(m: &Mod, load: bool) -> bool {
     static MAKING: Mutex<()> = Mutex::new(());
     let _making = lock(&MAKING);
     match READY.load(Ordering::Acquire) {
@@ -424,10 +431,20 @@ fn ready(m: &Mod) -> bool {
     let provider = PROVIDER.load(Ordering::Acquire) as Handle;
     let next_file = m.data_dir().join(NEXT_FILE);
     let next = std::fs::read_to_string(&next_file).unwrap_or_default();
-    let loads = LOADS.swap(false, Ordering::AcqRel);
+    let waits = LOADS.load(Ordering::Acquire);
+    let loads = load && waits;
+    if loads {
+        LOADS.store(false, Ordering::Release);
+        LATE.store(false, Ordering::Release);
+    }
     let save = start_from(m);
     let there_now = there(this, provider);
-    let good = match plan(there_now, loads, next.trim(), save.is_some()) {
+    let plan = plan(there_now, loads, next.trim(), save.is_some());
+    if waits && !loads {
+        // Settled when the load comes.
+        return plan == Plan::Ours;
+    }
+    let good = match plan {
         Plan::Ours => true,
         Plan::Own => {
             FROM_OWN.store(loads && next.trim() == "own", Ordering::Release);
@@ -610,7 +627,6 @@ pub fn start(m: &Mod) {
     // as this mod's own memory goes with it.
     const SEEN_BEFORE: &str = "SIXM_SAVE_SEEN";
     let late = std::env::var_os(SEEN_BEFORE).is_some() || story::was_up(m);
-    LATE.store(late, Ordering::Release);
     LOADS.store(!late, Ordering::Release);
     // SAFETY: Windows keeps its own lock on the environment.
     unsafe { std::env::set_var(SEEN_BEFORE, "1") };
@@ -620,6 +636,8 @@ pub fn start(m: &Mod) {
             match install() {
                 Some(Ok(())) => return log("free roam and story mode keep separate saves"),
                 Some(Err(why)) => return log(&format!("free roam uses the player's own save: {why}")),
+                // Looking for the title may walk all of memory: less often.
+                None if pool::title_if_there().is_none() => thread::sleep(Duration::from_millis(100)),
                 None => thread::sleep(Duration::from_millis(if since.elapsed() < Duration::from_secs(120) { 2 } else { 250 })),
             }
         }
