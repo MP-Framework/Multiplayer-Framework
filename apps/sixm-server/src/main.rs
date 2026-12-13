@@ -64,6 +64,7 @@ mod config;
 mod links;
 mod reach;
 mod resources;
+mod scaffold;
 mod store;
 mod weather;
 
@@ -165,6 +166,8 @@ impl Args {
 enum Command {
     /// Writes what a new server needs into this folder: server.toml, admins.txt and the default resources (chat). Keeps what is there.
     Init,
+    /// Create a new empty resource under resources/ in the working folder.
+    New { name: String },
     /// `install` or `uninstall` this program as the opener of `sixm://` links (the list's Join buttons), for this Windows user.
     Links { what: String },
     /// Opens a `sixm://join/<address>?fp=<fingerprint>` link: sends `mod sixm join` to the running game.
@@ -301,6 +304,17 @@ fn main() {
         args.settle();
     }
     match args.command {
+        Some(Command::New { name }) => {
+            if args.resources != "resources" {
+                eprintln!("new: use the default resources folder");
+                std::process::exit(1);
+            }
+            if let Err(e) = scaffold::create(std::path::Path::new("."), &name) {
+                eprintln!("new: {e}");
+                std::process::exit(1);
+            }
+            println!("created resources/{name}");
+        }
         Some(Command::Init) => match config::init(std::path::Path::new(".")) {
             Ok(did) => {
                 for d in did {
