@@ -730,11 +730,11 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("world", "set_minute_ms", move |_, ms: f64| {
-            let ok = ms == 0.0 || (100.0..=3_600_000.0).contains(&ms);
+            let ok = ms == 0.0 || (ms.fract() == 0.0 && (100.0..=3_600_000.0).contains(&ms));
             if ok {
                 h.set_world(|w| w.ms_per_minute = ms as u32);
             }
-            Ok((ok, (!ok).then_some("give 0 to stop the clock, or 100 to 3600000")))
+            Ok((ok, (!ok).then_some("give 0 to stop the clock, or a whole number from 100 to 3600000")))
         })?;
         let h = self.handle.clone();
         vm.function("world", "set_weather", move |_, (name, instant): (String, Option<bool>)| {

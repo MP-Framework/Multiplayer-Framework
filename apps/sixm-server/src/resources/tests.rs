@@ -632,6 +632,15 @@ fn equipment_categories_are_navigation_not_grants() {
     assert_eq!(vm.eval("return grants").unwrap(), json!(1));
 }
 
+/// Waits until `ok`, 10 s at most.
+fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !ok() {
+        assert!(Instant::now() < end, "never: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// `/time` and `/weather`: an admin's change reaches every player, another
 /// player's is refused, and a wrong value changes nothing.
 #[test]
@@ -647,55 +656,69 @@ fn admins_set_the_time_and_weather() {
     let addr = server.addr.to_string();
     let a = Client::connect(&addr, "alice", boss).unwrap();
     let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
-    wait(&b, 500);
-    wait(&a, 100);
-    let clock = || { let w = server.world(); (w.hour, w.minute, w.ms_per_minute) };
-    let notices = |c: &Client| -> Vec<String> {
-        wait(c, 400).into_iter().filter_map(|e| match e { Event::Notice(t) => Some(t), _ => None }).collect()
+    until("both in", || server.players().len() == 2);
+    // Types a line and waits for the server's answer with `part` in it.
+    let says = |c: &Client, line: &str, part: &str| {
+        c.command(line);
+        until(&format!("`{part}` after /{line}"), || c.events().iter().any(|e| matches!(e, Event::Notice(t) if t.contains(part))));
     };
+    let clock = || { let w = server.world(); (w.hour, w.minute, w.ms_per_minute) };
+    let seen = |h, m| until("bob sees the time", || b.view().world_now().is_some_and(|w| (w.hour, w.minute) == (h, m)));
+    let seen_weather = |name| until("bob sees the weather", || b.view().world_now().is_some_and(|w| w.weather == crate::joaat(name)));
 
-    b.command("time 03:00");
-    b.command("weather thunder now");
-    assert!(notices(&b).iter().any(|t| t.contains("admin")));
+    says(&b, "time 03:00", "admin");
+    says(&b, "weather thunder now", "admin");
     assert_eq!((clock(), server.world().weather), ((12, 0, 0), 0));
 
-    a.command("time 21:30");
-    assert!(notices(&a).iter().any(|t| t.contains("21:30")));
+    says(&a, "time 21:30", "21:30");
     assert_eq!(clock(), (21, 30, 0));
-    let seen = b.world_now().unwrap();
-    assert_eq!((seen.hour, seen.minute), (21, 30), "the other player has it too");
-    a.command("time 25:00");
-    assert!(notices(&a).iter().any(|t| t.contains("didn't work")));
+    seen(21, 30);
+    says(&a, "time 25:00", "didn't work");
     assert_eq!(clock(), (21, 30, 0));
 
     // Run starts a stopped clock, and leaves a running one's pace alone.
-    a.command("time run");
-    wait(&a, 300);
+    says(&a, "time run", "now.");
     assert_eq!(clock().2, 2000);
     server.set_world(|w| w.ms_per_minute = 5000);
-    a.command("time run");
-    wait(&a, 300);
+    says(&a, "time run", "now.");
     assert_eq!(clock().2, 5000);
-    a.command("time freeze");
-    wait(&a, 300);
+    says(&a, "time freeze", "stopped");
     assert_eq!(clock().2, 0);
-    a.command("time run");
-    wait(&a, 300);
+    says(&a, "time run", "now.");
     assert_eq!(clock().2, 5000, "back to the pace before the freeze");
 
-    a.command("weather Rain now");
-    wait(&a, 400);
+    says(&a, "weather Rain now", "Weather: rain.");
     assert_eq!(server.world().weather, crate::joaat("rain"));
-    assert_eq!(b.world_now().unwrap().weather, crate::joaat("rain"));
-    a.command("weather snowstorm");
-    assert!(notices(&a).iter().any(|t| t.contains("no weather")));
+    seen_weather("rain");
+    says(&a, "weather snowstorm", "no weather");
     assert_eq!(server.world().weather, crate::joaat("rain"), "a wrong name changes nothing");
-    a.command("weather fog");
-    wait(&a, 300);
-    a.command("weather clear");
-    assert!(notices(&a).iter().any(|t| t.contains("Next weather")), "a blend is not cut short");
+    says(&a, "weather fog", "Weather: fog");
+    says(&a, "weather clear", "Next weather");
+    assert_eq!(server.world().weather, crate::joaat("fog"), "a blend is not cut short");
+    // The server's beat leaves the waiting one alone while the blend runs.
+    assert!(crate::weather::beat(&server.handle()).is_none());
     assert_eq!(server.world().weather, crate::joaat("fog"));
-    a.command("weather none");
-    wait(&a, 300);
+    // And a newer one replaces it.
+    says(&a, "weather rain now", "Weather: rain.");
+    assert!(crate::weather::beat(&server.handle()).is_none());
+    assert_eq!(server.world().weather, crate::joaat("rain"));
     drop((a, b, resources, server));
+}
+
+/// Changing the world often must not hold its clock up.
+#[test]
+fn the_clock_runs_on_through_many_changes() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    // A game second every 83 ms, a change about every 20.
+    let first = server.set_world(|w| w.ms_per_minute = 5000).day_seconds();
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(2) {
+        server.set_world(|w| w.ambient = !w.ambient);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ran = server.world().day_seconds() - first;
+    let real = from.elapsed().as_millis() as u32 * 60 / 5000;
+    assert!(ran.abs_diff(real) <= 2, "{ran} game seconds, {real} expected");
 }

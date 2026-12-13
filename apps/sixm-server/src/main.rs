@@ -494,15 +494,12 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
         }
         "weather" if rest.is_empty() => weather::report(),
         "weather" if rest == "cycle" => {
-            let h = joaat(weather::start());
-            let w = server.set_world(|w| { weather::request(w, h, false); });
+            let w = weather::cycle(&server.handle());
             format!("{}; {}", show(&w), weather::report())
         }
         "weather" => match weather_hash(rest.strip_prefix("instant ").unwrap_or(rest)) {
             Ok(h) => {
-                weather::stop();
-                let mut queued = false;
-                let w = server.set_world(|w| queued = weather::request(w, h, rest.starts_with("instant ")));
+                let (w, queued) = weather::set(&server.handle(), h, rest.starts_with("instant "));
                 if queued { format!("{}; {h:08x} queued after current blend", show(&w)) } else { show(&w) }
             }
             Err(e) => e,
@@ -715,11 +712,7 @@ fn serve(
                     beats.reset_immediately();
                 }
                 _ = weather_beat.tick() => {
-                    if let Some(to) = weather::pending(&server.world()) {
-                        server.set_world(|w| weather::change(w, to, false));
-                    }
-                    if let Some(name) = weather::due() {
-                        let w = server.set_world(|w| { weather::request(w, joaat(name), false); });
+                    if let Some((name, w)) = weather::beat(&server.handle()) {
                         println!("{} weather now {name}: {}", stamp(), show(&w));
                     }
                 }
