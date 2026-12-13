@@ -148,11 +148,16 @@ pub fn request_clone(m: &Mod, ped: Guid) -> bool {
 /// `GET_CLOSEST_PED(pos, radius, p3, p4, &out, p6, p7, p8, p9)`: whether a
 /// ped is within `radius` of `at`, and which (its guid written to `out`).
 pub fn closest_ped(m: &Mod, at: Vector3, radius: f32) -> Option<Guid> {
+    closest_ped_read(m, at, radius).flatten()
+}
+
+/// The same, where `None` is "could not be read" and `Some(None)` nobody.
+pub fn closest_ped_read(m: &Mod, at: Vector3, radius: f32) -> Option<Option<Guid>> {
     let mut out = Guid::NONE;
     let found = m
         .call(n::GET_CLOSEST_PED, &Args::new().vector(at).float(radius).bool(true).bool(true).ptr(&raw mut out).int(0).int(0).int(0).int(0))?
         .bool();
-    (found && out.is_some()).then_some(out)
+    Some((found && out.is_some()).then_some(out))
 }
 
 /// The doors a vehicle can have here.

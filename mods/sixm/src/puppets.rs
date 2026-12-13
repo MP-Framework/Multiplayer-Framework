@@ -3614,6 +3614,23 @@ fn frozen_far_due(from_us: Option<f32>, gap: f32, speed: f32, still: Duration, f
         && from_us.is_some_and(|d| d.is_finite() && d >= 145.0)
 }
 
+/// Whether we know that a car can be put somewhere: no player of ours, car
+/// or person there. What can't be read is not clear.
+fn known_clear(us: Option<f32>, car: impl FnOnce() -> Option<Option<Guid>>, ped: impl FnOnce() -> Option<Option<Guid>>) -> bool {
+    us.is_some_and(|d| d > 4.0) && car() == Some(None) && ped() == Some(None)
+}
+
+#[test]
+fn a_place_is_clear_only_when_everything_could_be_read() {
+    let someone = Some(Some(Guid { low: 1, high: 2 }));
+    assert!(known_clear(Some(130.0), || Some(None), || Some(None)));
+    for (us, car, ped) in [(None, Some(None), Some(None)), (Some(3.0), Some(None), Some(None)),
+        (Some(f32::NAN), Some(None), Some(None)), (Some(130.0), None, Some(None)), (Some(130.0), Some(None), None),
+        (Some(130.0), someone, Some(None)), (Some(130.0), Some(None), someone)] {
+        assert!(!known_clear(us, || car, || ped));
+    }
+}
+
 #[test]
 fn only_a_copy_frozen_far_away_is_put_in_place() {
     let s = Duration::from_secs;
@@ -4139,9 +4156,8 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))) {
         // Taken or not to be read: looked at again at the next turn.
         p.freed_at = Some(now);
-        let clear = !someone_at(m, target, 4.0, driver)
-            && world::closest_vehicle_read(m, target, 4.0, 0) == Some(None);
-        if !clear { return; }
+        if !known_clear(crate::far_cars::from_us(target), || world::closest_vehicle_read(m, target, 4.0, 0),
+            || world::closest_ped_read(m, target, 4.0)) { return; }
         p.still_since = None;
         p.snaps += 1;
         p.window.snapped();
