@@ -77,6 +77,14 @@ pub fn enabled(m: &Mod) -> bool {
 /// Turns updating itself on or off (the settings).
 pub fn set_enabled(m: &Mod, on: bool) -> Result<String, String> {
     keep_off(&m.data_dir(), !on).map_err(|e| format!("couldn't save that: {e}"))?;
+    // Started with updates off, the checker never ran, so nothing is due:
+    // it starts now, as at load, and goes on by the usual policy after.
+    if on {
+        let mut s = state();
+        if s.check.is_none() && s.finished.is_none() {
+            ask(&mut s, false);
+        }
+    }
     Ok(if on {
         "SixM updates itself again.".into()
     } else {

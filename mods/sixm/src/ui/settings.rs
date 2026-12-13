@@ -23,6 +23,12 @@ pub struct View<'a> {
     /// The pad this frame: back, and the category turned to (-1, 0, 1).
     pub back: bool,
     pub tab: i32,
+    /// The pad this frame: focus to the next (1) or previous (-1) control,
+    /// press the one that has it; and whether an accept (the pad's, Enter
+    /// or Space) is still held down.
+    pub step: i32,
+    pub accept: bool,
+    pub accept_held: bool,
     /// The pad buttons that turn categories, as shown; empty if none.
     pub tab_buttons: &'a str,
     /// Opened for the keys (`rebinds`): Keybinds comes first.
@@ -43,12 +49,9 @@ pub struct General<'a> {
     pub update_note: &'a str,
     /// Other players' names are drawn over their heads.
     pub nameplates: bool,
-    /// The game mode shown: story mode, unless on a server (then Online);
-    /// a switch is under way.
+    /// The game is in story mode; a switch is under way.
     pub story: bool,
     pub switching: bool,
-    /// In story mode on a server: picking Story mode only leaves the server.
-    pub leave_only: bool,
 }
 
 /// The settings' categories, in the order listed.
@@ -126,6 +129,8 @@ pub struct State {
     confirm_reset: bool,
     /// The game mode chosen, asked to be sure before switching to it.
     mode_asked: Option<bool>,
+    /// The accept that chose it was let go since: only a new one says yes.
+    mode_armed: bool,
     /// Voice levels while a slider is being dragged: saved once let go.
     voice: Option<Preferences>,
     /// The category shown.
@@ -212,10 +217,14 @@ impl State {
         &mut self,
         ui: &mut egui::Ui,
         g: &General,
+        accept_held: bool,
         sizes: &mut browser::State,
         dir: &Path,
         actions: &mut Vec<Action>,
     ) {
+        if !accept_held {
+            self.mode_armed = true;
+        }
         group(ui, "Player", true);
         ui.horizontal(|ui| {
             let name = if g.name.is_empty() {
@@ -261,7 +270,7 @@ impl State {
         }
         hint(
             ui,
-            "Once your world is up, SixM goes back to the server you were in last.",
+            "Once your world is up, SixM goes back to the server you were in last. Not in story mode: that starts on your own.",
         );
 
         group(ui, "Game mode", false);
@@ -278,19 +287,19 @@ impl State {
         });
         if story != shown {
             self.mode_asked = (story != g.story).then_some(story);
+            // The Enter or pad press that chose it may still be down: Yes
+            // waits for it to be let go, so it never says yes by itself.
+            self.mode_armed = false;
         }
         match self.mode_asked {
             Some(story) if !g.switching => {
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         WARN,
-                        if story && g.leave_only {
-                            "Story mode leaves the server you are on. Leave now?"
-                        } else {
-                            "Switching reloads your last save and leaves the server. Switch now?"
-                        },
+                        "Switching reloads your last save and leaves the server. Switch now?",
                     );
-                    if ui.button("Yes, switch").clicked() {
+                    let yes = egui::Button::new("Yes, switch");
+                    if ui.add_enabled(self.mode_armed, yes).clicked() {
                         self.mode_asked = None;
                         actions.push(Action::Mode { story });
                     }
@@ -301,7 +310,7 @@ impl State {
             }
             _ => hint(
                 ui,
-                "Online is for playing on servers. Story mode plays the game's story; servers can't be joined from it.",
+                "Online is for playing on servers. Story mode plays the game's story on your own; you can still join a story server to play it alongside friends.",
             ),
         }
 
@@ -413,6 +422,30 @@ impl State {
         {
             actions.push(Action::Back);
         }
+        // A controller moves the focus with up and down and presses what
+        // has it with accept, as Tab and Enter do. egui may lay a frame out
+        // twice: once.
+        if self.waiting.is_none() && ui.ctx().current_pass_index() == 0 {
+            if view.step != 0 {
+                let way = if view.step > 0 {
+                    egui::FocusDirection::Next
+                } else {
+                    egui::FocusDirection::Previous
+                };
+                ui.ctx().memory_mut(|m| m.move_focus(way));
+            }
+            if view.accept {
+                ui.ctx().input_mut(|i| {
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::default(),
+                    })
+                });
+            }
+        }
 
         if !self.opened {
             self.opened = true;
@@ -494,9 +527,14 @@ impl State {
                             .max_height(ui.available_height())
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.category {
-                                Category::General => {
-                                    self.general(ui, &view.general, sizes, dir, actions)
-                                }
+                                Category::General => self.general(
+                                    ui,
+                                    &view.general,
+                                    view.accept_held,
+                                    sizes,
+                                    dir,
+                                    actions,
+                                ),
                                 Category::Voice => {
                                     let talk = view
                                         .rows
@@ -684,7 +722,10 @@ mod tests {
         /// General's settings as `menu` hands them back.
         updates: bool,
         story: bool,
-        leave_only: bool,
+        /// The pad next frame: a step, an accept, and whether one is held.
+        step: i32,
+        accept: bool,
+        accept_held: bool,
     }
 
     impl Page {
@@ -700,7 +741,9 @@ mod tests {
                 keys_first: false,
                 updates: true,
                 story: false,
-                leave_only: false,
+                step: 0,
+                accept: false,
+                accept_held: false,
             }
         }
 
@@ -730,8 +773,8 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false, leave_only: self.leave_only };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general };
+            let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -903,22 +946,97 @@ mod tests {
         assert_eq!(page.state.mode_asked, None);
     }
 
-    #[test]
-    fn story_mode_from_a_server_asks_to_leave_it() {
-        // A story game on a server shows Online; Story mode only leaves.
-        let mut page = Page::new();
-        page.leave_only = true;
-        for _ in 0..3 {
-            page.frame(vec![], None, 0.02);
+    impl Page {
+        /// The text of the control that has the focus, after a frame.
+        fn focused(&mut self) -> Option<String> {
+            let (_, out) = self.frame(vec![], None, 0.02);
+            let id = self.context.memory(|m| m.focused())?;
+            let rect = self.context.read_response(id)?.rect;
+            let mut texts = Vec::new();
+            for shape in &out.shapes {
+                in_rect(&shape.shape, rect, &mut texts);
+            }
+            texts.into_iter().next()
         }
-        assert!(page.click("Story mode").is_empty(), "not at once");
+
+        /// Steps the pad's focus on until `text` has it; whether it got there.
+        fn step_to(&mut self, text: &str) -> bool {
+            for _ in 0..60 {
+                self.step = 1;
+                if self.focused().as_deref() == Some(text) {
+                    return true;
+                }
+            }
+            false
+        }
+
+        /// The pad's accept: pressed, then held a frame, then let go.
+        fn accept(&mut self, let_go: bool) -> Vec<Action> {
+            self.accept = true;
+            self.accept_held = true;
+            let mut actions = self.frame(vec![], None, 0.02).0;
+            actions.extend(self.frame(vec![], None, 0.02).0);
+            self.accept_held = !let_go;
+            actions.extend(self.frame(vec![], None, 0.02).0);
+            actions
+        }
+    }
+
+    fn in_rect(shape: &egui::Shape, rect: egui::Rect, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t)
+                if rect
+                    .expand(2.0)
+                    .contains(t.pos + t.galley.rect.center().to_vec2()) =>
+            {
+                out.push(t.galley.text().to_owned())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| in_rect(s, rect, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn a_controller_alone_works_the_general_settings() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        assert!(page.step_to("Show other players' names"));
+        assert_eq!(page.accept(true), [Action::Nameplates(false)]);
+        assert!(page.step_to("Story mode"));
+        // The press that chose Story mode is still held: Yes is not there to
+        // take it, so it never switches by itself.
+        assert!(page.accept(false).is_empty());
         let (_, out) = page.frame(vec![], None, 0.02);
-        let asked = "Story mode leaves the server you are on. Leave now?";
+        let asked = "Switching reloads your last save and leaves the server. Switch now?";
         assert!(
             out.shapes
                 .iter()
                 .any(|s| find_text(&s.shape, asked).is_some())
         );
-        assert_eq!(page.click("Yes, switch"), [Action::Mode { story: true }]);
+        assert!(
+            !page.step_to("Yes, switch"),
+            "Yes waits for the press to be let go"
+        );
+        // Let go, and a new press on Yes switches.
+        page.accept_held = false;
+        page.frame(vec![], None, 0.02);
+        assert!(page.step_to("Yes, switch"));
+        assert_eq!(page.accept(true), [Action::Mode { story: true }]);
+    }
+
+    #[test]
+    fn a_controller_steps_back_and_leaving_drops_the_question() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        assert!(page.step_to("Check for updates"));
+        // Back a step (egui moves it the frame after).
+        page.step = -1;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.focused().as_deref(), Some("Update SixM automatically"));
+        assert!(page.step_to("Story mode"));
+        page.accept(true);
+        assert_eq!(page.state.mode_asked, Some(true));
+        page.state.cancel();
+        assert_eq!(page.state.mode_asked, None, "closing the settings drops it");
     }
 }
