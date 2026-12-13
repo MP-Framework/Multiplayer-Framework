@@ -60,6 +60,7 @@
 
 use std::time::{Duration, Instant};
 
+mod bundled;
 mod config;
 mod links;
 mod reach;
@@ -139,6 +140,9 @@ struct Args {
     /// The folder of resources (a folder each, with a resource.toml).
     #[arg(long, default_value = "resources")]
     resources: String,
+    /// Don't let a newer build update the default resources it ships (only missing files are written).
+    #[arg(long)]
+    no_update_resources: bool,
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
@@ -287,7 +291,7 @@ fn main() {
         if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             println!("Welcome: this sets up your sixm server.");
             let Some((who, name)) = reach::ask(&mut std::io::stdin().lock(), &mut std::io::stdout(), "my sixm server") else { return };
-            if let Err(e) = config::init(std::path::Path::new(".")).and_then(|_| config::save(&config_path, who, Some(&name))) {
+            if let Err(e) = config::init(std::path::Path::new("."), true).and_then(|_| config::save(&config_path, who, Some(&name))) {
                 return stop(e);
             }
         }
@@ -306,7 +310,11 @@ fn main() {
         args.settle();
     }
     match args.command {
-        Some(Command::Init) => match config::init(std::path::Path::new(".")) {
+        Some(Command::Init) => match config::init(
+            std::path::Path::new("."),
+            // `update_resources = false` holds for init too (the Docker entrypoint runs it).
+            !args.no_update_resources && config::read(&config_path, false).ok().flatten().is_none_or(|c| c.updates_resources()),
+        ) {
             Ok(did) => {
                 for d in did {
                     println!("{d}");
@@ -348,6 +356,18 @@ fn main() {
             let dir = std::path::PathBuf::from(&args.resources);
             if !dir.is_dir() {
                 println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
+            } else {
+                // A newer build brings its default resources up to date
+                // before they start (the Docker entrypoint's init did already).
+                restart::resources_at(&dir);
+                match bundled::update(&dir, larp_net::BUILD, config::bundled_files(), bundled::HISTORY, !args.no_update_resources, bundled::When::Start) {
+                    Ok(r) => {
+                        if let Some(said) = r.summary(&dir, larp_net::BUILD) {
+                            println!("{} {said}", stamp());
+                        }
+                    }
+                    Err(e) => println!("{} resources: the default resources were not all updated: {e}", stamp()),
+                }
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));

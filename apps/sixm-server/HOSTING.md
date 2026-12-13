@@ -257,7 +257,8 @@ The mod tests fail if the numbers differ.
 
 `restart` in the console updates the server program by itself when the
 latest release is a newer build, and keeps the previous program to fall back
-on. It doesn't change your resources. Follow
+on. A newer build also updates the default resources, except files you
+changed: their new versions wait in `resources/.new/`. Follow
 [Updating a server](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md) for what it does, and for the stop,
 backup, resource update and restart order when updating by hand.
 
@@ -291,8 +292,10 @@ in your provider's panel).
 | `docker compose -f apps/sixm-server/docker/compose.yml stop` | stop it until you start it again (`... start`), also after a reboot |
 | `git pull`, then the `up -d --build` line again | update it; `data/` is kept |
 
-Every start runs `sixm-server init`, which only writes files that are
-missing: your edited `server.toml`, `admins.txt` and resources are kept. The
+Every start runs `sixm-server init`, which writes what is missing and, on a
+newer build, updates the default resources you haven't changed. Your
+`server.toml`, `admins.txt`, saved data and edited resource files are kept
+(new versions of edited ones go to `data/resources/.new/`). The
 server makes its key and certificate (`sixm-server.key`, `sixm-server.cert`)
 in `data/` on its first start and reuses them after. Keep `data/` backed up:
 the key and certificate are your server's identity.
