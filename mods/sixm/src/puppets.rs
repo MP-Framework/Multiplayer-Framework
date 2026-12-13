@@ -1138,7 +1138,7 @@ pub fn ped_of(player: u32) -> Option<Guid> {
 
 /// What is kept from tick to tick for a copy of someone's vehicle (a shared
 /// object's): its owner's clock, its wheels, doors and engine.
-pub(crate) struct Copied { puppet: Puppet, pub(crate) far_tier: Option<(u32, crate::far_cars::Tier)> }
+pub(crate) struct Copied { stop: OwnerStop, puppet: Puppet, pub(crate) far_tier: Option<(u32, crate::far_cars::Tier)> }
 impl Copied {
     pub(crate) fn cabin_track(&self, veh: Guid, now: Instant) -> Option<(f32, bool)> {
         let (g, at, metres, precise) = self.puppet.cabin_track?;
@@ -1161,7 +1161,7 @@ impl Copied {
 
 impl Default for Copied {
     fn default() -> Self {
-        Self { puppet: Puppet::new(), far_tier: None }
+        Self { stop: OwnerStop::default(), puppet: Puppet::new(), far_tier: None }
     }
 }
 
@@ -1203,7 +1203,15 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
     let close_timing = rtt.is_some_and(|r| r <= Duration::from_millis(120))
         && history.len() >= 3
         && history.back().is_some_and(|(_, rx)| now.saturating_duration_since(*rx) <= Duration::from_millis(125));
-    steer_vehicle(m, &mut kept.puppet, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now), close_timing, if ambient { "ambient_shared" } else { "shared" }, id, kept.far_tier.map(|(owner, tier)| (EntityRef::Object(id), owner, tier)), latest_motion(&history, &s, now));
+    let mut place = None;
+    if let Some((owner, crate::far_cars::Tier::Driven)) = kept.far_tier {
+        let (latest, rx) = history.back()?;
+        let ready = kept.stop.observe((veh, owner), latest, *rx, owner_fresh(&history, now));
+        if ready && latest.vehicle == s.vehicle && v3(latest.pos).distance(v3(s.pos)) < 1.0 {
+            place = Some(&mut kept.stop.placed);
+        }
+    } else { kept.stop.run = None; }
+    steer_vehicle(m, place, &mut kept.puppet, veh, &s, confirmed_stationary(&history, now), owner_fresh(&history, now), close_timing, if ambient { "ambient_shared" } else { "shared" }, id, kept.far_tier.map(|(owner, tier)| (EntityRef::Object(id), owner, tier)), latest_motion(&history, &s, now));
     Some(kept.puppet.doing)
 }
 
@@ -3124,7 +3132,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
             EntityRef::Object(id) => ("npc_copy", id),
             _ => ("player_copy", 0),
         };
-        steer_vehicle(m, p, veh, s, authority_parked, fresh_owner, false, source, object_id, Some((entity, player, if player_replica { crate::far_cars::Tier::Player } else { crate::far_cars::Tier::Traffic })), motion);
+        steer_vehicle(m, None, p, veh, s, authority_parked, fresh_owner, false, source, object_id, Some((entity, player, if player_replica { crate::far_cars::Tier::Player } else { crate::far_cars::Tier::Traffic })), motion);
         if let EntityRef::Player(id) = entity { crate::ride::sync_driver(m, id, ped, Some(veh)); }
         keep_aboard(m, p, ped, veh);
         p.air.reset_active(s.time);
@@ -3623,6 +3631,56 @@ fn desync_due(far: f32, for_: Option<Duration>, eligible: bool, cooldown: bool) 
     eligible && cooldown && far > DESYNC_M && for_.is_some_and(|d| d >= Duration::from_secs(1))
 }
 
+// Time the reports, not frames of prediction. Losing evidence interrupts
+// the wait, but only motion or a different binding buys another placement.
+#[derive(Default)]
+struct OwnerStop {
+    binding: Option<(Guid, u32)>,
+    run: Option<(Vector3, Instant, Instant)>,
+    placed: bool,
+}
+impl OwnerStop {
+    fn observe(&mut self, key: (Guid, u32), s: &PlayerState, rx: Instant, fresh: bool) -> bool {
+        if self.binding != Some(key) {
+            *self = Self { binding: Some(key), ..Self::default() };
+        }
+        if !fresh { return false; }
+        if s.speed.is_finite() && s.speed.abs() > 1.0 { self.placed = false; }
+        if self.placed || !(s.speed.abs() < 0.3) || !s.velocity.iter().all(|v| v.abs() < 0.3) {
+            self.run = None;
+            return false;
+        }
+        let here = v3(s.pos);
+        let (anchor, start, last) = self.run.get_or_insert((here, rx, rx));
+        if rx < *last || rx.duration_since(*last) > Duration::from_millis(1250) || !(here.distance(*anchor) < 1.0) {
+            *anchor = here;
+            *start = rx;
+        }
+        *last = rx;
+        rx.duration_since(*start) >= Duration::from_secs(2)
+    }
+}
+
+#[test]
+fn one_placement_per_reported_stop() {
+    let mut stop = OwnerStop::default();
+    let key = (Guid { low: 1, high: 2 }, 3);
+    let mut s = PlayerState { speed: 0.0, velocity: [0.0; 3], ..Default::default() };
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    for t in [0, 1000, 1999] { assert!(!stop.observe(key, &s, at(t), true)); }
+    assert!(stop.observe(key, &s, at(2000), true));
+    stop.placed = true;
+    for t in [3000, 4000, 5000] { assert!(!stop.observe(key, &s, at(t), t != 3000)); }
+    s.speed = 2.0;
+    assert!(!stop.observe(key, &s, at(5100), true));
+    s.speed = 0.0;
+    for t in [5200, 6200] { assert!(!stop.observe(key, &s, at(t), true)); }
+    s.pos[0] += 2.0;
+    for t in [7200, 9200, 10200] { assert!(!stop.observe(key, &s, at(t), true)); }
+    assert!(stop.observe(key, &s, at(11200), true));
+}
+
 /// Whether a copy the game froze far from us is put on its owner's place.
 /// No ground is loaded there, and asking for it helps only before the
 /// freeze (measured 2026-12-13): a copy that first appears beyond 150 m, or
@@ -3920,7 +3978,7 @@ fn cabin_vertical(local: f32, owner: f32, dz: f32, flat_gap: f32, dt: f32) -> f3
 /// `mod sixm flightlog`: a line a second about a flying copy.
 pub static FLIGHTLOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool, close_timing: bool, source:&str, car_id:u32, tier: Option<(EntityRef, u32, crate::far_cars::Tier)>, motion: Option<Instant>) {
+fn steer_vehicle(m: &Mod, place: Option<&mut bool>, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_parked: bool, fresh_owner: bool, close_timing: bool, source:&str, car_id:u32, tier: Option<(EntityRef, u32, crate::far_cars::Tier)>, motion: Option<Instant>) {
     let _freeze = crate::Freeze(m, "steer_vehicle", Instant::now());
     p.cabin_track = None;
     let occupied = occupied_by_us(m);
@@ -4194,12 +4252,17 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.doing = "put back where its owner is";
         return;
     }
-    if !protect && frozen_far_due(crate::far_cars::from_us(observed_at), far, s.speed, still_for, fresh_owner,
-        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))) {
+    let distance = crate::far_cars::from_us(observed_at);
+    let cooled = p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2));
+    let standing = place.is_some() && authority_parked && fresh_owner && cooled && s.speed.abs() < 0.3
+        && far > DESYNC_M && error <= 35.0 && still_for >= Duration::from_secs(2)
+        && distance.is_some_and(|d| d.is_finite() && d > 4.0);
+    if !protect && (standing || frozen_far_due(distance, far, s.speed, still_for, fresh_owner, cooled)) {
         // Taken or not to be read: looked at again at the next turn.
         p.freed_at = Some(now);
         if !known_clear(crate::far_cars::from_us(target), || world::closest_vehicle_read(m, target, 4.0, 0),
             || world::closest_ped_read(m, target, 4.0)) { return; }
+        if standing && let Some(placed) = place { *placed = true; }
         p.still_since = None;
         p.snaps += 1;
         p.window.snapped();
