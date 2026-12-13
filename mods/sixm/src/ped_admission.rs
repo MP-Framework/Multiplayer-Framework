@@ -1,5 +1,7 @@
 //! Limits bursts of game-thread CREATE_PED calls. No extra game natives.
-//! Snapshot numbers only; no per-player/model/position or network identifiers.
+//! Only counters leave the meter. Two local observations distinguish unrelated failures.
+use super::{Vector3, ped_spawn_sites_overlap};
+const PROBE: Duration = Duration::from_secs(5);
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 const SPACING: Duration = Duration::from_millis(200);
@@ -15,6 +17,7 @@ struct Counts {
 }
 #[derive(Default)]
 struct Meter {
+    watch: Watch,
     last: Option<Instant>,
     since: Option<Instant>,
     n: Counts,
@@ -45,6 +48,7 @@ impl Meter {
     }
 }
 static M: Mutex<Meter> = Mutex::new(Meter {
+    watch: Watch::empty(),
     last: None,
     since: None,
     n: Counts {
@@ -56,12 +60,113 @@ static M: Mutex<Meter> = Mutex::new(Meter {
         npc_proof: [0; 6],
     },
 });
-pub(crate) fn admit() -> bool {
-    M.try_lock().is_ok_and(|mut m| m.admit(Instant::now()))
+#[derive(Default)]
+struct Watch {
+    first: Option<(u64, Vector3)>,
+    second_since: Option<Instant>,
+    last: Option<Instant>,
+    probe: Option<Instant>,
+    stalled: bool,
+    progress: bool,
+    priority: Option<Instant>,
 }
-pub(crate) fn returned(ok: bool) {
+impl Watch {
+    const fn empty() -> Self {
+        Self { first: None, second_since: None, last: None, probe: None,
+               stalled: false, progress: false, priority: None }
+    }
+    fn accepted(&mut self, now: Instant, model: u64, at: Vector3) {
+        let (old, site) = *self.first.get_or_insert((model, at));
+        if old != model || !ped_spawn_sites_overlap(site, at) {
+            self.second_since.get_or_insert(now);
+        }
+        self.last = Some(now);
+    }
+    fn matched(&mut self) {
+        // Forget the whole sample rather than charge an outstanding submit
+        // for a failure predating observed progress.
+        self.progress |= self.stalled;
+        self.stalled = false;
+        self.first = None;
+        self.second_since = None;
+        self.last = None;
+        self.probe = None;
+    }
+    fn waiting(&self, now: Instant) -> bool {
+        self.second_since.is_some_and(|t| now.saturating_duration_since(t) >= EVERY)
+    }
+    fn transition(&mut self, now: Instant) -> Option<&'static str> {
+        if self.progress {
+            self.progress = false;
+            self.stalled = false;
+            return Some("bound");
+        }
+        // An NPC-only episode cannot require a successful NPC spawn to reopen.
+        // No active proof left is not evidence the engine recovered.
+        if self.last.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(35)) {
+            self.last = None;
+            self.first = None;
+            self.second_since = None;
+            self.probe = None;
+            return std::mem::take(&mut self.stalled).then_some("idle");
+        }
+        if !self.stalled && self.waiting(now) {
+            self.stalled = true;
+            return Some("begin");
+        }
+        None
+    }
+    fn turn(&mut self, player: bool, now: Instant) -> bool {
+        if player {
+            self.priority = Some(now);
+            return true;
+        }
+        if self.stalled || self.waiting(now) {
+            return self.probe.is_none_or(|t| now.saturating_duration_since(t) >= PROBE);
+        }
+        !self.priority.is_some_and(|t| now.saturating_duration_since(t) < SPACING * 2)
+    }
+}
+fn room(player: bool, free: Option<u32>) -> bool {
+    free.is_none_or(|slots| slots > u32::from(!player))
+}
+pub(crate) fn admit() -> bool { try_for(true) }
+pub(crate) fn admit_copy() -> bool { try_for(false) }
+fn try_for(player: bool) -> bool {
+    let Ok(mut m) = M.try_lock() else { return false };
+    let now = Instant::now();
+    if !m.watch.turn(player, now) || !m.admit(now) { return false; }
+    // Keep the spacing even on a full sample, not a memory read per waiting NPC.
+    if !room(player, crate::pool::request_room()) {
+        m.n.begin -= 1;
+        m.n.deferred_ticks = m.n.deferred_ticks.saturating_add(1);
+        return false;
+    }
+    true
+}
+pub(crate) fn stalled() -> Option<bool> {
+    let m = M.try_lock().ok()?;
+    Some(m.watch.stalled || m.watch.waiting(Instant::now()))
+}
+pub(crate) fn matched() {
+    if let Ok(mut m) = M.try_lock() { m.watch.matched(); }
+}
+pub(crate) fn stall_report(allowed: impl FnOnce() -> bool) -> Option<String> {
+    let phase = M.try_lock().ok()?.watch.transition(Instant::now())?;
+    allowed().then(|| stall_line(phase, &crate::crashfix::people_free(), &crate::pool::people_snapshot()))
+}
+fn stall_line(phase:&str, pools:&str, snapshot:&str) -> String {
+    let status = if phase == "begin" { "begin".to_string() } else { format!("end reason={phase}") };
+    let line = format!("ev=people_stall phase={status} {pools} {snapshot}");
+    if line.len() < 400 { return line; }
+    line.split_once(" free=").map_or(line.clone(), |(prefix,_)| format!("{prefix} free=na"))
+}
+pub(crate) fn returned(ok: bool, model: u64, at: Vector3, copy: bool) {
     if let Ok(mut m) = M.try_lock() {
         m.since.get_or_insert_with(Instant::now);
+        let now = Instant::now();
+        if copy && (m.watch.stalled || m.watch.waiting(now)) { m.watch.probe = Some(now); }
+        if ok { m.watch.accepted(now, model, at); }
         let n = if ok { &mut m.n.ok } else { &mut m.n.no_result };
         *n = n.saturating_add(1);
     }
@@ -97,6 +202,69 @@ pub(crate) fn report(allowed: impl FnOnce() -> bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stats_resource_accepts_a_long_sample() {
+        let line = stall_line("begin", "movement_free=na drawable_free=0", &format!("q=1_2 free={}", "ffff".repeat(100)));
+        assert!(line.len() < 400 && line.ends_with("free=na"));
+        assert!(line.bytes().all(|c| c.is_ascii_alphanumeric() || b"_=. -".contains(&c)));
+    }
+    #[test]
+    fn one_site_never_stalls_and_disjoint_sites_do() {
+        let t = Instant::now();
+        let mut w = Watch::default();
+        let at = Vector3::default();
+        for i in 0..=600 {
+            let now = t + Duration::from_secs(i);
+            if i % 30 == 0 { w.accepted(now,1,at); }
+            assert_eq!(w.transition(now),None);
+            assert!(w.turn(false,now));
+        }
+        let later = t + Duration::from_secs(601);
+        w.accepted(later,1,Vector3::new(20.,0.,0.));
+        assert_eq!(w.transition(later+EVERY-SPACING),None);
+        assert_eq!(w.transition(later+EVERY),Some("begin"));
+    }
+    #[test]
+    fn only_ready_players_take_last_slot() {
+        let t = Instant::now();
+        let mut w = Watch::default();
+        assert!(!room(true, Some(0)) && !room(false, Some(0)));
+        assert!(room(true, Some(1)) && !room(false, Some(1)));
+        assert!(room(false, Some(2)) && room(false, None));
+        assert!(w.turn(true,t));
+        assert!(!w.turn(false,t+SPACING));
+        assert!(w.turn(false,t+SPACING*2));
+    }
+    #[test]
+    fn failed_probes_are_paced_and_a_bind_reopens_immediately() {
+        let t = Instant::now();
+        let mut w = Watch::default();
+        w.accepted(t,1,Vector3::default());
+        w.accepted(t+SPACING,2,Vector3::default());
+        let start = t+SPACING+EVERY;
+        assert_eq!(w.transition(start),Some("begin"));
+        for i in 0..120 {
+            let now = start + PROBE*i;
+            assert!(w.turn(false,now));
+            w.probe = Some(now);
+            w.accepted(now,2,Vector3::default());
+            assert!(!w.turn(false,now+PROBE-SPACING));
+            assert_eq!(w.transition(now),None);
+        }
+        w.matched();
+        assert!(w.turn(false,start+PROBE*119+SPACING));
+        assert_eq!(w.transition(start+PROBE*120),Some("bound"));
+    }
+    #[test]
+    fn abandoned_batch_expires_without_claiming_success() {
+        let t = Instant::now();
+        let mut w = Watch::default();
+        w.accepted(t,1,Vector3::default());
+        w.accepted(t,2,Vector3::default());
+        w.transition(t+EVERY);
+        assert_eq!(w.transition(t+EVERY*4), Some("idle"));
+        assert!(w.turn(false,t+EVERY*4));
+    }
     #[test]
     fn burst_is_bounded_slots_stay_eligible() {
         let t = Instant::now();
