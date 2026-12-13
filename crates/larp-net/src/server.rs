@@ -247,6 +247,7 @@ struct Peer {
     /// When their state last went to everyone, however far.
     far_sent: Option<Instant>,
     last_state_seq: Option<u32>,
+    drive_run: DriveRun,
     street_session:Option<u64>,
     last_enroll:u32,
     /// Accepted monotonic Share tags, separate for ped, vehicle and parked vehicle.
@@ -534,6 +535,7 @@ impl Hub {
             p.zone = zone;
             p.mobility.reset();
             p.raw_pose=None;
+            p.drive_run.active = false;
             p.driver_hold=None;
             p.seat_parent=None;
             p.passenger_at=None;
@@ -884,6 +886,49 @@ pub struct Handle {
     log: Log,
 }
 
+// Pollers can see a death or exit even if the next sample is already alive.
+#[derive(Default)]
+struct DriveRun {
+    active: bool,
+    run: u32,
+}
+
+impl DriveRun {
+    fn update(&mut self, s: &PlayerState) {
+        use crate::proto::flags::{DEAD, DRIVER, IN_VEHICLE};
+        let active = s.health > 0 && s.vehicle != 0 && s.seat == -1
+            && s.flags & (IN_VEHICLE | DRIVER | DEAD) == (IN_VEHICLE | DRIVER);
+        if active && !self.active {
+            // Reconnecting under the same player ID must also break a run.
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(1);
+            self.run = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        self.active = active;
+    }
+}
+
+#[test]
+fn driving_run_breaks_on_death_or_exit() {
+    use crate::proto::flags::{DEAD, DRIVER, IN_VEHICLE};
+    let mut r = DriveRun::default();
+    let mut s = PlayerState { health: 100, vehicle: 1, seat: -1,
+        flags: DRIVER | IN_VEHICLE, ..PlayerState::default() };
+    r.update(&s);
+    r.update(&s);
+    assert!(r.active);
+    let first = r.run;
+    s.flags |= DEAD;
+    r.update(&s);
+    assert!(!r.active);
+    s.flags &= !DEAD;
+    r.update(&s);
+    assert!(r.active && r.run != first);
+    s.seat = 0;
+    r.update(&s);
+    assert!(!r.active);
+}
+
 fn close_kicked(c: &quinn::Connection, reason: &str) {
     c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
 }
@@ -1034,6 +1079,15 @@ impl Handle {
 
     pub fn players(&self) -> Vec<PlayerInfo> {
         hub(&self.hub).peers.values().filter(|p| p.announced).map(|p| p.info.clone()).collect()
+    }
+
+    /// A single fresh driver sample, only in the public world.
+    pub fn driving_sample(&self, id: u32) -> Option<([f32; 3], u32)> {
+        let h = hub(&self.hub);
+        let p = h.peers.get(&id)?;
+        let (pos, at) = p.raw_pose?;
+        (p.announced && p.zone == 0 && p.drive_run.active
+            && at.elapsed() <= Duration::from_secs(2)).then_some((pos, p.drive_run.run))
     }
 
     /// Player `id` and where their last state put them.
@@ -1783,6 +1837,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             pos: None,
             far_sent: None,
             last_state_seq: None,
+            drive_run: DriveRun::default(),
             street_session,
             last_enroll:0,
             last_share:[None;3],
@@ -2227,6 +2282,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
+                            peer.drive_run.update(&state);
                             if let (Some(car),Some(at))=(admitted,peer.driver_at) {
                                 peer.driver_hold=Some((car,at));
                             } else if (state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0)

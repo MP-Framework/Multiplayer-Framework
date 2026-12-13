@@ -681,6 +681,12 @@ impl Host {
             })?;
         }
         let h = self.handle.clone();
+        vm.function("", "driving_sample", move |lua, id: u32| match h.driving_sample(id) {
+            Some(([x, y, z], run)) => sixm_script::to_lua(lua,
+                &serde_json::json!({"x": x, "y": y, "z": z, "run": run})),
+            None => Ok(Value::Nil),
+        })?;
+        let h = self.handle.clone();
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
             Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id))),
             None => Ok(Value::Nil),

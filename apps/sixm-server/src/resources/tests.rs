@@ -538,6 +538,43 @@ fn the_porting_guides_examples_run() {
 }
 
 #[test]
+fn race_clock_and_gates() {
+    let vm = Vm::new("race", Limits::SERVER, |_| {}).unwrap();
+    vm.load("standins", r##"
+        t, x, run = 0, 0, 1
+        function now() return t end
+        function player(id) return {id=id} end
+        function is_admin(id) return id == 1 end
+        function driving_sample(id) return {x=x,y=0,z=0,run=run} end
+        function notice(id,text) last = text end
+        function register_command(name,f) command = f end
+        function set_interval(ms,f) step = f end
+        function on(event,f) if event=="player_left" then left=f end end
+        net = {on=function() end,emit=function() end}
+        store = {get=function() return tracks end,set=function(k,v) tracks=v end}
+        function cmd(id,op)
+            t += 1
+            command(id,{op,"lap"})
+        end
+    "##).unwrap();
+    vm.load("server.luau", include_str!("../../resources/race/server.luau")).unwrap();
+    vm.load("check", r##"
+        cmd(1,"create"); cmd(1,"mark")
+        x=60; cmd(1,"mark"); x=120; cmd(1,"mark"); cmd(1,"save")
+        cmd(1,"cancel"); cmd(1,"load")
+        x=0; cmd(2,"join"); cmd(1,"start")
+        t+=1; step(); t+=2; step(); assert(last=="Go!")
+        x=120; t+=2; step(); assert(last=="Go!")
+        x=60; t+=2; step(); x=120; t+=2; step()
+        cmd(2,"results"); assert(last=="#2 6.000s")
+        cmd(1,"load"); x=0; cmd(2,"join"); cmd(1,"start")
+        run+=1; step(); cmd(2,"results"); assert(last=="Nobody finished.")
+        cmd(1,"load"); cmd(2,"join"); cmd(1,"start")
+        left({id=2}); t+=4; step(); cmd(1,"load"); assert(last=="Track loaded. Meet at the start.")
+    "##).unwrap();
+}
+
+#[test]
 fn equipment_grants_are_local_to_one_recipient_and_limited() {
     for (policy, granted) in [("admins", false), ("everyone", true), ("nobody", false), ("bad", false)] {
         let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();
