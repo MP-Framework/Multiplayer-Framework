@@ -847,6 +847,7 @@ async fn run(
             }
         }
     });
+    let outcome = async {
     let why = loop {
         tokio::select! {
             _ = farewell.asked.notified() => {
@@ -1041,6 +1042,15 @@ async fn run(
             }
         }
     };
+    Ok::<_, Error>(why)
+    }.await;
+    // A reliable stream error can race the application's QUIC close.
+    if let Some(quinn::ConnectionError::ApplicationClosed(close)) = conn.close_reason() {
+        if let Some(reason) = kick_reason(close.error_code.into_inner(), &close.reason) {
+            return Ok(reason);
+        }
+    }
+    let why = outcome?;
     conn.close(0u32.into(), b"bye");
     endpoint.wait_idle().await;
     Ok(why)
@@ -1369,4 +1379,17 @@ mod weather_clock_tests {
         a.record_world(w,t+Duration::from_secs(2));
         assert_eq!(a.world.unwrap().0.weather_segment.unwrap().sample_ms,200);
     }
+}
+
+fn kick_reason(code: u64, raw: &[u8]) -> Option<String> {
+    if code != 3 || !raw.starts_with(b"kicked: ") { return None }
+    Some(String::from_utf8_lossy(raw).chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(168).collect())
+}
+
+#[test]
+fn only_moderation_closes() {
+    assert_eq!(kick_reason(3, b"kicked: one\ntwo").as_deref(), Some("kicked: onetwo"));
+    assert_eq!(kick_reason(2, b"kicked: one"), None);
+    assert_eq!(kick_reason(3, b"other"), None);
 }

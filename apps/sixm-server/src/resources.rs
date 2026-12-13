@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy};
 use larp_net::{Bundle, Impact, PlayerInfo};
@@ -102,9 +102,9 @@ enum In {
     Joined(PlayerInfo),
     Left(PlayerInfo),
     Event { from: u32, name: String, args: Vec<Json> },
-    Command { from: u32, line: String },
+    Command { from: u32, session: u64, queued: Instant, line: String },
     /// A console line, and where its answer goes.
-    Console(String, mpsc::Sender<String>),
+    Console(String, Instant, mpsc::Sender<String>),
     /// An impact for the resources to pass or cancel, and where the verdict goes.
     Impact { from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool> },
 }
@@ -123,8 +123,9 @@ impl Scripts for ToThread {
     fn event(&self, from: u32, name: String, args: Vec<Json>) {
         let _ = self.0.send(In::Event { from, name, args });
     }
-    fn command(&self, from: u32, line: String) {
-        let _ = self.0.send(In::Command { from, line });
+    fn command(&self, _from: u32, _line: String) {} // Require a connection on player commands.
+    fn session_command(&self, from: u32, session: u64, line: String) {
+        let _ = self.0.send(In::Command { from, session, queued: Instant::now(), line });
     }
     fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
         // A send that fails drops the verdict's sender: the server lets the impact go on.
@@ -164,7 +165,7 @@ impl Resources {
     /// a resource's command). Waits for the answer (at most 2 s).
     pub fn console(&self, line: &str) -> String {
         let (tx, rx) = mpsc::channel();
-        if self.tx.send(In::Console(line.to_owned(), tx)).is_err() {
+        if self.tx.send(In::Console(line.to_owned(), Instant::now(), tx)).is_err() {
             return "the resources' thread is gone".into();
         }
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "(no answer)".into())
@@ -186,6 +187,7 @@ struct Running {
 }
 
 struct Host {
+    session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
     handle: Handle,
     dir: PathBuf,
     admins: Admins,
@@ -294,6 +296,7 @@ fn good_name(name: &str) -> bool {
 impl Host {
     fn new(handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
         Host {
+            session: Default::default(),
             handle,
             dir,
             admins,
@@ -377,13 +380,18 @@ impl Host {
                     (self.log)(format!("#{from} sent event `{name}`, which no resource listens for: dropped"));
                 }
             }
-            In::Command { from, line } => {
+            In::Command { from, session, queued, line } => {
+                if !self.handle.current_command(from, session) { return }
+                self.session.set(Some((Some(session), queued)));
                 if let Err(e) = self.command(from, &line) {
                     self.handle.notice(from, &e);
                 }
+                self.session.set(None);
             }
-            In::Console(line, reply) => {
+            In::Console(line, queued, reply) => {
+                self.session.set(Some((None, queued)));
                 let said = self.console(&line);
+                self.session.set(None);
                 let _ = reply.send(said);
             }
             In::Impact { from, impact, verdict } => {
@@ -648,6 +656,15 @@ impl Host {
             let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id))).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
         })?;
+        if vm.name() == "moderation" {
+            let (h, admins, session) = (self.handle.clone(), self.admins.clone(), self.session.clone());
+            vm.function("", "moderate", move |_, (src, action, id, reason, selected): (u32, String, u32, String, Option<String>)| {
+                let roles = admins.read().unwrap_or_else(|e| e.into_inner());
+                let Some(context) = session.get() else { return Ok("Run this command directly.".to_owned()) };
+                if (src == 0) != context.0.is_none() { return Ok("Admin access required.".to_owned()) }
+                Ok(h.moderate(src, context, &roles, &action, id, &reason, selected.as_deref()))
+            })?;
+        }
         let h = self.handle.clone();
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
             Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id))),

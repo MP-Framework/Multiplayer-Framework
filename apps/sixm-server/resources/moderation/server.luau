@@ -1,0 +1,82 @@
+--!strict
+-- No client event invokes these actions.
+local next_at: { [number]: number } = {}
+
+local function message(args: { string }): string?
+	local text = table.concat(args, " ")
+	local length = utf8.len(text)
+	if not length or length == 0 or length > 160 then
+		return nil
+	end
+	for _, cp in utf8.codes(text) do
+		if cp < 32 or (cp >= 127 and cp <= 159)
+			or (cp >= 0x2028 and cp <= 0x202E) or (cp >= 0x2066 and cp <= 0x2069) then
+			return nil
+		end
+	end
+	return text
+end
+
+local function reject(src: number, why: string)
+	print("announce #" .. src .. ": " .. why)
+	if src ~= 0 then
+		notice(src, why)
+	end
+end
+
+register_command("announce", function(src, args)
+	if not is_admin(src) then
+		return reject(src, "only an admin may announce")
+	end
+	local at = now()
+	if at < (next_at[src] or 0) then
+		return reject(src, "Please wait a moment before announcing again.")
+	end
+	local text = message(args)
+	if not text then
+		return reject(src, "usage: /announce <message, 1-160 characters>")
+	end
+	next_at[src] = at + 5
+	print("announce #" .. src .. ": broadcast")
+	net.emit(-1, "chat:add", { kind = "server", text = "An admin: " .. text })
+end, { restricted = true, help = "public notice: /announce <message>" })
+
+on("player_left", function(p)
+	next_at[p.id] = nil
+end)
+
+local ready = {}
+local function run(src, action, id, reason, ticket)
+	if not is_admin(src) then return end
+	if src ~= 0 and now() < (ready[src] or 0) then
+		return notice(src, "Please wait a moment before trying again.")
+	end
+	if src ~= 0 then ready[src] = now() + 1 end
+	local result = moderate(src, action, id, reason, ticket)
+	if src == 0 then print(result) elseif result ~= "" then notice(src, result) end
+end
+
+on("player_left", function(p) ready[p.id] = nil end)
+
+local function target(src, args, action)
+	if not is_admin(src) then return end
+	local id = tonumber(string.match(args[1] or "", "^#(%d+)$") or "")
+	local reason = if #args < 2 then "Removed by an admin" else message({table.unpack(args, 2)})
+	if not id or id < 1 or id > 4294967295 or not reason then
+		local usage = "Use " .. action .. " #id [reason up to 160 characters]."
+		if src == 0 then print(usage) else notice(src, usage) end
+		return
+	end
+	run(src, action, id, reason)
+end
+
+register_command("kick", function(src, args)
+	if src ~= 0 and args[1] == "list" then return run(src, "list", 0, "") end
+	if src ~= 0 and args[1] == "confirm" and #args == 3 then
+		local id = tonumber(string.match(args[2], "^#(%d+)$") or "")
+		if id and id >= 1 and id <= 4294967295 then
+			return run(src, "confirm", id, "Removed by an admin", args[3])
+		end
+	end
+	target(src, args, "kick")
+end, {restricted=true, help="Remove a player: /kick #id [reason]"})

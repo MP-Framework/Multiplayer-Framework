@@ -111,6 +111,9 @@ pub trait Scripts: Send + Sync {
     fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>);
     /// Player `from` sent a command line (`name args...`).
     fn command(&self, from: u32, line: String);
+    fn session_command(&self, from: u32, _session: u64, line: String) {
+        self.command(from, line);
+    }
     /// Player `from` did `impact` to someone's entity: answer on `verdict`
     /// whether it goes on to the owner (`false` cancels it). No answer within
     /// [`IMPACT_WAIT`] lets it go on.
@@ -221,6 +224,8 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 struct Peer {
+    admitted_at: Instant,
+    session: u64,
     // A replacement inherits public membership until its own welcome is sent.
     announced: bool,
     info: PlayerInfo,
@@ -847,7 +852,64 @@ pub struct Handle {
     log: Log,
 }
 
+fn close_kicked(c: &quinn::Connection, reason: &str) {
+    c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
+}
+
+fn ticket(actor: u64, target: u64) -> String {
+    format!("{actor:016x}{target:016x}")
+}
+
+fn allowed(console: bool, admin: bool, protected: bool, selected: Option<&str>, current: &str) -> bool {
+    (console || (admin && !protected)) && selected.is_none_or(|s| s == current)
+}
+
+#[test]
+fn role_and_reconnect() {
+    let old = ticket(1, 2);
+    assert!(!allowed(false, false, false, None, &old));
+    assert!(!allowed(false, true, true, None, &old));
+    assert!(allowed(true, false, true, None, &old));
+    assert!(allowed(false, true, false, Some(&old), &old));
+    for new in [ticket(1, 3), ticket(4, 2)] {
+        assert!(!allowed(false, true, false, Some(&old), &new));
+    }
+}
+
 impl Handle {
+    pub fn current_command(&self, id: u32, session: u64) -> bool {
+        hub(&self.hub).peers.get(&id).is_some_and(|p| p.session == session && p.announced && p.conn.close_reason().is_none())
+    }
+
+    /// Called with the admin read lock held. Check both peers under the admission lock.
+    pub fn moderate(&self, src: u32, context: (Option<u64>, Instant), admins: &std::collections::HashSet<String>,
+        action: &str, id: u32, reason: &str, selected: Option<&str>) -> String {
+        let h = hub(&self.hub);
+        let (session, queued) = context;
+        let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
+        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && admins.contains(&p.info.key));
+        if src != 0 && actor.is_none() { return "Admin access required.".into() }
+        let serial = session.unwrap_or_default();
+        if action == "list" {
+            if let Some(actor) = actor {
+                let rows: Vec<_> = h.peers.values().filter(live).filter(|p| !admins.contains(&p.info.key)).take(99)
+                    .map(|p| serde_json::json!({"id":p.info.id,"name":p.info.name.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(40).collect::<String>(),
+                        "ticket":ticket(serial, p.session)})).collect();
+                let _ = actor.tx.send(ServerMsg::Event { name: "moderation:list".into(), args: vec![serde_json::json!(rows)] });
+            }
+            return String::new()
+        }
+        let Some(target) = h.peers.get(&id).filter(live) else { return "That player has left.".into() };
+        if !allowed(src == 0, actor.is_some(), admins.contains(&target.info.key), selected, &ticket(serial, target.session))
+            || (action == "confirm" && selected.is_none()) || !matches!(action, "kick" | "confirm") {
+            return "An admin can only be removed from the server window. For anyone else, refresh the list and try again.".into()
+        }
+        close_kicked(&target.conn, reason);
+        drop(h);
+        (self.log)(format!("#{src} kicked #{id}"));
+        format!("Kicked #{id}.")
+    }
+
     /// Change voice policy and reset session modes on resource start/stop.
     pub fn set_voice_policy(&self, policy: Option<VoicePolicy>) {
         let mut h = hub(&self.hub);
@@ -939,7 +1001,7 @@ impl Handle {
         let conn = hub(&self.hub).peers.get(&id).map(|p| p.conn.clone());
         if let Some(c) = &conn {
             (self.log)(format!("#{id} kicked: {reason}"));
-            c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
+            close_kicked(c, reason);
         }
         conn.is_some()
     }
@@ -1541,7 +1603,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
-    if !identity::verify(&key, &nonce, &signature) {
+    if !key.bytes().all(|c| c.is_ascii_hexdigit()) || !identity::verify(&key, &nonce, &signature) {
         refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
         return Err(Error::Refused("bad signature".into()));
     }
@@ -1549,6 +1611,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
     // and, finding its place taken, goes without a `Left`.
+    let session = u64::from_le_bytes(nonce[8..16].try_into().unwrap());
     let street_session=(street==Some(true)).then(||u64::from_le_bytes(nonce[..8].try_into().unwrap()).max(1));
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let admitted = (|| -> Result<_, String> {
@@ -1578,7 +1641,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             Some(id) => *id,
             None => {
                 let id = h.next_id;
-                h.next_id += 1;
+                h.next_id = id.checked_add(1).ok_or("out of player numbers")?;
                 h.ids.insert(key.clone(), id);
                 id
             }
@@ -1600,7 +1663,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -1707,7 +1770,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         } else if let Some(s) = scripts() {
                             match m {
                                 ClientMsg::Event { name, args } => s.event(id, name, args),
-                                ClientMsg::Command { line } => s.command(id, line),
+                                ClientMsg::Command { line } => s.session_command(id, session, line),
                                 _ => {}
                             }
                         } else if matches!(m, ClientMsg::Command { .. }) {

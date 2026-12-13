@@ -49,6 +49,24 @@ not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
 survive a reconnect. Never use a local menu receipt as that check.
 
+## Kick and announce
+
+These work in the server window, and with a leading slash for admins in chat.
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `kick` | `#id [reason]` | Disconnect a player, who reads the reason. Admins can only be removed from the server window. |
+| `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
+
+For example `kick #7 Please reconnect` and `announce Restart in ten minutes`.
+Admins also have **F3 → Admin**, with a list of up to 99 players and a second
+step that asks before anyone is removed. If a player reconnects in between,
+choose them again. A kicked player may come back.
+
+The commands are the [moderation](../../apps/sixm-server/resources/moderation/server.luau)
+resource, which new servers have by default. On an older server, copy its folder
+from a fresh `init`. `stop moderation` turns it off.
+
 ## World
 
 | Server command | Arguments | Result |
