@@ -88,6 +88,7 @@ struct Settle {
     start: Instant,
     next: Instant,
     initial: Vector3,
+    waking: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -105,47 +106,111 @@ fn placement(age: Duration, safe: bool, due: bool, height: Option<f32>) -> Place
     }
 }
 
+#[test]
+fn boarding_only_wakes_the_original_car() {
+    use Placement::*;
+    for due in [false, true] {
+        assert_eq!(handoff(false, true, true, Duration::ZERO, due, Some(1.)), Stop);
+        assert_eq!(handoff(true, true, false, Duration::ZERO, due, Some(1.)), Wake);
+        assert_eq!(handoff(true, false, true, Duration::ZERO, due, Some(1.)), Stop);
+        assert_eq!(handoff(true, false, false, Duration::ZERO, due, Some(1.)), Wake);
+    }
+    assert_eq!(handoff(true, true, true, Duration::ZERO, true, Some(1.)), Try);
+}
+
+#[test]
+fn placement_never_owns_a_freeze() {
+    assert!(!can_wake(Some(true)));
+    assert!(!can_wake(None));
+    assert!(can_wake(Some(false)));
+}
+
+// This placement job never froze the car. A readback alone cannot
+// authorise releasing a freeze held by another system.
+fn can_wake(frozen: Option<bool>) -> bool { frozen == Some(false) }
+
+#[test]
+fn an_empty_car_waits_out_a_temporary_freeze_without_losing_placement() {
+    use Placement::*;
+    for frozen in [Some(true), None] {
+        assert_eq!(handoff(true, true, true, Duration::ZERO, true, can_wake(frozen).then_some(1.)), Wait);
+        assert_eq!(handoff(true, true, true, SETTLE_STEP, true, can_wake(Some(false)).then_some(1.)), Try);
+        assert_eq!(handoff(true, true, true, SETTLE_LIMIT, true, None), Wake);
+        assert_eq!(handoff(true, true, false, SETTLE_STEP, true, None), Wake);
+    }
+}
+
+fn handoff(same: bool, still: bool, empty: bool, age: Duration, due: bool, height: Option<f32>) -> Placement {
+    if !same { return Placement::Stop; }
+    // No placement writes after boarding, movement or an uncertain seat read.
+    if !empty { return Placement::Wake; }
+    placement(age, still, due, height)
+}
+
 fn first_owner(ours: bool, epoch: u32, prior_pose: bool) -> bool {
     ours && epoch == 0 && !prior_pose
 }
 
 // Keep the first pose back only while ground placement is pending.
 // Safety checks run every tick, including between native attempts.
-fn settling(m: &Mod, veh: Guid, model: u64, pending: &mut Option<Settle>, now: Instant) -> bool {
+fn settling(m: &Mod, veh: Guid, model: u64, remote: bool, pending: &mut Option<Settle>, now: Instant) -> bool {
     use larp_mod_api::{Args, natives as n};
     let Some(mut job) = pending.take() else { return false };
     let args = Args::new().guid(veh);
-    let safe = job.car == veh && world::model_of(m, veh) == Some(model)
+    let same = job.car == veh && !puppets::retired(veh) && world::model_of(m, veh) == Some(model);
+    let still = same && !job.waking
         && game::coords(m, veh).is_some_and(|p| p.distance(job.initial) < 0.05)
-        && m.call(n::GET_ENTITY_SPEED, &args).is_some_and(|v| (0.0..0.01).contains(&v.float()))
+        && m.call(n::GET_ENTITY_SPEED, &args).is_some_and(|v| (0.0..0.01).contains(&v.float()));
+    let empty = same && !job.waking && !remote
         && m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).is_some_and(|r| {
             world::capped_passengers(r.int()).is_some_and(|count|
                 (-1..count).all(|i| world::seat_occupant(m, veh, i) == Some(None)))
         });
     let age = now.duration_since(job.start);
     let due = now >= job.next;
-    let height = if safe && due && age < SETTLE_LIMIT {
+    if same && job.waking && !due && age < SETTLE_LIMIT {
+        *pending = Some(job);
+        return true;
+    }
+    let free = same && can_wake(m.call(n::_IS_ENTITY_FROZEN, &args).map(|r| r.bool()));
+    let height = if free && still && empty && due && age < SETTLE_LIMIT {
         job.next = now + SETTLE_STEP;
         m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).filter(|r| r.bool())
             .and_then(|_| m.call(n::GET_ENTITY_HEIGHT_ABOVE_GROUND, &Args::new().guid(veh).bool(false)))
             .map(|r| r.float())
     } else { None };
-    match placement(age, safe, due, height) {
+    // A frozen or unreadable body yielded no height, not an occupied
+    // cabin. Keep normal placement pending for an empty, still car until
+    // the original deadline; real boarding still hands off immediately.
+    match handoff(same, still, empty, age, due, height) {
         Placement::Stop => return false,
         Placement::Try if world::on_ground(m, veh) => {}
         Placement::Try | Placement::Wait => { *pending = Some(job); return true; }
         Placement::Wake => {}
     }
-    if m.call(n::_IS_ENTITY_FROZEN, &args).is_some_and(|r| r.bool()) {
-        m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(veh).bool(false));
+    // Hand off an occupied or uncertain cabin without changing static or
+    // halt state. The old empty-car placement path still owns its set-down.
+    if free && empty {
+        if m.call(n::IS_ENTITY_STATIC, &args).is_some_and(|r| r.bool()) {
+            m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(veh).bool(true));
+        }
+        if m.call(n::_IS_VEHICLE_BROUGHT_TO_HALT, &args).is_some_and(|r| r.bool()) {
+            m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args);
+        }
     }
-    if m.call(n::IS_ENTITY_STATIC, &args).is_some_and(|r| r.bool()) {
-        m.call(n::SET_ENTITY_DYNAMIC, &Args::new().guid(veh).bool(true));
+    let activated = free && m.call(n::ACTIVATE_PHYSICS, &args).is_some();
+    let awake = activated && [n::_IS_ENTITY_FROZEN, n::IS_ENTITY_STATIC, n::_IS_VEHICLE_BROUGHT_TO_HALT]
+        .iter().all(|&q| m.call(q, &args).is_some_and(|r| !r.bool()));
+    if !awake {
+        if age < SETTLE_LIMIT {
+            job.waking = true;
+            job.next = now + SETTLE_STEP;
+            *pending = Some(job);
+            return true;
+        }
+        m.log("car: could not confirm wake after placement");
+        crate::ui::notify(m, "Car not ready. Wait for it to settle before driving or using /tp.", 5000);
     }
-    if m.call(n::_IS_VEHICLE_BROUGHT_TO_HALT, &args).is_some_and(|r| r.bool()) {
-        m.call(n::STOP_BRINGING_VEHICLE_TO_HALT, &args);
-    }
-    m.call(n::ACTIVATE_PHYSICS, &args);
     false
 }
 
@@ -769,7 +834,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                 && let Some(initial) = game::coords(m, veh)
             {
                 let start = Instant::now();
-                l.settle = Some(Settle { car: veh, start, next: start, initial });
+                l.settle = Some(Settle { car: veh, start, next: start, initial, waking: false });
             }
             l.bound = true;
         }
@@ -830,13 +895,12 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             let every = if l.parked && world::speed(m, veh) < 0.3 { Duration::from_secs(1) } else { SEND_EVERY };
             let send_due = post_exit_sample.is_some() || l.last_sent.is_none_or(|t| t.elapsed() >= every);
             // A remote rider can be announced before their ped appears here.
-            if l.settle.is_some() && (net.owner_epoch != 0 || view.states.values().any(|(s, seen)| {
+            if net.owner_epoch != 0 { l.settle = None; }
+            let remote = l.settle.is_some() && view.states.values().any(|(s, seen)| {
                 seen.elapsed() <= Duration::from_secs(2) && s.seat_parent == *id
                     && s.flags & larp_net::flags::IN_VEHICLE != 0
-            })) {
-                l.settle = None;
-            }
-            let waiting_ground = settling(m, veh, net.model, &mut l.settle, Instant::now());
+            });
+            let waiting_ground = settling(m, veh, net.model, remote, &mut l.settle, Instant::now());
             if send_due && !waiting_ground
                 && let Some(c) = game::coords(m, veh)
             {

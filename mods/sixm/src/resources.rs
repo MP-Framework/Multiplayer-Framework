@@ -76,6 +76,8 @@ struct Shared {
     typed: String,
     capture: BTreeMap<String, Claim>,
     text: BTreeMap<String, Claim>,
+    text_order: Vec<String>,
+    text_switched: bool,
     start_epoch: u64,
     /// A page may ask for input from a callback without taking NUI focus.
     callback: Option<(String, u64)>,
@@ -101,19 +103,49 @@ impl Shared {
         !self.capture.is_empty() || !self.text.is_empty()
     }
 
+    fn feed_text(&mut self, enabled: bool, typed: &str, wheel: i32) {
+        if enabled && !self.text_switched {
+            self.typed.push_str(typed);
+            self.wheel = wheel;
+        } else {
+            self.typed.clear();
+            self.wheel = 0;
+        }
+    }
+
+    fn finish_input(&mut self) { self.text_switched = false; }
+
+    fn typing(&self, owner: &str) -> bool {
+        self.text_order.last().is_some_and(|name| name == owner)
+    }
+
+    fn read_text(&mut self, owner: &str) -> String {
+        if self.typing(owner) { std::mem::take(&mut self.typed) } else { String::new() }
+    }
+
+    // Keys belong to the box active at collection. Discard unread keys
+    // when switching, including a page reclaim under the same resource ID.
+    fn route_text(&mut self, opened: Option<&str>) {
+        if opened.is_some() || self.text_order.last().is_some_and(|n| !self.text.contains_key(n)) {
+            self.typed.clear();
+            self.wheel = 0;
+            self.text_switched = true;
+        }
+        self.text_order.retain(|n| self.text.contains_key(n) && Some(n.as_str()) != opened);
+        if let Some(name) = opened { self.text_order.push(name.to_owned()); }
+    }
+
     fn release_input(&mut self, owner: &str) {
         self.capture.remove(owner);
         self.text.remove(owner);
+        self.route_text(None);
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
-        let had_text = !self.text.is_empty();
         for claims in [&mut self.capture, &mut self.text] {
             claims.retain(|owner, claim| claim.page.is_none() || generation(owner) == claim.page);
         }
-        if had_text && self.text.is_empty() {
-            self.typed.clear();
-        }
+        self.route_text(None);
     }
 }
 
@@ -133,6 +165,7 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             let callback = s.callback.as_ref().filter(|(name, _)| name == &owner).map(|(_, g)| *g);
             let epoch = s.start_epoch;
             let claims = if key == "text" { &mut s.text } else { &mut s.capture };
+            let mut opened = on && !claims.contains_key(&owner);
             if on {
                 // Idempotent: a later handler cannot change an existing
                 // native claim into a page claim (or vice versa).
@@ -140,11 +173,13 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
                 let claim = claims.entry(owner.clone()).or_insert(Claim { page, epoch });
                 // A callback can reclaim before the next frame sweeps stale claims.
                 if page.is_some() && claim.page.is_some() && page != claim.page {
+                    opened = true;
                     *claim = Claim { page, epoch };
                 }
             } else {
                 claims.remove(&owner);
             }
+            if key == "text" { s.route_text(opened.then_some(owner.as_str())); }
             Ok(())
         })?;
     }
@@ -167,6 +202,7 @@ fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
                     claims.remove(owner);
                 }
             }
+            s.route_text(None);
         }
     })
 }
@@ -348,6 +384,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
             rt.player_blips.tick(m, enabled, s.view.as_ref());
         }
+        // Keep pre-sample callback/expiry switches through every tick handler.
+        // A switch during a tick must not suppress next frame's fresh keys.
+        rt.shared.borrow_mut().finish_input();
         // A script may have opened its panel while handling this tick's input.
         // Acquire immediately rather than exposing the opening press for a frame.
         if !rt.capturing && rt.capture_requested() {
@@ -815,21 +854,19 @@ impl Runtime {
             std::sync::atomic::Ordering::Relaxed,
         );
         if text != self.texting {
+            // The host will no longer let this mod drain after want_text(false).
+            if !text { let _ = m.typed(); }
             m.want_text(text);
             self.texting = text;
         }
         let typed: String = if text { m.typed().into_iter().collect() } else { String::new() };
         let wheel = crate::ui::take_wheel_notches();
-        self.shared.borrow_mut().wheel = if resource_typing() { wheel } else { 0 };
         if console_open {
             console::typed(m, &typed);
-            self.shared.borrow_mut().typed.clear();
         } else if menu_text {
             crate::menu::typed(&typed);
-            self.shared.borrow_mut().typed.clear();
-        } else {
-            self.shared.borrow_mut().typed.push_str(&typed);
         }
+        self.shared.borrow_mut().feed_text(resource_typing(), &typed, wheel);
     }
 
     /// Sends what the scripts asked to, and runs their command lines.
@@ -1006,10 +1043,10 @@ impl Runtime {
         vm.function("input", "typed", move |_, ()| {
             let mut s = shared.borrow_mut();
             // The text goes to a resource that asked for it, once.
-            if crate::nui::captures_game_input() || !s.text.contains_key(&owner) {
+            if crate::nui::captures_game_input() {
                 return Ok(String::new());
             }
-            Ok(std::mem::take(&mut s.typed))
+            Ok(s.read_text(&owner))
         })?;
         // While another resource takes the typing (a chat box), what is typed
         // is not this one's keys.
@@ -1017,7 +1054,8 @@ impl Runtime {
             let (shared, me) = (self.shared.clone(), name.clone());
             Rc::new(move || {
                 let s = shared.borrow();
-                !s.text.is_empty() && !s.text.contains_key(&me)
+                // Closing a box cannot give the same raw Enter to a later tick handler.
+                s.text_switched || (!s.text.is_empty() && !s.typing(&me))
             })
         };
         // The wheel, for the resource taking the typing (a chat box): up is
@@ -1026,7 +1064,7 @@ impl Runtime {
             let (shared, me) = (self.shared.clone(), name.clone());
             Rc::new(move |id: &str| {
                 let s = shared.borrow();
-                s.text.contains_key(&me)
+                s.typing(&me)
                     && match id {
                         "page_up" | "pageup" => s.wheel > 0,
                         "page_down" | "pagedown" => s.wheel < 0,
@@ -1144,6 +1182,55 @@ impl Runtime {
 #[cfg(test)]
 mod input_tests {
     use super::{Json, Limits, Rc, RefCell, Shared, Vm, from_page, input_claims, run_started};
+
+    #[test]
+    fn newest_editor_owns_enter_even_when_read_last() {
+        let (a, shared) = editor();
+        let b = Vm::new("second", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&b, &shared).unwrap();
+        a.load("open", "input.text(true)").unwrap();
+        shared.borrow_mut().typed.push('\r');
+        b.load("open", "input.text(true)").unwrap();
+        a.load("repeat", "input.text(true)").unwrap();
+        {
+            let mut s = shared.borrow_mut();
+            assert!(s.typed.is_empty());
+            s.typed.push('\r');
+            assert_eq!(s.read_text("editor"), "");
+            assert_eq!(s.read_text("second"), "\r");
+            assert_eq!(s.read_text("second"), "");
+            s.typed.push('\r');
+        }
+        b.load("close", "input.text(false)").unwrap();
+        let mut s = shared.borrow_mut();
+        assert_eq!(s.read_text("editor"), "");
+        s.typed.push('x');
+        assert_eq!(s.read_text("editor"), "x");
+    }
+
+    #[test]
+    fn host_sample_cannot_cross_expiry_or_callback_switch() {
+        let (a, shared) = editor();
+        a.load("open", "input.text(true)").unwrap();
+        shared.borrow_mut().finish_input();
+        let b = Vm::new("second", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&b, &shared).unwrap();
+        from_page(&shared, b.name(), Some(1), || b.load("open", "input.text(true)").unwrap());
+        let mut s = shared.borrow_mut();
+        s.feed_text(true, "\r", 1);
+        assert!(s.text_switched && s.read_text("second").is_empty() && s.wheel == 0);
+        s.finish_input();
+        s.feed_text(true, "x", 1);
+        assert_eq!(s.read_text("second"), "x");
+        s.expire_pages(|_| None);
+        s.feed_text(true, "\r", -1);
+        assert!(s.text_switched && s.read_text("editor").is_empty() && s.wheel == 0);
+        s.finish_input();
+        s.feed_text(true, "y", 0);
+        assert_eq!(s.read_text("editor"), "y");
+        s.feed_text(false, "\r", 0);
+        assert!(s.read_text("editor").is_empty());
+    }
 
     fn editor() -> (Vm, Rc<RefCell<Shared>>) {
         let vm = Vm::new("editor", Limits::CLIENT, |_| {}).unwrap();
