@@ -64,6 +64,8 @@ impl BuildPolicy {
 }
 
 mod bans;
+mod host_rules;
+pub use host_rules::HostRules;
 
 /// How a server runs.
 #[derive(Clone, Debug)]
@@ -390,6 +392,7 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    rules: HostRules,
     bans: bans::Bans,
     whitelist: bans::Whitelist,
     object_window: ObjectWindow,
@@ -1099,6 +1102,11 @@ type Roles = Arc<std::sync::RwLock<std::collections::HashSet<String>>>;
 
 pub async fn start_with_admins(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
     log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_rules(options, file, admins, HostRules::default(), log).await
+}
+
+pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
+    rules: HostRules, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
     let whitelist = file.as_ref().map(|p| bans::Whitelist::open(p)).unwrap_or_default();
     if let Some(warning) = whitelist.warning() { log(warning.into()); }
     let bans = file.map(bans::Bans::open).unwrap_or_default();
@@ -1112,7 +1120,7 @@ pub async fn start_with_admins(options: ServerOptions, file: Option<std::path::P
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
-        bans, whitelist,
+        rules, bans, whitelist,
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
@@ -1691,6 +1699,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let admitted = (|| -> Result<_, String> {
         let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
+        // After proof, before invitation refusal history or a name claim.
+        if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let Hub { bans, whitelist, .. } = &mut *h;
         whitelist.admit(bans, &key, &name, admins.contains(&key))?;
         drop(admins);
@@ -1752,9 +1762,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone(), variants: variants.clone() });
             }
         }
-        Ok((id, name, count, has_chat, welcome, stale))
+        let greeting = if has_chat { h.rules.greeting(&name) } else { None };
+        Ok((id, name, count, has_chat, welcome, stale, greeting))
     })();
-    let (id, name, count, has_chat, welcome, stale) = match admitted {
+    let (id, name, count, has_chat, welcome, stale, greeting) = match admitted {
         Ok(join) => join,
         Err(reason) => {
             refuse_with(&conn, &mut send, reason.clone()).await;
@@ -1792,7 +1803,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // Notice always reaches F9. On a first visit, let the stock chat
         // bundle reach this connection first, so it hears server_notice too.
         // Cached chat never asks; keep other messages flowing while we wait.
-        if let Some(text) = warning {
+        if warning.is_some() || greeting.is_some() {
             if has_chat {
                 let until = tokio::time::Instant::now() + Duration::from_secs(2);
                 while let Ok(Some(msg)) = tokio::time::timeout_at(until, rx.recv()).await {
@@ -1804,7 +1815,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                 }
             }
-            if write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+            if let Some(text) = warning
+                && write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+                return;
+            }
+            // Only this connection; unlike Notice, chat payloads don't enter the client log.
+            if let Some(msg) = greeting && write_update(&mut send, &msg).await.is_err() {
                 return;
             }
         }

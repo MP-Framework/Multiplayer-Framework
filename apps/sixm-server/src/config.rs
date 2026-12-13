@@ -94,6 +94,8 @@ pub struct Config {
     weather: Option<String>,
     ambient: Option<bool>,
     first_join: Option<bool>,
+    welcome: Option<String>,
+    name_filter: Option<bool>,
     resources: Option<String>,
     key: Option<String>,
     #[serde(default)]
@@ -112,6 +114,21 @@ struct ListConfig {
     public: Option<String>,
     /// Listed twice: free roam and story mode.
     story: Option<bool>,
+}
+
+impl Config {
+    pub fn rules(&self, path: &Path) -> Result<larp_net::server::HostRules, String> {
+        use std::io::Read;
+        let mut words = String::new();
+        let enabled = self.name_filter.unwrap_or(false);
+        if enabled {
+            let file = std::fs::File::open(path.with_file_name("names.txt"))
+                .map_err(|_| "Cannot open names.txt beside the settings file.")?;
+            file.take(65537).read_to_string(&mut words).map_err(|_| "Cannot read names.txt as UTF-8.")?;
+            if words.len() > 65536 { return Err("names.txt exceeds 64 KiB.".into()); }
+        }
+        larp_net::server::HostRules::new(self.welcome.as_deref().unwrap_or(""), &words, enabled)
+    }
 }
 
 /// Reads `path`. A missing file is no settings, unless it was asked for
