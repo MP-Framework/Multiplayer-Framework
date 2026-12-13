@@ -13,6 +13,24 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn disabled_staff_leaves_the_legacy_script_command_alone() {
+    let vm = Vm::new("fixture", Limits::SERVER, |_| {}).unwrap();
+    vm.load("fixture.luau", r#"register_command("staff", function(src, args) called = src end)"#).unwrap();
+    let claimed = || vm.command_info("staff").is_some();
+    let on = ["on".to_string()];
+    assert!(claimed());
+    for src in [0, 7] {
+        assert!(!built_in_staff(false, src, &[], claimed));
+        assert!(!built_in_staff(false, src, &on, claimed));
+        vm.command("staff", src, &on, "staff on").unwrap().unwrap();
+        assert_eq!(vm.eval("return called").unwrap(), json!(src));
+    }
+    assert!(built_in_staff(false, 0, &on, || false));
+    assert!(!built_in_staff(false, 7, &on, || false));
+    assert!(built_in_staff(true, 7, &[], claimed));
+}
+
 fn shipped() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
 }

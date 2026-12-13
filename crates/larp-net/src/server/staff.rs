@@ -92,6 +92,10 @@ pub(super) fn chat_command(name: &str) -> bool {
 }
 
 impl Handle {
+    pub fn staff_enabled(&self) -> bool {
+        hub(&self.hub).staff.enabled
+    }
+
     pub fn chat_muted(&self, id: u32) -> bool {
         let h = hub(&self.hub);
         h.peers.get(&id).is_none_or(|p| h.staff.muted(&p.claimed_key))

@@ -150,6 +150,12 @@ pub fn admin_key(admins: &Admins, key: &str) -> bool {
     !key.starts_with("guest:") && admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
 }
 
+// A disabled experiment must not claim a resource's command, even
+// when that command happens to take the same console argument.
+fn built_in_staff(enabled: bool, source: u32, args: &[String], claimed: impl FnOnce() -> bool) -> bool {
+    enabled || (source == 0 && matches!(args, [word] if word == "on") && !claimed())
+}
+
 /// The resources' thread, for the console.
 pub struct Resources {
     tx: mpsc::Sender<In>,
@@ -502,7 +508,9 @@ impl Host {
         let Some(name) = words.next() else { return Ok(()) };
         let args: Vec<String> = words.map(str::to_owned).collect();
         let name = name.to_lowercase();
-        if name == "staff" {
+        if name == "staff" && built_in_staff(self.handle.staff_enabled(), source, &args, || {
+            self.running.values().any(|r| r.vm.command_info(&name).is_some())
+        }) {
             let Some(context) = self.session.get() else { return Err("Direct commands only.".into()) };
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             return Err(self.handle.staff_command(source, context, &self.admins, &words));

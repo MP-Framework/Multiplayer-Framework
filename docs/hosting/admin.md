@@ -25,7 +25,9 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 
 ## Delegating a shift
 
-Experimental, commands off each start. The server window can use
+Experimental, commands off each start. While off, an existing resource
+command named staff takes precedence, even for staff on. Resolve that
+name conflict before opting in. The server window can use
 `staff on` then `staff helper #7` (mute for up to 10 minutes),
 `staff moderator #7` (mute or ban up to 60 minutes), or `staff revoke #7`.
 A grant is for one verified connection, not an admin key. Reconnecting
