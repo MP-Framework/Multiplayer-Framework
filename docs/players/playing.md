@@ -27,8 +27,9 @@ A host can choose a different chat, for example, or no spawn menu at all.
 
 Free roam keeps a save of its own, so playing online doesn't change your
 story. Story Mode shows your own saves as always. The console command
-`save` says which save free roam uses now, and `save new` starts free roam
-afresh the next time it loads.
+`save` says which save free roam uses now. `save new` starts free roam
+afresh the next time it loads, and `save own` starts it from a copy of
+your story.
 
 ## Talk nearby
 
