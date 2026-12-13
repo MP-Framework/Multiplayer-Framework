@@ -73,7 +73,7 @@ unsafe extern "system" {
 }
 
 /// `jmp [rip]` to `to`.
-fn jump(to: usize) -> [u8; 14] {
+pub(crate) fn jump(to: usize) -> [u8; 14] {
     let mut j = [0xFF, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     j[6..].copy_from_slice(&(to as u64).to_le_bytes());
     j
