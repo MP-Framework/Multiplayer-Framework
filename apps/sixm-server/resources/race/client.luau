@@ -32,6 +32,8 @@ local starts = {}          -- saved races' start lines: {name, x, y, z}
 local lobby = nil          -- the name of the race open to join, if any
 local near = nil           -- the start this player is standing at
 local asked = -10          -- when E was last sent
+local defining = nil       -- an admin's race being defined: {name, checkpoints, started}
+local pointed = -10        -- when D-pad left last asked for a point
 
 local function mine()
     local m = me()
@@ -165,6 +167,25 @@ local function clear()
     ui.hide("hud")
 end
 
+-- Defining a race (admins): what it has so far, and D-pad left adds a
+-- point where the car is, as /race cp does.
+local function define()
+    local d = defining
+    local rows = {{band = "title", spans = {{0, "Defining", "heading"}, {14, d.name, "value"}}}}
+    if d.started then
+        table.insert(rows, {spans = {{0, "Checkpoints", "dim"}, {14, tostring(d.checkpoints), "value"}}})
+        table.insert(rows, {spans = {{0, "D-pad left: add a checkpoint", "accent"}}})
+    else
+        table.insert(rows, {spans = {{0, "D-pad left: set the start line", "accent"}}})
+    end
+    table.insert(rows, {spans = {{0, "/race save when done", "dim"}}})
+    ui.show("hud", 30, rows)
+    if now() - pointed > 0.5 and type(input.pad_pressed) == "function" and input.pad_pressed("left") then
+        pointed = now()
+        net.emit("race:cp")
+    end
+end
+
 -- At a race's start, out of a race: the prompt to open or join it.
 local function prompt()
     local pos = mine()
@@ -215,6 +236,16 @@ net.on("race:starts", function(list, open)
     end
     lobby = if type(open) == "string" then open else nil
     draw_marks()
+end)
+
+net.on("race:draft", function(name, checkpoints, started)
+    if type(name) == "string" then
+        defining = {name = name, checkpoints = if type(checkpoints) == "number" then checkpoints else 0,
+            started = started == true}
+    elseif defining then
+        defining = nil
+        if not current then ui.hide("hud") end
+    end
 end)
 
 net.on("race:track", function(serial, list, radius, grid, name, settings)
@@ -303,7 +334,10 @@ end)
 
 on("tick", function()
     local r = current
-    if not r then return prompt() end
+    if not r then
+        if defining then return define() end
+        return prompt()
+    end
     local t = now()
     if r.state == "countdown" and r.goAt then
         local left = math.ceil(r.goAt - t)

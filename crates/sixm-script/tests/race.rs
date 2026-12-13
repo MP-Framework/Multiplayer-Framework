@@ -246,6 +246,40 @@ fn one_race_at_a_time_and_a_racer_who_drops_comes_back_home() {
     assert_eq!(ended, json!([1, "You left the race's part of the world."]));
 }
 
+#[test]
+fn an_admin_adds_points_where_they_are_with_a_button() {
+    let vm = server();
+    let draft = "local s = sent_named('race:draft') local l = s[#s] return {l[1], l[3], l[4], l[5]}";
+    run(&vm, 1, "new docks");
+    assert_eq!(vm.eval(draft).unwrap(), json!([1, "docks", 0, false]));
+    // D-pad left: a point where the server has them, the start line first.
+    vm.load("p", "at(1, 0, 500)").unwrap();
+    assert!(vm.fire_net("race:cp", Some(1), &[]).is_empty());
+    assert!(last_said(&vm, 1).starts_with("Start line set."));
+    assert_eq!(vm.eval(draft).unwrap(), json!([1, "docks", 0, true]));
+    // Too close is refused as with /race cp; further on, a checkpoint.
+    assert!(vm.fire_net("race:cp", Some(1), &[]).is_empty());
+    assert!(last_said(&vm, 1).contains("Too close"));
+    vm.load("p", "at(1, 0, 600)").unwrap();
+    assert!(vm.fire_net("race:cp", Some(1), &[]).is_empty());
+    assert_eq!(last_said(&vm, 1), "Checkpoint 1 added.");
+    assert_eq!(vm.eval(draft).unwrap(), json!([1, "docks", 1, true]));
+    // Not someone else's, nor anyone's not defining a race.
+    vm.load("p", "at(2, 0, 900)").unwrap();
+    assert!(vm.fire_net("race:cp", Some(2), &[]).is_empty());
+    // Saved: done defining, and the button adds nothing more.
+    run(&vm, 1, "save");
+    assert_eq!(vm.eval("local s = sent_named('race:draft') return {#s[#s], s[#s][1]}").unwrap(), json!([2, 1]));
+    vm.load("p", "at(1, 0, 800)").unwrap();
+    assert!(vm.fire_net("race:cp", Some(1), &[]).is_empty());
+    assert_eq!(
+        vm.eval("return saved.races.docks.points").unwrap(),
+        json!([[0, 500, 0], [0, 600, 0]])
+    );
+    run(&vm, 1, "cp");
+    assert!(last_said(&vm, 1).starts_with("Start with /race new"));
+}
+
 const CLIENT_FIXTURE: &str = r#"
     clock, notes, marks, emitted, hud = 0, {}, {}, {}, nil
     pos = {x=0, y=0, z=0}
@@ -257,7 +291,9 @@ const CLIENT_FIXTURE: &str = r#"
     function net.emit(...) table.insert(emitted, {...}) end
     teleports, pressed, world = {}, false, nil
     teleport = {to=function(x, y, z) table.insert(teleports, {x, y, z}) end}
-    input = {pressed=function(k) return k == "e" and pressed end, overlay_busy=function() return false end}
+    pad = nil
+    input = {pressed=function(k) return k == "e" and pressed end, overlay_busy=function() return false end,
+        pad_pressed=function(b) return b == pad end}
 "#;
 
 fn client(with_engine: bool) -> Vm {
@@ -422,6 +458,28 @@ fn the_client_shows_race_starts_and_opens_one_at_its_start() {
     // In a race, the starts leave the map.
     tell(&vm, "race:track", &[json!(4), json!([[0, 50, 0], [0, 150, 0]]), json!(12), json!([0, 44, 0]), json!("airport"), json!(false)]);
     assert_eq!(vm.eval("local k = {} for i, m in marks[#marks] do k[i] = m.kind end return k").unwrap(), json!(["grid", "finish"]));
+}
+
+#[test]
+fn defining_a_race_shows_it_and_d_pad_left_adds_a_point() {
+    let vm = client(true);
+    tell(&vm, "race:draft", &[json!("docks"), json!(0), json!(false)]);
+    frame(&vm, 1.0);
+    assert_eq!(vm.eval("return hud[2].spans[1][2]").unwrap(), json!("D-pad left: set the start line"));
+    // A press asks once, however long it is seen.
+    vm.load("p", "pad = 'left'").unwrap();
+    frame(&vm, 2.0);
+    frame(&vm, 2.1);
+    assert_eq!(vm.eval("return emitted").unwrap(), json!([["race:cp"]]));
+    vm.load("p", "pad = nil").unwrap();
+    tell(&vm, "race:draft", &[json!("docks"), json!(3), json!(true)]);
+    frame(&vm, 3.0);
+    assert_eq!(vm.eval("return {hud[2].spans[2][2], hud[3].spans[1][2]}").unwrap(), json!(["3", "D-pad left: add a checkpoint"]));
+    // Done: the panel goes.
+    tell(&vm, "race:draft", &[json!(null)]);
+    assert_eq!(vm.eval("return hud == nil").unwrap(), json!(true));
+    frame(&vm, 4.0);
+    assert_eq!(vm.eval("return #emitted").unwrap(), json!(1));
 }
 
 #[test]

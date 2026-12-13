@@ -49,7 +49,10 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    adds the admin's position as the next point (20 m apart at least, 64 points at most; point 1 is the
    start line, the last the finish), `/race car`, `/race time` and `/race weather` set the rest, and
    `/race save` stores it. Up to 16 races; every change of the list goes to every player (`race:starts`:
-   each start line, and the race now taking racers), as does the list on joining.
+   each start line, and the race now taking racers), as does the list on joining. While a definition is
+   open, the admin's game is told its name and count (`race:draft`, nil once saved) and shows them; D-pad
+   left there sends `race:cp`, which the server takes as `/race cp` at the admin's position on the
+   server, from admins with an open definition only.
 2. **Opening.** At a start line a client shows "Press E to start it" (within 8 m). E sends `race:open`;
    the server checks the sender is within 70 m of that start by its own position (10 m and the usual
    60 m of slack), that no other race is on, and opens it. It tells everyone in chat, and again 15 s
@@ -155,6 +158,7 @@ the spawn message every build already reads.
 | Server | Client | Result |
 |---|---|---|
 | Without the resource | Any | No races. Nothing else changes. |
+| With it | Older than D-pad points | `/race cp` only: the client ignores `race:draft` and sends no `race:cp`. |
 | With it | With `race.hold` | Full races: one beam on the ground, every checkpoint on the map, seated on the grid and kept in the car, held until GO, ghosts at the start, no traffic. |
 | With it | With `race.seat` | Full races as above, but the car can jump the start, the racer can get out, the engine is theirs to start, the ghosts are never let go, beams float and the game's own vehicles stay. |
 | With it | With `race.world` and start marks | Races with the next two checkpoints as beams, cars made on the one grid spot without ghosts, and the racer gets in themselves. |

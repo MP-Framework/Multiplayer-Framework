@@ -410,10 +410,6 @@ on("resource_stopping", function()
     if race then finish_race("Races were turned off on this server.") end
 end)
 
--- A client whose script (re)started after the list went out asks for it.
-net.on("race:ask", function(src)
-    send_starts(src)
-end)
 
 -- Pressed at a race's start: open it, or join it if it is the one open.
 net.on("race:open", function(src, name)
@@ -479,6 +475,14 @@ local function draft(src)
     return d
 end
 
+-- The admin's game is told what they are defining (or nil), so it can show
+-- it and add a checkpoint at a button (D-pad left) as well as at /race cp.
+local function drafting(src)
+    local d = drafts[src]
+    if d then net.emit(src, "race:draft", d.name, math.max(0, #d.points - 1), #d.points > 0)
+    else net.emit(src, "race:draft", nil) end
+end
+
 local function describe(d)
     return string.format("%s: %d checkpoints, car %s, %02d:%02d, %s", d.name, math.max(0, #d.points - 1),
         d.carName or d.car, d.hour, d.minute, d.weather)
@@ -501,8 +505,9 @@ function commands.new(src, args)
     if not name then return end
     if saved_races()[name] then return tell(src, "There is a race by that name. /race edit " .. name .. " changes it.") end
     drafts[src] = {name = name, points = {}, car = DEFAULT_CAR, carName = "tulip", hour = 12, minute = 0, weather = "clear"}
-    tell(src, string.format("Defining the %s race. /race cp at the start line, then at each checkpoint in order; "
-        .. "/race car, /race time and /race weather set the rest; /race save when done.", name))
+    tell(src, string.format("Defining the %s race. /race cp (or D-pad left) at the start line, then at each "
+        .. "checkpoint in order; /race car, /race time and /race weather set the rest; /race save when done.", name))
+    drafting(src)
 end
 
 function commands.edit(src, args)
@@ -515,6 +520,7 @@ function commands.edit(src, args)
     for i, p in def.points do points[i] = {x = p.x, y = p.y, z = p.z} end
     drafts[src] = {name = name, points = points, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather}
     tell(src, "Editing " .. describe(drafts[src]) .. ". /race save when done.")
+    drafting(src)
 end
 
 local function add_point(src, d, pos)
@@ -524,9 +530,29 @@ local function add_point(src, d, pos)
         return tell(src, string.format("Too close to the last point: keep %d m apart.", GAP))
     end
     table.insert(d.points, {x = pos.x, y = pos.y, z = pos.z})
-    tell(src, if #d.points == 1 then "Start line set. Drive on and add checkpoints with /race cp."
+    tell(src, if #d.points == 1 then "Start line set. Drive on and add checkpoints with /race cp or D-pad left."
         else string.format("Checkpoint %d added.", #d.points - 1))
+    drafting(src)
 end
+
+-- The point where the admin is now, by the server's own copy of where.
+local function add_here(src, d)
+    local p = player(src)
+    if not present(p) then return tell(src, "Your position isn't known yet. Try again in a moment.") end
+    add_point(src, d, p.pos)
+end
+
+-- A client whose script (re)started after the list went out asks for it.
+net.on("race:ask", function(src)
+    send_starts(src)
+    if drafts[src] then drafting(src) end
+end)
+
+-- D-pad left while defining a race: a point where the admin is, as /race cp.
+net.on("race:cp", function(src)
+    local d = drafts[src]
+    if d and is_admin(src) then add_here(src, d) end
+end)
 
 function commands.cp(src, args)
     local d = draft(src)
@@ -536,9 +562,7 @@ function commands.cp(src, args)
         if not (valid(x) and valid(y) and valid(z)) then return tell(src, "Use /race cp, or /race cp <x> <y> <z>.") end
         return add_point(src, d, {x = x, y = y, z = z})
     end
-    local p = player(src)
-    if not present(p) then return tell(src, "Your position isn't known yet. Try again in a moment.") end
-    add_point(src, d, p.pos)
+    add_here(src, d)
 end
 
 function commands.undo(src)
@@ -547,6 +571,7 @@ function commands.undo(src)
     if #d.points == 0 then return tell(src, "The track has no points.") end
     table.remove(d.points)
     tell(src, string.format("Removed. The track has %d points.", #d.points))
+    drafting(src)
 end
 
 function commands.car(src, args)
@@ -592,7 +617,10 @@ function commands.save(src)
     end
     all[d.name] = stored(d)
     store.set("races", all)
+    -- Saved, the definition is done: /race edit takes it up again.
+    drafts[src] = nil
     tell(src, "Saved " .. describe(d) .. ". Its start is on everyone's map.")
+    drafting(src)
     send_starts(-1)
 end
 
