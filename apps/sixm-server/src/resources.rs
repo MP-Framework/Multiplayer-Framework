@@ -54,6 +54,7 @@ use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
 mod registry;
+mod projection;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +203,7 @@ struct Host {
     admins: Admins,
     log: Arc<dyn Fn(String) + Send>,
     world: registry::World,
+    projection: projection::Projection,
     running: BTreeMap<String, Running>,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
     /// Every resource's commands, kept for `commands()` (name, help,
@@ -312,6 +314,7 @@ impl Host {
             admins,
             log: Arc::from(log),
             world: registry::World::default(),
+            projection: Default::default(),
             running: BTreeMap::new(),
             later: Default::default(),
             commands: Default::default(),
@@ -364,6 +367,7 @@ impl Host {
                 }
             }
             self.do_later();
+            self.projection.tick(&self.handle,&self.world);
         }
     }
 

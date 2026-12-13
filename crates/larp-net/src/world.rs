@@ -95,3 +95,48 @@ mod tests {
         assert!(!p.valid(MAP));
     }
 }
+
+/// Connection-local mirror. Each message is a full replacement, so a later
+/// valid sequence heals a gap without intent traffic or retained deltas.
+#[derive(Clone, Default, Debug)]
+pub struct Mirror {
+    head: Option<(u64, u64, u64)>,
+    page: Option<std::sync::Arc<Page>>,
+}
+impl Mirror {
+    pub fn page(&self) -> Option<&Page> {
+        self.page.as_deref()
+    }
+    pub(crate) fn accept(&mut self, bits: u32, next: Page) {
+        if self.head.is_some_and(|(epoch, view, seq)| {
+            epoch != next.epoch || next.view < view || next.seq <= seq
+        }) {
+            return;
+        }
+        if !next.valid(bits) {
+            self.page = None;
+            return;
+        }
+        self.head = Some((next.epoch, next.view, next.seq));
+        self.page = Some(std::sync::Arc::new(next));
+    }
+}
+#[test]
+fn old_view_and_replay_cannot_replace_newer() {
+    let mut m = Mirror::default();
+    let page = |view, seq| Page {
+        epoch: 1,
+        view,
+        seq,
+        records: vec![],
+    };
+    m.accept(MAP, page(1, 1));
+    m.accept(MAP, page(2, 3));
+    m.accept(MAP, page(1, 4));
+    m.accept(MAP, page(2, 2));
+    assert_eq!(m.page().unwrap().seq, 3);
+    m.accept(MAP, page(2, 4));
+    assert_eq!(m.page().unwrap().seq, 4);
+    m = Mirror::default();
+    assert!(m.page().is_none());
+}

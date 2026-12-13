@@ -232,6 +232,8 @@ pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 struct Peer {
     mod_bits:u32,
     mod_view:u64,
+    on_foot: bool,
+    map_seq:u64,
     admitted_at: Instant,
     session: u64,
     // A replacement inherits public membership until its own welcome is sent.
@@ -905,7 +907,38 @@ fn role_and_reconnect() {
     }
 }
 
+#[derive(Clone,Copy,Debug)]
+pub struct MapViewer {
+    pub id:u32, pub session:u64, pub view:u64, pub zone:u32, pub bits:u32,
+    pub pos:Option<[f32;3]>, pub driving:bool, pub walking:bool,
+}
+impl MapViewer {
+    fn of(p:&Peer)->Self{
+        let fresh=p.raw_pose.is_some_and(|(_,at)|at.elapsed()<=std::time::Duration::from_secs(2));
+        Self{id:p.info.id,session:p.session,view:p.mod_view,zone:p.zone,bits:p.mod_bits,
+             pos:p.pos.filter(|pos|fresh && pos.iter().all(|v|v.abs()<=100000.)),
+             driving:fresh && p.driver_at.is_some(),walking:fresh && p.on_foot}
+    }
+}
 impl Handle {
+    pub fn map_viewers(&self)->Vec<MapViewer>{
+        hub(&self.hub).peers.values().filter(|p|p.announced && p.conn.close_reason().is_none()).map(MapViewer::of).collect()
+    }
+    pub fn map_viewer(&self,id:u32)->Option<MapViewer>{
+        hub(&self.hub).peers.get(&id).filter(|p|p.announced && p.conn.close_reason().is_none()).map(MapViewer::of)
+    }
+    pub fn map_send(&self,to:MapViewer, records:Vec<crate::world::Place>)->bool{
+        let mut h=hub(&self.hub);
+        let Some(p)=h.peers.get_mut(&to.id) else{return false};
+        if !p.announced || (p.session,p.mod_view,p.zone)!=(to.session,to.view,to.zone){return false}
+        let Some(seq)=p.map_seq.checked_add(1) else{return false};
+        let page=crate::world::Page{epoch:1,view:p.mod_view,seq,records};
+        if !page.valid(p.mod_bits){return false}
+        if p.tx.send(ServerMsg::ModPage{page}).is_err(){return false}
+        p.map_seq=seq;
+        true
+    }
+
     pub fn current_command(&self, id: u32, session: u64) -> bool {
         hub(&self.hub).peers.get(&id).is_some_and(|p| p.session == session && p.announced && p.conn.close_reason().is_none())
     }
@@ -1767,7 +1800,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { mod_bits:crate::world::accepted(mod_v1).unwrap_or(0), mod_view:1, admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { mod_bits:crate::world::accepted(mod_v1).unwrap_or(0), mod_view:1, on_foot:false, map_seq:0, admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -2174,6 +2207,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             }
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
+                            peer.on_foot=state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0 && admitted.is_none();
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;

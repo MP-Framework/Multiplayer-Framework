@@ -122,6 +122,7 @@ pub struct View {
     /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
     pub vehicle_looks: bool,
     pub mod_bits:u32,
+    pub map_snapshot:crate::world::Mirror,
     pub id: Option<u32>,
     /// Everyone else, by id.
     pub players: BTreeMap<u32, PlayerInfo>,
@@ -490,6 +491,7 @@ impl Client {
             let mut v = lock(&v);
             v.status = format!("not connected: {why}");
             v.id = None;
+            v.map_snapshot=Default::default();
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
@@ -902,7 +904,11 @@ async fn run(
                 }
             },
             msg = incoming.recv() => match msg.unwrap_or(Ok(None))? {
-                Some(ServerMsg::ModPage { .. }) => {} // disabled until projection installed
+                Some(ServerMsg::ModPage { page }) => {
+                    let mut v=lock(&view);
+                    let bits=v.mod_bits;
+                    if bits!=0 { v.map_snapshot.accept(bits,page); }
+                }
                 Some(ServerMsg::Joined { player }) => {
                     {
                         // A player who came back over a connection not yet
