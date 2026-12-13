@@ -375,6 +375,7 @@ impl Farewell {
 }
 
 pub struct Client {
+    pub downloads: Option<Arc<crate::streams::Downloads>>,
     farewell: Arc<Farewell>,
     runtime: Option<tokio::runtime::Runtime>,
     cmd: mpsc::UnboundedSender<Cmd>,
@@ -415,13 +416,19 @@ impl Client {
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual(), None)
+    }
+
+    pub fn connect_streaming(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,
+        build:Option<u32>,cache:std::path::PathBuf)->Result<Client,Error> {
+        Self::connect_by(addr,name,identity,fingerprint,(Some(true),true,build),Ways::usual(),
+            Some(crate::streams::Downloads::new(cache)))
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways, None)
     }
 
     #[cfg(test)]
@@ -431,10 +438,10 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual(), None)
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways) -> Result<Client, Error> {
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways, downloads: Option<Arc<crate::streams::Downloads>>) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -451,11 +458,13 @@ impl Client {
         let (v, name) = (view.clone(), name.to_owned());
         let farewell = Arc::new(Farewell::default());
         let bye = farewell.clone();
+        let files = downloads.clone();
         runtime.spawn(async move {
-            let why = match run((to, code, ways), name, identity, pin, hello, rx, etx.clone(), v.clone(), bye.clone()).await {
+            let why = match run((to, code, ways), name, identity, pin, hello, rx, etx.clone(), v.clone(), bye.clone(), files.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
+            if let Some(d)=files { d.cancel(); }
             bye.over.store(true, std::sync::atomic::Ordering::Release);
             let mut v = lock(&v);
             v.status = format!("not connected: {why}");
@@ -463,7 +472,7 @@ impl Client {
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
-        Ok(Client { farewell, runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
+        Ok(Client { downloads, farewell, runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
     }
 
     /// For saying goodbye when the game ends ([`Farewell::say`]).
@@ -637,6 +646,7 @@ impl Client {
     }
 
     fn shut(&mut self) {
+        if let Some(d)=&self.downloads { d.cancel(); }
         let _ = self.cmd.send(Cmd::Close);
         if let Some(rt) = self.runtime.take() {
             std::thread::sleep(Duration::from_millis(100));
@@ -717,6 +727,7 @@ async fn run(
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
     farewell: Arc<Farewell>,
+    downloads: Option<Arc<crate::streams::Downloads>>,
 ) -> Result<String, Error> {
     let bind: SocketAddr = if to.is_some_and(|t| t.is_ipv6()) { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
     let socket = std::net::UdpSocket::bind(bind).and_then(|s| Shared::new(s, ways.test)).map_err(|e| Error::Io(e.to_string()))?;
@@ -759,9 +770,9 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), streams: None }).await?;
-    let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Challenge { nonce, .. }) => nonce,
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), streams: downloads.as_ref().map(|_|true) }).await?;
+    let (nonce,catalogue) = match read_msg::<ServerMsg>(&mut recv).await? {
+        Some(ServerMsg::Challenge { nonce, catalogue }) => (nonce,catalogue),
         Some(ServerMsg::Refused { reason }) => {
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
@@ -770,6 +781,10 @@ async fn run(
     };
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
     write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
+    let _files = match (downloads,catalogue) {
+        (Some(d),Some(json))=>d.negotiate(&conn,&mut send,json).await?,
+        _=>None,
+    };
     let (id, players) = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
             let mut v = lock(&view);

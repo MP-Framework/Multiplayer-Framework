@@ -4,6 +4,8 @@ use std::{collections::{BTreeMap, BTreeSet}, fs, io::{self, Read}, path::{Path, 
 use ring::digest::{Context, SHA256};
 use tokio::time::timeout;
 use crate::{Error, tls};
+mod cache;
+pub use cache::Downloads;
 
 const COUNT: usize = 1024;
 const MAX: u64 = 2_000_000_000;
