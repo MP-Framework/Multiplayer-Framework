@@ -188,14 +188,15 @@ admin) calls it off.
 
 1. `/race new airport` starts a race called airport (up to 24 letters, digits, - or _).
 2. `/race cp` where you stand sets the start line. Drive the route and `/race cp` at each checkpoint
-   (at least 20 m apart, up to 63). On a controller, D-pad left does the same as `/race cp`, so you can
-   mark the route without stopping; a panel on the right shows the race and its checkpoints so far.
+   (at least 20 m apart, up to 63). E does the same as `/race cp` (so does D-pad left on an Xbox pad;
+   SixM cannot read a PlayStation pad yet), so you can mark the route without stopping; a panel on the
+   right shows the race and its checkpoints so far.
    `/race undo` takes the last one back; `/race cp x y z` places one by coordinates.
 3. `/race car tulip` (or a model hash), `/race time 21:30` and `/race weather rain` set the car, time
    and weather. The defaults are the tulip, 12:00 and clear. Weathers: sunny, clear, clouds, overcast,
    fog, drizzle, rain, thunder, hurricane.
 4. `/race save` keeps it, and its start appears on everyone's map. Up to 16 races. Saving ends the
-   definition: D-pad left goes back to the game until the next `/race new` or `/race edit`.
+   definition: E goes back to the game until the next `/race new` or `/race edit`.
 
 `/race edit airport` changes a saved race (then `/race save` again) and `/race delete airport` removes it.
 Tracks saved by the first version of races are races too, with the defaults.

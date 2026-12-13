@@ -33,7 +33,7 @@ local lobby = nil          -- the name of the race open to join, if any
 local near = nil           -- the start this player is standing at
 local asked = -10          -- when E was last sent
 local defining = nil       -- an admin's race being defined: {name, checkpoints, started}
-local pointed = -10        -- when D-pad left last asked for a point
+local pointed = -10        -- when E (or D-pad left) last asked for a point
 
 local function mine()
     local m = me()
@@ -167,20 +167,21 @@ local function clear()
     ui.hide("hud")
 end
 
--- Defining a race (admins): what it has so far, and D-pad left adds a
--- point where the car is, as /race cp does.
+-- Defining a race (admins): what it has so far, and E (or D-pad left on a
+-- pad sixm can read) adds a point where the car is, as /race cp does.
 local function define()
     local d = defining
     local rows = {{band = "title", spans = {{0, "Defining", "heading"}, {14, d.name, "value"}}}}
     if d.started then
         table.insert(rows, {spans = {{0, "Checkpoints", "dim"}, {14, tostring(d.checkpoints), "value"}}})
-        table.insert(rows, {spans = {{0, "D-pad left: add a checkpoint", "accent"}}})
+        table.insert(rows, {spans = {{0, "E: add a checkpoint", "accent"}}})
     else
-        table.insert(rows, {spans = {{0, "D-pad left: set the start line", "accent"}}})
+        table.insert(rows, {spans = {{0, "E: set the start line", "accent"}}})
     end
     table.insert(rows, {spans = {{0, "/race save when done", "dim"}}})
     ui.show("hud", 30, rows)
-    if now() - pointed > 0.5 and type(input.pad_pressed) == "function" and input.pad_pressed("left") then
+    if now() - pointed > 0.5 and not input.overlay_busy()
+        and (input.pressed("e") or type(input.pad_pressed) == "function" and input.pad_pressed("left")) then
         pointed = now()
         net.emit("race:cp")
     end
