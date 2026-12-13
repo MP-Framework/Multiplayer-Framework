@@ -36,6 +36,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Network](dev/network.md): Protocol, transport, zones, ownership and limits.
 - [Building](dev/building.md): Build and test locally.
 - [Code map](dev/code-map.md): Find the source for a subsystem.
+- [Races](dev/races.md): How car races use the game's markers and stay in sync.
 - [Releasing](dev/releasing.md): Public build and release process.
 - [Third-party notices](dev/attribution.md): Licences and attribution.
 - [Client notes](../mods/sixm/README.md): The mod's own setup and developer notes.

@@ -125,7 +125,7 @@ Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escap
 
 ### Resource-specific bindings
 
-The first five functions below are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
+The first six functions below are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -134,6 +134,7 @@ The first five functions below are limited to the named resources. The rest requ
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
+| `race.marks` | `list` | Only `race`. Replaces its map markers with up to four `{x,y,z,kind,label?}`; kind `next`, `after`, `finish` or `grid`; label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `IsNuiReady` | none | Boolean: own page ready. | `IsNuiReady()` |
 | `IsNuiFocused` | none | Boolean: own page holds focus. | `IsNuiFocused()` |
 | `SendNUIMessage` | `value` | Success and nil, or false and error. Up to 16 messages queued pending readiness. | `SendNUIMessage({open=true})` |
@@ -182,6 +183,13 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `sixm:crashack2` | `id, code` | Client. Receipt for new or duplicate report. | `net.on("sixm:crashack2", fn)` |
 | `sixm:fatal1` | `src, id, ts, basis, code, mod, off, client, host` | Server. Exactly eight fields, validated by `crash`. | `net.on("sixm:fatal1", fn)` |
 | `sixm:fatalack1` | `id, code` | Client. Receipt for new or duplicate fatal report. | `net.on("sixm:fatalack1", fn)` |
+| `race:track` | `serial, points, radius, grid, host` | Client. Points `{x,y,z}` arrays, the first the start line; grid an array or false. Resent when the track or grid changes. | `net.on("race:track", fn)` |
+| `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
+| `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |
+| `race:progress` | `serial, next, ok` | Client. The next point to reach; `ok` false when a claim was refused. | `net.on("race:progress", fn)` |
+| `race:standings` | `serial, state, rows` | Client, every second. Rows `{id,name,place,cp,done,ms}`; `ms` false until finished. | `net.on("race:standings", fn)` |
+| `race:finish` | `serial, id, name, place, ms` | Client, to every racer. | `net.on("race:finish", fn)` |
+| `race:end` | `serial, reason` | Client. The race is over or you are out of it. | `net.on("race:end", fn)` |
 
 `sixm:voice:wideband` with no arguments is handled by the network server directly, not a script event. See `voice.wideband()`.
 

@@ -38,6 +38,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
+| `/race` | `[new, cp, undo, join, start, leave, end, save, load, tracks or status]` | Host or join a car race. See [races](#races). |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
@@ -110,7 +111,7 @@ commands you don't understand.
 | `damage` | none | Show damage diagnostics. |
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data, not change clothes. |
-| `blips` | none | Report player marker state, not toggle it. |
+| `blips` | none | Report player and race marker state, not toggle it. |
 | `resources` | none | Inspect client resources. |
 | `fivem` | none | Report compatibility layer status. |
 | `eval` | `resource code` | Evaluate code in a running client resource. |
@@ -152,6 +153,24 @@ for the current character model. A queued request doesn't guarantee a spawn.
 | `health` | `id [hp]` | Read or set health. |
 | `del` | `id` or `all` | Request deletion of one or all tracked entities. |
 | `delete` | `id` or `all` | Same as `del`. |
+
+## Races
+
+One race at a time per server, in free roam. The server keeps the time and decides who finished where.
+
+1. `/race new` makes a race with you as host. Everyone in your part of the world is told.
+2. `/race cp` where you stand sets the start line. Drive the route and `/race cp` at each checkpoint
+   (at least 20 m apart, up to 63). `/race undo` takes the last one back. `/race cp x y z` places one by
+   coordinates.
+3. Others type `/race join`. Each racer gets a grid spot behind the start line on the map.
+4. `/race start` begins a five-second countdown (`/race start 10` for ten, 3 to 15). Drive through each
+   checkpoint in turn: the next one and the one after it are marked on your map, and the panel on the
+   right shows your time, checkpoints, the distance to the next one and the standings.
+5. Finishes are announced as they happen, then the results. The others get two minutes after the winner.
+
+`/race leave` drops out, `/race end` (host or admin) calls it off, `/race status` says what is open.
+The host can `/race save name` the track and a later host can `/race load name` it; `/race tracks` lists
+them. A client without race markers still races, with the distance in the panel.
 
 ## Map marker and meeting friends
 

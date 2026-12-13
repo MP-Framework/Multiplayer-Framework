@@ -128,6 +128,7 @@ mod walk;
 mod world;
 mod nameplates;
 mod playerblips;
+mod race;
 mod unload_release;
 mod leftovers;
 
