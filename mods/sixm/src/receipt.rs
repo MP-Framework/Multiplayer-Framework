@@ -84,8 +84,57 @@ pub(super) fn label(saved: Option<Guid>, live: Option<Guid>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::Choice;
+    use std::time::Duration;
     const A: Guid = Guid { low: 1, high: 2 };
     const B: Guid = Guid { low: 1, high: 3 };
+
+    #[test]
+    fn stranger_first_then_our_receipt_even_during_stall() {
+        let mut proof = super::super::PlayerSpawnProof::default();
+        let p = Vector3::new(1., 2., 3.);
+        let mut r = Request::new(p, 9, 0.);
+        let stranger = Vector3::new(1.1, 2., 3.);
+        let mut scan = Scan::default();
+        r.observe(&mut scan, A, Some(9), Some(stranger), true);
+        assert_eq!(proof.finish_probe(scan.unique(), Choice::Unique(A), true, Duration::from_secs(1), || Some(false)), None);
+        assert!(!proof.empty_probe && !proof.ambiguous);
+        let mut next = Scan::default();
+        r.observe(&mut next, A, Some(9), Some(stranger), true);
+        r.observe(&mut next, B, Some(9), Some(p), true);
+        assert_eq!(proof.finish_probe(next.unique(), Choice::Ambiguous, true, Duration::from_millis(3400), || Some(true)), Some(B));
+        assert_eq!(proof.received, Some(B));
+    }
+
+    #[test]
+    fn no_receipt_waits_for_five_seconds_and_known_stall_to_clear() {
+        let mut proof = super::super::PlayerSpawnProof::default();
+        let mut probe = |ms, stall| proof.finish_probe(None, Choice::Unique(A), true,
+            Duration::from_millis(ms), || stall);
+        assert_eq!(probe(4999, Some(false)), None);
+        assert_eq!(probe(5000, Some(false)), Some(A));
+        assert_eq!(probe(5000, None), Some(A));
+        assert_eq!(probe(5000, Some(true)), None);
+        assert_eq!(probe(13999, Some(true)), None);
+        assert_eq!(probe(14000, Some(true)), Some(A)); // already script-checked late candidate
+        assert_eq!(proof.received, None);
+    }
+
+    #[test]
+    fn same_model_players_only_take_their_own_marks() {
+        let mut used = HashSet::new();
+        let at = Vector3::new(1., 2., 3.);
+        let a = reserve(&mut used, at).unwrap();
+        let b = reserve(&mut used, at).unwrap();
+        for (p, expected) in [(a, A), (b, B)] {
+            let mut proof = super::super::PlayerSpawnProof::default();
+            let mut r = Request::new(p, 9, 0.);
+            let mut scan = Scan::default();
+            r.observe(&mut scan, A, Some(9), Some(a), true);
+            r.observe(&mut scan, B, Some(9), Some(b), true);
+            assert_eq!(proof.finish_probe(scan.unique(), Choice::Ambiguous, true, Duration::ZERO, || None), Some(expected));
+        }
+    }
 
     #[test]
     fn rounded_sites_are_distinct_or_unmarked() {
