@@ -59,6 +59,13 @@ struct Drive {
     at: Instant,
 }
 
+// A clip is part of a pose. Match its inclusive whole-millisecond lifetime.
+const DRIVE_WINDOW_MS: u128 = 501;
+
+fn driving(at: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(at).as_millis() < DRIVE_WINDOW_MS
+}
+
 static DRIVE: RwLock<Vec<Drive>> = RwLock::new(Vec::new());
 /// When each driven component's clip was last written (it still runs).
 static WRITTEN: Mutex<Vec<(usize, Instant)>> = Mutex::new(Vec::new());
@@ -91,7 +98,7 @@ extern "system" fn evaluated(i: usize, b: usize, c: usize, d: usize) -> usize {
             && network != 0
         {
             let component = *((network + 0x98) as *const usize);
-            if let Some(d) = drive.iter().find(|d| d.component == component && d.at.elapsed().as_secs() < 2) {
+            if let Some(d) = drive.iter().find(|d| d.component == component && driving(d.at, Instant::now())) {
                 let def = *(r as *const usize);
                 if def != 0 && *((def + 0x58) as *const u64) == d.key {
                     let mut t = d.time + d.at.elapsed().as_secs_f32();
@@ -355,7 +362,7 @@ pub fn tidy(m: &Mod) {
     // Do not hold either lock while taking the other.
     let now = Instant::now();
     if let Ok(mut d) = DRIVE.try_write() {
-        expire(&mut d, now, 2000, |d| d.at);
+        expire(&mut d, now, DRIVE_WINDOW_MS, |d| d.at);
     }
     if let Ok(mut w) = WRITTEN.try_lock() {
         expire(&mut w, now, 500, |w| w.1);
@@ -374,7 +381,7 @@ pub fn tidy(m: &Mod) {
 }
 
 pub fn report() -> String {
-    let drive = DRIVE.read().map(|d| d.iter().filter(|d| d.at.elapsed().as_secs() < 2).count()).unwrap_or(0);
+    let drive = DRIVE.read().map(|d| d.iter().filter(|d| driving(d.at, Instant::now())).count()).unwrap_or(0);
     let own = SEEN.lock().map(|s| s.iter().filter(|e| e.1.elapsed().as_millis() < GONE_MS).count()).unwrap_or(0);
     format!("clip sync {}; hooked {}; {own} own clip records; {drive} puppets driven", if on() { "on" } else { "off" }, HOOKED.load(Ordering::Acquire))
 }
@@ -384,10 +391,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn clip_time_stops_with_the_pose() {
+        let at = Instant::now();
+        assert!(driving(at, at + std::time::Duration::from_millis(500)));
+        assert!(!driving(at, at + std::time::Duration::from_millis(501)));
+    }
+
+    #[test]
     fn component_history_stops_at_each_lookup_boundary() {
         use std::time::Duration;
         let at = Instant::now();
-        for ms in [500_u64, 2000] {
+        for ms in [500_u64, DRIVE_WINDOW_MS as u64] {
             let mut entries = vec![(1, at), (2, at + Duration::from_millis(1))];
             expire(&mut entries, at + Duration::from_millis(ms), ms.into(), |e| e.1);
             assert_eq!(entries.len(), 1);
