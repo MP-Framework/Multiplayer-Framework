@@ -113,15 +113,21 @@ local function stored(def)
     return {points = pts, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather}
 end
 
+-- What is stored under `key`; nothing if it isn't a list of races.
+local function kept(key)
+    local all = store.get(key)
+    return if type(all) == "table" then all else {}
+end
+
 -- Every saved race by name: `races`, then tracks saved before races had
 -- settings (`tracks`).
 local function saved_races()
     local out = {}
-    for name, saved in store.get("tracks") or {} do
+    for name, saved in kept("tracks") do
         local def = definition(saved)
         if def then out[name] = def end
     end
-    for name, saved in store.get("races") or {} do
+    for name, saved in kept("races") do
         local def = definition(saved)
         if def then out[name] = def end
     end
@@ -271,6 +277,8 @@ local function remove_racer(id, why)
     local r = race
     if not r or not r.racers[id] then return end
     r.racers[id] = nil
+    local index = table.find(r.order, id)
+    if index then table.remove(r.order, index) end
     if player(id) then net.emit(id, "race:end", r.serial, why) end
     send_home(id)
     if r.state == "lobby" or r.state == "countdown" then send_tracks() end -- the grid closes up
