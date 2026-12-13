@@ -230,10 +230,6 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 struct Peer {
-    mod_bits:u32,
-    mod_view:u64,
-    on_foot: bool,
-    map_seq:u64,
     admitted_at: Instant,
     session: u64,
     // A replacement inherits public membership until its own welcome is sent.
@@ -283,6 +279,10 @@ struct Peer {
     out: Outbox,
     /// What their last state said besides where they were.
     said: Option<Said>,
+    mod_bits: u32,
+    mod_view: u64,
+    on_foot: bool,
+    map_seq: u64,
 }
 
 /// How far (m) a voice carries.
@@ -1833,6 +1833,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
             said: None,
+            mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
+            mod_view: 1,
+            on_foot: false,
+            map_seq: 0,
         });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
