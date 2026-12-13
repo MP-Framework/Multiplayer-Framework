@@ -23,6 +23,13 @@ select a Free Roam server and confirm the mode change.
 These controls assume the server runs the corresponding supplied resources.
 A host can choose a different chat, for example, or no spawn menu at all.
 
+## Your saves
+
+Free roam keeps a save of its own, so playing online doesn't change your
+story. Story Mode shows your own saves as always. The console command
+`save` says which save free roam uses now, and `save new` starts free roam
+afresh the next time it loads.
+
 ## Talk nearby
 
 On a voice server, close menus, keep the game in focus and **hold N**

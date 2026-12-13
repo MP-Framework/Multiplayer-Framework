@@ -72,6 +72,7 @@ apply, including permissions on commands sent through `execute`.
 | `discord` | `on` or `off` | Shows SixM on your Discord profile, or stops. On unless you turn it off. |
 | `disconnect` | none | Leave and clear the remembered server. |
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
+| `save` | `[new/own/sixm]` | Check which save free roam uses. `new` starts free roam's own save afresh the next time it loads, `own` goes back to your story's save, `sixm` undoes that. The last two count from the next start of the game. |
 | `players` | none | Show your session and visible players, including round trips when measured. |
 | `peoplestate` | none | Show the game's counts of people and of requests that wait, for a report about invisible players. |
 | `ping` | `[id]` or `all` | Request round trips, default all. See `players`. |
