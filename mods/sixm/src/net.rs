@@ -27,6 +27,93 @@ use larp_net::{Client, Event, Identity, PlayerState, flags};
 
 use crate::{combat, console, npcs, objects, puppets, resources, world};
 
+// Display only. Keep the original event for the console, scripts and retry logic.
+// The menu clips refusals to 50 characters and drops to 60. Preserve the
+// two name prefixes intact: menu::name_refusal uses them to reopen setup.
+fn refusal_text(reason: &str) -> &str {
+    match reason {
+        "the server is full" => "Server full. Wait for a spot or pick another.",
+        "This server is for invited players only." => "Invite only. Ask the host to check your invite.",
+        "no name" => "Set a name in the console: name <your name>.",
+        "Character name registry unavailable. Try again later." => "Name service down. Tell the host and try later.",
+        r if r.starts_with("Banned: ") => "Banned. Check the console and contact the host.",
+        r if r.starts_with("your sixm is older than this server's (protocol ") =>
+            "Old client. Update SixM and restart the game.",
+        r if r.starts_with("this server runs an older sixm (protocol ") =>
+            "Old server. Ask the host to update SixM.",
+        r if (r.starts_with("Your SixM (build ") && r.contains(" is older than build "))
+            || r.starts_with("Your SixM is older than build ") =>
+            "Build check failed. Update SixM and restart.",
+        r if r.starts_with("protocol: refusing ") =>
+            "Join data too large. Tell the host the sizes.",
+        _ => reason,
+    }
+}
+
+fn drop_text(why: &str) -> &str {
+    if let Some(reason) = why.strip_prefix("refused: ") {
+        return refusal_text(reason);
+    }
+    match why {
+        r if r.contains("not the listed") || r.contains("the introducer named another server") =>
+            "Server not verified. Stop and check with the host.",
+        r if r.starts_with("kicked: ") =>
+            "Kicked. Check the console and ask the host.",
+        r if r.contains("the same player connected again") || r == "replaced" =>
+            "Session replaced. Check for another copy of the game.",
+        "that server isn't running, or isn't open to others" =>
+            "Unavailable. Check the invite and ask the host.",
+        r if r.starts_with("the introducer") || r == "our own internet address could not be learnt" =>
+            "Invite service failed. Check the invite or ask the host.",
+        r if r.starts_with("the server didn't answer") || r.contains("timed out") =>
+            "No reply in time. Check your connection and the host.",
+        "the server closed the stream" | "closed" | "bye" =>
+            "Link closed. Ask if the server is still running.",
+        r if r.starts_with("tls: ") || r.starts_with("protocol: ") || r.starts_with("message: ") =>
+            "Link error. Check versions and console details with host.",
+        _ => "Link failed. Check the console and ask the host.",
+    }
+}
+
+#[test]
+fn join_help_fits_the_browser_and_preserves_name_setup() {
+    for (reason, action) in [
+        ("the server is full", "Wait"),
+        ("This server is for invited players only.", "invite"),
+        ("Banned: test", "contact"),
+        ("no name", "Set a name"),
+        ("Character name registry unavailable. Try again later.", "Tell"),
+        ("your sixm is older than this server's (protocol 1, the server 2): update sixm", "Update"),
+        ("this server runs an older sixm (protocol 1, yours 2): it needs updating", "host"),
+        ("Your SixM (build 1) is older than build 2.", "Update"),
+        ("Your SixM is older than build 2.", "Update"),
+        ("protocol: refusing welcome: 10 bytes (limit 9)", "sizes"),
+    ] {
+        let hint = refusal_text(reason);
+        assert!(hint.len() <= 50 && hint.contains(action), "{hint}");
+        assert_eq!(drop_text(&format!("refused: {reason}")), hint);
+    }
+    for value in ["Character name taken: choose another", "Character name required: invalid", "custom reason"] {
+        assert_eq!(refusal_text(value), value);
+    }
+    for (reason, action) in [
+        ("connection lost: timed out", "connection"),
+        ("the server didn't answer: unknown", "connection"),
+        ("tls: not the listed fingerprint", "Stop"),
+        ("protocol: the introducer named another server", "Stop"),
+        ("the introducer didn't answer", "invite"),
+        ("that server isn't running, or isn't open to others", "invite"),
+        ("kicked: test", "host"),
+        ("the same player connected again", "another copy"),
+        ("the server closed the stream", "running"),
+        ("protocol: expected a challenge", "versions"),
+        ("unknown", "console"),
+    ] {
+        let hint = drop_text(reason);
+        assert!(hint.len() <= 60 && hint.contains(action), "{hint}");
+    }
+}
+
 // A toast cannot be withdrawn. Report elapsed milestones, never current
 // state or a promised retry. The retry sentinel is not a clock for UI.
 #[derive(Clone, Copy)]
@@ -219,11 +306,11 @@ fn only_an_accepted_join_replaces_the_last_destination_and_pin() {
 
 /// A new client to `addr`, kept as the one in use.
 fn open(m: &Mod, addr: &str) -> Result<String, String> {
-    let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| e.to_string())?;
+    let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| format!("Check profile access. Keep the identity file. {e}"))?;
     let key = identity.public_hex();
     let name = name(m);
     let pin = net().pin.clone();
-    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| e.to_string())?;
+    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     // Mutes use this server's session numbers, not global player identities.
     #[cfg(windows)]
@@ -941,8 +1028,9 @@ pub fn tick(m: &Mod) {
             }
             match &e {
                 Event::Refused(reason) => {
-                    crate::menu::refused(reason);
-                    crate::ui::notify(&m, &format!("sixm: {e}"), 5000);
+                    let hint = refusal_text(reason);
+                    crate::menu::refused(hint);
+                    crate::ui::notify(&m, &format!("SixM: refused: {hint}"), 5000);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                 }
                 Event::Connected { .. } => {
@@ -956,7 +1044,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Left(_) => console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim),
                 Event::Disconnected(why) => {
-                    crate::menu::join_dropped(why);
+                    crate::menu::join_dropped(drop_text(why));
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
@@ -1004,9 +1092,9 @@ pub fn tick(m: &Mod) {
         if hopeless || n.server.is_none() {
             n.progress.cancel();
             n.server = None;
-            crate::ui::notify(&m, &format!("sixm: disconnected: {why}"), 5000);
+            crate::ui::notify(&m, &format!("SixM: {}", drop_text(&why)), 5000);
         } else {
-            crate::ui::notify(&m, &format!("SixM: connection lost ({why}). It reconnects by itself."), 5000);
+            crate::ui::notify(&m, &format!("SixM: {} Check players in the console before rejoining.", drop_text(&why)), 5000);
             let now = Instant::now();
             n.progress = JoinProgress::Backoff(now, 0);
             n.retry = Some((now + wait, wait));
