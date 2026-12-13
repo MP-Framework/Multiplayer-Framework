@@ -68,6 +68,11 @@ impl HostRules {
 }
 
 impl Server {
+    /// Count under the admission lock: pending players reserve places too.
+    pub fn occupied_slots(&self) -> usize {
+        hub(&self.hub).peers.len()
+    }
+
     pub fn rules_summary(&self) -> String {
         hub(&self.hub).rules.summary()
     }

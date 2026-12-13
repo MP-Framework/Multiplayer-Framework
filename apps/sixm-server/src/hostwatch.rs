@@ -41,7 +41,7 @@ impl Watch {
         elapsed >= SLOW && old.is_none_or(|d| d < SLOW)
     }
 
-    pub fn command(&mut self, line: &str, announced: usize, limit: usize) -> String {
+    pub fn command(&mut self, line: &str, occupied: usize, limit: usize) -> String {
         let words: Vec<_> = line.split_whitespace().take(4).collect();
         let usage = "hostwatch [on|off|log <page from 1>]";
         match words.as_slice() {
@@ -55,7 +55,7 @@ impl Watch {
             }
             ["hostwatch"] => {
                 let state = if self.enabled { "on" } else { "off" };
-                let mut out = format!("hostwatch {state}: {announced}/{limit} announced; up to {} free before pending joins", limit.saturating_sub(announced));
+                let mut out = format!("hostwatch {state}: {occupied}/{limit} occupied including pending joins; {} free", limit.saturating_sub(occupied));
                 for phase in PHASES {
                     if let Some(d) = self.last[phase as usize] {
                         out.push_str(&format!("\n{phase:?} last: {} ms", d.as_millis()));
@@ -104,6 +104,8 @@ mod tests {
         assert_eq!(w.command(&format!("hostwatch log {}", usize::MAX), 0, 1), "No samples here.");
         assert!(!w.command("hostwatch log private", 0, 1).contains("private"));
         assert!(w.command("hostwatch", 1, 1).contains("0 free"));
+        assert!(w.command("hostwatch", 2, 3).contains("2/3 occupied including pending joins; 1 free"));
+        assert!(w.command("hostwatch", 4, 3).contains("0 free"));
         w.command("hostwatch off", 0, 1);
         assert_eq!(w.command("hostwatch log 1", 0, 1), "No samples here.");
         assert!(w.begin().is_none());

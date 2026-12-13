@@ -922,7 +922,7 @@ fn serve(
                 }
                 line = lines.recv(), if console => match line {
                     Some(line) if matches!(line.split_whitespace().next(), Some("hostwatch")) => {
-                        println!("{}", watch.command(&line, server.players().len(), max_players));
+                        println!("{}", watch.command(&line, server.occupied_slots(), max_players));
                     }
                     Some(line) if line.trim() == "check" => {
                         host_check::running(&reach, server.addr, bind.port());

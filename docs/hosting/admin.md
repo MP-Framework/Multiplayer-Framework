@@ -38,7 +38,7 @@ phase and duration are kept, never console input or ordinary log text.
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
-| `hostwatch` | none, `on`, `off`, or `log N` | Show announced players and an upper bound on free slots (pending joins may occupy slots), enable timings, clear and disable, or read page N from 1. |
+| `hostwatch` | none, `on`, `off`, or `log N` | Show occupied slots (including pending joins) and free slots for new players, enable timings, clear and disable, or read page N from 1. |
 | `help` | none | Short command reminder. |
 | `who` | none, or `home`, `friends`, `everyone` (also `1`, `2`, `3` respectively). `private` is the same as `friends`: not on the public list | Show reach or change it immediately. Tries to save to the active config. Watch for “not saved”. |
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
