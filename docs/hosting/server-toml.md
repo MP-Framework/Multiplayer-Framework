@@ -30,6 +30,7 @@ without a file asks for visibility and name, then writes the setup.
 | `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |
 | `ambient` | boolean | true | true/false: game pedestrians and traffic. | `false` |
 | `resources` | string | `"resources"` | Resource directory path. A missing folder means no resources, including chat. | `"resources"` |
+| `update_resources` | boolean | true | true/false: a newer build updates the default resources it ships, except files you changed ([Updating a server](updates.md#the-default-resources)). false: it only adds missing files, as before. | `false` |
 | `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
 
 ## Listing

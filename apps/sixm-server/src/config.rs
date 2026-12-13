@@ -81,6 +81,11 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("README.md", include_str!("../resources/README.md")),
 ];
 
+/// The bundled default resources, as (path in `resources/`, text).
+pub fn bundled_files() -> &'static [(&'static str, &'static str)] {
+    DEFAULT_RESOURCES
+}
+
 const ADMINS_HEADER: &str = "\
 # The players who may run restricted commands (such as /say): a player's key
 # a line, with what follows a # ignored. `admin add <player>` and
@@ -112,6 +117,7 @@ pub struct Config {
     welcome: Option<String>,
     name_filter: Option<bool>,
     resources: Option<String>,
+    update_resources: Option<bool>,
     key: Option<String>,
     #[serde(default)]
     list: ListConfig,
@@ -132,6 +138,11 @@ struct ListConfig {
 }
 
 impl Config {
+    /// Whether a newer build may replace bundled resource files the host didn't change.
+    pub fn updates_resources(&self) -> bool {
+        self.update_resources.unwrap_or(true)
+    }
+
     pub fn rules(&self, path: &Path) -> Result<larp_net::server::HostRules, String> {
         use std::io::Read;
         let mut words = String::new();
@@ -187,6 +198,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_ambient")
     {
         args.no_ambient = !a;
+    }
+    if let Some(u) = c.update_resources
+        && !flag("no_update_resources")
+    {
+        args.no_update_resources = !u;
     }
     if let Some(o) = c.open_port
         && !flag("no_open_port")
@@ -300,8 +316,10 @@ pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
 }
 
 /// Writes what a new server needs into `dir`: `server.toml`, `admins.txt`
-/// and the default resources. Leaves alone what is there. Says what it did.
-pub fn init(dir: &Path) -> Result<Vec<String>, String> {
+/// and the default resources. Leaves alone what is there, except bundled
+/// resource files a newer build may update ([`crate::bundled`], unless
+/// `update_resources` is off). Says what it did.
+pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
     let mut did = Vec::new();
     let mut write = |path: PathBuf, text: &str| -> Result<(), String> {
         if path.exists() {
@@ -317,9 +335,20 @@ pub fn init(dir: &Path) -> Result<Vec<String>, String> {
     };
     write(dir.join("server.toml"), TEMPLATE)?;
     write(dir.join("admins.txt"), ADMINS_HEADER)?;
-    for (path, text) in DEFAULT_RESOURCES {
-        write(dir.join("resources").join(path), text)?;
+    let resources = dir.join("resources");
+    let r = crate::bundled::update(&resources, larp_net::BUILD, DEFAULT_RESOURCES, crate::bundled::HISTORY, update_resources, crate::bundled::When::Init)?;
+    for (path, _) in DEFAULT_RESOURCES {
+        let at = resources.join(path).display().to_string();
+        let has = |list: &[String]| list.iter().any(|p| p == path);
+        did.push(if has(&r.written) {
+            format!("wrote {at}")
+        } else if has(&r.replaced) {
+            format!("updated {at}")
+        } else {
+            format!("kept {at}")
+        });
     }
+    did.extend(r.summary(&resources, larp_net::BUILD).filter(|_| !r.replaced.is_empty() || !r.edited.is_empty() || r.newer));
     Ok(did)
 }
 
@@ -459,7 +488,7 @@ mod tests {
     fn init_and_admins() {
         let dir = std::env::temp_dir().join(format!("sixm-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let did = init(&dir).unwrap();
+        let did = init(&dir, true).unwrap();
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
         assert!(dir.join("resources/voice/server.luau").exists());
@@ -468,12 +497,12 @@ mod tests {
         assert!(dir.join("resources/world/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
-        assert!(init(&dir).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
+        assert!(init(&dir, true).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
         // The Docker entrypoint runs init on every start: a host's edits must survive it.
         let edited = "max_players = 5\n";
         std::fs::write(dir.join("server.toml"), edited).unwrap();
         std::fs::write(dir.join("resources/chat/client.luau"), "-- mine\n").unwrap();
-        init(&dir).unwrap();
+        init(&dir, true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("server.toml")).unwrap(), edited);
         assert_eq!(std::fs::read_to_string(dir.join("resources/chat/client.luau")).unwrap(), "-- mine\n");
 

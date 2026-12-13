@@ -62,8 +62,9 @@ continues unchanged. Missing browser support removes the scale option.
 
 ### Shared controls stay at the server console
 
-Install the complete matching peds resource: init keeps old files and
-will not overwrite local customisations. No F3 switch grants world
+Install the complete matching peds resource. A newer build updates it
+unless you changed it, and then puts the new version in `resources/.new/`
+([default resources](updates.md#the-default-resources)). No F3 switch grants world
 changes. Use the host console commands below; the chat admin role does
 not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may

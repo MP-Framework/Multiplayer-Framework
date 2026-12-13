@@ -68,6 +68,21 @@ pub fn remember() {
     LazyLock::force(&STARTED_AS);
 }
 
+/// The resources folder, once the settings name it: going back to the
+/// previous program puts its default resources back too.
+static RESOURCES: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn resources_at(dir: &Path) {
+    let _ = RESOURCES.set(dir.to_owned());
+}
+
+/// Undoes this build's update of the default resources, going back.
+fn restore_resources() {
+    if let Some(said) = RESOURCES.get().and_then(|d| crate::bundled::restore(d, larp_net::BUILD)) {
+        eprintln!("{said}");
+    }
+}
+
 /// What the release calls this system's server program.
 pub fn asset_name() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -507,6 +522,7 @@ pub fn failed_start() -> bool {
         if same_file(&exe, &place.current) {
             let _ = std::fs::write(&place.failed, format!("{}\n", larp_net::BUILD));
             let _ = std::fs::remove_file(&note);
+            restore_resources();
             eprintln!(
                 "build {} didn't start: the next start uses the image's own program",
                 larp_net::BUILD
@@ -539,6 +555,7 @@ pub fn failed_start() -> bool {
         return false;
     }
     let _ = std::fs::remove_file(&note);
+    restore_resources();
     if leave_to_supervisor() {
         std::process::exit(EXIT_CODE);
     }

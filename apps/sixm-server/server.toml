@@ -36,6 +36,9 @@ ambient = true     # the game's people and traffic
 
 # The folder of resources: what makes this server's game (chat is one).
 resources = "resources"
+# A newer build updates the default resources it ships, except files you
+# changed (their new versions go to resources/.new/). false: only add missing files.
+# update_resources = false
 
 # This server's identity: the list knows it by this key, and players' games
 # check its certificate (kept beside it). Keep both files; don't share them.
