@@ -3607,22 +3607,25 @@ fn desync_due(far: f32, for_: Option<Duration>, eligible: bool, cooldown: bool) 
 /// No ground is loaded there, and asking for it helps only before the
 /// freeze (measured 2026-12-13): a copy that first appears beyond 150 m, or
 /// found no place in far_cars.rs, would stay behind for good.
-fn frozen_far_due(from_us: Option<f32>, gap: f32, still: Duration, fresh: bool, cooldown: bool) -> bool {
-    fresh && cooldown && gap > DESYNC_M && still >= Duration::from_secs(1)
+///
+/// Only while its owner drives: a parked one is the parked recovery's.
+fn frozen_far_due(from_us: Option<f32>, gap: f32, speed: f32, still: Duration, fresh: bool, cooldown: bool) -> bool {
+    fresh && cooldown && speed.abs() > 1.0 && gap > DESYNC_M && still >= Duration::from_secs(1)
         && from_us.is_some_and(|d| d.is_finite() && d >= 145.0)
 }
 
 #[test]
 fn only_a_copy_frozen_far_away_is_put_in_place() {
     let s = Duration::from_secs;
-    assert!(frozen_far_due(Some(150.0), 13.0, s(1), true, true));
+    assert!(frozen_far_due(Some(150.0), 13.0, 9.0, s(1), true, true));
+    assert!(!frozen_far_due(Some(150.0), 20.0, 0.0, s(9), true, true), "parked");
     for (off, gap, still, fresh, cooldown) in [
         (None, 13.0, s(1), true, true), (Some(144.0), 13.0, s(1), true, true),
         (Some(f32::NAN), 13.0, s(1), true, true), (Some(150.0), 12.0, s(1), true, true),
         (Some(150.0), 13.0, Duration::from_millis(900), true, true),
         (Some(150.0), 13.0, s(1), false, true), (Some(150.0), 13.0, s(1), true, false),
     ] {
-        assert!(!frozen_far_due(off, gap, still, fresh, cooldown));
+        assert!(!frozen_far_due(off, gap, 9.0, still, fresh, cooldown));
     }
 }
 
@@ -4132,10 +4135,14 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         p.doing = "put back where its owner is";
         return;
     }
-    if !protect && frozen_far_due(crate::far_cars::from_us(observed_at), far, still_for, fresh_owner,
-        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)))
-        && !someone_at(m, target, 2.5, driver) {
+    if !protect && frozen_far_due(crate::far_cars::from_us(observed_at), far, s.speed, still_for, fresh_owner,
+        p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))) {
+        // Taken or not to be read: looked at again at the next turn.
         p.freed_at = Some(now);
+        let clear = !someone_at(m, target, 4.0, driver)
+            && world::closest_vehicle_read(m, target, 4.0, 0) == Some(None);
+        if !clear { return; }
+        p.still_since = None;
         p.snaps += 1;
         p.window.snapped();
         crate::stats::event(format!("ev=vehicle_recover src={source} car={car_id} why=frozen_far err_m={error:.1} rtt_ms={:.0}", p.last_rtt_ms));
