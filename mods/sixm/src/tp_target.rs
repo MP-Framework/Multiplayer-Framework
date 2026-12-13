@@ -1,7 +1,7 @@
 //! Resolve only against the visibility-filtered roster the server supplied.
 use std::time::Duration;
 
-pub(crate) const STORY_HINT: &str = "Story Mode: to meet Free Roam players, join a Free Roam server and confirm the switch.";
+pub(crate) const STORY_HINT: &str = "Story Mode: to meet Online players, join an Online server and confirm the switch.";
 
 pub(super) fn resolve(input: &str, v: &larp_net::View) -> Result<(u32, String), String> {
     let input = input.trim();

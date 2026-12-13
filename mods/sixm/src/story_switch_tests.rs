@@ -173,10 +173,17 @@ fn both_ways_restart_and_reload_where_only_sixm_is_loaded() {
     std::fs::write(dir.join("mods-data/larp_freemode/active.txt"), "1 story").unwrap();
     ALONE.store(true, Ordering::Relaxed);
 
-    // A plain game: the story runs, whatever it starts.
+    // A first game: online at once, with nobody switching.
     start(&m);
+    assert!(TITLE.with_borrow(|t| t.bare) && !active(&m) && !must_switch(&m, false));
+
+    // Story mode chosen to start in: the story runs, whatever it starts.
+    prefer(&m, true).unwrap();
+    loaded_again(&m);
     load_a_save(&m);
-    assert!(script(MISSION) && !active(&m) && must_switch(&m, false));
+    assert!(script(MISSION) && active(&m) && must_switch(&m, false));
+    // And online chosen again.
+    prefer(&m, false).unwrap();
 
     switch(&m, false);
     run(&m, "the story's scripts ended", || hashes() == [STORY000]);
@@ -211,6 +218,55 @@ fn both_ways_restart_and_reload_where_only_sixm_is_loaded() {
     std::fs::write(dir.join("mods-data/larp_freemode/active.txt"), format!("{} story", std::process::id())).unwrap();
     loaded_again(&m);
     assert!(active(&m) && OWN.load(Ordering::Relaxed) == 0);
+
+    // Cold starts, in another game than the one noted (process 1).
+    std::fs::remove_file(dir.join("mods-data/larp_freemode/active.txt")).unwrap();
+    let chosen = || std::fs::read_to_string(chosen_file(&m)).ok();
+
+    // Story mode saved by build 187, nothing chosen yet: story, once taken
+    // over as the choice, and without the last world being up.
+    let _ = std::fs::remove_file(chosen_file(&m));
+    std::fs::write(own_file(&m), "story 1 up").unwrap();
+    loaded_again(&m);
+    assert!(active(&m) && !TITLE.with_borrow(|t| t.bare));
+    assert_eq!(chosen().as_deref(), Some("story"));
+    // Online saved so: online, its world not taken for up.
+    let _ = std::fs::remove_file(chosen_file(&m));
+    std::fs::write(own_file(&m), "free 1 up").unwrap();
+    loaded_again(&m);
+    assert!(!active(&m) && TITLE.with_borrow(|t| t.bare) && !roam::up());
+    assert_eq!(chosen().as_deref(), Some("free"));
+
+    // Online chosen, a story server joined through the browser (the switch
+    // noted story mode), then the game started again: online, and that
+    // story server is not joined.
+    std::fs::write(own_file(&m), "story 1").unwrap();
+    std::fs::write(data.join("last-server.txt"), "127.0.0.1:30120").unwrap();
+    std::fs::write(data.join("last-server-mode.txt"), "story").unwrap();
+    loaded_again(&m);
+    assert!(!active(&m) && TITLE.with_borrow(|t| t.bare));
+    crate::net::rejoin(&m);
+    assert_eq!(crate::net::take_autojoin(), None);
+    // A server joined online is joined again by an online game, and one
+    // noted by an older build, without its mode, too.
+    std::fs::write(data.join("last-server-mode.txt"), "free").unwrap();
+    crate::net::rejoin(&m);
+    assert_eq!(
+        crate::net::take_autojoin().as_deref(),
+        Some("127.0.0.1:30120")
+    );
+    std::fs::remove_file(data.join("last-server-mode.txt")).unwrap();
+    crate::net::rejoin(&m);
+    assert_eq!(
+        crate::net::take_autojoin().as_deref(),
+        Some("127.0.0.1:30120")
+    );
+    // Story mode chosen: it starts on your own, whatever was joined.
+    prefer(&m, true).unwrap();
+    loaded_again(&m);
+    assert!(active(&m));
+    crate::net::rejoin(&m);
+    assert_eq!(crate::net::take_autojoin(), None);
 
     OWN.store(0, Ordering::Relaxed);
     ALONE.store(false, Ordering::Relaxed);

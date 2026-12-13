@@ -275,6 +275,120 @@ pub fn away(m: &Mod) {
 
 /// The server last joined, `addr [pin]`: joined again when the game starts.
 const LAST_FILE: &str = "last-server.txt";
+/// The mode it was joined in, `story` or `free`, beside it: a server is
+/// joined again at start only by a game in that mode. Its own file, so
+/// that older builds still read `last-server.txt` as before.
+const LAST_MODE_FILE: &str = "last-server-mode.txt";
+
+/// Keeps a server just joined (`addr [pin]`) for the next start, through
+/// `write` and `remove` (of a file in the data folder). Online: the server,
+/// then the mode it was joined in. In story mode no server is joined at
+/// start, so none is kept: the mode is written first, then the last server
+/// removed, and the note for a reload is apart. Whichever step fails, an
+/// online start never finds a server joined in story mode: one is never
+/// written, and a mode not written leaves the one before.
+fn keep_joined(
+    note: &str,
+    story: bool,
+    mut write: impl FnMut(&str, &str) -> std::io::Result<()>,
+    mut remove: impl FnMut(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if story {
+        // Once the last server is gone, a mode not written changes nothing:
+        // what is said is the removal's.
+        let _ = write(LAST_MODE_FILE, "story");
+        match remove(LAST_FILE) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        write(LAST_FILE, note)?;
+        write(LAST_MODE_FILE, "free")
+    }
+}
+
+/// What an online game joins at start, from the files `read` gives.
+#[cfg(test)]
+fn joined_online_at_start(read: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let joined_story = read(LAST_MODE_FILE).map(|m| m == "story");
+    read(LAST_FILE).filter(|_| joins_last_at_start(false, joined_story))
+}
+
+#[test]
+fn a_failed_save_never_has_an_online_start_join_a_story_server() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    // Every pair of joins, each step of the second one failing or not.
+    for (first, second) in [(false, true), (true, false), (false, false), (true, true)] {
+        for fails in 0..4u32 {
+            let files = RefCell::new(HashMap::<String, String>::new());
+            let step = RefCell::new(0);
+            let join = |server: &str, story: bool, failing: bool| {
+                // The n-th step of this join fails if bit n of `fails` is set.
+                let fail = || {
+                    let mut at = step.borrow_mut();
+                    *at += 1;
+                    failing && fails & (1 << (*at - 1)) != 0
+                };
+                let _ = keep_joined(
+                    server,
+                    story,
+                    |f, text| {
+                        if fail() {
+                            return Err(std::io::ErrorKind::PermissionDenied.into());
+                        }
+                        files.borrow_mut().insert(f.into(), text.into());
+                        Ok(())
+                    },
+                    |f| {
+                        if fail() {
+                            return Err(std::io::ErrorKind::PermissionDenied.into());
+                        }
+                        files
+                            .borrow_mut()
+                            .remove(f)
+                            .map(|_| ())
+                            .ok_or(std::io::ErrorKind::NotFound.into())
+                    },
+                );
+            };
+            let name =
+                |story: bool, n: u32| format!("{}{n}", if story { "story" } else { "online" });
+            join(&name(first, 1), first, false);
+            *step.borrow_mut() = 0;
+            join(&name(second, 2), second, true);
+            let joined = joined_online_at_start(|f| files.borrow().get(f).cloned());
+            assert!(
+                joined.as_deref().is_none_or(|s| s.starts_with("online")),
+                "{first} then {second}, failing {fails:02b}: an online start joins {joined:?}"
+            );
+            // With nothing failing, the server joined online last is joined.
+            if fails == 0 && !second {
+                assert_eq!(joined.as_deref(), Some("online2"));
+            }
+        }
+    }
+}
+
+/// Whether a game starting in story mode (`story`) joins the last server,
+/// joined in story mode or online (`joined_story`; `None`: by a build that
+/// did not note it). Story mode starts on your own; online joins a server
+/// joined online, never one joined in story mode.
+fn joins_last_at_start(story: bool, joined_story: Option<bool>) -> bool {
+    !story && joined_story != Some(true)
+}
+
+#[test]
+fn only_a_server_joined_online_is_joined_again_by_an_online_game() {
+    assert!(joins_last_at_start(false, Some(false)));
+    assert!(
+        !joins_last_at_start(false, Some(true)),
+        "a story server, from online"
+    );
+    assert!(!joins_last_at_start(true, Some(true)) && !joins_last_at_start(true, Some(false)));
+    // Noted by an older build: as before, online joins it.
+    assert!(joins_last_at_start(false, None) && !joins_last_at_start(true, None));
+}
 /// Present: no join at start (`mod sixm autojoin off`).
 const NO_AUTOJOIN_FILE: &str = "no-autojoin.txt";
 /// The server to join once our player is in the world.
@@ -301,21 +415,41 @@ fn cancelled_startup_cannot_be_claimed_when_the_world_appears() {
     assert_eq!(take_startup(&queue, true), None);
 }
 
+/// Whether the last server is joined when the game starts.
+pub fn autojoin_on(m: &Mod) -> bool {
+    !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
+}
+
+/// Joining the last server at start turned on or off, kept in
+/// `no-autojoin.txt`; why it could not be saved, if not.
+pub fn keep_autojoin(m: &Mod, on: bool) -> Result<(), String> {
+    let off = m.data_dir().join(NO_AUTOJOIN_FILE);
+    let saved = if on {
+        match std::fs::remove_file(&off) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        cancel_startup(&AUTOJOIN);
+        std::fs::create_dir_all(m.data_dir()).and_then(|()| std::fs::write(&off, "off"))
+    };
+    saved.map_err(|e| format!("couldn't save that: {e}"))
+}
+
 /// `mod sixm autojoin [on|off]`.
 pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
     let off = m.data_dir().join(NO_AUTOJOIN_FILE);
-    match on {
-        Some(true) => { let _ = std::fs::remove_file(&off); }
-        Some(false) => {
-            cancel_startup(&AUTOJOIN);
-            let _ = std::fs::create_dir_all(m.data_dir());
-            let _ = std::fs::write(&off, "off");
-        }
-        None => {}
-    }
+    let failed = on.and_then(|on| keep_autojoin(m, on).err());
     let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().and_then(|l| l.split_whitespace().next().map(str::to_owned));
-    format!("joining the last server at start: {}{}", if off.exists() { "off" } else { "on" },
-        last.map_or(String::new(), |a| format!(" (last: {a})")))
+    format!("joining the last server at start: {}{}{}", if off.exists() { "off" } else { "on" },
+        last.map_or(String::new(), |a| format!(" (last: {a})")),
+        failed.map_or(String::new(), |e| format!("; {e}")))
+}
+
+/// The last server, waiting to be joined once the world is up.
+#[cfg(test)]
+pub(crate) fn take_autojoin() -> Option<String> {
+    AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Once the world is up (our ped there, the screen faded in): into the
@@ -347,6 +481,24 @@ pub fn rejoin(m: &Mod) {
     let _ = std::fs::remove_file(&path);
     if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
         let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
+        // Story mode starts on your own, and online joins only a server it
+        // joined online: a story server is joined from the list.
+        let joined_story = std::fs::read_to_string(m.data_dir().join(LAST_MODE_FILE))
+            .ok()
+            .and_then(|w| match w.trim() {
+                "story" => Some(true),
+                "free" => Some(false),
+                _ => None,
+            });
+        let story = crate::story::active(m);
+        if !joins_last_at_start(story, joined_story) && last.is_some() && autojoin_on(m) {
+            m.log(if story {
+                "net: story mode: the last server is not joined at start"
+            } else {
+                "net: the last server was joined in story mode: not joined online at start"
+            });
+            return;
+        }
         if let Some(last) = last.filter(|_| !m.data_dir().join(NO_AUTOJOIN_FILE).exists()) {
             m.log("net: will join the last server once the world is up");
             *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = Some(last);
@@ -710,8 +862,21 @@ pub fn tick(m: &Mod) {
         for e in events {
             progress.observe(&e);
             if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
-                let _ = std::fs::create_dir_all(m.data_dir());
-                let _ = std::fs::write(m.data_dir().join(LAST_FILE), note);
+                let dir = m.data_dir();
+                let story = crate::story::active(m);
+                let kept = std::fs::create_dir_all(&dir).and_then(|()| {
+                    keep_joined(
+                        &note,
+                        story,
+                        |f, text| std::fs::write(dir.join(f), text),
+                        |f| std::fs::remove_file(dir.join(f)),
+                    )
+                });
+                if let Err(e) = kept {
+                    m.log(&format!(
+                        "net: the server joined is not kept for the next start: {e}"
+                    ));
+                }
             }
             if matches!(e, Event::Connected { .. }) {
                 puppets::ped_admission::reset();
