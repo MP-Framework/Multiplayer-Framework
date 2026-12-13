@@ -910,6 +910,7 @@ fn choose(m: &Mod, server: &Listed) {
 /// The key settings as egui draws them.
 fn settings_tick(m: &Mod) {
     use crate::ui::settings::{Action, General, View, Voice};
+    let (in_story, on_server) = (story::active(m), net::joined());
     let rows = keys::settings(m);
     let name = net::name(m);
     let update_note = crate::update::said();
@@ -943,8 +944,11 @@ fn settings_tick(m: &Mod) {
             build: crate::update::BUILD,
             update_note: &update_note,
             nameplates: crate::nameplates::shown(),
-            story: story::active(m),
+            // On a server it is Online, even in a game left in story mode
+            // (joined at start, or a story server), as the browser has it.
+            story: in_story && !on_server,
             switching: crate::modeswitch::busy(),
+            leave_only: in_story && on_server,
         },
     };
     for action in crate::ui::settings(m, &view) {
@@ -966,6 +970,11 @@ fn settings_tick(m: &Mod) {
             Action::Updates(on) => crate::update::set_enabled(m, on),
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+            // Story mode from a server, in a story game: only leave it.
+            Action::Mode { story: true } if in_story && on_server => {
+                net::leave_for_good(m);
+                Ok("You left the server: back in story mode.".to_owned())
+            }
             Action::Mode { story: wants } => {
                 if !story::must_switch(m, wants) {
                     Ok(if wants {
