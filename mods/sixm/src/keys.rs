@@ -512,6 +512,19 @@ pub fn types_nothing(m: &Mod, id: &str, pad: bool) -> bool {
         }
     })
 }
+/// Whether the action `id` was pressed in a way that reaches past a box
+/// that takes the typing. The key and the controller press are told apart:
+/// with Spawn on J and LB+Left only the second reaches the menu, with Spawn
+/// on F3 and A only the first.
+pub fn pressed_past_box(m: &Mod, id: &str) -> bool {
+    index(id).is_some_and(|a| {
+        let b = all(m)[a as usize];
+        reaches(b.key, b.pad, || m.key_pressed(b.key), || pad_pressed(m, a))
+    })
+}
+fn reaches(key: u32, pad: u32, key_hit: impl Fn() -> bool, pad_hit: impl Fn() -> bool) -> bool {
+    function_key(key) && key_hit() || is_chord(pad) && pad_hit()
+}
 fn function_key(k: u32) -> bool {
     (vk::F1..=vk::F12).contains(&k)
 }
@@ -780,6 +793,17 @@ pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_box_lets_the_key_and_the_controller_past_apart() {
+        let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::LEFT);
+        // Spawn's key and button, and which of them was hit.
+        let past = |key, button, k: bool, p: bool| reaches(key, button, || k, || p);
+        assert!(past(j, chord, false, true), "LB + Left with Spawn on J");
+        assert!(!past(j, chord, true, false), "J is the box's to type");
+        assert!(past(f3, pad::A, true, false), "F3 with Spawn on A too");
+        assert!(!past(f3, pad::A, false, true), "A is the box's to confirm");
+        assert!(!past(f3, chord, false, false), "nothing was hit");
+    }
     #[test]
     fn only_keys_that_type_nothing_reach_past_a_chat_box() {
         let d = defaults();
