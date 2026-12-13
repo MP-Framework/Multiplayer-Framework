@@ -35,3 +35,7 @@ footer kbd{font:inherit;color:var(--ink);padding:1px 4px;border:1px solid #c4bfd
 #status{flex:1;color:var(--coral)}
 .hints{color:var(--muted);margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
 @media(max-width:600px){.panel{margin-inline:auto;padding:14px}.row{gap:7px}}
+@media(min-width:1600px) { :root { font-size:clamp(16px,0.95vw,32px) } .panel{width:min(34rem,70vw)} body{font-size:1rem} }
+.panel[data-large=yes] {font-size:1.2rem}
+.panel[data-large=yes] .row strong,.panel[data-large=yes] button {font-size:1.15rem}
+.row strong {overflow-wrap:anywhere}

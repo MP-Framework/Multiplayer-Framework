@@ -31,6 +31,7 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("chat/ui/chat.css", include_str!("../resources/chat/ui/chat.css")),
     ("chat/ui/chat.js", include_str!("../resources/chat/ui/chat.js")),
     ("peds/resource.toml", include_str!("../resources/peds/resource.toml")),
+    ("peds/server.luau", include_str!("../resources/peds/server.luau")),
     ("peds/menu.luau", include_str!("../resources/peds/menu.luau")),
     ("peds/client.luau", include_str!("../resources/peds/client.luau")),
     ("peds/peds.txt", include_str!("../resources/peds/peds.txt")),
@@ -427,6 +428,7 @@ mod tests {
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
         assert!(dir.join("resources/voice/server.luau").exists());
+        assert!(dir.join("resources/peds/server.luau").exists());
         assert!(dir.join("resources/playerblips/client.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());

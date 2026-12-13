@@ -138,7 +138,7 @@ fn spawn_reuses_framework_and_preserves_classic_and_car_routes() {
     assert_eq!(h.last()["page"], "Vehicles");
     click(&h, "entry-1");
     click(&h, "entry-1");
-    assert_eq!(*h.calls.borrow(), ["car 000000ff"]);
+    assert_eq!(*h.calls.borrow(), ["peds:open:1", "car 000000ff"]);
     assert!(!h.focus.get());
     let h = Harness::new(false);
     h.vm.load("menu.luau", MENU).unwrap();
@@ -146,6 +146,118 @@ fn spawn_reuses_framework_and_preserves_classic_and_car_routes() {
     h.tick("f3");
     assert!(!h.focus.get());
     assert!(h.native.get() > 0);
+}
+fn menu_harness(ready: bool, pages: Json) -> Harness {
+    let h = Harness::new(ready);
+    h.vm.load("menu.luau", MENU).unwrap();
+    h.vm.load("client.luau", PEDS).unwrap();
+    h.tick("f3");
+    assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
+    assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), pages]).is_empty());
+    h
+}
+fn click(h: &Harness, id: &str) -> Json {
+    h.nui("mod-menu-action", json!({"action":"select","id":id,"revision":h.last()["revision"]}))
+}
+#[test]
+fn menu_limits_rows_and_releases_focus_before_settings() {
+    let h = menu_harness(true, json!({"settings":true,"controls":false,"other":true}));
+    assert_eq!(click(&h, "tools")["ok"], true);
+    assert_eq!(h.last()["page"], "Local tools");
+    // What is not allowed is left out; "Go back" is always there.
+    let ids: Vec<_> = h.last()["rows"].as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(ids, ["entry-1", "back"]);
+    assert_eq!(click(&h, "entry-1")["ok"], true);
+    assert_eq!(*h.calls.borrow(), ["peds:open:1", "settings"]);
+    assert!(!h.focus.get());
+    let h = menu_harness(false, json!({"controls":true}));
+    assert!(!h.focus.get());
+    assert!(h.native.get() > 0);
+    h.tick("enter");
+    h.tick("backspace");
+    h.tick("escape");
+    assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
+}
+#[test]
+fn player_menu_policy_is_scoped_and_rate_limited() {
+    let vm = Vm::new("menu-policy", Limits::SERVER, |_| {}).unwrap();
+    vm.load("fixtures", r#"
+        function player(id) if id == 7 then return {id=id} end end
+        function is_admin(id) return false end
+        replies = 0
+        net.emit = function(target, name, ticket, pages)
+            assert(target == 7 and name == "peds:pages" and ticket == "1")
+            assert(pages.settings and pages.controls and not pages.unknown)
+            replies += 1
+        end
+    "#).unwrap();
+    vm.load("policy", include_str!("../../../apps/sixm-server/resources/peds/server.luau")).unwrap();
+    for (id, ticket) in [(0, "1"), (8, "1"), (7, ""), (7, "1"), (7, "2")] {
+        assert!(vm.fire_net("peds:open", Some(id), &[json!(ticket)]).is_empty());
+    }
+    vm.load("check", "assert(replies == 1)").unwrap();
+}
+#[test]
+fn menu_ignores_expired_receipt_before_timer_dispatch() {
+    let h = Harness::new(true);
+    let clock = Rc::new(Cell::new(0.0_f64));
+    let time = clock.clone();
+    h.vm.function("", "now", move |_, ()| Ok(time.get())).unwrap();
+    h.vm.load("menu.luau", MENU).unwrap();
+    h.vm.load("client.luau", PEDS).unwrap();
+    h.tick("f3");
+    let before = h.last();
+    clock.set(3.5);
+    assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), json!({"settings":true})]).is_empty());
+    assert_eq!(h.last(), before);
+}
+#[test]
+fn empty_policy_preserves_stock_and_late_receipts_do_not_reopen() {
+    let h = menu_harness(true, json!({}));
+    assert_eq!(h.last()["page"], "Spawn");
+    assert!(!h.last()["rows"].as_array().unwrap().iter().any(|r| r["id"] == "tools"));
+    h.nui("mod-menu-action", json!({"action":"close","revision":h.last()["revision"]}));
+    assert!(!h.focus.get());
+    assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), json!({"settings":true})]).is_empty());
+    h.tick("");
+    assert!(!h.focus.get());
+}
+#[test]
+fn finding_a_car_does_not_spawn_or_delete() {
+    let h = menu_harness(true, json!({"cars":true}));
+    for id in ["tools","entry-1","entry-1","entry-1","entry-1"] {
+        assert_eq!(click(&h,id)["ok"],true);
+    }
+    assert_eq!(h.last()["page"],"Street");
+    assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
+}
+#[test]
+fn roster_is_a_local_snapshot_and_ping_is_ours() {
+    let h = Harness::new(true);
+    h.vm.function("", "players", |lua, ()| lua.to_value(&json!([{"id":7,"name":"Test"}]))).unwrap();
+    h.vm.function("", "roster_session", |lua, ()| lua.to_value(&json!({"latency":23}))).unwrap();
+    h.vm.load("menu.luau", MENU).unwrap();
+    h.vm.load("client.luau", PEDS).unwrap();
+    h.tick("f3");
+    assert!(h.vm.fire_net("peds:pages", None, &[json!("1"),json!({"players":true})]).is_empty());
+    for id in ["tools", "entry-1", "entry-1"] {
+        assert_eq!(click(&h, id)["ok"], true);
+    }
+    assert_eq!(h.last()["page"], "Players | my ping: 23 ms");
+    assert_eq!(h.last()["rows"][1]["kind"], "info");
+    assert_eq!(h.last()["rows"][1]["label"], "#7 Test");
+    assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
+}
+#[test]
+fn pinning_a_character_does_not_apply_it() {
+    let h = menu_harness(true, json!({"looks":true}));
+    h.vm.load("guard", "skin.set = function() error('unexpected change') end").unwrap();
+    for id in ["tools", "entry-1", "entry-1", "entry-1", "entry-2", "entry-1", "entry-2"] {
+        assert_eq!(click(&h, id)["ok"], true);
+    }
+    assert_eq!(h.last()["page"], "Pinned");
+    assert_eq!(h.last()["rows"][0]["label"], "Example Ped");
+    assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
 }
 #[test]
 fn chat_keeps_user_commands_server_messages_and_fallback() {

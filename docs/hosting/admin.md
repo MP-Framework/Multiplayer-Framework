@@ -28,6 +28,27 @@ If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
 
+## F3 local tools
+
+The optional Local tools row is configured in the stock peds resource, in
+`server.luau` under `visibility`. Restart the resource after editing. Each of
+`cars`, `looks`, `players`, `settings`, `controls` and `scale` accepts
+`"all"` or `"admin"`. Omit a key to hide that shortcut. The role is sampled
+when opening; a menu already open keeps its local shortcuts until closed.
+This is **not access control**. It does not disable stock F3 choices,
+commands, local settings, model replication or object handling. No extra
+shared or admin action is granted. With no matching reply the stock menu
+continues unchanged. Missing browser support removes the scale option.
+
+### Shared controls stay at the server console
+
+Install the complete matching peds resource: init keeps old files and
+will not overwrite local customisations. No F3 switch grants world
+changes. Use the host console commands below; the chat admin role does
+not expose the console. A future menu bridge needs a live connection
+check at the point a change is applied. A player ID and admin key may
+survive a reconnect. Never use a local menu receipt as that check.
+
 ## World
 
 | Server command | Arguments | Result |

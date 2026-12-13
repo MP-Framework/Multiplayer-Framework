@@ -29,7 +29,10 @@ async function send(action,id,value){
 function render(next){
   const wasHidden=panel.hidden, prevId=document.activeElement?.dataset?.id||remembered;
   const scroll=rows.scrollTop, samePage=model?.page===next.page;
+  const addition=samePage && next.rows.some(r=>r.id==='tools') && !model.rows.some(r=>r.id==='tools');
+  const keep=addition && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
   model=next;busy=false;epoch++;
+  panel.dataset.large=next.large?'yes':'no';
   panel.hidden=false;text($('eyebrow'),next.title);text($('title'),next.page);
   text($('description'),next.description);$('description').hidden=!next.description;
   text(status,next.note);$('back').hidden=!next.canBack;
@@ -84,7 +87,8 @@ function render(next){
     rows.append(entry);
   }
   if(samePage)rows.scrollTop=scroll;
-  if(wasHidden||!panel.contains(document.activeElement))focus((samePage&&inputs().find(el=>el.dataset.id===prevId))||inputs()[0]||$('close'));
+  if(keep)return;
+  if(wasHidden||!panel.contains(document.activeElement))focus((addition&&inputs().find(el=>el.dataset.id===prevId))||inputs().find(el=>el.dataset.id===next.cursor)||(samePage&&inputs().find(el=>el.dataset.id===prevId))||inputs()[0]||$('close'));
 }
 window.addEventListener('message',({data:d})=>{
   if(!Number.isSafeInteger(d?.revision) || d.revision<=lastRevision)return;

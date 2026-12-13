@@ -31,7 +31,7 @@ local function send()
     local closeKey = active.spec.closeKey
     if type(closeKey) == "function" then closeKey = closeKey() end
     return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = closeKey,
-        title = active.spec.title, page = p.title, description = p.description, depth = #active.path,
+        title = active.spec.title, page = p.title, cursor = p.cursor, large = p.large == true, description = p.description, depth = #active.path,
         rows = rows, canBack = #active.path > 1, note = active.note })
 end
 local function close()

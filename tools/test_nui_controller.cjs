@@ -30,6 +30,17 @@ function check(entry,body,label){
   console.log(label+': passed');
 }
 try{
+check('apps/sixm-server/resources/peds/ui/index.html',`
+const page={action:'sixm-mod-menu:show',page:'Spawn',cursor:'entry-1',
+  rows:[{id:'entry-1',label:'Vehicles',kind:'button'},{id:'entry-2',label:'Remove',kind:'button'}]};
+post({...page,revision:1});
+pad('down');
+assert(document.activeElement.dataset.id==='entry-2','Pad selects the second action');
+post({...page,revision:2,rows:[...page.rows,{id:'tools',label:'Local tools',kind:'button'}]});
+assert(document.activeElement.dataset.id==='entry-2','Delayed policy must not change focus');
+pad('accept');
+assert(sent.length===1 && sent[0][1].id==='entry-2','Accept must keep the highlighted action');
+`,'peds-delayed-policy');
 check('examples/nui_mod_menu/ui/index.html',`
 post({action:'sixm-mod-menu:show',revision:1,page:'Preferences',rows:[
 {id:'section',label:'General',kind:'section'},
