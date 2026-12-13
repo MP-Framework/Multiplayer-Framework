@@ -265,6 +265,15 @@ fn must(mode: u8, wants: bool) -> bool {
     }
 }
 
+/// Whether this game is in free roam, by what is written down now: asked
+/// before the first tick too, where no answer may be kept.
+pub fn online_now(m: &Mod) -> bool {
+    match OWN.load(Ordering::Relaxed) {
+        0 => note(m) == Some(false),
+        own => own == FREE,
+    }
+}
+
 /// The mode changed: look again.
 pub fn read_again() {
     ACTIVE.store(UNREAD, Ordering::Relaxed);

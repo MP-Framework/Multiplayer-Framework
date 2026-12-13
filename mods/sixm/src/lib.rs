@@ -61,6 +61,7 @@ mod outfit;
 mod fivem;
 mod far_cars;
 mod flight;
+mod free_save;
 mod parked;
 mod direct_create;
 mod direct_car;
@@ -268,6 +269,8 @@ fn main(m: Mod) {
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     story::start(&m);
+    free_save::start(&m);
+    m.on_unload(free_save::stop);
     nameplates::load(&m);
     discord::start(&m);
     match game_input::install() {
@@ -568,6 +571,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "outfit" => Ok(outfit::report(m, w.next().map(|s| s.parse().map_err(|_| "outfit [player id]".to_owned())).transpose()?)),
         "story" => story::command(m, w.next()),
+        "save" => free_save::command(m, w.next()),
         "discord" if discord::available() => match (w.next(), w.next()) {
             (Some(arg @ ("on" | "off")), None) => discord::save(m, arg == "on"),
             _ => Err("discord on|off".into()),
