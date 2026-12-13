@@ -134,7 +134,8 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let key = identity.public_hex();
     let name = name(m);
     let pin = net().pin.clone();
-    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| e.to_string())?;
+    let client = Client::connect_streaming(addr, &name, identity, pin.as_deref(),
+        Some(crate::update::BUILD),m.data_dir().join("stream-cache")).map_err(|e| e.to_string())?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     // Mutes use this server's session numbers, not global player identities.
     #[cfg(windows)]
@@ -247,6 +248,19 @@ pub fn rejoin(m: &Mod) {
 pub fn leave_for_good(m: &Mod) {
     *AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
     disconnect_and_clear(m);
+}
+
+pub fn streams(choice:Option<&str>,token:Option<&str>)->Result<String,String> {
+    let files=with_client(|c|c.downloads.clone()).flatten().ok_or("no download session")?;
+    match choice {
+        None=>Ok(files.status(false).unwrap_or_else(||"No stream files offered".into())),
+        Some("cancel")=>{files.cancel(); Ok("Download cancelled".into())}
+        Some(c @ ("download"|"without"))=>{
+            files.answer(c,token.unwrap_or_default())?;
+            Ok(if c=="download" {"Download approved"} else {"Joining without files"}.into())
+        }
+        _=>Err("streams [download CODE|without CODE|cancel]".into()),
+    }
 }
 
 pub fn disconnect_and_clear(m: &Mod) -> bool {
@@ -575,6 +589,10 @@ pub fn tick(m: &Mod) {
     let mut n = net();
     let mut dropped = None;
     if let Some(client) = n.client.as_ref() {
+        if let Some(text)=client.downloads.as_ref().and_then(|d|d.status(true)) {
+            console::line_from(m,"streams",&text,larp_mod_api::Tone::Value);
+            crate::ui::notify(m,&format!("F9: {text}"),5000);
+        }
         let events = client.events();
         let view_now = client.view();
         crate::scene::tick(m, client);

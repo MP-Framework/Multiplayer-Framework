@@ -721,7 +721,14 @@ pub fn tick(m: &Mod) {
         join_failed(m, &server, &why);
     }
     let connected = net::joined();
-    if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
+    let required = !connected && net::with_client(|c| c.downloads.as_ref().is_some_and(|d| d.waiting_to_join())).unwrap_or(false);
+    let now=Instant::now();
+    if let Some((join, accepted)) = with(|s| {
+        // Keep polling errors, disconnects and input while a real mandatory
+        // download progresses. Optional downloads never extend the deadline.
+        if required && let Some(join)=s.joining.as_mut() { join.since=now; }
+        s.join_result(connected,now)
+    }) {
         let (_, name) = mode(&join.server.listing.name);
         if accepted {
             crate::ui::notify(&m, 
