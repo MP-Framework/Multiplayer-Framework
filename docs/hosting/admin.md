@@ -28,12 +28,6 @@ If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
 
-## Fix and flip cars
-
-`ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
-use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
-`restart car-tools` after a change. Each player can use one every five seconds.
-
 ## F3 local tools
 
 The optional Local tools row is configured in the stock peds resource, in
@@ -67,6 +61,12 @@ survive a reconnect. Never use a local menu receipt as that check.
 | `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
 
 These changes don't rewrite the startup world settings.
+
+## Fix and flip cars
+
+`ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
+use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
+`restart car-tools` after a change. Each player can use one every five seconds.
 
 ## Resources
 

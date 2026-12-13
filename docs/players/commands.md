@@ -31,9 +31,9 @@ scripts; running client scripts get the next chance, then the server.
 | `/tp` | `#id` or `name` | Teleport near a visible player. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
-| `/dv` | none | Remove your `/car` vehicle. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
+| `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Toggle the F3 vehicle and character menu. If enabled, **Local tools** lets you find models by initial letters, pin up to eight cars and eight characters this session, revisit recent requests, refresh a player snapshot, open settings or rebind controls. Browser menus also offer larger text. **Show in** highlights a stock item; select it separately to request it. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
 | `/settings` | none | Open SixM settings. |
 | `/rebinds` | none | Open the controls page. |
