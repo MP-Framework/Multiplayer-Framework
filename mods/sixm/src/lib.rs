@@ -386,6 +386,7 @@ fn main(m: Mod) {
 
 /// Asks for the spawns whose models have loaded, and finds those made.
 fn tick(m: &Mod) {
+    live_pause::tick(m);
     // Nothing is asked of the title while the screen is faded out: at the
     // start of free roam the story's script still has to fade it in, and a
     // spawn made as that script then (see larp's `creating_id`) leaves it

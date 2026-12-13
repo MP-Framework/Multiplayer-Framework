@@ -209,6 +209,44 @@ pub fn start(m: &Mod) {
     ));
 }
 
+/// How many of each hook's calls were logged as they came.
+static LOGGED: [AtomicUsize; 3] = [
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+];
+
+/// Each frame: logs the calls the hooks noted since the last frame, with
+/// whether the pause menu or the map was open then, to tell which of them
+/// is the menu's.
+pub fn tick(m: &Mod) {
+    let (Some(base), page) = (base(), NOTES.load(Ordering::Acquire)) else {
+        return;
+    };
+    if page == 0 {
+        return;
+    }
+    for (hook, ring) in RINGS.iter().enumerate() {
+        // SAFETY: the page is ours and stays.
+        let count = unsafe { std::ptr::read_volatile((page + ring) as *const u32) } as usize;
+        let logged = LOGGED[hook].swap(count, Ordering::Relaxed);
+        if count == logged {
+            continue;
+        }
+        let (_, by) = callers(page + ring, base);
+        let new = (count - logged).min(by.len());
+        let what = ["pause request", "system pause", "pause token"][hook];
+        // Oldest first, as they came.
+        let by: Vec<&str> = by[..new].iter().rev().map(String::as_str).collect();
+        m.log(&format!(
+            "pause: {what} by [{}]; menu or map open {}; screen faded in {}",
+            by.join(", "),
+            crate::map_visibility::open(),
+            crate::world::screen_faded_in(m),
+        ));
+    }
+}
+
 /// The callers one hook noted, latest first, as title offsets where they
 /// are in the title; and how many calls there were in all.
 fn callers(ring: usize, base: usize) -> (u32, Vec<String>) {
