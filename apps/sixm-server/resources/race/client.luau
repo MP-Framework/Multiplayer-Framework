@@ -12,7 +12,10 @@
 -- player in the race's car (and keeps them in it until they finish),
 -- `race.hold` keeps it still until GO, and `race.ghost` lets the racers' cars
 -- (all made on the one grid spot) pass through each other until GHOST_FOR
--- seconds after the start and they are apart.
+-- seconds after the start and they are apart. From GO, `race.respawn` gives
+-- the host the last checkpoint passed: a racer who gets out (stuck, missed a
+-- checkpoint, crashed) is put back there in the car, repaired, and a ghost
+-- for RESET_GHOST seconds. The server can send a racer back the same way.
 
 local PROMPT_REACH = 8     -- metres from a start where E opens the race
 local STAND_ASIDE = 3      -- metres beside the grid spot a racer is put, by their car's door
@@ -23,6 +26,8 @@ local locks = type(race) == "table" and type(race.world) == "function"
 local seats = type(race) == "table" and type(race.seat) == "function"
 local ghosts = type(race) == "table" and type(race.ghost) == "function"
 local holds = type(race) == "table" and type(race.hold) == "function"
+local respawns = type(race) == "table" and type(race.respawn) == "function" and type(race.resets) == "function"
+local RESET_GHOST = 3      -- seconds a racer put back is a ghost to the others
 local GHOST_FOR = 10       -- seconds after GO the racers' cars stay ghosts
 local current = nil
 local shown = ""
@@ -159,8 +164,39 @@ local function hold(on)
     if holds then pcall(race.hold, on) end
 end
 
+-- Where this racer goes back to with `next` as their next checkpoint: the
+-- last one passed, facing the next; before the first, the grid. As the
+-- server's `back_point`.
+local function back_place(r, next)
+    local a, b = r.points[next - 1], r.points[next]
+    if next <= 2 or not a then
+        a, b = r.grid, r.points[2]
+        if not a then return nil end
+        local s0 = r.points[1]
+        if s0 and b and flat(s0, b) > 0.001 then
+            return {x = a.x, y = a.y, z = a.z, heading = math.deg(math.atan2(-(b.x - s0.x), b.y - s0.y)) % 360}
+        end
+        return {x = a.x, y = a.y, z = a.z, heading = 0}
+    end
+    local h = 0
+    if b and flat(a, b) > 0.001 then h = math.deg(math.atan2(-(b.x - a.x), b.y - a.y)) % 360 end
+    return {x = a.x, y = a.y, z = a.z, heading = h}
+end
+
+-- The host's reset point, from the next checkpoint the server has agreed;
+-- `now` puts the racer there at once.
+local function respawn(r, now)
+    if not respawns then return end
+    if r then
+        local at = back_place(r, r.back or 2)
+        if at then pcall(race.respawn, at, now == true) end
+    else
+        pcall(race.respawn, nil)
+    end
+end
+
 local function clear()
-    if current then seat(nil) ghost(false) hold(false) end
+    if current then seat(nil) ghost(false) hold(false) respawn(nil) end
     current, lastCount = nil, nil
     lock_world(nil)
     draw_marks()
@@ -277,7 +313,7 @@ end)
 net.on("race:car", function(serial, car)
     local r = current
     if not r or r.serial ~= serial or type(car) ~= "number" or r.car == car then return end
-    r.car = car
+    r.car, r.awaitingCar = car, nil
     seat(car)
     -- Still until GO: no jumping the start.
     if r.state ~= "running" then hold(true) end
@@ -296,9 +332,23 @@ end)
 net.on("race:progress", function(serial, n, ok)
     local r = current
     if not r or r.serial ~= serial or type(n) ~= "number" then return end
+    -- What the server has agreed is where a reset goes back to.
+    if ok and n > (r.back or 2) then
+        r.back = n
+        if r.going then respawn(r) end
+    end
     -- An accepted hit only ever moves us on; a refused one puts us back.
     if ok and n <= r.next then return end
     r.next = n
+    draw_marks()
+end)
+
+-- The server sent us back (a teleport, or out of the race's car).
+net.on("race:back", function(serial, n)
+    local r = current
+    if not r or r.serial ~= serial or type(n) ~= "number" or r.finished then return end
+    r.next, r.back = n, n
+    respawn(r, true)
     draw_marks()
 end)
 
@@ -354,11 +404,35 @@ on("tick", function()
     if r.state == "running" and not r.going then
         r.going = true
         hold(false)
+        -- From now a racer who gets out is put back, repaired.
+        respawn(r)
+    end
+    if r.going and respawns and not r.finished then
+        local ok, done, wrecked = pcall(race.resets)
+        if ok and type(done) == "number" then
+            if r.resets and done > r.resets then
+                -- Put back: a ghost a moment, so it can't land in another car.
+                r.ghostUntil = t + RESET_GHOST
+                ghost(true)
+                ui.notify("Back at your last checkpoint.", 2000)
+            end
+            if r.wrecks and type(wrecked) == "number" and wrecked > r.wrecks
+                and not (r.awaitingCar and t - r.awaitingCar < 10) then
+                r.awaitingCar = t
+                net.emit("race:wrecked", r.serial)
+                ui.notify("Your car is wrecked: a new one is coming.", 3000)
+            end
+            r.resets, r.wrecks = done, wrecked
+        end
     end
     if r.state == "running" and r.goAt and not r.solid and t >= r.goAt + GHOST_FOR then
         -- Each car turns solid once it is out of the others.
         r.solid = true
-        ghost(false)
+        if not r.ghostUntil then ghost(false) end
+    end
+    if r.ghostUntil and t >= r.ghostUntil then
+        r.ghostUntil = nil
+        if r.solid then ghost(false) end
     end
     if r.state == "running" and not r.finished then
         local target = r.points[r.next]

@@ -294,6 +294,75 @@ fn an_admin_adds_points_where_they_are_with_a_key() {
     assert!(last_said(&vm, 1).starts_with("Start with /race new"));
 }
 
+#[test]
+fn racers_are_sent_back_for_teleports_and_for_leaving_the_race_car() {
+    let vm = server();
+    define(&vm);
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    vm.load("m", "at(2, -3, -6)").unwrap();
+    tick(&vm, 1.0);
+    run(&vm, 2, "start");
+    // A game that never says it is in the race's car (too old to) is let be.
+    vm.load("m", "people[2].car = false").unwrap();
+    tick(&vm, 7.0);
+    tick(&vm, 11.0);
+    assert_eq!(vm.eval("return #sent_named('race:back')").unwrap(), json!(0));
+    vm.load("m", "people[2].car = {object=102, driver=true}").unwrap();
+    tick(&vm, 17.0);
+    tick(&vm, 18.0);
+    let backs = "local b = sent_named('race:back') return b";
+    // A teleport up the track: sent back to the grid (next checkpoint 2).
+    vm.load("m", "at(2, 0, 2000)").unwrap();
+    tick(&vm, 19.0);
+    assert_eq!(vm.eval(backs).unwrap(), json!([[2, "race:back", 1, 2]]));
+    assert_eq!(last_said(&vm, 2), "Sent back to your last checkpoint: moved 2006 m in 1.0 s.");
+    // Their game puts them back on the grid: a jump back is no gain, and fine.
+    vm.load("m", "at(2, 0, -6)").unwrap();
+    tick(&vm, 23.0);
+    vm.load("m", "at(2, 0, 1500)").unwrap();
+    vm.load("m", "at(2, 0, -5)").unwrap();
+    tick(&vm, 24.0);
+    assert_eq!(vm.eval("return #sent_named('race:back')").unwrap(), json!(1));
+    // A checkpoint claimed out of the race's car is refused; in it, taken.
+    let progress = "local p = sent_named('race:progress') return p[#p]";
+    vm.load("m", "people[2].car = false; at(2, 0, 100)").unwrap();
+    hit(&vm, 2, 1, 2);
+    assert_eq!(vm.eval(progress).unwrap(), json!([2, "race:progress", 1, 2, false]));
+    vm.load("m", "people[2].car = {object=102, driver=false}").unwrap();
+    hit(&vm, 2, 1, 2);
+    assert_eq!(vm.eval(progress).unwrap(), json!([2, "race:progress", 1, 2, false]));
+    vm.load("m", "people[2].car = {object=102, driver=true}").unwrap();
+    hit(&vm, 2, 1, 2);
+    assert_eq!(vm.eval(progress).unwrap(), json!([2, "race:progress", 1, 3, true]));
+    // Out of the race's car for 3 s: sent back to checkpoint 1 (next 3).
+    vm.load("m", "people[2].car = false").unwrap();
+    tick(&vm, 25.0);
+    tick(&vm, 27.0);
+    assert_eq!(vm.eval("return #sent_named('race:back')").unwrap(), json!(1));
+    tick(&vm, 28.0);
+    assert_eq!(vm.eval("local b = sent_named('race:back') return b[#b]").unwrap(), json!([2, "race:back", 1, 3]));
+    assert_eq!(last_said(&vm, 2), "Sent back to your last checkpoint: out of the race's car.");
+    // In another car: the same.
+    vm.load("m", "people[2].car = {object=999, driver=true}").unwrap();
+    tick(&vm, 32.0);
+    tick(&vm, 35.0);
+    assert_eq!(last_said(&vm, 2), "Sent back to your last checkpoint: in another car.");
+    // Wrecked: a new car at their last checkpoint, once the server has them there.
+    vm.load("m", "people[2].car = false; at(2, 50, 500)").unwrap();
+    assert!(vm.fire_net("race:wrecked", Some(2), &[json!(1)]).is_empty());
+    tick(&vm, 40.0);
+    assert_eq!(vm.eval("return #cars").unwrap(), json!(1));
+    vm.load("m", "at(2, 1, 101)").unwrap();
+    tick(&vm, 41.0);
+    assert_eq!(vm.eval("return cars[#cars]").unwrap(), json!([2, "abc123", true, [0, 100, 0], 0]));
+    assert_eq!(vm.eval("local c = sent_named('race:car') return #c").unwrap(), json!(2));
+    // Not again right away.
+    assert!(vm.fire_net("race:wrecked", Some(2), &[json!(1)]).is_empty());
+    tick(&vm, 42.0);
+    assert_eq!(vm.eval("return #cars").unwrap(), json!(2));
+}
+
 const CLIENT_FIXTURE: &str = r#"
     clock, notes, marks, emitted, hud = 0, {}, {}, {}, nil
     pos = {x=0, y=0, z=0}
@@ -311,6 +380,11 @@ const CLIENT_FIXTURE: &str = r#"
 "#;
 
 fn client(with_engine: bool) -> Vm {
+    client_with(with_engine, "")
+}
+
+/// A client whose engine has `extra` on top (more `race` bindings).
+fn client_with(with_engine: bool, extra: &str) -> Vm {
     let vm = Vm::new("race", Limits::CLIENT, |_| {}).unwrap();
     vm.load("fixture", CLIENT_FIXTURE).unwrap();
     if with_engine {
@@ -323,6 +397,7 @@ fn client(with_engine: bool) -> Vm {
                 hold=function(on) table.insert(holds, on) return true end}",
         )
         .unwrap();
+        vm.load("extra", extra).unwrap();
     }
     vm.load("client.luau", CLIENT).unwrap();
     // What the script sent as it started, kept apart from what it sends after.
@@ -444,6 +519,53 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
         vm.eval("return {hud == nil, notes[#notes], world == nil, seats[#seats]}").unwrap(),
         json!([true, "Everyone has finished.", true, false])
     );
+}
+
+#[test]
+fn a_racer_who_gets_out_goes_back_to_their_last_checkpoint() {
+    let vm = client_with(
+        true,
+        "respawns, done, wrecked = {}, 0, 0
+        race.respawn = function(at, now) table.insert(respawns, {at or false, now or false}) return true end
+        race.resets = function() return done, wrecked end",
+    );
+    let track = json!([[0, 0, 0], [0, 100, 0], [0, 200, 0]]);
+    tell(&vm, "race:track", &[json!(1), track, json!(12), json!([0, -6, 0]), json!("airport"), json!(false)]);
+    tell(&vm, "race:car", &[json!(1), json!(102)]);
+    tell(&vm, "race:countdown", &[json!(1), json!(1000)]);
+    frame(&vm, 0.0);
+    // Before GO: no reset point (out of the car, they are put back in it where it is).
+    assert_eq!(vm.eval("return #respawns").unwrap(), json!(0));
+    frame(&vm, 1.0);
+    // From GO: the grid, facing up the track.
+    assert_eq!(
+        vm.eval("return respawns").unwrap(),
+        json!([[{"x": 0, "y": -6, "z": 0, "heading": 0}, false]])
+    );
+    // Once the server agrees the first checkpoint: there, facing the next.
+    tell(&vm, "race:progress", &[json!(1), json!(3), json!(true)]);
+    assert_eq!(
+        vm.eval("return respawns[#respawns]").unwrap(),
+        json!([{"x": 0, "y": 100, "z": 0, "heading": 0}, false])
+    );
+    // The host put us back: a ghost for a moment.
+    vm.load("p", "done = 1").unwrap();
+    frame(&vm, 2.0);
+    assert_eq!(vm.eval("return {ghosts[#ghosts], notes[#notes]}").unwrap(), json!([true, "Back at your last checkpoint."]));
+    // Wrecked: the server is asked for a new car, once.
+    vm.load("p", "done, wrecked = 2, 1").unwrap();
+    frame(&vm, 2.5);
+    frame(&vm, 2.6);
+    assert_eq!(vm.eval("return emitted").unwrap(), json!([["race:wrecked", 1]]));
+    // The server sends us back: at once, to the point it names.
+    tell(&vm, "race:back", &[json!(1), json!(2)]);
+    assert_eq!(
+        vm.eval("return respawns[#respawns]").unwrap(),
+        json!([{"x": 0, "y": -6, "z": 0, "heading": 0}, true])
+    );
+    // The race over: no reset point.
+    tell(&vm, "race:end", &[json!(1), json!("Everyone has finished.")]);
+    assert_eq!(vm.eval("return respawns[#respawns]").unwrap(), json!([false, false]));
 }
 
 #[test]

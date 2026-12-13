@@ -206,6 +206,10 @@ struct Shared {
     race_seat: Option<Option<u32>>,
     race_ghost: Option<bool>,
     race_hold: Option<bool>,
+    /// `race.respawn(point, now)`, to hand the race's car; and its resets so
+    /// far (done, wrecked) for `race.resets()`.
+    race_respawn: Option<(Option<([f32; 3], f32)>, bool)>,
+    race_resets: (u32, u32),
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
 }
@@ -703,7 +707,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             if let Some(car) = s.race_seat.take() { rt.race_car.seat(car); }
             if let Some(on) = s.race_ghost.take() { rt.race_car.ghost(on); }
             if let Some(on) = s.race_hold.take() { rt.race_car.hold(on); }
+            if let Some((at, now)) = s.race_respawn.take() { rt.race_car.respawn(at, now); }
             rt.race_car.tick(m, s.view.as_ref());
+            s.race_resets = rt.race_car.resets();
         }
         // Keep pre-sample callback/expiry switches through every tick handler.
         // A switch during a tick must not suppress next frame's fresh keys.
@@ -1090,6 +1096,7 @@ impl Runtime {
             s.race_seat = None;
             s.race_ghost = None;
             s.race_hold = None;
+            s.race_respawn = None;
             self.race_marks.clear(m);
             self.race_car.clear(m);
             crate::race::set_lock(None);
@@ -1504,6 +1511,28 @@ impl Runtime {
                 shared.borrow_mut().race_hold = Some(on);
                 Ok(true)
             })?;
+            // `race.respawn({x, y, z, heading}, now?)` or nil: where a racer
+            // who gets out is put back, in their car, repaired; `now` puts
+            // them there at once. Nil: put back in the car where it is.
+            let shared = self.shared.clone();
+            vm.function("race", "respawn", move |_, (t, now): (Option<Table>, Option<bool>)| {
+                let at = match t {
+                    None => None,
+                    Some(t) => {
+                        let (x, y, z, h): (f32, f32, f32, f32) = (t.get("x")?, t.get("y")?, t.get("z")?, t.get("heading")?);
+                        if ![x, y, z, h].iter().all(|v| v.is_finite()) {
+                            return Err(mlua::Error::runtime("race.respawn: x, y, z and heading must be numbers"));
+                        }
+                        Some(([x, y, z], h.rem_euclid(360.0)))
+                    }
+                };
+                shared.borrow_mut().race_respawn = Some((at, now.unwrap_or(false)));
+                Ok(true)
+            })?;
+            // `race.resets()`: how many times the racer was put back, and how
+            // many of those found the car wrecked.
+            let shared = self.shared.clone();
+            vm.function("race", "resets", move |_, ()| Ok(shared.borrow().race_resets))?;
             // `race.world{hour, minute, weather?, traffic?}` or nil: this
             // game's own time, weather and traffic while in a race.
             vm.function("race", "world", move |_, t: Option<Table>| {

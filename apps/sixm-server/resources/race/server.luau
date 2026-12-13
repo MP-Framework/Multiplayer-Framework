@@ -7,7 +7,10 @@
 -- The server owns every race: the track, who is in it, when it starts, which
 -- checkpoints each racer has passed, the standings and the finish order.
 -- Clients only draw it and say "I reached checkpoint N"; the server checks
--- that against the position it already has for them.
+-- that against the position it already has for them, and that they drive the
+-- race's car. It also watches every racer while the race runs: one who moves
+-- faster than a car can (a teleport), or stays out of the race's car (got
+-- out, or in another), is sent back to their last checkpoint.
 --
 -- Point 1 of a track is the start line (the grid forms behind it, facing
 -- point 2); points 2..n are the checkpoints, the last one the finish.
@@ -28,6 +31,12 @@ local GRID_BACK = 6       -- metres behind the start line the grid spot is
 local FINISH_GRACE = 120   -- seconds the others get once the winner is in
 local RUN_LIMIT = 1800     -- a running race ends after this many seconds
 local ZONE_BASE = 0x52430000 -- racers' own copy of the world: this plus the race's serial
+local TOP_SPEED = 130      -- metres a second no race car reaches: faster is a teleport
+local JUMP_SLACK = 40      -- metres on top, for positions that arrive late or bunched
+local BACK_REACH = 30      -- metres from the grid or a passed checkpoint where a reset may land
+local OUT_OF_CAR = 3       -- seconds out of the race's car (or in another) before being sent back
+local BACK_GRACE = 3       -- seconds after being sent back before the checks look again
+local NEW_CAR_WAIT = 5     -- least seconds between new cars for a wrecked one
 local NAME = "^[%w_%-]+$"
 local CARS = {tulip = "3d45e1e69ec09232"}
 local DEFAULT_CAR = CARS.tulip
@@ -186,6 +195,38 @@ local function grid(points)
     end
     local heading = math.deg(math.atan2(-dx, dy)) % 360
     return {x = a.x - dx * GRID_BACK, y = a.y - dy * GRID_BACK, z = a.z, heading = heading}
+end
+
+-- Where a racer goes back to: the last checkpoint they passed, facing the
+-- next; before the first, the grid. Points 2.. are the checkpoints.
+local function back_point(r, next)
+    if next <= 2 then return grid(r.points) end
+    local a, b = r.points[next - 1], r.points[next]
+    if not a then return grid(r.points) end
+    local dx, dy = 0, 1
+    if b and flat(a, b) > 0.001 then dx, dy = (b.x - a.x) / flat(a, b), (b.y - a.y) / flat(a, b) end
+    return {x = a.x, y = a.y, z = a.z, heading = math.deg(math.atan2(-dx, dy)) % 360}
+end
+
+-- Whether `pos` is somewhere a racer may be put back to: the grid or a
+-- checkpoint already passed. Going back is never a gain.
+local function passed_place(r, me, pos)
+    local g = grid(r.points)
+    if g and flat(pos, g) <= BACK_REACH then return true end
+    for i = 2, me.next - 1 do
+        if r.points[i] and flat(pos, r.points[i]) <= BACK_REACH then return true end
+    end
+    return false
+end
+
+-- Whether a racer drives the race's car. Unknown counts as yes: a server
+-- that does not say which car a player is in, or a racer not yet seen in
+-- theirs (a game too old to say which car it is in never is).
+local function driving(p, me)
+    if p.car == nil then return true end
+    local yes = p.car ~= false and p.car.object == me.car and p.car.driver == true
+    if yes then me.drove = me.car end
+    return yes or me.drove ~= me.car
 end
 
 local function send_track(id)
@@ -348,6 +389,60 @@ local function finish(id)
     finish_race("Everyone has finished.")
 end
 
+-- Sends a racer back to their last checkpoint: their game puts them there,
+-- in the race's car, repaired.
+local function send_back(r, id, why)
+    local me = r.racers[id]
+    me.backAt, me.last, me.outSince = now(), nil, nil
+    net.emit(id, "race:back", r.serial, me.next)
+    notice(id, "Sent back to your last checkpoint: " .. why .. ".")
+    print(string.format("%s sent back: %s.", clean(me.name), why))
+end
+
+-- Every racer, while the race runs: no teleports, and in the race's car.
+local function watch(r, id, t)
+    local me = r.racers[id]
+    local p = player(id)
+    if me.done or not me.car or me.needCar or not present(p, r.zone) then
+        me.last = nil
+        return
+    end
+    if me.backAt and t - me.backAt < BACK_GRACE then
+        me.last = {pos = p.pos, at = t}
+        return
+    end
+    local last = me.last
+    me.last = {pos = p.pos, at = t}
+    if last then
+        local d, dt = flat(last.pos, p.pos), math.max(t - last.at, 0.25)
+        if d > TOP_SPEED * dt + JUMP_SLACK and not passed_place(r, me, p.pos) then
+            return send_back(r, id, string.format("moved %d m in %.1f s", math.floor(d), dt))
+        end
+    end
+    if driving(p, me) then
+        me.outSince = nil
+        return
+    end
+    me.outSince = me.outSince or t
+    if t - me.outSince >= OUT_OF_CAR then
+        send_back(r, id, if p.car then "in another car" else "out of the race's car")
+    end
+end
+
+-- A wrecked racer, put back on foot by their game: a new car where they are,
+-- once the server has them there.
+local function replace_car(r, id)
+    local me = r.racers[id]
+    local p = player(id)
+    local at = back_point(r, me.next)
+    if not at or not present(p, r.zone) or flat(p.pos, at) > CAR_REACH then return end
+    local car = spawn_car(id, r.def.car, {handoff = true, at = {at.x, at.y, at.z}, heading = at.heading})
+    if not car then return end
+    me.car, me.needCar, me.carAt, me.last, me.outSince = car, nil, now(), nil, nil
+    me.backAt = now()
+    net.emit(id, "race:car", r.serial, car)
+end
+
 -- A racer's car, on their grid spot, once they are near it.
 local function bring_car(r, id)
     local me = r.racers[id]
@@ -391,6 +486,9 @@ set_interval(250, function()
     elseif r.state == "running" then
         if t - r.startAt > RUN_LIMIT then return finish_race("Time is up.") end
         if r.firstAt and t - r.firstAt > FINISH_GRACE then return finish_race("Time is up.") end
+        for _, id in members() do
+            if r.racers[id].needCar then replace_car(r, id) else watch(r, id, t) end
+        end
     end
     if r.state ~= "running" then
         for _, id in members() do bring_car(r, id) end
@@ -445,7 +543,7 @@ net.on("race:hit", function(src, n, index)
     local p = player(src)
     local cp = r.points[index]
     if not cp or not present(p, r.zone) or flat(p.pos, cp) > RADIUS + SLACK
-        or math.abs(p.pos.z - cp.z) > HEIGHT + SLACK then
+        or math.abs(p.pos.z - cp.z) > HEIGHT + SLACK or (me.car and not driving(p, me)) then
         return net.emit(src, "race:progress", r.serial, me.next, false)
     end
     me.next += 1
@@ -549,6 +647,16 @@ local function add_here(src, d)
     if not present(p) then return tell(src, "Your position isn't known yet. Try again in a moment.") end
     add_point(src, d, p.pos)
 end
+
+-- A racer's game found the race's car past repair and put them back on foot:
+-- a new car at their last checkpoint (not more often than NEW_CAR_WAIT).
+net.on("race:wrecked", function(src, n)
+    local r = race
+    if not r or r.serial ~= n or r.state ~= "running" then return end
+    local me = r.racers[src]
+    if not me or me.done or me.needCar or (me.carAt and now() - me.carAt < NEW_CAR_WAIT) then return end
+    me.needCar = true
+end)
 
 -- A client whose script (re)started after the list went out asks for it.
 net.on("race:ask", function(src)

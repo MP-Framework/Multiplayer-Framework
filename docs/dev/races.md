@@ -63,12 +63,14 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    grid spot and the race's world (`race:track`). The client moves 3 m beside the grid spot once, and
    holds the race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
    No traffic means the game makes none, and the host takes away the game's own vehicles (traffic,
-   parked cars, the airport's planes) within 300 m of the racer, up to eight a second.
+   parked cars, the airport's planes) within 300 m of the racer, up to eight a second. It keeps the last
+   car the player sat in that is not shared (their own, left at the start): their own cars read the
+   same population types as the game's, so the type alone does not tell them apart.
 4. **Grid and car.** There is one grid spot, 6 m behind the start line and facing the first checkpoint,
    and every racer's car is made on it. Once the server has the racer within 20 m of it, it makes the
    race's car there, facing up the track (`spawn_car` with `handoff` and `at`), held by the resource, and
    tells the racer which object it is (`race:car`). Their game puts them in the driver's seat
-   (`race.seat`) and starts the engine; from then until they finish, a racer who gets out is put back.
+   (`race.seat`) and starts the engine; until GO, a racer who gets out is put back in it where it is.
    The car is held still until GO (`race.hold`), so nobody jumps the start. From joining until 10 s
    after GO the other racers' cars are ghosts to theirs (`race.ghost`): they pass through it. After
    that each pair turns solid once the two cars are 6 m apart, so nobody is made solid inside another
@@ -82,13 +84,30 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    15 m up or down) and says so (`race:hit` with the point's number). It moves its markers on at once.
    The server accepts the claim only for that racer's next point, after the start, from the race's zone,
    and with the position the server already has for them within 60 m more than the radius (it trails a
-   fast car). It answers with the racer's next point (`race:progress`); a refusal puts the client back.
-7. **Positions.** Every second the server ranks the racers (finished by place, then the most
+   fast car). Once the server has seen the racer drive the race's car, it also refuses a claim made out
+   of it (on foot, a passenger, or in another car). It answers with the racer's next point
+   (`race:progress`); a refusal puts the client back.
+7. **Resets.** From GO the client gives its host the place a racer goes back to (`race.respawn`): the
+   last checkpoint the server has accepted, facing the next one, or the grid before the first. A racer
+   who gets out of the race's car (stuck, upside down, or past a checkpoint they missed) is put back
+   there at once, in the car, repaired (`SET_VEHICLE_FIXED`), still and on its wheels, with the engine
+   running; for 3 s the other cars are ghosts to it, so nobody lands inside another car. A car past
+   repair (or gone) leaves the racer there on foot: the client says so (`race:wrecked`), and once the
+   server has them within 20 m of that point it makes a new car there (`race:car`), at most one every
+   5 s.
+8. **Watching.** While the race runs the server checks each racer every 250 ms against the position it
+   already has for them. A move of more than 130 m a second plus 40 m (no race car is that fast: a
+   teleport) is sent back (`race:back` with the next point; the client resets at once), unless it lands
+   within 30 m of the grid or a checkpoint already passed, where a reset puts racers. So is a racer out
+   of the race's car, or in another, for 3 s, once the server has seen them in theirs: the check needs
+   the shared car a player is in, which only clients that say so give (`car` in the player record).
+   The server's log names whoever it sends back, and why. The checks rest for 3 s after a send-back.
+9. **Positions.** Every second the server ranks the racers (finished by place, then the most
    checkpoints, then the closest to their next) and sends the table (`race:standings`).
-8. **Finish.** The last checkpoint's accepted claim records the time on the server's clock from the
+10. **Finish.** The last checkpoint's accepted claim records the time on the server's clock from the
    start. Each finish goes to every racer (`race:finish`) as it happens. When all are in, two minutes
    after the winner, or after 30 minutes, the results go to the chat and the race ends (`race:end`).
-9. **Home.** A racer who leaves the race, or is in it when it ends, loses the race's car and goes back to
+11. **Home.** A racer who leaves the race, or is in it when it ends, loses the race's car and goes back to
    the zone they came from, and the client gives the world back to the server. One who leaves the
    server mid-race is put back in their zone when they return (by key).
 
@@ -112,8 +131,11 @@ Kind [2] (type id `E13A804E0E7E7522`) is the race checkpoint:
 | +1A byte | 1: the beam stands in the world, with the distance on top; 0: on the map only. |
 | +1C float, eight optional floats | Not needed: unset, the game's own marker settings give the look. |
 
-Kind [0] draws a loaded model tinted by a colour hash (`color_red`, `color_objective`); kinds [1], [3]
-and [5] are not tried yet. `_MODIFY_MARKER` (`F328ABEBE20D5E19`) exists; a moved checkpoint is remade
+Kind [0] reads a model name and a colour hash (`color_red`, `color_objective`), which is how the game
+could draw a street race's pink direction chevrons. In the game it refused every name tried: its
+defaults, `tulip`, and the older games' marker models `prop_mk_race_chevron_01`, `prop_mk_arrow_3d` and
+`prop_mk_cylinder`. Something else must be loaded or set first: its handler needs reading. Kinds [1],
+[3] and [5] are not tried yet. `_MODIFY_MARKER` (`F328ABEBE20D5E19`) exists; a moved checkpoint is remade
 instead.
 
 ## On the client
@@ -159,6 +181,9 @@ the spawn message every build already reads.
 |---|---|---|
 | Without the resource | Any | No races. Nothing else changes. |
 | With it | Older than key points | `/race cp` only: the client ignores `race:draft` and sends no `race:cp`. |
+| With it | Without `race.respawn` | No resets: a racer who gets out is put back in the car where it is. `race:back` is ignored, so the server's checks only refuse claims. |
+| Older than the car in player records | Any | No car checks: `p.car` is nil, so `driving` counts as yes. The jump check still runs. |
+| With it | Not saying which shared car it is in | The car checks never start for that racer (they are never seen in their car); the jump check still runs. |
 | With it | With `race.hold` | Full races: one beam on the ground, every checkpoint on the map, seated on the grid and kept in the car, held until GO, ghosts at the start, no traffic. |
 | With it | With `race.seat` | Full races as above, but the car can jump the start, the racer can get out, the engine is theirs to start, the ghosts are never let go, beams float and the game's own vehicles stay. |
 | With it | With `race.world` and start marks | Races with the next two checkpoints as beams, cars made on the one grid spot without ghosts, and the racer gets in themselves. |
@@ -219,9 +244,22 @@ After GO the race's car drove through a shared car on the grid, and the hold and
 let go of stopped the race's car at its bumper and was pushed, twice (closest since let go 3.2 m, from
 before they parted). The beam was found 1.3 m above the ground, remade on it, and stood on the tarmac.
 
-Also not checked: two clients in one race, the countdown across real latency, the minimap (it was not on
-screen), and whether 60 m of slack suits fast cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
-(distance over a top speed) would catch a teleport.
+Resets and the server's checks were then checked in the game the same way (a start line and two
+checkpoints on the Gellhorn track). After GO, F got the player out and the host put them straight back
+on the grid in the race's car, repaired (`race: put back at -6787,2134,18, repaired`). A 500 m teleport
+from the console carried the car up the track; the server sent the racer back within the quarter
+second ("… sent back: moved 506 m in 0.3 s." in its log), the client reset at once, and the car stood on its
+wheels on the grid. Joining a race from a car left the start no longer cleared that car with the
+traffic (it had cleared a player's own Thrax, population type 6, the same as some traffic).
+
+Also not checked: a wrecked car and its replacement (only the tests), the out-of-car send-back (the
+client puts a racer back before the 3 s run out, so only the tests), two clients in one race, the
+countdown across real latency, the minimap (it was not on screen), and whether 60 m of slack suits fast
+cars.
+
+What the checks cannot do: every position comes from the racer's own game, so a client changed to lie
+(moving in steps under the speed limit, or claiming a car it is not in) is not caught. They catch the
+usual cheats: a menu's teleport, a swapped or spawned car, and a checkpoint reached out of the car.
 
 ## Next
 
