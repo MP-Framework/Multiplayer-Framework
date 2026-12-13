@@ -410,24 +410,31 @@ impl Client {
     /// As [`Client::connect`], and when `fingerprint` is given (hex SHA-256,
     /// as the server list shows it) only to a server with that certificate.
     pub fn connect_pinned(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>) -> Result<Client, Error> {
-        Self::connect_with_capabilities(addr, name, identity, fingerprint, Some(true))
+        Self::connect_build(addr, name, identity, fingerprint, None)
+    }
+
+    /// As [`Client::connect_pinned`], with the optional build shipped with this client.
+    pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, Some(true), true, ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways)
     }
 
+    #[cfg(test)]
     pub(crate) fn connect_with_capabilities(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>) -> Result<Client, Error> {
         Self::connect_caps(addr,name,identity,fingerprint,outfits,true)
     }
 
+    #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, outfits, street, Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual())
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, outfits: Option<bool>, street: bool, ways: Ways) -> Result<Client, Error> {
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -445,7 +452,7 @@ impl Client {
         let farewell = Arc::new(Farewell::default());
         let bye = farewell.clone();
         runtime.spawn(async move {
-            let why = match run((to, code, ways), name, identity, pin, outfits, street, rx, etx.clone(), v.clone(), bye.clone()).await {
+            let why = match run((to, code, ways), name, identity, pin, hello, rx, etx.clone(), v.clone(), bye.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
@@ -705,8 +712,7 @@ async fn run(
     name: String,
     identity: Identity,
     pin: Option<String>,
-    outfits: Option<bool>,
-    street: bool,
+    (outfits, street, build): (Option<bool>, bool, Option<u32>),
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -753,7 +759,7 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, outfits, street:street.then_some(true) }).await?;
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true) }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce }) => nonce,
         Some(ServerMsg::Refused { reason }) => {

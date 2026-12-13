@@ -227,6 +227,21 @@ another version is refused with the reason: "your sixm is older ... update
 sixm", or "this server runs an older sixm ... it needs updating". The list
 shows a server of another version as such.
 
+Within that protocol, `min_build` defaults to the build shipped with the
+server. Leave it out to follow updates, set it lower to welcome older games,
+or set `min_build = 0` to turn this check off. Higher settings are capped at
+the server's build.
+
+By default `old_builds = "warn"` lets older games in with one private update
+message (F9, also in chat if running). Set `old_builds = "refuse"` to show
+the same advice and turn them away before loading anything. Set these before
+`[list]`, or use `--min-build` and `--old-builds`. Missing builds count as
+old, including tools; `sixm-server bot` reports its own release. Builds are
+self-reported, not proof of who is joining.
+
+Building a release? Raise `larp_net::BUILD` with the mod's `update::BUILD`.
+The mod tests fail if the numbers differ.
+
 To update: stop the server, replace `sixm-server.exe` with the new one, and
 start it again. Keep `server.toml`, `admins.txt`, the key and certificate,
 and your own resources. Then run `sixm-server init` in its folder: it adds the

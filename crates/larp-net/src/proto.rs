@@ -16,6 +16,8 @@ pub const VERSION: u32 = 11;
 pub const ALPN: &[u8] = b"sixm/9";
 /// The port a server takes unless told otherwise.
 pub const DEFAULT_PORT: u16 = 30_120;
+/// The first message has a much smaller limit, before admission.
+pub(crate) const MAX_HELLO: usize = 4096;
 /// The longest reliable message accepted (a resource's bundle is the
 /// biggest).
 pub const MAX_MESSAGE: usize = 1024 * 1024;
@@ -543,6 +545,9 @@ pub enum ClientMsg {
     /// First thing sent: who this is (name, public key hex) and the version.
     Hello {
         name: String, key: String, version: u32,
+        /// Self-reported for update advice only. Legacy clients and tools may omit it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        build: Option<u32>,
         /// Older protocol-11 games omit this; the oldest cannot decode Look.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outfits: Option<bool>,
@@ -1288,6 +1293,29 @@ pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hello_build_is_optional_in_both_directions_and_fits_the_limit() {
+        #[derive(Deserialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Legacy {
+            Hello { name: String, key: String, version: u32, outfits: Option<bool>, street: Option<bool> },
+        }
+        let old = r#"{"t":"hello","name":"test","key":"key","version":11}"#;
+        let msg: ClientMsg = serde_json::from_str(old).unwrap();
+        assert!(matches!(msg, ClientMsg::Hello { build: None, .. }));
+        assert!(serde_json::to_value(&msg).unwrap().get("build").is_none());
+
+        let msg = ClientMsg::Hello {
+            name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX),
+        };
+        let bytes = serde_json::to_vec(&msg).unwrap();
+        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
+        let Legacy::Hello { name, key, version, outfits, street } = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!((name, key, version, outfits, street), ("\u{1f600}".repeat(32), "f".repeat(64), 11, Some(true), Some(true)));
+        assert_eq!(serde_json::from_slice::<ClientMsg>(&bytes).unwrap(), msg);
+    }
 
     #[test]
     fn object_pose_round_trips_at_the_limit() {

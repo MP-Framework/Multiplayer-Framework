@@ -31,6 +31,10 @@ pub mod server;
 pub mod update;
 pub mod tls;
 
+/// The SixM build shipped with this server and its bot, not the wire version.
+/// Keep in step with the mod's update::BUILD (checked by the mod's tests).
+pub const BUILD: u32 = 184;
+
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
 pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, MAX_RADIO_TRACK_TIME_MS, MAX_SIREN_LEVEL, MAX_VEHICLE_LOOKS_PARTS, NO_SEAT, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, RADIO_ENABLED, RADIO_HAS_TRACK, ResourceRef, UNRESOLVED_SEAT_PARENT, VEHICLE_LOOKS_SLOT_LIVERY, VEHICLE_LOOKS_SLOT_PAINT_PRIMARY, VEHICLE_LOOKS_SLOT_PAINT_SECONDARY, VEHICLE_LOOKS_SLOT_PAINT_TERTIARY, VEHICLE_LOOKS_SLOT_PAINT_TRIM, VEHICLE_LOOKS_SLOT_STICKER, VehicleLights, VehicleLooks, VehiclePaint, VehicleRadio, World, flags, light_flags, order_vehicle_looks_parts};
@@ -66,6 +70,82 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn old_build_gets_one_private_notice_or_a_refusal_before_welcome() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (logs, lines) = std::sync::mpsc::channel();
+        let start = |refuse| {
+            let logs = logs.clone();
+            let opts = server::ServerOptions {
+                bind: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                builds: server::BuildPolicy { refuse, ..Default::default() },
+                ..Default::default()
+            };
+            rt.block_on(server::start(opts, move |line| { let _ = logs.send(line); })).unwrap()
+        };
+        let join = |s: &server::Server, build| {
+            Client::connect_build(&s.addr.to_string(), "test", Identity::generate().unwrap(), None, build).unwrap()
+        };
+        // The command reply is a barrier on the same stream as the notice.
+        let through = |c: &Client, done: fn(&Event) -> bool| {
+            let mut seen = Vec::new();
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                seen.extend(c.events());
+                if seen.iter().any(done) { break seen; }
+                assert!(Instant::now() < until, "{seen:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let warnings = |c: &Client| {
+            c.command("barrier");
+            through(c, |e| matches!(e, Event::Notice(t) if t == "this server runs no resources"))
+                .into_iter().filter_map(|e| match e {
+                    Event::Notice(t) if t.starts_with("Your SixM") => Some(t),
+                    _ => None,
+                }).collect::<Vec<_>>()
+        };
+        let warn = start(false);
+        let current = join(&warn, Some(BUILD));
+        assert!(wait_for(&current, |v| v.id.is_some()).id.is_some());
+        let strict = start(true);
+        strict.handle().start_resource(Bundle::new("chat", vec![], Default::default()));
+        for build in [Some(BUILD - 1), None] {
+            let old = join(&warn, build);
+            assert!(wait_for(&old, |v| v.id.is_some()).id.is_some());
+            let notes = warnings(&old);
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].contains("update now"));
+            assert!(warnings(&current).is_empty());
+            let refused = join(&strict, build);
+            let seen = through(&refused, |e| matches!(e, Event::Refused(_)));
+            assert!(seen.contains(&Event::Refused(notes[0].clone())));
+            assert!(!seen.iter().any(|e| matches!(e, Event::Resources(_) | Event::Connected { .. })));
+            assert!(strict.players().is_empty());
+        }
+        let joined: Vec<_> = lines.try_iter().filter(|line| line.contains(") in; ")).collect();
+        assert!(joined.iter().any(|l| l.ends_with(&format!(" players build={BUILD}"))));
+        assert!(joined.iter().any(|l| l.ends_with(" players build=old")));
+        let newer = join(&strict, Some(BUILD + 1));
+        assert!(wait_for(&newer, |v| v.id.is_some()).id.is_some());
+
+        // Cold cache: even a repeated fetch yields only one notice, after chat.
+        warn.handle().start_resource(Bundle::new("chat", vec![], Default::default()));
+        let cold = join(&warn, None);
+        assert!(wait_for(&cold, |v| v.id.is_some()).id.is_some());
+        cold.fetch("chat");
+        cold.fetch("chat");
+        cold.command("barrier");
+        let seen = through(&cold, |e| matches!(e, Event::Notice(t) if t == "this server runs no resources"));
+        let bundle = seen.iter().position(|e| matches!(e, Event::Bundle(_))).unwrap();
+        let notice = seen.iter().position(|e| matches!(e, Event::Notice(t) if t.starts_with("Your SixM"))).unwrap();
+        assert!(bundle < notice);
+        assert_eq!(seen.iter().filter(|e| matches!(e, Event::Notice(t) if t.starts_with("Your SixM"))).count(), 1);
+        // Cached chat needs no fetch. It still gets the notice.
+        let cached = join(&warn, None);
+        assert!(event(&cached, |e| matches!(e, Event::Notice(t) if t.starts_with("Your SixM"))).is_some());
     }
 
     /// Two clients join one server, see each other, ping each other and
@@ -786,12 +866,12 @@ mod tests {
         let ia=wait_for(&a,|v|v.players.len()==1).id.unwrap();
         let ib=wait_for(&b,|v|v.players.len()==1).id.unwrap();
         a.look(vec![7]);
-        a.command("test-barrier"); assert!(event(&a,|e|matches!(e,Event::Notice(_))).is_some());
+        a.command("test-barrier"); assert!(event(&a, |e| matches!(e, Event::Notice(t) if t == "this server runs no resources")).is_some());
         let c=Client::connect_with_capabilities(&addr,"Cara",Identity::generate().unwrap(),None,None).unwrap();
         let ic=wait_for(&c,|v|v.players.len()==2).id.unwrap();
         assert!(server.handle().set_zone(ic,1)); assert!(server.handle().set_zone(ic,0));
         for client in [&b,&c] {
-            client.command("test-barrier"); assert!(event(client,|e|matches!(e,Event::Notice(_))).is_some());
+            client.command("test-barrier"); assert!(event(client, |e| matches!(e, Event::Notice(t) if t == "this server runs no resources")).is_some());
             assert!(client.view().looks.is_empty());
         }
         b.look(vec![42]);
@@ -824,7 +904,7 @@ mod tests {
         b.look(vec![44]); // invisible to other zone until re-entry
         // Both messages on Bob's reliable stream: a command response is a barrier.
         b.command("outfit_test_barrier");
-        assert!(event(&b,|e|matches!(e, Event::Notice(_))).is_some());
+        assert!(event(&b, |e| matches!(e, Event::Notice(t) if t == "this server runs no resources")).is_some());
         assert!(!a.view().looks.contains_key(&ib));
         assert!(server.handle().set_zone(ib,0));
         expect_look(&b,ia,&[33]); expect_look(&a,ib,&[44]);

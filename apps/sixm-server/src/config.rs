@@ -68,6 +68,13 @@ const ADMINS_HEADER: &str = "\
 # `admin remove <player>`, typed into the running server, change this file.
 ";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum OldBuilds {
+    Warn,
+    Refuse,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -76,6 +83,8 @@ pub struct Config {
     introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
+    min_build: Option<u32>,
+    old_builds: Option<OldBuilds>,
     time: Option<String>,
     minute_ms: Option<u32>,
     weather: Option<String>,
@@ -125,6 +134,8 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(bind);
     take!(max_players);
+    take!(min_build);
+    take!(old_builds);
     take!(time);
     take!(minute_ms);
     take!(resources);
@@ -296,6 +307,23 @@ mod tests {
         assert_eq!((a.name.as_str(), a.tags.as_str()), ("x", "a,b"));
 
         assert!(toml::from_str::<Config>("bnid = \"x\"").is_err(), "a misspelt setting is an error, not ignored");
+    }
+
+    #[test]
+    fn build_settings_follow_the_release_then_the_file_then_flags() {
+        let settings = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            (a.min_build, a.old_builds)
+        };
+        let file = "min_build = 1\nold_builds = \"refuse\"";
+        let server = ["sixm-server"];
+        assert_eq!(settings(&server, ""), (larp_net::BUILD, OldBuilds::Warn));
+        assert_eq!(settings(&server, TEMPLATE), (larp_net::BUILD, OldBuilds::Warn));
+        assert_eq!(settings(&server, file), (1, OldBuilds::Refuse));
+        assert_eq!(settings(&["sixm-server", "--min-build", "0", "--old-builds", "warn"], file), (0, OldBuilds::Warn));
+        assert!(toml::from_str::<Config>("old_builds = \"block\"").is_err());
+        assert!(toml::from_str::<Config>("min_build = -1").is_err());
     }
 
     #[test]

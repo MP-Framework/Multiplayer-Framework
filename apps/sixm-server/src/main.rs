@@ -68,7 +68,7 @@ mod store;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use larp_net::server::{ServerOptions, start};
+use larp_net::server::{BuildPolicy, ServerOptions, start};
 use larp_net::{Client, Event, Identity, Impact, ImpactKind, ObjectKind, PlayerState, World, flags};
 
 #[derive(Parser)]
@@ -91,6 +91,12 @@ struct Args {
     bind: String,
     #[arg(long, default_value_t = 64)]
     max_players: usize,
+    /// Oldest SixM build welcome without a warning (0 disables the build check).
+    #[arg(long, default_value_t = larp_net::BUILD)]
+    min_build: u32,
+    /// What to do when the build is older or not reported.
+    #[arg(long, value_enum, default_value = "warn")]
+    old_builds: config::OldBuilds,
     /// The time of day to start at, HH:MM.
     #[arg(long, default_value = "12:00")]
     time: String,
@@ -335,7 +341,8 @@ fn main() {
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
-            serve(args.bind, args.max_players, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names)
+            let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
+            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -590,6 +597,7 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
 fn serve(
     bind: String,
     max_players: usize,
+    builds: BuildPolicy,
     world: World,
     (site, mut to): (String, ToList),
     (who, public, open_port, introduce, config_path): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf),
@@ -612,7 +620,7 @@ fn serve(
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
-            let options = ServerOptions { bind: at, max_players, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
+            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
             match start(options, |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
@@ -624,6 +632,7 @@ fn serve(
         }
         server.set_own_peds(own_peds);
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
+        println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
         let port = server.addr.port();
@@ -1036,7 +1045,7 @@ fn bot(
     let centre: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
     let centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
     println!("{} bot {name} ({}) connecting to {server}", stamp(), &identity.public_hex()[..8]);
-    let client = match Client::connect(server, name, identity) {
+    let client = match Client::connect_build(server, name, identity, None, Some(larp_net::BUILD)) {
         Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };

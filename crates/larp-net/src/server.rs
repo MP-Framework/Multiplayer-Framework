@@ -34,11 +34,41 @@ use crate::{Error, tls};
 mod character_names;
 use character_names::Claims;
 
+/// A compatibility hint, never proof of a client's version or identity.
+#[derive(Clone, Copy, Debug)]
+pub struct BuildPolicy {
+    pub min_build: u32,
+    pub refuse: bool,
+}
+
+impl Default for BuildPolicy {
+    fn default() -> Self {
+        Self { min_build: crate::BUILD, refuse: false }
+    }
+}
+
+impl BuildPolicy {
+    /// Don't ask for a build newer than the one this server shipped with.
+    pub fn minimum(self) -> u32 {
+        self.min_build.min(crate::BUILD)
+    }
+
+    fn notice(self, build: Option<u32>) -> Option<String> {
+        let min = self.minimum();
+        if min == 0 || build.is_some_and(|n| n >= min) {
+            return None;
+        }
+        let which = build.map_or_else(String::new, |n| format!(" (build {n})"));
+        Some(format!("Your SixM{which} is older than build {min}. Leave the server to let it update, or type `update now` in F9, then restart the game."))
+    }
+}
+
 /// How a server runs.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
     pub bind: SocketAddr,
     pub max_players: usize,
+    pub builds: BuildPolicy,
     /// The world at the start; its clock runs from there.
     pub world: World,
     /// Where the certificate is kept (its fingerprint then stays the same
@@ -113,7 +143,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false }
     }
 }
 
@@ -974,7 +1004,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let task = tokio::spawn(async move {
         let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
         while let Some(incoming) = endpoint.accept().await {
-            let (shared, log, max) = (hub2.clone(), log2.clone(), options.max_players);
+            let (shared, log, max, builds) = (hub2.clone(), log2.clone(), options.max_players, options.builds);
             let introduce = options.introduce.clone();
             tokio::spawn(async move {
                 let from = incoming.remote_address();
@@ -989,7 +1019,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, shared, log.clone(), max).await {
+                        if let Err(e) = serve(conn, shared, log.clone(), max, builds).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -1410,18 +1440,19 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
     (owner, None)
 }
 
-async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize) -> Result<(), Error> {
+async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, outfits,street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, 4096).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
     let supplied_name = name;
     let name: String = supplied_name.trim().chars().filter(|c| !c.is_control()).take(32).collect();
     let gated = hub(&shared).character_names.is_some();
+    let mut warning = builds.notice(build);
     let problem = if version < VERSION {
         Some(format!("your sixm is older than this server's (protocol {version}, the server {VERSION}): update sixm"))
     } else if version > VERSION {
@@ -1432,6 +1463,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         Some(crate::names::REFUSED.into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
+    } else if builds.refuse {
+        warning.take()
     } else {
         None
     };
@@ -1521,7 +1554,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         old.conn.close(2u32.into(), b"the same player connected again");
     }
     let me = PlayerInfo { id, name, key };
-    log(format!("{from}: #{id} {} ({}) in; {} players", me.name, me.short_key(), others.len() + 1));
+    let reported = build.map_or_else(|| "old".to_owned(), |n| n.to_string());
+    log(format!("{from}: #{id} {} ({}) in; {} players build={reported}", me.name, me.short_key(), others.len() + 1));
+    let has_chat = resources.iter().any(|r| r.name == "chat");
     if let Err(e) = write_msg(&mut send, &ServerMsg::Welcome { id, players: others, world, objects, resources, street_session, vehicle_looks: Some(true) }).await {
         depart(&shared, &me, conn.stable_id(), &log);
         return Err(e);
@@ -1541,6 +1576,25 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     }
 
     let writer = tokio::spawn(async move {
+        // Notice always reaches F9. On a first visit, let the stock chat
+        // bundle reach this connection first, so it hears server_notice too.
+        // Cached chat never asks; keep other messages flowing while we wait.
+        if let Some(text) = warning {
+            if has_chat {
+                let until = tokio::time::Instant::now() + Duration::from_secs(2);
+                while let Ok(Some(msg)) = tokio::time::timeout_at(until, rx.recv()).await {
+                    if write_msg(&mut send, &msg).await.is_err() {
+                        return;
+                    }
+                    if tokio::time::Instant::now() >= until || matches!(msg, ServerMsg::Bundle { bundle } if bundle.name == "chat") {
+                        break;
+                    }
+                }
+            }
+            if write_msg(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+                return;
+            }
+        }
         while let Some(msg) = rx.recv().await {
             if write_msg(&mut send, &msg).await.is_err() {
                 break;
@@ -1999,6 +2053,23 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
     for o in handed { log(format!("object {} handed to #{} (#{id} left)", o.id, o.owner)); }
     for oid in removed { log(format!("object {oid} removed (no one left)")); }
     true
+}
+
+#[test]
+fn build_policy_covers_missing_old_equal_newer_and_off() {
+    let policy = BuildPolicy::default();
+    assert!(!policy.refuse);
+    assert_eq!(policy.minimum(), crate::BUILD);
+    let old = crate::BUILD - 1;
+    assert!(policy.notice(None).unwrap().starts_with(&format!("Your SixM is older than build {}.", crate::BUILD)));
+    assert!(policy.notice(Some(old)).unwrap().contains(&format!("(build {old})")));
+    assert!(policy.notice(Some(crate::BUILD)).is_none());
+    assert!(policy.notice(Some(crate::BUILD + 1)).is_none());
+    assert!(BuildPolicy { min_build: old, ..policy }.notice(Some(old)).is_none());
+    let too_high = BuildPolicy { min_build: u32::MAX, refuse: true };
+    assert!(too_high.notice(Some(crate::BUILD + 1)).is_none());
+    let off = BuildPolicy { min_build: 0, refuse: true };
+    assert!(off.notice(None).is_none() && off.notice(Some(0)).is_none());
 }
 
 #[cfg(test)]
