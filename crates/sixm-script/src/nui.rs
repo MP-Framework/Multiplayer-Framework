@@ -124,11 +124,14 @@ pub fn package(
         assets: BTreeMap::new(),
     };
     let mut size = 0usize;
-    if files.contains_key(INDEX) {
+    // Match the receiver's ASCII case rules. Stage the result so an error
+    // leaves the caller's original client scripts intact.
+    if files.keys().any(|path| path.eq_ignore_ascii_case(INDEX)) {
         return Err("reserved NUI metadata filename".into());
     }
+    let mut staged = BTreeMap::new();
     for (p, bytes) in assets {
-        if files.contains_key(&p) {
+        if files.keys().any(|path| path.eq_ignore_ascii_case(&p)) {
             return Err("a UI asset cannot also be a script".into());
         }
         let (wire, binary) = match String::from_utf8(bytes) {
@@ -140,12 +143,13 @@ pub fn package(
             return Err("NUI asset limit exceeded".into());
         }
         metadata.assets.insert(p.clone(), binary);
-        files.insert(p, wire);
+        staged.insert(p, wire);
     }
-    files.insert(
+    staged.insert(
         INDEX.into(),
         serde_json::to_string(&metadata).map_err(|e| e.to_string())?,
     );
+    files.append(&mut staged);
     Ok(())
 }
 
@@ -202,6 +206,27 @@ mod tests {
         );
         assert!(unpack(&files, &["UI/INDEX.HTML".into()]).is_err());
     }
+    #[test]
+    fn package_preserves_scripts_on_error_and_can_retry() {
+        let mut files = BTreeMap::from([("ui/z.js".to_owned(), "existing".to_owned())]);
+        let original = files.clone();
+        for path in ["ui/z.js", "UI/Z.JS"] {
+            let assets = BTreeMap::from([
+                ("ui/index.html".to_owned(), b"hello".to_vec()),
+                (path.to_owned(), vec![]),
+            ]);
+            assert!(package("ui/index.html", assets, &mut files).is_err());
+            assert_eq!(files, original);
+        }
+        let assets = BTreeMap::from([("ui/index.html".to_owned(), b"hello".to_vec())]);
+        package("ui/index.html", assets.clone(), &mut files).unwrap();
+        assert_eq!(files["ui/z.js"], "existing");
+        assert_eq!(
+            unpack(&files, &["ui/z.js".into()]).unwrap().unwrap().1,
+            assets
+        );
+    }
+
     #[test]
     fn external_or_ambiguous_paths_are_rejected() {
         for p in [
