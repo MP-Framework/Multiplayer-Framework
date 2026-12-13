@@ -855,10 +855,15 @@ pub fn weapon(m: &Mod, ped: Guid) -> u64 {
 /// Puts `weapon` in `ped`'s hand; false while the ped does not have it yet,
 /// having asked for it (it arrives some frames later: call again). Checked live.
 pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
+    equip(m, ped, weapon, true)
+}
+
+/// When polling the same request, never give it a second time.
+pub(crate) fn equip(m: &Mod, ped: Guid, weapon: u64, request: bool) -> bool {
     let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());
     if has {
         m.call(n::SET_CURRENT_PED_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(1).int(0).int(0).int(0).int(0));
-    } else if weapon != 0 && weapon != UNARMED {
+    } else if request && weapon != 0 && weapon != UNARMED {
         give_weapon(m, ped, weapon as u32);
     }
     has

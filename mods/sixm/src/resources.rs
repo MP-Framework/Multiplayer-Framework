@@ -1003,6 +1003,36 @@ impl Runtime {
                 Ok(true)
             })?;
         }
+        // Dropping the VM drops the pending poll, never the player's existing inventory.
+        if name == "weapons" {
+            use crate::world;
+            use std::time::{Duration, Instant};
+            const ITEM: u64 = 0x362c_337e;
+            let mm = m.clone();
+            let pending = RefCell::new(None::<(larp_mod_api::Guid, Instant, bool)>);
+            vm.function("", "weapon_step", move |_, key: Option<String>| {
+                let mut slot = pending.borrow_mut();
+                let old = slot.take();
+                let Some(ped) = game::player_ped(&mm) else { return Ok("Not in the world yet.") };
+                if crate::story::active(&mm) || crate::combat::dead() || world::is_dead(&mm, ped)
+                    || !world::health(&mm, ped).is_some_and(|hp| hp > 0)
+                    || game::in_any_vehicle(&mm, ped) != Some(false)
+                {
+                    return Ok("Equipment needs free roam, alive and on foot.");
+                }
+                let (start, selected, first) = match (old, key.as_deref()) {
+                    (None, Some("362c337e")) => (Instant::now(), false, true),
+                    (Some((owner, start, selected)), None) if owner == ped && start.elapsed() < Duration::from_secs(2) => {
+                        (start, selected, false)
+                    }
+                    _ => return Ok("Equipment change not confirmed."),
+                };
+                if world::weapon(&mm, ped) == ITEM { return Ok("Equipment selected."); }
+                let selected = selected || world::equip(&mm, ped, ITEM, first);
+                *slot = Some((ped, start, selected));
+                Ok("waiting")
+            })?;
+        }
         if name == crate::playerblips::RESOURCE {
             let shared = self.shared.clone();
             let supported = crate::playerblips::supported(m);

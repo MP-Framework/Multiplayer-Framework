@@ -554,6 +554,9 @@ impl Host {
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
             self.api(&vm)?;
+            if name == "weapons" {
+                vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
+            }
             store_api(&vm, dir.join("store.json"))?;
             if let Some(fx) = &fx {
                 let (later, me) = (self.later.clone(), name.to_owned());
@@ -688,6 +691,13 @@ impl Host {
         let later = self.later.clone();
         vm.function("", "emit", move |lua, (name, args): (String, Variadic<Value>)| {
             later.borrow_mut().push(Later::Local(name, to_json(lua, args)?));
+            Ok(())
+        })?;
+        let later = self.later.clone();
+        vm.function("", "give_weapon", move |_, (id, name): (u32, String)| {
+            if id != 0 && !name.is_empty() && name.len() <= 40 {
+                later.borrow_mut().push(Later::Local("weapons:script".into(), vec![Json::from(id), Json::from(name)]));
+            }
             Ok(())
         })?;
         vm.set("SERVER", true)?;
