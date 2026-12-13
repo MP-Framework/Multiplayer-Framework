@@ -1085,6 +1085,7 @@ impl Runtime {
         for e in r.vm.fire("resource_stopping", &[]) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
+        crate::ui::clear_cards(name);
         let mut s = self.shared.borrow_mut();
         if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
             crate::nui::unmount(name);
@@ -1197,6 +1198,7 @@ impl Runtime {
             Err(e) => {
                 // A script can ask for input before a later load fails.
                 // No running VM means stop() will never release its claims.
+                crate::ui::clear_cards(&name);
                 self.shared.borrow_mut().release_input(&name);
                 if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
                     crate::nui::unmount(&name);
@@ -1597,6 +1599,12 @@ impl Runtime {
         vm.function("ui", "notify", move |_, (text, ms): (String, Option<u32>)| {
             crate::ui::notify(&mm, &text.chars().take(300).collect::<String>(), ms.unwrap_or(4000).clamp(500, 15_000));
             Ok(())
+        })?;
+
+        let (mm, owner) = (m.clone(), name.clone());
+        vm.function("ui", "card", move |_, (text, title, kind, ms): (String, Option<String>, Option<String>, Option<u32>)| {
+            Ok(crate::ui::card(&mm, &owner, &text, title.as_deref().unwrap_or_default(),
+                kind.as_deref().unwrap_or_default(), ms.unwrap_or(4000)))
         })?;
 
         input_claims(vm, &self.shared)?;

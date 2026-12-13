@@ -237,6 +237,23 @@ pub fn notify(m: &Mod, text: &str, ms: u32) {
     }
 }
 
+/// Only use a surface where stop can withdraw the card.
+pub fn card(m: &Mod, owner: &str, text: &str, title: &str, kind: &str, ms: u32) -> bool {
+    if ms == 0 || !usable(m) {
+        return false;
+    }
+    let mut held = ui();
+    let Some(u) = held.as_mut() else { return false };
+    panels::card(&mut u.toasts, owner, text, title, kind, ms);
+    true
+}
+
+pub fn clear_cards(owner: &str) {
+    if let Some(u) = ui().as_mut() {
+        panels::clear_cards(&mut u.toasts, owner);
+    }
+}
+
 /// Whole wheel notches turned since the last tick, up positive.
 pub fn take_wheel_notches() -> i32 {
     mouse::take_tick_wheel()

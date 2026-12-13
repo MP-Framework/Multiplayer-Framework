@@ -220,6 +220,8 @@ pub fn notice(ui: &egui::Ui, key: &str, fade: f32) {
 
 /// A notification: what it says and how long it shows.
 pub struct Toast {
+    owner: Option<String>,
+    kind: &'static str,
     text: String,
     from: std::time::Instant,
     lasts: std::time::Duration,
@@ -245,9 +247,33 @@ const TOASTS: usize = 4;
 /// the same one again only shows longer.
 pub fn add_toast(toasts: &mut Vec<Toast>, text: &str, ms: u32) {
     let text = strip_prefix(text).chars().take(300).collect::<String>();
-    let lasts = std::time::Duration::from_millis(u64::from(ms.clamp(1000, 20_000)));
+    enqueue(toasts, None, "SIXM", text, ms.clamp(1000, 20_000));
+}
+
+pub(super) fn card(toasts: &mut Vec<Toast>, owner: &str, text: &str, title: &str, kind: &str, ms: u32) {
+    let kind = match kind {
+        "warning" => "WARNING",
+        "error" => "ERROR",
+        "success" => "SUCCESS",
+        _ => "INFO",
+    };
+    let line = |s: &str, n| s.chars().take(n).map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+    let mut message = line(title, 48);
+    if !message.is_empty() {
+        message.push('\n');
+    }
+    message.push_str(&line(text, 240));
+    enqueue(toasts, Some(owner), kind, message, ms.clamp(1, 15_000));
+}
+
+pub(super) fn clear_cards(toasts: &mut Vec<Toast>, owner: &str) {
+    toasts.retain(|t| t.owner.as_deref() != Some(owner));
+}
+
+fn enqueue(toasts: &mut Vec<Toast>, owner: Option<&str>, kind: &'static str, text: String, ms: u32) {
+    let lasts = std::time::Duration::from_millis(u64::from(ms));
     let now = std::time::Instant::now();
-    if let Some(same) = toasts.iter_mut().find(|t| t.text == text) {
+    if let Some(same) = toasts.iter_mut().find(|t| t.owner.as_deref() == owner && t.kind == kind && t.text == text) {
         // Kept fully shown: no second fade in.
         same.from = now
             .checked_sub(std::time::Duration::from_millis(250))
@@ -256,6 +282,8 @@ pub fn add_toast(toasts: &mut Vec<Toast>, text: &str, ms: u32) {
         return;
     }
     toasts.push(Toast {
+        owner: owner.map(str::to_owned),
+        kind,
         text,
         from: now,
         lasts,
@@ -321,14 +349,21 @@ pub fn toasts(ui: &egui::Ui, toasts: &[Toast]) {
             egui::StrokeKind::Inside,
         );
         let bar = Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(4.0, rect.height() - 20.0));
-        painter.rect_filled(bar, 2.0, alpha(PINK));
+        let accent = match toast.kind {
+            "WARNING" => Color32::from_rgb(255, 192, 80),
+            "ERROR" => Color32::from_rgb(255, 110, 110),
+            "SUCCESS" => Color32::from_rgb(120, 220, 160),
+            "INFO" => Color32::LIGHT_GRAY,
+            _ => PINK,
+        };
+        painter.rect_filled(bar, 2.0, alpha(accent));
         let x = rect.left() + 18.0;
         painter.text(
             egui::pos2(x, rect.top() + 8.0),
             egui::Align2::LEFT_TOP,
-            "SIXM",
+            toast.kind,
             label.clone(),
-            alpha(PINK),
+            alpha(accent),
         );
         painter.galley(
             egui::pos2(x, rect.top() + 8.0 + 14.0 + 4.0),
@@ -341,13 +376,33 @@ pub fn toasts(ui: &egui::Ui, toasts: &[Toast]) {
             egui::pos2(rect.left() + 8.0, rect.bottom() - 4.0),
             vec2((rect.width() - 16.0) * left.clamp(0.0, 1.0), 2.0),
         );
-        painter.rect_filled(line, 1.0, alpha(PINK.gamma_multiply(0.5)));
+        painter.rect_filled(line, 1.0, alpha(accent.gamma_multiply(0.5)));
         bottom = rect.top() - 8.0;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cards_are_bounded_and_retire_by_owner() {
+        let mut v = vec![];
+        add_toast(&mut v, "same", 4000);
+        for owner in ["a", "b", "a"] {
+            card(&mut v, owner, "same", "", "warning", 200);
+        }
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[1].kind, "WARNING");
+        assert!(v[1].over(v[1].from + v[1].lasts));
+        clear_cards(&mut v, "a");
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1].owner.as_deref(), Some("b"));
+        card(&mut v, "b", &"x".repeat(500), &"\t".repeat(100), "other", u32::MAX);
+        assert_eq!(v[2].kind, "INFO");
+        assert_eq!(v[2].text.len(), 48 + 1 + 240);
+        assert_eq!(v[2].lasts.as_secs(), 15);
+        assert!(!v[2].text.contains('\t'));
+    }
+
     use super::*;
 
     #[test]
