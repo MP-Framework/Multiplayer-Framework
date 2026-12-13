@@ -347,6 +347,37 @@ fn server_row(
     (row, star.clicked())
 }
 
+// Clearing the filters of an empty list.
+impl State {
+    // Called only when the filtered list is empty. A saved key alone
+    // doesn't mean there's a listing we can bring back.
+    fn can_reset(&self, servers: &[Listed], failed: bool) -> bool {
+        if failed {
+            return false;
+        }
+        match self.tab {
+            Tab::Servers => !servers.is_empty(),
+            Tab::Favourites => servers.iter().any(|s| self.favourites.contains(&s.key)),
+            _ => false,
+        }
+    }
+
+    // Typed Enter arrives as press + release together, even on repeat.
+    // Wait for physical release AND a frame without queued Enter events.
+    fn join_enter(&mut self, pulse: bool, down: bool) -> bool {
+        self.reset_enter_held &= down || pulse;
+        pulse && !self.reset_enter_held
+    }
+
+    fn reset_filters(&mut self) {
+        self.reset_enter_held = true;
+        self.filter = Filter {
+            sort: self.filter.sort,
+            ..Filter::default()
+        };
+    }
+}
+
 impl State {
     pub fn load(dir: &Path) -> Self {
         Self {
@@ -570,34 +601,6 @@ impl State {
                 );
             }
         });
-    }
-
-    // Called only when the filtered list is empty. A saved key alone
-    // doesn't mean there's a listing we can bring back.
-    fn can_reset(&self, servers: &[Listed], failed: bool) -> bool {
-        if failed {
-            return false;
-        }
-        match self.tab {
-            Tab::Servers => !servers.is_empty(),
-            Tab::Favourites => servers.iter().any(|s| self.favourites.contains(&s.key)),
-            _ => false,
-        }
-    }
-
-    // Typed Enter arrives as press + release together, even on repeat.
-    // Wait for physical release AND a frame without queued Enter events.
-    fn join_enter(&mut self, pulse: bool, down: bool) -> bool {
-        self.reset_enter_held &= down || pulse;
-        pulse && !self.reset_enter_held
-    }
-
-    fn reset_filters(&mut self) {
-        self.reset_enter_held = true;
-        self.filter = Filter {
-            sort: self.filter.sort,
-            ..Filter::default()
-        };
     }
 
     fn servers(&mut self, ui: &mut egui::Ui, view: &View, dir: &Path, actions: &mut Vec<Action>) {
