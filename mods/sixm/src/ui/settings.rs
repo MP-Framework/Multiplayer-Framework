@@ -1,6 +1,7 @@
 //! The settings, in categories listed down the left: General (your name,
-//! the interface, joining, the game mode and updates), Voice chat, and Keybinds (what each key and pad button
-//! does). A key is chosen by clicking its binding and pressing the key; a
+//! the interface, joining, the game mode and updates), Players (on a
+//! server: who is on it and talking, their ping, muting them), Voice chat,
+//! and Keybinds (what each key and pad button does). A key is chosen by clicking its binding and pressing the key; a
 //! pad button from a list. Changes are saved at once (`keys`, `voice`).
 
 use std::ops::RangeInclusive;
@@ -35,6 +36,8 @@ pub struct View<'a> {
     pub keys_first: bool,
     pub voice: Voice,
     pub general: General<'a>,
+    /// Everyone on the server joined, this player first; none off a server.
+    pub players: Option<&'a [Player]>,
 }
 
 /// General's settings as they are now.
@@ -54,21 +57,48 @@ pub struct General<'a> {
     pub switching: bool,
 }
 
+/// Someone on the server joined, for the Players list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Player {
+    pub id: u32,
+    pub name: String,
+    /// This player.
+    pub me: bool,
+    /// Their ping in milliseconds, once measured.
+    pub ping: Option<u32>,
+    /// Heard talking a moment ago.
+    pub talking: bool,
+    pub muted: bool,
+}
+
 /// The settings' categories, in the order listed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Category {
     #[default]
     General,
+    Players,
     Voice,
     Keybinds,
 }
 
-const CATEGORIES: [Category; 3] = [Category::General, Category::Voice, Category::Keybinds];
+/// The categories listed: Players only on a server.
+fn categories(on_server: bool) -> Vec<Category> {
+    [
+        Category::General,
+        Category::Players,
+        Category::Voice,
+        Category::Keybinds,
+    ]
+    .into_iter()
+    .filter(|&c| on_server || c != Category::Players)
+    .collect()
+}
 
 impl Category {
     fn title(self) -> &'static str {
         match self {
             Category::General => "General",
+            Category::Players => "Players",
             Category::Voice => "Voice chat",
             Category::Keybinds => "Keybinds",
         }
@@ -77,6 +107,9 @@ impl Category {
     fn about(self) -> &'static str {
         match self {
             Category::General => "Your name, how SixM looks, joining, game mode and updates.",
+            Category::Players => {
+                "Everyone on this server: who is talking, their ping, and muting them."
+            }
             Category::Voice => "Talking to players near you on servers that run voice chat.",
             Category::Keybinds => "The keys and controller buttons for SixM's shortcuts and menus.",
         }
@@ -115,6 +148,8 @@ pub enum Action {
     Nameplates(bool),
     /// Switch to story mode (`true`) or online: the last save loads.
     Mode { story: bool },
+    /// Stop hearing player `id` (`mute`), or hear them again.
+    Mute { id: u32, mute: bool },
     /// Back to the server browser.
     Back,
 }
@@ -453,13 +488,15 @@ impl State {
                 self.turn_to(Category::Keybinds);
             }
         }
+        let listed = categories(view.players.is_some());
+        // Left the server: its players go, and General shows.
+        if !listed.contains(&self.category) {
+            self.turn_to(Category::General);
+        }
         // egui may lay a frame out twice: the press turns once.
         if view.tab != 0 && self.waiting.is_none() && ui.ctx().current_pass_index() == 0 {
-            let at = CATEGORIES
-                .iter()
-                .position(|&c| c == self.category)
-                .unwrap_or(0) as i32;
-            let to = CATEGORIES[(at + view.tab).rem_euclid(CATEGORIES.len() as i32) as usize];
+            let at = listed.iter().position(|&c| c == self.category).unwrap_or(0) as i32;
+            let to = listed[(at + view.tab).rem_euclid(listed.len() as i32) as usize];
             self.turn_to(to);
         }
 
@@ -491,7 +528,7 @@ impl State {
                         |ui| {
                             ui.set_max_height(height);
                             ui.add_space(4.0);
-                            for category in CATEGORIES {
+                            for &category in &listed {
                                 let text = RichText::new(category.title()).size(16.0);
                                 let shown = self.category == category;
                                 let item = egui::Button::selectable(shown, text)
@@ -533,6 +570,12 @@ impl State {
                                     view.accept_held,
                                     sizes,
                                     dir,
+                                    actions,
+                                ),
+                                Category::Players => players(
+                                    ui,
+                                    view.players.unwrap_or_default(),
+                                    view.voice.running,
                                     actions,
                                 ),
                                 Category::Voice => {
@@ -699,6 +742,80 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).small().color(DIM));
 }
 
+/// The colour a ping shows in: good, so-so, or bad.
+fn ping_colour(ms: u32) -> egui::Color32 {
+    match ms {
+        0..80 => GOOD,
+        80..150 => WARN,
+        _ => RED,
+    }
+}
+
+/// Everyone on the server: a dot lit while they talk, their ping, and a
+/// button to mute them (or hear them again).
+fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Action>) {
+    let count = match list.len() {
+        1 => "Only you are on this server.".to_owned(),
+        n => format!("{n} players on this server."),
+    };
+    hint(ui, &count);
+    if !voice {
+        hint(
+            ui,
+            "This server has no voice chat: nobody can be heard or muted.",
+        );
+    }
+    ui.add_space(6.0);
+    egui::Grid::new("players")
+        .num_columns(4)
+        .spacing([18.0, 10.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for title in ["Player", "Voice", "Ping", ""] {
+                ui.label(RichText::new(title).small().color(DIM));
+            }
+            ui.end_row();
+            for p in list {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&p.name).size(15.0));
+                    if p.me {
+                        ui.label(RichText::new("(you)").color(DIM));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    let (dot, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    let lit = p.talking && !p.muted;
+                    let colour = if lit { GOOD } else { DIM.gamma_multiply(0.5) };
+                    ui.painter().circle_filled(dot.center(), 4.5, colour);
+                    let (said, colour) = match (p.muted, p.talking) {
+                        (true, _) => ("Muted", RED),
+                        (false, true) => ("Speaking", GOOD),
+                        (false, false) => ("Quiet", DIM),
+                    };
+                    ui.label(RichText::new(said).color(colour));
+                });
+                match p.ping {
+                    Some(ms) => ui.label(RichText::new(format!("{ms} ms")).color(ping_colour(ms))),
+                    None => ui.label(RichText::new("...").color(DIM)),
+                };
+                if p.me {
+                    ui.label("");
+                } else {
+                    let text = if p.muted { "Unmute" } else { "Mute" };
+                    let button = egui::Button::new(text).min_size(egui::vec2(80.0, 0.0));
+                    if ui.add_enabled(voice, button).clicked() {
+                        actions.push(Action::Mute {
+                            id: p.id,
+                            mute: !p.muted,
+                        });
+                    }
+                }
+                ui.end_row();
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,6 +843,8 @@ mod tests {
         step: i32,
         accept: bool,
         accept_held: bool,
+        /// The server's players, on one.
+        players: Option<Vec<Player>>,
     }
 
     impl Page {
@@ -744,6 +863,7 @@ mod tests {
                 step: 0,
                 accept: false,
                 accept_held: false,
+                players: None,
             }
         }
 
@@ -774,7 +894,7 @@ mod tests {
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
             let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref() };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -1038,5 +1158,74 @@ mod tests {
         assert_eq!(page.state.mode_asked, Some(true));
         page.state.cancel();
         assert_eq!(page.state.mode_asked, None, "closing the settings drops it");
+    }
+
+    fn on_a_server() -> Vec<Player> {
+        let player = |id, name: &str, me, ping, talking, muted| Player {
+            id,
+            name: name.into(),
+            me,
+            ping,
+            talking,
+            muted,
+        };
+        vec![
+            player(1, "Player", true, Some(40), false, false),
+            player(7, "Ann", false, Some(120), true, false),
+            player(9, "Bo", false, None, false, true),
+        ]
+    }
+
+    #[test]
+    fn players_show_on_a_server_with_who_talks_their_ping_and_mute() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        let (_, out) = page.frame(vec![], None, 0.02);
+        let says = |out: &egui::FullOutput, text: &str| {
+            out.shapes
+                .iter()
+                .any(|s| find_text(&s.shape, text).is_some())
+        };
+        assert!(!says(&out, "Players"), "off a server there is no list");
+        page.players = Some(on_a_server());
+        page.click("Players");
+        assert_eq!(page.state.category(), Category::Players);
+        let (_, out) = page.frame(vec![], None, 0.02);
+        for text in [
+            "3 players on this server.",
+            "(you)",
+            "Speaking",
+            "Muted",
+            "Quiet",
+            "40 ms",
+            "120 ms",
+            "Unmute",
+        ] {
+            assert!(says(&out, text), "{text}");
+        }
+        // Mute is for the others only: one button each.
+        assert_eq!(
+            out.shapes
+                .iter()
+                .filter(|s| find_text(&s.shape, "Mute").is_some())
+                .count(),
+            1
+        );
+        assert_eq!(page.click("Mute"), [Action::Mute { id: 7, mute: true }]);
+        assert_eq!(page.click("Unmute"), [Action::Mute { id: 9, mute: false }]);
+        // A controller mutes too.
+        assert!(page.step_to("Mute"));
+        assert_eq!(page.accept(true), [Action::Mute { id: 7, mute: true }]);
+        // The pad turns through Players too.
+        page.tab = 1;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.state.category(), Category::Voice);
+        page.tab = -1;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.state.category(), Category::Players);
+        // Leaving the server: back to General.
+        page.players = None;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.state.category(), Category::General);
     }
 }
