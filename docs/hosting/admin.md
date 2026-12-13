@@ -101,3 +101,16 @@ restricted commands below also work for admins in chat with a leading slash.
 | `bugs` | none | [Bug reports](../../apps/sixm-server/resources/bug/server.luau) prints up to ten latest reports in the server log, not a private chat reply. |
 
 [Console dispatch](../../apps/sixm-server/src/main.rs) · [Resource dispatch](../../apps/sixm-server/src/resources.rs)
+
+## Map markers and meetings
+
+The `waypoint` resource comes with every new server; on an older one, copy its
+folder from a fresh `init`. It adds `/tpwp`, `/meet` and a page in F3. At the
+top of its `server.luau`, `travel` (going to a marker, or accepting an
+invitation) and `share` (inviting) each take `"all"` (default), `"admin"` or
+`"off"`. This doesn't limit the ordinary `/tp`. Run `restart waypoint` after a
+change; open invitations end with it.
+
+Only players in free roam in the main zone take part. A friend who accepts
+gets the sender's number, name and the place. The server checks that the
+numbers are valid, not that the place is a good one.

@@ -24,6 +24,21 @@ const APPROACH: Duration = Duration::from_secs(5);
 const LAND: Duration = Duration::from_millis(2500);
 /// After landing, how long before others' things are made again.
 const SETTLE: Duration = Duration::from_secs(6);
+/// Looking for the ground below a map marker. Measured 2026-12-13 at five
+/// streets: from 600 m it often can't be read at all, from 200 m after up to
+/// 4.5 s, and from 80 m at once and steadily.
+const LOOK: Duration = Duration::from_secs(2);
+const MID: f32 = 200.0;
+const LOW: f32 = 80.0;
+/// No ground seen from one height for so long: look from [`MID`] again.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+/// Two readings this far apart have to agree before we go down.
+const STEADY: Duration = Duration::from_millis(400);
+const PROBE_LIMIT: Duration = Duration::from_secs(25);
+/// How long after the release the ground has to carry us.
+const CARRIED: Duration = Duration::from_secs(2);
+/// By then the ground is there, if it is ever going to be.
+const GROUND_LOADS: Duration = Duration::from_secs(5);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
 /// A rider who is not out of the car by then stays in it.
@@ -143,7 +158,7 @@ fn alive(m: &Mod, g: Guid) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stage { Leaving, Above, Landing, Returning, Settling }
+enum Stage { Leaving, Above, Probing, Landing, Returning, Settling }
 
 #[derive(Clone, Copy)]
 struct Body { guid: Guid, model: u64 }
@@ -222,6 +237,12 @@ struct Held {
     from: Vector3,
     to: Vector3,
     clearance: f32,
+    probe: bool,
+    /// Where we hang while looking for the ground, and the last reading.
+    hover: Vector3,
+    seen: Option<(f32, Instant)>,
+    /// The ground carried us after the release.
+    carried: bool,
     adjusted: bool,
     stage: Stage,
     started: Instant,
@@ -246,7 +267,7 @@ pub(crate) fn note_ground(m: &Mod, me: Guid, at: Vector3) {
 }
 
 static HELD: Mutex<Option<Held>> = Mutex::new(None);
-static EXIT: Mutex<Option<(Guid, Guid, Vector3, Instant)>> = Mutex::new(None);
+static EXIT: Mutex<Option<(Guid, Guid, Vector3, Instant, bool)>> = Mutex::new(None);
 static RIDDEN: Mutex<Option<follow::Watch<(Guid, Seat)>>> = Mutex::new(None);
 
 fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
@@ -296,12 +317,12 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     };
     let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
     let to=Vector3::new(x,y,z);
-    start(m, to, &format!("#{}", player.id))?;
+    start(m, to, &format!("#{}", player.id), false)?;
     Ok(format!("{notice}Teleporting to {} (#{})", player.name, player.id))
 }
 
 
-fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
+fn start(m: &Mod, to: Vector3, what: &str, probe: bool) -> Result<(), String> {
     if busy() { return Err("still teleporting".into()); }
     let me = game::player_ped(m).ok_or("no player")?;
     crate::ride::clear_pending();
@@ -313,13 +334,13 @@ fn start(m: &Mod, to: Vector3, what: &str) -> Result<(), String> {
         let index = world::seat_of(m, me, car).ok_or("wait for a confirmed seat")?;
         if index >= 0 {
             world::stop(m, me).ok_or("could not leave the car")?;
-            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now()));
+            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now(), probe));
             return Ok(());
         }
         // Leave normal enrollment/Take running until any pending grant settles.
         route = driver(m, &view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
     }
-    depart(m, me, route, to)?;
+    depart(m, me, route, to, probe)?;
     m.log(&format!("tp: to {what} at {to}"));
     Ok(())
 }
@@ -336,7 +357,7 @@ fn stationary(mut s: PlayerState, time: u32) -> PlayerState {
 
 const WAIT_GROUND: &str = "wait for loaded ground";
 
-fn depart(m: &Mod, me: Guid, route: Route, to: Vector3) -> Result<(), String> {
+fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool) -> Result<(), String> {
     let rider = route.grant().is_some_and(|s| s.seat >= 0);
     let g = route.car().unwrap_or(me);
     let from = game::coords(m, g).ok_or("no position")?;
@@ -357,13 +378,13 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3) -> Result<(), String> {
         if s.flags & flags::DEAD != 0 || !same { return Err("seat changed".into()); }
         Some(stationary(s, 0))
     };
-    let far = from.distance(to) >= NEAR;
+    let far = probe || from.distance(to) >= NEAR;
     let stage = if far && !rider { Stage::Leaving } else { Stage::Landing };
     let now = Instant::now();
     let refuge = (*FOOT.lock().unwrap_or_else(PoisonError::into_inner))
         .filter(|(ped, p, _)| *ped == me && p.distance(from) > 2.5).map(|(_, p, _)| p);
-    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge,
-        adjusted: false, stage, started: now, since: now, released: false, detached: None, rescued: false };
+    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge, probe,
+        hover: high(to), seen: None, carried: false, adjusted: false, stage, started: now, since: now, released: false, detached: None, rescued: false };
     // No stage starts without a positive freeze readback. A dispatch whose
     // readback failed may still need undoing at the verified origin.
     if !freeze(m, g, true) || !place(m, g, if stage == Stage::Leaving { high(from) } else { to }) {
@@ -427,7 +448,7 @@ pub fn watch(m: &Mod, view: &View) {
         Step::Lost => { help(); return; }
         Step::Attempt => {}
     }
-    let result = depart(m, me, Route::Together(seat), v3(seen.pos));
+    let result = depart(m, me, Route::Together(seat), v3(seen.pos), false);
     // Only this refusal is transient and guaranteed pre-freeze. Never
     // restart a failed placement or interfere with an active return.
     if result.as_ref().err().is_some_and(|e| e == WAIT_GROUND) { return; }
@@ -461,10 +482,65 @@ pub fn underway(m: &Mod, client: &Client) {
 }
 
 /// A place a server's script asked for, kept for [`tick`].
-static PLACE: Mutex<Option<Vector3>> = Mutex::new(None);
+static PLACE: Mutex<Option<(Vector3, bool)>> = Mutex::new(None);
 
 pub fn ask_at(x: f32, y: f32, z: f32) {
-    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Vector3::new(x, y, z));
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, z), false));
+}
+
+// Keep the map's untrusted z out of both streaming and placement.
+pub(crate) fn ask_ground(x: f32, y: f32) {
+    *PLACE.lock().unwrap_or_else(PoisonError::into_inner) = Some((Vector3::new(x, y, 0.), true));
+}
+
+/// The ground below something at height `z` that reads `height` above it.
+/// With nothing loaded below, the game gives our own height back (as if the
+/// ground were at 0), which put players under the street (2026-12-13). So
+/// that is never ground, not even where the land really is at 0.
+fn ground_below(z: f32, height: f32) -> Option<f32> {
+    let ground = z - height;
+    (real_height(z, height) && height > 2. && ground.abs() < HIGH).then_some(ground)
+}
+
+fn real_height(z: f32, height: f32) -> bool {
+    z.is_finite() && height.is_finite() && (height - z).abs() >= 0.1
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Look { Wait, Hang(f32), Land(f32) }
+
+fn first_look(top: Option<f32>) -> f32 { top.map_or(MID, |top| MID.max(top + LOW)) }
+
+/// What to do with the ground read from height `z`, `waited` since we got
+/// there. Only two equal readings from close by are trusted.
+fn look(z: f32, ground: Option<f32>, seen: &mut Option<(f32, Instant)>, now: Instant, waited: Duration) -> Look {
+    let Some(ground) = ground else {
+        *seen = None;
+        return if waited >= LOOK_AGAIN { Look::Hang(MID) } else { Look::Wait };
+    };
+    if z - ground > LOW + 20. {
+        *seen = None;
+        return Look::Hang(ground + LOW);
+    }
+    match *seen {
+        Some((before, at)) if (before - ground).abs() < 0.2 => {
+            if now.saturating_duration_since(at) >= STEADY { Look::Land(ground) } else { Look::Wait }
+        }
+        _ => { *seen = Some((ground, now)); Look::Wait }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Footing { Falling, Firm, Open }
+
+/// How we stand after the release: straight down with no ground within
+/// reach below means there was no floor. Somebody who steps or jumps off a
+/// ledge has ground below them and is left alone.
+fn footing(put: Vector3, at: Vector3, height: Option<f32>) -> Footing {
+    let height = height.filter(|h| real_height(at.z, *h));
+    if height.is_some_and(|h| h <= 2.) { return Footing::Firm; }
+    let dropped = put.z - at.z > 2. && (put.x - at.x).hypot(put.y - at.y) < 3.;
+    if dropped && height.is_none_or(|h| h > 10.) { Footing::Falling } else { Footing::Open }
 }
 
 /// Whether a teleport is asked for or under way.
@@ -491,20 +567,20 @@ pub fn tick(m: &Mod) {
         }
     }
     let place = PLACE.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(to) = place
-        && let Err(e) = start(m, to, "a place")
+    if let Some((to, probe)) = place
+        && let Err(e) = start(m, to, "a place", probe)
     {
         crate::ui::notify(&m, &e, 4000);
     }
     let exit = EXIT.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some((me, car, to, since)) = exit {
+    if let Some((me, car, to, since, probe)) = exit {
         let result = if game::player_ped(m) != Some(me) || since.elapsed() >= GET_OUT {
             Err("could not confirm exit".to_owned())
         } else if game::in_any_vehicle(m, me) == Some(false) {
-            depart(m, me, Route::Foot, to)
+            depart(m, me, Route::Foot, to, probe)
         } else if world::vehicle_of(m, me) == Some(car) {
             world::stop(m, me);
-            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, since));
+            *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, since, probe));
             return;
         } else {
             Err("seat changed".to_owned())
@@ -534,7 +610,35 @@ fn valid(m: &Mod, h: &Held) -> bool {
         t.elapsed() < Duration::from_secs(2) && s.vehicle == seat.model && !crate::damage::wrecked(s))
 }
 
-fn expired(elapsed: Duration) -> bool { elapsed >= follow::LIMIT }
+fn expired(elapsed: Duration, probe: bool) -> bool {
+    elapsed >= if probe { PROBE_LIMIT } else { follow::LIMIT }
+}
+
+/// Whether the trip is over: the ground has to carry us for a moment first.
+fn settle(m: &Mod, h: &mut Held) -> bool {
+    if !valid(m, h) { return false; }
+    let g = h.body.guid;
+    // A passenger follows the driver's car, which has its own check.
+    let passenger = h.route.grant().is_some_and(|s| s.seat >= 0);
+    // Not on a tick that comes late: by then they may be anywhere.
+    let standing = if h.carried || passenger || h.since.elapsed() >= CARRIED * 2 { Footing::Open } else {
+        game::coords(m, g).map_or(Footing::Open, |at| footing(h.to, at, altitude(m, g)))
+    };
+    if standing == Footing::Falling {
+        m.log("tp: the ground did not carry us; going back");
+        crate::stats::event("ev=tp_fell".into());
+        crate::ui::notify(m, "There was no ground to stand on. Taking you back.", 5000);
+        h.stage = Stage::Landing;
+        h.released = false;
+        let _ = freeze(m, g, true);
+        return !finish(m, h, true);
+    }
+    if !h.carried && h.since.elapsed() >= CARRIED && (passenger || standing == Footing::Firm || h.since.elapsed() >= CARRIED * 2) {
+        h.carried = true;
+        m.log("tp: there, ground and release confirmed");
+    }
+    h.since.elapsed() < SETTLE
+}
 
 fn advance(m: &Mod, h: &mut Held) -> bool {
     if h.stage == Stage::Returning {
@@ -543,10 +647,14 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
         end_return(m, h);
         return false;
     }
-    if h.stage == Stage::Settling { return h.since.elapsed() < SETTLE && valid(m, h); }
+    if h.stage == Stage::Settling { return settle(m, h); }
     // A fresh packet never changes started. Recovery only retries release;
     // it cannot restart the trip or accept another destination.
-    if expired(h.started.elapsed()) || !valid(m, h)
+    let late = expired(h.started.elapsed(), h.probe);
+    if late && h.probe {
+        crate::ui::notify(m, "No safe ground found at your marker. Taking you back.", 5000);
+    }
+    if late || !valid(m, h)
         || entity::is_entity_frozen(m, h.body.guid) != Some(true) {
         return !finish(m, h, true);
     }
@@ -554,18 +662,38 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     if h.stage != Stage::Leaving { request(m, h.to); }
     let (next, at) = match h.stage {
         Stage::Leaving if elapsed >= LEAVE => (Stage::Above, high(h.to)),
-        Stage::Above if elapsed >= APPROACH => (Stage::Landing, h.to),
+        Stage::Above if h.probe && elapsed >= LOOK => {
+            // A roof or mountain above MID, if it shows from up here already.
+            let top = game::coords(m, h.body.guid)
+                .and_then(|p| altitude(m, h.body.guid).and_then(|height| ground_below(p.z, height)));
+            (Stage::Probing, Vector3::new(h.to.x, h.to.y, first_look(top)))
+        }
+        Stage::Above if !h.probe && elapsed >= APPROACH => (Stage::Landing, h.to),
+        Stage::Probing => {
+            let g = h.body.guid;
+            let Some(here) = game::coords(m, g).filter(|p| close(Some(*p), h.hover)) else { return !finish(m, h, true) };
+            let ground = altitude(m, g).and_then(|height| ground_below(here.z, height));
+            match look(here.z, ground, &mut h.seen, Instant::now(), elapsed) {
+                Look::Wait => return true,
+                Look::Hang(z) => (Stage::Probing, Vector3::new(h.to.x, h.to.y, z)),
+                Look::Land(ground) if ground < -1.5 => {
+                    crate::ui::notify(m, "Your marker is in the water. Set it on land.", 5000);
+                    return !finish(m, h, true);
+                }
+                Look::Land(ground) => { h.to.z = ground + h.clearance; (Stage::Landing, h.to) }
+            }
+        }
         Stage::Landing if elapsed >= LAND => {
             if finish(m, h, false) {
                 h.stage = Stage::Settling;
                 h.since = Instant::now();
-                m.log("tp: there, ground and release confirmed");
             }
             return true;
         }
         _ => return true,
     };
     if !place(m, h.body.guid, at) { return !finish(m, h, true); }
+    if next == Stage::Probing { h.hover = at; }
     h.stage = next;
     h.since = Instant::now();
     true
@@ -599,7 +727,10 @@ fn can_release(near: bool, loaded_height: Option<f32>) -> bool {
 
 /// A disappearing handle is not a reason to write through a recycled one.
 /// A failed native query is not evidence of disappearance.
-fn release(m: &Mod, body: Body, to: Vector3) -> bool {
+///
+/// `waited`: long enough for the ground to load. Only then may a height equal
+/// to our own count, for the few places where the land is at 0.
+fn release(m: &Mod, body: Body, to: Vector3, waited: bool) -> bool {
     let g = body.guid;
     match world::existence(m, g) {
         Some(false) => return true,
@@ -617,7 +748,8 @@ fn release(m: &Mod, body: Body, to: Vector3) -> bool {
         // move. Neither dispatch substitutes for the readback below.
         if world::set_coords(m, g, to).is_none() { return false; }
     }
-    if !can_release(close(game::coords(m, g), to), altitude(m, g)) { return false; }
+    let Some(here) = game::coords(m, g) else { return false };
+    if !can_release(close(Some(here), to), altitude(m, g).filter(|h| waited || real_height(here.z, *h))) { return false; }
     entity::is_entity_frozen(m, g) == Some(false) || freeze(m, g, false)
 }
 
@@ -642,9 +774,10 @@ fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
             let _ = freeze(m, h.me, true);
         }
     }
+    let waited = (!h.probe || h.stage == Stage::Returning) && h.since.elapsed() >= GROUND_LOADS;
     if !h.released && !h.adjusted && world::model_of(m, h.body.guid) == Some(h.body.model)
-        && close(game::coords(m, h.body.guid), h.to)
-        && let Some(height) = altitude(m, h.body.guid)
+        && let Some(here) = game::coords(m, h.body.guid).filter(|p| close(Some(*p), h.to))
+        && let Some(height) = altitude(m, h.body.guid).filter(|height| real_height(here.z, *height))
         && let Some(z) = corrected_z(h.to.z, height, h.clearance)
     {
         h.to.z = z;
@@ -653,7 +786,7 @@ fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
         let _ = place(m, h.body.guid, h.to);
         return false;
     }
-    if !h.released { h.released = release(m, h.body, h.to); }
+    if !h.released { h.released = release(m, h.body, h.to, waited); }
     if let Some(mut rescue) = h.detached {
         let ped = rescue.ped;
         let gone = world::existence(m, ped.guid) == Some(false)
@@ -677,7 +810,8 @@ fn rescue_ped(m: &Mod, h: &Held, r: &mut Rescue) -> bool {
         return world::model_of(m, ped) == Some(r.ped.model) && freeze(m, ped, false);
     }
     if let Some(car) = world::vehicle_of(m, ped) {
-        return can_release(true, altitude(m, car)) && freeze(m, ped, false);
+        let Some(here) = game::coords(m, car) else { return false };
+        return can_release(true, altitude(m, car).filter(|h| real_height(here.z, *h))) && freeze(m, ped, false);
     }
     if game::in_any_vehicle(m, ped) != Some(false) { return false; }
 
@@ -689,8 +823,12 @@ fn rescue_ped(m: &Mod, h: &Held, r: &mut Rescue) -> bool {
     }
     let Some(mut target) = r.exit.target(h.from, h.clearance, h.refuge) else { return false };
     if let Some(z) = r.corrected { target.z = z; }
-    if release(m, r.ped, target) { return true; }
-    if close(game::coords(m, ped), target) { r.observe(target, altitude(m, ped)); }
+    // Each turn is another place, too short for a doubtful reading to count.
+    if release(m, r.ped, target, false) { return true; }
+    if let Some(here) = game::coords(m, ped).filter(|p| close(Some(*p), target)) {
+        // A lone false reading must not send them below the street.
+        r.observe(target, altitude(m, ped).filter(|h| real_height(here.z, *h)));
+    }
     false
 }
 
@@ -770,6 +908,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn waypoint_requires_a_ground_read_before_descent() {
+        assert_eq!(ground_below(200., 175.), Some(25.));
+        assert_eq!(ground_below(60., 64.), Some(-4.));
+        for h in [0., 1., f32::NAN, f32::INFINITY, 1500.] {
+            assert_eq!(ground_below(600., h), None);
+        }
+    }
+
+    #[test]
+    fn our_own_height_is_never_ground() {
+        for z in [600., 200., 85., 5., 1.] {
+            assert_eq!(ground_below(z, z), None);
+            assert_eq!(ground_below(z, z + 0.05), None);
+            assert!(!real_height(z, z));
+        }
+        let (now, mut seen) = (Instant::now(), None);
+        for ms in (0..5000).step_by(500) {
+            let waited = Duration::from_millis(ms);
+            assert_eq!(look(200., ground_below(200., 200.), &mut seen, now + waited, waited), Look::Wait);
+        }
+        assert_eq!(look(200., None, &mut seen, now, LOOK_AGAIN), Look::Hang(MID));
+    }
+
+    #[test]
+    fn two_equal_readings_from_close_by_before_the_descent() {
+        let (now, mut seen) = (Instant::now(), None);
+        assert_eq!((first_look(None), first_look(Some(4.)), first_look(Some(240.))), (MID, MID, 320.));
+        // The street seen from 200 m only says where to look closer.
+        assert_eq!(look(200., Some(4.), &mut seen, now, STEADY), Look::Hang(84.));
+        assert_eq!(look(84., Some(4.), &mut seen, now, STEADY), Look::Wait);
+        assert_eq!(look(84., Some(4.1), &mut seen, now + STEADY / 2, STEADY), Look::Wait);
+        // A missing or different one starts over.
+        assert_eq!(look(84., None, &mut seen, now + STEADY, STEADY), Look::Wait);
+        assert_eq!(look(84., Some(4.), &mut seen, now + STEADY, STEADY), Look::Wait);
+        assert_eq!(look(84., Some(9.), &mut seen, now + STEADY * 2, STEADY), Look::Wait);
+        assert_eq!(look(84., Some(9.), &mut seen, now + STEADY * 3, STEADY), Look::Land(9.));
+    }
+
+    #[test]
+    fn falling_straight_down_is_no_landing() {
+        let put = Vector3::new(10., 10., 5.);
+        let under = Vector3::new(10.5, 10., 2.9);
+        // Nothing below, our own height, or only the seabed far down.
+        for height in [None, Some(2.9), Some(62.)] {
+            assert_eq!(footing(put, under, height), Footing::Falling);
+        }
+        // Off a ledge: in the air with a floor below, then standing on it.
+        assert_eq!(footing(put, under, Some(3.5)), Footing::Open);
+        assert_eq!(footing(put, Vector3::new(10., 10., 1.5), Some(1.)), Footing::Firm);
+        assert_eq!(footing(put, Vector3::new(10., 10., 4.), None), Footing::Open);
+        assert_eq!(footing(put, Vector3::new(16., 10., 2.5), None), Footing::Open);
+        assert_eq!(footing(put, put, Some(1.)), Footing::Firm);
+    }
+
+    #[test]
     fn legacy_solo_without_a_grant_but_not_pending_remote_or_unreadable() {
         let car = Guid { low: 7, high: 2 };
         let grant = Seat { car, id: 5, model: 6, owner: 1, epoch: 2, seat: -1 };
@@ -807,7 +1000,7 @@ mod tests {
             let frame = stationary(s, t);
             assert_eq!((frame.time, frame.pos, frame.seat_parent, frame.seat), (t, s.pos, 3, -1));
             assert_eq!((frame.velocity, frame.speed, frame.flags), ([0.; 3], 0., s.flags));
-            assert_eq!(expired(Duration::from_millis(t.into())), t >= 15000);
+            assert_eq!(expired(Duration::from_millis(t.into()), false), t >= 15000);
         }
     }
 
