@@ -416,6 +416,11 @@ on("resource_stopping", function()
     if race then finish_race("Races were turned off on this server.") end
 end)
 
+-- A client whose script (re)started after the list went out asks for it.
+net.on("race:ask", function(src)
+    send_starts(src)
+end)
+
 -- Pressed at a race's start: open it, or join it if it is the one open.
 net.on("race:open", function(src, name)
     if type(name) ~= "string" then return end

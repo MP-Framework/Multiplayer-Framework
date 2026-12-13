@@ -151,8 +151,20 @@ checkpoint 2 and the finish as "Checkpoint", then the finish flag; the finish wa
 ("finished 1st in 1:26.3") and no checkpoint was left on the map. The finish beam itself was not on
 screen (the camera can't be turned from automation).
 
-Not yet checked in the game: saved races, the start prompt, the race's own zone, the car on the grid
-and the world lock (all covered by the script and host tests). Also not checked: two clients in one race, the countdown across real latency, the minimap (it was not on
+Saved races were then checked in the game (one client, local server, an admin key): `/race new`, `cp`,
+`time 21:30`, `weather rain` and `save` put the start on the map and minimap; at it the panel read
+"Press E to start it"; E opened the race and the chat said so with the 60 seconds; the racer went to
+the race's zone (`0x52430001` in the server log) and to the side of their grid spot, where the race's
+tulip stood; the game went to 9:30 pm and rain at once; the reminder and the count came by themselves;
+the racer drove (not teleported) through the checkpoint beams and finished, the results went to the
+chat, and the racer was back in zone 0 with the server's time and weather.
+
+Seen there and not as designed: the checkpoint after the next one also stood as a beam (the +1A byte
+alone does not keep it to the map); and a car its racer is still sitting in when the race ends stops
+being shared but stays in that racer's own game until they get out. A resource restart sends the starts
+before the clients' scripts are back, so the client asks for them (`race:ask`) when it starts.
+
+Also not checked: two clients in one race, the countdown across real latency, the minimap (it was not on
 screen), and whether 60 m of slack suits fast cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
 (distance over a top speed) would catch a teleport.
 
@@ -162,4 +174,5 @@ screen), and whether 60 m of slack suits fast cars. A client can still lie about
    change places.
 2. A dimmer look for the one after (the +1C float, the optional floats), what the trigger does when
    left on (a sound or flash on passing), and a blip route.
-3. Seat the racer in their car on the grid, clear the traffic already parked around the start, and laps.
+3. Seat the racer in their car on the grid, take the car from under a seated racer at the end, keep the
+   one after the next to the map, and laps.

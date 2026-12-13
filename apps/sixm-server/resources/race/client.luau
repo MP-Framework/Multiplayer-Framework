@@ -11,6 +11,7 @@
 -- game's time, weather and traffic to the race's.
 
 local PROMPT_REACH = 8     -- metres from a start where E opens the race
+local STAND_ASIDE = 3      -- metres beside the grid spot a racer is put, by their car's door
 local engine = type(race) == "table" and type(race.marks) == "function"
 local locks = type(race) == "table" and type(race.world) == "function"
 local current = nil
@@ -201,10 +202,14 @@ net.on("race:track", function(serial, list, radius, grid, name, settings)
     current.points = points(list)
     current.radius = if type(radius) == "number" then radius else 12
     current.grid = if type(grid) == "table" then {x = grid[1], y = grid[2], z = grid[3]} else nil
-    -- Once, to the grid spot: the race's car comes there.
+    -- Once, beside the grid spot (the driver's side): the race's car comes
+    -- on the spot itself, facing up the track.
     if current.grid and not current.placed and current.state == "lobby" then
         current.placed = true
-        teleport.to(current.grid.x, current.grid.y, current.grid.z)
+        local a, b = current.points[1], current.points[2]
+        local dx, dy = 0, 1
+        if a and b and flat(a, b) > 0.001 then dx, dy = (b.x - a.x) / flat(a, b), (b.y - a.y) / flat(a, b) end
+        teleport.to(current.grid.x - dy * STAND_ASIDE, current.grid.y + dx * STAND_ASIDE, current.grid.z)
     end
     lock_world(settings)
     draw_marks()
@@ -289,3 +294,7 @@ on("tick", function()
 end)
 
 on("resource_stopping", clear)
+
+-- The starts were sent to everyone when races started; this script may
+-- have started after that.
+net.emit("race:ask")

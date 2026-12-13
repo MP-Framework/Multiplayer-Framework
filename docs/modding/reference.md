@@ -185,6 +185,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `sixm:fatal1` | `src, id, ts, basis, code, mod, off, client, host` | Server. Exactly eight fields, validated by `crash`. | `net.on("sixm:fatal1", fn)` |
 | `sixm:fatalack1` | `id, code` | Client. Receipt for new or duplicate fatal report. | `net.on("sixm:fatalack1", fn)` |
 | `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
+| `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
 | `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid an array or false; `world` `{hour,minute,weather,traffic}`. Resent when the grid changes. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |

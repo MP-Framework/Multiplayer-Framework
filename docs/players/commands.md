@@ -170,10 +170,10 @@ When you join:
 - You race in the race's own copy of the world: players who are not in it, and the traffic, are gone
   until you leave.
 - The time and weather are the race's own, for you only.
-- You are moved to your grid spot behind the start line, and the race's car appears there for you.
+- You are moved beside your grid spot behind the start line, and the race's car appears there for you:
+  get in (F).
 
-Drive through each checkpoint in turn: the next one stands as a pink beam and the one after it is on your
-map. The panel on the right shows your time, checkpoints, the distance to the next one and the
+Drive through each checkpoint in turn: they stand as pink beams with their distance, and are on your map. The panel on the right shows your time, checkpoints, the distance to the next one and the
 standings. Finishes are announced as they happen, then the results in chat. The others get two minutes
 after the winner. At the end, or if you `/race leave`, you are back in the shared world and the car goes.
 

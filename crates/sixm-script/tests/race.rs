@@ -119,6 +119,9 @@ fn only_admins_define_races_and_they_are_kept() {
     assert_eq!(last_said(&vm, 2), "Races: airport, docks. Go to one's start on the map to open it.");
     run(&vm, 1, "edit docks");
     assert_eq!(last_said(&vm, 1), "Editing docks: 1 checkpoints, car 3d45e1e69ec09232, 12:00, clear. /race save when done.");
+    // A client that asks is told them.
+    assert!(vm.fire_net("race:ask", Some(3), &[]).is_empty());
+    assert_eq!(vm.eval("local s = sent_named('race:starts') return {s[#s][1], #s[#s][3]}").unwrap(), json!([3, 2]));
     // A player joining later is told the starts.
     assert!(vm.fire("player_joined", &[json!({"id": 2, "name": "P2", "key": "k2"})]).is_empty());
     assert_eq!(
@@ -264,6 +267,8 @@ fn client(with_engine: bool) -> Vm {
         .unwrap();
     }
     vm.load("client.luau", CLIENT).unwrap();
+    // What the script sent as it started, kept apart from what it sends after.
+    vm.load("asked", "asked = emitted emitted = {}").unwrap();
     vm
 }
 
@@ -294,8 +299,8 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
             json!({"hour": 21, "minute": 30, "weather": "rain", "traffic": false}),
         ],
     );
-    // Moved to the grid spot once, and the race's world held.
-    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3.5, -6, 0]]));
+    // Moved once, beside the grid spot by the car's door, and the race's world held.
+    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-6.5, -6, 0]]));
     assert_eq!(
         vm.eval("return world").unwrap(),
         json!({"hour": 21, "minute": 30, "weather": "rain", "traffic": false})
@@ -370,6 +375,8 @@ fn the_client_shows_race_starts_and_opens_one_at_its_start() {
         vm.eval("local m = marks[#marks][1] return {#marks[#marks], m.kind, m.label}").unwrap(),
         json!([1, "start", "Race: airport"])
     );
+    // The script asked for the starts when it started.
+    assert_eq!(vm.eval("return asked").unwrap(), json!([["race:ask"]]));
     // Away from it: no prompt.
     frame(&vm, 1.0);
     assert_eq!(vm.eval("return hud == nil").unwrap(), json!(true));
