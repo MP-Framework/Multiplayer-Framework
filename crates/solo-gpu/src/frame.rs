@@ -20,10 +20,53 @@ type Create = unsafe extern "system" fn(*mut c_void, *mut c_void, *mut c_void, *
 type Present = unsafe extern "system" fn(*mut c_void, u32, u32) -> HRESULT;
 type Present1 = unsafe extern "system" fn(*mut c_void, u32, u32, *const c_void) -> HRESULT;
 
-static FOR_HWND: AtomicUsize = AtomicUsize::new(0);
-static CREATE: AtomicUsize = AtomicUsize::new(0);
-static PRESENT: AtomicUsize = AtomicUsize::new(0);
-static PRESENT1: AtomicUsize = AtomicUsize::new(0);
+static FOR_HWND: Methods = Methods::new();
+static CREATE: Methods = Methods::new();
+static PRESENT: Methods = Methods::new();
+static PRESENT1: Methods = Methods::new();
+
+/// A method as it was before our hook, for every class hooked.
+///
+/// Frame generation brings a swap chain class of its own, whose present
+/// calls the system's. One remembered method for both sent the system's
+/// swap chain into the other class's present.
+struct Methods([(AtomicUsize, AtomicUsize); 8]);
+
+impl Methods {
+    const fn new() -> Self {
+        Self([const { (AtomicUsize::new(0), AtomicUsize::new(0)) }; 8])
+    }
+
+    /// Remembers what vtable slot `slot` held. `false`: no room, leave it unhooked.
+    fn keep(&self, slot: usize, was: usize) -> bool {
+        for (at, method) in &self.0 {
+            let seen = at.load(Ordering::Acquire);
+            if seen == slot {
+                method.store(was, Ordering::Release);
+                return true;
+            }
+            if seen == 0 {
+                // The method first: a present may look the slot up at once.
+                method.store(was, Ordering::Release);
+                at.store(slot, Ordering::Release);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The method `object`'s own class had at `index`. A class we never
+    /// hooked got here with a copy of a hooked vtable: the first one's.
+    unsafe fn of(&self, object: *mut c_void, index: usize) -> usize {
+        // SAFETY: a COM object, its first word is its vtable; not read, only its address.
+        let slot = unsafe { (*(object as *const *mut usize)).wrapping_add(index) } as usize;
+        let found = self.0.iter().find(|(at, _)| at.load(Ordering::Acquire) == slot);
+        found.unwrap_or(&self.0[0]).1.load(Ordering::Acquire)
+    }
+}
+
+/// One at a time writes vtables.
+static HOOKING: Mutex<()> = Mutex::new(());
 /// Each swap chain and the queue it was made with.
 static CHAINS: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 static DRAWER: Mutex<Option<Drawer>> = Mutex::new(None);
@@ -52,7 +95,8 @@ unsafe impl Send for Drawer {}
 
 /// Puts `hook` in `object`'s vtable at `index`, keeping what was there in
 /// `original`. A second object of the same class finds it done.
-unsafe fn swap(object: *mut c_void, index: usize, hook: usize, original: &AtomicUsize) {
+unsafe fn swap(object: *mut c_void, index: usize, hook: usize, original: &Methods) {
+    let _one = HOOKING.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: a COM object: its first word is its vtable.
     unsafe {
         let slot = (*(object as *const *mut usize)).add(index);
@@ -64,8 +108,9 @@ unsafe fn swap(object: *mut c_void, index: usize, hook: usize, original: &Atomic
         if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut old) == 0 {
             return;
         }
-        original.store(was, Ordering::Release);
-        slot.write(hook);
+        if original.keep(slot as usize, was) {
+            slot.write(hook);
+        }
         VirtualProtect(slot.cast(), 8, old, &mut old);
     }
 }
@@ -91,7 +136,7 @@ pub fn hook() {
 unsafe extern "system" fn for_hwnd(this: *mut c_void, device: *mut c_void, window: *mut c_void, desc: *const c_void, full: *const c_void, output: *mut c_void, chain: *mut *mut c_void) -> HRESULT {
     // SAFETY: the method as it was, with its arguments.
     unsafe {
-        let original: ForHwnd = std::mem::transmute(FOR_HWND.load(Ordering::Acquire));
+        let original: ForHwnd = std::mem::transmute(FOR_HWND.of(this, 15));
         let result = original(this, device, window, desc, full, output, chain);
         if result.is_ok() {
             made(device, *chain);
@@ -103,7 +148,7 @@ unsafe extern "system" fn for_hwnd(this: *mut c_void, device: *mut c_void, windo
 unsafe extern "system" fn create(this: *mut c_void, device: *mut c_void, desc: *mut c_void, chain: *mut *mut c_void) -> HRESULT {
     // SAFETY: the method as it was, with its arguments.
     unsafe {
-        let original: Create = std::mem::transmute(CREATE.load(Ordering::Acquire));
+        let original: Create = std::mem::transmute(CREATE.of(this, 10));
         let result = original(this, device, desc, chain);
         if result.is_ok() {
             made(device, *chain);
@@ -132,7 +177,7 @@ unsafe extern "system" fn present(chain: *mut c_void, interval: u32, flags: u32)
     // SAFETY: draws on the chain presenting, then the method as it was.
     unsafe {
         draw(chain, flags);
-        let original: Present = std::mem::transmute(PRESENT.load(Ordering::Acquire));
+        let original: Present = std::mem::transmute(PRESENT.of(chain, 8));
         original(chain, interval, flags)
     }
 }
@@ -141,7 +186,7 @@ unsafe extern "system" fn present1(chain: *mut c_void, interval: u32, flags: u32
     // SAFETY: as `present`.
     unsafe {
         draw(chain, flags);
-        let original: Present1 = std::mem::transmute(PRESENT1.load(Ordering::Acquire));
+        let original: Present1 = std::mem::transmute(PRESENT1.of(chain, 22));
         original(chain, interval, flags, parameters)
     }
 }
@@ -321,5 +366,75 @@ unsafe fn copy(chain: *mut c_void, queue_at: usize) -> windows_core::Result<()> 
         static DRAWN: std::sync::Once = std::sync::Once::new();
         DRAWN.call_once(|| tracing::info!("frame: first panels drawn into a {width}x{height} frame, format {}", format.0));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static HOOKED: Methods = Methods::new();
+    static CALLS: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+    /// A swap chain: its vtable, and the one it passes frames on to.
+    #[repr(C)]
+    struct Chain {
+        vtable: *mut usize,
+        inner: *mut c_void,
+    }
+
+    unsafe extern "system" fn system(chain: *mut c_void, _: u32, _: u32) -> HRESULT {
+        // SAFETY: only ever called on a `Chain`.
+        assert!(unsafe { (*(chain as *const Chain)).inner.is_null() }, "the system's present on another class");
+        CALLS.lock().unwrap().push("system");
+        HRESULT(0)
+    }
+
+    unsafe extern "system" fn generator(chain: *mut c_void, interval: u32, flags: u32) -> HRESULT {
+        // SAFETY: as `system`.
+        let inner = unsafe { (*(chain as *const Chain)).inner };
+        assert!(!inner.is_null(), "the generator's present on the system's swap chain");
+        CALLS.lock().unwrap().push("generator");
+        // SAFETY: the inner chain's own method, from its vtable.
+        unsafe {
+            let present: Present = std::mem::transmute((*(*(inner as *const Chain)).vtable.add(8)));
+            present(inner, interval, flags)
+        }
+    }
+
+    unsafe extern "system" fn hook(chain: *mut c_void, interval: u32, flags: u32) -> HRESULT {
+        // SAFETY: as `present`.
+        unsafe {
+            let original: Present = std::mem::transmute(HOOKED.of(chain, 8));
+            original(chain, interval, flags)
+        }
+    }
+
+    #[test]
+    fn each_class_gets_its_own_present() {
+        let mut ours = [system as *const () as usize; 23];
+        let mut theirs = [generator as *const () as usize; 23];
+        let mut real = Chain { vtable: ours.as_mut_ptr(), inner: std::ptr::null_mut() };
+        let real = (&raw mut real).cast::<c_void>();
+        let mut made = Chain { vtable: theirs.as_mut_ptr(), inner: real };
+        let made = (&raw mut made).cast::<c_void>();
+        // SAFETY: two chains of ours, whose methods are the ones above.
+        unsafe {
+            for chain in [real, made, made, real] {
+                swap(chain, 8, hook as *const () as usize, &HOOKED);
+            }
+            assert!(hook(made, 1, 0).is_ok());
+            assert!(hook(real, 1, 0).is_ok());
+        }
+        assert_eq!(*CALLS.lock().unwrap(), ["generator", "system", "system"]);
+        assert_eq!((ours[8], theirs[8]), (hook as *const () as usize, hook as *const () as usize));
+    }
+
+    #[test]
+    fn no_room_leaves_the_class_alone() {
+        let full = Methods::new();
+        assert!((1..=8).all(|slot| full.keep(slot, slot * 10)));
+        assert!(!full.keep(9, 90));
+        assert!(full.keep(3, 31));
     }
 }
