@@ -148,11 +148,16 @@ pub fn request_clone(m: &Mod, ped: Guid) -> bool {
 /// `GET_CLOSEST_PED(pos, radius, p3, p4, &out, p6, p7, p8, p9)`: whether a
 /// ped is within `radius` of `at`, and which (its guid written to `out`).
 pub fn closest_ped(m: &Mod, at: Vector3, radius: f32) -> Option<Guid> {
+    closest_ped_read(m, at, radius).flatten()
+}
+
+/// The same, where `None` is "could not be read" and `Some(None)` nobody.
+pub fn closest_ped_read(m: &Mod, at: Vector3, radius: f32) -> Option<Option<Guid>> {
     let mut out = Guid::NONE;
     let found = m
         .call(n::GET_CLOSEST_PED, &Args::new().vector(at).float(radius).bool(true).bool(true).ptr(&raw mut out).int(0).int(0).int(0).int(0))?
         .bool();
-    (found && out.is_some()).then_some(out)
+    Some((found && out.is_some()).then_some(out))
 }
 
 /// The doors a vehicle can have here.
@@ -855,10 +860,15 @@ pub fn weapon(m: &Mod, ped: Guid) -> u64 {
 /// Puts `weapon` in `ped`'s hand; false while the ped does not have it yet,
 /// having asked for it (it arrives some frames later: call again). Checked live.
 pub fn set_weapon(m: &Mod, ped: Guid, weapon: u64) -> bool {
+    equip(m, ped, weapon, true)
+}
+
+/// When polling the same request, never give it a second time.
+pub(crate) fn equip(m: &Mod, ped: Guid, weapon: u64, request: bool) -> bool {
     let has = m.call(n::HAS_PED_GOT_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(0).bool(false)).is_some_and(|r| r.bool());
     if has {
         m.call(n::SET_CURRENT_PED_WEAPON, &Args::new().guid(ped).int(weapon as i32).int(1).int(0).int(0).int(0).int(0));
-    } else if weapon != 0 && weapon != UNARMED {
+    } else if request && weapon != 0 && weapon != UNARMED {
         give_weapon(m, ped, weapon as u32);
     }
     has

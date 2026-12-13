@@ -65,6 +65,10 @@ impl BuildPolicy {
     }
 }
 
+mod bans;
+mod host_rules;
+pub use host_rules::HostRules;
+
 /// How a server runs.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
@@ -113,6 +117,9 @@ pub trait Scripts: Send + Sync {
     fn event(&self, from: u32, name: String, args: Vec<serde_json::Value>);
     /// Player `from` sent a command line (`name args...`).
     fn command(&self, from: u32, line: String);
+    fn session_command(&self, from: u32, _session: u64, line: String) {
+        self.command(from, line);
+    }
     /// Player `from` did `impact` to someone's entity: answer on `verdict`
     /// whether it goes on to the owner (`false` cancels it). No answer within
     /// [`IMPACT_WAIT`] lets it go on.
@@ -223,6 +230,8 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 struct Peer {
+    admitted_at: Instant,
+    session: u64,
     // A replacement inherits public membership until its own welcome is sent.
     announced: bool,
     info: PlayerInfo,
@@ -386,6 +395,9 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    rules: HostRules,
+    bans: bans::Bans,
+    whitelist: bans::Whitelist,
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
@@ -910,7 +922,117 @@ fn driving_run_breaks_on_death_or_exit() {
     assert!(!r.active);
 }
 
+fn close_kicked(c: &quinn::Connection, reason: &str) {
+    c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
+}
+
+fn ticket(actor: u64, target: u64) -> String {
+    format!("{actor:016x}{target:016x}")
+}
+
+fn allowed(console: bool, admin: bool, protected: bool, selected: Option<&str>, current: &str) -> bool {
+    (console || (admin && !protected)) && selected.is_none_or(|s| s == current)
+}
+
+#[test]
+fn role_and_reconnect() {
+    let old = ticket(1, 2);
+    assert!(!allowed(false, false, false, None, &old));
+    assert!(!allowed(false, true, true, None, &old));
+    assert!(allowed(true, false, true, None, &old));
+    assert!(allowed(false, true, false, Some(&old), &old));
+    for new in [ticket(1, 3), ticket(4, 2)] {
+        assert!(!allowed(false, true, false, Some(&old), &new));
+    }
+}
+
 impl Handle {
+    pub fn current_command(&self, id: u32, session: u64) -> bool {
+        hub(&self.hub).peers.get(&id).is_some_and(|p| p.session == session && p.announced && p.conn.close_reason().is_none())
+    }
+
+    /// Called with the admin read lock held. Check both peers under the admission lock.
+    pub fn moderate(&self, src: u32, context: (Option<u64>, Instant), admins: &std::collections::HashSet<String>,
+        action: &str, id: u32, reason: &str, selected: Option<&str>) -> String {
+        let mut h = hub(&self.hub);
+        let (session, queued) = context;
+        let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
+        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && admins.contains(&p.info.key));
+        if src != 0 && actor.is_none() { return "Admin access required.".into() }
+        if action == "whitelist" {
+            let tx = actor.map(|p| p.tx.clone());
+            let Hub { whitelist, peers, .. } = &mut *h;
+            let online = peers.values().filter(|p| p.conn.close_reason().is_none())
+                .map(|p| (p.info.id, p.info.key.as_str(), p.info.name.as_str(), p.announced && p.admitted_at <= queued));
+            let lines = match whitelist.command(reason, online) {
+                Ok(change) => {
+                    drop(h);
+                    let saved = change.save();
+                    let result = hub(&self.hub).whitelist.finish(saved);
+                    (self.log)(format!("#{src}: {result}"));
+                    vec![result]
+                }
+                Err(lines) => lines,
+            };
+            if let Some(tx) = tx {
+                for text in lines { let _ = tx.send(ServerMsg::Notice { text }); }
+                return String::new()
+            }
+            return lines.join("\n")
+        }
+        if action == "bans" {
+            let lines = h.bans.list(id);
+            if let Some(actor) = actor {
+                for text in lines { let _ = actor.tx.send(ServerMsg::Notice { text }); }
+                return String::new()
+            }
+            return lines.join("\n")
+        }
+        if action == "unban" {
+            if !h.bans.remove(id) { return "No such ban.".into() }
+            return self.save_bans(h, src, format!("Removed ban {id}."));
+        }
+        let serial = session.unwrap_or_default();
+        if action == "list" {
+            if let Some(actor) = actor {
+                let rows: Vec<_> = h.peers.values().filter(live).filter(|p| !admins.contains(&p.info.key)).take(99)
+                    .map(|p| serde_json::json!({"id":p.info.id,"name":p.info.name.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(40).collect::<String>(),
+                        "ticket":ticket(serial, p.session)})).collect();
+                let _ = actor.tx.send(ServerMsg::Event { name: "moderation:list".into(), args: vec![serde_json::json!(rows)] });
+            }
+            return String::new()
+        }
+        let Some(target) = h.peers.get(&id).filter(live) else { return "That player has left.".into() };
+        if !allowed(src == 0, actor.is_some(), admins.contains(&target.info.key), selected, &ticket(serial, target.session))
+            || (action == "confirm" && selected.is_none()) || !matches!(action, "kick" | "confirm" | "ban") {
+            return "An admin can only be removed from the server window. For anyone else, refresh the list and try again.".into()
+        }
+        if action == "ban" {
+            let by = actor.map_or_else(|| "console".into(), |p| format!("#{src} {}", p.info.name));
+            let info = target.info.clone();
+            let conn = target.conn.clone();
+            let Some(n) = h.bans.add(info.key, &info.name, &by, reason) else { return "Ban not added.".into() };
+            close_kicked(&conn, reason);
+            return self.save_bans(h, src, format!("Banned #{id} (ban {n})."));
+        }
+        close_kicked(&target.conn, reason);
+        drop(h);
+        (self.log)(format!("#{src} kicked #{id}"));
+        format!("Kicked #{id}.")
+    }
+
+    fn save_bans(&self, h: std::sync::MutexGuard<'_, Hub>, src: u32, mut result: String) -> String {
+        let snapshot = h.bans.clone();
+        drop(h); // Disk I/O never holds the admission lock.
+        if snapshot.save().is_err() {
+            result.push_str(" Not saved: change lasts only until restart.");
+        } else {
+            hub(&self.hub).bans.dirty = false;
+        }
+        (self.log)(format!("#{src}: {result}"));
+        result
+    }
+
     /// Change voice policy and reset session modes on resource start/stop.
     pub fn set_voice_policy(&self, policy: Option<VoicePolicy>) {
         let mut h = hub(&self.hub);
@@ -1011,7 +1133,7 @@ impl Handle {
         let conn = hub(&self.hub).peers.get(&id).map(|p| p.conn.clone());
         if let Some(c) = &conn {
             (self.log)(format!("#{id} kicked: {reason}"));
-            c.close(3u32.into(), format!("kicked: {reason}").as_bytes());
+            close_kicked(c, reason);
         }
         conn.is_some()
     }
@@ -1041,6 +1163,26 @@ impl Handle {
 
 /// Starts serving on the current Tokio runtime; `log` gets a line per event.
 pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_bans(options, None, log).await
+}
+
+pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::PathBuf>, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_admins(options, file, Default::default(), log).await
+}
+
+type Roles = Arc<std::sync::RwLock<std::collections::HashSet<String>>>;
+
+pub async fn start_with_admins(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
+    log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_rules(options, file, admins, HostRules::default(), log).await
+}
+
+pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::PathBuf>, admins: Roles,
+    rules: HostRules, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    let whitelist = file.as_ref().map(|p| bans::Whitelist::open(p)).unwrap_or_default();
+    if let Some(warning) = whitelist.warning() { log(warning.into()); }
+    let bans = file.map(bans::Bans::open).unwrap_or_default();
+    if bans.broken { log(bans::WARNING.into()); }
     let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
     let fingerprint = tls::fingerprint(&cert);
     let socket = std::net::UdpSocket::bind(options.bind).and_then(|s| crate::socket::Shared::new(s, options.behind_router)).map_err(|e| Error::Io(e.to_string()))?;
@@ -1050,6 +1192,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
+        rules, bans, whitelist,
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
@@ -1076,6 +1219,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         while let Some(incoming) = endpoint.accept().await {
             let (shared, log, max, builds) = (hub2.clone(), log2.clone(), options.max_players, options.builds);
             let introduce = options.introduce.clone();
+            let roles = admins.clone();
             tokio::spawn(async move {
                 let from = incoming.remote_address();
                 match incoming.await {
@@ -1089,7 +1233,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, shared, log.clone(), max, builds).await {
+                        if let Err(e) = serve(conn, shared, log.clone(), max, builds, roles).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -1564,7 +1708,7 @@ async fn write_update(send: &mut quinn::SendStream, msg: &ServerMsg) -> Result<(
     }
 }
 
-async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy) -> Result<(), Error> {
+async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
@@ -1605,7 +1749,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
-    if !identity::verify(&key, &nonce, &signature) {
+    if !key.bytes().all(|c| c.is_ascii_hexdigit()) || !identity::verify(&key, &nonce, &signature) {
         refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
         return Err(Error::Refused("bad signature".into()));
     }
@@ -1613,10 +1757,17 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
     // and, finding its place taken, goes without a `Left`.
+    let session = u64::from_le_bytes(nonce[8..16].try_into().unwrap());
     let street_session=(street==Some(true)).then(||u64::from_le_bytes(nonce[..8].try_into().unwrap()).max(1));
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let admitted = (|| -> Result<_, String> {
+        let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
+        // After proof, before invitation refusal history or a name claim.
+        if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
+        let Hub { bans, whitelist, .. } = &mut *h;
+        whitelist.admit(bans, &key, &name, admins.contains(&key))?;
+        drop(admins);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
         if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
@@ -1642,7 +1793,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             Some(id) => *id,
             None => {
                 let id = h.next_id;
-                h.next_id += 1;
+                h.next_id = id.checked_add(1).ok_or("out of player numbers")?;
                 h.ids.insert(key.clone(), id);
                 id
             }
@@ -1666,7 +1817,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, drive_run:DriveRun::default(), street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -1677,9 +1828,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone(), variants: variants.clone() });
             }
         }
-        Ok((id, name, count, has_chat, welcome, stale))
+        let greeting = if has_chat { h.rules.greeting(&name) } else { None };
+        Ok((id, name, count, has_chat, welcome, stale, greeting))
     })();
-    let (id, name, count, has_chat, welcome, stale) = match admitted {
+    let (id, name, count, has_chat, welcome, stale, greeting) = match admitted {
         Ok(join) => join,
         Err(reason) => {
             refuse_with(&conn, &mut send, reason.clone()).await;
@@ -1717,7 +1869,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // Notice always reaches F9. On a first visit, let the stock chat
         // bundle reach this connection first, so it hears server_notice too.
         // Cached chat never asks; keep other messages flowing while we wait.
-        if let Some(text) = warning {
+        if warning.is_some() || greeting.is_some() {
             if has_chat {
                 let until = tokio::time::Instant::now() + Duration::from_secs(2);
                 while let Ok(Some(msg)) = tokio::time::timeout_at(until, rx.recv()).await {
@@ -1729,7 +1881,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                 }
             }
-            if write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+            if let Some(text) = warning
+                && write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+                return;
+            }
+            // Only this connection; unlike Notice, chat payloads don't enter the client log.
+            if let Some(msg) = greeting && write_update(&mut send, &msg).await.is_err() {
                 return;
             }
         }
@@ -1773,7 +1930,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         } else if let Some(s) = scripts() {
                             match m {
                                 ClientMsg::Event { name, args } => s.event(id, name, args),
-                                ClientMsg::Command { line } => s.command(id, line),
+                                ClientMsg::Command { line } => s.session_command(id, session, line),
                                 _ => {}
                             }
                         } else if matches!(m, ClientMsg::Command { .. }) {

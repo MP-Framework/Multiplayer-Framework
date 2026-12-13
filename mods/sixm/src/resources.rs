@@ -69,9 +69,108 @@ struct Claim {
     epoch: u64,
 }
 
+#[derive(Default)]
+struct MenuPages {
+    // F3 keeps a snapshot until reopened, except for actual withdrawals.
+    removed: u64,
+    epoch: u64,
+    pages: BTreeMap<String, (u64, Json)>,
+    pending: Option<(String, u64, String)>,
+}
+
+fn valid_page(page: &Json) -> bool {
+    fn text(v: &Json, max: usize) -> bool {
+        v.as_str().is_some_and(|s| s.len() <= max && !s.trim().is_empty() && !s.contains(char::is_control))
+    }
+    let Some(rows) = page["rows"].as_array() else { return false };
+    let mut ids = BTreeSet::new();
+    text(&page["title"], 48) && page.as_object().is_some_and(|m| m.len() == 2)
+        && (1..=100).contains(&rows.len()) && rows.iter().all(|row| {
+            let Some(id) = row["id"].as_str() else { return false };
+            !id.is_empty() && id.len() <= 48 && ids.insert(id)
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                && text(&row["label"], 80)
+                && row.as_object().is_some_and(|m| m.iter().all(|(k,v)| match k.as_str() {
+                    "id" | "label" => true,
+                    "admin" | "state" => v.is_boolean(),
+                    "number" => v.as_f64().is_some_and(|n| n.abs() <= 1e6 && n.fract() == 0.0),
+                    _ => false,
+                }))
+        })
+}
+
+impl MenuPages {
+    fn withdraw(&mut self, owner: &str) {
+        if self.pages.remove(owner).is_some() { self.removed += 1; }
+        if owner == "peds" || self.pending.as_ref().is_some_and(|p| p.0 == owner) {
+            self.pending = None;
+        }
+    }
+
+    fn publish(&mut self, owner: &str, page: Json) -> bool {
+        if !valid_page(&page) { return false; }
+        if let Some((_, old)) = self.pages.get_mut(owner) {
+            let a = old["rows"].as_array().unwrap();
+            let b = page["rows"].as_array().unwrap();
+            // Display-only samples do not invalidate stable actions.
+            if old["title"] == page["title"] && a.len() == b.len()
+                && a.iter().zip(b).all(|(x,y)| ["id","label","admin"].iter().all(|k| x[*k] == y[*k])) {
+                *old = page;
+                return true;
+            }
+        }
+        if self.pages.len() >= 64 && !self.pages.contains_key(owner) { return false; }
+        self.epoch += 1;
+        self.pages.insert(owner.to_owned(), (self.epoch, page));
+        true
+    }
+
+    fn pick(&mut self, owner: String, rev: u64, id: String) -> bool {
+        let Some((version, page)) = self.pages.get(&owner) else { return false };
+        if self.pending.is_some() || *version != rev
+            || !page["rows"].as_array().unwrap().iter().any(|row| row["id"] == id) {
+            return false;
+        }
+        self.pending = Some((owner, rev, id));
+        true
+    }
+
+    fn take(&mut self) -> Option<(String, String)> {
+        let (owner, rev, id) = self.pending.take()?;
+        (self.pages.get(&owner)?.0 == rev).then_some((owner, id))
+    }
+}
+
+#[test]
+fn menu_rows_are_scoped_and_expire() {
+    use serde_json::json;
+    let mut pages = MenuPages::default();
+    let row = json!({"id":"ride","label":"Ride","state":false,"number":0});
+    assert!(!pages.publish("a", json!({"title":"A","rows":[row,row]})));
+    assert!(!pages.publish("a", json!({"title":"A","rows":[{"id":"x","label":"Bad","admin":1}]})));
+    let page = json!({"title":"A","rows":[row]});
+    assert!(pages.publish("a", page.clone()));
+    assert!(!pages.pick("b".into(), 1, "ride".into()));
+    assert!(!pages.pick("a".into(), 1, "other".into()));
+    assert!(pages.pick("a".into(), 1, "ride".into()));
+    pages.withdraw("a");
+    assert!(pages.publish("a", page));
+    assert!(pages.take().is_none());
+    assert!(!pages.pick("a".into(), 1, "ride".into()));
+    assert!(pages.pick("a".into(), 2, "ride".into()));
+    for n in 1..=120 {
+        assert!(pages.publish("a", json!({"title":"A","rows":[{"id":"ride","label":"Ride","number":n}]})));
+        assert_eq!(pages.removed, 1);
+    }
+    assert_eq!(pages.take(), Some(("a".into(), "ride".into())));
+    assert!(pages.publish("a", json!({"title":"A","rows":[{"id":"ride","label":"Ride","admin":true}]})));
+    assert!(!pages.pick("a".into(), 2, "ride".into()));
+}
+
 /// What a resource's functions share with the runtime (not the VMs).
 #[derive(Default)]
 struct Shared {
+    menu: MenuPages,
     /// This tick's typed text, for the resource that wants text.
     typed: String,
     capture: BTreeMap<String, Claim>,
@@ -94,6 +193,8 @@ struct Shared {
     view: Option<View>,
     me: Option<(u32, String)>,
     player_blips: bool,
+    car_tool: Option<String>,
+    repair: Option<crate::damage::tools::Pending>,
 }
 
 impl Shared {
@@ -136,6 +237,7 @@ impl Shared {
     }
 
     fn release_input(&mut self, owner: &str) {
+        self.menu.withdraw(owner);
         self.capture.remove(owner);
         self.text.remove(owner);
         self.route_text(None);
@@ -386,7 +488,24 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
                 say(m, &format!("[{name}] {e}"), Tone::Warn);
             }
         }
+        let selection = rt.shared.borrow_mut().menu.take();
+        if let Some((owner, id)) = selection {
+            if let Some(r) = rt.running.get(&owner) {
+                for e in r.vm.fire("menu_select", &[Json::from(id)]) {
+                    say(m, &format!("[{owner}] {e}"), Tone::Warn);
+                }
+            }
+        }
         rt.flush(m, client);
+        let mut shared = rt.shared.borrow_mut();
+        let Shared { car_tool, repair, view, .. } = &mut *shared;
+        if let Some(v) = view.as_ref() {
+            crate::damage::tools::tick(m, v, car_tool.take(), repair);
+        } else {
+            *car_tool = None;
+            *repair = None;
+        }
+        drop(shared);
         {
             let s = rt.shared.borrow();
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
@@ -586,6 +705,38 @@ fn panel(columns: u16, rows: Table) -> mlua::Result<Panel> {
     Ok(p)
 }
 
+// Sample on the deadline tick too: the title may have completed between frames.
+fn equipment_result(
+    deadline: bool, selected: &mut bool,
+    held: impl Fn() -> bool, equip: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if held() { return Some("Equipment selected."); }
+    let just_selected = !*selected && equip();
+    *selected |= just_selected;
+    if !deadline { return None; }
+    Some(if just_selected && held() {
+        "Equipment selected."
+    } else if *selected {
+        "Couldn't confirm it was selected. Try choosing it again."
+    } else {
+        "Couldn't confirm delivery. You may already carry too many of that kind."
+    })
+}
+
+#[test]
+fn equipment_deadline_observes_the_last_frame() {
+    let mut selected = false;
+    assert_eq!(equipment_result(false, &mut selected, || false, || true), None);
+    assert_eq!(equipment_result(true, &mut selected, || true, || panic!()), Some("Equipment selected."));
+    assert!(equipment_result(true, &mut selected, || false, || panic!()).unwrap().contains("selected"));
+    let arrived = std::cell::Cell::new(false);
+    assert_eq!(equipment_result(true, &mut false, || arrived.get(), || {
+        arrived.set(true);
+        true
+    }), Some("Equipment selected."));
+    assert!(equipment_result(true, &mut false, || false, || false).unwrap().contains("may already"));
+}
+
 impl Runtime {
     fn change_server(&mut self) {
         self.queue.clear();
@@ -709,6 +860,7 @@ impl Runtime {
             s.player_blips = false;
             self.player_blips.retire(m);
         }
+        if name == "car-tools" { s.car_tool = None; s.repair = None; }
         s.release_input(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
         for k in shown {
@@ -977,6 +1129,31 @@ impl Runtime {
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
         let name = b.name.clone();
+        // A named VM can only replace its own page. Only the stock F3 VM
+        // sees the directory and queues a fixed, owner-local event.
+        let shared = self.shared.clone();
+        let owner = name.clone();
+        vm.function("ui", "page", move |lua, (arg, rev, id): (Value, Option<u64>, Option<String>)| {
+            if owner == "peds" {
+                let Value::String(op) = arg else { return Ok(Value::Boolean(false)) };
+                let op = op.to_str()?.to_string();
+                if let (Some(rev), Some(id)) = (rev, id) {
+                    return Ok(Value::Boolean(shared.borrow_mut().menu.pick(op, rev, id)));
+                }
+                if op == "epoch" { return Ok(Value::Number(shared.borrow().menu.removed as f64)); }
+                if op != "list" { return Ok(Value::Nil); }
+                let snapshot = Json::Array(shared.borrow().menu.pages.iter().map(|(name,(rev,page))| {
+                    serde_json::json!({"owner":name,"rev":rev,"title":page["title"],"rows":page["rows"]})
+                }).collect());
+                return to_lua(lua, &snapshot);
+            }
+            if matches!(arg, Value::Nil) {
+                shared.borrow_mut().menu.withdraw(&owner);
+                return Ok(Value::Boolean(true));
+            }
+            let Ok(page) = sixm_script::nui::message(arg) else { return Ok(Value::Boolean(false)) };
+            Ok(Value::Boolean(shared.borrow_mut().menu.publish(&owner, page)))
+        })?;
         vm.function("", "IsTitleOverlayOpen", |_, ()| Ok(crate::map_visibility::open()))?;
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
@@ -1001,6 +1178,49 @@ impl Runtime {
                 if !here || !voice_running() { return Ok(false); }
                 crate::voice::set_muted(id, mute);
                 Ok(true)
+            })?;
+        }
+        // Dropping the VM drops the pending poll, never the player's existing inventory.
+        if name == "weapons" {
+            use crate::world;
+            use std::time::{Duration, Instant};
+            // Only local-player grants witnessed on this title, even on a custom server.
+            const VERIFIED: &[&str] = &[
+                "13a8dc79", "362c337e", "29e48687", "0208ac5f", "027df103",
+                "ed6e6008", "6b992eee", "d39bacd9", "517ab3f0", "25eae03c",
+                "c24e18bf", "82ace2d4", "eba4bbde", "9b1c613c", "ccca787d",
+            ];
+            let mm = m.clone();
+            let pending = RefCell::new(None::<(larp_mod_api::Guid, Instant, bool, u64)>);
+            vm.function("", "weapon_step", move |_, key: Option<String>| {
+                let mut slot = pending.borrow_mut();
+                let old = slot.take();
+                let Some(ped) = game::player_ped(&mm) else { return Ok("Not in the world yet.") };
+                if crate::story::active(&mm) || crate::combat::dead() || world::is_dead(&mm, ped)
+                    || !world::health(&mm, ped).is_some_and(|hp| hp > 0)
+                    || game::in_any_vehicle(&mm, ped) != Some(false)
+                {
+                    return Ok("Equipment needs free roam, alive and on foot.");
+                }
+                let (start, selected, first, item) = match (old, key.as_deref()) {
+                    (None, Some(id)) if VERIFIED.contains(&id) => {
+                        (Instant::now(), false, true, u64::from_str_radix(id, 16).unwrap())
+                    }
+                    (Some((owner, start, selected, item)), None) if owner == ped => {
+                        (start, selected, false, item)
+                    }
+                    _ => return Ok("Equipment change not confirmed."),
+                };
+                let mut selected = selected;
+                if let Some(result) = equipment_result(
+                    start.elapsed() >= Duration::from_secs(3), &mut selected,
+                    || world::weapon(&mm, ped) == item,
+                    || world::equip(&mm, ped, item, first),
+                ) {
+                    return Ok(result);
+                }
+                *slot = Some((ped, start, selected, item));
+                Ok("waiting")
             })?;
         }
         if name == crate::playerblips::RESOURCE {
@@ -1189,15 +1409,38 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        let mm = m.clone();
+        vm.function("", "waypoint", move |lua, ()| {
+            use mlua::IntoLuaMulti;
+            let active = mm.call(larp_mod_api::natives::IS_WAYPOINT_ACTIVE,
+                &larp_mod_api::Args::new()).map(|r| r.int());
+            if let Some(point) = read_marker(active, || larp_mod_api::script::map::get_waypoint_coords(&mm)) {
+                return (point.x, point.y, point.z).into_lua_multi(lua);
+            }
+            Value::Nil.into_lua_multi(lua)
+        })?;
         // Going to a place (`crate::tp`, in stages when it is far).
-        vm.function("teleport", "to", move |_, (x, y, z): (f32, f32, f32)| {
+        vm.function("teleport", "to", move |_, (x, y, z, ground): (f32, f32, f32, Option<bool>)| {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
-            crate::tp::ask_at(x, y, z);
+            if ground == Some(true) {
+                crate::tp::ask_ground(x, y);
+            } else {
+                crate::tp::ask_at(x, y, z);
+            }
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        if b.name == "car-tools" {
+            let shared = self.shared.clone();
+            vm.function("", "car_tool", move |_, action: String| {
+                if matches!(action.as_str(), "fix" | "flip") {
+                    shared.borrow_mut().car_tool = Some(action);
+                }
+                Ok(())
+            })?;
+        }
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
         vm.set("CLIENT", true)?;
@@ -1436,5 +1679,37 @@ mod input_tests {
         assert!(s.holds_input(), "the other menu still holds the keys");
         s.release_input("menu");
         assert!(!s.holds_input());
+    }
+}
+
+fn read_marker(active: Option<i32>, read: impl FnOnce() -> Option<larp_mod_api::Vector3>) -> Option<larp_mod_api::Vector3> {
+    if active != Some(1) { return None; }
+    read().filter(|p| [p.x, p.y, p.z].iter().all(|v| v.abs() < 100_000.)
+        && (p.x != 0. || p.y != 0. || p.z != 0.))
+}
+
+#[test]
+fn only_read_an_active_marker() {
+    use larp_mod_api::Vector3;
+    for flag in [None, Some(0), Some(257)] {
+        assert!(read_marker(flag, || panic!()).is_none());
+    }
+    let point = Vector3::new(-1731., -3975.8, 0.38);
+    assert_eq!(read_marker(Some(1), || Some(point)), Some(point));
+    assert!(read_marker(Some(1), || Some(Vector3::default())).is_none());
+    assert!(read_marker(Some(1), || Some(Vector3::new(1., f32::NAN, 0.))).is_none());
+}
+
+#[test]
+fn waypoint_event_preserves_native_precision() {
+    for coordinate in [123.45_f32, -3975.8, 0.38, 0., 99999.99] {
+        let original = f64::from(coordinate);
+        let mut echo = original;
+        for _ in 0..2 {
+            let bytes = serde_json::to_vec(&[echo]).unwrap();
+            echo = serde_json::from_slice::<Vec<f64>>(&bytes).unwrap()[0];
+        }
+        assert!((echo - original).abs() <= original.abs() * 1e-12);
+        assert_eq!(echo as f32, coordinate);
     }
 }

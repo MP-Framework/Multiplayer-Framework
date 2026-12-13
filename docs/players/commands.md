@@ -26,14 +26,25 @@ scripts; running client scripts get the next chance, then the server.
 | `/msg` | `#id text` | Same as `/w`. |
 | `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
 | `/say` | `text` | **Admin:** broadcast as the server. |
+| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
+| `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
+| `/bans` | `[after number]` | **Admin:** private list of bans. |
+| `/unban` | `number` | **Admin:** remove a ban by its list number. |
+| `/kick` | `#id [reason]` | **Admin:** disconnect a non-admin. F3 Admin asks for confirmation; chat acts immediately. |
+| `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters, five seconds apart). |
 | `/players` | none | List names and IDs across zones; nonzero zones are marked. |
 | `/roster` | none | Toggle the session player list. |
 | `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
 | `/tp` | `#id` or `name` | Teleport near a visible player. |
+| `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
+| `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
+| `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
+| `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
+| `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
-| `/ped` | `[reset]` | Toggle the F3 vehicle and character menu. If enabled, **Local tools** lets you find models by initial letters, pin up to eight cars and eight characters this session, revisit recent requests, refresh a player snapshot, open settings or rebind controls. Browser menus also offer larger text. **Show in** highlights a stock item; select it separately to request it. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
+| `/ped` | `[reset]` | Open or close the F3 main menu: Vehicles, Characters, pages of other resources, players nearby, settings and controls. Every row is a button. **Find by name** in Vehicles and Characters narrows the list letter by letter; pick a name to use it or pin it for this session (up to eight cars and eight characters). Browser menus also offer larger text. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
 | `/settings` | none | Open SixM settings. |
 | `/rebinds` | none | Open the controls page. |
 | `/voice` | none | Open voice settings. |
@@ -141,3 +152,16 @@ for the current character model. A queued request doesn't guarantee a spawn.
 | `health` | `id [hp]` | Read or set health. |
 | `del` | `id` or `all` | Request deletion of one or all tracked entities. |
 | `delete` | `id` or `all` | Same as `del`. |
+
+## Map marker and meeting friends
+
+Set a marker on the pause map first (**A** on a controller), in free roam.
+
+- `/tpwp` takes you there. If you drive, your car comes along, as with `/tp`.
+- `/meet` invites everyone in free roam to your marker, `/meet #2` only player 2.
+- Invited? `/meet go` takes you there, `/meet off` declines. An invitation ends
+  after five minutes. Nobody is moved without accepting.
+- `/meet off` also takes your own invitations back.
+
+All of it is in **F3 → Map marker** too. If the place can't be reached safely,
+you are brought back. A host can turn this off.

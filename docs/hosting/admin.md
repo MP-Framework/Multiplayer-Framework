@@ -1,5 +1,20 @@
 # Running the server
 
+## Optional equipment
+
+Set `access` in `resources/weapons/server.luau` to `admins` (default),
+`everyone` or `nobody`. Run `restart weapons`. Clients refresh the F3 page
+within 30 seconds; permissions are checked again for every request.
+Keep the kind headers in `weapons.txt` and at least one named row. Remove
+unwanted rows. Only verified IDs in their original kinds are allowed.
+Lines starting with # are inactive. Menu, `/weapon` and script requests share
+a three-second limit per recipient. No refill command is registered.
+Update both server and client for the expanded list.
+Stopping the resource ends polling; already issued items belong to the game.
+This controls grants, **not** inventory or combat. The server sees a reported
+held item, not where it came from. It cannot distinguish an independent
+client change from an ordinary pickup, nor revoke it.
+
 [Setup](../../apps/sixm-server/HOSTING.md) · [Settings](server-toml.md) · [Updates](updates.md)
 
 Type these in the **server window**, without a slash. Use lower case and a
@@ -28,13 +43,16 @@ If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
 
-## F3 local tools
+## What the F3 menu shows
 
-The optional Local tools row is configured in the stock peds resource, in
-`server.luau` under `visibility`. Restart the resource after editing. Each of
+F3 is one main menu: Vehicles, Characters, pages of other resources, then
+the player list, settings and controls. Which of the optional rows players
+see is configured in the stock peds resource, in `server.luau` under
+`visibility`. `cars` and `looks` are **Find by name** and the pins inside
+Vehicles and Characters. Restart the resource after editing. Each of
 `cars`, `looks`, `players`, `settings`, `controls` and `scale` accepts
 `"all"` or `"admin"`. Omit a key to hide that shortcut. The role is sampled
-when opening; a menu already open keeps its local shortcuts until closed.
+when opening; a menu already open keeps its rows until closed.
 This is **not access control**. It does not disable stock F3 choices,
 commands, local settings, model replication or object handling. No extra
 shared or admin action is granted. With no matching reply the stock menu
@@ -49,10 +67,64 @@ not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
 survive a reconnect. Never use a local menu receipt as that check.
 
+## Kick, ban and announce
+
+These work in the server window, and with a leading slash for admins in chat.
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `kick` | `#id [reason]` | Disconnect a player, who reads the reason. Admins can only be removed from the server window. |
+| `ban` | `#id [reason]` | Disconnect a player and refuse them from now on. Admins can only be banned from the server window. |
+| `whitelist` | `[on/off/add/remove/refused/after number]` | Manage invitations privately. |
+| `bans` | `[after number]` | Five bans at a time: number, name, day, who and why. |
+| `unban` | `number` | Lift a ban by its number in `bans`, not by player ID. |
+| `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
+
+For example `kick #7 Please reconnect` and `announce Restart in ten minutes`.
+Admins also have **F3 → Admin**, with a list of up to 99 players and a second
+step that asks before anyone is removed. If a player reconnects in between,
+choose them again. A kicked player may come back.
+Ban by command only.
+
+The commands are the [moderation](../../apps/sixm-server/resources/moderation/server.luau)
+resource, which new servers have by default. On an older server, copy its folder
+from a fresh `init`. `stop moderation` turns the
+commands off; bans still hold.
+
+A ban is for the player's key. Somebody who makes a new key can join again; SixM
+doesn't use addresses or hardware to recognise people. Bans are kept in
+`bans.json` beside the settings file. Keep it private, don't share it between
+servers, and edit it only while the server is stopped. If the file can't be
+read, the server says so at startup and in `bans`, leaves it as it is, and the
+saved bans **don't** hold until you repair it. If a ban can't be saved, you are
+told, and it holds until the restart.
+
+### Invitations
+
+Open by default. Check who is online first: `whitelist on` invites **everyone
+connected** and tells you how many it added. Admins always pass the invitation
+check, but bans win even for admins. Stopping moderation stops commands only.
+`whitelist off` opens the server without deleting invitations.
+
+- `whitelist` shows five at a time. Follow the prompt, e.g. `whitelist 5`.
+- `whitelist add #7` invites a connected player. Or use `whitelist add <full key>`
+  in the server window. Append an optional short label to either.
+- `whitelist refused` shows up to ten recent refusals since startup, one per
+  key, at most one new entry every three seconds. If missing, try joining again
+  later. Verify the person separately, since names are not proof. Use
+  `whitelist add r1` with the current refusal number, not one from a prior run.
+- `whitelist remove 2` removes invitation 2. Use kick separately to disconnect.
+
+Keep `whitelist-enabled.json` (true or false) and `whitelist.json` (invitations)
+private beside the settings. Back them up together. If enabled and the list is
+missing or unreadable, or the switch is damaged, only admins get in. Restore
+both while stopped and restart. Losing **both** looks like a fresh open server.
+
 ## World
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
+| `rules` | [reload] | Show greeting and name filter status, or reread both for future joins. |
 | `world` | none | Clock, rate, weather hash or local mode, and ambient state. |
 | `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
 | `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
@@ -61,6 +133,12 @@ survive a reconnect. Never use a local menu receipt as that check.
 | `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
 
 These changes don't rewrite the startup world settings.
+
+## Fix and flip cars
+
+`ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
+use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
+`restart car-tools` after a change. Each player can use one every five seconds.
 
 ## Resources
 
@@ -91,3 +169,16 @@ Off by default. With the new server and stock race folder installed, use
 `resources/race/resource.toml`. Use `stop race` to end all entries. Admins
 manage the single [track and lobby](../modding/race.md); drivers join voluntarily.
 Keep the stock chat world separation enabled. Back up the resource's store.json.
+
+## Map markers and meetings
+
+The `waypoint` resource comes with every new server; on an older one, copy its
+folder from a fresh `init`. It adds `/tpwp`, `/meet` and a page in F3. At the
+top of its `server.luau`, `travel` (going to a marker, or accepting an
+invitation) and `share` (inviting) each take `"all"` (default), `"admin"` or
+`"off"`. This doesn't limit the ordinary `/tp`. Run `restart waypoint` after a
+change; open invitations end with it.
+
+Only players in free roam in the main zone take part. A friend who accepts
+gets the sender's number, name and the place. The server checks that the
+numbers are valid, not that the place is a good one.

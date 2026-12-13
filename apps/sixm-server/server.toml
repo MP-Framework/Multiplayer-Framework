@@ -23,6 +23,10 @@ old_builds = "warn"  # "warn" privately, or "refuse" before joining
 # Opt in to unique, saved character names across Free Roam and Story.
 # Back up the .character-names.json registry beside the server key.
 first_join = false
+# A welcome in the chat, read only by the player who joins. {name} is their name.
+welcome = ""
+# Your own blocked names: one word a line in names.txt beside this file, then true.
+name_filter = false
 
 # The world, the same for everyone in it.
 time = "12:00"     # the time of day at the start, HH:MM

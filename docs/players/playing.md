@@ -47,7 +47,7 @@ a preference to stop voice altogether; `voice on` restores it.
   player's vehicle and press **H** with a free passenger seat. If the
   climb-in stalls, press H again on the same vehicle after about half a
   second. The second press can put you straight into the seat.
-- **F3** also offers character models. Choose **Be yourself again** or
+- **F3 → Characters** offers character models. Choose **Be yourself again** or
   `/ped reset` to go back. The stock menu changes the model, not individual
   garments. SixM reads the clothing you wear and sends changes to other
   compatible clients. F9 `outfit` inspects yours; `outfit 12` inspects
