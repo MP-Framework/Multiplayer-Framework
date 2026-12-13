@@ -4,8 +4,8 @@
 //! "Sign in with Fluxer" opens the player's browser at Fluxer, and a small
 //! listener on this PC ([`larp_net::fluxer::CALLBACK_PORTS`]) takes the code
 //! Fluxer sends back. The server list finishes the sign-in and answers with
-//! a pass: kept in `fluxer.json` in the data folder and sent to every server
-//! joined, until it expires (30 days). Nothing of Fluxer's own (no token) is
+//! a pass: kept in `fluxer.json` in the data folder and shared only on disclosed,
+//! required joins until it expires (30 days). Nothing of Fluxer's own (no token) is
 //! ever on this PC.
 
 use std::io::{Read, Write};
@@ -39,8 +39,8 @@ struct State {
     key: String,
     pass: Option<(Pass, PassData)>,
     step: Step,
-    /// The server (its list key) to join once signed in.
-    then_join: Option<String>,
+    /// The server (its list key and certificate fingerprint) to join once signed in.
+    then_join: Option<(String, String)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -66,18 +66,15 @@ fn usable(pass: &Pass, key: &str) -> Option<PassData> {
         .filter(|d| d.key.eq_ignore_ascii_case(key) && pass.fresh(fx::now()))
 }
 
-/// Reads the pass kept, and sends it from the first join on.
+/// Makes the stored pass available for disclosed joins.
 pub fn start(m: &Mod) {
     let key = identity(m).map(|i| i.public_hex()).unwrap_or_default();
     let pass = std::fs::read_to_string(m.data_dir().join(FILE))
         .ok()
         .and_then(|text| serde_json::from_str::<Pass>(&text).ok())
         .and_then(|p| usable(&p, &key).map(|d| (p, d)));
-    if let Some((_, d)) = &pass {
-        m.log(&format!(
-            "fluxer: signed in as {} until {}",
-            d.account.username, d.expires
-        ));
+    if pass.is_some() {
+        m.log("fluxer: signed in");
     }
     fx::offer(pass.as_ref().map(|(p, _)| p.clone()));
     with(|s| {
@@ -92,14 +89,16 @@ pub fn stop() {
     if let Some(listener) = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).take() {
         let _ = listener.join();
     }
+    // A completed response may still be queued when Cancel is clicked.
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Opens the browser to sign in; once signed in, joins server `then_join`
-/// (its list key), if one.
-pub fn sign_in(m: &Mod, then_join: Option<String>) {
+/// (its list key and certificate fingerprint), if one.
+pub fn sign_in(m: &Mod, then_join: Option<(String, String)>) {
     stop();
     STOP.store(false, Ordering::Relaxed);
-    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    with(|s| s.then_join = None);
     let me = match identity(m) {
         Ok(me) => me,
         Err(e) => {
@@ -129,6 +128,11 @@ pub fn sign_in(m: &Mod, then_join: Option<String>) {
     }
     let site = crate::browse::site(m);
     m.log(&format!("fluxer: waiting for the browser on port {port}"));
+    with(|s| {
+        s.key = me.public_hex();
+        s.step = Step::Waiting;
+        s.then_join = then_join;
+    });
     let listening = std::thread::Builder::new()
         .name("sixm-fluxer".into())
         .spawn(move || {
@@ -139,7 +143,7 @@ pub fn sign_in(m: &Mod, then_join: Option<String>) {
                     verifier,
                     redirect_uri: redirect,
                 };
-                fx::sign_in(&site, &grant, &me)
+                fx::sign_in(&site, &grant, &me, &STOP)
             });
             if !STOP.load(Ordering::Relaxed) {
                 *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
@@ -148,10 +152,6 @@ pub fn sign_in(m: &Mod, then_join: Option<String>) {
     match listening {
         Ok(handle) => {
             *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-            with(|s| {
-                s.step = Step::Waiting;
-                s.then_join = then_join;
-            });
         }
         Err(e) => with(|s| s.step = Step::Failed(format!("Signing in could not start: {e}"))),
     }
@@ -177,6 +177,22 @@ pub fn sign_out(m: &Mod) {
 
 /// Each tick: what signing in came to.
 pub fn tick(m: &Mod) {
+    let stale = with(|s| {
+        if s.pass.as_ref().is_some_and(|(p, d)| fx::now() + 60 >= d.expires || !fx::current(p)) {
+            s.pass = None;
+            if matches!(s.step, Step::Idle) {
+                s.then_join = None;
+                s.step = Step::Failed("Fluxer sign-in expired or refused. Sign in again.".into());
+            }
+            true
+        } else {
+            false
+        }
+    });
+    if stale {
+        fx::offer(None);
+        let _ = std::fs::remove_file(m.data_dir().join(FILE));
+    }
     let Some(found) = FOUND.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return;
     };
@@ -191,10 +207,7 @@ pub fn tick(m: &Mod) {
                 let _ = std::fs::create_dir_all(m.data_dir());
                 let _ = std::fs::write(m.data_dir().join(FILE), text);
             }
-            m.log(&format!(
-                "fluxer: signed in as {} ({})",
-                data.account.username, data.account.id
-            ));
+            m.log("fluxer: signed in");
             crate::ui::notify(
                 m,
                 &format!("Signed in with Fluxer as {}", data.account.shown()),
@@ -217,7 +230,7 @@ pub fn tick(m: &Mod) {
 }
 
 /// The server to join now that signing in is done, if one was waiting.
-pub fn take_join() -> Option<String> {
+pub fn take_join() -> Option<(String, String)> {
     with(|s| {
         if s.pass.is_some() && matches!(s.step, Step::Idle) {
             s.then_join.take()
@@ -297,15 +310,26 @@ fn listen(listener: TcpListener, state: &str) -> Result<String, String> {
 
 /// Reads one request: the answer if it is Fluxer's, `None` for anything else.
 fn answer(mut stream: TcpStream, state: &str) -> Option<Result<String, String>> {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    stream.set_nonblocking(false).ok()?;
+    let poll = Some(Duration::from_millis(100));
+    stream.set_read_timeout(poll).ok()?;
+    stream.set_write_timeout(poll).ok()?;
+    let until = Instant::now() + Duration::from_secs(5);
     let mut request = Vec::new();
     let mut buf = [0u8; 2048];
     while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 16 * 1024 {
+        if STOP.load(Ordering::Relaxed) || Instant::now() >= until {
+            return None;
+        }
         match stream.read(&mut buf) {
-            Ok(0) | Err(_) => break,
+            Ok(0) => return None,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => continue,
+            Err(_) => return None,
             Ok(n) => request.extend_from_slice(&buf[..n]),
         }
+    }
+    if !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        return None;
     }
     let text = String::from_utf8_lossy(&request);
     let target = text
@@ -316,7 +340,7 @@ fn answer(mut stream: TcpStream, state: &str) -> Option<Result<String, String>> 
         .next()?
         .to_owned();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    if path != fx::CALLBACK_PATH {
+    if path != fx::CALLBACK_PATH || fx::query_value(query, "state").as_deref() != Some(state) {
         let _ = stream
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return None;
@@ -324,8 +348,8 @@ fn answer(mut stream: TcpStream, state: &str) -> Option<Result<String, String>> 
     let result = parse(query, state);
     let (title, body) = match &result {
         Ok(_) => (
-            "Signed in",
-            "You can close this tab and go back to the game.",
+            "Finishing sign-in",
+            "You can close this tab. Check the result in the game.",
         ),
         Err(_) => (
             "Not signed in",
@@ -390,9 +414,10 @@ mod tests {
             reply
         };
         assert!(ask("/favicon.ico").starts_with("HTTP/1.1 404"));
+        assert!(ask("/fluxer?code=other&state=stale").starts_with("HTTP/1.1 404"));
         let reply = ask("/fluxer?code=the%20code&state=st");
         assert!(
-            reply.starts_with("HTTP/1.1 200") && reply.contains("Signed in"),
+            reply.starts_with("HTTP/1.1 200") && reply.contains("Finishing sign-in"),
             "{reply}"
         );
         assert_eq!(waiting.join().unwrap(), Ok("the code".into()));

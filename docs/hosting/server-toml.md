@@ -57,7 +57,7 @@ you want a custom list.
 
 ## Fluxer sign-in
 
-The optional `[fluxer]` table. A server needs no Fluxer secret: it checks the
+The optional `[fluxer]` table. With `required = false` the server neither asks for nor uses a pass. A server needs no Fluxer secret: it checks the
 pass a signed-in player's game sends against the server list's key, built into
 sixm. A `secret` key in this table stops startup. See
 [Fluxer sign-in](../../apps/sixm-server/HOSTING.md#fluxer-sign-in).

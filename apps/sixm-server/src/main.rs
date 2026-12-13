@@ -589,6 +589,28 @@ fn fluxer_options(args: &Args) -> Result<larp_net::server::FluxerOptions, String
     Ok(larp_net::server::FluxerOptions { trust, required: args.fluxer_required })
 }
 
+fn reserve_join_tags(tags: &mut Vec<String>, first: bool, required: bool) {
+    tags.retain(|t| t != "first-join-v1" && t != "fluxer-required");
+    if first {
+        tags.insert(0, "first-join-v1".into());
+    }
+    if required {
+        // The list keeps only eight, including a possible mode prefix.
+        tags.insert(0, "fluxer-required".into());
+    }
+}
+
+#[test]
+fn required_tag_survives_the_list_limit() {
+    let mut tags: Vec<_> = (0..12).map(|i| i.to_string()).collect();
+    reserve_join_tags(&mut tags, true, true);
+    tags.insert(0, "story".into());
+    assert!(tags.iter().take(8).any(|t| t == "fluxer-required"));
+    assert!(tags.iter().take(8).any(|t| t == "first-join-v1"));
+    reserve_join_tags(&mut tags, true, false);
+    assert!(!tags.iter().any(|t| t == "fluxer-required"));
+}
+
 fn listing_of(args: &Args) -> Result<ToList, String> {
     let identity = Identity::load_or_create(std::path::Path::new(&args.key)).map_err(|e| format!("--key {}: {e}", args.key))?;
     let (address, port) = match &args.public {
@@ -599,14 +621,7 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
         },
     };
     let mut tags: Vec<String> = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
-    tags.retain(|t| t != "first-join-v1" && t != "fluxer-required");
-    if args.first_join {
-        tags.push("first-join-v1".into());
-    }
-    // Games say which servers let in only players signed in with Fluxer.
-    if args.fluxer_required {
-        tags.push("fluxer-required".into());
-    }
+    reserve_join_tags(&mut tags, args.first_join, args.fluxer_required);
     let story = if args.list_story {
         // Each entry says its own mode.
         tags.retain(|t| t != "freeroam" && t != "story");

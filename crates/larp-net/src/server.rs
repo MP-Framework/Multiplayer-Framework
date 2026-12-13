@@ -1675,27 +1675,15 @@ async fn write_update(send: &mut quinn::SendStream, msg: &ServerMsg) -> Result<(
     }
 }
 
-/// The account a game's Fluxer pass shows, and why a pass sent was not
-/// taken. `Err`: refused (a pass is needed and there is none).
-fn signed_in(
-    shared: &Shared,
-    key: &str,
-    pass: Option<crate::fluxer::Pass>,
-) -> Result<(Option<crate::fluxer::Account>, Option<String>), String> {
-    let Some(options) = hub(shared).fluxer.clone() else {
-        return Ok((None, None));
-    };
-    let mut problem = None;
-    if let Some(pass) = pass {
-        match pass.check(key, &crate::fluxer::trusted(&options.trust), crate::fluxer::now()) {
-            Ok(data) => return Ok((Some(data.account), None)),
-            Err(why) => problem = Some(format!("Your Fluxer sign-in was not taken ({why}): sign in again from the server browser.")),
-        }
-    }
-    if options.required {
-        return Err(crate::fluxer::REQUIRED.into());
-    }
-    Ok((None, problem))
+/// Only required hosts use passes, after the client proves its key.
+fn signed_in(options: Option<&FluxerOptions>, key: &str, pass: Option<crate::fluxer::Pass>)
+    -> Result<Option<crate::fluxer::Account>, String>
+{
+    let Some(options) = options else { return Ok(None) };
+    let pass = pass.ok_or_else(|| crate::fluxer::REQUIRED.to_owned())?;
+    pass.check(key, &crate::fluxer::trusted(&options.trust), crate::fluxer::now())
+        .map(|data| Some(data.account))
+        .map_err(|_| crate::fluxer::REQUIRED.to_owned())
 }
 
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
@@ -1735,8 +1723,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut n).map_err(|_| Error::Key("no randomness".into()))?;
         n
     };
-    write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce) }).await?;
-    let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    let required = hub(&shared).fluxer.clone().filter(|o| o.required);
+    write_msg(&mut send, &ServerMsg::Challenge {
+        nonce: tls::hex(&nonce),
+        fluxer_required: required.is_some().then_some(true),
+    }).await?;
+    let Some(ClientMsg::Proof { signature, fluxer: proof_pass }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
     if !key.bytes().all(|c| c.is_ascii_hexdigit()) || !identity::verify(&key, &nonce, &signature) {
@@ -1744,7 +1736,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         return Err(Error::Refused("bad signature".into()));
     }
     // The key is proven: a Fluxer pass for it?
-    let (account, sign_in_problem) = match signed_in(&shared, &key, fluxer) {
+    let account = match signed_in(required.as_deref(), &key, proof_pass.or(fluxer)) {
         Ok(signed) => signed,
         Err(reason) => {
             refuse_with(&conn, &mut send, reason.clone()).await;
@@ -1844,7 +1836,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let reported = build.map_or_else(|| "old".to_owned(), |n| n.to_string());
     log(format!("{from}: #{id} {} ({}) in; {} players build={reported}", me.name, me.short_key(), count));
     if let Some(account) = &account {
-        log(format!("{from}: #{id} is {} on Fluxer ({})", account.username, account.id));
+        if !account.id.is_empty() && account.id.len() <= 32 && account.id.bytes().all(|b| b.is_ascii_digit()) {
+            log(format!("Fluxer account accepted: {}", account.id));
+        }
     }
     let sent = write_msg(&mut send, &welcome).await;
     drop(welcome);
@@ -1870,8 +1864,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // Notice always reaches F9. On a first visit, let the stock chat
         // bundle reach this connection first, so it hears server_notice too.
         // Cached chat never asks; keep other messages flowing while we wait.
-        // The build warning, and why a Fluxer pass sent was not taken.
-        let notices: Vec<String> = warning.into_iter().chain(sign_in_problem).collect();
+        // The build warning.
+        let notices: Vec<String> = warning.into_iter().collect();
         if !notices.is_empty() || greeting.is_some() {
             if has_chat {
                 let until = tokio::time::Instant::now() + Duration::from_secs(2);

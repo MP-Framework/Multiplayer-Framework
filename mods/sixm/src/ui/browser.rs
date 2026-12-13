@@ -805,7 +805,7 @@ impl State {
         });
         let fluxer_required = l.tags.iter().any(|t| t == "fluxer-required");
         if fluxer_required {
-            ui.colored_label(PINK, "Fluxer sign-in required");
+            ui.colored_label(PINK, "Fluxer required: this server sees your Fluxer name and ID.");
         }
         // Signing in first, then joining, where the server needs it and the
         // player has nothing to show it.
@@ -844,6 +844,8 @@ impl State {
                 "Switch mode and join"
             } else if sign_in_first {
                 "Sign in with Fluxer and join"
+            } else if fluxer_required {
+                "Join with Fluxer"
             } else {
                 "Join"
             };
@@ -859,7 +861,7 @@ impl State {
             {
                 actions.push(if switching {
                     Action::Switch(server.key.clone())
-                } else if sign_in_first {
+                } else if fluxer_required {
                     Action::FluxerJoin(server.key.clone())
                 } else {
                     Action::Join(server.key.clone())
@@ -1082,12 +1084,15 @@ fn fluxer_status(ui: &mut egui::Ui, fluxer: &Fluxer, actions: &mut Vec<Action>) 
         ui.label(RichText::new("Finish signing in in your browser").color(DIM));
         ui.spinner();
     } else if fluxer.finishing {
+        if ui.button("Cancel").clicked() {
+            actions.push(Action::FluxerCancel);
+        }
         ui.label(RichText::new("Signing in...").color(DIM));
         ui.spinner();
     } else if ui
         .button(RichText::new("Sign in with Fluxer").color(PINK))
         .on_hover_text(
-            "Opens your browser. Servers can then see your Fluxer account; other players can't.",
+            "Opens your browser. Only servers you join with Fluxer receive your account.",
         )
         .clicked()
     {

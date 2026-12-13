@@ -890,6 +890,10 @@ pub fn tick(m: &Mod) {
 }
 
 fn choose(m: &Mod, server: &Listed) {
+    choose_listed(m, server, false);
+}
+
+fn choose_listed(m: &Mod, server: &Listed, share: bool) {
     let l = &server.listing;
     let (wants, _) = mode(&l.name);
     if with(|s| s.joining.is_some()) {
@@ -920,7 +924,7 @@ fn choose(m: &Mod, server: &Listed) {
     if named_join(server) && !valid_name(&net::name(m)) {
         set_setup(m, Some(server), None);
     } else {
-        begin_join(m, server);
+        begin_listed(m, server, share);
     }
 }
 
@@ -1184,11 +1188,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
     // Back from Fluxer, with a server waiting to be joined.
-    if let Some(key) = crate::fluxer::take_join()
+    if let Some((key, fingerprint)) = crate::fluxer::take_join()
         && let Some(server) = listed(&key)
+        && server.listing.fingerprint == fingerprint
     {
         with(|s| s.chosen = Some(key.clone()));
-        choose(m, server);
+        choose_listed(m, server, true);
     }
     for action in crate::ui::browse(m, &view) {
         match action {
@@ -1224,8 +1229,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Settings => return open_rebinds(m, false),
             Action::FluxerSignIn => crate::fluxer::sign_in(m, None),
             Action::FluxerJoin(key) => {
-                if listed(&key).is_some() {
-                    crate::fluxer::sign_in(m, Some(key));
+                if let Some(server) = listed(&key) {
+                    if fluxer.account.is_some() {
+                        choose_listed(m, server, true);
+                    } else {
+                        crate::fluxer::sign_in(m, Some((key, server.listing.fingerprint.clone())));
+                    }
                 }
             }
             Action::FluxerCancel => crate::fluxer::cancel(),
@@ -1240,11 +1249,23 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
 }
 
 fn begin_join(m: &Mod, server: &Listed) {
+    begin_listed(m, server, false);
+}
+
+fn begin_listed(m: &Mod, server: &Listed, share: bool) {
+    let required = server.listing.tags.iter().any(|t| t == "fluxer-required");
+    // History, shortcuts and automatic joins cannot grant permission.
+    if required && !share {
+        return with(|s| {
+            s.setup = None;
+            s.note = Some(("This server sees your Fluxer name and ID. Use its Fluxer join button in F8.".into(), Tone::Warn));
+        });
+    }
     // A listed server is always checked against its fingerprint; an address
     // typed in (no key) only when one was given with it.
     let fingerprint = &server.listing.fingerprint;
     let pin = (!server.key.is_empty() || !fingerprint.is_empty()).then_some(fingerprint.as_str());
-    match net::connect_pinned(m, &server.join, pin) {
+    match net::connect_listed(m, &server.join, pin, required && share) {
         Ok(_) => with(|s| {
             s.joining = Some(Join {
                 server: server.clone(),

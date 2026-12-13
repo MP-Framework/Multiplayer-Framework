@@ -213,22 +213,24 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        let join = |player| Client::connect_listed(&addr, "Sam", player, Some(&server.fingerprint), None, true).unwrap();
         // No pass: refused.
         fluxer::offer(None);
-        refused(&Client::connect(&addr, "Sam", Identity::generate().unwrap()).unwrap());
+        refused(&join(Identity::generate().unwrap()));
         // A pass from a signer it does not trust: refused.
         let player = Identity::generate().unwrap();
         let pass = fluxer::Pass::issue(&stranger, account.clone(), &player.public_hex(), fluxer::now());
         fluxer::offer(Some(pass));
-        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        refused(&join(Identity::from_pkcs8(player.pkcs8()).unwrap()));
         // A trusted pass, for another player's key: refused.
         let pass = fluxer::Pass::issue(&issuer, account.clone(), &stranger.public_hex(), fluxer::now());
         fluxer::offer(Some(pass));
-        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        refused(&join(Identity::from_pkcs8(player.pkcs8()).unwrap()));
         // A trusted pass for this key: in.
         let pass = fluxer::Pass::issue(&issuer, account, &player.public_hex(), fluxer::now());
         fluxer::offer(Some(pass));
-        let ok = Client::connect(&addr, "Sam", player).unwrap();
+        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        let ok = join(player);
         assert!(wait_for(&ok, |v| v.id.is_some()).id.is_some(), "the pass let the player in");
         fluxer::offer(None);
     }
