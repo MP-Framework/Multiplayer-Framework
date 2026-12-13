@@ -53,6 +53,10 @@ use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
+mod registry;
+mod places;
+mod areas;
+mod projection;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -187,6 +191,7 @@ impl Drop for Cars {
 }
 
 struct Running {
+    lease: registry::Lease,
     _cars: Cars,
     vm: Vm,
     manifest: Manifest,
@@ -199,6 +204,9 @@ struct Host {
     dir: PathBuf,
     admins: Admins,
     log: Arc<dyn Fn(String) + Send>,
+    world: registry::World,
+    projection: projection::Projection,
+    places: places::Sampler,
     running: BTreeMap<String, Running>,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
     /// Every resource's commands, kept for `commands()` (name, help,
@@ -308,6 +316,9 @@ impl Host {
             dir,
             admins,
             log: Arc::from(log),
+            world: registry::World::default(),
+            projection: Default::default(),
+            places: Default::default(),
             running: BTreeMap::new(),
             later: Default::default(),
             commands: Default::default(),
@@ -360,6 +371,8 @@ impl Host {
                 }
             }
             self.do_later();
+            self.sample_places();
+            self.projection.tick(&self.handle,&self.world);
         }
     }
 
@@ -504,11 +517,12 @@ impl Host {
                     .iter()
                     .map(|(name, auto)| match self.running.get(name) {
                         Some(r) => format!(
-                            "  {name} {}: running{}, {} KiB{}",
+                            "  {name} {}: running{}, {} KiB{}, {}",
                             r.manifest.version,
                             if r.has_client { ", sent to players" } else { "" },
                             r.vm.memory() / 1024,
-                            if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) }
+                            if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) },
+                            r.lease.report()
                         ),
                         None => format!("  {name}: stopped{}", if *auto { "" } else { " (autostart off)" }),
                     })
@@ -538,6 +552,7 @@ impl Host {
         match self.running.remove(name) {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
+                r.lease.seal();
                 r.vm.fire("resource_stopping", &[]);
                 if r.has_client {
                     self.handle.stop_resource(name);
@@ -568,8 +583,10 @@ impl Host {
             let bundle = client_bundle(name, &dir, &manifest, fx.as_ref())?;
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
+            let lease = self.world.load(name)?;
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
+            if fx.is_none(){ areas::bind(&vm, lease.0.clone(), self.handle.clone())?; }
             store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
@@ -606,13 +623,14 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { vm, manifest, has_client, _cars: cars })
+            Ok(Running { lease, vm, manifest, has_client, _cars: cars })
         })();
         match loaded {
             Ok(r) => {
                 let again = self.running.contains_key(name);
                 let had_client = self.running.get(name).is_some_and(|o| o.has_client);
                 if let Some(old) = self.running.remove(name) {
+                    old.lease.seal();
                     old.vm.fire("resource_stopping", &[]);
                 }
                 if had_client && !r.has_client {
