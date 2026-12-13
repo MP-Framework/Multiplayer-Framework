@@ -740,16 +740,34 @@ pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
     m.call(n::TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
 }
 
-/// The seat `ped` is on its way into (-1 the driver's) while it is getting
-/// into a vehicle (`IS_PED_GETTING_INTO_A_VEHICLE`, then
-/// `GET_SEAT_PED_IS_TRYING_TO_ENTER`); None when it is not, or either answer
-/// could not be read.
-pub fn entering_seat(m: &Mod, ped: Guid) -> Option<i32> {
-    let getting_in = m.call(n::IS_PED_GETTING_INTO_A_VEHICLE, &Args::new().guid(ped))?.bool();
-    if !getting_in {
-        return None;
-    }
+/// Whether `ped` is getting into a vehicle (`IS_PED_GETTING_INTO_A_VEHICLE`,
+/// one native); None when it could not be read.
+pub fn getting_in(m: &Mod, ped: Guid) -> Option<bool> {
+    m.call(n::IS_PED_GETTING_INTO_A_VEHICLE, &Args::new().guid(ped)).map(|r| r.bool())
+}
+
+/// The seat `ped` is trying to enter (`GET_SEAT_PED_IS_TRYING_TO_ENTER`, -1
+/// the driver's); only meaningful while [`getting_in`].
+pub fn trying_seat(m: &Mod, ped: Guid) -> Option<i32> {
     m.call(n::GET_SEAT_PED_IS_TRYING_TO_ENTER, &Args::new().guid(ped)).map(|r| r.int())
+}
+
+/// The vehicle `ped` is getting into (`GET_VEHICLE_PED_IS_ENTERING`); None
+/// when it is not, or the answer could not be read.
+pub fn entering_vehicle(m: &Mod, ped: Guid) -> Option<Guid> {
+    let g = m.call(n::GET_VEHICLE_PED_IS_ENTERING, &Args::new().guid(ped).int(0))?.guid();
+    g.is_some().then_some(g)
+}
+
+/// Whether `ped` is pulling someone out of a vehicle (`IS_PED_JACKING`).
+pub fn is_jacking(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_JACKING, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// Who `ped` is pulling out of a vehicle (`GET_JACK_TARGET`), if readable.
+pub fn jack_target(m: &Mod, ped: Guid) -> Option<Guid> {
+    let g = m.call(n::GET_JACK_TARGET, &Args::new().guid(ped))?.guid();
+    g.is_some().then_some(g)
 }
 
 /// How fast `entity` spins (`_GET_ENTITY_ANGULAR_VELOCITY`): world axes,
