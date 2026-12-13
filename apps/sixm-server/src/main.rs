@@ -317,7 +317,13 @@ fn main() {
         ) {
             Ok(did) => {
                 for d in did {
-                    println!("{d}");
+                    // What happened to the resources shows in Docker's log too
+                    // (the entrypoint hides init's other lines).
+                    if d.starts_with("resources:") {
+                        eprintln!("{d}");
+                    } else {
+                        println!("{d}");
+                    }
                 }
                 println!("next: look over server.toml, then run sixm-server (HOSTING.md has the rest)");
             }

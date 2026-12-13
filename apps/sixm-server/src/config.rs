@@ -331,7 +331,16 @@ pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
     write(dir.join("server.toml"), TEMPLATE)?;
     write(dir.join("admins.txt"), ADMINS_HEADER)?;
     let resources = dir.join("resources");
-    let r = crate::bundled::update(&resources, larp_net::BUILD, DEFAULT_RESOURCES, crate::bundled::HISTORY, update_resources, crate::bundled::When::Init)?;
+    // A resource update that can't be done is said, not a failed init: the
+    // Docker entrypoint runs init before every start, and the server must
+    // still start (the update left the folder as it was).
+    let r = match crate::bundled::update(&resources, larp_net::BUILD, DEFAULT_RESOURCES, crate::bundled::HISTORY, update_resources, crate::bundled::When::Init) {
+        Ok(r) => r,
+        Err(e) => {
+            did.push(format!("resources: the default resources in {} were not updated: {e}", resources.display()));
+            return Ok(did);
+        }
+    };
     for (path, _) in DEFAULT_RESOURCES {
         let at = resources.join(path).display().to_string();
         let has = |list: &[String]| list.iter().any(|p| p == path);
@@ -499,6 +508,12 @@ mod tests {
         init(&dir, true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("server.toml")).unwrap(), edited);
         assert_eq!(std::fs::read_to_string(dir.join("resources/chat/client.luau")).unwrap(), "-- mine\n");
+        // A resource update that can't be done doesn't fail init (Docker runs it before every start).
+        std::fs::remove_file(dir.join("resources/chat/server.luau")).unwrap();
+        std::fs::create_dir_all(dir.join("resources/chat/server.luau/x")).unwrap();
+        let did = init(&dir, true).unwrap();
+        assert!(did.iter().any(|d| d.contains("were not updated") && d.contains("can't read")), "{did:?}");
+        std::fs::remove_dir_all(dir.join("resources/chat/server.luau")).unwrap();
 
         let admins = dir.join("admins.txt");
         assert!(read_admins(&admins).is_empty());
