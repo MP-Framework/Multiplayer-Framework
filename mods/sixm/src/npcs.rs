@@ -508,6 +508,17 @@ fn leader_coverage(m: &Mod, view: &View, replicas: &RealizedPopulation, leader: 
     (expected, ready)
 }
 
+fn in_scan(distance: f32) -> bool {
+    distance.partial_cmp(&MOVING_SHARE_RADIUS) != Some(std::cmp::Ordering::Greater)
+}
+
+#[test]
+fn moving_scan_keeps_the_original_boundary() {
+    for d in [0., MOVING_SHARE_RADIUS, MOVING_SHARE_RADIUS + 1., f32::NAN, f32::INFINITY] {
+        assert_eq!(in_scan(d), !(d > MOVING_SHARE_RADIUS));
+    }
+}
+
 /// Every tick while connected.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(me) = view.id else { return };
@@ -746,13 +757,14 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         return;
     }
     // Cars with a driver (empty ones are `parked`'s).
-    let mut cars: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|car| game::coords(m, car).map(|c| (c.distance(here), car, c))).collect();
+    let mut cars: Vec<(f32, Guid, Vector3)> = crate::pool::vehicles().unwrap_or_default().into_iter().filter_map(|car| game::coords(m, car).map(|c| (c.distance(here), car, c)))
+        // Same exclusion (including unordered distances), before the stable sort.
+        .filter(|(far, _, _)| in_scan(*far)).collect();
     // Nearest first: what the caps leave out is the farthest.
     cars.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut cleared = 0;
     let mut new_moving = 0;
-    for (far, car, c) in cars {
-        if far > MOVING_SHARE_RADIUS { continue; }
+    for (_, car, c) in cars {
         let Some(driver) = traffic_driver(m, car, player).filter(|&d| !is_shared(d)) else { continue };
         let Some(model) = world::model_of(m, driver) else { continue };
         if game::coords(m, driver).is_some_and(|at| puppets::pending_player_ped(driver, model, at)) {
