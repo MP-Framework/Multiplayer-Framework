@@ -55,8 +55,8 @@ pub struct View<'a> {
     pub tab_buttons: &'a str,
     /// The pad this frame: up or down the list, join, back, read again, switch mode.
     pub pad: Pad,
-    /// The game is in story mode: no server can be joined, and the list is
-    /// not shown.
+    /// The game is in story mode and on no server: none can be joined, and
+    /// the list is not shown.
     pub story: bool,
     /// A switch between story mode and free roam is under way.
     pub switching: bool,
@@ -67,7 +67,8 @@ pub const STORY_LOCKED: &str = "Story Mode Active";
 /// The button that leaves story mode for free roam, to go online.
 pub const GO_ONLINE: &str = "Go online";
 /// Asked before going online: the switch reloads the last save.
-pub const GO_ONLINE_ASK: &str = "Going online switches the game to free roam: your last save loads and the story stops. Go online now?";
+pub const GO_ONLINE_ASK: &str =
+    "Going online reloads your last save and the story stops. Go online now?";
 
 #[derive(Clone, Copy, Default)]
 pub struct Pad {
@@ -613,7 +614,7 @@ impl State {
     }
 
     /// Story mode: the servers' place says why there are none, with a button
-    /// that goes online (free roam) once asked to be sure.
+    /// that goes online once asked to be sure.
     fn story_locked(&mut self, ui: &mut egui::Ui, view: &View, actions: &mut Vec<Action>) {
         let first = ui.ctx().current_pass_index() == 0;
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) || view.pad.accept;
@@ -624,16 +625,22 @@ impl State {
             ui.label(RichText::new("Servers can't be joined from story mode.").color(DIM));
             ui.add_space(12.0);
             if view.switching {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Switching to free roam...");
-                });
+                ui.spinner();
+                ui.label("Going online...");
             } else if self.online_asked {
                 ui.colored_label(WARN, GO_ONLINE_ASK);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                // A row is laid out from the left: it is moved in by half
+                // of what is left over, so the two buttons sit centred.
+                let size = egui::vec2(150.0, 32.0);
+                let row = size.x * 2.0 + ui.spacing().item_spacing.x;
                 ui.horizontal(|ui| {
-                    let yes = ui.button("Yes, go online").clicked() || enter;
-                    let no = ui.button("No").clicked();
+                    ui.add_space(((ui.available_width() - row) / 2.0).max(0.0));
+                    let yes = ui
+                        .add_sized(size, egui::Button::new("Yes, go online"))
+                        .clicked()
+                        || enter;
+                    let no = ui.add_sized(size, egui::Button::new("No")).clicked();
                     if first && (yes || no) {
                         self.online_asked = false;
                         self.going_online = yes;
@@ -1092,6 +1099,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// One frame of the browser with `view`: where each piece of text was
+    /// drawn, by the middle of its width.
+    fn middles(state: &mut State, view: &View, dir: &Path) -> Vec<(String, f32)> {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((
+                    t.galley.text().to_owned(),
+                    t.pos.x + t.galley.rect.center().x,
+                )),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let context = egui::Context::default();
+        let mut actions = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            actions.clear();
+            state.show(ui, view, dir, &mut actions);
+        });
+        output.textures_delta.clear();
+        let mut drawn = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut drawn);
+        }
+        drawn
+    }
+
     /// One frame laid out twice, as egui does when a pass is discarded:
     /// what the second pass asked for.
     fn twice(state: &mut State, view: &View, dir: &Path) -> Vec<Action> {
@@ -1155,6 +1197,21 @@ mod tests {
         assert!(state.online_asked && !goes(&actions), "{actions:?}");
         let (_, drawn) = frame(&mut state, &view(false, false, false), &dir);
         assert!(drawn.iter().any(|t| t == GO_ONLINE_ASK), "{drawn:?}");
+        // The two buttons sit centred under the heading, not at the left.
+        let drawn = middles(&mut state, &view(false, false, false), &dir);
+        let x = |text: &str| {
+            drawn
+                .iter()
+                .find(|(t, _)| t == text)
+                .map(|(_, x)| *x)
+                .expect(text)
+        };
+        let (heading, yes, no) = (x(STORY_LOCKED), x("Yes, go online"), x("No"));
+        assert!(
+            ((yes + no) / 2.0 - heading).abs() < 12.0,
+            "heading {heading}, yes {yes}, no {no}"
+        );
+        assert!(yes < heading && heading < no);
         // Back leaves the question, and only that: the browser stays.
         let actions = twice(&mut state, &view(false, true, false), &dir);
         assert!(!state.online_asked && !closes(&actions), "{actions:?}");
@@ -1165,7 +1222,7 @@ mod tests {
         // While switching there is nothing to press.
         let (actions, drawn) = frame(&mut state, &view(true, false, true), &dir);
         assert!(!goes(&actions) && !state.online_asked, "{actions:?}");
-        assert!(drawn.iter().any(|t| t.contains("Switching")), "{drawn:?}");
+        assert!(drawn.iter().any(|t| t == "Going online..."), "{drawn:?}");
         // Back with no question closes the browser as before.
         let (actions, _) = frame(&mut state, &view(false, true, false), &dir);
         assert!(closes(&actions));
