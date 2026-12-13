@@ -1389,12 +1389,14 @@ mod weather_clock_tests {
 fn kick_reason(code: u64, raw: &[u8]) -> Option<String> {
     if code != 3 || !raw.starts_with(b"kicked: ") { return None }
     Some(String::from_utf8_lossy(raw).chars()
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(168).collect())
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(200).collect())
 }
 
 #[test]
 fn only_moderation_closes() {
     assert_eq!(kick_reason(3, b"kicked: one\ntwo").as_deref(), Some("kicked: onetwo"));
     assert_eq!(kick_reason(2, b"kicked: one"), None);
+    let longest = format!("kicked: banned from this server. {}", "x".repeat(160));
+    assert_eq!(kick_reason(3, longest.as_bytes()), Some(longest));
     assert_eq!(kick_reason(3, b"other"), None);
 }

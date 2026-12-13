@@ -974,7 +974,9 @@ impl Handle {
             let info = target.info.clone();
             let conn = target.conn.clone();
             let Some(n) = h.bans.add(info.key, &info.name, &by, reason) else { return "Ban not added.".into() };
-            close_kicked(&conn, reason);
+            // Still "kicked: ..." first: that is what every build shows and
+            // doesn't reconnect after.
+            close_kicked(&conn, &format!("banned from this server. {reason}"));
             return self.save_bans(h, src, format!("Banned #{id} (ban {n})."));
         }
         close_kicked(&target.conn, reason);
