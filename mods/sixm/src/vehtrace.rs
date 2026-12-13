@@ -255,7 +255,7 @@ pub fn report() {
         let scored = w.err.len();
         let car = if car & PLAYER_CAR != 0 { format!("p{}", car & !PLAYER_CAR) } else { car.to_string() };
         format!(
-            "ev=veh_trace car={car} role={} secs={secs:.1} ticks={} scored={scored} unscored={} err_p50={:.2} err_p95={:.2} err_max={:.2} tgt_p50={:.2} tgt_p95={:.2} behind_ms_p50={:.0} behind_ms_min={:.0} extrap_pct={:.0} gaps={} gap_ms_p50={:.0} gap_ms_p95={:.0} gap_ms_max={:.0} actual_mps={:.1} owner_mps={:.1} rtt_ms={:.0} away_m={:.0}",
+            "ev=veh_trace car={car} role={} secs={secs:.1} ticks={} scored={scored} unscored={} err_p50={:.2} err_p95={:.2} err_max={:.2} tgt_p50={:.2} tgt_p95={:.2} behind_ms_p50={:.0} behind_ms_min={:.0} extrap_pct={:.0} gaps={} gap_ms_p50={:.0} gap_ms_p95={:.0} gap_ms_max={:.0} actual_mps={:.1} owner_mps={:.1} rtt_ms={:.0} away_m={:.0} load_collision={}",
             t.role.name(),
             w.ticks,
             w.unscored,
@@ -275,6 +275,7 @@ pub fn report() {
             w.owner_mps,
             w.rtt_ms,
             w.away_m,
+            u8::from(crate::far_cars::active(t.body)),
         )
     };
     crate::stats::event(line);
