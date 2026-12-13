@@ -67,6 +67,8 @@ fn drop_text(why: &str) -> &str {
             "Invite service failed. Check the invite or ask the host.",
         r if r.starts_with("the server didn't answer") || r.contains("timed out") =>
             "No reply in time. Check your connection and the host.",
+        r if r.contains("the server stopped") =>
+            "The server stopped or is restarting.",
         "the server closed the stream" | "closed" | "bye" =>
             "Link closed. Ask if the server is still running.",
         r if r.starts_with("tls: ") || r.starts_with("protocol: ") || r.starts_with("message: ") =>
@@ -105,6 +107,7 @@ fn join_help_fits_the_browser_and_preserves_name_setup() {
         ("that server isn't running, or isn't open to others", "invite"),
         ("kicked: test", "host"),
         ("the same player connected again", "another copy"),
+        ("closed by peer: the server stopped (code 4)", "restarting"),
         ("the server closed the stream", "running"),
         ("protocol: expected a challenge", "versions"),
         ("unknown", "console"),
