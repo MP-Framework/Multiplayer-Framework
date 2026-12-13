@@ -179,6 +179,21 @@ fn plate_name(name: &str) -> String {
     label
 }
 
+/// The name as egui shows it: any letters, no control characters.
+fn shown_name(name: &str) -> String {
+    let label: String = name
+        .trim()
+        .chars()
+        // Nor the marks that turn text around or hide in it.
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .take(MAX_NAME_CHARS)
+        .collect();
+    match label.trim_end() {
+        "" => "Player".to_owned(),
+        trimmed => trimmed.to_owned(),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Ink {
     Shadow,
@@ -383,7 +398,23 @@ pub(crate) fn draw(m: &Mod, view: &View) {
             tags.push((distance, id, x, y, name));
         }
     }
-    if tags.is_empty() {
+    // Drawn with egui in the browser's look where it draws.
+    let plates = tags
+        .iter()
+        .filter_map(|&(distance, id, x, y, name)| {
+            let (scale, opacity) = style(distance);
+            (opacity > 0.03).then(|| crate::ui::plates::Plate {
+                x,
+                y,
+                name: shown_name(name),
+                id,
+                scale,
+                opacity,
+            })
+        })
+        .take(MAX_TAGS)
+        .collect();
+    if crate::ui::show_plates(m, plates) || tags.is_empty() {
         return;
     }
     let aspect = m
@@ -490,6 +521,13 @@ mod tests {
         assert_eq!(plate_name("  "), "Player");
         assert_eq!(plate_name("a\u{202e}b"), "a?b");
         assert_eq!(plate_name("abcdefghijklmnopq"), "abcdefghijklmnop");
+    }
+    #[test]
+    fn egui_names_keep_letters_and_drop_hidden_marks() {
+        assert_eq!(shown_name("  Zoë Ñ  "), "Zoë Ñ");
+        assert_eq!(shown_name("a\u{202e}b\tc"), "abc");
+        assert_eq!(shown_name(" \u{200b} "), "Player");
+        assert_eq!(shown_name("abcdefghijklmnopq"), "abcdefghijklmnop");
     }
     #[test]
     fn name_and_badge_fit_with_a_bounded_draw_budget() {

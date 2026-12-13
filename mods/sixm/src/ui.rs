@@ -9,6 +9,7 @@ pub mod browser;
 pub mod console;
 pub mod list;
 pub mod panels;
+pub mod plates;
 pub mod settings;
 pub mod store;
 
@@ -49,6 +50,20 @@ struct Ui {
     greeted: bool,
     /// Notifications shown now, oldest first.
     toasts: Vec<panels::Toast>,
+    /// Other players' nameplates, nearest first, and when they were placed.
+    plates: Vec<plates::Plate>,
+    plates_at: Option<std::time::Instant>,
+}
+
+impl Ui {
+    /// The nameplates to draw: none once the game stopped placing them (off
+    /// a server, or names hidden), as each lasts only until the next.
+    fn plates(&self) -> &[plates::Plate] {
+        let fresh = self
+            .plates_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150));
+        if fresh { &self.plates } else { &[] }
+    }
 }
 
 static UI: Mutex<Option<Ui>> = Mutex::new(None);
@@ -82,6 +97,8 @@ pub fn start(m: &Mod) {
                 notice: None,
                 greeted: false,
                 toasts: Vec::new(),
+                plates: Vec::new(),
+                plates_at: None,
             });
             m.log("ui: the game's frames are hooked for egui");
         }
@@ -141,6 +158,19 @@ pub fn show_panel(m: &Mod, surface: larp_mod_api::Surface, panel: &larp_mod_api:
     }
     if let Some(u) = ui().as_mut() {
         u.panels[surface as usize] = Some(panel.clone());
+    }
+    true
+}
+
+/// Other players' nameplates this frame, nearest first: whether egui draws
+/// them (else the game's own rectangles do).
+pub fn show_plates(m: &Mod, list: Vec<plates::Plate>) -> bool {
+    if !usable(m) {
+        return false;
+    }
+    if let Some(u) = ui().as_mut() {
+        u.plates = list;
+        u.plates_at = Some(std::time::Instant::now());
     }
     true
 }
@@ -253,7 +283,10 @@ pub fn end_tick(m: &Mod) {
         u.toasts.retain(|t| !t.over(now));
         (
             std::mem::take(&mut u.drew),
-            u.panels.iter().any(Option::is_some) || u.notice.is_some() || !u.toasts.is_empty(),
+            u.panels.iter().any(Option::is_some)
+                || u.notice.is_some()
+                || !u.toasts.is_empty()
+                || !u.plates().is_empty(),
             u.shown,
         )
     };
@@ -590,6 +623,7 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     context.set_pixels_per_point(points);
     let dir = m.data_dir();
     let output = context.run_ui(raw, |ui| {
+        plates::paint(ui, u.plates());
         for (i, surface) in [larp_mod_api::Surface::Menu, larp_mod_api::Surface::Hud]
             .into_iter()
             .enumerate()
