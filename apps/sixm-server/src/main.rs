@@ -61,6 +61,7 @@
 use std::time::{Duration, Instant};
 
 mod config;
+mod host_check;
 mod links;
 mod reach;
 mod resources;
@@ -164,6 +165,8 @@ impl Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Check local host settings without starting the server; briefly bind UDP.
+    Check,
     /// Writes what a new server needs into this folder: server.toml, admins.txt and the default resources (chat). Keeps what is there.
     Init,
     /// Create a new empty resource under resources/ in the working folder.
@@ -349,7 +352,7 @@ fn main() {
                 Err(e) => return stop(e),
             };
             let site = args.list.clone().unwrap_or_else(|| larp_net::list::DEFAULT_LIST.to_owned());
-            let who = (args.who, args.public.clone(), !args.no_open_port, args.introduce, config_path.clone());
+            let who = (args.who, args.public.clone(), !args.no_open_port, args.introduce, config_path.clone(), given.value_source("config") == Some(clap::parser::ValueSource::CommandLine));
             let cert = std::path::PathBuf::from(format!("{}.cert", args.key.trim_end_matches(".key")));
             let admins_path = config_path.parent().unwrap_or(std::path::Path::new("")).join("admins.txt");
             let mut admins = config::read_admins(&admins_path);
@@ -367,6 +370,7 @@ fn main() {
             Ok(said) => println!("{said}"),
             Err(e) => eprintln!("links: {e}"),
         },
+        Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
             server, name, key, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
@@ -545,7 +549,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
+        "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -623,7 +627,7 @@ fn serve(
     builds: BuildPolicy,
     world: World,
     (site, mut to): (String, ToList),
-    (who, public, open_port, introduce, config_path): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf),
+    (who, public, open_port, introduce, config_path, config_explicit): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf, bool),
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
@@ -658,6 +662,8 @@ fn serve(
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));
+        let check_dir = resource_dir.clone();
+        let mut checking: Option<tokio::task::JoinHandle<()>> = None;
         let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
         let port = server.addr.port();
         if to.listing.port == 0 {
@@ -768,6 +774,16 @@ fn serve(
                     }
                 }
                 line = lines.recv(), if console => match line {
+                    Some(line) if line.trim() == "check" => {
+                        host_check::running(&reach, server.addr, bind.port());
+                        if checking.as_ref().is_some_and(|task| !task.is_finished()) {
+                            println!("look at this: host check still running; wait for its result");
+                        } else {
+                            let path = config_path.clone();
+                            let dir = check_dir.clone();
+                            checking = Some(tokio::task::spawn_blocking(move || host_check::disk(path, config_explicit, dir)));
+                        }
+                    }
                     Some(line) if matches!(line.split_whitespace().next(), Some("who" | "invite")) => {
                         let mut words = line.split_whitespace();
                         let said = match (words.next(), words.next()) {
