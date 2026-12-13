@@ -226,11 +226,14 @@ fn anchor(at: Vector3, head: Option<Vector3>) -> Vector3 {
 }
 
 fn rect_count(name: &str, badge: &str) -> usize {
-    let mut count = 4;
-    for c in name.bytes().chain(badge.bytes()) {
-        strokes(glyph(c), |_, _, _, _| count += 1);
-    }
-    count
+    static COUNTS: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    let counts = COUNTS.get_or_init(|| std::array::from_fn(|byte| {
+        let mut count = 0u8;
+        // Each stroke consumes at least one of fifteen pixels.
+        strokes(glyph(byte as u8), |_, _, _, _| count += 1);
+        count
+    }));
+    4 + name.bytes().chain(badge.bytes()).map(|b| usize::from(counts[b as usize])).sum::<usize>()
 }
 
 struct Plate {
@@ -334,6 +337,15 @@ fn new_frame(drawn: &mut Option<u32>, frame: Option<u32>) -> bool {
     new
 }
 
+fn nearest<T>(rows: &mut Vec<T>, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    // No two candidates share an id; distance then id is a total order.
+    if rows.len() > MAX_CANDIDATES {
+        rows.select_nth_unstable_by(MAX_CANDIDATES, &order);
+        rows.truncate(MAX_CANDIDATES);
+    }
+    rows.sort_unstable_by(order);
+}
+
 pub(crate) fn draw(m: &Mod, view: &View) {
     if !shown() || crate::map_visibility::open() { return; }
     let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
@@ -364,7 +376,7 @@ pub(crate) fn draw(m: &Mod, view: &View) {
                 .then_some((distance, id, guid, &peer.name))
         })
         .collect();
-    nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    nearest(&mut nearby, |a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut tags = Vec::with_capacity(MAX_CANDIDATES);
     // Bound the native budget, including when all nearby players are off screen.
     for (distance, id, guid, name) in nearby.into_iter().take(MAX_CANDIDATES) {
@@ -478,6 +490,25 @@ mod tests {
         assert!(!remote(Some(2), 99, true));
         assert!(!remote(None, 3, false));
         assert!(!remote(Some(2), 0, false));
+    }
+    #[test]
+    fn selection_keeps_the_same_ties_and_order() {
+        for n in 0..=40 {
+            let mut rows: Vec<_> = (0..n).rev().map(|id| (id % 3, id)).collect();
+            let mut expected = rows.clone();
+            expected.sort_unstable();
+            expected.truncate(MAX_CANDIDATES);
+            nearest(&mut rows, Ord::cmp);
+            assert_eq!(rows, expected);
+        }
+    }
+    #[test]
+    fn cached_budget_matches_draw_strokes() {
+        for b in 0u8..=127 {
+            let mut expected = 4;
+            strokes(glyph(b), |_, _, _, _| expected += 1);
+            assert_eq!(rect_count(std::str::from_utf8(&[b]).unwrap(), ""), expected);
+        }
     }
     #[test]
     fn one_frame_gets_its_tags_once() {

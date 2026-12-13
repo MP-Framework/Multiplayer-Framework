@@ -65,6 +65,15 @@ fn manual(n: &larp_net::NetObject) -> bool {
     n.kind == larp_net::ObjectKind::Vehicle && n.tag == 0
 }
 
+fn tick_vehicles(objects: &BTreeMap<u32, larp_net::NetObject>, only: Option<u32>)
+    -> impl Iterator<Item = (&u32, &larp_net::NetObject)>
+{
+    // While travelling only one key is eligible. Keep both passes for normal ticks.
+    let one = only.and_then(|id| objects.get_key_value(&id))
+        .filter(|(_, obj)| obj.kind == larp_net::ObjectKind::Vehicle);
+    one.into_iter().chain(only.is_none().then(|| ordered_vehicles(objects)).into_iter().flatten())
+}
+
 fn ordered_vehicles(objects: &BTreeMap<u32, larp_net::NetObject>) -> impl Iterator<Item = (&u32, &larp_net::NetObject)> {
     // Parked cars and owner-driven replicas can share the same native
     // creation throttle. Give explicit spawn requests first use of it.
@@ -652,8 +661,10 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
     // Gone from the server: gone here.
     let gone: Vec<Local> = {
         let mut o = objects();
-        let ids: Vec<u32> = o.by_id.keys().copied().filter(|id| only.is_none() && !view.objects.contains_key(id)).collect();
-        ids.iter().filter_map(|id| o.by_id.remove(id)).collect()
+        if only.is_some() { Vec::new() } else {
+            let ids: Vec<u32> = o.by_id.keys().copied().filter(|id| !view.objects.contains_key(id)).collect();
+            ids.iter().filter_map(|id| o.by_id.remove(id)).collect()
+        }
     };
     let gone_n = gone.len();
     for mut l in gone {
@@ -674,8 +685,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
     let mut outer_parked = 0;
     {
         let locals = objects();
-        for (id, net) in ordered_vehicles(&view.objects) {
-            if only.is_some_and(|only| only != *id) { continue; }
+        for (id, net) in tick_vehicles(&view.objects, only) {
             let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none()
                 && !driven_by_owner(view, *id, net.owner);
             let priority = if manual(net) { 0 } else if !parked { 1 } else { 2 };
@@ -1170,6 +1180,11 @@ mod spawn_tests {
             (4, entry(4, ObjectKind::Vehicle, 0)),
             (5, entry(5, ObjectKind::Vehicle, PARKED_TAG | 2)),
         ]);
+        for only in [None, Some(1), Some(2), Some(4), Some(999)] {
+            let expected: Vec<_> = ordered_vehicles(&objects)
+                .filter(|(id, _)| only.is_none_or(|k| k == **id)).map(|(id, _)| *id).collect();
+            assert_eq!(tick_vehicles(&objects, only).map(|(id, _)| *id).collect::<Vec<_>>(), expected);
+        }
         assert_eq!(ordered_vehicles(&objects).map(|(id, _)| *id).collect::<Vec<_>>(), [3, 4, 1, 5]);
     }
 }
