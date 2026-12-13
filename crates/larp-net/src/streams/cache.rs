@@ -113,7 +113,7 @@ fn prepare(root:&Path,rows:&[Row])->io::Result<File> {
             let prior=entry.path();
             regular(&prior)?;
             let part=prior.with_extension("part");
-            if regular(&part)?.is_some() {fs::remove_file(part)?;}
+            if regular(&part)?.is_some() {fs::remove_file(&part)?;}
             fs::rename(prior,part)?;
             return Err(io::Error::other("prefix restored; reconnect"));
         }
