@@ -192,7 +192,8 @@ fn a_stopping_server_says_goodbye() {
     eventually("joined", || client.joined());
     client.events();
     let at = Instant::now();
-    rt.block_on(server.goodbye());
+    assert!(rt.block_on(server.goodbye()), "every connection is done");
+    assert!(server.players().is_empty());
     let mut why = None;
     eventually("told that the server stopped", || {
         why = client.events().into_iter().find_map(|e| match e {

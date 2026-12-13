@@ -795,17 +795,20 @@ fn serve(
             }
         }
         println!("{} stopping; {} players were in", stamp(), server.players().len());
-        // A closed window leaves a few seconds: both at once.
+        // A closed window leaves a few seconds: the players and what is stored
+        // come first, the router meanwhile, the list last.
         let on_list = reach.on_list();
         let router = tokio::task::spawn_blocking(move || reach.close());
+        if !(server.goodbye().await && resources.settle(std::time::Duration::from_secs(1))) {
+            println!("{} the resources didn't hear of every player leaving in time", stamp());
+        }
+        if !store::flush(std::time::Duration::from_secs(2)) {
+            println!("{} what resources stored last could not be written", stamp());
+        }
         if on_list {
             leave_list(&site, &entries).await;
         }
         let _ = router.await;
-        server.goodbye().await;
-        if !store::flush(std::time::Duration::from_secs(2)) {
-            println!("{} what resources stored last could not be written", stamp());
-        }
     });
 }
 

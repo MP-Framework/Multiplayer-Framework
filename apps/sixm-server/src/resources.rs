@@ -105,6 +105,8 @@ enum In {
     Command { from: u32, session: u64, queued: Instant, line: String },
     /// A console line, and where its answer goes.
     Console(String, Instant, mpsc::Sender<String>),
+    /// Answered once everything sent before it has been handled.
+    Settle(mpsc::Sender<()>),
     /// An impact for the resources to pass or cancel, and where the verdict goes.
     Impact { from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool> },
 }
@@ -169,6 +171,13 @@ impl Resources {
             return "the resources' thread is gone".into();
         }
         rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| "(no answer)".into())
+    }
+
+    /// Waits until the resources have handled all they were told so far, such
+    /// as `player_left`: what they store in it is asked for by then.
+    pub fn settle(&self, within: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        self.tx.send(In::Settle(tx)).is_ok() && rx.recv_timeout(within).is_ok()
     }
 }
 
@@ -368,6 +377,9 @@ impl Host {
             In::Joined(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id));
                 self.fire_all("player_joined", &[player]);
+            }
+            In::Settle(done) => {
+                let _ = done.send(());
             }
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id));
