@@ -23,6 +23,26 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 `restart` on its own restarts the whole server, with an update if there is one;
 `restart <name>` restarts one resource.
 
+## Delegating a shift
+
+Experimental, commands off each start. The server window can use
+`staff on` then `staff helper #7` (mute for up to 10 minutes),
+`staff moderator #7` (mute or ban up to 60 minutes), or `staff revoke #7`.
+A grant is for one verified connection, not an admin key. Reconnecting
+ends it. Delegates cannot target admins or other delegates. They use
+`/staff mute #8 5` or `/staff ban #8 30`. The last number is whole
+minutes. The console omits the slash and may set 1 to 43200 minutes.
+
+Console only: `staff history` shows 16 recent changes this run, `staff list`
+shows active numbers, and `staff lift 1` removes timed record 1. These
+numbers are unrelated to permanent bans. Keep `timed-restrictions.json`
+beside the settings private. Restrictions use the host clock and apply
+after restart even before commands are enabled. A save warning means
+memory only; a read warning means timed restrictions are not enforced.
+Check the file before reopening. Mutes cover proximity voice and stock
+chat and its aliases, not custom messaging. No effect on already sent data.
+This host command is independent of the moderation resource.
+
 ## Host timings
 
 Experimental, off at each start. In the server window use hostwatch on,

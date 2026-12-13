@@ -53,7 +53,7 @@ fn date(unix: u64) -> String {
 
 // Only a missing directory entry means "no bans". Never follow a link or
 // treat a failed open, failed read, invalid schema or partial record as empty.
-fn read(path: &Path) -> Result<Option<Vec<u8>>, ()> {
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, ()> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Ok(m) if m.is_file() && m.len() <= LIMIT as u64 => {}
@@ -134,7 +134,7 @@ impl Bans {
     }
 }
 
-fn replace(path: &Path, original: &mut Option<Vec<u8>>, data: Vec<u8>) -> Result<(), ()> {
+pub(super) fn replace(path: &Path, original: &mut Option<Vec<u8>>, data: Vec<u8>) -> Result<(), ()> {
         if data.len() > LIMIT || read(path)? != *original { return Err(()) }
         let temp = path.with_extension("json.new");
         let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_| ())?;

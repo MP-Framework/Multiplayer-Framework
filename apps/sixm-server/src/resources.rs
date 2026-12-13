@@ -401,6 +401,7 @@ impl Host {
                 self.fire_all("player_left", &[player]);
             }
             In::Event { from, name, args } => {
+                if name == "chat:message" && self.handle.chat_muted(from) { return }
                 let mut heard = false;
                 for (rname, r) in &self.running {
                     if r.vm.listens(&name) {
@@ -501,6 +502,14 @@ impl Host {
         let Some(name) = words.next() else { return Ok(()) };
         let args: Vec<String> = words.map(str::to_owned).collect();
         let name = name.to_lowercase();
+        if name == "staff" {
+            let Some(context) = self.session.get() else { return Err("Direct commands only.".into()) };
+            let words: Vec<_> = args.iter().map(String::as_str).collect();
+            return Err(self.handle.staff_command(source, context, &self.admins, &words));
+        }
+        if source != 0 && self.handle.command_muted(source, &name) {
+            return Err("Temporary mute active.".into())
+        }
         for (rname, r) in &self.running {
             let Some(info) = r.vm.command_info(&name) else { continue };
             if info.restricted && source != 0 && !self.is_admin(source) {

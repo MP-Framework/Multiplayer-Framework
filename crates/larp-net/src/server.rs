@@ -66,6 +66,7 @@ impl BuildPolicy {
 }
 
 mod bans;
+mod staff;
 mod things;
 mod host_rules;
 pub use host_rules::HostRules;
@@ -248,6 +249,7 @@ mod admin_moves;
 pub use admin_moves::Moves;
 
 struct Peer {
+    rank: Option<(staff::Rank, Instant)>,
     mobility: admin_moves::Status,
     // For duplicate checks only. Scripts and role checks use info.key.
     claimed_key: String,
@@ -454,6 +456,7 @@ struct Hub {
     things: things::Ledger,
     rules: HostRules,
     bans: bans::Bans,
+    staff: staff::Staff,
     whitelist: bans::Whitelist,
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
@@ -732,6 +735,7 @@ impl Hub {
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
+        if self.staff.muted(&talker.claimed_key) { return Vec::new() }
         let (since, count) = match talker.voice_sent {
             Some((since, count)) if now.duration_since(since).as_secs() < 1 => (since, count + 1),
             _ => (now, 1),
@@ -1339,6 +1343,10 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     rules: HostRules, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
     let whitelist = file.as_ref().map(|p| bans::Whitelist::open(p)).unwrap_or_default();
     if let Some(warning) = whitelist.warning() { log(warning.into()); }
+    let staff = file.as_deref().map(staff::Staff::open).transpose().unwrap_or_else(|_| {
+        log("WARNING: Cannot read timed restrictions; not enforced. Staff commands disabled.".into());
+        None
+    }).unwrap_or_default();
     let bans = file.map(bans::Bans::open).unwrap_or_default();
     if bans.broken { log(bans::WARNING.into()); }
     let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
@@ -1350,7 +1358,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
-        rules, bans, whitelist,
+        rules, bans, whitelist, staff,
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
@@ -2027,6 +2035,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // After proof, before invitation refusal history or a name claim.
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let claimed_key = key;
+        if h.staff.banned(&claimed_key) { return Err("Temporary ban active.".into()) }
         let key = if proven {
             let Hub { bans, whitelist, .. } = &mut *h;
             whitelist.admit(bans, &claimed_key, &name, admins.contains(&claimed_key))?;
@@ -2089,6 +2098,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
         h.retire_things(id);
         let stale = h.peers.insert(id, Peer {
+            rank: None,
             mobility: Default::default(),
             claimed_key,
             fluxer: account.clone(),
@@ -2258,6 +2268,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                         } else if let Some(s) = scripts() {
                             match m {
                                 ClientMsg::Event { name, args } => {
+                                    if name == "chat:message" {
+                                        let h = hub(&shared);
+                                        if h.peers.get(&id).is_none_or(|p| p.session != session || h.staff.muted(&p.claimed_key)) {
+                                            continue;
+                                        }
+                                    }
                                     if name == "sixm:mode" {
                                         if let Some(p) = hub(&shared).peers.get_mut(&id).filter(|p| p.session == session) {
                                             p.mobility.free = args.as_slice() == [serde_json::Value::Bool(false)];
