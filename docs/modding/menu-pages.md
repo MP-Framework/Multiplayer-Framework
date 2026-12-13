@@ -1,6 +1,6 @@
-# F3 resource page (187)
+# A page of your own in F3
 
-Client Luau, one page per resource. In t187, emit stays in one client VM; net.emit goes to the server. The new ui.page bridge never broadcasts either. Use on, not net.on:
+Client Luau, one page per resource. `emit` stays in one client VM; `net.emit` goes to the server. The new ui.page bridge never broadcasts either. Use on, not net.on:
 
 ```lua
 local function publish(enabled)
