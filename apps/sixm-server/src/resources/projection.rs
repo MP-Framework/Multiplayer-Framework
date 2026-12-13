@@ -42,21 +42,24 @@ impl Projection {
         if !peers.iter().any(|p| p.bits & MAP != 0) {
             return;
         }
+        // Logical areas are private to the host, not visual places. Until a
+        // visible record kind exists the only eligible snapshot is a reset.
         let records = w.snapshot();
+
         // At most two 32 KiB pages per peer per second and 64 per pass.
         let mut budget = 64;
         for p in peers.into_iter().filter(|p| p.bits & MAP != 0) {
             let key = (p.id, p.session, p.view);
             let mut page: Vec<_> = records
                 .iter()
-                .filter(|(_, r)| r.scope.visible(p))
+                .filter(|(_, r)| r.projected() && r.scope.visible(p))
                 .map(|(handle, r)| Place {
                     handle: handle.clone(),
                     generation: r.generation,
                     revision: r.rev,
                     pos: r.pos,
                     radius: r.radius,
-                    inside: w.inside(handle,p,r.rev),
+                    inside: w.inside(handle, p, r.rev),
                 })
                 .collect();
             if page.len() > 64 {

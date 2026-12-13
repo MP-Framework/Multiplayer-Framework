@@ -72,6 +72,10 @@ fn scope(v: &Value, h: &Handle) -> Answer<Scope> {
 fn string(lua: &Lua, s: &str) -> Answer<Value> {
     Ok(Value::String(lua.create_string(s).map_err(|_| "limit")?))
 }
+// Never substitute companion blips or the player's personal waypoint.
+fn unavailable() -> Answer<Value> {
+    Err("unavailable")
+}
 fn run(lua: &Lua, o: &Owner, h: &Handle, name: &str, args: &[Value]) -> Answer<Value> {
     o.charge(matches!(name, "area" | "move" | "remove" | "watch"))?;
     match (name, args) {
@@ -150,7 +154,58 @@ fn run(lua: &Lua, o: &Owner, h: &Handle, name: &str, args: &[Value]) -> Answer<V
         ("supports", [p, k]) if text(k)? == "map" => Ok(Value::Boolean(
             h.map_viewer(id(p)?).ok_or("missing")?.bits & larp_net::world::MAP != 0,
         )),
-        ("marker" | "place" | "route", _) => Err("unavailable"),
+        ("marker", [s, target, style]) => {
+            scope(s, h)?;
+            match target {
+                Value::Table(_) => {
+                    vector(target)?;
+                }
+                Value::String(_) => {
+                    if text(target)?.is_empty() {
+                        return Err("invalid");
+                    }
+                }
+                _ => {
+                    h.map_viewer(id(target)?).ok_or("missing")?;
+                }
+            }
+            let Value::Table(t) = style else {
+                return Err("invalid");
+            };
+            if t.pairs::<Value, Value>().take(4).count() != 3 {
+                return Err("invalid");
+            }
+            for key in ["icon", "colour", "label"] {
+                let value = text(&t.raw_get::<Value>(key).map_err(|_| "invalid")?)?;
+                if value.is_empty()
+                    || if key == "label" {
+                        value.len() > 96 || value.chars().any(char::is_control)
+                    } else {
+                        !super::good_name(&value)
+                    }
+                {
+                    return Err("invalid");
+                }
+            }
+            unavailable()
+        }
+        ("place", [s, v, r, m]) => {
+            scope(s, h)?;
+            vector(v)?;
+            if !(0.5..=100.).contains(&number(r)?)
+                || !matches!(text(m)?.as_str(), "any" | "walk" | "drive")
+            {
+                return Err("invalid");
+            }
+            unavailable()
+        }
+        ("route", [p, k]) => {
+            h.map_viewer(id(p)?).ok_or("missing")?;
+            if text(k)?.is_empty() {
+                return Err("invalid");
+            }
+            unavailable()
+        }
         _ => Err("invalid"),
     }
 }

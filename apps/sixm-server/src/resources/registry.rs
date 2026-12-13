@@ -49,6 +49,11 @@ pub(super) struct Record {
     pub mode: String,
     pub rev: u64,
 }
+impl Record {
+    pub fn projected(&self) -> bool {
+        false
+    } // area only, never rendered
+}
 impl Default for World {
     fn default() -> Self {
         Self(Rc::new(RefCell::new(Book {
@@ -294,4 +299,18 @@ mod tests {
         assert_eq!(loads[8].0.change(&h, Some([f32::NAN; 3])), Err("invalid"));
         assert_eq!(loads[8].0.get(&h).unwrap().rev, 1);
     }
+}
+
+#[test]
+fn quota_does_not_charge_siblings_and_stopping_seals() {
+    let w = World::default();
+    let a = w.load("a").unwrap();
+    let b = w.load("b").unwrap();
+    for _ in 0..32 {
+        a.0.charge(true).unwrap();
+    }
+    assert_eq!(a.0.charge(true), Err("busy"));
+    assert_eq!(b.0.charge(true), Ok(()));
+    a.seal();
+    assert_eq!(a.0.charge(false), Err("not_running"));
 }
