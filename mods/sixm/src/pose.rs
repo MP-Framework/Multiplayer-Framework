@@ -114,28 +114,35 @@ struct Pose {
     q: Vec<Option<[f32; 4]>>,
     t: Vec<(usize, [f32; 3])>,
     /// Per bone, how many poses ago its turn was sent (0: in this one); see
-    /// [`HOLD_POSES`]. Empty: every bone with a turn is fresh.
-    age: Vec<u8>,
+    /// [`HOLD_POSES`]. Held turns also keep their original receipt time. Empty: every bone with a turn is fresh.
+    age: Vec<(u8, Option<Instant>)>,
 }
 
 /// Poses a held bone turn lasts. Builds 159 to 172 sent some bones in turns,
 /// each every few poses.
 const HOLD_POSES: u8 = 12;
 
+// On mismatch do nothing: driving an empty slice would clear tasks.
+fn player_clips<T>(npc: bool, compatible: bool, clips: &[T]) -> Option<&[T]> {
+    (!npc && compatible).then_some(clips)
+}
+
 impl Pose {
     /// This pose with the bones it lacks taken from `before`, where those
     /// were sent recently enough.
-    fn held_over(mut self, before: &Pose) -> Pose {
+    fn held_over(mut self, before: &Pose, previous: Instant, at: Instant) -> Pose {
         if before.q.len() != self.q.len() {
             return self;
         }
-        self.age = self.q.iter().map(|q| if q.is_some() { 0 } else { u8::MAX }).collect();
+        self.age = self.q.iter().map(|q| if q.is_some() { (0, None) } else { (u8::MAX, None) }).collect();
         for i in 0..self.q.len() {
             if self.q[i].is_some() { continue }
-            let was = before.age.get(i).copied().unwrap_or(0);
+            let (was, first) = before.age.get(i).copied().unwrap_or_default();
+            let first = first.unwrap_or(previous);
+            if at.saturating_duration_since(first).as_millis() > STALE_MS { continue }
             if let Some(q) = before.q[i] && was < HOLD_POSES {
                 self.q[i] = Some(q);
-                self.age[i] = was + 1;
+                self.age[i] = (was + 1, Some(first));
             }
         }
         self
@@ -143,7 +150,14 @@ impl Pose {
 }
 
 impl Pose {
-    fn rotation(&self, from: &Pose, i: usize, t: f32) -> Option<[f32; 4]> {
+    fn expired(&self, i: usize, now: Instant) -> bool {
+        self.age.get(i).and_then(|a| a.1)
+            .is_some_and(|first| now.saturating_duration_since(first).as_millis() > STALE_MS)
+    }
+
+    fn rotation(&self, from: &Pose, i: usize, t: f32, now: Instant) -> Option<[f32; 4]> {
+        if self.expired(i, now) { return None }
+        if from.expired(i, now) { return self.q[i] }
         self.q[i].map(|b| from.q[i].map_or(b, |a| blend_rotation(a, b, t)))
     }
 
@@ -216,7 +230,7 @@ impl Target {
         if t >= 1.0 { return self.to.clone(); }
         Arc::new(Pose {
             age: self.to.age.clone(),
-            q: (0..self.to.q.len()).map(|i| self.to.rotation(&self.from, i, t)).collect(),
+            q: (0..self.to.q.len()).map(|i| self.to.rotation(&self.from, i, t, now)).collect(),
             t: self.to.t.iter().filter_map(|&(i, _)| Some((i, self.to.position(&self.from, i, t)?))).collect(),
         })
     }
@@ -399,10 +413,11 @@ unsafe fn write(skeleton: usize, frame: usize, map: usize, target: &Target) {
         if shared != target.rig.1 || !target.bones.known() {
             return;
         }
-        let t = target.progress(Instant::now());
+        let now = Instant::now();
+        let t = target.progress(now);
         for i in 0..shared {
             if target.bones.driven(i) { continue }
-            let Some(q) = target.to.rotation(&target.from, i, t) else { continue };
+            let Some(q) = target.to.rotation(&target.from, i, t, now) else { continue };
             if let Some(slot) = slots(frame, map, i).0 { slot.write_unaligned(q) }
         }
         for &(i, _) in &target.to.t {
@@ -859,18 +874,19 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             Some((bones, clips)) if unpack(bones, shared).is_some() => (bones, clips),
             _ => (body, Vec::new()),
         };
-        if !npc {
-            crate::anim::drive(m, id, ped, &clips, *at);
-        }
         let rig = (model, shared, print);
-        if !same_rig(m, ped, model, shared, print) { continue }
+        let compatible = same_rig(m, ped, model, shared, print);
+        if let Some(allowed) = player_clips(npc, compatible, &clips) {
+            crate::anim::drive(m, id, ped, allowed, *at);
+        }
+        if !compatible { continue }
         let before = old.get(&skeleton).filter(|b| b.player == id && b.npc == npc && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
                 let Some(to) = unpack(body, shared) else { continue };
                 let to = Arc::new(match before {
-                    Some(b) => to.held_over(&b.to),
+                    Some(b) => to.held_over(&b.to, b.at, *at),
                     None => to,
                 });
                 let from = before.map_or_else(|| to.clone(), |b| b.displayed(now));
@@ -986,6 +1002,17 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_matching_players_can_drive_or_end_clips() {
+        let clips = [1, 2];
+        assert_eq!(player_clips(false, true, &clips), Some(&clips[..]));
+        assert_eq!(player_clips(false, false, &clips), None);
+        assert_eq!(player_clips(false, false, &clips[..0]), None);
+        assert_eq!(player_clips(false, true, &clips[..0]), Some(&clips[..0]));
+        assert_eq!(player_clips(true, true, &clips), None);
+        assert_eq!(player_clips(true, false, &clips), None);
+    }
 
     #[test]
     fn clone_targets_are_not_player_puppets() {
@@ -1106,15 +1133,34 @@ mod tests {
     }
 
     #[test]
+    fn sparse_packets_cannot_refresh_a_missing_turn() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let pose = |q| Pose { q: vec![q], t: vec![], age: Vec::new() };
+        let first = pose(None).held_over(&pose(Some(ID)), start, at(200));
+        let held = pose(None).held_over(&first, at(200), at(400));
+        assert_eq!(held.q[0], Some(ID));
+        assert!(!held.expired(0, at(500)));
+        assert!(held.expired(0, at(501)));
+        let fresh = pose(Some([0., 0., 1., 0.]));
+        assert_eq!(held.rotation(&fresh, 0, 1., at(501)), None);
+        assert_eq!(fresh.rotation(&held, 0, 0., at(600)), fresh.q[0]);
+        assert_eq!(fresh.rotation(&held, 0, 0., at(400)), held.q[0]);
+        assert_eq!(pose(None).held_over(&held, at(400), at(600)).q[0], None);
+        assert!(!pose(Some(ID)).held_over(&held, at(400), at(600)).expired(0, at(600)));
+    }
+
+    #[test]
     fn a_missing_bone_is_held_from_the_last_pose_then_let_go() {
         let id = Some([0., 0., 0., 1.]);
+        let now = Instant::now();
         let mut held = Pose { q: vec![id, id, Some([0., 0., 1., 0.])], t: vec![], age: Vec::new() };
         for k in 0..usize::from(HOLD_POSES) + 2 {
-            held = Pose { q: vec![id, id, None], t: vec![], age: Vec::new() }.held_over(&held);
+            held = Pose { q: vec![id, id, None], t: vec![], age: Vec::new() }.held_over(&held, now, now);
             assert_eq!(held.q[2].is_some(), k < usize::from(HOLD_POSES), "pose {k}");
         }
         // A rig change takes nothing over.
         let other = Pose { q: vec![id; 2], t: vec![], age: Vec::new() };
-        assert!(Pose { q: vec![id, None, None], t: vec![], age: Vec::new() }.held_over(&other).q[1].is_none());
+        assert!(Pose { q: vec![id, None, None], t: vec![], age: Vec::new() }.held_over(&other, now, now).q[1].is_none());
     }
 }
