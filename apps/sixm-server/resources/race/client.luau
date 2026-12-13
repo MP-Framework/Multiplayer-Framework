@@ -5,12 +5,22 @@
 -- The checkpoints are the game's own map markers, made by the client host
 -- through `race.marks`. A client without it still races, with the distance
 -- to the next checkpoint in the HUD panel.
+--
+-- Out of a race, each saved race's start is on the map; at one, E opens it
+-- (or joins it, if it is the one open). In a race, `race.world` holds this
+-- game's time, weather and traffic to the race's.
 
+local PROMPT_REACH = 8     -- metres from a start where E opens the race
 local engine = type(race) == "table" and type(race.marks) == "function"
+local locks = type(race) == "table" and type(race.world) == "function"
 local current = nil
 local shown = ""
 local lastHud = -1
 local lastCount = nil
+local starts = {}          -- saved races' start lines: {name, x, y, z}
+local lobby = nil          -- the name of the race open to join, if any
+local near = nil           -- the start this player is standing at
+local asked = -10          -- when E was last sent
 
 local function mine()
     local m = me()
@@ -63,10 +73,34 @@ end
 local function draw_marks()
     if not engine then return end
     local list = if current then wanted(current) else {}
+    if not current then
+        for _, s in starts do
+            table.insert(list, {x = s.x, y = s.y, z = s.z, kind = "start", label = "Race: " .. s.name})
+        end
+    end
     local key = ""
     for _, m in list do key ..= string.format("%s %.1f %.1f %.1f;", m.kind, m.x, m.y, m.z) end
     if key == shown then return end
-    if race.marks(list) then shown = key end
+    -- A host from before race starts takes four marks and no "start".
+    local ok, done = pcall(race.marks, list)
+    if not ok then
+        local four = {}
+        for _, m in list do
+            if #four < 4 and m.kind ~= "start" then table.insert(four, m) end
+        end
+        ok, done = pcall(race.marks, four)
+    end
+    if ok and done then shown = key end
+end
+
+local function lock_world(settings)
+    if not locks then return end
+    if type(settings) == "table" then
+        pcall(race.world, {hour = settings.hour, minute = settings.minute, weather = settings.weather,
+            traffic = settings.traffic == true})
+    else
+        pcall(race.world, nil)
+    end
 end
 
 local function hud()
@@ -100,8 +134,37 @@ end
 
 local function clear()
     current, lastCount = nil, nil
+    lock_world(nil)
     draw_marks()
     ui.hide("hud")
+end
+
+-- At a race's start, out of a race: the prompt to open or join it.
+local function prompt()
+    local pos = mine()
+    local at = nil
+    if pos then
+        for _, s in starts do
+            if flat(pos, s) <= PROMPT_REACH and math.abs(pos.z - s.z) <= 10 then at = s break end
+        end
+    end
+    if not at then
+        if near then near = nil ui.hide("hud") end
+        return
+    end
+    near = at
+    local verb = if lobby == at.name then "join" elseif lobby then nil else "start"
+    local rows = {{band = "title", spans = {{0, "Race", "heading"}, {14, at.name, "value"}}}}
+    if verb then
+        table.insert(rows, {spans = {{0, "Press E to " .. verb .. " it", "accent"}}})
+    else
+        table.insert(rows, {spans = {{0, "Another race is on", "dim"}}})
+    end
+    ui.show("hud", 30, rows)
+    if verb and now() - asked > 2 and not input.overlay_busy() and input.pressed("e") then
+        asked = now()
+        net.emit("race:open", at.name)
+    end
 end
 
 local function points(list)
@@ -114,15 +177,36 @@ local function points(list)
     return out
 end
 
-net.on("race:track", function(serial, list, radius, grid, host)
+net.on("race:starts", function(list, open)
+    starts = {}
+    if type(list) == "table" then
+        for _, s in list do
+            if type(s) == "table" and type(s.name) == "string" and type(s.x) == "number"
+                and type(s.y) == "number" and type(s.z) == "number" then
+                table.insert(starts, {name = s.name, x = s.x, y = s.y, z = s.z})
+            end
+        end
+    end
+    lobby = if type(open) == "string" then open else nil
+    draw_marks()
+end)
+
+net.on("race:track", function(serial, list, radius, grid, name, settings)
     local m = me()
     if not current or current.serial ~= serial then
         current = {serial = serial, state = "lobby", next = 2, me = m and m.id}
-        ui.notify(string.format("You are in %s's race.", tostring(host)), 4000)
+        near = nil
+        ui.notify(string.format("You joined the %s race.", tostring(name)), 4000)
     end
     current.points = points(list)
     current.radius = if type(radius) == "number" then radius else 12
     current.grid = if type(grid) == "table" then {x = grid[1], y = grid[2], z = grid[3]} else nil
+    -- Once, to the grid spot: the race's car comes there.
+    if current.grid and not current.placed and current.state == "lobby" then
+        current.placed = true
+        teleport.to(current.grid.x, current.grid.y, current.grid.z)
+    end
+    lock_world(settings)
     draw_marks()
 end)
 
@@ -176,7 +260,7 @@ end)
 
 on("tick", function()
     local r = current
-    if not r then return end
+    if not r then return prompt() end
     local t = now()
     if r.state == "countdown" and r.goAt then
         local left = math.ceil(r.goAt - t)

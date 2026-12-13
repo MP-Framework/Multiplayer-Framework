@@ -1,9 +1,11 @@
 # Races
 
-Car races between players: a host lays out checkpoints, others join, a synced countdown starts it, every
-racer sees the checkpoints on the game's own map, and the server announces the finish order. This note
-says what the game offers for races, what SixM uses of it, and how a race stays the same for everyone.
-Playing one is in [commands](../players/commands.md#races).
+Car races between players. An admin defines a race once (track, car, time, weather) and the server keeps
+it. Its start is on everyone's map; whoever goes there opens it, the chat calls the others, and the
+racers race in their own copy of the world, in the race's car, time and weather, through the game's own
+checkpoint beams, while the server announces the finish order. This note says what the game offers for
+races, what SixM uses of it, and how a race stays the same for everyone. Playing one is in
+[commands](../players/commands.md#races).
 
 ## What the game offers
 
@@ -31,40 +33,56 @@ The server. Races are the bundled `race` resource ([server](../../apps/sixm-serv
 [client](../../apps/sixm-server/resources/race/client.luau)), not a core feature:
 
 - It needs no change to the protocol: it uses the resource events every build already carries.
-- A host can stop, replace or edit it like any resource, and keep its saved tracks in its `store.json`.
+- A host can stop, replace or edit it like any resource. Saved races live in its `store.json` (`races`,
+  and `tracks` from the first version), so they outlast restarts.
 - Its rules can be tested without the game ([tests](../../crates/sixm-script/tests/race.rs)).
 
-The server holds the one open race: the track, the host, the zone, the racers in join order, the state,
-the start time and each racer's next checkpoint, finish place and time. Clients hold a copy to draw.
+The server holds the saved races, each admin's draft, and the one race being run: its definition, who
+opened it, its zone, the racers in join order with where each came from, the state, the start time and
+each racer's next checkpoint, finish place and time. Clients hold a copy to draw.
 
 ## A race, step by step
 
-States: **lobby** (track being laid out, racers joining), **countdown**, **running**, then it closes with
-the results.
+States: **lobby** (racers joining), **countdown**, **running**, then it closes with the results.
 
-1. **Track.** `/race new` makes the race. The host's `/race cp` adds their current position as the next
-   point (20 m apart at least, 64 points at most); point 1 is the start line, the last the finish.
-   Every change is resent to the racers (`race:track`). Saved tracks are lists of points.
-2. **Grid.** Racer *n* (in join order) lines up in two columns behind the start line, facing the first
-   checkpoint: 3.5 m either side, the first row 6 m back and 9 m between rows. The server works the spot
-   out and sends it with the track; it is a marker, not a teleport.
-3. **Countdown.** `/race start` sets the start time on the server's clock and sends every racer the
-   delay (`race:countdown`). A client starts its own count from when that arrives, less half its round
-   trip, so everyone sees **GO** at about the same moment, give or take how much the round trip varies. The server ignores any claim
-   before its own start time, so a client's clock cannot start early.
-4. **Checkpoints.** A client checks its own car against its next checkpoint every frame (12 m across,
+1. **Definition.** Only admins (`is_admin`) define races: `/race new <name>` starts a draft, `/race cp`
+   adds the admin's position as the next point (20 m apart at least, 64 points at most; point 1 is the
+   start line, the last the finish), `/race car`, `/race time` and `/race weather` set the rest, and
+   `/race save` stores it. Up to 16 races; every change of the list goes to every player (`race:starts`:
+   each start line, and the race now taking racers), as does the list on joining.
+2. **Opening.** At a start line a client shows "Press E to start it" (within 8 m). E sends `race:open`;
+   the server checks the sender is within 70 m of that start by its own position (10 m and the usual
+   60 m of slack), that no other race is on, and opens it. It tells everyone in chat, and again 15 s
+   before the count. Pressing E at the open race's start, or `/race join` anywhere, joins it.
+3. **Joining.** The server notes the racer's zone and moves them to the race's own (`0x52430000` plus the
+   race's number): to the network that is leaving one copy of the world for another, so the players not
+   in the race, and their cars and traffic, go from the racer's game. The racer gets the track, their
+   grid spot and the race's world (`race:track`). The client moves to the grid spot once, and holds the
+   race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
+4. **Grid and car.** Racer *n* (in join order) lines up in two columns behind the start line, facing the
+   first checkpoint: 3.5 m either side, the first row 6 m back and 9 m between rows. Once the server has
+   the racer within 20 m of their spot, it makes the race's car there, facing up the track
+   (`spawn_car` with `handoff` and `at`), held by the resource. The racer gets in themselves.
+5. **Countdown.** 60 s after opening (or at `/race start` by whoever opened it, or an admin) the server
+   sets the start time on its clock and sends every racer the delay (`race:countdown`). A client starts
+   its own count from when that arrives, less half its round trip, so everyone sees **GO** at about the
+   same moment, give or take how much the round trip varies. The server ignores any claim before its own
+   start time, so a client's clock cannot start early.
+6. **Checkpoints.** A client checks its own car against its next checkpoint every frame (12 m across,
    15 m up or down) and says so (`race:hit` with the point's number). It moves its markers on at once.
    The server accepts the claim only for that racer's next point, after the start, from the race's zone,
    and with the position the server already has for them within 60 m more than the radius (it trails a
    fast car). It answers with the racer's next point (`race:progress`); a refusal puts the client back.
-5. **Positions.** Every second the server ranks the racers (finished by place, then the most
+7. **Positions.** Every second the server ranks the racers (finished by place, then the most
    checkpoints, then the closest to their next) and sends the table (`race:standings`).
-6. **Finish.** The last checkpoint's accepted claim records the time on the server's clock from the
+8. **Finish.** The last checkpoint's accepted claim records the time on the server's clock from the
    start. Each finish goes to every racer (`race:finish`) as it happens. When all are in, two minutes
-   after the winner, or after 30 minutes, the server sends the results and ends the race (`race:end`).
+   after the winner, or after 30 minutes, the results go to the chat and the race ends (`race:end`).
+9. **Home.** A racer who leaves the race, or is in it when it ends, loses the race's car and goes back to
+   the zone they came from, and the client gives the world back to the server. One who leaves the
+   server mid-race is put back in their zone when they return (by key).
 
-Racers who leave the server or the race's zone are out; if the host leaves before the start the race is
-off. An unstarted race closes after 15 minutes.
+Racers who leave the server or the race's zone are out; the race goes on while anyone is in it.
 
 ## The game's race checkpoints
 
@@ -100,14 +118,16 @@ all four. Scripts get no handles; only the `race` resource has the binding; its 
 
 ## Compatibility
 
-Nothing in `crates/larp-net` changes. Races travel as resource events over the reliable channel that
-every client and server since resources have carried, under the usual event limits.
+Nothing in the protocol changes. Races travel as resource events over the reliable channel that every
+client and server since resources have carried, under the usual event limits. The car's place rides in
+the spawn message every build already reads.
 
 | Server | Client | Result |
 |---|---|---|
 | Without the resource | Any | No races. Nothing else changes. |
-| With it | With `race.marks` | Full races. |
-| With it | Older | The script runs; `race.marks` is missing, so no map markers. It still races, with the distance in the panel. |
+| With it | With `race.world` and start marks | Full races. |
+| With it | With four-mark `race.marks` only | Races with checkpoint markers but no start blips (the script falls back to the race's own four marks); the time, weather and traffic are the server's. A start is found with `/race list` and its place. |
+| With it | Older | The script runs; no map markers. It still races, with the distance in the panel. |
 
 ## What is checked, and what is not
 
@@ -131,7 +151,8 @@ checkpoint 2 and the finish as "Checkpoint", then the finish flag; the finish wa
 ("finished 1st in 1:26.3") and no checkpoint was left on the map. The finish beam itself was not on
 screen (the camera can't be turned from automation).
 
-Not yet checked: two clients in one race, the countdown across real latency, the minimap (it was not on
+Not yet checked in the game: saved races, the start prompt, the race's own zone, the car on the grid
+and the world lock (all covered by the script and host tests). Also not checked: two clients in one race, the countdown across real latency, the minimap (it was not on
 screen), and whether 60 m of slack suits fast cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
 (distance over a top speed) would catch a teleport.
 
@@ -141,4 +162,4 @@ screen), and whether 60 m of slack suits fast cars. A client can still lie about
    change places.
 2. A dimmer look for the one after (the +1C float, the optional floats), what the trigger does when
    left on (a sound or flash on passing), and a blip route.
-3. Laps, a shared car for everyone at the grid (`spawn_car`), and a move to the grid spot on start.
+3. Seat the racer in their car on the grid, clear the traffic already parked around the start, and laps.

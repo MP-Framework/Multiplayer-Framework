@@ -8,17 +8,23 @@
 //! kind [2]): the next one and the finish stand as the tall beam with its
 //! distance, the one after is on the map only, and each brings its own map
 //! blip ("Checkpoint", or the flag of "Finish Line"). The grid spot is a
-//! blip. A build without those natives gets blips for all of them.
+//! blip, and so is each saved race's start ("Race: airport"), shown while
+//! no race is on. A build without those natives gets blips for all of them.
+//!
+//! While in a race the script can also lock this game's time, weather and
+//! traffic to the race's own ([`set_lock`]); nothing else sees it.
 //!
 //! The race itself (who is in it, the countdown, which checkpoints count,
 //! the finish order) is the server's: see `docs/dev/races.md`.
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use larp_mod_api::{Args, Mod, Vector3, natives as n};
 use mlua::Table;
 
 pub(crate) const RESOURCE: &str = "race";
-pub(crate) const MAX_MARKS: usize = 4;
+/// Four for the race itself and sixteen saved races' starts.
+pub(crate) const MAX_MARKS: usize = 20;
 /// How often live blips are checked against the game while nothing changes.
 const RECHECK: Duration = Duration::from_millis(500);
 /// `blip_style_objective`: the style the game's own missions give the place
@@ -35,6 +41,8 @@ pub(crate) enum Kind {
     Finish,
     /// Where this racer lines up before the start.
     Grid,
+    /// Where a saved race can be started.
+    Start,
 }
 
 impl Kind {
@@ -44,6 +52,7 @@ impl Kind {
             "after" => Kind::After,
             "finish" => Kind::Finish,
             "grid" => Kind::Grid,
+            "start" => Kind::Start,
             _ => return None,
         })
     }
@@ -51,7 +60,7 @@ impl Kind {
     /// styles are found; the label tells them apart on the map.
     fn style(self) -> u32 {
         match self {
-            Kind::Next | Kind::After | Kind::Finish | Kind::Grid => STYLE_OBJECTIVE,
+            Kind::Next | Kind::After | Kind::Finish | Kind::Grid | Kind::Start => STYLE_OBJECTIVE,
         }
     }
 }
@@ -83,12 +92,13 @@ pub(crate) fn mark(
         return Err("a race mark needs finite x, y and z below 100000".to_owned());
     }
     let kind = Kind::parse(kind).ok_or_else(|| {
-        format!("unknown race mark kind {kind:?}: use next, after, finish or grid")
+        format!("unknown race mark kind {kind:?}: use next, after, finish, grid or start")
     })?;
     let label = crate::playerblips::label_text(label.unwrap_or(match kind {
         Kind::Next | Kind::After => "Checkpoint",
         Kind::Finish => "Finish",
         Kind::Grid => "Grid",
+        Kind::Start => "Race",
     }));
     Ok(Mark { pos, kind, label })
 }
@@ -123,6 +133,62 @@ pub(crate) fn supported(m: &Mod) -> bool {
     crate::playerblips::supported(m)
 }
 
+/// The weathers a race can lock: the names the server's `weather` takes.
+const WEATHERS: [&str; 9] = ["sunny", "clear", "clouds", "overcast", "fog", "drizzle", "rain", "thunder", "hurricane"];
+
+/// A racer's own time, weather and traffic, held while in the race.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Lock {
+    pub(crate) hour: u8,
+    pub(crate) minute: u8,
+    /// The weather's hash; 0 keeps the server's.
+    pub(crate) weather: u32,
+    pub(crate) traffic: bool,
+}
+
+static LOCK: Mutex<Option<Lock>> = Mutex::new(None);
+
+/// Checks `race.world{hour, minute, weather, traffic}` as a script gave it.
+pub(crate) fn lock(hour: u8, minute: u8, weather: Option<&str>, traffic: bool) -> Result<Lock, String> {
+    if hour > 23 || minute > 59 {
+        return Err("a race's time is hour 0-23 and minute 0-59".to_owned());
+    }
+    let weather = match weather {
+        None => 0,
+        Some(w) => {
+            let w = w.to_ascii_lowercase();
+            if !WEATHERS.contains(&w.as_str()) {
+                return Err(format!("unknown weather {w:?}: use {}", WEATHERS.join(", ")));
+            }
+            crate::script_markers::joaat(&w)
+        }
+    };
+    Ok(Lock { hour, minute, weather, traffic })
+}
+
+pub(crate) fn set_lock(lock: Option<Lock>) {
+    *LOCK.lock().unwrap_or_else(|e| e.into_inner()) = lock;
+}
+
+pub(crate) fn current_lock() -> Option<Lock> {
+    *LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The server's world as this game should show it: the race's own while
+/// one is locked. The clock stands still at the race's time.
+pub(crate) fn locked(mut w: larp_net::World) -> larp_net::World {
+    let Some(l) = current_lock() else { return w };
+    (w.hour, w.minute, w.second) = (l.hour, l.minute, 0);
+    if l.weather != 0 {
+        w.weather = l.weather;
+        w.weather_segment = None;
+    }
+    if !l.traffic {
+        w.ambient = false;
+    }
+    w
+}
+
 /// The game's handles for marks: `kind` says which family a handle is in
 /// (a race checkpoint's or a blip's).
 trait Backend {
@@ -144,7 +210,7 @@ impl<'a> Native<'a> {
     }
     /// Whether this kind is one of the game's race checkpoints here.
     fn checkpoint(&self, kind: Kind) -> bool {
-        self.checkpoints && kind != Kind::Grid
+        self.checkpoints && !matches!(kind, Kind::Grid | Kind::Start)
     }
 }
 fn vec(pos: Pos) -> Vector3 {
@@ -412,9 +478,27 @@ mod tests {
     }
 
     #[test]
-    fn at_most_four_marks() {
+    fn a_lock_holds_the_races_time_weather_and_traffic() {
+        assert!(lock(24, 0, None, true).is_err());
+        assert!(lock(12, 0, Some("snow"), true).is_err());
+        let l = lock(21, 30, Some("Rain"), false).unwrap();
+        assert_eq!(l.weather, crate::script_markers::joaat("rain"));
+        // Every weather a race takes is one the game's direct path knows.
+        for w in WEATHERS {
+            assert!(crate::world::weather_index(crate::script_markers::joaat(w)).is_some(), "{w}");
+        }
+        let server = larp_net::World { hour: 9, minute: 5, second: 7, weather: 1, ambient: true, ..Default::default() };
+        set_lock(Some(l));
+        let w = locked(server);
+        set_lock(None);
+        assert_eq!((w.hour, w.minute, w.second, w.weather, w.ambient), (21, 30, 0, l.weather, false));
+        assert_eq!(locked(server), server);
+    }
+
+    #[test]
+    fn at_most_twenty_marks() {
         let (mut e, mut t) = (Mock::default(), RaceMarks::default());
-        let want: Vec<Mark> = (0..6).map(|i| m(i as f32 * 10.0, "after", "x")).collect();
+        let want: Vec<Mark> = (0..25).map(|i| m(i as f32 * 10.0, "after", "x")).collect();
         t.reconcile(&want, &mut e);
         assert_eq!(e.handles.len(), MAX_MARKS);
     }

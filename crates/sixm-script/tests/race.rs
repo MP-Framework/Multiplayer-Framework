@@ -5,15 +5,19 @@ const SERVER: &str = include_str!("../../../apps/sixm-server/resources/race/serv
 const CLIENT: &str = include_str!("../../../apps/sixm-server/resources/race/client.luau");
 
 const SERVER_FIXTURE: &str = r#"
-    clock, sent, said, people, saved = 0, {}, {}, {}, {}
-    for i = 1, 3 do people[i] = {id=i, name="P" .. i, pos={x=0, y=0, z=0}, zone=if i == 3 then 1 else 0} end
+    clock, sent, said, people, saved, zones, cars, removed = 0, {}, {}, {}, {}, {}, {}, {}
+    for i = 1, 3 do people[i] = {id=i, name="P" .. i, key="k" .. i, pos={x=0, y=0, z=0}, zone=if i == 3 then 1 else 0} end
     function now() return clock end
     function player(id) return people[id] end
     function players() local out = {} for _, p in people do table.insert(out, p) end return out end
-    function is_admin(id) return id == 0 end
+    -- P1 is an admin.
+    function is_admin(id) return id == 0 or id == 1 end
     function notice(id, text) table.insert(said, {id, text}) end
     function set_interval(_, f) every = f end
     function net.emit(...) table.insert(sent, {...}) end
+    function set_zone(id, zone) table.insert(zones, {id, zone}) people[id].zone = zone return true end
+    function spawn_car(id, model, o) table.insert(cars, {id, model, o.handoff, o.at, o.heading}) return 100 + id end
+    function remove_held_car(id) table.insert(removed, id) return true end
     store = {get=function(k) return saved[k] end, set=function(k, v) saved[k] = v end}
     function at(id, x, y) people[id].pos = {x=x, y=y, z=0} end
     function sent_named(name)
@@ -21,7 +25,14 @@ const SERVER_FIXTURE: &str = r#"
         for _, s in sent do if s[2] == name then table.insert(out, s) end end
         return out
     end
+    function chat()
+        local out = {}
+        for _, s in sent do if s[2] == "chat:add" then table.insert(out, s[3].text) end end
+        return out
+    end
 "#;
+
+const ZONE: u64 = 0x5243_0000;
 
 fn server() -> Vm {
     let vm = Vm::new("race", Limits::SERVER, |_| {}).unwrap();
@@ -49,148 +60,183 @@ fn hit(vm: &Vm, src: u32, serial: u32, index: u32) {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+fn open(vm: &Vm, src: u32, name: &str) {
+    let errors = vm.fire_net("race:open", Some(src), &[json!(name)]);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 fn tick(vm: &Vm, clock: f64) {
     vm.load("tick", &format!("clock = {clock}; every()"))
         .unwrap();
 }
 
+/// P1 (an admin) defines the "airport" race: a start line and two checkpoints.
+fn define(vm: &Vm) {
+    run(vm, 1, "new airport");
+    run(vm, 1, "cp 0 0 0");
+    run(vm, 1, "cp 0 100 0");
+    run(vm, 1, "cp 0 200 0");
+    run(vm, 1, "car 0xABC123");
+    run(vm, 1, "time 21:30");
+    run(vm, 1, "weather rain");
+    run(vm, 1, "save");
+}
+
 #[test]
-fn a_race_runs_from_lobby_to_finish_order() {
+fn only_admins_define_races_and_they_are_kept() {
     let vm = server();
-    // Player 1 hosts and lays out a start line and two checkpoints.
-    run(&vm, 1, "new");
+    run(&vm, 2, "new airport");
+    assert_eq!(last_said(&vm, 2), "Only admins can define races.");
+    run(&vm, 1, "new airport");
     run(&vm, 1, "cp");
     run(&vm, 1, "cp");
     assert!(last_said(&vm, 1).contains("Too close"));
-    vm.load("m", "at(1, 0, 100)").unwrap();
-    run(&vm, 1, "cp");
-    vm.load("m", "at(1, 0, 200)").unwrap();
-    run(&vm, 1, "cp");
-    assert_eq!(last_said(&vm, 1), "Checkpoint 2 added.");
-    // Player 2 joins; player 3 is elsewhere in the world and can't.
-    run(&vm, 2, "join");
+    run(&vm, 1, "save");
+    assert!(last_said(&vm, 1).contains("at least one checkpoint"));
+    run(&vm, 1, "time 25:00");
+    assert!(last_said(&vm, 1).contains("hh:mm"));
+    run(&vm, 1, "weather snow");
+    assert!(last_said(&vm, 1).starts_with("Weathers: sunny"));
+    run(&vm, 1, "cp 0 100 0");
+    run(&vm, 1, "cp 0 200 0");
+    run(&vm, 1, "car 0xABC123");
+    run(&vm, 1, "time 21:30");
+    run(&vm, 1, "weather rain");
+    run(&vm, 1, "save");
+    assert_eq!(last_said(&vm, 1), "Saved airport: 2 checkpoints, car abc123, 21:30, rain. Its start is on everyone's map.");
+    assert_eq!(
+        vm.eval("return saved.races.airport").unwrap(),
+        json!({"points": [[0, 0, 0], [0, 100, 0], [0, 200, 0]], "car": "abc123", "hour": 21, "minute": 30, "weather": "rain"})
+    );
+    // Everyone is told where it starts, and nothing is open.
+    assert_eq!(
+        vm.eval("local s = sent_named('race:starts') return {s[#s][1], s[#s][3], s[#s][4]}").unwrap(),
+        json!([-1, [{"name": "airport", "x": 0, "y": 0, "z": 0}], false])
+    );
+    // A track saved by the first version is a race too, with the defaults.
+    vm.load("old", "saved.tracks = {docks = {{0, 500, 0}, {0, 700, 0}}}").unwrap();
+    run(&vm, 2, "list");
+    assert_eq!(last_said(&vm, 2), "Races: airport, docks. Go to one's start on the map to open it.");
+    run(&vm, 1, "edit docks");
+    assert_eq!(last_said(&vm, 1), "Editing docks: 1 checkpoints, car 3d45e1e69ec09232, 12:00, clear. /race save when done.");
+    // A player joining later is told the starts.
+    assert!(vm.fire("player_joined", &[json!({"id": 2, "name": "P2", "key": "k2"})]).is_empty());
+    assert_eq!(
+        vm.eval("local s = sent_named('race:starts') return {s[#s][1], #s[#s][3]}").unwrap(),
+        json!([2, 2])
+    );
+    run(&vm, 2, "delete airport");
+    assert_eq!(last_said(&vm, 2), "Only admins can define races.");
+    run(&vm, 1, "delete airport");
+    assert_eq!(vm.eval("return saved.races.airport == nil").unwrap(), json!(true));
+}
+
+#[test]
+fn a_race_opened_at_its_start_runs_in_its_own_world() {
+    let vm = server();
+    define(&vm);
+    // Too far from the start: nothing opens.
+    vm.load("m", "at(2, 0, 300)").unwrap();
+    open(&vm, 2, "airport");
+    assert_eq!(last_said(&vm, 2), "Go to the race's start to open it.");
+    // P2 at the start opens it: the chat tells everyone, P2 is in the race's world.
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    assert_eq!(
+        vm.eval("return chat()").unwrap(),
+        json!(["P2 is starting the airport race! Type /race join in the next 60 seconds to take part."])
+    );
+    assert_eq!(vm.eval("return zones").unwrap(), json!([[2, ZONE + 1]]));
+    let track = vm.eval("local t = sent_named('race:track') return {t[1][1], t[1][6], t[1][7], t[1][8]}").unwrap();
+    assert_eq!(
+        track,
+        json!([2, [-3.5, -6, 0], "airport", {"hour": 21, "minute": 30, "weather": "rain", "traffic": false}])
+    );
+    assert_eq!(vm.eval("local s = sent_named('race:starts') return s[#s][4]").unwrap(), json!("airport"));
+    // P3 is in another part of the world and joins by command: the second grid spot.
     run(&vm, 3, "join");
-    assert!(last_said(&vm, 3).contains("same part of the world"));
-    // Each racer has the whole track and their own grid spot, side by side
-    // behind the start line, facing up the track.
-    let grids = vm.eval("local g = {} for _, s in sent_named('race:track') do g[s[1]] = s[6] end return {g[1], g[2]}").unwrap();
-    assert_eq!(grids, json!([[-3.5, -6, 0], [3.5, -6, 0]]));
-    // Only the host starts it.
-    run(&vm, 2, "start");
-    assert!(last_said(&vm, 2).contains("Only the race's host"));
-    run(&vm, 1, "start 2");
-    assert!(last_said(&vm, 1).contains("3 to 15"));
-    run(&vm, 1, "start 3");
+    assert_eq!(vm.eval("return zones[2]").unwrap(), json!([3, ZONE + 1]));
+    // A car each, once at their grid spot, facing up the track.
+    vm.load("m", "at(2, -3, -6); at(3, 50, 50)").unwrap();
+    tick(&vm, 1.0);
     assert_eq!(
-        vm.eval("local c = sent_named('race:countdown') return {#c, c[1][4], c[2][4]}")
-            .unwrap(),
-        json!([2, 3000, 3000])
+        vm.eval("return cars").unwrap(),
+        json!([[2, "abc123", true, [-3.5, -6, 0], 0]])
     );
-    run(&vm, 3, "join");
-    assert!(last_said(&vm, 3).contains("started"));
-    // Too early: nothing counts.
-    vm.load("m", "at(1, 0, 100); at(2, 0, 100)").unwrap();
-    hit(&vm, 1, 1, 2);
+    vm.load("m", "at(3, 3, -6)").unwrap();
+    tick(&vm, 1.25);
+    tick(&vm, 2.5);
+    assert_eq!(vm.eval("return #cars").unwrap(), json!(2));
+    // A reminder, then the count by itself after the wait.
+    tick(&vm, 46.0);
     assert_eq!(
-        vm.eval("return #sent_named('race:progress')").unwrap(),
-        json!(0)
+        vm.eval("local c = chat() return c[#c]").unwrap(),
+        json!("The airport race starts in 15 seconds. /race join to take part.")
     );
-    tick(&vm, 3.0);
-    assert!(last_said(&vm, 1).contains("Go!"));
-    // A claim from far away, or out of order, is put right.
-    vm.load("m", "at(2, 0, 400)").unwrap();
-    hit(&vm, 2, 1, 2);
-    hit(&vm, 2, 1, 3);
-    assert_eq!(
-        vm.eval("local p = sent_named('race:progress') return {#p, p[1][4], p[1][5], p[2][4]}")
-            .unwrap(),
-        json!([2, 2, false, 2])
-    );
-    // Player 1 goes through both checkpoints and wins.
-    tick(&vm, 10.0);
-    hit(&vm, 1, 1, 2);
-    vm.load("m", "at(1, 5, 205)").unwrap();
-    tick(&vm, 64.25);
-    hit(&vm, 1, 1, 3);
-    let won = vm
-        .eval("local f = sent_named('race:finish') return {#f, f[1][4], f[1][6], f[1][7]}")
-        .unwrap();
-    assert_eq!(won, json!([2, 1, 1, 61250]));
-    assert_eq!(last_said(&vm, 2), "P1 finished 1st in 1:01.2.");
-    // Standings put the winner first, player 2 second with no checkpoints.
-    tick(&vm, 64.5);
-    tick(&vm, 64.75);
+    tick(&vm, 60.0);
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(2));
+    run(&vm, 1, "join");
+    assert!(last_said(&vm, 1).contains("has started"));
     tick(&vm, 65.0);
-    tick(&vm, 65.25);
-    let rows = vm.eval("local s = sent_named('race:standings') local r = s[#s][5] return {r[1].id, r[1].done, r[2].id, r[2].cp}").unwrap();
-    assert_eq!(rows, json!([1, true, 2, 0]));
-    // Player 2 follows and the race is over.
+    assert_eq!(last_said(&vm, 2), "Go!");
+    // P2 drives through both checkpoints and wins; P3 never moves.
     vm.load("m", "at(2, 0, 100)").unwrap();
     hit(&vm, 2, 1, 2);
     vm.load("m", "at(2, 0, 200)").unwrap();
-    tick(&vm, 70.0);
+    tick(&vm, 125.0);
     hit(&vm, 2, 1, 3);
+    assert_eq!(last_said(&vm, 3), "P2 finished 1st in 1:00.0.");
+    // P3 leaves: back in their own part of the world, the race's car gone.
+    // That leaves only P2, who has finished, so the race is over too.
+    run(&vm, 3, "leave");
     assert_eq!(
-        vm.eval("local f = sent_named('race:finish') return {#f, f[4][4], f[4][6]}")
-            .unwrap(),
-        json!([4, 2, 2])
+        vm.eval("return {zones[#zones - 1], removed}").unwrap(),
+        json!([[3, 1], [3, 2]])
     );
-    assert!(last_said(&vm, 1).starts_with("Race results: 1st P1 1:01.2, 2nd P2 1:07.0"));
-    assert_eq!(vm.eval("return #sent_named('race:end')").unwrap(), json!(2));
-    run(&vm, 1, "status");
-    assert!(last_said(&vm, 1).contains("No race is open"));
+    // Everyone is out, so it ends: results in the chat, P2 sent home too.
+    assert_eq!(
+        vm.eval("local c = chat() return c[#c]").unwrap(),
+        json!("airport race results: 1st P2 1:00.0")
+    );
+    assert_eq!(vm.eval("return zones[#zones]").unwrap(), json!([2, 0]));
+    run(&vm, 2, "status");
+    assert!(last_said(&vm, 2).contains("No race is on"));
 }
 
 #[test]
-fn the_host_leaving_the_lobby_calls_it_off_and_tracks_are_kept() {
+fn one_race_at_a_time_and_a_racer_who_drops_comes_back_home() {
     let vm = server();
-    run(&vm, 1, "new");
-    run(&vm, 1, "cp 0 0 0");
-    run(&vm, 1, "cp 0 300 0");
-    run(&vm, 1, "save Airport-1");
-    assert!(last_said(&vm, 1).contains("Saved track airport-1"));
-    run(&vm, 2, "join");
-    run(&vm, 2, "new");
-    assert!(last_said(&vm, 2).contains("P1 is hosting"));
-    assert!(
-        vm.fire("player_left", &[json!({"id": 1, "name": "P1"})])
-            .is_empty()
-    );
+    define(&vm);
+    open(&vm, 1, "airport");
+    run(&vm, 1, "new docks");
+    run(&vm, 1, "cp 0 500 0");
+    run(&vm, 1, "cp 0 700 0");
+    run(&vm, 1, "save");
+    vm.load("m", "at(2, 0, 500)").unwrap();
+    open(&vm, 2, "docks");
+    assert_eq!(last_said(&vm, 2), "The airport race is on. Wait for it to end.");
+    // At the open race's start, E joins it.
+    vm.load("m", "at(2, 0, 0)").unwrap();
+    open(&vm, 2, "airport");
+    assert!(last_said(&vm, 1).contains("P2 joined"));
+    // Only the opener (or an admin) starts early.
+    run(&vm, 2, "start");
+    assert!(last_said(&vm, 2).contains("Only whoever opened"));
+    run(&vm, 1, "start");
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(2));
+    // P2 drops off the server mid-race; back on, they are in the shared world.
+    vm.load("m", "people[2] = nil").unwrap();
+    assert!(vm.fire("player_left", &[json!({"id": 2, "name": "P2", "key": "k2"})]).is_empty());
+    vm.load("m", "people[2] = {id=2, name='P2', key='k2', pos={x=0, y=0, z=0}, zone=0x52430001}").unwrap();
+    assert!(vm.fire("player_joined", &[json!({"id": 2, "name": "P2", "key": "k2"})]).is_empty());
+    assert_eq!(vm.eval("return zones[#zones]").unwrap(), json!([2, 0]));
+    // A racer moved out of the race's world is out of the race.
+    vm.load("m", "people[1].zone = 0").unwrap();
+    tick(&vm, 1.0);
     let ended = vm
         .eval("local e = sent_named('race:end') return {e[#e][1], e[#e][4]}")
         .unwrap();
-    assert_eq!(ended, json!([2, "The host left, so the race is off."]));
-    // A new host loads the saved track.
-    run(&vm, 2, "new");
-    run(&vm, 2, "tracks");
-    assert_eq!(last_said(&vm, 2), "Tracks: airport-1");
-    run(&vm, 2, "load airport-1");
-    assert!(last_said(&vm, 2).contains("1 checkpoints"));
-    let track = vm
-        .eval("local t = sent_named('race:track') return t[#t][4]")
-        .unwrap();
-    assert_eq!(track, json!([[0, 0, 0], [0, 300, 0]]));
-    // The console can only look and end it.
-    run(&vm, 0, "new");
-    run(&vm, 0, "end");
-    run(&vm, 2, "status");
-    assert!(last_said(&vm, 2).contains("No race is open"));
-}
-
-#[test]
-fn a_racer_who_changes_zone_is_out() {
-    let vm = server();
-    run(&vm, 1, "new");
-    run(&vm, 2, "join");
-    vm.load("m", "people[2].zone = 1").unwrap();
-    tick(&vm, 1.0);
-    let ended = vm
-        .eval("local e = sent_named('race:end') return {#e, e[1][1], e[1][4]}")
-        .unwrap();
-    assert_eq!(
-        ended,
-        json!([1, 2, "You left the race's part of the world."])
-    );
+    assert_eq!(ended, json!([1, "You left the race's part of the world."]));
 }
 
 const CLIENT_FIXTURE: &str = r#"
@@ -202,6 +248,9 @@ const CLIENT_FIXTURE: &str = r#"
     function roster_session() return {mode="free", latency=100} end
     ui = {notify=function(t) table.insert(notes, t) end, show=function(_, _, rows) hud = rows end, hide=function() hud = nil end}
     function net.emit(...) table.insert(emitted, {...}) end
+    teleports, pressed, world = {}, false, nil
+    teleport = {to=function(x, y, z) table.insert(teleports, {x, y, z}) end}
+    input = {pressed=function(k) return k == "e" and pressed end, overlay_busy=function() return false end}
 "#;
 
 fn client(with_engine: bool) -> Vm {
@@ -210,7 +259,7 @@ fn client(with_engine: bool) -> Vm {
     if with_engine {
         vm.load(
             "engine",
-            "race = {marks=function(l) table.insert(marks, l) return true end}",
+            "race = {marks=function(l) table.insert(marks, l) return true end, world=function(w) world = w return true end}",
         )
         .unwrap();
     }
@@ -241,8 +290,15 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
             track,
             json!(12),
             json!([-3.5, -6, 0]),
-            json!("P1"),
+            json!("airport"),
+            json!({"hour": 21, "minute": 30, "weather": "rain", "traffic": false}),
         ],
+    );
+    // Moved to the grid spot once, and the race's world held.
+    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3.5, -6, 0]]));
+    assert_eq!(
+        vm.eval("return world").unwrap(),
+        json!({"hour": 21, "minute": 30, "weather": "rain", "traffic": false})
     );
     // Before the start: the grid spot and the first checkpoint.
     let kinds = "local l = marks[#marks] local k = {} for i, m in l do k[i] = m.kind end return k";
@@ -254,7 +310,7 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     frame(&vm, 2.0);
     assert_eq!(
         vm.eval("return notes").unwrap(),
-        json!(["You are in P1's race.", "3", "2", "1"])
+        json!(["You joined the airport race.", "3", "2", "1"])
     );
     frame(&vm, 2.96);
     assert_eq!(vm.eval("return notes[#notes]").unwrap(), json!("GO!"));
@@ -301,9 +357,50 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
         &[json!(1), json!("Everyone has finished.")],
     );
     assert_eq!(
-        vm.eval("return {hud == nil, notes[#notes]}").unwrap(),
-        json!([true, "Everyone has finished."])
+        vm.eval("return {hud == nil, notes[#notes], world == nil}").unwrap(),
+        json!([true, "Everyone has finished.", true])
     );
+}
+
+#[test]
+fn the_client_shows_race_starts_and_opens_one_at_its_start() {
+    let vm = client(true);
+    tell(&vm, "race:starts", &[json!([{"name": "airport", "x": 0, "y": 50, "z": 0}]), json!(false)]);
+    assert_eq!(
+        vm.eval("local m = marks[#marks][1] return {#marks[#marks], m.kind, m.label}").unwrap(),
+        json!([1, "start", "Race: airport"])
+    );
+    // Away from it: no prompt.
+    frame(&vm, 1.0);
+    assert_eq!(vm.eval("return hud == nil").unwrap(), json!(true));
+    // At it: the prompt, and E asks the server to open it, once.
+    vm.load("p", "pos = {x=2, y=47, z=0}; pressed = true").unwrap();
+    frame(&vm, 2.0);
+    frame(&vm, 2.5);
+    assert_eq!(vm.eval("return hud[2].spans[1][2]").unwrap(), json!("Press E to start it"));
+    assert_eq!(vm.eval("return emitted").unwrap(), json!([["race:open", "airport"]]));
+    // Open to join: the prompt says so.
+    tell(&vm, "race:starts", &[json!([{"name": "airport", "x": 0, "y": 50, "z": 0}]), json!("airport")]);
+    frame(&vm, 5.0);
+    assert_eq!(vm.eval("return hud[2].spans[1][2]").unwrap(), json!("Press E to join it"));
+    // In a race, the starts leave the map.
+    tell(&vm, "race:track", &[json!(4), json!([[0, 50, 0], [0, 150, 0]]), json!(12), json!([0, 44, 0]), json!("airport"), json!(false)]);
+    assert_eq!(vm.eval("local k = {} for i, m in marks[#marks] do k[i] = m.kind end return k").unwrap(), json!(["grid", "finish"]));
+}
+
+#[test]
+fn an_older_host_gets_the_race_marks_without_starts() {
+    let vm = Vm::new("race", Limits::CLIENT, |_| {}).unwrap();
+    vm.load("fixture", CLIENT_FIXTURE).unwrap();
+    vm.load(
+        "engine",
+        "race = {marks=function(l) if #l > 4 then error('at most 4 race marks') end for _, m in l do if m.kind == 'start' then error('unknown kind') end end table.insert(marks, l) return true end}",
+    )
+    .unwrap();
+    vm.load("client.luau", CLIENT).unwrap();
+    tell(&vm, "race:starts", &[json!([{"name": "airport", "x": 0, "y": 50, "z": 0}]), json!(false)]);
+    assert_eq!(vm.eval("return #marks").unwrap(), json!(1));
+    assert_eq!(vm.eval("return #marks[1]").unwrap(), json!(0));
 }
 
 #[test]

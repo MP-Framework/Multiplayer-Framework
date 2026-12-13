@@ -38,7 +38,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
-| `/race` | `[new, cp, undo, join, start, leave, end, save, load, tracks or status]` | Host or join a car race. See [races](#races). |
+| `/race` | `[join, leave, list or status]`; admins also `new, edit, cp, undo, car, time, weather, save, delete, start, end` | Join a car race, or define one. See [races](#races). |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
@@ -157,21 +157,42 @@ for the current character model. A queued request doesn't guarantee a spawn.
 
 ## Races
 
-One race at a time per server, in free roam. The server keeps the time and decides who finished where.
+Admins define races once and the server keeps them. Anyone can then run one: one race at a time per
+server, in free roam. The server keeps the time and decides who finished where.
 
-1. `/race new` makes a race with you as host. Everyone in your part of the world is told.
+**Running a race.** Each race's start is on the map ("Race: airport"). Go there and the panel says
+"Press E to start it". Pressing E opens the race and tells everyone in chat; they have 60 seconds to type
+`/race join` (or press E at the start). Then a five-second count begins by itself; whoever opened it can
+`/race start` to skip the wait.
+
+When you join:
+
+- You race in the race's own copy of the world: players who are not in it, and the traffic, are gone
+  until you leave.
+- The time and weather are the race's own, for you only.
+- You are moved to your grid spot behind the start line, and the race's car appears there for you.
+
+Drive through each checkpoint in turn: the next one stands as a pink beam and the one after it is on your
+map. The panel on the right shows your time, checkpoints, the distance to the next one and the
+standings. Finishes are announced as they happen, then the results in chat. The others get two minutes
+after the winner. At the end, or if you `/race leave`, you are back in the shared world and the car goes.
+
+`/race list` names the races, `/race status` says what is on, and `/race end` (whoever opened it, or an
+admin) calls it off.
+
+**Defining a race (admins).**
+
+1. `/race new airport` starts a race called airport (up to 24 letters, digits, - or _).
 2. `/race cp` where you stand sets the start line. Drive the route and `/race cp` at each checkpoint
-   (at least 20 m apart, up to 63). `/race undo` takes the last one back. `/race cp x y z` places one by
+   (at least 20 m apart, up to 63). `/race undo` takes the last one back; `/race cp x y z` places one by
    coordinates.
-3. Others type `/race join`. Each racer gets a grid spot behind the start line on the map.
-4. `/race start` begins a five-second countdown (`/race start 10` for ten, 3 to 15). Drive through each
-   checkpoint in turn: the next one and the one after it are marked on your map, and the panel on the
-   right shows your time, checkpoints, the distance to the next one and the standings.
-5. Finishes are announced as they happen, then the results. The others get two minutes after the winner.
+3. `/race car tulip` (or a model hash), `/race time 21:30` and `/race weather rain` set the car, time
+   and weather. The defaults are the tulip, 12:00 and clear. Weathers: sunny, clear, clouds, overcast,
+   fog, drizzle, rain, thunder, hurricane.
+4. `/race save` keeps it, and its start appears on everyone's map. Up to 16 races.
 
-`/race leave` drops out, `/race end` (host or admin) calls it off, `/race status` says what is open.
-The host can `/race save name` the track and a later host can `/race load name` it; `/race tracks` lists
-them. A client without race markers still races, with the distance in the panel.
+`/race edit airport` changes a saved race (then `/race save` again) and `/race delete airport` removes it.
+Tracks saved by the first version of races are races too, with the defaults.
 
 ## Map marker and meeting friends
 

@@ -729,6 +729,7 @@ pub fn stop_all(m: &Mod) {
         }
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
+        crate::race::set_lock(None);
         rt.wanted.clear();
         rt.queue.clear();
         crate::fivem::new_frame();
@@ -1031,6 +1032,7 @@ impl Runtime {
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             self.race_marks.clear(m);
+            crate::race::set_lock(None);
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
         s.release_input(name);
@@ -1410,6 +1412,21 @@ impl Runtime {
                 let marks = crate::race::parse(&list)?;
                 if !supported { return Ok(false); }
                 shared.borrow_mut().race_marks = marks;
+                Ok(true)
+            })?;
+            // `race.world{hour, minute, weather?, traffic?}` or nil: this
+            // game's own time, weather and traffic while in a race.
+            vm.function("race", "world", move |_, t: Option<Table>| {
+                let lock = match t {
+                    None => None,
+                    Some(t) => {
+                        let weather: Option<String> = t.get("weather")?;
+                        let traffic: Option<bool> = t.get("traffic")?;
+                        Some(crate::race::lock(t.get("hour")?, t.get("minute")?, weather.as_deref(), traffic.unwrap_or(true))
+                            .map_err(mlua::Error::runtime)?)
+                    }
+                };
+                crate::race::set_lock(lock);
                 Ok(true)
             })?;
         }

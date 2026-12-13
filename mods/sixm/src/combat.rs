@@ -546,6 +546,8 @@ fn apply_world(m: &Mod, view: &View) {
         }
     }
     let Some(w) = view.world_now() else { return };
+    // A racer sees the race's own time, weather and traffic.
+    let w = crate::race::locked(w);
     if !w.ambient {
         world::no_ambient_this_frame(m);
     }
