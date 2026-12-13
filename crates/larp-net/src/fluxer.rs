@@ -9,16 +9,17 @@
 //! Fluxer's tokens at once, and answers with a [`Pass`]: the Fluxer account
 //! and the game's key, signed with the list's pass key ([`ISSUER`]).
 //!
-//! A game sends its pass in every `Hello` until it expires, and a server
+//! A disclosed, pinned join sends a pass in Proof only when required. A server
 //! checks the signature, the signer and that the key is the one the game
 //! proves it holds. A server can let in only players with a pass. Servers
 //! need no secret, and ask nothing of Fluxer or the list.
 //!
-//! On the wire this is one optional field: older games send no pass, older
+//! The wire fields are optional: older games send no pass, older
 //! servers read none.
 
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::identity::{self, Identity};
@@ -202,21 +203,38 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The pass the game sends when it next connects.
+/// The pass available for disclosed joins.
 static OFFER: Mutex<Option<Pass>> = Mutex::new(None);
 
 /// Tests that set [`offer`] hold this: it is one for the whole process.
 #[cfg(test)]
 pub(crate) static TEST_OFFER: Mutex<()> = Mutex::new(());
 
-/// Sets the pass the game sends in each `Hello` from now on.
+/// Sets the pass available for disclosed joins.
 pub fn offer(pass: Option<Pass>) {
     *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = pass;
 }
 
-/// The pass for this `Hello`.
-pub(crate) fn for_hello() -> Option<Pass> {
-    OFFER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+pub(crate) fn for_proof(share: bool, required: Option<bool>, key: &str) -> Option<Pass> {
+    if !share || required != Some(true) {
+        return None;
+    }
+    OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        .filter(|p| p.fresh(now()) && p.read().is_some_and(|d| d.key.eq_ignore_ascii_case(key)))
+        .cloned()
+}
+
+/// A delayed rejection must not invalidate a later sign-in.
+pub(crate) fn rejected(pass: &Pass) {
+    let mut current = OFFER.lock().unwrap_or_else(|e| e.into_inner());
+    if current.as_ref() == Some(pass) {
+        *current = None;
+    }
+}
+
+/// The UI also checks expiry while the browser stays open.
+pub fn current(pass: &Pass) -> bool {
+    OFFER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(pass)
 }
 
 /// The address Fluxer sends the browser back to, on `port`.
@@ -319,7 +337,7 @@ pub fn signed_request(key: &str, code: &str) -> String {
 /// Has the list at `list` (the site's address) finish signing in with
 /// `grant`, for the game holding `identity`. Blocks for the request (Fluxer
 /// is asked in turn: at most 30 s).
-pub fn sign_in(list: &str, grant: &Grant, identity: &Identity) -> Result<Pass, String> {
+pub fn sign_in(list: &str, grant: &Grant, identity: &Identity, stop: &AtomicBool) -> Result<Pass, String> {
     #[derive(Serialize)]
     struct Ask<'a> {
         code: &'a str,
@@ -345,29 +363,88 @@ pub fn sign_in(list: &str, grant: &Grant, identity: &Identity) -> Result<Pass, S
         signature: &signature,
     })
     .map_err(|e| e.to_string())?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut r = agent
-        .post(&format!("{}/api/fluxer", list.trim_end_matches('/')))
-        .header("Content-Type", "application/json")
-        .send(body.as_bytes())
-        .map_err(|e| format!("The server list could not be reached: {e}"))?;
-    let status = r.status();
-    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let text = exchange(list, &body, stop).map_err(|_| "The server list could not be reached. Try signing in again.".to_owned())?;
     let answer: Option<Answer> = serde_json::from_str(&text).ok();
-    if let Some(why) = answer.as_ref().and_then(|a| a.error.clone()) {
-        return Err(why);
+    if answer.as_ref().is_some_and(|a| a.error.is_some()) {
+        return Err("The server list declined sign-in. Try again.".into());
     }
     let pass = answer
         .and_then(|a| a.pass)
-        .ok_or_else(|| format!("The server list's answer could not be read ({status})."))?;
+        .ok_or_else(|| "The server list's answer could not be read.".to_owned())?;
     match pass.read() {
         Some(data) if data.key.eq_ignore_ascii_case(&key) => Ok(pass),
         _ => Err("The server list's answer was not a pass for this game.".into()),
     }
+}
+
+// Keep blocking DNS/TLS outside the DLL. Only a requested sign-in needs
+// the system curl. Never put the grant in arguments, a file or a log.
+fn exchange(list: &str, body: &str, stop: &AtomicBool) -> std::io::Result<String> {
+    use std::io::{Error, Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    if !list.starts_with("https://") || stop.load(Ordering::Relaxed) {
+        return Err(Error::other("sign-in unavailable"));
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        use std::os::windows::ffi::OsStringExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemDirectoryW(path: *mut u16, capacity: u32) -> u32;
+        }
+        let mut path = [0u16; 1024];
+        // SAFETY: the writable buffer has the declared capacity in UTF-16 units.
+        let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+        if len == 0 || len >= path.len() {
+            return Err(Error::other("no system directory"));
+        }
+        let dir = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..len]));
+        let mut cmd = Command::new(dir.join("curl.exe"));
+        cmd.current_dir(dir);
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("/usr/bin/curl");
+
+    let mut child = cmd.args(["-q", "--silent", "--globoff", "--proto", "=https",
+            "--max-time", "30", "--max-filesize", "65536", "--fail",
+            "--header", "Content-Type: application/json", "--data-binary", "@-", "--url"])
+        .arg(format!("{}/api/fluxer", list.trim_end_matches('/')))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    std::thread::scope(|scope| {
+        // Killing our child closes both pipes. Scope joins the pipe worker
+        // on every return, including cancellation and failed requests.
+        let io = std::thread::Builder::new().spawn_scoped(scope, move || {
+            input.write_all(body.as_bytes())?;
+            drop(input);
+            let mut text = String::new();
+            output.take(65537).read_to_string(&mut text)?;
+            if text.len() > 65536 {
+                return Err(Error::other("oversize answer"));
+            }
+            Ok(text)
+        });
+        let started = Instant::now();
+        while io.is_ok() && !stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(31) {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    return io?.join().map_err(|_| Error::other("sign-in stopped"))?;
+                }
+                Ok(Some(_)) => return Err(Error::other("sign-in failed")),
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err(Error::other("sign-in stopped"))
+    })
 }
 
 #[cfg(test)]
@@ -488,14 +565,29 @@ mod tests {
     }
 
     #[test]
-    fn the_pass_goes_with_every_hello() {
+    fn cancellation_and_plain_http_stop_before_starting_a_request() {
+        assert!(exchange("https://invalid.invalid", "", &AtomicBool::new(true)).is_err());
+        assert!(exchange("http://invalid.invalid", "", &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn only_disclosed_required_joins_get_a_fresh_pass() {
         let _offer = TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
         let pass = Pass::issue(&Identity::generate().unwrap(), account(), "ab", now());
         offer(Some(pass.clone()));
-        assert_eq!(for_hello(), Some(pass.clone()));
-        assert_eq!(for_hello(), Some(pass));
+        assert_eq!(for_proof(true, None, "ab"), None);
+        assert_eq!(for_proof(true, Some(false), "ab"), None);
+        assert_eq!(for_proof(false, Some(true), "ab"), None);
+        assert_eq!(for_proof(true, Some(true), "cd"), None);
+        assert_eq!(for_proof(true, Some(true), "ab"), Some(pass.clone()));
+        let old = Pass::issue(&Identity::generate().unwrap(), account(), "ab", 0);
+        rejected(&old);
+        assert!(current(&pass));
+        rejected(&pass);
+        assert!(!current(&pass));
+        offer(Some(old));
+        assert_eq!(for_proof(true, Some(true), "ab"), None);
         offer(None);
-        assert_eq!(for_hello(), None);
         let me = Identity::generate().unwrap();
         assert!(identity::verify(
             &me.public_hex(),

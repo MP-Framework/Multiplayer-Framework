@@ -444,13 +444,19 @@ impl Client {
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual())
+        Self::connect_listed(addr, name, identity, fingerprint, build, false)
+    }
+
+    /// Only the listed join button with a disclosure may opt into sharing.
+    pub fn connect_listed(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool) -> Result<Client, Error> {
+        let share = share && fingerprint.is_some_and(|f| !f.trim().is_empty());
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, share), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false), ways)
     }
 
     #[cfg(test)]
@@ -460,10 +466,10 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false), Ways::usual())
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways) -> Result<Client, Error> {
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool), ways: Ways) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -746,7 +752,7 @@ async fn run(
     name: String,
     identity: Identity,
     pin: Option<String>,
-    (outfits, street, build): (Option<bool>, bool, Option<u32>),
+    (outfits, street, build, share): (Option<bool>, bool, Option<u32>, bool),
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -793,9 +799,9 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), fluxer: crate::fluxer::for_hello() }).await?;
-    let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Challenge { nonce }) => nonce,
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), fluxer: None }).await?;
+    let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {
+        Some(ServerMsg::Challenge { nonce, fluxer_required }) => (nonce, fluxer_required),
         Some(ServerMsg::Refused { reason }) => {
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
@@ -803,7 +809,11 @@ async fn run(
         other => return Err(Error::Protocol(format!("expected a challenge, got {other:?}"))),
     };
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
-    write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
+    let pass = if share { crate::fluxer::for_proof(true, required, &identity.public_hex()) } else { None };
+    write_msg(&mut send, &ClientMsg::Proof {
+        signature: identity.sign_hex(&nonce),
+        fluxer: pass.clone(),
+    }).await?;
     let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
             let mut v = lock(&view);
@@ -823,6 +833,9 @@ async fn run(
             (id, players)
         }
         Some(ServerMsg::Refused { reason }) => {
+            if let Some(pass) = pass.as_ref().filter(|_| reason.starts_with("Fluxer sign-in required:")) {
+                crate::fluxer::rejected(pass);
+            }
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
         }
@@ -1435,7 +1448,7 @@ mod old_server_tests {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             let (mut send, mut recv) = conn.accept_bi().await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Hello { .. }))));
-            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]) }).await.unwrap();
+            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]), fluxer_required: None }).await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Proof { .. }))));
             // As they wrote it: no look at its length.
             send.write_all(&(body.len() as u32).to_le_bytes()).await.unwrap();

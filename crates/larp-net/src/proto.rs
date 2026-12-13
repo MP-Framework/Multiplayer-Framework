@@ -557,13 +557,16 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
-        /// The player's Fluxer pass ([`crate::fluxer`]). Older games send
-        /// none; older servers read none.
+        /// Only read from pre-release games. New clients wait for Challenge.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fluxer: Option<crate::fluxer::Pass>,
     },
     /// The server's challenge signed with the key (hex).
-    Proof { signature: String },
+    Proof {
+        signature: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
+    },
     /// Asks the server to pass a ping to player `to`.
     Ping { to: u32, nonce: u64 },
     /// The answer to a ping from player `to`.
@@ -623,7 +626,11 @@ pub enum ClientMsg {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
     /// Sign these bytes (hex) with your key: proves the key is yours.
-    Challenge { nonce: String },
+    Challenge {
+        nonce: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer_required: Option<bool>,
+    },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {
         id: u32,
@@ -1343,6 +1350,18 @@ mod tests {
         let bundle = Bundle::new("large", vec![], [("client".into(), "x".repeat(MAX_MESSAGE))].into());
         assert!(checked_body(&bundle, MAX_MESSAGE).is_err());
         assert!(checked_body(&bundle, MAX_BUNDLE_MESSAGE).is_ok());
+    }
+
+    #[test]
+    fn ordinary_challenge_and_proof_keep_the_old_wire_shape() {
+        let challenge = serde_json::json!({"t":"challenge","nonce":"abc"});
+        let proof = serde_json::json!({"t":"proof","signature":"abc"});
+        let c: ServerMsg = serde_json::from_value(challenge.clone()).unwrap();
+        let p: ClientMsg = serde_json::from_value(proof.clone()).unwrap();
+        assert!(matches!(&c, ServerMsg::Challenge { fluxer_required: None, .. }));
+        assert!(matches!(&p, ClientMsg::Proof { fluxer: None, .. }));
+        assert_eq!(serde_json::to_value(c).unwrap(), challenge);
+        assert_eq!(serde_json::to_value(p).unwrap(), proof);
     }
 
     #[test]
