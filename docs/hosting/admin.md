@@ -83,3 +83,11 @@ restricted commands below also work for admins in chat with a leading slash.
 | `bugs` | none | [Bug reports](../../apps/sixm-server/resources/bug/server.luau) prints up to ten latest reports in the server log, not a private chat reply. |
 
 [Console dispatch](../../apps/sixm-server/src/main.rs) · [Resource dispatch](../../apps/sixm-server/src/resources.rs)
+
+## Optional races
+
+Off by default. With the new server and stock race folder installed, use
+`start race` in the server console, or set `autostart = true` in
+`resources/race/resource.toml`. Use `stop race` to end all entries. Admins
+manage the single [track and lobby](../modding/race.md); drivers join voluntarily.
+Keep the stock chat world separation enabled. Back up the resource's store.json.

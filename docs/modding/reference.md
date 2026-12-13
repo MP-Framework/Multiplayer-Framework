@@ -62,6 +62,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
 | `commands` | none | List of resource command records `{name, help, restricted, resource}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
+| `driving_sample` | `id` | Latest reported driver position `{x,y,z,run}` or nil outside zone zero, absent, dead, not driving or older than two seconds. Run changes on resuming after a reported exit, death or zone change. Not proof of honest movement. | `driving_sample(id)` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |

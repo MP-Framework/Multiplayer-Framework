@@ -15,6 +15,7 @@ scripts; running client scripts get the next chance, then the server.
 
 | Chat command | Arguments | Effect |
 |---|---|---|
+| `/race` | join, leave, results | Optional [checkpoint race](../modding/race.md). Admin: create, mark, save name, load name, start, cancel. |
 | `/help` | none | Show chat controls and help. |
 | `/clear` | none | Clear local chat lines, not the server log. |
 | `/me` | `action` | Send an action to everyone. |

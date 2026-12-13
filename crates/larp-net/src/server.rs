@@ -233,6 +233,7 @@ struct Peer {
     /// When their state last went to everyone, however far.
     far_sent: Option<Instant>,
     last_state_seq: Option<u32>,
+    drive_run: DriveRun,
     street_session:Option<u64>,
     last_enroll:u32,
     /// Accepted monotonic Share tags, separate for ped, vehicle and parked vehicle.
@@ -516,6 +517,7 @@ impl Hub {
         if let Some(p) = self.peers.get_mut(&id) {
             p.zone = zone;
             p.raw_pose=None;
+            p.drive_run.active = false;
             p.driver_hold=None;
             p.seat_parent=None;
             p.passenger_at=None;
@@ -865,6 +867,49 @@ pub struct Handle {
     log: Log,
 }
 
+// Pollers can see a death or exit even if the next sample is already alive.
+#[derive(Default)]
+struct DriveRun {
+    active: bool,
+    run: u32,
+}
+
+impl DriveRun {
+    fn update(&mut self, s: &PlayerState) {
+        use crate::proto::flags::{DEAD, DRIVER, IN_VEHICLE};
+        let active = s.health > 0 && s.vehicle != 0 && s.seat == -1
+            && s.flags & (IN_VEHICLE | DRIVER | DEAD) == (IN_VEHICLE | DRIVER);
+        if active && !self.active {
+            // Reconnecting under the same player ID must also break a run.
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT: AtomicU32 = AtomicU32::new(1);
+            self.run = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        self.active = active;
+    }
+}
+
+#[test]
+fn driving_run_breaks_on_death_or_exit() {
+    use crate::proto::flags::{DEAD, DRIVER, IN_VEHICLE};
+    let mut r = DriveRun::default();
+    let mut s = PlayerState { health: 100, vehicle: 1, seat: -1,
+        flags: DRIVER | IN_VEHICLE, ..PlayerState::default() };
+    r.update(&s);
+    r.update(&s);
+    assert!(r.active);
+    let first = r.run;
+    s.flags |= DEAD;
+    r.update(&s);
+    assert!(!r.active);
+    s.flags &= !DEAD;
+    r.update(&s);
+    assert!(r.active && r.run != first);
+    s.seat = 0;
+    r.update(&s);
+    assert!(!r.active);
+}
+
 impl Handle {
     /// Change voice policy and reset session modes on resource start/stop.
     pub fn set_voice_policy(&self, policy: Option<VoicePolicy>) {
@@ -903,6 +948,15 @@ impl Handle {
 
     pub fn players(&self) -> Vec<PlayerInfo> {
         hub(&self.hub).peers.values().filter(|p| p.announced).map(|p| p.info.clone()).collect()
+    }
+
+    /// A single fresh driver sample, only in the public world.
+    pub fn driving_sample(&self, id: u32) -> Option<([f32; 3], u32)> {
+        let h = hub(&self.hub);
+        let p = h.peers.get(&id)?;
+        let (pos, at) = p.raw_pose?;
+        (p.announced && p.zone == 0 && p.drive_run.active
+            && at.elapsed() <= Duration::from_secs(2)).then_some((pos, p.drive_run.run))
     }
 
     /// Player `id` and where their last state put them.
@@ -1612,7 +1666,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, drive_run:DriveRun::default(), street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -2015,6 +2069,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
+                            peer.drive_run.update(&state);
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
