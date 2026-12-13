@@ -5,7 +5,7 @@
 //!
 //! Protects actively-driven remote vehicles against carjacking via
 //! `SET_VEHICLE_EXCLUSIVE_DRIVER` (`CVehicleSeatManager::SetExclusiveDriver`)
-//! and the `PLAYER` relationship group, widens reach for aircraft, falls back
+//! and a relationship group the player likes, widens reach for aircraft, falls back
 //! to a direct scripted passenger warp when non-story models or aircraft cannot
 //! use native climb-in animations, verifies seating over 4 ticks with driver-seat
 //! rescue, and guards against overlapping same-model copies within 2 m.
@@ -519,6 +519,7 @@ pub(crate) fn clamp_protected_seat(
 
 #[derive(Default)]
 struct RideState {
+    observed: Option<(Guid, Guid, Guid, i32)>,
     dispute: Dispute,
     exit: Option<(Guid, Guid, Instant)>,
     ambient_exits: HashMap<Guid, Instant>,
@@ -674,6 +675,7 @@ pub(crate) fn clear_pending() {
     s.last_passenger = None;
     s.last_rescue = None;
     s.dispute = Dispute::default();
+    s.observed = None;
     s.exit = None;
     s.local_driver.clear();
 }
@@ -687,6 +689,7 @@ pub(crate) fn reset(m: &Mod) {
         s.last_passenger = None;
         s.last_rescue = None;
         s.dispute = Dispute::default();
+        s.observed = None;
         s.exit = None;
         s.ambient_exits.clear();
         s.local_driver.clear();
@@ -1205,6 +1208,47 @@ fn guard_driver_seat(m: &Mod) {
     let _ = rescue_from_driver_seat(m, me, target_car, None, driver);
 }
 
+// Observe a native task ending on foot. Unknown reads discard the sample;
+// neither the target getter nor an exclusive entry alone proves a vehicle.
+fn observe_try(m: &Mod) -> Option<()> {
+    use larp_mod_api::{Args, natives as n};
+    let prior = {
+        let mut state = ride_state();
+        let old = state.observed.take();
+        if state.pending.is_some() || state.exit.is_some() || state.exclusive.by_player.is_empty() { return None; }
+        old
+    };
+    let me = game::player_ped(m)?;
+    if game::in_any_vehicle(m, me)? { return None; }
+    let seat = m.call(n::GET_SEAT_PED_IS_TRYING_TO_ENTER, &Args::new().guid(me))?.int();
+    let (car, requested) = match seat {
+        -3 => {
+            let (ped, car, _, requested) = prior?;
+            if ped != me { return None; }
+            (car, requested)
+        }
+        i if (-1..world::MAX_PASSENGERS).contains(&i) => (m.call(n::GET_VEHICLE_PED_IS_ENTERING, &Args::new().guid(me).int(0))?.guid(), seat),
+        _ => return None,
+    };
+    if !ride_state().exclusive.still_held(car) || !world::exists(m, car)
+        || !m.call(n::IS_ENTITY_A_VEHICLE, &Args::new().guid(car))?.bool() { return None; }
+    let driver = world::seat_occupant(m, car, -1)??;
+    let pid = puppets::player_of(driver)?;
+    if puppets::appearance_replica(m, pid)? != driver
+        || !ride_state().exclusive.by_player.get(&pid).is_some_and(|e| (e.ped,e.veh) == (driver,car)) { return None; }
+    let attempt = (me, car, driver, requested);
+    if seat != -3 {
+        ride_state().observed = Some(attempt);
+    } else if prior == Some(attempt) {
+        let kind = flight::kind(m, world::model_of(m, car)?);
+        let way = if ride_state().last_press.is_some_and(|(g,t)| g == car && t.elapsed() < Duration::from_secs(5)) {
+            "recent_h" } else { "native" };
+        let [group,a,b,c] = world::friend_state(m, driver);
+        crate::stats::event(format!("ev=ride_unseated kind={kind:?} way={way} seat={requested} group={group:?} flags={a:?},{b:?},{c:?}"));
+    }
+    Some(())
+}
+
 pub fn tick(m: &Mod) {
     prune_expired_drivers(m);
     if crate::tp::busy() {
@@ -1212,6 +1256,7 @@ pub fn tick(m: &Mod) {
         release_entry_override(m);
         return;
     }
+    let _ = observe_try(m);
     check_exit(m);
     advance_pending_warp(m);
     release_entry_override(m);
@@ -1994,7 +2039,20 @@ mod tests {
     }
 
     // ---- mock-host native call tests ----
+    #[test]
+    fn repair_skips_unreadable_flag_and_confirms_other_changes() {
+        let _guard = RIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Mod::new(&MOCK_API, "friend-test").unwrap();
+        MOCK.with_borrow_mut(|h| *h = MockHost { friend: Some([0,1,0,1]), ..MockHost::default() });
+        let ped = Guid { low: 7, high: 1 };
+        assert_eq!(world::repair_friend(&m, ped), 0b1011);
+        assert_eq!(world::repair_friend(&m, ped), 0);
+        assert_eq!(calls_of(n::SET_PED_CONFIG_FLAG), 2);
+        assert_eq!(calls_of(n::SET_PED_RELATIONSHIP_GROUP_HASH), 1);
+    }
+
     struct MockHost {
+        friend: Option<[u32;4]>,
         passengers: Option<i32>,
         model_seats: Option<i32>,
         occupants: HashMap<i32, Guid>,
@@ -2007,6 +2065,7 @@ mod tests {
     impl Default for MockHost {
         fn default() -> Self {
             Self {
+                friend: None,
                 passengers: Some(15),
                 model_seats: Some(16),
                 occupants: HashMap::new(),
@@ -2100,10 +2159,16 @@ mod tests {
                 n::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS => {
                     return h.clear_excl_supported;
                 }
-                n::SET_VEHICLE_EXCLUSIVE_DRIVER
-                | n::SET_PED_RELATIONSHIP_GROUP_HASH
-                | n::SET_PED_CONFIG_FLAG
-                | n::CLEAR_PED_TASKS => {}
+                n::GET_PED_RELATIONSHIP_GROUP_HASH | n::GET_PED_CONFIG_FLAG
+                | n::SET_PED_RELATIONSHIP_GROUP_HASH | n::SET_PED_CONFIG_FLAG => {
+                    let read = matches!(hash, n::GET_PED_RELATIONSHIP_GROUP_HASH | n::GET_PED_CONFIG_FLAG);
+                    let Some(values) = &mut h.friend else { return !read };
+                    let flag = matches!(hash, n::GET_PED_CONFIG_FLAG | n::SET_PED_CONFIG_FLAG);
+                    let i = if flag { match slice[2] { 183 => 1, 464 => 3, _ => return false } } else { 0 };
+                    if read { unsafe { out.write(u64::from(values[i])); } }
+                    else { values[i] = slice[if flag { 3 } else { 2 }] as u32; }
+                }
+                n::SET_VEHICLE_EXCLUSIVE_DRIVER | n::CLEAR_PED_TASKS => {}
                 _ => return false,
             }
             true
@@ -2195,7 +2260,7 @@ mod tests {
         MOCK.with_borrow(|h| {
             assert!(h.calls.iter().any(|(hash, args)| {
                 *hash == n::SET_PED_RELATIONSHIP_GROUP_HASH
-                    && args[2] as u32 == world::REL_GROUP_PLAYER
+                    && args[2] as u32 == world::REL_GROUP_FRIEND
             }));
             assert!(h.calls.iter().any(|(hash, args)| {
                 *hash == n::SET_VEHICLE_EXCLUSIVE_DRIVER && args[2] == friend.low && args[4] == 0
