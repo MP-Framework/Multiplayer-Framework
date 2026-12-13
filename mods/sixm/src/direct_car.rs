@@ -90,6 +90,52 @@ fn register(car: usize) -> bool {
 
 /// The queue answered "queued" (the request id is real).
 const QUEUED: u32 = 5;
+/// Refused before it was queued (title+0x4AB8720): for a known model at a
+/// sane place, because [`script_cars`] stands at [`MOST_SCRIPT_CARS`].
+/// CREATE_VEHICLE asks the same question, so it is refused then as well.
+const REFUSED: u32 = 2;
+const MOST_SCRIPT_CARS: u32 = 100;
+/// Places the copies of traffic and parked cars leave free, for the cars
+/// players drive and spawn.
+const KEPT_FOR_PLAYERS: u32 = 20;
+/// The cars of scripts there are, and the creation manager, whose +0x64
+/// counts those on their way.
+const CARS_OF_SCRIPTS: usize = 0xA4A_CA50;
+const CREATION_MANAGER: usize = 0xA92_2F10;
+
+/// How many cars the title counts against [`MOST_SCRIPT_CARS`].
+pub(crate) fn script_cars() -> Option<u32> {
+    if !available() { return None; }
+    let base = crate::pool::title()?;
+    // SAFETY: every read is checked readable first.
+    unsafe {
+        if !crate::pool::readable(base + CARS_OF_SCRIPTS, 4) || !crate::pool::readable(base + CREATION_MANAGER, 8) { return None; }
+        let manager = ((base + CREATION_MANAGER) as *const usize).read();
+        if manager == 0 || !crate::pool::readable(manager + 0x64, 4) { return None; }
+        Some(((base + CARS_OF_SCRIPTS) as *const u32).read().saturating_add(((manager + 0x64) as *const u32).read()))
+    }
+}
+
+fn leaves_room(script_cars: Option<u32>) -> bool {
+    script_cars.is_none_or(|n| n < MOST_SCRIPT_CARS - KEPT_FOR_PLAYERS)
+}
+
+/// Whether a copy of a street or parked car may still be made. Read a few
+/// times a second: every waiting copy asks every tick.
+pub(crate) fn room_for_street_cars() -> bool {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, room)) if at.elapsed() < Duration::from_millis(100) => room,
+        _ => { let room = leaves_room(script_cars()); *last = Some((Instant::now(), room)); room }
+    }
+}
+
+#[test]
+fn street_cars_leave_places_for_players() {
+    assert!(leaves_room(None) && leaves_room(Some(79)));
+    assert!(!leaves_room(Some(80)) && !leaves_room(Some(100)));
+}
 
 /// Entries in the ring: far more than requests in flight.
 const RING: usize = 64;
@@ -194,7 +240,7 @@ pub(crate) fn counts() -> String {
         let n = n.load(std::sync::atomic::Ordering::Relaxed);
         (n > 0).then(|| format!("{}x{n}", if i == 6 { "other".into() } else { i.to_string() }))
     }).collect();
-    format!("asked {}, queued {}, cars back {} ({} given to our script), refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]", c[0], c[1], c[2], c[6], c[3], c[4], c[5], st.join(" "))
+    format!("asked {}, queued {}, cars back {} ({} given to our script), refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]; the title counts {} cars of scripts, 100 at most", c[0], c[1], c[2], c[6], c[3], c[4], c[5], st.join(" "), script_cars().map_or("?".into(), |n| n.to_string()))
 }
 
 /// `mod sixm directcars off` turns it off (the search path again). Each car
@@ -231,7 +277,8 @@ pub(crate) fn submit(model: u64, at: [f32; 3], heading_degrees: f32) -> Option<u
     };
     let queued = status == QUEUED && id != u32::MAX;
     count(0); if queued { count(1); } else { STATUS[(status as usize).min(6)].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
-    crate::stats::event(format!("ev=direct_car phase=submit model={model:016x} status={status} queued={}", u8::from(queued)));
+    let full = if status == REFUSED { script_cars().map_or(String::new(), |n| format!(" script_cars={n}")) } else { String::new() };
+    crate::stats::event(format!("ev=direct_car phase=submit model={model:016x} status={status} queued={}{full}", u8::from(queued)));
     queued.then(|| { answers(|a| a.asked.insert(id, Instant::now())); id })
 }
 
