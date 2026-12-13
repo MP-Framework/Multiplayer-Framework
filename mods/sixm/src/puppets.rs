@@ -508,6 +508,14 @@ fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
     if let Some(id)=direct {
         return match crate::direct_car::take(id) {
             None => Choice::Wait,
+            // Made for us, but not to be read as what was asked for: nobody
+            // would take it, so it goes, and the slot asks again.
+            Some(Some(g)) if !is_puppet(g) && !crate::objects::is_object(g) && !crate::is_ours(g) && world::model_of(m, g) != Some(model) => {
+                crate::stats::event(format!("ev=direct_car phase=rejected model={model:016x}"));
+                retire_car(m, g);
+                awaited().retain(|w| w.direct != Some(id));
+                Choice::Wait
+            }
             Some(Some(g)) => Choice::Unique(g),
             // No car: the request goes, and the slot asks again.
             Some(None) => { awaited().retain(|w|w.direct!=Some(id)); Choice::Wait }
