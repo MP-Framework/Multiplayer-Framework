@@ -181,7 +181,7 @@ fn clock() -> u64 {
 
 fn publish(p: &Profile) {
     for (i, (chord, b)) in CHORDS.iter().zip(p).enumerate() {
-        let shortcut = !modal(ACTIONS[i].0) && b.pad & MODS != 0 && b.pad & !MODS != 0;
+        let shortcut = !modal(ACTIONS[i].0) && is_chord(b.pad);
         chord.store(if shortcut { b.pad } else { 0 }, Ordering::Relaxed);
     }
 }
@@ -506,6 +506,38 @@ pub fn resource_pressed(m: &Mod, id: &str, pad_only: bool) -> bool {
 pub fn resource_key(m: &Mod, id: &str) -> Option<String> {
     index(id).map(|a| dom_as(of(m, a)))
 }
+/// Whether the action `id` is bound to nothing a chat box types with: a
+/// function key, and (`pad`) a pad shortcut held with LB or RB. Those work
+/// while a box takes the typing, so F3 opens the spawn menu from chat.
+pub fn types_nothing(m: &Mod, id: &str, pad: bool) -> bool {
+    index(id).is_some_and(|a| {
+        let b = all(m)[a as usize];
+        if pad {
+            is_chord(b.pad)
+        } else {
+            function_key(b.key)
+        }
+    })
+}
+/// Whether the action `id` was pressed in a way that reaches past a box
+/// that takes the typing. The key and the controller press are told apart:
+/// with Spawn on J and LB+Left only the second reaches the menu, with Spawn
+/// on F3 and A only the first.
+pub fn pressed_past_box(m: &Mod, id: &str) -> bool {
+    index(id).is_some_and(|a| {
+        let b = all(m)[a as usize];
+        reaches(b.key, b.pad, || m.key_pressed(b.key), || pad_pressed(m, a))
+    })
+}
+fn reaches(key: u32, pad: u32, key_hit: impl Fn() -> bool, pad_hit: impl Fn() -> bool) -> bool {
+    function_key(key) && key_hit() || is_chord(pad) && pad_hit()
+}
+fn function_key(k: u32) -> bool {
+    (vk::F1..=vk::F12).contains(&k)
+}
+fn is_chord(buttons: u32) -> bool {
+    buttons & MODS != 0 && buttons & !MODS != 0
+}
 pub fn nav(m: &Mod) -> [u32; 10] {
     let p = all(m);
     [
@@ -768,6 +800,29 @@ pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_box_lets_the_key_and_the_controller_past_apart() {
+        let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::LEFT);
+        // Spawn's key and button, and which of them was hit.
+        let past = |key, button, k: bool, p: bool| reaches(key, button, || k, || p);
+        assert!(past(j, chord, false, true), "LB + Left with Spawn on J");
+        assert!(!past(j, chord, true, false), "J is the box's to type");
+        assert!(past(f3, pad::A, true, false), "F3 with Spawn on A too");
+        assert!(!past(f3, pad::A, false, true), "A is the box's to confirm");
+        assert!(!past(f3, chord, false, false), "nothing was hit");
+    }
+    #[test]
+    fn only_keys_that_type_nothing_reach_past_a_chat_box() {
+        let d = defaults();
+        // F3 and LB + Left (the spawn menu) type nothing: they work from chat.
+        assert!(function_key(d[Spawn as usize].key) && is_chord(d[Spawn as usize].pad));
+        // T, backtick, H and the menu's own keys are a chat box's to type with.
+        for a in [Chat, Roster, Ride, Up, Accept, Back, PageUp] {
+            assert!(!function_key(d[a as usize].key), "{a:?}");
+        }
+        // A lone shoulder or face button is no shortcut.
+        assert!(!is_chord(pad::LEFT_SHOULDER) && !is_chord(pad::A) && !is_chord(0));
+    }
     #[test]
     fn defaults_validate_and_conflicts_are_contextual() {
         let mut p = defaults();
