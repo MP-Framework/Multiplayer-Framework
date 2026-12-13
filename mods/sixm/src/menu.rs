@@ -509,10 +509,7 @@ fn submit_name(m: &Mod, input: &str) {
         } else {
             with(|s| {
                 s.setup = None;
-                s.note = Some((
-                    "Name saved. Pick Free Roam or Story Mode.".into(),
-                    Tone::Good,
-                ));
+                s.note = Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
             });
         }
         return;
@@ -893,13 +890,14 @@ fn choose(m: &Mod, server: &Listed) {
     if let Some(wants) = wants
         && story::must_switch(m, wants)
     {
-        let to = if wants { "story mode" } else { "free roam" };
+        let to = if wants {
+            "switch to story mode"
+        } else {
+            "go online"
+        };
         return with(|s| {
             s.confirm = Some(server.key.clone());
-            s.note = Some((
-                format!("M (pad Y): switch to {to} from your last save"),
-                Tone::Warn,
-            ));
+            s.note = Some((format!("M (pad Y): {to} from your last save"), Tone::Warn));
         });
     }
     if named_join(server) && !valid_name(&net::name(m)) {
@@ -973,7 +971,7 @@ fn settings_tick(m: &Mod) {
                     Ok(if wants {
                         "Already in story mode."
                     } else {
-                        "Already in free roam."
+                        "Already online."
                     }
                     .to_owned())
                 } else {
@@ -1065,7 +1063,9 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
         (a, b) => format!("{a} / {b}"),
     };
-    let story = story::active(m);
+    // Story mode locks the browser, unless already on a server (joined at
+    // start, or a story server): then there is nothing to go online for.
+    let story = story::active(m) && !net::joined();
     let view = View {
         servers,
         reading,
@@ -1082,11 +1082,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         tab_buttons: &tab_buttons,
         pad,
         story,
+        switching: crate::modeswitch::busy(),
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
     for action in crate::ui::browse(m, &view) {
         match action {
-            // Story mode: no server is joined from here (`story off` first).
+            // Story mode: no server is joined from here ("Go online" first).
             Action::Join(_) | Action::Switch(_) | Action::Direct { .. } if story => {}
             Action::Close => {
                 if !unset_name(&net::name(m)) {
@@ -1118,6 +1119,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Back => with(|s| s.setup = None),
             Action::Rename => set_setup(m, None, None),
             Action::Settings => return open_rebinds(m, false),
+            // Story mode's "Go online": free roam, after the last save loads.
+            Action::GoOnline if story => match crate::modeswitch::begin(m, false, None) {
+                Ok(_) => return set_open(m, false),
+                Err(e) => with(|s| s.note = Some((cut(&e, 50), Tone::RED))),
+            },
+            Action::GoOnline => {}
         }
     }
 }
@@ -1196,10 +1203,8 @@ fn setup_tick(m: &Mod) {
                 } else {
                     with(|s| {
                         s.setup = None;
-                        s.note = Some((
-                            "Name saved. Pick Free Roam or Story Mode.".into(),
-                            Tone::Good,
-                        ));
+                        s.note =
+                            Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
                     });
                 }
                 return;
@@ -1252,7 +1257,7 @@ fn setup_tick(m: &Mod) {
     if let Some(entry) = &entry {
         p.text(cut(entry, 50), Tone::Value);
     } else {
-        p.text("Free Roam or Story Mode. Start with a name.", Tone::Text);
+        p.text("Online or Story Mode. Start with a name.", Tone::Text);
     }
     p.rule();
     p.row(Band::Plain, [(1, "01   CHARACTER NAME".into(), PINK)]);
@@ -1368,7 +1373,7 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         );
         let (badge, colour) = match wants {
             Some(true) => ("STORY MODE", STORY),
-            Some(false) => ("FREE ROAM", Tone::Value),
+            Some(false) => ("ONLINE", Tone::Value),
             None => ("ANY MODE", Tone::Dim),
         };
         let players = format!("{} / {} players", l.players.len(), l.max_players);
@@ -1453,12 +1458,12 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         [(
             1,
             format!(
-                "{} opens this again    You are in {}",
+                "{} opens this again    You are {}",
                 keys::name(m, keys::Action::Menu),
                 if story::active(m) {
-                    "story mode"
+                    "in story mode"
                 } else {
-                    "free roam"
+                    "online"
                 }
             ),
             Tone::Dim,
