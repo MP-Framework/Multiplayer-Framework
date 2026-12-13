@@ -75,6 +75,22 @@ mod ride;
 mod voice;
 #[cfg(not(windows))]
 mod voice {
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct Preferences {
+        pub enabled: bool,
+        pub noise_suppression: bool,
+        pub mic: u16,
+        pub output: u16,
+    }
+    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
+    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+    pub const LEVEL_STEP: u16 = 25;
+    pub fn preferences() -> Preferences {
+        Preferences::default()
+    }
+    pub fn set_preferences(_: &larp_mod_api::Mod, _: Preferences) -> Result<(), String> {
+        Err("Voice needs Windows.".into())
+    }
     pub fn settings_model() -> serde_json::Value { serde_json::Value::Null }
     pub fn save_settings(_: &larp_mod_api::Mod, _: &serde_json::Value) -> Result<(), String> { Err("Voice needs Windows.".into()) }
     pub fn start(_: &larp_mod_api::Mod) {}
@@ -184,7 +200,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
 const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-update [now] (this build; load a newer one) | story [on|off] (switch between story mode and free roam; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
+update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
 
 /// Every command in [`HELP`]: its name and how it is used (a command with
 /// two forms is there twice).
@@ -251,6 +267,7 @@ fn main(m: Mod) {
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     story::start(&m);
+    nameplates::load(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
         Err(e) => m.log(&format!("input: the runner's input cannot be held back: {e}")),

@@ -504,6 +504,11 @@ impl Client {
         lock(&self.view).clone()
     }
 
+    /// Reads the view where it is, without the copy [`Client::view`] makes.
+    pub fn with_view<R>(&self, f: impl FnOnce(&View) -> R) -> R {
+        f(&lock(&self.view))
+    }
+
     /// The events since the last call.
     pub fn events(&self) -> Vec<Event> {
         let rx = self.events.lock().unwrap_or_else(|e| e.into_inner());

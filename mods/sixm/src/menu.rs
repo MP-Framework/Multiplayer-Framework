@@ -189,6 +189,15 @@ impl Setup {
 }
 
 impl State {
+    fn forget_join(&mut self) {
+        if self.joining.take().is_some() {
+            self.note = None;
+        }
+        self.refusal = None;
+        self.join_error = None;
+        self.confirm = None;
+    }
+
     fn clear_for_name_setup(&mut self) {
         self.joining = None;
         self.refusal = None;
@@ -218,6 +227,12 @@ impl State {
             None
         }
     }
+}
+
+/// A mode switch left the server: a join still being let in is dropped, so
+/// the browser never goes on saying it is joining.
+pub fn forget_join() {
+    with(State::forget_join);
 }
 
 // Called on the network tick: never acquire the net mutex from here.
@@ -509,10 +524,7 @@ fn submit_name(m: &Mod, input: &str) {
         } else {
             with(|s| {
                 s.setup = None;
-                s.note = Some((
-                    "Name saved. Pick Free Roam or Story Mode.".into(),
-                    Tone::Good,
-                ));
+                s.note = Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
             });
         }
         return;
@@ -893,13 +905,14 @@ fn choose(m: &Mod, server: &Listed) {
     if let Some(wants) = wants
         && story::must_switch(m, wants)
     {
-        let to = if wants { "story mode" } else { "free roam" };
+        let to = if wants {
+            "switch to story mode"
+        } else {
+            "go online"
+        };
         return with(|s| {
             s.confirm = Some(server.key.clone());
-            s.note = Some((
-                format!("M (pad Y): switch to {to} from your last save"),
-                Tone::Warn,
-            ));
+            s.note = Some((format!("M (pad Y): {to} from your last save"), Tone::Warn));
         });
     }
     if named_join(server) && !valid_name(&net::name(m)) {
@@ -910,21 +923,173 @@ fn choose(m: &Mod, server: &Listed) {
 }
 
 /// The key settings as egui draws them.
+/// Everyone on the server joined, this player first and the others by name,
+/// for the settings' Players list; none off a server. Each other player is
+/// pinged every few seconds while the settings are open, for their ping.
+fn server_players(m: &Mod) -> Option<Vec<crate::ui::settings::Player>> {
+    use crate::ui::settings::Player;
+    let me = net::name(m);
+    let ms = |d: std::time::Duration| d.as_millis().min(9_999) as u32;
+    net::with_client(|c| {
+        if !c.joined() {
+            return None;
+        }
+        let muted = crate::voice::mutes();
+        // The client keeps the players' pings fresh itself.
+        c.with_view(|v| {
+            let mut list = vec![Player {
+                id: v.id.unwrap_or(0),
+                name: me,
+                me: true,
+                ping: v.server_rtt.map(ms),
+                talking: false,
+                muted: false,
+            }];
+            let mut others: Vec<Player> = v
+                .players
+                .values()
+                .map(|p| Player {
+                    id: p.id,
+                    name: p.name.clone(),
+                    me: false,
+                    ping: v.ping_of(p.id).map(ms),
+                    talking: false,
+                    muted: muted.contains(&p.id),
+                })
+                .collect();
+            others.sort_by_key(|p| (p.name.to_lowercase(), p.id));
+            list.extend(others);
+            Some(list)
+        })
+    })
+    .flatten()
+    .map(|mut list| {
+        // Out of the view's lock: the voice takes its own.
+        for p in &mut list {
+            p.talking = crate::voice::talking((!p.me).then_some(p.id));
+        }
+        list
+    })
+}
+
 fn settings_tick(m: &Mod) {
-    use crate::ui::settings::{Action, View};
+    use crate::ui::settings::{Action, General, View, Voice};
+    let players = server_players(m);
     let rows = keys::settings(m);
+    let name = net::name(m);
+    let update_note = crate::update::said();
     let pads = keys::pad_choices();
     let note = with(|s| s.settings_note.clone());
+    let tab_buttons = match (
+        keys::pad_name(m, keys::Action::PageUp),
+        keys::pad_name(m, keys::Action::PageDown),
+    ) {
+        (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
+        (a, b) => format!("{a} / {b}"),
+    };
     let view = View {
         rows: &rows,
         pads: &pads,
         note: note.as_ref().map(|(text, ok)| (text.as_str(), *ok)),
         back: keys::pad_pressed(m, keys::Action::Back),
+        tab: i32::from(keys::pad_pressed(m, keys::Action::PageDown))
+            - i32::from(keys::pad_pressed(m, keys::Action::PageUp)),
+        step: i32::from(keys::pad_pressed(m, keys::Action::Down))
+            - i32::from(keys::pad_pressed(m, keys::Action::Up)),
+        accept: keys::pad_pressed(m, keys::Action::Accept),
+        accept_held: keys::pad_held(m, keys::Action::Accept)
+            || m.key_down(vk::ENTER)
+            || m.key_down(vk::SPACE),
+        tab_buttons: &tab_buttons,
+        keys_first: with(|s| s.settings_controls),
+        voice: Voice {
+            now: crate::voice::preferences(),
+            defaults: crate::voice::Preferences::default(),
+            running: crate::resources::voice_running(),
+        },
+        general: General {
+            name: if unset_name(&name) { "" } else { &name },
+            autojoin: net::autojoin_on(m),
+            updates: crate::update::enabled(m),
+            build: crate::update::BUILD,
+            update_note: &update_note,
+            nameplates: crate::nameplates::shown(),
+            story: story::active(m),
+            switching: crate::modeswitch::busy(),
+        },
+        players: players.as_deref(),
     };
     for action in crate::ui::settings(m, &view) {
         let said = match action {
             Action::Set { id, pad, value } => keys::set(m, id, pad, value).map_err(|e| e.to_string()),
             Action::Reset => keys::reset(m).map(|()| "Every key and button is back to its default.".to_owned()),
+            Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
+                if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
+            }),
+            // What is said is what was saved, read back.
+            Action::Autojoin(on) => net::keep_autojoin(m, on).map(|_| {
+                if net::autojoin_on(m) {
+                    "The last server is joined when the game starts."
+                } else {
+                    "No server is joined when the game starts."
+                }
+                .to_owned()
+            }),
+            Action::Updates(on) => crate::update::set_enabled(m, on),
+            Action::CheckUpdates => Ok(crate::update::check_now(m)),
+            Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+            // The mode chosen here is the one the game starts in, too.
+            Action::Mode { story: wants } => {
+                if let Err(e) = story::prefer(m, wants) {
+                    Err(e)
+                } else if !story::must_switch(m, wants) {
+                    Ok(if wants {
+                        "Already in story mode."
+                    } else {
+                        "Already online."
+                    }
+                    .to_owned())
+                } else {
+                    match crate::modeswitch::begin(m, wants, None) {
+                        // The game loads the last save: the menu goes.
+                        Ok(_) => {
+                            crate::ui::stop_choosing();
+                            with(|s| {
+                                s.rebinds = false;
+                                s.settings_note = None;
+                            });
+                            set_open(m, false);
+                            return;
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Action::Mute { id, mute } => {
+                crate::voice::set_muted(id, mute);
+                let who = players
+                    .iter()
+                    .flatten()
+                    .find(|p| p.id == id)
+                    .map_or_else(|| format!("Player #{id}"), |p| p.name.clone());
+                Ok(format!(
+                    "{who} {}.",
+                    if mute {
+                        "is muted"
+                    } else {
+                        "can be heard again"
+                    }
+                ))
+            }
+            Action::Rename => {
+                crate::ui::stop_choosing();
+                with(|s| {
+                    s.rebinds = false;
+                    s.settings_note = None;
+                });
+                set_setup(m, None, None);
+                return;
+            }
             Action::Back => {
                 crate::ui::stop_choosing();
                 with(|s| {
@@ -1116,10 +1281,8 @@ fn setup_tick(m: &Mod) {
                 } else {
                     with(|s| {
                         s.setup = None;
-                        s.note = Some((
-                            "Name saved. Pick Free Roam or Story Mode.".into(),
-                            Tone::Good,
-                        ));
+                        s.note =
+                            Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
                     });
                 }
                 return;
@@ -1172,7 +1335,7 @@ fn setup_tick(m: &Mod) {
     if let Some(entry) = &entry {
         p.text(cut(entry, 50), Tone::Value);
     } else {
-        p.text("Free Roam or Story Mode. Start with a name.", Tone::Text);
+        p.text("Online or Story Mode. Start with a name.", Tone::Text);
     }
     p.rule();
     p.row(Band::Plain, [(1, "01   CHARACTER NAME".into(), PINK)]);
@@ -1288,7 +1451,7 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         );
         let (badge, colour) = match wants {
             Some(true) => ("STORY MODE", STORY),
-            Some(false) => ("FREE ROAM", Tone::Value),
+            Some(false) => ("ONLINE", Tone::Value),
             None => ("ANY MODE", Tone::Dim),
         };
         let players = format!("{} / {} players", l.players.len(), l.max_players);
@@ -1373,12 +1536,12 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         [(
             1,
             format!(
-                "{} opens this again    You are in {}",
+                "{} opens this again    You are {}",
                 keys::name(m, keys::Action::Menu),
                 if story::active(m) {
-                    "story mode"
+                    "in story mode"
                 } else {
-                    "free roam"
+                    "online"
                 }
             ),
             Tone::Dim,
@@ -1453,6 +1616,29 @@ mod tests {
         assert_eq!(accepted.server.key, story.key);
         assert!(ok);
         assert!(state.joining.is_none());
+    }
+
+    #[test]
+    fn a_mode_switch_drops_a_join_still_being_let_in() {
+        let mut state = State {
+            joining: Some(Join {
+                server: listed("story mode"),
+                since: Instant::now(),
+            }),
+            note: Some(("joining".into(), Tone::Dim)),
+            refusal: Some("full".into()),
+            ..Default::default()
+        };
+        state.forget_join();
+        assert!(state.joining.is_none() && state.note.is_none() && state.refusal.is_none());
+        // With no join, a note of its own stays.
+        state.note = Some(("hello".into(), Tone::Dim));
+        state.forget_join();
+        assert!(state.note.is_some());
+        assert!(
+            state.join_result(true, Instant::now()).is_none(),
+            "nothing answers late"
+        );
     }
 
     #[test]

@@ -66,6 +66,29 @@ fn called(story: bool) -> &'static str {
     if story { "story mode" } else { "free roam" }
 }
 
+/// The mode as players are told it: free roam is "online" to them.
+fn shown(story: bool) -> &'static str {
+    if story { "story mode" } else { "online" }
+}
+
+/// What a player is told when a switch begins.
+fn going(story: bool) -> &'static str {
+    if story {
+        "switching to story mode"
+    } else {
+        "going online"
+    }
+}
+
+/// What a player is told once a switch is done.
+fn arrived(story: bool) -> &'static str {
+    if story {
+        "you are in story mode"
+    } else {
+        "you are online"
+    }
+}
+
 /// Whether a switch is on.
 pub fn busy() -> bool {
     switch().is_some()
@@ -77,10 +100,12 @@ pub fn begin(m: &Mod, story: bool, then: Option<Listed>) -> Result<String, Strin
         return Err("already switching".into());
     }
     net::leave_for_good(m);
+    // A join still being let in is over: its "Joining..." never answers.
+    crate::menu::forget_join();
     *switch() = Some(Switch { story, step: Step::Leaving, since: Instant::now(), then });
     m.log(&format!("mode: switching to {}", called(story)));
-    crate::ui::notify(&m, &format!("sixm: switching to {}; the game loads your last save", called(story)), 8000);
-    Ok(format!("switching to {}: the game loads your last save", called(story)))
+    crate::ui::notify(&m, &format!("sixm: {}; the game loads your last save", going(story)), 8000);
+    Ok(format!("{}: the game loads your last save", going(story)))
 }
 
 /// What the loading screen says about a reload asked for `waited` ago.
@@ -149,7 +174,7 @@ pub fn tick(m: &Mod) -> bool {
                     let then = guard.take().and_then(|s| s.then);
                     drop(guard);
                     m.log(&format!("mode: in {} after {} s", called(story), waited.as_secs()));
-                    crate::ui::notify(&m, &format!("sixm: you are in {}", called(story)), 5000);
+                    crate::ui::notify(&m, &format!("sixm: {}", arrived(story)), 5000);
                     if let Some(server) = then {
                         menu::resume(m, &server);
                     }
@@ -163,7 +188,7 @@ pub fn tick(m: &Mod) -> bool {
     story::read_again();
     m.log(&format!("mode: not switched to {}: {failed}", called(story)));
     // The choice is written down by now, so a restart has it.
-    crate::ui::notify(&m, &format!("sixm: couldn't switch here. Restart the game to play {}.", called(story)), 10_000);
+    crate::ui::notify(&m, &format!("sixm: couldn't switch here. Restart the game to play {}.", shown(story)), 10_000);
     false
 }
 

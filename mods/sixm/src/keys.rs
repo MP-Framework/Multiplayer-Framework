@@ -457,6 +457,13 @@ pub fn pad_pressed(m: &Mod, a: Action) -> bool {
         && crate::controller::foreground()
         && crate::pad_source::sample(m).is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
 }
+/// Whether the pad's button for `a` is held down now.
+pub fn pad_held(m: &Mod, a: Action) -> bool {
+    let primary = pad_primary(pad_bits(m, a));
+    primary != 0
+        && crate::controller::foreground()
+        && crate::pad_source::sample(m).is_some_and(|p| p.buttons & primary != 0)
+}
 pub fn pressed(m: &Mod, a: Action) -> bool {
     let k = of(m, a);
     k != 0 && m.key_pressed(k) || pad_pressed(m, a)

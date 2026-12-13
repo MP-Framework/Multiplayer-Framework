@@ -30,27 +30,42 @@ static NOISE_SUPPRESSION: AtomicBool = AtomicBool::new(true);
 static MIC_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_MIC as u32);
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(DEFAULT_OUTPUT as u32);
 
+/// The player's voice settings: on or off, noise suppression, and the
+/// microphone's and the headphones' levels in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Preferences {
-    enabled: bool,
-    noise_suppression: bool,
-    mic: u16,
-    output: u16,
+pub struct Preferences {
+    pub enabled: bool,
+    pub noise_suppression: bool,
+    pub mic: u16,
+    pub output: u16,
 }
 
 impl Default for Preferences {
     fn default() -> Self { Self { enabled: true, noise_suppression: true, mic: DEFAULT_MIC, output: DEFAULT_OUTPUT } }
 }
 
+/// The microphone's level (percent) can be set from 50 to 400.
+pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
+/// The headphones' level (percent) can be set from 0 to 200.
+pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+/// Both levels go in steps of this many percent.
+pub const LEVEL_STEP: u16 = 25;
+
 fn valid(p: Preferences) -> bool {
-    (50..=400).contains(&p.mic) && p.mic % 25 == 0 && p.output <= 200 && p.output % 25 == 0
+    MIC_LEVELS.contains(&p.mic)
+        && p.mic.is_multiple_of(LEVEL_STEP)
+        && OUTPUT_LEVELS.contains(&p.output)
+        && p.output.is_multiple_of(LEVEL_STEP)
 }
 
-fn preferences() -> Preferences {
-    Preferences { enabled: ENABLED.load(Ordering::Acquire),
+/// The voice settings in use now.
+pub fn preferences() -> Preferences {
+    Preferences {
+        enabled: ENABLED.load(Ordering::Acquire),
         noise_suppression: NOISE_SUPPRESSION.load(Ordering::Relaxed),
         mic: MIC_GAIN.load(Ordering::Relaxed) as u16,
-        output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16 }
+        output: OUTPUT_GAIN.load(Ordering::Relaxed) as u16,
+    }
 }
 
 fn apply(p: Preferences) {
@@ -81,9 +96,22 @@ pub fn settings_model() -> serde_json::Value {
 pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
     if !crate::resources::voice_running() { return Err("This server isn't running the voice resource.".into()); }
     let p = decode(body).ok_or("Invalid or out-of-range voice settings.")?;
-    save_preferences(&m.data_dir(), p).map_err(|err|format!("Could not save voice settings: {err}"))?;
+    set_preferences(m, p)
+}
+
+/// Saves `p` and puts it to use at once: levels change while talking, and
+/// turning voice off stops the microphone and the speakers. Kept for every
+/// server, also when this one runs no voice.
+pub fn set_preferences(m: &Mod, p: Preferences) -> Result<(), String> {
+    if !valid(p) {
+        return Err("Invalid or out-of-range voice settings.".into());
+    }
+    save_preferences(&m.data_dir(), p)
+        .map_err(|err| format!("Could not save voice settings: {err}"))?;
     apply(p);
-    if !p.enabled { stop(); }
+    if !p.enabled {
+        stop();
+    }
     Ok(())
 }
 
@@ -112,8 +140,31 @@ pub fn set_muted(id: u32, mute: bool) {
     if mute { muted.insert(id); } else { muted.remove(&id); }
 }
 
+/// When each player was last heard, and this one last sent its voice: who
+/// is talking, for the Players list.
+static HEARD: Mutex<Option<HashMap<u32, Instant>>> = Mutex::new(None);
+static SENT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long after the last voice heard a player still shows as talking:
+/// frames come every 20 ms, so a short pause is not an end.
+const STILL_TALKING: Duration = Duration::from_millis(400);
+
+/// Whether player `id` (or this one, `None`) talked a moment ago.
+pub fn talking(id: Option<u32>) -> bool {
+    let at = match id {
+        Some(id) => HEARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|h| h.get(&id).copied()),
+        None => *SENT.lock().unwrap_or_else(|e| e.into_inner()),
+    };
+    at.is_some_and(|at| at.elapsed() < STILL_TALKING)
+}
+
 pub(crate) fn new_session() {
     *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // The next game's decoder and wideband negotiation also start clean.
     stop();
 }
@@ -669,10 +720,14 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
                 d.signal += u32::from(frame[1..WIRE].iter().any(|x| x.abs_diff(128) > 10));
             }
             c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame);
+            *SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         }
     }
     let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     for frame in c.take_voice() {
+        // A muted player still shows as talking: the list says who it is.
+        heard.get_or_insert_with(HashMap::new).insert(frame.0, now);
         let is_muted = muted.as_ref().is_some_and(|m| m.contains(&frame.0));
         let queued = !is_muted && a.play.try_send(frame).is_ok();
         if let Some(d) = counts.as_deref_mut() {
