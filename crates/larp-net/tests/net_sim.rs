@@ -187,8 +187,7 @@ fn shared_drive_on_a_bad_link() {
 fn a_stopping_server_says_goodbye() {
     let rt = runtime();
     let mut server = start(&rt);
-    let key = Identity::generate().unwrap().pkcs8();
-    let client = Client::connect(&server.addr.to_string(), "stays", Identity::from_pkcs8(&key).unwrap()).unwrap();
+    let client = Client::connect(&server.addr.to_string(), "stays", Identity::generate().unwrap()).unwrap();
     eventually("joined", || client.joined());
     client.events();
     let at = Instant::now();
