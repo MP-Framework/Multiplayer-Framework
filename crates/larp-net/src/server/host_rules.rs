@@ -36,7 +36,7 @@ impl HostRules {
                 words.insert(folded(word));
             }
         }
-        let odd = |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        let odd = |c: char| c.is_control() || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         if template.chars().count() > 160 || template.chars().any(odd) {
             return Err("welcome must be one line of up to 160 characters.".into());
         }
@@ -113,7 +113,10 @@ mod tests {
         assert_eq!(args, vec![serde_json::json!({"kind":"system", "text":"Hi xy"})]);
         assert!(!policy.summary().contains("Hi"));
         assert!(HostRules::new("x\ny", "", false).is_err());
-        assert!(HostRules::new("x\u{202e}y", "", false).is_err());
+        for mark in ['\u{61c}', '\u{200e}', '\u{200f}', '\u{202e}', '\u{2066}'] {
+            assert!(HostRules::new(&format!("x{mark}y"), "", false).is_err());
+        }
+        assert!(HostRules::new("Привет, مرحبا, 你好", "", false).is_ok());
         assert!(HostRules::new(&"ü".repeat(160), "", false).is_ok());
         assert!(HostRules::new(&"x".repeat(161), "", false).is_err());
         let many = HostRules::new(&"{name}".repeat(26), "", false).unwrap();
