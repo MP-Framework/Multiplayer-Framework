@@ -59,13 +59,17 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    in the race, and their cars and traffic, go from the racer's game. The racer gets the track, their
    grid spot and the race's world (`race:track`). The client moves 3 m beside the grid spot once, and
    holds the race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
+   No traffic means the game makes none, and the host takes away the game's own vehicles (traffic,
+   parked cars, the airport's planes) within 300 m of the racer, up to eight a second.
 4. **Grid and car.** There is one grid spot, 6 m behind the start line and facing the first checkpoint,
    and every racer's car is made on it. Once the server has the racer within 20 m of it, it makes the
    race's car there, facing up the track (`spawn_car` with `handoff` and `at`), held by the resource, and
    tells the racer which object it is (`race:car`). Their game puts them in the driver's seat
-   (`race.seat`). From joining until 10 s after GO the other racers' cars are ghosts to theirs
-   (`race.ghost`): they pass through it. After that each pair turns solid once the two
-   cars are 6 m apart, so nobody is made solid inside another car.
+   (`race.seat`) and starts the engine; from then until they finish, a racer who gets out is put back.
+   The car is held still until GO (`race.hold`), so nobody jumps the start. From joining until 10 s
+   after GO the other racers' cars are ghosts to theirs (`race.ghost`): they pass through it. After
+   that each pair turns solid once the two cars are 6 m apart, so nobody is made solid inside another
+   car.
 5. **Countdown.** 60 s after opening (or at `/race start` by whoever opened it, or an admin) the server
    sets the start time on its clock and sends every racer the delay (`race:countdown`). A client starts
    its own count from when that arrives, less half its round trip, so everyone sees **GO** at about the
@@ -119,13 +123,24 @@ it is next) is one of the game's race checkpoints, so only it stands as a beam; 
 grid spot are blips labelled by the script ("Checkpoint 3", "Finish"). The game draws a beam for every
 race checkpoint it makes, so a host without `race.seat` (which drew the one after as a race checkpoint
 too) is sent only the next one and the one after. A build without the marker natives gets labelled blips
-for all of them. Scripts get no handles; only the `race` resource has the bindings; its marks, seat and
-ghosts go when it stops.
+for all of them. Scripts get no handles; only the `race` resource has the bindings; its marks, seat,
+hold and ghosts go when it stops.
+
+A track's points are where a player stood or drove, about a metre up, so a beam made there floated. The
+host looks for the ground under each beam (`GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD`, from a metre above
+the point, accepted only up to 5 m below it) twice a second until it finds it, and makes the beam there
+(the game's race checkpoints cannot be moved, so it is made again). Ground not loaded yet (the game
+reads 0 or nothing) leaves the beam where it was given until it is.
 
 The ghosts are this game's alone: each frame `SET_ENTITY_NO_COLLISION_ENTITY` both ways between the
 race's car (or the car the player is in) and every other shared car here, which in the race's own part
-of the world are the racers'. Its last argument must be false: with true the cars still hit each other.
-Each racer's game does the same for their own car, so a pair passes through on both sides. The host
+of the world are the racers'. The native keeps a list of pairs on the first car, each with a mode (twice
+the last argument, see [contacts](../vehicle-engine/04-contacts.md)). With false the pair passes through
+until it is changed; to let it go the host asks for the pair again with true, and from then the cars hit
+each other again. Asked with true alone, they hit each other from the start. Each racer's game does the
+same for their own car, so a pair passes through on both sides. The `blips` report gives the closest
+another shared car came to ours since the ghosts were let go: about 2 m or more when they hit each
+other, near nothing when one passes through. The host
 also sets `SET_ENTITY_ALPHA` 140 on the ghosts (and `RESET_ENTITY_ALPHA` when they turn solid); the game
 keeps the value (`GET_ENTITY_ALPHA` reads 140) but draws the cars solid all the same. Taking a car's
 whole collision away instead (`SET_ENTITY_COLLISION` false, physics kept) is not a way: a car so treated
@@ -140,7 +155,8 @@ the spawn message every build already reads.
 | Server | Client | Result |
 |---|---|---|
 | Without the resource | Any | No races. Nothing else changes. |
-| With it | With `race.seat` | Full races: one beam, every checkpoint on the map, seated on the grid, ghosts at the start. |
+| With it | With `race.hold` | Full races: one beam on the ground, every checkpoint on the map, seated on the grid and kept in the car, held until GO, ghosts at the start, no traffic. |
+| With it | With `race.seat` | Full races as above, but the car can jump the start, the racer can get out, the engine is theirs to start, the ghosts are never let go, beams float and the game's own vehicles stay. |
 | With it | With `race.world` and start marks | Races with the next two checkpoints as beams, cars made on the one grid spot without ghosts, and the racer gets in themselves. |
 | With it | With four-mark `race.marks` only | Races with checkpoint markers but no start blips (the script falls back to the race's own four marks); the time, weather and traffic are the server's. A start is found with `/race list` and its place. |
 | With it | Older | The script runs; no map markers. It still races, with the distance in the panel. |
@@ -189,6 +205,16 @@ through it; past 10 s, apart, the ghost was let go (`blips`: `ghost false | ghos
 the grid spot (a racer's own, kept from an earlier race) stopped the race's car being made there
 (`carspawn_blocked`), and the racer was not seated.
 
+That build never let the ghosts go: a car passed through the race's car long after 10 s. The next
+build was checked against the same list. On joining, the host cleared 71 of the game's vehicles within
+a few seconds (population type 6: parked cars, the planes, a car left from an earlier race), then one
+or two a second as the game made more. The car came and the player was in it with the engine running at
+once; held, the throttle did not move it; F began to get out and the player was put straight back.
+After GO the race's car drove through a shared car on the grid, and the hold and the ghost were let go
+(`held false | ghost false | ghosts 0`). With ghosting turned on and off from the console, a shared car
+let go of stopped the race's car at its bumper and was pushed, twice (closest since let go 3.2 m, from
+before they parted). The beam was found 1.3 m above the ground, remade on it, and stood on the tarmac.
+
 Also not checked: two clients in one race, the countdown across real latency, the minimap (it was not on
 screen), and whether 60 m of slack suits fast cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
 (distance over a top speed) would catch a teleport.
@@ -200,4 +226,6 @@ screen), and whether 60 m of slack suits fast cars. A client can still lie about
 2. A dimmer look for the one after (the +1C float, the optional floats), what the trigger does when
    left on (a sound or flash on passing), and a blip route.
 3. Take the car from under a seated racer at the end (a car left on the grid spot stops the next race's
-   car), a see-through look for ghosts, and laps.
+   car until the traffic clearing takes it), a see-through look for ghosts, and laps.
+4. Stop the exit itself rather than putting the racer back (the game's control numbers are not known
+   yet).

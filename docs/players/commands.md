@@ -167,11 +167,12 @@ server, in free roam. The server keeps the time and decides who finished where.
 
 When you join:
 
-- You race in the race's own copy of the world: players who are not in it, and the traffic, are gone
-  until you leave.
+- You race in the race's own copy of the world: players who are not in it, the traffic, parked cars and
+  planes are gone until you leave.
 - The time and weather are the race's own, for you only.
 - You are moved to the grid behind the start line, the race's car appears there for you and you are put
-  in the driver's seat.
+  in the driver's seat with the engine running. It stays still until GO, and you stay in it until you
+  finish.
 - Everyone starts from the same spot: the other racers' cars are ghosts you drive through until
   10 seconds after GO, and turn solid once you are apart.
 

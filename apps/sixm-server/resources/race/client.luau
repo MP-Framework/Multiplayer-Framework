@@ -9,9 +9,10 @@
 -- Out of a race, each saved race's start is on the map; at one, E opens it
 -- (or joins it, if it is the one open). In a race, `race.world` holds this
 -- game's time, weather and traffic to the race's, `race.seat` puts the
--- player in the race's car, and `race.ghost` lets the racers' cars (all made
--- on the one grid spot) pass through each other until GHOST_FOR seconds
--- after the start and they are apart.
+-- player in the race's car (and keeps them in it until they finish),
+-- `race.hold` keeps it still until GO, and `race.ghost` lets the racers' cars
+-- (all made on the one grid spot) pass through each other until GHOST_FOR
+-- seconds after the start and they are apart.
 
 local PROMPT_REACH = 8     -- metres from a start where E opens the race
 local STAND_ASIDE = 3      -- metres beside the grid spot a racer is put, by their car's door
@@ -21,6 +22,7 @@ local locks = type(race) == "table" and type(race.world) == "function"
 -- checkpoint can be on the map; an older one draws each as a beam.
 local seats = type(race) == "table" and type(race.seat) == "function"
 local ghosts = type(race) == "table" and type(race.ghost) == "function"
+local holds = type(race) == "table" and type(race.hold) == "function"
 local GHOST_FOR = 10       -- seconds after GO the racers' cars stay ghosts
 local current = nil
 local shown = ""
@@ -151,8 +153,12 @@ local function ghost(on)
     if ghosts then pcall(race.ghost, on) end
 end
 
+local function hold(on)
+    if holds then pcall(race.hold, on) end
+end
+
 local function clear()
-    if current then seat(nil) ghost(false) end
+    if current then seat(nil) ghost(false) hold(false) end
     current, lastCount = nil, nil
     lock_world(nil)
     draw_marks()
@@ -241,6 +247,8 @@ net.on("race:car", function(serial, car)
     if not r or r.serial ~= serial or type(car) ~= "number" or r.car == car then return end
     r.car = car
     seat(car)
+    -- Still until GO: no jumping the start.
+    if r.state ~= "running" then hold(true) end
 end)
 
 net.on("race:countdown", function(serial, ms)
@@ -278,6 +286,8 @@ net.on("race:finish", function(serial, id, name, place, ms)
     if not r or r.serial ~= serial then return end
     if id == r.me then
         r.finished = {place = place, ms = ms}
+        -- Done: free to get out.
+        seat(nil)
         draw_marks()
         ui.notify(string.format("You finished %s in %s!", ordinal(place), clock(ms)), 8000)
     else
@@ -305,6 +315,10 @@ on("tick", function()
             lastCount = left
             ui.notify(tostring(left), 900)
         end
+    end
+    if r.state == "running" and not r.going then
+        r.going = true
+        hold(false)
     end
     if r.state == "running" and r.goAt and not r.solid and t >= r.goAt + GHOST_FOR then
         -- Each car turns solid once it is out of the others.

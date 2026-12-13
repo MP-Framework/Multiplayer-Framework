@@ -266,10 +266,11 @@ fn client(with_engine: bool) -> Vm {
     if with_engine {
         vm.load(
             "engine",
-            "seats, ghosts = {}, {}
+            "seats, ghosts, holds = {}, {}, {}
             race = {marks=function(l) table.insert(marks, l) return true end, world=function(w) world = w return true end,
                 seat=function(c) table.insert(seats, c or false) return true end,
-                ghost=function(on) table.insert(ghosts, on) return true end}",
+                ghost=function(on) table.insert(ghosts, on) return true end,
+                hold=function(on) table.insert(holds, on) return true end}",
         )
         .unwrap();
     }
@@ -310,11 +311,13 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3, -6, 0]]));
     // The cars on the grid spot are ghosts to each other from now.
     assert_eq!(vm.eval("return ghosts").unwrap(), json!([true]));
-    // The race's car comes: the player is put in it, once.
+    // The race's car comes: the player is put in it, once, and it is held
+    // still until GO.
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(9), json!(555)]);
     assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
+    assert_eq!(vm.eval("return holds").unwrap(), json!([true]));
     assert_eq!(
         vm.eval("return world").unwrap(),
         json!({"hour": 21, "minute": 30, "weather": "rain", "traffic": false})
@@ -332,8 +335,12 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
         vm.eval("return notes").unwrap(),
         json!(["You joined the airport race.", "3", "2", "1"])
     );
+    assert_eq!(vm.eval("return holds").unwrap(), json!([true]));
     frame(&vm, 2.96);
     assert_eq!(vm.eval("return notes[#notes]").unwrap(), json!("GO!"));
+    // Let go at GO, once.
+    frame(&vm, 3.5);
+    assert_eq!(vm.eval("return holds").unwrap(), json!([true, false]));
     // The finish is the one after: on the map, not yet a beam.
     assert_eq!(vm.eval(kinds).unwrap(), json!(["next", "after"]));
     // Through the first checkpoint: claimed once, and the marks move on.
@@ -365,6 +372,8 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
         vm.eval("return notes[#notes]").unwrap(),
         json!("You finished 1st in 1:01.2!")
     );
+    // Finished: free to leave the car.
+    assert_eq!(vm.eval("return seats").unwrap(), json!([102, false]));
     frame(&vm, 11.0);
     assert_eq!(
         vm.eval("return hud[2].spans[2][2]").unwrap(),

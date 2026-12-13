@@ -205,6 +205,7 @@ struct Shared {
     /// `race.seat` and `race.ghost` since the last frame.
     race_seat: Option<Option<u32>>,
     race_ghost: Option<bool>,
+    race_hold: Option<bool>,
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
 }
@@ -686,6 +687,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let mut s = rt.shared.borrow_mut();
             if let Some(car) = s.race_seat.take() { rt.race_car.seat(car); }
             if let Some(on) = s.race_ghost.take() { rt.race_car.ghost(on); }
+            if let Some(on) = s.race_hold.take() { rt.race_car.hold(on); }
             rt.race_car.tick(m, s.view.as_ref());
         }
         // Keep pre-sample callback/expiry switches through every tick handler.
@@ -1044,6 +1046,7 @@ impl Runtime {
             s.race_marks.clear();
             s.race_seat = None;
             s.race_ghost = None;
+            s.race_hold = None;
             self.race_marks.clear(m);
             self.race_car.clear(m);
             crate::race::set_lock(None);
@@ -1440,6 +1443,12 @@ impl Runtime {
             let shared = self.shared.clone();
             vm.function("race", "ghost", move |_, on: bool| {
                 shared.borrow_mut().race_ghost = Some(on);
+                Ok(true)
+            })?;
+            // `race.hold(on)`: the race's car held still (until GO).
+            let shared = self.shared.clone();
+            vm.function("race", "hold", move |_, on: bool| {
+                shared.borrow_mut().race_hold = Some(on);
                 Ok(true)
             })?;
             // `race.world{hour, minute, weather?, traffic?}` or nil: this
