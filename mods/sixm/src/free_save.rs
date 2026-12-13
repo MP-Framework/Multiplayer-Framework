@@ -11,7 +11,7 @@
 //! free roam continues from the player's, and saves into ours all the same.
 //!
 //! The title asks the console's runtime for its save interface through a
-//! pointer it keeps ([`QUERY`]) and calls methods of its table. Five of them
+//! pointer it keeps ([`QUERY`]) and calls methods of its table. Seven of them
 //! name or list containers: those are ours while this mod is loaded, and all
 //! they change is the name. Reading, writing and where it is all kept stay the
 //! runtime's work, so this is the same on every host.
@@ -103,10 +103,10 @@ const SUBMIT_ASYNC: usize = 0xE0 / 8;
 const SUBMIT_RESULT: usize = 0xE8 / 8;
 
 /// The slots we take, and what was in them.
-const TAKEN: [usize; 5] = [DELETE, ABOUT, LIST, CREATE, UPDATE];
+const TAKEN: [usize; 7] = [DELETE, ABOUT, LIST, CREATE, UPDATE, CLOSE, CLOSE_UPDATE];
 /// Those we call besides.
-const USED: [usize; 5] = [CLOSE, CLOSE_UPDATE, WRITE, SUBMIT_ASYNC, SUBMIT_RESULT];
-static WAS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+const USED: [usize; 3] = [WRITE, SUBMIT_ASYNC, SUBMIT_RESULT];
+static WAS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
 static TABLE: AtomicUsize = AtomicUsize::new(0);
 /// Title threads inside one of our functions.
 static INSIDE: AtomicU32 = AtomicU32::new(0);
@@ -116,12 +116,49 @@ static MOD: Mutex<Option<Mod>> = Mutex::new(None);
 /// The save interface itself.
 static THIS: AtomicUsize = AtomicUsize::new(0);
 
-/// Whose world is up, once a switch said so (0: the mode says it).
-static WORLD: AtomicU8 = AtomicU8::new(0);
-/// Between two modes: the one that comes ([`FREE`] or [`STORY`]), else 0.
-static COMING: AtomicU8 = AtomicU8::new(0);
+/// Whose world is up and which one comes, in one word: no thread sees half of
+/// a change. See [`Who`].
+static WHO: AtomicU8 = AtomicU8::new(0);
 const FREE: u8 = 1;
 const STORY: u8 = 2;
+
+/// `world`: whose world is up, once a switch said so (0: the mode says it).
+/// `coming`: between two modes, the one that comes ([`FREE`] or [`STORY`]),
+/// else 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Who {
+    world: u8,
+    coming: u8,
+}
+
+impl Who {
+    fn of(word: u8) -> Who {
+        Who { world: word & 3, coming: word >> 2 & 3 }
+    }
+    fn word(self) -> u8 {
+        self.world | self.coming << 2
+    }
+    fn now() -> Who {
+        Who::of(WHO.load(Ordering::SeqCst))
+    }
+    /// Kept for this process as well: a sixm loaded anew goes on from it, and
+    /// not from what the mode was set to.
+    fn keep(self) {
+        WHO.store(self.word(), Ordering::SeqCst);
+        // SAFETY: Windows keeps its own lock on the environment.
+        unsafe { std::env::set_var(KEPT, self.word().to_string()) };
+    }
+    /// Whether the world that is up is free roam's.
+    fn world_free(self, m: &Mod) -> bool {
+        if self.world == 0 { story::online_now(m) } else { self.world == FREE }
+    }
+    /// Whether a world that is loaded now is free roam's.
+    fn loads_free(self, m: &Mod) -> bool {
+        if self.coming == 0 { self.world_free(m) } else { self.coming == FREE }
+    }
+}
+/// Set once this mod was loaded in this process.
+const KEPT: &str = "SIXM_SAVE_WORLD";
 
 /// Whether free roam reads our save: 0 not looked, 1 yes, 2 no.
 static READY: AtomicU8 = AtomicU8::new(0);
@@ -134,11 +171,18 @@ static LATE: AtomicBool = AtomicBool::new(true);
 static FROM_OWN: AtomicBool = AtomicBool::new(false);
 /// The save interface's provider as last seen.
 static PROVIDER: AtomicUsize = AtomicUsize::new(0);
-/// The title's open containers of saves: the name it asked for, and the one
-/// it got.
-static OPEN: Mutex<Option<HashMap<usize, (CString, CString)>>> = Mutex::new(None);
-/// The container a save was last led to; closed when the next one is.
-static LED: AtomicUsize = AtomicUsize::new(0);
+/// The title's open containers, from [`create`] to [`close`].
+static OPEN: Mutex<Option<HashMap<usize, Opened>>> = Mutex::new(None);
+/// Updates led to another container than the title's: that one, open until the
+/// update is closed.
+static LED: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
+
+#[derive(Clone)]
+struct Opened {
+    provider: usize,
+    /// Of a save: the name the title asked for, and the one it got.
+    save: Option<(CString, CString)>,
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -184,22 +228,6 @@ fn title_save(name: &CStr) -> bool {
     name.to_bytes().starts_with(b"SARC")
 }
 
-/// Whether a world that is loaded now is free roam's.
-fn loads_free(m: &Mod) -> bool {
-    match COMING.load(Ordering::Acquire) {
-        0 => world_free(m),
-        coming => coming == FREE,
-    }
-}
-
-/// Whether the world that is up is free roam's.
-fn world_free(m: &Mod) -> bool {
-    match WORLD.load(Ordering::Acquire) {
-        0 => story::online_now(m),
-        world => world == FREE,
-    }
-}
-
 /// Where a save the title asked to write as `asked` goes. Between two modes,
 /// and in a story whose mode is already free roam's (a switch that failed
 /// half way), what the title has is nobody's.
@@ -212,8 +240,8 @@ fn written_to(asked: &CStr, moving: bool, world_free: bool, mode_free: bool) -> 
 }
 
 fn goes_to(m: &Mod, asked: &CStr) -> CString {
-    let moving = COMING.load(Ordering::Acquire) != 0;
-    let to = written_to(asked, moving, world_free(m), story::online_now(m));
+    let who = Who::now();
+    let to = written_to(asked, who.coming != 0, who.world_free(m), story::online_now(m));
     // A world from before this mod could bring its save: that one is still to
     // come, and this world isn't to take its place.
     if to == OURS && LATE.load(Ordering::Acquire) {
@@ -251,7 +279,8 @@ fn asked(this: This, provider: Handle, name: *const c_char) -> Option<(Mod, CStr
     }
     let m = lock(&MOD).clone()?;
     // A switch opens the save it loads; else only a list says it is a load.
-    let ours = loads_free(&m) && ready(&m, COMING.load(Ordering::Acquire) != 0);
+    let who = Who::now();
+    let ours = who.loads_free(&m) && ready(&m, who.coming != 0);
     Some((m, name.into(), ours))
 }
 
@@ -265,17 +294,35 @@ extern "system" fn create(this: This, provider: Handle, name: *const c_char, out
     if hr >= 0 && !out.is_null() {
         // SAFETY: the runtime filled it in.
         let handle = unsafe { *out } as usize;
-        let mut open = lock(&OPEN);
-        let open = open.get_or_insert_default();
-        match asked {
-            Some((_, name, _)) => {
-                let got = if ours { CString::from(OURS) } else { name.clone() };
-                open.insert(handle, (name, got));
-            }
-            None => _ = open.remove(&handle),
-        }
+        let save = asked.map(|(_, name, _)| {
+            let got = if ours { CString::from(OURS) } else { name.clone() };
+            (name, got)
+        });
+        lock(&OPEN).get_or_insert_default().insert(handle, Opened { provider: provider as usize, save });
     }
     hr
+}
+
+extern "system" fn close(this: This, container: Handle) {
+    let _inside = Inside::now();
+    // Before it is free for another.
+    if let Some(open) = &mut *lock(&OPEN) {
+        open.remove(&(container as usize));
+    }
+    // SAFETY: as in `create`.
+    let real: Close = unsafe { real(CLOSE) };
+    real(this, container);
+}
+
+extern "system" fn close_update(this: This, update: Handle) {
+    let _inside = Inside::now();
+    let led = lock(&LED).as_mut().and_then(|l| l.remove(&(update as usize)));
+    // SAFETY: as in `create`.
+    let (real, close): (Close, Close) = unsafe { (real(CLOSE_UPDATE), real(CLOSE)) };
+    real(this, update);
+    if let Some(container) = led {
+        close(this, container as Handle);
+    }
 }
 
 extern "system" fn delete(this: This, provider: Handle, name: *const c_char, block: *mut c_void) -> Hr {
@@ -334,7 +381,7 @@ extern "system" fn list(this: This, provider: Handle, context: *mut c_void, told
     let real: List = unsafe { real(LIST) };
     let Some(told) = told else { return real(this, provider, context, told) };
     let m = lock(&MOD).clone();
-    let online = m.is_some_and(|m| loads_free(&m) && ready(&m, true));
+    let online = m.is_some_and(|m| Who::now().loads_free(&m) && ready(&m, true));
     let mut asked = Asked { told, context, name: std::ptr::null(), online };
     real(this, provider, (&raw mut asked).cast(), Some(tell))
 }
@@ -344,26 +391,37 @@ extern "system" fn update(this: This, container: Handle, display: *const c_char,
     let _inside = Inside::now();
     // SAFETY: as in `create`.
     let (real, create, close): (Update, Create, Close) = unsafe { (real(UPDATE), real(CREATE), real(CLOSE)) };
-    let names = lock(&OPEN).as_ref().and_then(|o| o.get(&(container as usize)).cloned());
-    let (Some((asked, got)), Some(m)) = (names, lock(&MOD).clone()) else {
-        return real(this, container, display, out);
+    let Some(m) = lock(&MOD).clone() else { return FAIL };
+    let opened = lock(&OPEN).as_ref().and_then(|o| o.get(&(container as usize)).cloned());
+    let Some(Opened { provider, save }) = opened else {
+        // Opened before this mod came. In the story that is the story's own;
+        // else it may be too, and rather no save than one in the wrong place.
+        if goes_to(&m, SEEN).as_c_str() == SEEN {
+            return real(this, container, display, out);
+        }
+        log("a save of which nobody knows whose it is: not kept");
+        return FAIL;
     };
+    // Something else than a save.
+    let Some((asked, got)) = save else { return real(this, container, display, out) };
     let to = goes_to(&m, &asked);
     let hr = if to == got {
         real(this, container, display, out)
     } else {
-        let provider = PROVIDER.load(Ordering::Acquire) as Handle;
         let mut other = std::ptr::null_mut();
-        // Rather no save than one in the wrong place.
-        if provider.is_null() || create(this, provider, to.as_ptr(), &mut other) < 0 {
+        if create(this, provider as Handle, to.as_ptr(), &mut other) < 0 {
             log("a save had nowhere to go: not kept");
             return FAIL;
         }
-        let before = LED.swap(other as usize, Ordering::AcqRel);
-        if before != 0 {
-            close(this, before as Handle);
+        let hr = real(this, other, display, out);
+        if hr >= 0 && !out.is_null() {
+            // SAFETY: the runtime filled it in.
+            let update = unsafe { *out } as usize;
+            lock(&LED).get_or_insert_default().insert(update, other as usize);
+        } else {
+            close(this, other);
         }
-        real(this, other, display, out)
+        hr
     };
     if to.as_c_str() == NOWHERE {
         log("the game saved a world that is neither mode's: not kept");
@@ -549,17 +607,19 @@ fn put(_: *const AtomicUsize, _: usize) -> bool {
 }
 
 /// Our functions, for the slots in [`TAKEN`].
-fn ours_for() -> [usize; 5] {
+fn ours_for() -> [usize; 7] {
     [
         delete as Delete as usize,
         about as About as usize,
         list as List as usize,
         create as Create as usize,
         update as Update as usize,
+        close as Close as usize,
+        close_update as Close as usize,
     ]
 }
 
-/// Takes the five slots once the title has the runtime; whether it is done.
+/// Takes the slots once the title has the runtime; whether it is done.
 fn install() -> Option<Result<(), String>> {
     let base = pool::title_if_there()?;
     // SAFETY: inside the title, which is mapped.
@@ -591,8 +651,8 @@ fn install() -> Option<Result<(), String>> {
         // SAFETY: a slot of the table.
         was.store(unsafe { (*slot(i)).load(Ordering::Acquire) }, Ordering::Release);
     }
-    // Saving first, listing last: none ever sees a list it can't open.
-    for i in [4, 3, 0, 1, 2] {
+    // Listing last: none ever sees a list it can't open.
+    for i in [6, 5, 3, 4, 0, 1, 2] {
         if !put(slot(i), taken[i]) {
             restore();
             return Some(Err("the runtime's table can't be changed".into()));
@@ -601,35 +661,36 @@ fn install() -> Option<Result<(), String>> {
     Some(Ok(()))
 }
 
-/// Gives back the slots that are still ours. Whether none leads here any more.
+/// Gives back the slots that are still ours. Whether there were any.
 fn restore() -> bool {
     let table = TABLE.load(Ordering::Acquire);
     if table == 0 {
-        return true;
+        return false;
     }
     let ours = ours_for();
-    let mut all = true;
-    for i in [2, 1, 0, 3, 4] {
+    for i in [2, 1, 0, 4, 3, 5, 6] {
         let slot = (table + TAKEN[i] * 8) as *const AtomicUsize;
         // SAFETY: a slot of the table.
         if unsafe { (*slot).load(Ordering::Acquire) } == ours[i] {
-            all &= put(slot, WAS[i].load(Ordering::Acquire));
+            put(slot, WAS[i].load(Ordering::Acquire));
         }
     }
-    all
+    true
 }
 
 /// Waits for the title's runtime on a thread of its own: the title looks for
 /// its saves long before the first tick.
 pub fn start(m: &Mod) {
     *lock(&MOD) = Some(m.clone());
-    // Loaded with the game, and not again while it runs: kept for the process,
-    // as this mod's own memory goes with it.
-    const SEEN_BEFORE: &str = "SIXM_SAVE_SEEN";
-    let late = std::env::var_os(SEEN_BEFORE).is_some() || story::was_up(m);
-    LOADS.store(!late, Ordering::Release);
-    // SAFETY: Windows keeps its own lock on the environment.
-    unsafe { std::env::set_var(SEEN_BEFORE, "1") };
+    // Nothing kept: loaded with the game, and not again while it runs.
+    let before = std::env::var(KEPT).ok().and_then(|w| w.parse().ok()).map(Who::of);
+    LOADS.store(before.is_none() && !story::was_up(m), Ordering::Release);
+    let who = before.unwrap_or(Who { world: 0, coming: 0 });
+    who.keep();
+    if who.coming != 0 {
+        // Nobody finishes that switch now, or says which world came of it.
+        m.log("save: sixm was loaded again in the middle of a switch of modes; nothing is saved until the next one, or a restart");
+    }
     let worker = thread::Builder::new().name("sixm-save".into()).spawn(|| {
         let since = Instant::now();
         while !STOP.load(Ordering::Acquire) {
@@ -652,15 +713,13 @@ pub fn stop() {
     if let Some(w) = worker {
         let _ = w.join();
     }
-    let given_back = restore();
-    // A thread may have read a slot and not be in our function yet.
-    thread::sleep(Duration::from_millis(50));
+    if restore() {
+        // Anyone who read a slot before may still come here, however late.
+        stay();
+    }
     let until = Instant::now() + Duration::from_secs(3);
     while INSIDE.load(Ordering::SeqCst) > 0 && Instant::now() < until {
         thread::sleep(Duration::from_millis(1));
-    }
-    if !given_back || INSIDE.load(Ordering::SeqCst) > 0 {
-        stay();
     }
     lock(&MOD).take();
 }
@@ -681,8 +740,8 @@ fn stay() {}
 /// [`arrived`] the title reads the saves of the one that comes, and what it
 /// saves is not kept.
 pub fn leaving(m: &Mod, story: bool) {
-    WORLD.store(if world_free(m) { FREE } else { STORY }, Ordering::Release);
-    COMING.store(if story { STORY } else { FREE }, Ordering::Release);
+    let world = if Who::now().world_free(m) { FREE } else { STORY };
+    Who { world, coming: if story { STORY } else { FREE } }.keep();
     LOADS.store(!story, Ordering::Release);
     LATE.store(false, Ordering::Release);
     READY.store(0, Ordering::Release);
@@ -690,9 +749,9 @@ pub fn leaving(m: &Mod, story: bool) {
 
 /// The switch is over: the new world is up (`done`), or the old one still.
 pub fn arrived(done: bool) {
-    let coming = COMING.swap(0, Ordering::AcqRel);
-    if done && coming != 0 {
-        WORLD.store(coming, Ordering::Release);
+    let Who { world, coming } = Who::now();
+    if coming != 0 {
+        Who { world: if done { coming } else { world }, coming: 0 }.keep();
     }
 }
 
@@ -757,6 +816,16 @@ mod tests {
         assert_eq!(written_to(own, false, true, true), OURS);
         // A switch to the story that failed: still free roam's world.
         assert_eq!(written_to(own, false, true, false), OURS);
+    }
+
+    #[test]
+    fn who_is_up_and_who_comes_fit_one_word() {
+        for world in 0..3 {
+            for coming in 0..3 {
+                let who = Who { world, coming };
+                assert_eq!(Who::of(who.word()), who);
+            }
+        }
     }
 
     #[test]
