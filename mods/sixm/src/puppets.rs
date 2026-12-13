@@ -3670,34 +3670,49 @@ fn npc_wake_due(fresh: bool, grounded: bool, gap: f32, speed: f32, local_speed: 
 
 // Vehicle-native longitudinal recovery on the same stretch of road.
 // Use real source speed rather than a slow kick that guarantees a growing gap.
-fn traffic_forward_nudge(delta: Vector3, velocity: [f32; 3], heading: f32, readback: f32) -> Option<(Vector3, f32)> {
-    if !heading.is_finite() || !(0.0..0.5).contains(&readback)
-        || delta.z.abs() > 1.0 || !delta.z.is_finite()
-        || !velocity.iter().all(|v| v.is_finite()) { return None; }
+fn traffic_forward_nudge(delta: Vector3, velocity: [f32; 3], heading: f32, readback: f32) -> Result<(Vector3, f32), &'static str> {
+    if !heading.is_finite() { return Err("heading_invalid"); }
+    if !(0.0..0.5).contains(&readback) { return Err("readback"); }
+    if delta.z.abs() > 1.0 || !delta.z.is_finite() { return Err("height"); }
+    if !velocity.iter().all(|v| v.is_finite()) { return Err("velocity_invalid"); }
     let (sin, cos) = heading.to_radians().sin_cos();
     let (fx, fy) = (-sin, cos);
     let forward = velocity[0] * fx + velocity[1] * fy;
     let side = velocity[0] * fy - velocity[1] * fx;
     let ahead = delta.x * fx + delta.y * fy;
     let across = delta.x * fy - delta.y * fx;
-    ((3.0..=28.0).contains(&ahead) && across.abs() <= 2.0
-        && (4.0..=18.0).contains(&forward) && side.abs() <= forward * 0.25)
-        .then_some((Vector3::new(fx, fy, 0.0), (forward + (ahead * 0.15).min(2.0)).min(18.0)))
+    if !(3.0..=28.0).contains(&ahead) { return Err("ahead"); }
+    if !(across.abs() <= 2.0) { return Err("across"); }
+    if !(4.0..=18.0).contains(&forward) { return Err("forward"); }
+    if !(side.abs() <= forward * 0.25) { return Err("side"); }
+    Ok((Vector3::new(fx, fy, 0.0), (forward + (ahead * 0.15).min(2.0)).min(18.0)))
+}
+
+#[test]
+fn first_kick_veto_preserves_order() {
+    let reason = |at, v, h, read| traffic_forward_nudge(at, v, h, read).err();
+    let far = Vector3::new(5., 100., 0.);
+    let v = [0., 10., 0.];
+    assert_eq!(reason(far, v, f32::NAN, -1.), Some("heading_invalid"));
+    assert_eq!(reason(far, v, 0., -1.), Some("readback"));
+    assert_eq!(reason(far, v, 0., 0.), Some("ahead"));
+    assert_eq!(reason(Vector3::new(4.,10.,0.), v, 0., 0.), Some("across"));
+    assert_eq!(reason(Vector3::new(2.,28.,1.), v, 0., 0.), None);
 }
 
 #[test]
 fn stalled_traffic_nudge_never_chases_across_a_lane_or_deck() {
     let forward = [0., 10., 0.];
     let at = Vector3::new(0., 10., 0.);
-    assert_eq!(traffic_forward_nudge(at, forward, 0., 0.).map(|(_, speed)| speed), Some(11.5));
-    assert_eq!(traffic_forward_nudge(at, [0., 17.5, 0.], 0., 0.).map(|(_, speed)| speed), Some(18.0));
-    assert!(traffic_forward_nudge(at, [0., 23., 0.], 0., 0.).is_none());
-    assert!(traffic_forward_nudge(at, forward, 0., 1.).is_none());
-    assert!(traffic_forward_nudge(at, forward, 180., 0.).is_none());
-    assert!(traffic_forward_nudge(at, [-10., 4., 0.], 0., 0.).is_none());
-    assert!(traffic_forward_nudge(Vector3::new(3., 10., 0.), forward, 0., 0.).is_none());
-    assert!(traffic_forward_nudge(Vector3::new(0., 10., 2.), forward, 0., 0.).is_none());
-    assert!(traffic_forward_nudge(Vector3::new(0., 100., 0.), forward, 0., 0.).is_none());
+    assert_eq!(traffic_forward_nudge(at, forward, 0., 0.).map(|(_, speed)| speed), Ok(11.5));
+    assert_eq!(traffic_forward_nudge(at, [0., 17.5, 0.], 0., 0.).map(|(_, speed)| speed), Ok(18.0));
+    assert!(traffic_forward_nudge(at, [0., 23., 0.], 0., 0.).is_err());
+    assert!(traffic_forward_nudge(at, forward, 0., 1.).is_err());
+    assert!(traffic_forward_nudge(at, forward, 180., 0.).is_err());
+    assert!(traffic_forward_nudge(at, [-10., 4., 0.], 0., 0.).is_err());
+    assert!(traffic_forward_nudge(Vector3::new(3., 10., 0.), forward, 0., 0.).is_err());
+    assert!(traffic_forward_nudge(Vector3::new(0., 10., 2.), forward, 0., 0.).is_err());
+    assert!(traffic_forward_nudge(Vector3::new(0., 100., 0.), forward, 0., 0.).is_err());
 }
 
 #[derive(Debug)]
@@ -3726,30 +3741,37 @@ fn traffic_follow_through_has_a_fixed_end_and_rate() {
 }
 
 fn traffic_push(m: &Mod, veh: Guid, driver: Option<Guid>, at: Vector3, target: Vector3,
-    s: &PlayerState, readback: f32) -> bool {
+    s: &PlayerState, readback: f32) -> Result<(), &'static str> {
     use larp_mod_api::{Args, natives as n};
-    let Some(h) = world::heading(m, veh) else { return false; };
-    let Some((dir, speed)) = traffic_forward_nudge(
-        Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, readback)
-    else { return false; };
+    let h = world::heading(m, veh).ok_or("heading_unknown")?;
+    let (dir, speed) = traffic_forward_nudge(
+        Vector3::new(target.x - at.x, target.y - at.y, target.z - at.z), s.velocity, h, readback)?;
     let args = Args::new().guid(veh);
-    if retired(veh) || crate::tp::busy() || world::model_of(m, veh) != Some(s.vehicle)
-        || !replica_seats_match(m, veh, driver)
-        || [n::_IS_ENTITY_FROZEN, n::IS_ENTITY_STATIC, n::_IS_VEHICLE_BROUGHT_TO_HALT]
-            .into_iter().any(|native| !m.call(native, &args).is_some_and(|r| !r.bool()))
-        || !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool())
-        || !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool())
-    { return false; }
+    if retired(veh) { return Err("retired"); }
+    if crate::tp::busy() { return Err("tp"); }
+    if world::model_of(m, veh) != Some(s.vehicle) { return Err("model"); }
+    if !replica_seats_match(m, veh, driver) { return Err("seats"); }
+    for (native, reason) in [(n::_IS_ENTITY_FROZEN, "frozen"), (n::IS_ENTITY_STATIC, "static"),
+                             (n::_IS_VEHICLE_BROUGHT_TO_HALT, "halt")] {
+        if !m.call(native, &args).is_some_and(|r| !r.bool()) { return Err(reason); }
+    }
+    if !m.call(n::IS_ENTITY_IN_AIR, &args).is_some_and(|r| !r.bool()) { return Err("air"); }
+    if !m.call(n::HAS_COLLISION_LOADED_AROUND_ENTITY, &args).is_some_and(|r| r.bool()) { return Err("collision"); }
     // Expand the clearance check with the commanded speed instead of
     // pushing faster into the old short check. Unknown queries block it.
     let checks = ((speed + 3.0) / 2.5).ceil() as u32;
-    let clear = (0..checks).all(|i| {
+    for i in 0..checks {
         let d = 3.5 + i as f32 * 2.5;
         let point = Vector3::new(at.x + dir.x*d, at.y + dir.y*d, at.z);
-        !someone_at(m, point, 2.5, driver)
-            && world::closest_vehicle_read(m, point, 2.5, 0) == Some(None)
-    });
-    clear && m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false)).is_some()
+        if someone_at(m, point, 2.5, driver) { return Err("path_person"); }
+        match world::closest_vehicle_read(m, point, 2.5, 0) {
+            Some(None) => (),
+            Some(Some(_)) => return Err("path_car"),
+            None => return Err("path_unknown"),
+        }
+    }
+    m.call(n::SET_VEHICLE_FORWARD_SPEED, &Args::new().guid(veh).float(speed).bool(false))
+        .map(|_| ()).ok_or("dispatch")
 }
 
 fn replica_seats_match(m: &Mod, car: Guid, driver: Option<Guid>) -> bool {
@@ -4380,7 +4402,7 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
         if burst.guid == veh && can_push && age < TRAFFIC_RECOVERY_WINDOW && burst.attempts < TRAFFIC_RECOVERY_ATTEMPTS {
             if traffic_burst_due(age, now.saturating_duration_since(burst.last), burst.attempts) {
                 burst.last = now;
-                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity()) {
+                if dispatched && traffic_push(m, veh, driver, observed_at, target, s, probe_velocity()).is_ok() {
                     baseline_pulse = true;
                     burst.attempts += 1;
                 }
@@ -4393,14 +4415,25 @@ fn steer_vehicle(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, authority_
     }
     if let Some((known, active, released, woke)) = ambient_latches {
         let after = if dispatched { probe_velocity() } else { -1.0 };
-        let pushed = known == 7 && active == 0 && can_push
-            && p.ambient_burst.is_none() && traffic_push(m, veh, driver, observed_at, target, s, after);
+        // First refusal of the initial pulse only. A continuation above is separate.
+        let kick = if known != 7 { Err("latch_unknown") }
+            else if active != 0 { Err("latch_active") }
+            else if !can_push { Err("brake") } // ambient, unprotected, fresh and grounded by wake
+            else if p.ambient_burst.is_some() { Err("burst") }
+            else { traffic_push(m, veh, driver, observed_at, target, s, after) };
+        let pushed = kick.is_ok();
+        let kick_gate = match kick {
+            Err("readback") if !dispatched => "velocity_unsent",
+            Err("readback") if !after.is_finite() || after < 0.0 => "velocity_unknown",
+            Err(reason) => reason,
+            Ok(()) => "sent",
+        };
         if pushed {
             baseline_pulse = true;
             p.ambient_burst = Some(TrafficBurst { guid: veh, start: now, last: now, origin: observed_at, gap: error, attempts: 1 });
         }
         let kick_read = if pushed { probe_velocity() } else { -1.0 };
-        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1}",
+        crate::stats::event(format!("ev=traffic_stall src={source} car={car_id} gap_m={error:.1} owner_mps={:.1} cmd_mps={:.1} known={known} latch={active} release={released} wake={} immediate_mps={after:.1} kick={} kick_mps={kick_read:.1} kick_gate={kick_gate}",
             s.speed, v.x.hypot(v.y), u8::from(woke), u8::from(pushed)));
     }
     if ambient && crate::street::active() {
