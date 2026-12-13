@@ -43,9 +43,12 @@ pub struct General<'a> {
     pub update_note: &'a str,
     /// Other players' names are drawn over their heads.
     pub nameplates: bool,
-    /// The game is in story mode; a switch is under way.
+    /// The game mode shown: story mode, unless on a server (then Online);
+    /// a switch is under way.
     pub story: bool,
     pub switching: bool,
+    /// In story mode on a server: picking Story mode only leaves the server.
+    pub leave_only: bool,
 }
 
 /// The settings' categories, in the order listed.
@@ -281,7 +284,11 @@ impl State {
                 ui.horizontal(|ui| {
                     ui.colored_label(
                         WARN,
-                        "Switching reloads your last save and leaves the server. Switch now?",
+                        if story && g.leave_only {
+                            "Story mode leaves the server you are on. Leave now?"
+                        } else {
+                            "Switching reloads your last save and leaves the server. Switch now?"
+                        },
                     );
                     if ui.button("Yes, switch").clicked() {
                         self.mode_asked = None;
@@ -677,12 +684,13 @@ mod tests {
         /// General's settings as `menu` hands them back.
         updates: bool,
         story: bool,
+        leave_only: bool,
     }
 
     impl Page {
         fn new() -> Page {
             let context = egui::Context::default();
-            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None, tab: 0, keys_first: false, updates: true, story: false }
+            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None, tab: 0, keys_first: false, updates: true, story: false, leave_only: false }
         }
 
         /// A click on the text `text`; what the page asked for.
@@ -702,7 +710,7 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { name: "Andy", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false, leave_only: self.leave_only };
             let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
@@ -865,5 +873,24 @@ mod tests {
         page.story = true;
         assert!(page.click("Story mode").is_empty());
         assert_eq!(page.state.mode_asked, None);
+    }
+
+    #[test]
+    fn story_mode_from_a_server_asks_to_leave_it() {
+        // A story game on a server shows Online; Story mode only leaves.
+        let mut page = Page::new();
+        page.leave_only = true;
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        assert!(page.click("Story mode").is_empty(), "not at once");
+        let (_, out) = page.frame(vec![], None, 0.02);
+        let asked = "Story mode leaves the server you are on. Leave now?";
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| find_text(&s.shape, asked).is_some())
+        );
+        assert_eq!(page.click("Yes, switch"), [Action::Mode { story: true }]);
     }
 }
