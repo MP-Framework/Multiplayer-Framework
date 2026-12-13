@@ -470,7 +470,214 @@ impl Mixer {
     }
 }
 
-fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+// Local controls are idle until requested. No labels or IDs leave this process.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Output {
+    pub id: String,
+    pub label: String,
+}
+
+static OUTPUTS: Mutex<Vec<Output>> = Mutex::new(Vec::new());
+static ROUTE: Mutex<Option<Output>> = Mutex::new(None);
+static REVISION: AtomicU32 = AtomicU32::new(0);
+static REFRESH: AtomicBool = AtomicBool::new(false);
+
+fn list_outputs() -> Vec<Output> {
+    let Ok(devices) = cpal::default_host().output_devices() else { return vec![] };
+    let mut rows: Vec<_> = devices.filter_map(|d| {
+        let id = d.id().ok()?.1;
+        let info = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.description())).ok()?.ok()?;
+        let label = info.extended().first().map_or(info.name(), String::as_str).trim().to_owned();
+        (!id.is_empty() && !label.is_empty()).then_some(Output { id, label })
+    }).collect();
+    rows.sort_by(|a,b| (&a.label, &a.id).cmp(&(&b.label, &b.id)));
+    number_duplicates(&mut rows);
+    rows
+}
+
+fn number_duplicates(rows: &mut [Output]) {
+    for group in rows.chunk_by_mut(|a,b| a.label == b.label) {
+        if group.len() > 1 {
+            for (i, row) in group.iter_mut().enumerate() {
+                row.label = format!("{} ({})", row.label, i + 1);
+            }
+        }
+    }
+}
+
+pub(crate) fn output_choices(refresh: bool) -> (Vec<Output>, Option<Output>, bool) {
+    if refresh { REFRESH.store(true, Ordering::Release); }
+    let rows = OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let chosen = ROUTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let failed = AUDIO.try_lock().ok().is_some_and(|a| {
+        a.as_ref().is_some_and(|a| a.output.load(Ordering::Acquire) == 2)
+    });
+    (rows, chosen, failed)
+}
+
+pub(crate) fn route(choice: Option<Output>) {
+    let mut route = ROUTE.lock().unwrap_or_else(|e| e.into_inner());
+    *route = choice;
+    REVISION.fetch_add(1, Ordering::Release);
+}
+
+// Check before consuming a frame and again before returning the buffer:
+// selection may change during device setup or in the middle of a callback.
+fn current_buffer<T: SizedSample + FromSample<f32>>(buf: &mut [T], opened: u32, revision: &AtomicU32) -> bool {
+    if opened == revision.load(Ordering::Acquire) { return true; }
+    buf.fill(T::from_sample(0.0));
+    false
+}
+
+// Stay idle during activation. A stream error can arrive even before
+// play returns successfully; only transition from idle, never from failed.
+fn finish_output_open(status: &AtomicU8, active: bool) {
+    let _ = status.compare_exchange(0, if active { 1 } else { 2 }, Ordering::AcqRel, Ordering::Acquire);
+}
+
+fn playback_device() -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    let chosen = ROUTE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match chosen {
+        None => host.default_output_device(),
+        // Never silently redirect a private conversation to a different speaker.
+        Some(row) => host.output_devices().ok()?.find(|d| d.id().is_ok_and(|id| id.1 == row.id)),
+    }
+}
+
+// A local sink cannot enqueue capture, update diagnostic counters or encode.
+enum Sink { Chat(SyncSender<Capture>), Meter }
+static LEVEL: AtomicU32 = AtomicU32::new(0);
+static FAILED: AtomicBool = AtomicBool::new(false);
+static HELD: Mutex<Option<Instant>> = Mutex::new(None);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static LOCAL: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+fn peak(frame: &[f32]) -> u32 {
+    let max = frame.iter().filter(|s| s.is_finite()).fold(0.0_f32, |a,s| a.max(s.abs()));
+    (100.0 * max.min(1.0)).round() as u32
+}
+
+pub(crate) fn preview(held: bool) -> (u32, bool) {
+    *HELD.lock().unwrap_or_else(|e| e.into_inner()) = held.then(Instant::now);
+    (LEVEL.load(Ordering::Relaxed), FAILED.load(Ordering::Acquire))
+}
+
+fn fresh(now: Instant, held: Option<Instant>) -> bool {
+    held.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(150))
+}
+
+fn requested() -> bool {
+    fresh(Instant::now(), *HELD.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+static CONNECTING: AtomicBool = AtomicBool::new(false);
+
+fn meter_allowed() -> bool {
+    !CONNECTING.load(Ordering::Acquire) && !CANCEL.load(Ordering::Acquire)
+        && ENABLED.load(Ordering::Acquire) && requested()
+}
+
+fn local_tick(joined: bool) {
+    CONNECTING.store(joined, Ordering::Release);
+    if !requested() && !REFRESH.load(Ordering::Acquire) { return; }
+    if joined || !ENABLED.load(Ordering::Acquire) || !crate::menu::is_open()
+        || !crate::controller::foreground() {
+        preview(false);
+    }
+    if !requested() && !REFRESH.load(Ordering::Acquire) { return; }
+    let mut slot = LOCAL.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|t| !t.is_finished()) { return; }
+    if let Some(t) = slot.take() { let _ = t.join(); }
+    CANCEL.store(false, Ordering::Release);
+    *slot = thread::Builder::new().name("sixm-audio-options".into()).spawn(|| {
+        if REFRESH.swap(false, Ordering::AcqRel) {
+            let rows = list_outputs();
+            *OUTPUTS.lock().unwrap_or_else(|e| e.into_inner()) = rows;
+        }
+        if !meter_allowed() { return; }
+        LEVEL.store(0, Ordering::Relaxed);
+        FAILED.store(false, Ordering::Release);
+        let status = Arc::new(AtomicU8::new(0));
+        let gate = Arc::new(AtomicBool::new(true));
+        let stream = mic(Sink::Meter, gate.clone(), status.clone());
+        while meter_allowed() {
+            if stream.is_none() || status.load(Ordering::Acquire) == 2 {
+                FAILED.store(true, Ordering::Release);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        gate.store(false, Ordering::Release);
+        drop(stream);
+        LEVEL.store(0, Ordering::Relaxed);
+    }).ok();
+    if slot.is_none() {
+        REFRESH.store(false, Ordering::Release);
+        FAILED.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    #[test]
+    fn meter_bounds_both_polarities_and_ignores_bad_input() {
+        assert_eq!(peak(&[f32::NAN, f32::INFINITY, 0.0]), 0);
+        assert_eq!(peak(&[0.1, -0.75]), 75);
+        assert_eq!(peak(&[1.8]), 100);
+    }
+
+    #[test]
+    fn missing_ui_renewal_releases_the_preview() {
+        let now = Instant::now();
+        assert!(!fresh(now, None));
+        assert!(fresh(now, Some(now)));
+        assert!(!fresh(now + Duration::from_millis(150), Some(now)));
+    }
+
+    #[test]
+    fn playback_ready_only_after_activation_and_never_overwrites_failure() {
+        let status = AtomicU8::new(0);
+        finish_output_open(&status, true);
+        assert_eq!(status.load(Ordering::Acquire), 1);
+        status.store(0, Ordering::Release);
+        finish_output_open(&status, false);
+        assert_eq!(status.load(Ordering::Acquire), 2);
+        finish_output_open(&status, true);
+        assert_eq!(status.load(Ordering::Acquire), 2);
+    }
+
+    #[test]
+    fn delayed_open_and_inflight_buffers_cannot_play_on_previous_output() {
+        let revision = AtomicU32::new(1);
+        let a = revision.load(Ordering::Acquire);
+        let mut mixed = [0.9_f32, -0.3];
+        assert!(current_buffer(&mut mixed, a, &revision));
+        revision.store(2, Ordering::Release); // B selected while A mixed or opened
+        assert!(!current_buffer(&mut mixed, a, &revision));
+        assert_eq!(mixed, [0.0; 2]);
+        let mut delayed = [0_u16, u16::MAX];
+        assert!(!current_buffer(&mut delayed, a, &revision));
+        assert_eq!(delayed, [32768; 2]);
+        let mut b = [0.7_f32];
+        assert!(current_buffer(&mut b, 2, &revision));
+        assert_eq!(b, [0.7]);
+    }
+
+    #[test]
+    fn identical_speaker_names_get_distinct_labels_not_new_ids() {
+        let mut rows = ["a","b"].map(|id| Output { id:id.into(), label:"USB".into() });
+        number_duplicates(&mut rows);
+        assert_ne!(rows[0].label, rows[1].label);
+        assert_eq!(rows[1].id, "b");
+    }
+}
+
+fn mic(sink: Sink, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+    let local = matches!(&sink, Sink::Meter);
+    let allowed = || !local || meter_allowed();
+    if !allowed() { return None; }
     let device = crate::microphones::device()?;
     let supported = device.default_input_config().ok()?;
     let config = supported.config();
@@ -478,10 +685,11 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
     let rate = config.sample_rate;
     if ch == 0 || rate < 8000 { return None; }
     fn build<T: SizedSample>(device: &cpal::Device, config: &cpal::StreamConfig,
-        ch: usize, rate: u32, send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream>
+        ch: usize, rate: u32, sink: Sink, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream>
     where f32: FromSample<T> {
         let mut enc = Resampler::new();
         let mut channel = 0;
+        let chat = matches!(&sink, Sink::Chat(_));
         let mut levels = vec![0.0_f32; ch];
         device.build_input_stream(config, move |buf: &[T], _| {
             if !gate.load(Ordering::Acquire) { enc = Resampler::new(); return; }
@@ -498,38 +706,49 @@ fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) 
             for channels in buf.chunks_exact(ch) {
                 let mono = f32::from_sample(channels[channel]);
                 if let Some(frame) = enc.push(mono, rate) {
-                    CAPTURED.fetch_add(1, Ordering::Relaxed);
-                    let _ = send.try_send((Instant::now(), frame));
+                    match &sink {
+                        Sink::Meter => LEVEL.store(peak(&frame), Ordering::Relaxed),
+                        Sink::Chat(send) => {
+                            CAPTURED.fetch_add(1, Ordering::Relaxed);
+                            let _ = send.try_send((Instant::now(), frame));
+                        }
+                    }
                 }
             }
         }, move |_| {
             status.store(2, Ordering::Release);
-            MIC_ERRORS.fetch_add(1, Ordering::Relaxed);
+            if chat { MIC_ERRORS.fetch_add(1, Ordering::Relaxed); }
         }, None).ok()
     }
+    if !allowed() { return None; }
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, send, gate, status),
-        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, send, gate, status),
-        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, send, gate, status),
-        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, send, gate, status),
+        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, sink, gate, status),
+        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, sink, gate, status),
+        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, sink, gate, status),
+        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, sink, gate, status),
         _ => None,
     }?;
+    if !allowed() { return None; }
     stream.play().ok()?;
-    Some(stream)
+    allowed().then_some(stream)
 }
 
-fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
-    let device = cpal::default_host().default_output_device()?;
+fn speakers(opened: u32, shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+    let valid = || opened == REVISION.load(Ordering::Acquire);
+    if !valid() { return None; }
+    let device = playback_device()?;
+    if !valid() { return None; }
     let supported = device.default_output_config().ok()?;
     let config = supported.config();
     let ch = usize::from(config.channels);
     let rate = config.sample_rate;
     if ch == 0 || rate < 8000 { return None; }
     fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal::StreamConfig,
-        ch: usize, rate: u32, shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
+        ch: usize, rate: u32, opened: u32, shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
         let mut phase = rate;
         let mut current = 0.0;
         device.build_output_stream(config, move |buf: &mut [T], _| {
+            if !current_buffer(buf, opened, &REVISION) { return; }
             let mut mix = shared.try_lock().ok();
             let mut audible = false;
             let gain = OUTPUT_GAIN.load(Ordering::Relaxed);
@@ -544,18 +763,22 @@ fn speakers(shared: Arc<Mutex<Mixer>>, status: Arc<AtomicU8>) -> Option<cpal::St
                 audible |= out.abs() >= 0.001;
                 channels.fill(T::from_sample(out));
             }
+            if !current_buffer(buf, opened, &REVISION) { return; }
             if audible { AUDIBLE_CALLBACKS.fetch_add(1, Ordering::Relaxed); }
-        }, move |_| { status.store(2, Ordering::Release); }, None).ok()
+        }, move |_| {
+            if opened == REVISION.load(Ordering::Acquire) { status.store(2, Ordering::Release); }
+        }, None).ok()
     }
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, shared, status),
-        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, shared, status),
-        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, shared, status),
-        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, shared, status),
+        SampleFormat::F32 => build::<f32>(&device, &config, ch, rate, opened, shared, status),
+        SampleFormat::I16 => build::<i16>(&device, &config, ch, rate, opened, shared, status),
+        SampleFormat::U16 => build::<u16>(&device, &config, ch, rate, opened, shared, status),
+        SampleFormat::I32 => build::<i32>(&device, &config, ch, rate, opened, shared, status),
         _ => None,
     }?;
+    if !valid() { return None; }
     stream.play().ok()?;
-    Some(stream)
+    valid().then_some(stream)
 }
 
 impl Audio {
@@ -571,8 +794,8 @@ impl Audio {
         let (stopped, gate, active, ins, outs) = (stop.clone(), capture.clone(), lease.clone(), input.clone(), output.clone());
         let worker = thread::Builder::new().name("sixm-voice".into()).spawn(move || {
             let mixer = Arc::new(Mutex::new(Mixer::default()));
-            let _out = speakers(mixer.clone(), outs.clone());
-            outs.store(if _out.is_some() { 1 } else { 2 }, Ordering::Release);
+            let mut revision = None;
+            let mut playback = None;
             let mut stream = None;
             let mut attempted = false;
             let mut codec = None;
@@ -580,6 +803,15 @@ impl Audio {
             let mut mic_level = VoiceLevel::default();
             let mut capture_filter = CaptureFilter::default();
             while !stopped.load(Ordering::Acquire) {
+                let next = REVISION.load(Ordering::Acquire);
+                if revision != Some(next) {
+                    revision = Some(next);
+                    outs.store(0, Ordering::Release);
+                    drop(playback.take());
+                    playback = speakers(next, mixer.clone(), outs.clone());
+                    if next != REVISION.load(Ordering::Acquire) { continue; }
+                    finish_output_open(&outs, playback.is_some());
+                }
                 let now = Instant::now();
                 let wanted = active.lock().ok().and_then(|lease| *lease).is_some_and(|until| now <= until);
                 if wanted && !attempted {
@@ -589,7 +821,7 @@ impl Audio {
                     mic_level = VoiceLevel::default();
                     capture_filter = CaptureFilter::default();
                     gate.store(true, Ordering::Release);
-                    stream = mic(send.clone(), gate.clone(), ins.clone());
+                    stream = mic(Sink::Chat(send.clone()), gate.clone(), ins.clone());
                     if stream.is_some() { MIC_OPENED.fetch_add(1, Ordering::Relaxed); }
                     else { MIC_ERRORS.fetch_add(1, Ordering::Relaxed); }
                     ins.store(if stream.is_some() { 1 } else { 2 }, Ordering::Release);
@@ -653,6 +885,15 @@ pub fn start(m: &Mod) {
 }
 
 pub fn stop() {
+    preview(false);
+    if let Some(t) = LOCAL.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        CANCEL.store(true, Ordering::Release);
+        let _ = t.join();
+    }
+    stop_chat();
+}
+
+fn stop_chat() {
     let old = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(a) = old {
         a.capture.store(false, Ordering::Release);
@@ -662,6 +903,7 @@ pub fn stop() {
 }
 
 pub fn tick(m: &Mod, client: Option<&Client>) {
+    local_tick(client.is_some());
     let mut guard = DIAG.lock().unwrap_or_else(|e| e.into_inner());
     let diagnostic = guard.as_mut();
     match diagnostic {
@@ -706,7 +948,7 @@ fn a_talk_key_held_over_a_menu_has_to_be_pressed_again() {
 fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCounts>) -> u8 {
     let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined() && crate::resources::voice_running()) else {
         if let Some(c) = client { drop(c.take_voice()); }
-        stop();
+        stop_chat();
         return 0;
     };
     let now = Instant::now();

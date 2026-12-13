@@ -47,6 +47,16 @@ for `/voicerange shout`. Even a whisper is audible to others in range.
 To talk through another microphone than Windows' default, choose it under
 Settings, Voice chat, **Input device**. It's kept for every server.
 
+On Windows, expand **Local audio tests and output (experimental)** in
+Voice chat. Before joining, with voice enabled, hold **Hold to check
+microphone locally** and speak. The bar shows raw input peaks, not the
+boosted signal. Release to stop. Preview audio is not transmitted.
+
+Choose **Find playback devices**, then select where to hear nearby players.
+This choice lasts until the game exits. If playback fails, refresh and
+reselect or choose Windows default. **Headphones** still sets the volume.
+These optional controls have not yet been verified in game.
+
 Use the roster's mute control or type `voice mute 12` in F9. Undo with
 `voice unmute 12`. Mutes are for this session. `voice off` in F9 saves
 a preference to stop voice altogether; `voice on` restores it.

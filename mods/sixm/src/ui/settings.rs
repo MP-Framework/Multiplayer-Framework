@@ -433,6 +433,7 @@ impl State {
         &mut self,
         ui: &mut egui::Ui,
         voice: &Voice,
+        #[cfg(windows)] offline: bool,
         talk: Option<&str>,
         actions: &mut Vec<Action>,
     ) {
@@ -460,6 +461,41 @@ impl State {
             let (m, d) = level(ui, label, value, levels, p.enabled);
             (moved, done) = (moved || m, done || d);
         }
+        #[cfg(windows)]
+        ui.collapsing("Local audio tests and output (experimental)", |ui| {
+            use crate::voice;
+            if offline {
+                let held = ui.add_enabled(p.enabled, egui::Button::new("Hold to check microphone locally"))
+                    .is_pointer_button_down_on();
+                let (level, failed) = voice::preview(held);
+                if held && failed {
+                    ui.label("Microphone unavailable. Release, check your input and try again.");
+                } else {
+                    ui.add(egui::ProgressBar::new(if held { level as f32 / 100.0 } else { 0.0 }));
+                }
+            }
+            let refresh = ui.small_button("Find playback devices").clicked();
+            let (rows, mut chosen, failed) = voice::output_choices(refresh);
+            let current = rows.iter().find(|row| chosen.as_ref().is_some_and(|o| o.id == row.id));
+            let missing = chosen.is_some() && current.is_none();
+            if let Some(row) = current { chosen = Some(row.clone()); }
+            let default = "Windows default";
+            egui::ComboBox::from_id_salt("voice-output")
+                .selected_text(chosen.as_ref().map_or(default, |o| o.label.as_str()))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(chosen.is_none(), default).clicked() {
+                        voice::route(None);
+                    }
+                    for row in rows {
+                        if ui.selectable_label(chosen.as_ref() == Some(&row), &row.label).clicked() {
+                            voice::route(Some(row));
+                        }
+                    }
+                });
+            if failed || missing {
+                ui.label("Playback unavailable. Refresh and select a device to retry.");
+            }
+        });
         let said = match (voice.running, talk) {
             (false, _) => {
                 "This server has no voice chat. These settings are kept for servers that do."
@@ -641,7 +677,7 @@ impl State {
                                         .iter()
                                         .find(|r| r.id == "talk")
                                         .map(|r| r.key.as_str());
-                                    self.voice(ui, &view.voice, talk, actions);
+                                    self.voice(ui, &view.voice, #[cfg(windows)] view.players.is_none(), talk, actions);
                                 }
                                 Category::Keybinds => self.keybinds(ui, view, now, actions),
                             });
