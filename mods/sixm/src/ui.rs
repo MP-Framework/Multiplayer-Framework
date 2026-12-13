@@ -623,7 +623,10 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     context.set_pixels_per_point(points);
     let dir = m.data_dir();
     let output = context.run_ui(raw, |ui| {
-        plates::paint(ui, u.plates());
+        // Not with a page open: the names would lie over its text.
+        if !screen {
+            plates::paint(ui, u.plates());
+        }
         for (i, surface) in [larp_mod_api::Surface::Menu, larp_mod_api::Surface::Hud]
             .into_iter()
             .enumerate()
