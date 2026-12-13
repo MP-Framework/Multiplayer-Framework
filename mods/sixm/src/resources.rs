@@ -193,6 +193,8 @@ struct Shared {
     view: Option<View>,
     me: Option<(u32, String)>,
     player_blips: bool,
+    car_tool: Option<String>,
+    repair: Option<crate::damage::tools::Pending>,
 }
 
 impl Shared {
@@ -495,6 +497,15 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
         }
         rt.flush(m, client);
+        let mut shared = rt.shared.borrow_mut();
+        let Shared { car_tool, repair, view, .. } = &mut *shared;
+        if let Some(v) = view.as_ref() {
+            crate::damage::tools::tick(m, v, car_tool.take(), repair);
+        } else {
+            *car_tool = None;
+            *repair = None;
+        }
+        drop(shared);
         {
             let s = rt.shared.borrow();
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
@@ -849,6 +860,7 @@ impl Runtime {
             s.player_blips = false;
             self.player_blips.retire(m);
         }
+        if name == "car-tools" { s.car_tool = None; s.repair = None; }
         s.release_input(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
         for k in shown {
@@ -1420,6 +1432,15 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        if b.name == "car-tools" {
+            let shared = self.shared.clone();
+            vm.function("", "car_tool", move |_, action: String| {
+                if matches!(action.as_str(), "fix" | "flip") {
+                    shared.borrow_mut().car_tool = Some(action);
+                }
+                Ok(())
+            })?;
+        }
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
         vm.set("CLIENT", true)?;

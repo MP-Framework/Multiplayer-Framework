@@ -22,6 +22,8 @@ without a file asks for visibility and name, then writes the setup.
 | `max_players` | integer | 64 | Nonnegative, fits the host's unsigned pointer size and TOML integer (0 admits nobody). Use 1–1024 for the supplied list. | `32` |
 | `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. | `0` |
 | `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. See [updates](updates.md). | `"refuse"` |
+| `welcome` | string | empty | Private stock chat greeting at join. | `"Welcome, {name}!"` |
+| `name_filter` | boolean | false | Enable additional whole-word refusals from `names.txt`. | `true` |
 | `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
 | `time` | string | `"12:00"` | Initial clock, hour 0–23 and minute 0–59 separated by a colon. | `"18:30"` |
 | `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
@@ -54,3 +56,24 @@ applied when starting unlisted: set visibility in the file and restart if
 you want a custom list.
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
+
+## A welcome message and your own blocked names
+
+`welcome` is one line of up to 160 characters, for example
+`"Welcome, {name}! Join our Discord."`. Only the new player reads it, in the
+chat, each time they join. `{name}` becomes their name. It needs the stock chat.
+
+To block more names than SixM already does, make a file `names.txt` beside the
+settings file with one word per line (letters and digits, what follows a `#` is
+ignored), then set `name_filter = true`. A name with one of these words is
+refused, and the player can choose another.
+
+- Whole words only: `test` blocks `test` and `My_Test`, but not `contest`.
+- Capitals, repeated letters and digits used as letters count as the same:
+  `test` also blocks `T33ST`.
+- If the filter is on and the file is missing or has a mistake, the server
+  doesn't start and says why.
+
+In the server window, `rules` shows what is on, and `rules reload` reads both
+again without a restart. With a mistake in them, the old ones stay. Players who
+are already here are not affected.

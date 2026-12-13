@@ -19,6 +19,16 @@ use larp_net::{PlayerState, flags};
 
 use crate::world;
 
+pub(crate) mod tools;
+
+fn alive(m: &Mod, car: Guid) -> bool {
+    world::exists(m, car) && m.call(n::IS_ENTITY_DEAD, &Args::new().guid(car)).is_some_and(|r| !r.bool())
+}
+
+fn fixed(m: &Mod, car: Guid) -> bool {
+    m.call(n::SET_VEHICLE_FIXED, &Args::new().guid(car)).is_some()
+}
+
 const WINDOWS: u8 = 8;
 /// In [`Damage::parts`]: windows from bit 0, broken doors from bit 8.
 const DOORS_AT: u32 = 8;
@@ -59,6 +69,10 @@ struct Car {
     /// A copy: the health it was last brought to, as the game reads it back.
     body: Option<f32>,
     broken: u32,
+    direct: Option<u64>,
+    whole: Option<Window>,
+    incoming: Option<Frame>,
+    repaired: Option<Instant>,
     wanted: Option<Damage>,
     /// When it was last brought back from what it took here.
     healed: Option<Instant>,
@@ -141,6 +155,14 @@ pub fn of(m: &Mod, car: Guid) -> [f32; 3] {
     if exploded(m, car) {
         p |= EXPLODED;
     }
+    // Ownership resumed. Discard the replica's baseline and confirmation,
+    // not its cooldown or terminal bit. Remember local parts on handover.
+    with(|cars| {
+        let c = cars.entry(car).or_default();
+        (c.whole, c.body, c.wanted) = (None, None, None);
+        c.broken = p | (c.broken & EXPLODED);
+        p = c.broken;
+    });
     Damage { body, parts: p }.pack()
 }
 
@@ -153,16 +175,129 @@ fn replica_body(d: Damage) -> f32 {
     if d.parts & EXPLODED != 0 { 0.35 } else { d.body.max(0.35) }
 }
 
-/// Brings our copy `car` to the damage in its sender's state `s`.
-pub fn follow(m: &Mod, car: Guid, s: &PlayerState) {
-    let Some(d) = Damage::unpack(s) else { return };
-    let (was, broken) = with(|c| {
-        let c = c.entry(car).or_default();
-        (c.wanted, c.broken)
-    });
-    if was == Some(d) {
-        return;
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    source: (larp_net::EntityRef, u32, u32, u64, u32),
+    driver: bool,
+    gap_ms: u32,
+    seq: u32,
+    time: u32,
+    at: Instant,
+}
+
+// Use receipt times of actual owner states, never the interpolator's ticks.
+fn frame(view: &larp_net::View, entity: larp_net::EntityRef,
+    latest: Option<&(PlayerState, Instant)>) -> Option<Frame> {
+    let (s, at) = latest?;
+    let (owner, epoch, gap_ms, driver) = match entity {
+        larp_net::EntityRef::Player(id) => (id, 0, 500, true),
+        larp_net::EntityRef::Object(id) => {
+            if view.object_handoff.get(&id).is_some_and(|t| at.saturating_duration_since(*t) < PARTS_EVERY) {
+                return None;
+            }
+            let o = view.objects.get(&id)?;
+            // A stationary parked car publishes only once per second.
+            let parked = o.kind == larp_net::ObjectKind::Vehicle && o.tag & larp_net::PARKED_TAG != 0;
+            (o.owner, o.owner_epoch, if parked { 1500 } else { 500 }, o.kind == larp_net::ObjectKind::Ped)
+        }
+    };
+    if owner == view.id? || !view.players.contains_key(&owner) { return None; }
+    (owner != 0 && s.vehicle != 0 && whole_driver(s, driver)
+        && at.elapsed() <= Duration::from_millis(if gap_ms == 1500 { 1500 } else { 250 }))
+        .then_some(Frame { source: (entity, owner, epoch, s.vehicle, s.seat_parent), driver, gap_ms, seq: s.seq, time: s.time, at: *at })
+}
+
+fn whole_driver(s: &PlayerState, driver: bool) -> bool {
+    let riding = flags::DRIVER | flags::IN_VEHICLE;
+    (!driver || (s.seat == -1 && s.flags & (riding | flags::DEAD) == riding && s.seat_parent != larp_net::UNRESOLVED_SEAT_PARENT))
+        && Damage::unpack(s).is_some_and(|d| d.parts == 0 && d.body >= 0.99)
+}
+
+// Only the exact direct creation result, never a nearby candidate.
+pub(crate) fn direct(g: Guid, model: u64) {
+    with(|cars| cars.entry(g).or_default().direct = Some(model));
+}
+
+fn eligible(mission: Option<bool>, direct: bool, ours: impl FnOnce() -> Option<bool>) -> bool {
+    mission == Some(false) || (mission == Some(true) && direct && ours() == Some(true))
+}
+
+// A seat change or rejected steering step must not leave proof for the next one.
+pub(crate) struct Observation(Guid);
+
+impl Drop for Observation {
+    fn drop(&mut self) {
+        with(|cars| if let Some(c) = cars.get_mut(&self.0) && c.incoming.take().is_some() { c.whole = None; });
     }
+}
+
+pub(crate) fn observe(car: Option<Guid>, view: &larp_net::View, entity: larp_net::EntityRef,
+    history: &std::collections::VecDeque<(PlayerState, Instant)>) -> Option<Observation> {
+    let car = car?;
+    with(|cars| {
+        let c = cars.get_mut(&car)?;
+        if c.broken == 0 || c.broken & EXPLODED != 0 { return None; }
+        // If even one intervening report contradicts the run or its start
+        // has fallen out of history, start afresh at the newest sample.
+        if let Some(w) = &c.whole {
+            let last = w.last;
+            let previous = history.iter().rposition(|(s, at)| *at == last.at && s.seq == last.seq && s.time == last.time);
+            if previous.is_none_or(|i| history.iter().skip(i + 1).any(|(s, _)|
+                (s.vehicle, s.seat_parent) != (last.source.3, last.source.4) || !whole_driver(s, last.driver))) {
+                c.whole = None;
+            }
+        }
+        c.incoming = frame(view, entity, history.back());
+        if c.incoming.is_none() { c.whole = None; return None; }
+        Some(Observation(car))
+    })
+}
+
+struct Window { first: Frame, last: Frame }
+
+impl Car {
+    fn due(&mut self, damage: Option<Damage>, frame: Option<Frame>, now: Instant) -> bool {
+        let old = self.whole.take();
+        let Some(f) = frame else { return false };
+        if self.broken == 0 || self.broken & EXPLODED != 0
+            || !damage.is_some_and(|d| d.body >= 0.99 && d.parts == 0) { return false; }
+        let first = if let Some(w) = old && f.source == w.last.source {
+            if f.seq == w.last.seq && f.time == w.last.time { self.whole = Some(w); return false; }
+            if f.seq > w.last.seq && f.time > w.last.time && f.time - w.last.time <= f.gap_ms
+                && f.at > w.last.at && f.at.duration_since(w.last.at) <= Duration::from_millis(f.gap_ms.into()) {
+                w.first
+            } else { f }
+        } else { f };
+        self.whole = Some(Window { first, last: f });
+        f.time - first.time >= 500 && f.at.duration_since(first.at) >= PARTS_EVERY
+            && self.repaired.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(5))
+    }
+}
+
+/// Brings our copy `car` to the damage in its sender's state `s`.
+pub(crate) fn follow(m: &Mod, car: Guid, s: &PlayerState) {
+    let damage = Damage::unpack(s);
+    let now = Instant::now();
+    let (was, mut broken, direct, due) = with(|cars| {
+        let c = cars.entry(car).or_default();
+        c.parts = None;
+        let frame = c.incoming.take().filter(|f| (f.source.3, f.source.4) == (s.vehicle, s.seat_parent)
+            && whole_driver(s, f.driver));
+        (c.wanted, c.broken, c.direct == Some(s.vehicle), c.due(damage, frame, now))
+    });
+    let Some(d) = damage else { return };
+    if broken & EXPLODED != 0 { return; }
+    if due && !crate::story::must_switch(m, false) && crate::puppets::car_is_clear(m, car)
+        && alive(m, car) && world::model_of(m, car) == Some(s.vehicle)
+        && eligible(m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).map(|r| r.bool()), direct,
+            || m.call(n::DOES_ENTITY_BELONG_TO_THIS_SCRIPT, &Args::new().guid(car).bool(false)).map(|r| r.bool())) {
+        with(|cars| cars.entry(car).or_default().repaired = Some(now));
+        if fixed(m, car) {
+            broken = 0;
+            with(|cars| cars.entry(car).or_default().whole = None);
+        }
+    }
+    if was == Some(d) && !(due && broken == 0) { return; }
     let new = d.parts & !broken;
     for w in 0..WINDOWS {
         if new & 1 << w != 0 && m.call(n::IS_VEHICLE_WINDOW_INTACT, &Args::new().guid(car).int(w.into())).is_some_and(|r| r.bool()) {
@@ -256,4 +391,55 @@ mod tests {
         assert_eq!(Damage::unpack(&PlayerState::default()), None);
         assert_eq!(Damage::unpack(&PlayerState { flags: flags::AIMING, ..s }), None);
     }
+}
+
+#[test]
+fn copy_requires_new_whole_states_from_one_owner_and_never_revives_a_wreck() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    let f = |ms: u32, epoch| Some(Frame { source: (larp_net::EntityRef::Object(1), 2, epoch, 3, 0), driver: false,
+        gap_ms: 500, time: ms, seq: ms, at: at(ms.into()) });
+    let whole = Some(Damage { body: 0.99, parts: 0 });
+    let mut c = Car { broken: 1, ..Default::default() };
+    assert!(!c.due(whole, f(0, 1), t));
+    assert!(!c.due(whole, f(0, 1), at(500)));
+    assert!(!c.due(whole, f(500, 2), at(500)));
+    assert!(!c.due(Some(Damage { body: 0.98, parts: 0 }), f(1000, 2), at(1000)));
+    assert!(!c.due(whole, f(1100, 2), at(1100)));
+    assert!(!c.due(whole, None, at(1500)));
+    assert!(!c.due(whole, f(1600, 2), at(1600)));
+    assert!(c.due(whole, f(2100, 2), at(2100)));
+    c.repaired = Some(at(2100));
+    c.broken = 0;
+    assert!(!c.due(whole, f(2600, 2), at(2600)));
+    c.broken = 1;
+    assert!(!c.due(Some(Damage { body: 1., parts: 1 }), f(100, 2), at(2700)));
+    assert!(!c.due(whole, f(2800, 2), at(2800)));
+    assert!(!c.due(whole, f(3300, 2), at(3300)));
+    assert!(!c.due(whole, f(6600, 2), at(6600)));
+    assert!(c.due(whole, f(7100, 2), at(7100)));
+    let parked = |ms| f(ms, 3).map(|f| Frame { gap_ms: 1500, ..f });
+    assert!(!c.due(whole, parked(7200), at(7200)));
+    assert!(!c.due(whole, parked(7200), at(8000)));
+    assert!(c.due(whole, parked(8220), at(8220)));
+    c.broken |= EXPLODED;
+    assert!(!c.due(whole, parked(9240), at(9240)));
+}
+
+#[test]
+fn retained_replica_needs_direct_proof_and_current_script_ownership() {
+    for mission in [None, Some(false), Some(true)] {
+        for direct in [false, true] {
+            for ours in [None, Some(false), Some(true)] {
+                assert_eq!(eligible(mission, direct, || ours), matches!((mission, direct, ours),
+                    (Some(false), _, _) | (Some(true), true, Some(true))));
+            }
+        }
+    }
+    let mut s = PlayerState { seat: -1, aim: Damage { body: 1., parts: 0 }.pack(), ..Default::default() };
+    assert!(whole_driver(&s, false) && !whole_driver(&s, true));
+    s.flags = flags::DRIVER | flags::IN_VEHICLE;
+    assert!(whole_driver(&s, true));
+    s.seat = 0;
+    assert!(!whole_driver(&s, true));
 }

@@ -518,7 +518,7 @@ fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
                 awaited().retain(|w| w.direct != Some(id));
                 Choice::Wait
             }
-            Some(Some(g)) => Choice::Unique(g),
+            Some(Some(g)) => { crate::damage::direct(g, model); Choice::Unique(g) },
             // No car: the request goes, and the slot asks again.
             Some(None) => { awaited().retain(|w|w.direct!=Some(id)); Choice::Wait }
         };
@@ -1900,6 +1900,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Player(*id), history);
         p.air.ingest_history(history);
         p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
             && owner_walking(newest);
@@ -2162,6 +2163,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let Some(s) = sample(history, now, ahead) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Object(*id), history);
         // Observe the previous body before step can replace it. No seating or motion calls.
         if let Some(car) = p.vehicle.guid().filter(|_| s.vehicle != 0)
             && !retired(car) && world::exists(m, car) && world::model_of(m, car) == Some(s.vehicle)
@@ -4517,6 +4519,66 @@ pub(crate) fn appearance_replica(m: &Mod, id: u32) -> Option<Guid> {
         && game::player_ped(m) != Some(g)).then_some(g)
 }
 
+// A snapshot of current membership, accepted history and the local ped slot.
+// A retained slot (even across a same-id rejoin) is not proof of visibility.
+fn peer_summary(view: &View, bodies: &BTreeMap<u32, Puppet>, now: Instant) -> String {
+    let mut counts = [[0usize; 3]; 3];
+    if let Some(me) = view.id {
+        for &id in view.players.keys() {
+            if id == me { continue; }
+            let row = match view.history.get(&id).and_then(|h| h.back()) {
+                None => 0,
+                Some((_, at)) if now.saturating_duration_since(*at) > STALE => 1,
+                Some(_) => 2,
+            };
+            let column = match bodies.get(&id).map(|p| p.ped) {
+                Some(Slot::Asked { .. }) => 0,
+                Some(Slot::Have { .. }) => 1,
+                _ => 2,
+            };
+            counts[row][column] += 1;
+        }
+    }
+    let [absent, stale, fresh] = counts;
+    format!("peer slots pending/bound/neither: absent {absent:?} stale {stale:?} fresh {fresh:?}")
+}
+
+#[test]
+fn peer_summary_tracks_one_frozen_pair_among_advancing_peers() {
+    let start = Instant::now();
+    let mut view = View::default();
+    view.id = Some(1);
+    let mut bodies = BTreeMap::new();
+    for id in 1..=6 {
+        if id != 6 { // Left, but its history and puppet still exist.
+            view.players.insert(id, larp_net::PlayerInfo { id, name: String::new(), key: String::new() });
+        }
+        if id != 5 {
+            view.history.entry(id).or_default().push_back((PlayerState::default(), start));
+        }
+        if id != 4 {
+            let mut p = Puppet::new();
+            p.ped = if id == 3 {
+                Slot::Asked { model: 1, at: Vector3::default(), before: None, since: start }
+            } else {
+                Slot::Have { guid: Guid::NONE, model: 1 }
+            };
+            bodies.insert(id, p);
+        }
+    }
+    assert_eq!(peer_summary(&view, &bodies, start + STALE),
+        "peer slots pending/bound/neither: absent [0, 1, 0] stale [0, 0, 0] fresh [1, 1, 1]");
+    let later = start + STALE + Duration::from_millis(1);
+    for id in [3, 4] {
+        view.history.get_mut(&id).unwrap().push_back((PlayerState { time: 1, ..PlayerState::default() }, later));
+    }
+    assert_eq!(peer_summary(&view, &bodies, later),
+        "peer slots pending/bound/neither: absent [0, 1, 0] stale [0, 1, 0] fresh [1, 0, 1]");
+    view.id = None;
+    assert_eq!(peer_summary(&view, &bodies, later),
+        "peer slots pending/bound/neither: absent [0, 0, 0] stale [0, 0, 0] fresh [0, 0, 0]");
+}
+
 pub fn report(view: &View) -> String {
     let mut p = puppets();
     let mut lines = vec![format!(
@@ -4543,6 +4605,7 @@ pub fn report(view: &View) -> String {
         (q.ticks, q.error_sum, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.fights_stopped) = (0, 0.0, 0.0, 0, 0, 0, 0, 0, 0);
         (q.swing_retried, q.swing_dropped) = (0, 0);
     }
+    lines.push(peer_summary(view, &p.by_player, Instant::now()));
     lines.join("\n")
 }
 

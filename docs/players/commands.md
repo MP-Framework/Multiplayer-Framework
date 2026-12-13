@@ -25,6 +25,10 @@ scripts; running client scripts get the next chance, then the server.
 | `/msg` | `#id text` | Same as `/w`. |
 | `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
 | `/say` | `text` | **Admin:** broadcast as the server. |
+| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
+| `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
+| `/bans` | `[after number]` | **Admin:** private list of bans. |
+| `/unban` | `number` | **Admin:** remove a ban by its list number. |
 | `/kick` | `#id [reason]` | **Admin:** disconnect a non-admin. F3 Admin asks for confirmation; chat acts immediately. |
 | `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters, five seconds apart). |
 | `/players` | none | List names and IDs across zones; nonzero zones are marked. |
@@ -36,6 +40,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
+| `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
+| `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Open or close the F3 main menu: Vehicles, Characters, pages of other resources, players nearby, settings and controls. Every row is a button. **Find by name** in Vehicles and Characters narrows the list letter by letter; pick a name to use it or pin it for this session (up to eight cars and eight characters). Browser menus also offer larger text. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
 | `/settings` | none | Open SixM settings. |

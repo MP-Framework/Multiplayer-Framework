@@ -80,3 +80,27 @@ register_command("kick", function(src, args)
 	end
 	target(src, args, "kick")
 end, {restricted=true, help="Remove a player: /kick #id [reason]"})
+
+register_command("ban", function(src, args)
+	target(src, args, "ban")
+end, {restricted=true, help="Ban a player: /ban #id [reason]"})
+
+local function number(src, args, action)
+	local n = tonumber(string.match(args[1] or "", "^%d+$") or "")
+	if #args == 0 and action == "bans" then n = 0 end
+	if #args > 1 or not n or n > 4294967295 or (n == 0 and action == "unban") then
+		local usage = "Use bans to find the number, then unban <number>."
+		if src == 0 then print(usage) else notice(src, usage) end
+		return
+	end
+	run(src, action, n, "")
+end
+
+register_command("whitelist", function(src, args)
+	run(src, "whitelist", 0, table.concat(args, " "))
+end, {restricted=true, help="Manage invitations: /whitelist [on|off|add|remove|refused]"})
+
+register_command("bans", function(src, args) number(src, args, "bans") end,
+	{restricted=true, help="Show bans: /bans [after number]"})
+register_command("unban", function(src, args) number(src, args, "unban") end,
+	{restricted=true, help="Remove a ban: /unban <number>"})
