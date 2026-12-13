@@ -258,7 +258,8 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     );
     frame(&vm, 2.96);
     assert_eq!(vm.eval("return notes[#notes]").unwrap(), json!("GO!"));
-    assert_eq!(vm.eval(kinds).unwrap(), json!(["next", "finish"]));
+    // The finish is the one after: on the map, not yet a beam.
+    assert_eq!(vm.eval(kinds).unwrap(), json!(["next", "after"]));
     // Through the first checkpoint: claimed once, and the marks move on.
     vm.load("p", "pos = {x=3, y=95, z=1}").unwrap();
     frame(&vm, 10.0);
@@ -272,7 +273,7 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     tell(&vm, "race:progress", &[json!(1), json!(3), json!(true)]);
     assert_eq!(vm.eval(kinds).unwrap(), json!(["finish"]));
     tell(&vm, "race:progress", &[json!(1), json!(2), json!(false)]);
-    assert_eq!(vm.eval(kinds).unwrap(), json!(["next", "finish"]));
+    assert_eq!(vm.eval(kinds).unwrap(), json!(["next", "after"]));
     frame(&vm, 10.2);
     assert_eq!(vm.eval("return #emitted").unwrap(), json!(2));
     // The server says we finished: no marks left, the result in the HUD.

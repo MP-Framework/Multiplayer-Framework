@@ -1,8 +1,14 @@
-//! Engine-owned map markers for the race resource: the game's own blips at
-//! the checkpoints the race script names (the next one, the one after, the
-//! finish, your grid spot). Lua gets no handles and at most [`MAX_MARKS`]
-//! marks, each a position, a kind and a short label; the host makes, moves
-//! and removes the blips and takes them all away when the resource stops.
+//! Engine-owned markers for the race resource, at the checkpoints the race
+//! script names (the next one, the one after, the finish, your grid spot).
+//! Lua gets no handles and at most [`MAX_MARKS`] marks, each a position, a
+//! kind and a short label; the host makes, moves and removes them and takes
+//! them all away when the resource stops.
+//!
+//! Checkpoints are the game's own race checkpoints ([`crate::script_markers`]
+//! kind [2]): the next one and the finish stand as the tall beam with its
+//! distance, the one after is on the map only, and each brings its own map
+//! blip ("Checkpoint", or the flag of "Finish Line"). The grid spot is a
+//! blip. A build without those natives gets blips for all of them.
 //!
 //! The race itself (who is in it, the countdown, which checkpoints count,
 //! the finish order) is the server's: see `docs/dev/races.md`.
@@ -117,49 +123,76 @@ pub(crate) fn supported(m: &Mod) -> bool {
     crate::playerblips::supported(m)
 }
 
+/// The game's handles for marks: `kind` says which family a handle is in
+/// (a race checkpoint's or a blip's).
 trait Backend {
     fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32>;
-    fn exists(&self, handle: i32) -> bool;
-    fn label(&mut self, handle: i32, text: &str) -> bool;
-    fn move_to(&mut self, handle: i32, pos: Pos) -> bool;
-    fn remove(&mut self, handle: i32);
+    fn exists(&self, handle: i32, kind: Kind) -> bool;
+    fn label(&mut self, handle: i32, kind: Kind, text: &str) -> bool;
+    /// False when it could not be moved in place (it is then remade).
+    fn move_to(&mut self, handle: i32, kind: Kind, pos: Pos) -> bool;
+    fn remove(&mut self, handle: i32, kind: Kind);
 }
 
-struct Native<'a>(&'a Mod);
+struct Native<'a> {
+    m: &'a Mod,
+    checkpoints: bool,
+}
+impl<'a> Native<'a> {
+    fn new(m: &'a Mod) -> Self {
+        Self { m, checkpoints: crate::script_markers::supported(m) }
+    }
+    /// Whether this kind is one of the game's race checkpoints here.
+    fn checkpoint(&self, kind: Kind) -> bool {
+        self.checkpoints && kind != Kind::Grid
+    }
+}
 fn vec(pos: Pos) -> Vector3 {
     Vector3::new(pos[0], pos[1], pos[2])
 }
 impl Backend for Native<'_> {
     fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32> {
+        if self.checkpoint(kind) {
+            let beam = kind != Kind::After;
+            return crate::script_markers::checkpoint(self.m, vec(pos), beam, kind == Kind::Finish);
+        }
         let h = self
-            .0
+            .m
             .call(
                 n::BLIP_ADD_FOR_COORDS,
                 &Args::new().int(kind.style() as i32).vector(vec(pos)),
             )?
             .int();
-        (h != 0 && self.exists(h)).then_some(h)
+        (h != 0 && self.exists(h, kind)).then_some(h)
     }
-    fn exists(&self, handle: i32) -> bool {
-        self.0
-            .call(n::DOES_BLIP_EXIST, &Args::new().int(handle))
-            .is_some_and(|r| r.bool())
+    fn exists(&self, handle: i32, kind: Kind) -> bool {
+        // A checkpoint made without its trigger stays until removed.
+        self.checkpoint(kind)
+            || self
+                .m
+                .call(n::DOES_BLIP_EXIST, &Args::new().int(handle))
+                .is_some_and(|r| r.bool())
     }
-    fn label(&mut self, handle: i32, text: &str) -> bool {
-        crate::playerblips::label(self.0, handle, text)
+    fn label(&mut self, handle: i32, kind: Kind, text: &str) -> bool {
+        // A checkpoint's blip carries the game's own name.
+        self.checkpoint(kind) || crate::playerblips::label(self.m, handle, text)
     }
-    fn move_to(&mut self, handle: i32, pos: Pos) -> bool {
-        self.0
-            .call(
-                n::SET_BLIP_COORDS,
-                &Args::new().int(handle).vector(vec(pos)),
-            )
-            .is_some_and(|r| r.bool())
+    fn move_to(&mut self, handle: i32, kind: Kind, pos: Pos) -> bool {
+        !self.checkpoint(kind)
+            && self
+                .m
+                .call(
+                    n::SET_BLIP_COORDS,
+                    &Args::new().int(handle).vector(vec(pos)),
+                )
+                .is_some_and(|r| r.bool())
     }
-    fn remove(&mut self, mut handle: i32) {
-        if self.exists(handle) {
+    fn remove(&mut self, mut handle: i32, kind: Kind) {
+        if self.checkpoint(kind) {
+            crate::script_markers::remove(self.m, handle);
+        } else if self.exists(handle, kind) {
             // The title dereferences and clears a writable 32-bit handle.
-            let _ = self.0.call(n::REMOVE_BLIP, &Args::new().ptr(&mut handle));
+            let _ = self.m.call(n::REMOVE_BLIP, &Args::new().ptr(&mut handle));
         }
     }
 }
@@ -191,24 +224,26 @@ impl RaceMarks {
             let target = want.get(i);
             // The same kind still in the game: move and relabel in place.
             if let (Some(live), Some(w)) = (slot.as_mut(), target) {
-                if live.mark.kind == w.kind && engine.exists(live.handle) {
-                    if d2(live.mark.pos, w.pos) >= 0.1225 && engine.move_to(live.handle, w.pos) {
+                let kind = w.kind;
+                if live.mark.kind == kind && engine.exists(live.handle, kind) {
+                    let stays = d2(live.mark.pos, w.pos) < 0.1225;
+                    if stays || engine.move_to(live.handle, kind, w.pos) {
                         live.mark.pos = w.pos;
+                        if live.mark.label != w.label && engine.label(live.handle, kind, &w.label) {
+                            live.mark.label.clone_from(&w.label);
+                        }
+                        continue;
                     }
-                    if live.mark.label != w.label && engine.label(live.handle, &w.label) {
-                        live.mark.label.clone_from(&w.label);
-                    }
-                    continue;
                 }
             }
             if let Some(old) = slot.take() {
-                engine.remove(old.handle);
+                engine.remove(old.handle, old.mark.kind);
             }
             if let Some(w) = target {
                 match engine.add(w.pos, w.kind) {
                     Some(handle) => {
                         let mut mark = w.clone();
-                        if !engine.label(handle, &w.label) {
+                        if !engine.label(handle, w.kind, &w.label) {
                             mark.label.clear();
                         }
                         *slot = Some(Live { handle, mark });
@@ -222,7 +257,7 @@ impl RaceMarks {
 
     fn drop_all(&mut self, engine: &mut impl Backend) {
         for live in self.live.drain(..).flatten() {
-            engine.remove(live.handle);
+            engine.remove(live.handle, live.mark.kind);
         }
         self.applied.clear();
         self.last = None;
@@ -230,7 +265,7 @@ impl RaceMarks {
 
     /// Removes every race blip (the resource stopped, leaving a server).
     pub(crate) fn clear(&mut self, m: &Mod) {
-        self.drop_all(&mut Native(m));
+        self.drop_all(&mut Native::new(m));
     }
 
     pub(crate) fn report(&self, m: &Mod) -> String {
@@ -259,7 +294,7 @@ impl RaceMarks {
             return;
         }
         self.last = Some(now);
-        self.reconcile(want, &mut Native(m));
+        self.reconcile(want, &mut Native::new(m));
     }
 }
 
@@ -275,6 +310,8 @@ mod tests {
         labels: BTreeMap<i32, String>,
         moved: usize,
         removed: usize,
+        /// Like the game's race checkpoints: they can't be moved.
+        fixed: bool,
     }
     impl Backend for Mock {
         fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32> {
@@ -282,22 +319,22 @@ mod tests {
             self.handles.insert(self.next, (pos, kind));
             Some(self.next)
         }
-        fn exists(&self, h: i32) -> bool {
+        fn exists(&self, h: i32, _: Kind) -> bool {
             self.handles.contains_key(&h)
         }
-        fn label(&mut self, h: i32, text: &str) -> bool {
+        fn label(&mut self, h: i32, _: Kind, text: &str) -> bool {
             self.labels.insert(h, text.to_owned());
             true
         }
-        fn move_to(&mut self, h: i32, pos: Pos) -> bool {
-            let Some(e) = self.handles.get_mut(&h) else {
+        fn move_to(&mut self, h: i32, _: Kind, pos: Pos) -> bool {
+            let Some(e) = self.handles.get_mut(&h).filter(|_| !self.fixed) else {
                 return false;
             };
             e.0 = pos;
             self.moved += 1;
             true
         }
-        fn remove(&mut self, h: i32) {
+        fn remove(&mut self, h: i32, _: Kind) {
             if self.handles.remove(&h).is_some() {
                 self.removed += 1;
             }
@@ -349,6 +386,18 @@ mod tests {
         assert_eq!(e.handles[&3], ([30.0, 0.0, 0.0], Kind::Finish));
         t.drop_all(&mut e);
         assert!(e.handles.is_empty());
+    }
+
+    #[test]
+    fn a_checkpoint_that_cannot_move_is_remade_where_it_is_wanted() {
+        let mut e = Mock { fixed: true, ..Mock::default() };
+        let mut t = RaceMarks::default();
+        t.reconcile(&[m(10.0, "next", "Checkpoint 1")], &mut e);
+        t.reconcile(&[m(10.0, "next", "Checkpoint 1")], &mut e);
+        assert_eq!((e.next, e.removed), (1, 0), "an unchanged mark is left alone");
+        t.reconcile(&[m(20.0, "next", "Checkpoint 2")], &mut e);
+        assert_eq!((e.next, e.removed), (2, 1));
+        assert_eq!(e.handles[&2], ([20.0, 0.0, 0.0], Kind::Next));
     }
 
     #[test]

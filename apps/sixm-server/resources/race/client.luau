@@ -42,7 +42,8 @@ local function wanted(r)
     local function add(i, kind)
         local p = pts[i]
         if p then
-            table.insert(out, {x = p.x, y = p.y, z = p.z, kind = if i == #pts then "finish" else kind,
+            -- The finish stands as a beam only once it is the one to drive to.
+            table.insert(out, {x = p.x, y = p.y, z = p.z, kind = if i == #pts and kind == "next" then "finish" else kind,
                 label = if i == #pts then "Finish" else string.format("Checkpoint %d", i - 1)})
         end
     end

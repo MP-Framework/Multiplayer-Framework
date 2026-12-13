@@ -112,6 +112,7 @@ commands you don't understand.
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data, not change clothes. |
 | `blips` | none | Report player and race marker state, not toggle it. |
+| `marker` | `<0\|1\|2\|3\|5> [<offset><type>=<value> ...]`, `clear` | For testing: make one of the game's script markers 8 m ahead (kind 2 is the race checkpoint; see `docs/dev/races.md`), or remove those made. |
 | `resources` | none | Inspect client resources. |
 | `fivem` | none | Report compatibility layer status. |
 | `eval` | `resource code` | Evaluate code in a running client resource. |
