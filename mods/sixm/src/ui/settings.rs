@@ -721,7 +721,7 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { name: "Andy", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
             let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
