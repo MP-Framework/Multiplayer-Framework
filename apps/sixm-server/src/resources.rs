@@ -145,7 +145,7 @@ pub type Admins = Arc<RwLock<HashSet<String>>>;
 
 /// Whether `key` is an admin's.
 pub fn admin_key(admins: &Admins, key: &str) -> bool {
-    admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
+    !key.starts_with("guest:") && admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
 }
 
 /// The resources' thread, for the console.

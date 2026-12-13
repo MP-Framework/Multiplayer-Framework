@@ -822,8 +822,16 @@ async fn run(
         }
         other => return Err(Error::Protocol(format!("expected a challenge, got {other:?}"))),
     };
-    let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
-    write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
+    if nonce.len() != 64 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Protocol("expected a 32-byte challenge".into()));
+    }
+    let nonce: [u8; 32] = tls::unhex(&nonce).and_then(|n| n.try_into().ok())
+        .ok_or_else(|| Error::Protocol("bad challenge".into()))?;
+    let message = crate::identity::join_message(&conn, &nonce)?;
+    write_msg(&mut send, &ClientMsg::Proof {
+        signature: identity.sign_hex(&nonce),
+        connection_signature: Some(identity.sign_hex(&message)),
+    }).await?;
     let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things }) => {
             let mut v = lock(&view);

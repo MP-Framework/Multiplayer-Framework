@@ -99,11 +99,33 @@ pub struct PlayerInfo {
     /// The server's number for them, for this connection.
     pub id: u32,
     pub name: String,
-    /// Their public key, hex: who they are across connections.
+    /// A verified hex public key, or a temporary guest: identifier.
     pub key: String,
 }
 
+// Missing means legacy. Explicit null is not a signature.
+fn present_signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[test]
+fn join_wire_versions() {
+    #[derive(Deserialize)]
+    struct OldProof { signature: String }
+    let old = r#"{"t":"proof","signature":"a"}"#;
+    assert!(matches!(serde_json::from_str::<ClientMsg>(old), Ok(ClientMsg::Proof { connection_signature: None, .. })));
+    let new = ClientMsg::Proof { signature: "a".into(), connection_signature: Some("b".into()) };
+    let wire = serde_json::to_string(&new).unwrap();
+    assert_eq!(serde_json::from_str::<OldProof>(&wire).unwrap().signature, "a");
+    assert_eq!(serde_json::from_str::<ClientMsg>(&wire).unwrap(), new);
+    assert!(serde_json::from_str::<ClientMsg>(r#"{"t":"proof","signature":"a","connection_signature":null}"#).is_err());
+}
+
 impl PlayerInfo {
+    pub fn is_guest(&self) -> bool {
+        self.key.starts_with("guest:")
+    }
+
     /// The first 8 hex digits of the key, to tell players apart at a glance.
     pub fn short_key(&self) -> &str {
         &self.key[..self.key.len().min(8)]
@@ -608,7 +630,11 @@ pub enum ClientMsg {
         things: Option<bool>,
     },
     /// The server's challenge signed with the key (hex).
-    Proof { signature: String },
+    Proof {
+        signature: String,
+        #[serde(default, deserialize_with = "present_signature", skip_serializing_if = "Option::is_none")]
+        connection_signature: Option<String>,
+    },
     /// Asks the server to pass a ping to player `to`.
     Ping { to: u32, nonce: u64 },
     /// The answer to a ping from player `to`.

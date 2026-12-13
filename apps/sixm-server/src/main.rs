@@ -484,6 +484,7 @@ fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str)
         }
         "add" => match find_player(server, who) {
             None => format!("no player `{who}` in (`players` lists them)"),
+            Some(p) if p.is_guest() => "Ask this player to update sixm before granting admin.".into(),
             Some(p) if keys.contains(&p.key) => format!("{} is an admin already", p.name),
             Some(p) => match config::add_admin(&admins.file, &p.key, &p.name) {
                 Ok(()) => {
