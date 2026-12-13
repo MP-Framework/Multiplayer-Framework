@@ -240,7 +240,10 @@ pub(crate) fn counts() -> String {
         let n = n.load(std::sync::atomic::Ordering::Relaxed);
         (n > 0).then(|| format!("{}x{n}", if i == 6 { "other".into() } else { i.to_string() }))
     }).collect();
-    format!("asked {}, queued {}, cars back {} ({} given to our script), refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]; the title counts {} cars of scripts, 100 at most", c[0], c[1], c[2], c[6], c[3], c[4], c[5], st.join(" "), script_cars().map_or("?".into(), |n| n.to_string()))
+    SHOW.store(true,std::sync::atomic::Ordering::Relaxed);
+    let audit = answers(|a| format!("extra answers {}, unmatched {}, dropped before observed answer {}, evicted handles {}; unlisted cars in next tick log",
+        a.book.extra,a.book.unknown,a.book.early,a.book.lost));
+    format!("{audit}; asked {}, queued {}, cars back {} ({} given to our script), refused by the title {}, unresolved {}, unclaimed and retired {}; not queued by status: [{}]; the title counts {} cars of scripts, 100 at most", c[0], c[1], c[2], c[6], c[3], c[4], c[5], st.join(" "), script_cars().map_or("?".into(), |n| n.to_string()))
 }
 
 /// `mod sixm directcars off` turns it off (the search path again). Each car
@@ -250,20 +253,156 @@ pub(crate) fn counts() -> String {
 /// the count of script cars flat (2026-12-12).
 pub(crate) static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+// Separate observation only. Never changes queue ownership or stores callback pointers.
+// Local recorder: stats::event coalesces same-kind events within a second.
+fn trace(seq: u64, phase: &str) {
+    crate::recorder::note(format!("E ev=car_receipt request={seq} phase={phase}"));
+}
+#[derive(Clone, Copy)]
+struct Row { seq: u64, model: u64, since: Instant, seen: u64, dropped: bool }
+#[derive(Default)]
+struct Book {
+    rows: HashMap<u32, Row>,
+    cars: std::collections::VecDeque<(Guid,u64,u64,Instant)>,
+    extra: u64, unknown: u64, early: u64, lost: u64,
+}
+impl Book {
+    fn ask(&mut self, id: u32, seq: u64, model: u64, pending: bool, now: Instant) {
+        let ambiguous = pending || self.rows.contains_key(&id);
+        if ambiguous { trace(seq,"unknown reason=id_reused"); }
+        self.rows.insert(id, Row {seq:if ambiguous {0} else {seq}, model, since:now, seen:0, dropped:false});
+    }
+    fn answer(&mut self, id: u32, success: bool) -> (u64,u64) {
+        let Some(row) = self.rows.get_mut(&id) else {
+            self.unknown += 1;
+            trace(0,"unmatched");
+            return (0,0);
+        };
+        if row.seq == 0 { self.unknown += 1; trace(0,"unknown reason=id_reused"); return (0,0); }
+        row.seen += 1;
+        if row.seen > 1 { self.extra += 1; }
+        trace(row.seq,&format!("answered ordinal={} success={} late={}",row.seen,success,row.dropped));
+        (row.seq,row.model)
+    }
+    fn dropped(&mut self, id: u32, site: &str) {
+        if let Some(row) = self.rows.get_mut(&id) && !row.dropped {
+            if row.seq != 0 && row.seen == 0 { self.early += 1; }
+            row.dropped = true;
+            trace(row.seq,&format!("dropped site={site}"));
+        }
+    }
+    fn expire(&mut self, now: Instant) {
+        self.rows.retain(|_, row| {
+            if now.saturating_duration_since(row.since) < Duration::from_secs(120) { return true; }
+            if row.seq != 0 && row.seen == 0 { trace(row.seq,"timed_out"); }
+            false
+        });
+    }
+    fn delivered(&mut self, (mut seq,model): (u64,u64), g: Option<Guid>) {
+        if let Some(g) = g {
+            if self.cars.iter().any(|r|r.0==g) {
+                self.cars.retain(|r|r.0!=g);
+                trace(seq,"unknown reason=handle_repeated");
+                seq=0;
+            }
+            if self.cars.len() == 700 {
+                self.cars.pop_front();
+                self.lost += 1;
+            }
+            self.cars.push_back((g,seq,model,Instant::now()));
+            trace(seq,"resolved");
+        } else { trace(seq,"refused reason=unresolved"); }
+    }
+}
+pub(crate) fn dropped(id: u32, site: &str) {
+    answers(|a| a.book.dropped(id,site));
+}
+pub(crate) fn disposition(g: Guid, phase: &str, gone: bool) {
+    answers(|a| a.book.cars.retain(|&(car,seq,_,_)| {
+        if car != g { return true; }
+        if seq!=0 { trace(seq, phase); }
+        !gone
+    }));
+}
+static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn show(m: &larp_mod_api::Mod) {
+    use crate::{game,world};
+    let cars = answers(|a| a.book.cars.clone());
+    let here = game::player_ped(m).and_then(|p| game::coords(m,p));
+    let view = crate::net::view().unwrap_or_default();
+    let testing = TEST.lock().unwrap_or_else(|e|e.into_inner()).as_ref().and_then(|t|t.2);
+    let mut missing = 0;
+    let mut unreadable = 0;
+    for (g,seq,expected,when) in cars.into_iter().rev() {
+        if seq==0 { unreadable += 1; continue; }
+        if Some(g)==testing || crate::puppets::is_puppet(g) || crate::puppets::verifying_car(g)
+            || !crate::objects::private_car(&view,g) || crate::is_ours(g) { continue; }
+        match world::existence(m,g) {
+            Some(false) => { disposition(g,"gone",true); continue; }
+            None => { unreadable += 1; continue; }
+            Some(true) => {}
+        }
+        let Some(model) = world::model_of(m,g) else { unreadable += 1; continue; };
+        if model!=expected {
+            disposition(g,"unknown reason=model_changed",true);
+            unreadable+=1;
+            continue;
+        }
+        let distance = here.zip(game::coords(m,g)).map_or("?".into(),|(a,b)|format!("{:.1}",a.distance(b)));
+        let seats = m.call(larp_mod_api::natives::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS,
+            &larp_mod_api::Args::new().guid(g)).map(|v|v.int()).filter(|n|(0..=world::MAX_PASSENGERS).contains(n));
+        let empty = seats.and_then(|n| {
+            for i in -1..n { if world::seat_occupant(m,g,i)?.is_some() { return Some(false); } }
+            Some(true)
+        });
+        missing += 1;
+        m.log(&format!("unlisted_candidate request={seq} age_s={} model={model:016x} distance_m={distance} empty={empty:?}",when.elapsed().as_secs()));
+    }
+    m.log(&format!("directcars: {missing} candidates, {unreadable} unknown; observations only"));
+}
+
+#[test]
+fn receipts_follow_answers_and_drops() {
+    let mut b = Book::default();
+    let t = Instant::now();
+    b.ask(1,11,77,false,t);
+    b.answer(1,true); b.answer(1,true);
+    assert_eq!((b.extra,b.rows[&1].seen),(1,2));
+    b.ask(2,12,77,false,t);
+    b.dropped(2,"timeout"); b.dropped(2,"again");
+    b.answer(2,true);
+    assert_eq!((b.rows[&2].seq,b.rows[&2].seen,b.early),(12,1,1));
+    b.ask(3,13,77,false,t); b.dropped(3,"lost");
+    b.expire(t+Duration::from_secs(119));
+    assert!(b.rows.contains_key(&3));
+    b.expire(t+Duration::from_secs(120));
+    assert!(b.rows.is_empty());
+    b.answer(3,true);
+    assert_eq!((b.early,b.unknown),(2,1));
+}
+
 /// What came back for each request, and when, on the game thread.
 #[derive(Default)]
-struct Answers { got: HashMap<u32, (usize, Instant)>, asked: HashMap<u32, Instant> }
+struct Answers { book: Book, got: HashMap<u32, (usize, Instant, (u64,u64))>, asked: HashMap<u32, Instant> }
 static ANSWERS: Mutex<Option<Answers>> = Mutex::new(None);
 fn answers<T>(f: impl FnOnce(&mut Answers) -> T) -> T {
     f(ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Answers::default))
 }
 
 /// Asks the title's queue for a car. `Some(id)` when it queued it.
-pub(crate) fn submit(model: u64, at: [f32; 3], heading_degrees: f32) -> Option<u32> {
+pub(crate) fn submit(key: Option<crate::puppets::VehicleKey>, model: u64, at: [f32; 3], heading_degrees: f32) -> Option<u32> {
     if !available() || model == 0 || !at.iter().all(|v| v.is_finite())
         || at[0].abs() >= 32_000.0 || at[1].abs() >= 32_000.0 || at[2].abs() >= 2_600.0 { return None; }
     let s = stubs()?;
     let base = crate::pool::title()?;
+    use crate::puppets::VehicleKey::*;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+    let (kind,object) = match key {
+        Some(Npc(n)) => ("npc",n), Some(Shared(n)) => ("shared",n), Some(Manual(n)) => ("manual",n),
+        Some(Player(_)) => ("private",0), None => ("test",0),
+    };
+    trace(seq,&format!("asked kind={kind} object={object} model={model:016x} generation={seq}"));
     let mut r = Request::new(model, at, heading_degrees.to_radians());
     let list = r.0.as_ptr() as usize + 0x70;
     r.0[0x68..0x70].copy_from_slice(&(list as u64).to_le_bytes());
@@ -279,7 +418,12 @@ pub(crate) fn submit(model: u64, at: [f32; 3], heading_degrees: f32) -> Option<u
     count(0); if queued { count(1); } else { STATUS[(status as usize).min(6)].fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     let full = if status == REFUSED { script_cars().map_or(String::new(), |n| format!(" script_cars={n}")) } else { String::new() };
     crate::stats::event(format!("ev=direct_car phase=submit model={model:016x} status={status} queued={}{full}", u8::from(queued)));
-    queued.then(|| { answers(|a| a.asked.insert(id, Instant::now())); id })
+    if !queued { trace(seq,&format!("refused status={status}")); }
+    queued.then(|| { answers(|a| {
+        let now = Instant::now();
+        a.book.ask(id,seq,model,a.got.contains_key(&id),now);
+        a.asked.insert(id,now);
+    }); id })
 }
 
 /// Moves the ring's answers into [`ANSWERS`]. Game thread, every tick.
@@ -295,7 +439,12 @@ fn drain() {
             let id = (e as *const u32).read_volatile();
             let car = ((e + 8) as *const usize).read_volatile();
             flag.store(0, std::sync::atomic::Ordering::Release);
-            answers(|a| { a.got.insert(id, (car, Instant::now())); });
+            answers(|a| {
+                let stamp=a.book.answer(id,car != 0);
+                if let Some((_,_,old))=a.got.insert(id,(car,Instant::now(),stamp)) {
+                    trace(old.0,"previous_answer_overwritten");
+                }
+            });
         }
     }
 }
@@ -304,8 +453,9 @@ fn drain() {
 /// `Some(Some(guid))` the car, live in the pool. Taken once.
 pub(crate) fn take(id: u32) -> Option<Option<Guid>> {
     drain();
-    let (car, _) = answers(|a| { let got = a.got.remove(&id); if got.is_some() { a.asked.remove(&id); } got })?;
+    let (car, _, stamp) = answers(|a| { let got = a.got.remove(&id); if got.is_some() { a.asked.remove(&id); } got })?;
     if car == 0 {
+        trace(stamp.0,"refused reason=no_car");
         count(3);
         crate::stats::event("ev=direct_car phase=failed".to_string());
         return Some(None);
@@ -315,12 +465,41 @@ pub(crate) fn take(id: u32) -> Option<Option<Guid>> {
     let guid = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) };
     if guid.is_some() { count(2); if register(car) { count(6); } }
     if guid.is_none() { count(4); crate::stats::event("ev=direct_car phase=unresolved".to_string()); }
+    answers(|a| a.book.delivered(stamp,guid));
     Some(guid)
 }
 
 /// Request `id` is no longer wanted (its copy went or gave up waiting).
 pub(crate) fn abandon(id: u32) {
+    dropped(id,"bind_timeout");
     answers(|a| { a.asked.remove(&id); });
+}
+
+fn stale_answers(a:&mut Answers, now:Instant) -> Vec<(u32,usize,(u64,u64))> {
+        let gone: Vec<u32> = a.got.iter()
+            .filter(|(id, (_, at, _))| !a.asked.contains_key(id) || now.saturating_duration_since(*at) > UNCLAIMED_FOR)
+            .map(|(id, _)| *id).collect();
+        a.asked.retain(|_, at| now.saturating_duration_since(*at) < Duration::from_secs(120));
+        gone.into_iter().filter_map(|id| a.got.remove(&id).map(|(car, _, stamp)| (id, car, stamp))).collect()
+}
+
+#[test]
+fn pending_generation_outlives_request() {
+    let mut a=Answers::default();
+    let t=Instant::now();
+    a.asked.insert(1,t);
+    a.book.ask(1,21,77,false,t);
+    a.book.dropped(1,"left_view");
+    let stamp=a.book.answer(1,true);
+    a.got.insert(1,(0,t+Duration::from_secs(119),stamp));
+    let end=t+Duration::from_secs(120);
+    assert!(stale_answers(&mut a,end).is_empty());
+    a.book.expire(end);
+    assert!(a.book.rows.is_empty());
+    assert_eq!(stale_answers(&mut a,end+Duration::from_secs(1)),vec![(1,0,(21,77))]);
+    a.book.ask(1,22,77,false,end);
+    a.book.ask(1,23,88,false,end);
+    assert_eq!(a.book.answer(1,true),(0,0));
 }
 
 /// Every tick: cars that came for requests nobody wants any more are retired.
@@ -332,24 +511,21 @@ pub(crate) fn tick(m: &larp_mod_api::Mod) {
         OWNER_THREAD.store(r.int() as u32, std::sync::atomic::Ordering::Relaxed);
     }
     drain();
-    let stale: Vec<(u32, usize)> = answers(|a| {
-        let now = Instant::now();
-        let gone: Vec<u32> = a.got.iter()
-            .filter(|(id, (_, at))| !a.asked.contains_key(id) || now.saturating_duration_since(*at) > UNCLAIMED_FOR)
-            .map(|(id, _)| *id).collect();
-        a.asked.retain(|_, at| now.saturating_duration_since(*at) < Duration::from_secs(120));
-        gone.into_iter().filter_map(|id| a.got.remove(&id).map(|(car, _)| (id, car))).collect()
-    });
-    for (_, car) in stale {
-        if car == 0 { continue; }
+    let stale = answers(|a| stale_answers(a,Instant::now()));
+    for (id, car, stamp) in stale {
+        dropped(id,"stale_tick");
+        if car == 0 { trace(stamp.0,"refused reason=no_car"); continue; }
         register(car);
         // SAFETY: as in [`take`].
         if let Some(g) = unsafe { crate::pool::guid_for_created(crate::pool::CreatedKind::Vehicle, car) } {
+            answers(|a| a.book.delivered(stamp,Some(g)));
             count(5);
             crate::stats::event("ev=direct_car phase=unclaimed_retired".to_string());
             crate::puppets::retire_car(m, g);
-        }
+        } else { trace(stamp.0,"refused reason=unresolved"); }
     }
+    answers(|a| a.book.expire(Instant::now()));
+    if SHOW.swap(false,std::sync::atomic::Ordering::Relaxed) { show(m); }
 }
 
 /// `mod sixm directcars test`: one car from the queue beside the player,
@@ -362,10 +538,10 @@ pub(crate) fn test(m: &larp_mod_api::Mod) -> String {
     let model = crate::world::DEFAULT_CAR;
     if !crate::world::load_model(m, model) { return "the model is loading; ask again".into() }
     let was = OFF.swap(false, std::sync::atomic::Ordering::Relaxed);
-    let id = submit(model, [at.x, at.y, at.z], 0.0);
+    let id = submit(None, model, [at.x, at.y, at.z], 0.0);
     OFF.store(was, std::sync::atomic::Ordering::Relaxed);
     match id {
-        Some(id) => { *TEST.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Instant::now(), None)); format!("asked: request {id}") }
+        Some(id) => { if let Some((prev,_,_)) = TEST.lock().unwrap_or_else(|e| e.into_inner()).replace((id, Instant::now(), None)) { dropped(prev,"test_replaced"); } format!("asked: request {id}") }
         None => format!("not queued; {}", counts()),
     }
 }
@@ -381,12 +557,13 @@ fn test_tick(m: &larp_mod_api::Mod) {
                 *car = Some(g); *since = Instant::now();
             }
             Some(None) => { m.log(&format!("direct car test: request {id} failed")); *t = None; }
-            None if since.elapsed() > Duration::from_secs(10) => { m.log(&format!("direct car test: request {id} no answer in 10 s")); *t = None; }
+            None if since.elapsed() > Duration::from_secs(10) => { dropped(*id,"test_timeout"); m.log(&format!("direct car test: request {id} no answer in 10 s")); *t = None; }
             None => {}
         },
         Some(g) if since.elapsed() > Duration::from_secs(4) => {
             let g = *g;
             let asked = crate::world::delete(m, g, true);
+            disposition(g,"test_delete_requested",asked);
             m.log(&format!("direct car test: delete asked {asked}"));
             *t = None;
         }
