@@ -24,6 +24,7 @@ local JOIN_WAIT = 60       -- seconds others get to join an opened race
 local REMIND_AT = 15       -- seconds before the start when the chat says it again
 local START_REACH = 10     -- metres from the start line where a race can be opened
 local CAR_REACH = 20       -- a racer's car comes once they are this close to their grid spot
+local GRID_BACK = 6       -- metres behind the start line the grid spot is
 local FINISH_GRACE = 120   -- seconds the others get once the winner is in
 local RUN_LIMIT = 1800     -- a running race ends after this many seconds
 local ZONE_BASE = 0x52430000 -- racers' own copy of the world: this plus the race's serial
@@ -166,7 +167,10 @@ end
 -- Where racer `slot` (1-based, in join order) lines up: two columns behind
 -- the start line, facing the first checkpoint. Heading in degrees, the
 -- game's way (0 faces +y, 90 faces -x).
-local function grid(points, slot)
+-- The one grid spot, behind the start line and facing up the track. Every
+-- racer's car is made on it: the cars are ghosts to each other at the start
+-- (the client's `race.ghost`), so they start side by side in one place.
+local function grid(points)
     local a, b = points[1], points[2]
     if not a then return nil end
     local dx, dy = 0, 1
@@ -174,30 +178,19 @@ local function grid(points, slot)
         local len = flat(a, b)
         if len > 0.001 then dx, dy = (b.x - a.x) / len, (b.y - a.y) / len end
     end
-    local row, col = (slot - 1) // 2, (slot - 1) % 2
-    local back, side = 6 + row * 9, if col == 0 then -3.5 else 3.5
     local heading = math.deg(math.atan2(-dx, dy)) % 360
-    return {x = a.x - dx * back + dy * side, y = a.y - dy * back - dx * side, z = a.z, heading = heading}
-end
-
-local function slot_of(id)
-    local n = 0
-    for _, other in race.order do
-        if race.racers[other] then
-            n += 1
-            if other == id then return n end
-        end
-    end
-    return nil
+    return {x = a.x - dx * GRID_BACK, y = a.y - dy * GRID_BACK, z = a.z, heading = heading}
 end
 
 local function send_track(id)
     local r = race
     local pts = {}
     for i, p in r.points do pts[i] = {p.x, p.y, p.z} end
-    local g = slot_of(id) and grid(r.points, slot_of(id))
+    local g = r.racers[id] and grid(r.points)
     net.emit(id, "race:track", r.serial, pts, RADIUS, if g then {g.x, g.y, g.z} else false, r.name,
         {hour = r.def.hour, minute = r.def.minute, weather = r.def.weather, traffic = false})
+    local me = r.racers[id]
+    if me and me.car then net.emit(id, "race:car", r.serial, me.car) end
 end
 
 local function send_tracks()
@@ -352,11 +345,12 @@ local function bring_car(r, id)
     local me = r.racers[id]
     if me.car or (me.carTried and now() - me.carTried < 1) then return end
     local p = player(id)
-    local slot = slot_of(id)
-    local g = slot and grid(r.points, slot)
+    local g = grid(r.points)
     if not g or not present(p, r.zone) or flat(p.pos, g) > CAR_REACH then return end
     me.carTried = now()
     me.car = spawn_car(id, r.def.car, {handoff = true, at = {g.x, g.y, g.z}, heading = g.heading})
+    -- Their game puts them in it once it is there.
+    if me.car then net.emit(id, "race:car", r.serial, me.car) end
 end
 
 local timer = 0

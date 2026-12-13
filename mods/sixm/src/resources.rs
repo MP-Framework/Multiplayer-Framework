@@ -202,6 +202,9 @@ struct Shared {
     player_blips: bool,
     /// What the race resource asked the map to show (`race.marks`).
     race_marks: Vec<crate::race::Mark>,
+    /// `race.seat` and `race.ghost` since the last frame.
+    race_seat: Option<Option<u32>>,
+    race_ghost: Option<bool>,
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
 }
@@ -502,6 +505,7 @@ struct Runtime {
     engine_gate: Option<bool>,
     player_blips: crate::playerblips::PlayerBlips,
     race_marks: crate::race::RaceMarks,
+    race_car: crate::race::RaceCar,
     /// Frames the keys have waited to go back to the game for a key to be up.
     releasing: crate::focus_release::Release,
 }
@@ -678,6 +682,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.player_blips.tick(m, enabled, s.view.as_ref());
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
         }
+        {
+            let mut s = rt.shared.borrow_mut();
+            if let Some(car) = s.race_seat.take() { rt.race_car.seat(car); }
+            if let Some(on) = s.race_ghost.take() { rt.race_car.ghost(on); }
+            rt.race_car.tick(m, s.view.as_ref());
+        }
         // Keep pre-sample callback/expiry switches through every tick handler.
         // A switch during a tick must not suppress next frame's fresh keys.
         rt.shared.borrow_mut().finish_input();
@@ -729,6 +739,7 @@ pub fn stop_all(m: &Mod) {
         }
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
+        rt.race_car.clear(m);
         crate::race::set_lock(None);
         rt.wanted.clear();
         rt.queue.clear();
@@ -745,7 +756,7 @@ pub fn stop_all(m: &Mod) {
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m)))
+    with_rt(|rt| format!("{} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_car.report()))
 }
 
 pub fn report() -> String {
@@ -1031,7 +1042,10 @@ impl Runtime {
         }
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
+            s.race_seat = None;
+            s.race_ghost = None;
             self.race_marks.clear(m);
+            self.race_car.clear(m);
             crate::race::set_lock(None);
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
@@ -1412,6 +1426,20 @@ impl Runtime {
                 let marks = crate::race::parse(&list)?;
                 if !supported { return Ok(false); }
                 shared.borrow_mut().race_marks = marks;
+                Ok(true)
+            })?;
+            // `race.seat(object)`: put the player in that shared car (the
+            // race's) once it is here; nil forgets it.
+            let shared = self.shared.clone();
+            vm.function("race", "seat", move |_, car: Option<u32>| {
+                shared.borrow_mut().race_seat = Some(car);
+                Ok(true)
+            })?;
+            // `race.ghost(on)`: the other cars here pass through the race's
+            // car; off, each turns solid once it is out of it.
+            let shared = self.shared.clone();
+            vm.function("race", "ghost", move |_, on: bool| {
+                shared.borrow_mut().race_ghost = Some(on);
                 Ok(true)
             })?;
             // `race.world{hour, minute, weather?, traffic?}` or nil: this

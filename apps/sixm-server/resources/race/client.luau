@@ -8,12 +8,20 @@
 --
 -- Out of a race, each saved race's start is on the map; at one, E opens it
 -- (or joins it, if it is the one open). In a race, `race.world` holds this
--- game's time, weather and traffic to the race's.
+-- game's time, weather and traffic to the race's, `race.seat` puts the
+-- player in the race's car, and `race.ghost` lets the racers' cars (all made
+-- on the one grid spot) pass through each other until GHOST_FOR seconds
+-- after the start and they are apart.
 
 local PROMPT_REACH = 8     -- metres from a start where E opens the race
 local STAND_ASIDE = 3      -- metres beside the grid spot a racer is put, by their car's door
 local engine = type(race) == "table" and type(race.marks) == "function"
 local locks = type(race) == "table" and type(race.world) == "function"
+-- A host with `race.seat` draws only the next checkpoint as a beam, so every
+-- checkpoint can be on the map; an older one draws each as a beam.
+local seats = type(race) == "table" and type(race.seat) == "function"
+local ghosts = type(race) == "table" and type(race.ghost) == "function"
+local GHOST_FOR = 10       -- seconds after GO the racers' cars stay ghosts
 local current = nil
 local shown = ""
 local lastHud = -1
@@ -64,9 +72,11 @@ local function wanted(r)
         if #pts >= 2 then add(2, "next") elseif pts[1] then
             table.insert(out, {x = pts[1].x, y = pts[1].y, z = pts[1].z, kind = "grid", label = "Start line"})
         end
+        if seats then for i = 3, #pts do add(i, "after") end end
     else
         add(r.next, "next")
-        if r.next < #pts then add(r.next + 1, "after") end
+        local last = if seats then #pts else math.min(#pts, r.next + 1)
+        for i = r.next + 1, last do add(i, "after") end
     end
     return out
 end
@@ -133,7 +143,16 @@ local function hud()
     ui.show("hud", 30, rows)
 end
 
+local function seat(car)
+    if seats then pcall(race.seat, car) end
+end
+
+local function ghost(on)
+    if ghosts then pcall(race.ghost, on) end
+end
+
 local function clear()
+    if current then seat(nil) ghost(false) end
     current, lastCount = nil, nil
     lock_world(nil)
     draw_marks()
@@ -197,6 +216,8 @@ net.on("race:track", function(serial, list, radius, grid, name, settings)
     if not current or current.serial ~= serial then
         current = {serial = serial, state = "lobby", next = 2, me = m and m.id}
         near = nil
+        -- The racers' cars are all made on one spot: ghosts until the start.
+        ghost(true)
         ui.notify(string.format("You joined the %s race.", tostring(name)), 4000)
     end
     current.points = points(list)
@@ -213,6 +234,13 @@ net.on("race:track", function(serial, list, radius, grid, name, settings)
     end
     lock_world(settings)
     draw_marks()
+end)
+
+net.on("race:car", function(serial, car)
+    local r = current
+    if not r or r.serial ~= serial or type(car) ~= "number" or r.car == car then return end
+    r.car = car
+    seat(car)
 end)
 
 net.on("race:countdown", function(serial, ms)
@@ -277,6 +305,11 @@ on("tick", function()
             lastCount = left
             ui.notify(tostring(left), 900)
         end
+    end
+    if r.state == "running" and r.goAt and not r.solid and t >= r.goAt + GHOST_FOR then
+        -- Each car turns solid once it is out of the others.
+        r.solid = true
+        ghost(false)
     end
     if r.state == "running" and not r.finished then
         local target = r.points[r.next]

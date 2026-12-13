@@ -134,7 +134,9 @@ The first six functions below are limited to the named resources. The rest requi
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
-| `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next`, `after`, `finish`, `grid` or `start` (a saved race's start, a blip); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
+| `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid` or `start` (blips; `start` is a saved race's start); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
+| `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s); nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
+| `race.ghost` | `bool` | Only `race`. True: every other shared car here passes through the race's car (or the one the player is in). False: each turns solid once it is 6 m from it. Dropped when the resource stops. | `race.ghost(true)` |
 | `race.world` | `{hour, minute, weather?, traffic?}` or nil | Only `race`. Holds this game's time (stopped), weather and traffic (`traffic=false` clears it) to the race's; nil gives back the server's. Weather is one of the server's names. Bad values raise. Dropped when the resource stops. | `race.world({hour=21, minute=30, weather="rain", traffic=false})` |
 | `IsNuiReady` | none | Boolean: own page ready. | `IsNuiReady()` |
 | `IsNuiFocused` | none | Boolean: own page holds focus. | `IsNuiFocused()` |
@@ -187,6 +189,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
 | `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
+| `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
 | `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid an array or false; `world` `{hour,minute,weather,traffic}`. Resent when the grid changes. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
 | `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |

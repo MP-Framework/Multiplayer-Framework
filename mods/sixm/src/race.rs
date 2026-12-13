@@ -4,15 +4,17 @@
 //! kind and a short label; the host makes, moves and removes them and takes
 //! them all away when the resource stops.
 //!
-//! Checkpoints are the game's own race checkpoints ([`crate::script_markers`]
-//! kind [2]): the next one and the finish stand as the tall beam with its
-//! distance, the one after is on the map only, and each brings its own map
-//! blip ("Checkpoint", or the flag of "Finish Line"). The grid spot is a
-//! blip, and so is each saved race's start ("Race: airport"), shown while
-//! no race is on. A build without those natives gets blips for all of them.
+//! Only the checkpoint to drive to is the game's own race checkpoint
+//! ([`crate::script_markers`] kind [2]): one tall beam with its distance and
+//! its map blip ("Checkpoint", or the flag of "Finish Line"). The ones after
+//! it, the grid spot and each saved race's start ("Race: airport", shown
+//! while no race is on) are plain map blips. A build without those natives
+//! gets blips for all of them.
 //!
 //! While in a race the script can also lock this game's time, weather and
-//! traffic to the race's own ([`set_lock`]); nothing else sees it.
+//! traffic to the race's own ([`set_lock`]), put the player in the race's car
+//! and make the other racers' cars ghosts at the start ([`RaceCar`]);
+//! nothing else sees it.
 //!
 //! The race itself (who is in it, the countdown, which checkpoints count,
 //! the finish order) is the server's: see `docs/dev/races.md`.
@@ -58,6 +60,12 @@ impl Kind {
     }
     /// The blip style for each kind. One style until the game's own race
     /// styles are found; the label tells them apart on the map.
+    /// The one checkpoint to drive to: the only one that stands as a beam
+    /// (the game draws every race checkpoint it makes as one).
+    pub(crate) fn beam(self) -> bool {
+        matches!(self, Kind::Next | Kind::Finish)
+    }
+
     fn style(self) -> u32 {
         match self {
             Kind::Next | Kind::After | Kind::Finish | Kind::Grid | Kind::Start => STYLE_OBJECTIVE,
@@ -210,7 +218,7 @@ impl<'a> Native<'a> {
     }
     /// Whether this kind is one of the game's race checkpoints here.
     fn checkpoint(&self, kind: Kind) -> bool {
-        self.checkpoints && !matches!(kind, Kind::Grid | Kind::Start)
+        self.checkpoints && kind.beam()
     }
 }
 fn vec(pos: Pos) -> Vector3 {
@@ -219,8 +227,7 @@ fn vec(pos: Pos) -> Vector3 {
 impl Backend for Native<'_> {
     fn add(&mut self, pos: Pos, kind: Kind) -> Option<i32> {
         if self.checkpoint(kind) {
-            let beam = kind != Kind::After;
-            return crate::script_markers::checkpoint(self.m, vec(pos), beam, kind == Kind::Finish);
+            return crate::script_markers::checkpoint(self.m, vec(pos), true, kind == Kind::Finish);
         }
         let h = self
             .m
@@ -364,6 +371,144 @@ impl RaceMarks {
     }
 }
 
+/// How far apart two cars' middles are once they are no longer inside each
+/// other (a car is about five metres long).
+pub(crate) const APART: f32 = 6.0;
+/// How long the player is tried in the race's car before giving up.
+const SEAT_FOR: Duration = Duration::from_secs(20);
+/// The see-through of a ghost car (255 is solid).
+const GHOST_ALPHA: i32 = 140;
+
+/// A ghost made solid and seen again.
+fn solid(m: &Mod, car: larp_mod_api::Guid) {
+    let _ = m.call(n::RESET_ENTITY_ALPHA, &Args::new().guid(car));
+}
+
+/// Whether another racer's car stays a ghost: while the start's ghosting is
+/// on, and after it while it is still inside (or unknown against) ours.
+pub(crate) fn stays_ghost(on: bool, gap: Option<f32>) -> bool {
+    on || gap.is_none_or(|d| d < APART)
+}
+
+/// The race's car on this game: the player put in it when it comes, and the
+/// other racers' cars made ghosts of it while the script says so.
+#[derive(Default)]
+pub(crate) struct RaceCar {
+    /// The shared object that is the race's car, from `race.seat`.
+    car: Option<u32>,
+    /// Until when (and when last) to try the player in it.
+    seat_until: Option<Instant>,
+    seat_tried: Option<Instant>,
+    ghost: bool,
+    /// Cars made ghosts, to make solid again.
+    ghosted: Vec<larp_mod_api::Guid>,
+    /// Ghost calls the game would not take, and the alpha last read back from
+    /// a ghost (for the `blips` report).
+    refused: u32,
+    alpha: Option<i32>,
+}
+
+impl RaceCar {
+    /// `race.seat(id)`: seat the player in that object once it is here; nil
+    /// forgets the car (and lets the ghosts go as they part).
+    pub(crate) fn seat(&mut self, car: Option<u32>) {
+        self.car = car;
+        self.seat_until = car.map(|_| Instant::now() + SEAT_FOR);
+        self.seat_tried = None;
+    }
+
+    pub(crate) fn ghost(&mut self, on: bool) {
+        self.ghost = on;
+    }
+
+    /// The resource stopped: everything solid again, nothing to seat.
+    pub(crate) fn clear(&mut self, m: &Mod) {
+        for g in self.ghosted.drain(..) {
+            if crate::world::existence(m, g) == Some(true) {
+                solid(m, g);
+            }
+        }
+        *self = Self::default();
+    }
+
+    pub(crate) fn report(&self) -> String {
+        format!(
+            "Race car: {} | seating {} | ghost {} | ghosts {} | refused {} | alpha {}",
+            self.car.map_or("none".into(), |c| format!("object {c}")),
+            self.seat_until.is_some(),
+            self.ghost,
+            self.ghosted.len(),
+            self.refused,
+            self.alpha.map_or("-".into(), |a| a.to_string())
+        )
+    }
+
+    pub(crate) fn tick(&mut self, m: &Mod, view: Option<&larp_net::View>) {
+        if self.car.is_none() && self.ghosted.is_empty() && !self.ghost {
+            return;
+        }
+        let Some(view) = view else { return };
+        let mine = self.car.and_then(|id| crate::objects::paint_vehicle(view, id)).map(|(g, _)| g);
+        let me = larp_mod_api::game::player_ped(m);
+        self.seat_player(m, me, mine);
+        // My car (or the one I am in) against every other shared car here:
+        // in the race's own part of the world those are the racers'.
+        let ours = mine.or_else(|| me.and_then(|p| crate::world::vehicle_of(m, p)));
+        let at = ours.and_then(|g| larp_mod_api::game::coords(m, g));
+        let mut now_ghosted = Vec::new();
+        if let Some(ours) = ours {
+            for (_, other, _) in crate::objects::vehicles(view) {
+                if other == ours {
+                    continue;
+                }
+                let gap = at.zip(larp_mod_api::game::coords(m, other)).map(|(a, b)| {
+                    ((a.x - b.x).powi(2) + (a.y - b.y).powi(2) + (a.z - b.z).powi(2)).sqrt()
+                });
+                if !stays_ghost(self.ghost, gap) {
+                    continue;
+                }
+                // Asked again every frame. The last argument must be false:
+                // with true the cars still hit each other (seen in the game).
+                let calls = [
+                    m.call(n::SET_ENTITY_NO_COLLISION_ENTITY, &Args::new().guid(ours).guid(other).bool(false)),
+                    m.call(n::SET_ENTITY_NO_COLLISION_ENTITY, &Args::new().guid(other).guid(ours).bool(false)),
+                    m.call(n::SET_ENTITY_ALPHA, &Args::new().guid(other).int(GHOST_ALPHA).bool(false)),
+                ];
+                self.refused = self.refused.saturating_add(calls.iter().filter(|c| c.is_none()).count() as u32);
+                self.alpha = m.call(n::GET_ENTITY_ALPHA, &Args::new().guid(other)).map(|r| r.int());
+                now_ghosted.push(other);
+            }
+        }
+        for g in std::mem::take(&mut self.ghosted) {
+            if !now_ghosted.contains(&g) && crate::world::existence(m, g) == Some(true) {
+                solid(m, g);
+            }
+        }
+        self.ghosted = now_ghosted;
+    }
+
+    fn seat_player(&mut self, m: &Mod, me: Option<larp_mod_api::Guid>, car: Option<larp_mod_api::Guid>) {
+        let Some(until) = self.seat_until else { return };
+        let now = Instant::now();
+        if now >= until {
+            self.seat_until = None;
+            m.log("race: could not seat the player in the race's car");
+            return;
+        }
+        let (Some(me), Some(car)) = (me, car) else { return };
+        if crate::world::vehicle_of(m, me) == Some(car) {
+            self.seat_until = None;
+            m.log(&format!("race: seated in the race's car (object {:?})", self.car));
+            return;
+        }
+        if self.seat_tried.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
+            return;
+        }
+        self.seat_tried = Some(now);
+        crate::world::put_in(m, me, car, -1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,6 +638,29 @@ mod tests {
         set_lock(None);
         assert_eq!((w.hour, w.minute, w.second, w.weather, w.ambient), (21, 30, 0, l.weather, false));
         assert_eq!(locked(server), server);
+    }
+
+    #[test]
+    fn only_the_checkpoint_to_drive_to_is_a_beam() {
+        assert!(Kind::Next.beam() && Kind::Finish.beam());
+        assert!(!Kind::After.beam() && !Kind::Grid.beam() && !Kind::Start.beam());
+    }
+
+    #[test]
+    fn a_ghost_stays_one_until_the_cars_are_apart() {
+        // On: every other car, wherever it is.
+        assert!(stays_ghost(true, Some(50.0)));
+        assert!(stays_ghost(true, None));
+        // Off: only while still inside ours (or where it is is unknown).
+        assert!(stays_ghost(false, Some(2.0)));
+        assert!(stays_ghost(false, None));
+        assert!(!stays_ghost(false, Some(APART + 0.5)));
+        // A car seated, then forgotten, makes nothing solid it did not ghost.
+        let mut c = RaceCar::default();
+        c.seat(Some(7));
+        assert!(c.report().contains("object 7") && c.report().contains("seating true"));
+        c.seat(None);
+        assert!(c.report().contains("none") && c.report().contains("seating false"));
     }
 
     #[test]
