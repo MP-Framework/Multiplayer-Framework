@@ -296,6 +296,9 @@ unsafe fn rig_print(skeleton: usize, shared: usize) -> u32 {
     h
 }
 
+/// How many bones the body has that everybody with its model has too.
+pub(crate) fn bone_count(ped: Guid) -> Option<usize> { rig_of(ped).map(|(shared, _)| shared) }
+
 /// A skeleton's rig: shared bone count and print.
 fn rig_of(ped: Guid) -> Option<(usize, u32)> {
     pool::with_skeleton(ped, |skeleton| {

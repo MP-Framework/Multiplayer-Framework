@@ -115,6 +115,8 @@ fn departure_history_is_bounded_and_per_connection() {
 /// The connection as it stands.
 #[derive(Clone, Debug, Default)]
 pub struct View {
+    pub things_enabled: bool,
+    pub things: BTreeMap<u64,crate::proto::SmallThing>,
     /// What the connection is doing, in words.
     pub status: String,
     pub street_session: Option<u64>,
@@ -431,6 +433,9 @@ pub fn resolve(addr: &str) -> Result<SocketAddr, Error> {
     all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| Error::Io(format!("{addr}: no address")))
 }
 
+/// Whether the next connection asks for items in the hand (`mod sixm held`).
+pub static OFFER_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Client {
     /// Starts connecting to `addr` as `name` with `identity`; returns at
     /// once (see [`Client::view`] and [`Client::events`]).
@@ -446,13 +451,14 @@ impl Client {
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual())
+        let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false), ways)
     }
 
     #[cfg(test)]
@@ -462,10 +468,21 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false), Ways::usual())
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways) -> Result<Client, Error> {
+    /// A bot always asks for held items; the server decides.
+    pub fn connect_bot(addr:&str,name:&str,identity:Identity)->Result<Client,Error> {
+        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true),Ways::usual())
+    }
+
+    pub fn thing(&self, action:crate::proto::ThingAction) {
+        if lock(&self.view).things_enabled {
+            let _=self.cmd.send(Cmd::Msg(ClientMsg::Things{action}));
+        }
+    }
+
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool), ways: Ways) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -749,7 +766,7 @@ async fn run(
     name: String,
     identity: Identity,
     pin: Option<String>,
-    (outfits, street, build): (Option<bool>, bool, Option<u32>),
+    (outfits, street, build, offer_things): (Option<bool>, bool, Option<u32>, bool),
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -796,7 +813,7 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), mod_v1: crate::world::offer() }).await?;
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer() }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce }) => nonce,
         Some(ServerMsg::Refused { reason }) => {
@@ -808,9 +825,10 @@ async fn run(
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
     write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
     let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
-        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1 }) => {
+        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
+            v.things_enabled = offer_things && things == Some(true);
             v.street_session = street_session.filter(|_| street);
             v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
@@ -948,6 +966,18 @@ async fn run(
                 Some(ServerMsg::Started { resource }) => { let _ = events.send(Event::Started(resource)); }
                 Some(ServerMsg::Stopped { name }) => { let _ = events.send(Event::Stopped(name)); }
                 Some(ServerMsg::Bundle { bundle }) => { let _ = events.send(Event::Bundle(bundle)); }
+                Some(ServerMsg::Thing { item }) => {
+                    let mut v=lock(&view);
+                    if v.things_enabled && item.id!=0 && item.rev!=0 && item.prop.bounded()
+                        && (v.things.len()<168 || v.things.contains_key(&item.id))
+                        && v.things.get(&item.id).is_none_or(|old|old.rev<item.rev) {
+                        v.things.insert(item.id,item);
+                    }
+                }
+                Some(ServerMsg::ThingGone { id,rev }) => {
+                    let mut v=lock(&view);
+                    if v.things.get(&id).is_some_and(|old|old.rev<=rev) { v.things.remove(&id); }
+                }
                 Some(ServerMsg::World { world }) => {
                     lock(&view).record_world(world, Instant::now());
                     let _ = events.send(Event::World(world));
@@ -1439,7 +1469,7 @@ mod old_server_tests {
                 looks: None,
             })
             .collect();
-        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None, mod_v1: None };
+        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None, things: None, mod_v1: None };
         let body = serde_json::to_vec(&welcome).unwrap();
         assert!(body.len() > crate::proto::MAX_MESSAGE && body.len() < crate::proto::MAX_WELCOME);
         rt.spawn(async move {

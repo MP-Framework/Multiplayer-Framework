@@ -89,7 +89,7 @@ pub fn model_of(m: &Mod, entity: Guid) -> Option<u64> {
 /// type of the story's program, the id overruns the box, and the title's next
 /// sweep of script memory faults on it (title+0x558F1EA / 0x558F29B): with
 /// many clones, within seconds (2026-12-09).
-const ID_BOX: u64 = 0x8000_0004;
+pub(crate) const ID_BOX: u64 = 0x8000_0004;
 
 /// `CREATE_PED(model, pos, heading, is_network, p5, p6, ...)`: 14 slots,
 /// as the probe made a ped with (network off, p6 on).
@@ -554,6 +554,14 @@ pub(crate) fn try_delete(m: &Mod, entity: Guid, vehicle: bool) -> Option<bool> {
     let mut var = entity;
     let native = if vehicle { n::DELETE_VEHICLE } else { n::DELETE_PED };
     Some(m.call(native, &Args::new().ptr(&raw mut var)).is_some() && var == Guid::NONE)
+}
+
+/// Asks for an object of ours to go; DELETE_OBJECT takes the id's address.
+/// It clears the id even when it refuses, so that says nothing.
+pub(crate) fn delete_object(m: &Mod, entity: Guid) {
+    if !DELETES.lock().unwrap_or_else(|e| e.into_inner()).may_ask(entity, std::time::Instant::now()) { return; }
+    let mut var = entity;
+    m.call(n::DELETE_OBJECT, &Args::new().ptr(&raw mut var));
 }
 
 /// Every delete sixm asks the game for, lately. The game removes an entity

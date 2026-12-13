@@ -66,6 +66,7 @@ impl BuildPolicy {
 }
 
 mod bans;
+mod things;
 mod host_rules;
 pub use host_rules::HostRules;
 
@@ -89,6 +90,7 @@ pub struct ServerOptions {
     pub introduce: Option<crate::meet::Introducer>,
     /// For tests: behave as if behind a home router.
     pub behind_router: bool,
+    pub held: bool,
 }
 
 /// How many messages a player may send in a burst, and how often the
@@ -152,7 +154,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false }
     }
 }
 
@@ -237,6 +239,8 @@ struct Peer {
     mobility: admin_moves::Status,
     admitted_at: Instant,
     session: u64,
+    things: Option<things::View>,
+    things_ready: Option<bool>,
     // A replacement inherits public membership until its own welcome is sent.
     announced: bool,
     info: PlayerInfo,
@@ -406,6 +410,8 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    held: bool,
+    things: things::Ledger,
     rules: HostRules,
     bans: bans::Bans,
     whitelist: bans::Whitelist,
@@ -562,6 +568,10 @@ impl Hub {
             return true;
         }
         let Some(next_view)=me.mod_view.checked_add(1) else {return false};
+        self.retire_things(id);
+        if let Some(view)=self.peers.get_mut(&id).and_then(|p|p.things.as_mut()) {
+            for (id,rev) in std::mem::take(view) { let _=tx.send(ServerMsg::ThingGone{id,rev}); }
+        }
         self.zones.insert(info.key.clone(), zone);
         // What was seen there goes from their game, and they from the others'.
         let seen: Vec<u32> = self.objects.values().filter(|o| self.zone_of(o.owner) == old).map(|o| o.id).collect();
@@ -607,6 +617,7 @@ impl Hub {
         for o in self.objects.values().filter(|o| o.owner != id && self.zone_of(o.owner) == zone && (o.street.is_none() || (modern && self.object_relays.contains_key(&o.id)))) {
             let _ = tx.send(ServerMsg::Object { object: o.clone() });
         }
+        self.sync_things();
         true
     }
 
@@ -1318,6 +1329,8 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
+        held: options.held,
+        things: Default::default(),
         voice_policy: None,
         scripts: None,
     }));
@@ -1369,6 +1382,7 @@ async fn keep(shared: Shared, log: Log) {
         // Populations.
         let told: Vec<(u32, Option<u32>, u32)> = {
             let mut h = hub(&shared);
+            h.sync_things();
             let at: Vec<(u32, [f32; 3])> = h.peers.iter().filter_map(|(id, p)| p.pos.map(|q| (*id, q))).collect();
             let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
             let cars: Vec<RideCar> = h.peers.iter().filter_map(|(id, p)| {
@@ -1823,7 +1837,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1 }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1870,6 +1884,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let session = u64::from_le_bytes(nonce[8..16].try_into().unwrap());
     let street_session=(street==Some(true)).then(||u64::from_le_bytes(nonce[..8].try_into().unwrap()).max(1));
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let things = things::offer(hub(&shared).held, things);
     let admitted = (|| -> Result<_, String> {
         let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
@@ -1892,7 +1907,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let has_chat = resources.iter().any(|r| r.name == "chat");
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
-            objects: Vec::new(), resources, street_session, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
+            objects: Vec::new(), resources, street_session, things, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
         let name = match &mut h.character_names {
@@ -1927,10 +1942,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
+        h.retire_things(id);
         let stale = h.peers.insert(id, Peer {
             mobility: Default::default(),
             admitted_at: Instant::now(),
             session,
+            things_ready: Some(false),
+            things: things.map(|_| Default::default()),
             announced,
             info: PlayerInfo { id, name: name.clone(), key: key.clone() },
             conn: conn.clone(),
@@ -1978,6 +1996,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 let _ = tx.send(ServerMsg::Look { from: p.info.id, items: items.clone(), variants: variants.clone() });
             }
         }
+        h.sync_things();
         let greeting = if has_chat { h.rules.greeting(&name) } else { None };
         Ok((id, name, count, has_chat, welcome, stale, greeting))
     })();
@@ -2055,6 +2074,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut street_limit=Allowance::new(Some(Limit{burst:4.,every:Duration::from_millis(350)}));
     let mut vehicle_paint = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     let mut vehicle_looks = Allowance::new(Some(Limit { burst: 24.0, every: Duration::from_millis(150) }));
+    let mut actions = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(500) }));
+    let mut samples = Allowance::new(Some(Limit { burst: 2.0, every: Duration::from_millis(200) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
     // Each resource asked for on this connection: the hash of it, how often.
     let mut answered: std::collections::HashMap<String, (String, u8)> = Default::default();
@@ -2066,6 +2087,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         tokio::select! {
             msg = incoming.recv() => match msg.unwrap_or(Ok(None)) {
                 Ok(Some(msg)) => match msg {
+                    ClientMsg::Things { action } => {
+                        if actions.take() { hub(&shared).thing_action(id, session, action); }
+                    }
                     ClientMsg::Ping { to, nonce } => { send_to(&shared, to, ServerMsg::Ping { from: id, nonce }); }
                     ClientMsg::Pong { to, nonce } => { send_to(&shared, to, ServerMsg::Pong { from: id, nonce }); }
                     ClientMsg::Event { name, args } if name == "sixm:voice:wideband" && args.is_empty() => {
@@ -2253,12 +2277,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     ClientMsg::Died { killer, weapon } => {
                         let killer = killer.filter(|k| *k != id && hub(&shared).peers.contains_key(k));
                         log(match killer { Some(k) => format!("#{id} was killed by #{k}"), None => format!("#{id} died") });
-                        let h = hub(&shared);
+                        let mut h = hub(&shared);
+                        if !h.reset_things(id, session, false) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Died { id, killer, weapon });
                     }
                     ClientMsg::Respawned => {
                         log(format!("#{id} respawned"));
-                        let h = hub(&shared);
+                        let mut h = hub(&shared);
+                        if !h.reset_things(id, session, true) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Respawned { id });
                     }
                     m @ (ClientMsg::Spawn { .. } | ClientMsg::Share { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
@@ -2279,6 +2305,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 },
             },
             datagram = conn.read_datagram() => { if datagram.is_ok() { heard = Instant::now(); } match datagram {
+                Ok(bytes) if bytes.starts_with(b"TH1:") && things == Some(true) => {
+                    if bytes.len() <= 192 && samples.take()
+                        && let Ok(m) = serde_json::from_slice(&bytes[4..]) {
+                        hub(&shared).thing_motion(id, session, m);
+                    }
+                }
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
                         let others = hub(&shared).listeners(id, Instant::now());
@@ -2402,6 +2434,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
+                            let before=peer.things_ready;
+                            peer.things_ready=things::pose(before,peer.alive);
+                            if peer.things.is_some() && before!=peer.things_ready {
+                                if peer.things_ready!=Some(true) { h.retire_things(id); }
+                                h.sync_things();
+                            }
                             h.hearing(&state,id)
                         };
                         relay_to(others, || Datagram::State { from: id, state }.encode(),
@@ -2463,6 +2501,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     };
     // Away for a moment: hold the place until the same key comes back.
     writer.abort();
+    hub(&shared).reset_things(id, session, false);
     let mine = |h: &Hub| h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id());
     if ended == "away for a moment" {
         let until = Instant::now() + AWAY_HOLD;
@@ -2489,6 +2528,7 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
     let (handed, removed, scripts) = {
         let mut h = hub(shared);
         let Some(peer) = take_if_current(&mut h.peers, id, |p| p.conn.stable_id() == connection) else { return false };
+        h.retire_things(id);
         let zone = peer.zone;
         h.release_cars((id, connection), zone);
         let (handed, removed) = h.give_up(id, zone);
@@ -2527,7 +2567,7 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     use crate::proto::{MAX_MESSAGE, VehicleLooks, checked_body};
     let envelope = |objects| ServerMsg::Welcome {
         id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64) }],
-        world: World::default(), objects, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
+        world: World::default(), objects, things: None, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
     let all: Vec<_> = (0..4992u32).map(|i| NetObject {
