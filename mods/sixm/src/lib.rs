@@ -237,6 +237,8 @@ pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
     r
 }
 
+static RESOURCE_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn main(m: Mod) {
     // First: a watcher thread an older copy left behind wakes in freed code.
     let ended = titlecrash::end_old_watchers();
@@ -299,7 +301,12 @@ fn main(m: Mod) {
         }
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F9).
-        timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
+        timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| {
+            if option_env!("SIXM_FRAME_COST").is_some() {
+                RESOURCE_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            c.resource_view()
+        }))));
         timed(&ticker, "console", || console::tick(&ticker));
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
@@ -536,7 +543,13 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
                 puppets::set_on(m, false);
                 Ok("puppets off (deleted)".into())
             }
-            _ => Ok(net::view().map_or("not connected".into(), |v| puppets::report(&v))),
+            _ => Ok(net::view().map_or("not connected".into(), |v| {
+                if option_env!("SIXM_FRAME_COST").is_none() {
+                    return puppets::report(&v);
+                }
+                let reused = puppets::REUSED_MEDIANS.load(std::sync::atomic::Ordering::Relaxed);
+                format!("{}\nreused_medians={reused}", puppets::report(&v))
+            })),
         },
         "record" => net::record(m, w.next().ok_or("record <name> | record stop")?),
         "share" => {
@@ -628,6 +641,8 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "fights" => Ok(combat::report(net::view().as_ref())),
         "spawnpoint" => combat::set_spawn_point(m, w.next().unwrap_or("here")),
         "ping" => net::ping(w.next().unwrap_or("all")),
+        "resources" if option_env!("SIXM_FRAME_COST").is_some() => Ok(format!("{}\nresource_views={}", resources::report(),
+            RESOURCE_VIEWS.load(std::sync::atomic::Ordering::Relaxed))),
         "resources" => Ok(resources::report()),
         "blips" => Ok(resources::player_blips_report(m)),
         "eval" => {

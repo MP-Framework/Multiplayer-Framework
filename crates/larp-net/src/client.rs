@@ -185,7 +185,43 @@ pub struct View {
     pub population_followers: u32,
 }
 
+// Share an immutable empty departure list; no fresh Arc per frame.
+fn empty_resource_view() -> View {
+    static EMPTY: std::sync::LazyLock<View> = std::sync::LazyLock::new(View::default);
+    (*EMPTY).clone()
+}
+
+#[test]
+fn resource_view_retains_player_inputs_only() {
+    let mut v = View { id: Some(1), server_rtt: Some(Duration::from_millis(42)), ..View::default() };
+    v.players.insert(2, PlayerInfo { id: 2, name: String::new(), key: String::new() });
+    v.heard_motion(2, PlayerState { seq: 3, pos: [1.0, 2.0, 3.0], ..Default::default() }, false);
+    assert_eq!(v.history[&2].len(), 1);
+    let thin = v.for_resources(empty_resource_view());
+    assert!(Arc::ptr_eq(&thin.departed, &empty_resource_view().departed));
+    assert_eq!(thin.id, v.id);
+    assert_eq!(thin.players[&2].id, v.players[&2].id);
+    assert_eq!(thin.players[&2].name, v.players[&2].name);
+    assert_eq!(thin.players.len(), v.players.len());
+    assert_eq!(thin.server_rtt, v.server_rtt);
+    assert_eq!(thin.states, v.states);
+    assert!(thin.history.is_empty());
+    assert!(View::default().for_resources(empty_resource_view()).id.is_none());
+}
+
 impl View {
+    // All fields read by resources.rs and its playerblips.rs consumer.
+    // Extend this projection before adding another read to either.
+    fn for_resources(&self, empty: Self) -> Self {
+        Self {
+            id: self.id,
+            players: self.players.clone(),
+            states: self.states.clone(),
+            server_rtt: self.server_rtt,
+            ..empty
+        }
+    }
+
     fn remember_departure(&mut self, id: u32) {
         let Some(peer) = self.players.remove(&id) else { return };
         let recent = Arc::make_mut(&mut self.departed);
@@ -502,6 +538,12 @@ impl Client {
 
     pub fn view(&self) -> View {
         lock(&self.view).clone()
+    }
+
+    /// Only id, players, states and server_rtt; not a simulation snapshot.
+    pub fn resource_view(&self) -> View {
+        let empty = empty_resource_view();
+        lock(&self.view).for_resources(empty)
     }
 
     /// The events since the last call.

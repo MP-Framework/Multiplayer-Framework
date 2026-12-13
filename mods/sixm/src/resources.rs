@@ -325,6 +325,25 @@ fn say(m: &Mod, text: &str, tone: Tone) {
     console::line_from(m, "resources", text, tone);
 }
 
+static BORROWED_KEYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// Runtime's mutex remains held. VM commands go to the shared queue;
+// flush may change the map only after this pass, never inside it.
+fn tick_entries<T>(running: &BTreeMap<String, T>) -> impl Iterator<Item = (&String, &T)> {
+    running.iter()
+}
+
+#[test]
+fn borrowed_tick_order_matches_owned_keys() {
+    let mut map = BTreeMap::new();
+    for (i, key) in ["z", "ab", "a", "ab"].into_iter().enumerate() {
+        map.insert(key.to_owned(), i);
+        let names: Vec<_> = map.keys().cloned().collect();
+        let old: Vec<_> = names.iter().map(|name| (name, &map[name])).collect();
+        assert_eq!(tick_entries(&map).collect::<Vec<_>>(), old);
+    }
+}
+
 /// Once a tick, after the network's: takes the queued events, the keys and
 /// the typed text, runs the scripts, sends what they asked to.
 pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
@@ -377,9 +396,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         crate::fivem::new_frame();
         rt.input(m);
         crate::nui::controller_tick(m);
-        let names: Vec<String> = rt.running.keys().cloned().collect();
-        for name in names {
-            let Some(r) = rt.running.get(&name) else { continue };
+        if !rt.running.is_empty() {
+            if option_env!("SIXM_FRAME_COST").is_some() {
+                BORROWED_KEYS.fetch_add(rt.running.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        for (name, r) in tick_entries(&rt.running) {
             let mut errors = r.vm.fire("tick", &[]);
             errors.extend(r.vm.tick());
             for e in errors {
@@ -464,6 +486,9 @@ pub fn report() -> String {
     with_rt(|rt| {
         let mut lines: Vec<String> =
             rt.running.iter().map(|(n, r)| format!("  {n} ({}): running, {} KiB", &r.hash[..8], r.vm.memory() / 1024)).collect();
+        if option_env!("SIXM_FRAME_COST").is_some() {
+            lines.push(format!("borrowed_keys={}", BORROWED_KEYS.load(std::sync::atomic::Ordering::Relaxed)));
+        }
         lines.extend(rt.wanted.keys().map(|n| format!("  {n}: coming")));
         format!("{} resources from the server\n{}", rt.running.len(), lines.join("\n"))
     })

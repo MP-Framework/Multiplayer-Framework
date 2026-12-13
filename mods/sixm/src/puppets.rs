@@ -1171,11 +1171,11 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
     let _freeze = crate::Freeze(m, "steer_copy", Instant::now());
     let now = Instant::now();
     let history = one_sender(history);
-    let trim = steady(&mut kept.0.clock, &history, now);
+    let (median, trim) = steady_offset(&mut kept.0.clock, &history, now);
     let compensation = steady_lead(&mut kept.0.motion_lead, motion_lead(rtt, true, &history), now);
-    let s = sample_at(&history, now, compensation, trim)?;
+    let s = sample_offset(&history, compensation, median + trim)?;
     // What moment of the owner's run that was, as `sample_at` worked it out.
-    let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (offset_of(&history, now) + trim);
+    let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (median + trim);
     let me = game::player_ped(m);
     let role = if ambient {
         crate::vehtrace::Role::Traffic
@@ -1195,9 +1195,9 @@ pub(crate) fn steer_copy(m: &Mod, veh: Guid, id:u32, history: &VecDeque<(PlayerS
 
 /// The newest run of states on one clock: after a vehicle changes hands the
 /// older ones are on the last owner's, which says nothing about this one's.
-fn one_sender(history: &VecDeque<(PlayerState, Instant)>) -> VecDeque<(PlayerState, Instant)> {
+fn one_sender(history: &VecDeque<(PlayerState, Instant)>) -> std::borrow::Cow<'_, VecDeque<(PlayerState, Instant)>> {
     let clock = |(s, at): &(PlayerState, Instant), newest: Instant| f64::from(s.time) / 1000.0 + newest.saturating_duration_since(*at).as_secs_f64();
-    let Some(last) = history.back() else { return VecDeque::new() };
+    let Some(last) = history.back() else { return std::borrow::Cow::Borrowed(history) };
     let mut from = history.len() - 1;
     while from > 0 {
         let (a, b) = (&history[from - 1], &history[from]);
@@ -1206,7 +1206,35 @@ fn one_sender(history: &VecDeque<(PlayerState, Instant)>) -> VecDeque<(PlayerSta
         }
         from -= 1;
     }
-    history.iter().skip(from).copied().collect()
+    if from == 0 {
+        if option_env!("SIXM_FRAME_COST").is_some() {
+            BORROWED_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        std::borrow::Cow::Borrowed(history)
+    } else {
+        std::borrow::Cow::Owned(history.iter().skip(from).copied().collect())
+    }
+}
+
+static BORROWED_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[test]
+fn sender_borrows_only_an_unbroken_run() {
+    let now = Instant::now();
+    let mut h = VecDeque::new();
+    assert!(one_sender(&h).is_empty());
+    for time in [1, 2, 3] {
+        h.push_back((PlayerState { time, ..Default::default() }, now));
+    }
+    assert!(matches!(one_sender(&h), std::borrow::Cow::Borrowed(_)));
+    let expected = h.clone();
+    for time in [1, 25] {
+        h.push_front((PlayerState { time, ..Default::default() }, now));
+        assert_eq!(one_sender(&h).as_ref(), &expected);
+        h.pop_front();
+    }
+    h.push_back((PlayerState { time: 3000, ..Default::default() }, now));
+    assert_eq!(one_sender(&h).len(), 1);
 }
 
 /// The player whose puppet `ped` is.
@@ -1602,16 +1630,65 @@ fn motion_lead(rtt: Option<Duration>, driving: bool, history: &VecDeque<(PlayerS
         return requested.min(Duration::from_millis(if driving { 110 } else { 80 }));
     }
     let (reference, first) = history[0];
-    let mut offsets: Vec<_> = history.iter().map(|(s, at)| {
+    let values = history.iter().map(|(s, at)| {
         let arrival = at.checked_duration_since(first).map_or_else(
             || -first.duration_since(*at).as_secs_f64(), |d| d.as_secs_f64()
         );
         arrival - (i64::from(s.time) - i64::from(reference.time)) as f64 / 1000.0
-    }).collect();
+    });
+    let mut local = [0.0; larp_net::HISTORY];
+    let mut overflow;
+    let offsets = if history.len() <= local.len() {
+        let slice = &mut local[..history.len()];
+        for (dst, value) in slice.iter_mut().zip(values) {
+            *dst = value;
+        }
+        if option_env!("SIXM_FRAME_COST").is_some() {
+            STACK_LEADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        slice
+    } else {
+        overflow = values.collect::<Vec<_>>();
+        overflow.as_mut_slice()
+    };
     offsets.sort_by(f64::total_cmp);
     let spread_ms = (offsets[offsets.len() * 3 / 4] - offsets[offsets.len() / 4]) * 1000.0;
     let cap_ms = if driving { 185.0 } else { 110.0 };
     requested.min(Duration::from_millis((cap_ms - spread_ms * 1.5).max(35.0) as u64))
+}
+
+static STACK_LEADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[test]
+fn bounded_lead_matches_allocating_lead() {
+    fn reference_lead(rtt: Option<Duration>, driving: bool, history: &VecDeque<(PlayerState, Instant)>) -> Duration {
+        let requested = lead(rtt, driving);
+        if history.len() < 5 {
+            return requested.min(Duration::from_millis(if driving { 110 } else { 80 }));
+        }
+        let (reference, first) = history[0];
+        let mut offsets: Vec<_> = history.iter().map(|(s, at)| {
+            let arrival = at.checked_duration_since(first).map_or_else(
+                || -first.duration_since(*at).as_secs_f64(), |d| d.as_secs_f64()
+            );
+            arrival - (i64::from(s.time) - i64::from(reference.time)) as f64 / 1000.0
+        }).collect();
+        offsets.sort_by(f64::total_cmp);
+        let spread_ms = (offsets[offsets.len() * 3 / 4] - offsets[offsets.len() / 4]) * 1000.0;
+        let cap_ms = if driving { 185.0 } else { 110.0 };
+        requested.min(Duration::from_millis((cap_ms - spread_ms * 1.5).max(35.0) as u64))
+    }
+
+    let now = Instant::now();
+    let mut h = VecDeque::new();
+    for i in 0..=(larp_net::HISTORY as u32 + 3) {
+        for driving in [true, false] {
+            let rtt = Some(Duration::from_millis(350));
+            assert_eq!(motion_lead(rtt, driving, &h), reference_lead(rtt, driving, &h));
+        }
+        h.push_back((PlayerState { time: i * 40, ..Default::default() },
+            now + Duration::from_millis(u64::from(i * 40 + i * 17 % 47))));
+    }
 }
 
 // Don't move the playback clock by the size of a sudden jitter estimate.
@@ -1659,26 +1736,50 @@ fn offset_of(history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> f64 {
 /// delayed state changes as states come and go, and following it at once made
 /// a driven car jump by the network's jitter times its speed: `kept` moves to
 /// it at most [`SLEW`] a tick instead.
-fn steady(kept: &mut Option<f64>, history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> f64 {
+fn steady_offset(kept: &mut Option<f64>, history: &VecDeque<(PlayerState, Instant)>, now: Instant) -> (f64, f64) {
     static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
     let start = *START;
-    let said = offset_of(history, now) + now.saturating_duration_since(start).as_secs_f64();
+    let median = offset_of(history, now);
+    let said = median + now.saturating_duration_since(start).as_secs_f64();
     if !said.is_finite() {
-        return 0.0;
+        return (median, 0.0);
     }
     let next = match *kept {
         Some(k) if (said - k).abs() < 0.25 => k + (said - k).clamp(-SLEW, SLEW),
         _ => said,
     };
     *kept = Some(next);
-    next - said
+    if option_env!("SIXM_FRAME_COST").is_some() {
+        REUSED_MEDIANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    (median, next - said)
+}
+
+pub(crate) static REUSED_MEDIANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[test]
+fn same_clock_sample_and_cursor() {
+    let now = Instant::now();
+    let mut h = VecDeque::new();
+    let mut kept = None;
+    for i in 0..22u32 {
+        let at = now + Duration::from_millis(u64::from(i * 51));
+        let (median, trim) = steady_offset(&mut kept, &h, at);
+        let lead = Duration::from_millis(70);
+        assert_eq!(median.to_bits(), offset_of(&h, at).to_bits());
+        assert_eq!(sample_offset(&h, lead, median + trim), sample_at(&h, at, lead, trim));
+        h.push_back((PlayerState { time: i * 50, pos: [i as f32, 0.0, 0.0], ..Default::default() }, at));
+    }
 }
 
 const SLEW: f64 = 0.001;
 
 fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
+    sample_offset(history, lead, offset_of(history, now) + trim)
+}
+
+fn sample_offset(history: &VecDeque<(PlayerState, Instant)>, lead: Duration, offset: f64) -> Option<PlayerState> {
     let newest = history.back()?;
-    let offset = offset_of(history, now) + trim;
     let t = lead.as_secs_f64() - DELAY.as_secs_f64() - offset; // the sender's time to show
     let time = |s: &PlayerState| f64::from(s.time) / 1000.0;
     if t <= time(&history[0].0) {
@@ -1846,16 +1947,17 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             }
         }
         let driving = history.back().is_some_and(|(s, _)| s.vehicle != 0);
-        let trim = puppets().by_player.get_mut(id).map_or(0.0, |p| steady(&mut p.clock, history, now));
+        let clock = puppets().by_player.get_mut(id).map(|p| steady_offset(&mut p.clock, history, now));
+        let (median, trim) = clock.unwrap_or_else(|| (offset_of(history, now), 0.0));
         let rtt = view.player_rtt.get(id).copied();
         let desired = motion_lead(rtt, driving, history);
         let compensation = puppets().by_player.get_mut(id)
             .map_or(desired, |p| steady_lead(&mut p.motion_lead, desired, now));
-        let Some(s) = sample_at(history, now, compensation, trim) else { continue };
+        let Some(s) = sample_offset(history, compensation, median + trim) else { continue };
         if driving {
             // The same measurement as a shared car's (vehtrace), for the car
             // a player's puppet drives here.
-            let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (offset_of(history, now) + trim);
+            let cursor = compensation.as_secs_f64() - DELAY.as_secs_f64() - (median + trim);
             if let Some(car) = puppets().by_player.get(id).and_then(|p| p.vehicle.guid()) {
                 let rider = game::player_ped(m).is_some_and(|me| world::vehicle_of(m, me) == Some(car));
                 let role = if rider { crate::vehtrace::Role::Rider } else { crate::vehtrace::Role::Watch };
@@ -4381,6 +4483,9 @@ pub fn report(view: &View) -> String {
         view.history.len(),
         p.by_object.len()
     )];
+    if option_env!("SIXM_FRAME_COST").is_some() {
+        lines.push(format!("borrowed_runs={}", BORROWED_RUNS.load(std::sync::atomic::Ordering::Relaxed)));
+    }
     for (id, q) in p.by_player.iter_mut() {
         let name = view.players.get(id).map_or("?", |i| i.name.as_str());
         let ped = q.ped.guid().map_or(format!("{:?}", q.ped).chars().take(40).collect(), |g| g.to_string());
@@ -4397,6 +4502,9 @@ pub fn report(view: &View) -> String {
         ));
         (q.ticks, q.error_sum, q.error_max, q.snaps, q.yields, q.jumps, q.held, q.swings, q.fights_stopped) = (0, 0.0, 0.0, 0, 0, 0, 0, 0, 0);
         (q.swing_retried, q.swing_dropped) = (0, 0);
+    }
+    if option_env!("SIXM_FRAME_COST").is_some() {
+        lines.push(format!("stack_leads={}", STACK_LEADS.load(std::sync::atomic::Ordering::Relaxed)));
     }
     lines.join("\n")
 }
@@ -4622,7 +4730,7 @@ mod tests {
             if past > 0.0 {
                 let truth = path(shown);
                 let straight = [n.pos[0] + n.velocity[0] * past, n.pos[1] + n.velocity[1] * past];
-                let trim = steady(&mut kept, &history, now);
+                let (_, trim) = steady_offset(&mut kept, &history, now);
                 let curved = sample_at(&history, now, lead, trim).unwrap().pos;
                 for (sum, p) in sums.iter_mut().zip([straight, [curved[0], curved[1]]]) {
                     let e = (p[0] - truth[0]).hypot(p[1] - truth[1]);
