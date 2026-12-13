@@ -46,6 +46,7 @@ pub struct General<'a> {
     pub name: &'a str,
     /// The last server is joined when the game starts.
     pub autojoin: bool,
+    pub discord: Option<bool>,
     /// SixM updates itself; the build running, and what the updater said.
     pub updates: bool,
     pub build: u32,
@@ -140,6 +141,7 @@ pub enum Action {
     Rename,
     /// The last server joined at start, or not.
     Autojoin(bool),
+    Discord(bool),
     /// SixM updates itself, or not.
     Updates(bool),
     /// Look for an update now.
@@ -296,6 +298,9 @@ impl State {
         hint(ui, "The names over other players' heads.");
 
         group(ui, "Online", false);
+        if let Some(mut on) = g.discord && ui.checkbox(&mut on, "Show SixM on Discord").changed() {
+            actions.push(Action::Discord(on));
+        }
         let mut join = g.autojoin;
         if ui
             .checkbox(&mut join, "Join the last server when the game starts")
@@ -893,7 +898,7 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
             let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref() };
             let mut actions = Vec::new();
             let raw = egui::RawInput {

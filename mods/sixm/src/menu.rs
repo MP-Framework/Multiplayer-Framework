@@ -1009,6 +1009,7 @@ fn settings_tick(m: &Mod) {
         },
         general: General {
             name: if unset_name(&name) { "" } else { &name },
+            discord: crate::discord::preferences(),
             autojoin: net::autojoin_on(m),
             updates: crate::update::enabled(m),
             build: crate::update::BUILD,
@@ -1035,6 +1036,7 @@ fn settings_tick(m: &Mod) {
                 }
                 .to_owned()
             }),
+            Action::Discord(on) => crate::discord::save(m, on),
             Action::Updates(on) => crate::update::set_enabled(m, on),
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
