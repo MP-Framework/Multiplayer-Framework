@@ -481,3 +481,53 @@ All five shape calls use the same approximate search, **including the radius slo
 | `StartShapeTestRay` | `x1,y1,z1,x2,y2,z2,radius,mask,e?` | Single-use numeric result ID; extra arguments ignored. | `StartShapeTestRay(0,0,0,0,10,0,1,2,e)` |
 | `StartShapeTestLosProbe` | `x1,y1,z1,x2,y2,z2,radius,mask,e?` | Single-use numeric result ID; extra arguments ignored. | `StartShapeTestLosProbe(0,0,0,0,10,0,1,2,e)` |
 | `GetShapeTestResult` | `ray` | Consumes ID. State (2 complete, 0 missing), hit integer 0/1, position vector3, fixed up vector, entity or 0. | `GetShapeTestResult(ray)` |
+
+## Logical areas (native Luau server only)
+
+These do **not** draw anything. A server can count arrivals even for old clients.
+No client event can set membership. A position is not proof of legitimate travel;
+do not grant a reward from this alone. No story-mode interface.
+
+- `world.area(scope, pos, radius, mode)` returns a handle string for this resource load.
+  Scope is exactly one of {all=true}, {zone=0}, {player=id}. A private area expires
+  on leave or change of zone, even on a return trip. Position is {x=...,y=...,z=...}
+  in metres, finite, each within +/-100000. Radius 0.5 to 100 m, three dimensions.
+  Mode is "walk" (on foot), "drive" (accepted driver seat) or "any".
+- world.inside(handle,id) reads sampled membership. Checks run up to five times a
+  second. Enter at radius, exit beyond radius + 0.5 m or when the pose is over
+  two seconds old, no longer visible or in the wrong mode. Dying exits, and coming
+  back inside enters again. Fast crossings between
+  samples may be missed. world.inspect(handle) gives kind, scope, pos, radius,
+  mode, rev and status. world.move(handle,pos) starts a new membership revision.
+  world.remove(handle) revokes it. Both return true on success.
+- world.watch("enter",fn) and world.watch("exit",fn) each return an unsubscribe
+  function. Register before creating areas; no history replay. One handler per
+  event per resource. Exit reason "view_invalidated" is cleanup of an old view:
+  never act on that player number. "outside_or_changed" includes removal or move.
+  Stop/reload drops the whole load without callbacks. A handler error or overflow
+  stops that resource. No emit/net binding to these callbacks.
+- On failure: nil then invalid, missing, stale, forbidden, busy, limit, not_running
+  or unavailable. Limits per resource/server: 32/256 areas, 512/8192 memberships,
+  128/2048 transitions per sample, 128/2048 calls and 32/512 writes per second;
+  1024 watchers across the server. Console command: resources.
+- world.supports(id,"map") is false. world.marker(scope,posOrTarget,{icon="pin",
+  colour="blue",label="Start"}), world.route(id,marker) and world.place(scope,
+  pos,radius,mode) are reserved, returning nil,"unavailable" for well-shaped
+  requests. No ground rings, icons, moving targets or routing yet.
+
+~~~lua
+if not world or not world.area then return end
+local area
+local off = world.watch("enter", function(h, id)
+    if h == area and world.inside(h, id) then print("Arrived") end
+end)
+world.watch("exit", function(h, id, why)
+    if h == area then print(why) end
+end)
+area = world.area({zone=0}, {x=0,y=0,z=0}, 5, "any")
+if area then
+    print(world.inspect(area).status)
+    -- When needed: world.move(area, {x=2,y=0,z=0})
+    -- To finish: world.remove(area); off()
+end
+~~~

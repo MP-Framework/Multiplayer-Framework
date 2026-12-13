@@ -285,6 +285,12 @@ struct Peer {
     out: Outbox,
     /// What their last state said besides where they were.
     said: Option<Said>,
+    mod_bits: u32,
+    mod_view: u64,
+    on_foot: bool,
+    /// By their last state here; not before the first one.
+    alive: bool,
+    map_seq: u64,
 }
 
 /// How far (m) a voice carries.
@@ -513,6 +519,7 @@ impl Hub {
         if old == zone {
             return true;
         }
+        let Some(next_view)=me.mod_view.checked_add(1) else {return false};
         self.zones.insert(info.key.clone(), zone);
         // What was seen there goes from their game, and they from the others'.
         let seen: Vec<u32> = self.objects.values().filter(|o| self.zone_of(o.owner) == old).map(|o| o.id).collect();
@@ -532,6 +539,8 @@ impl Hub {
             self.tell_zone(old, id, &ServerMsg::Removed { object });
         }
         if let Some(p) = self.peers.get_mut(&id) {
+            p.mod_view=next_view;
+            p.alive=false;
             p.zone = zone;
             p.mobility.reset();
             p.raw_pose=None;
@@ -953,7 +962,52 @@ fn role_and_reconnect() {
     }
 }
 
+/// Somebody dead is in no area: they leave it, and come in anew after.
+fn map_alive(s: &PlayerState) -> bool {
+    s.health > 0 && s.flags & crate::proto::flags::DEAD == 0
+}
+
+#[test]
+fn the_dead_are_in_no_area() {
+    use crate::proto::flags::DEAD;
+    let up = PlayerState { health: 100, ..PlayerState::default() };
+    assert!(map_alive(&up));
+    assert!(!map_alive(&PlayerState { health: 0, ..up }));
+    assert!(!map_alive(&PlayerState { flags: up.flags | DEAD, ..up }));
+}
+
+#[derive(Clone,Copy,Debug)]
+pub struct MapViewer {
+    pub id:u32, pub session:u64, pub view:u64, pub zone:u32, pub bits:u32,
+    pub pos:Option<[f32;3]>, pub driving:bool, pub walking:bool,
+}
+impl MapViewer {
+    fn of(p:&Peer)->Self{
+        let fresh=p.alive && p.raw_pose.is_some_and(|(_,at)|at.elapsed()<=std::time::Duration::from_secs(2));
+        Self{id:p.info.id,session:p.session,view:p.mod_view,zone:p.zone,bits:p.mod_bits,
+             pos:p.pos.filter(|pos|fresh && pos.iter().all(|v|v.abs()<=100000.)),
+             driving:fresh && p.driver_at.is_some(),walking:fresh && p.on_foot}
+    }
+}
 impl Handle {
+    pub fn map_viewers(&self)->Vec<MapViewer>{
+        hub(&self.hub).peers.values().filter(|p|p.announced && p.conn.close_reason().is_none()).map(MapViewer::of).collect()
+    }
+    pub fn map_viewer(&self,id:u32)->Option<MapViewer>{
+        hub(&self.hub).peers.get(&id).filter(|p|p.announced && p.conn.close_reason().is_none()).map(MapViewer::of)
+    }
+    pub fn map_send(&self,to:MapViewer, records:Vec<crate::world::Place>)->bool{
+        let mut h=hub(&self.hub);
+        let Some(p)=h.peers.get_mut(&to.id) else{return false};
+        if !p.announced || (p.session,p.mod_view,p.zone)!=(to.session,to.view,to.zone){return false}
+        let Some(seq)=p.map_seq.checked_add(1) else{return false};
+        let page=crate::world::Page{epoch:1,view:p.mod_view,seq,records};
+        if !page.valid(p.mod_bits){return false}
+        if p.tx.send(ServerMsg::ModPage{page}).is_err(){return false}
+        p.map_seq=seq;
+        true
+    }
+
     pub fn current_command(&self, id: u32, session: u64) -> bool {
         hub(&self.hub).peers.get(&id).is_some_and(|p| p.session == session && p.announced && p.conn.close_reason().is_none())
     }
@@ -1722,7 +1776,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1 }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1791,7 +1845,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let has_chat = resources.iter().any(|r| r.name == "chat");
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
-            objects: Vec::new(), resources, street_session, vehicle_looks: Some(true),
+            objects: Vec::new(), resources, street_session, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
         let name = match &mut h.character_names {
@@ -1861,6 +1915,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
             said: None,
+            mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
+            mod_view: 1,
+            on_foot: false,
+            alive: false,
+            map_seq: 0,
         });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
@@ -2276,6 +2335,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             }
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
+                            peer.on_foot=state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0 && admitted.is_none();
+                            peer.alive=map_alive(&state);
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.mobility.sample(state.time, state.flags);
@@ -2419,7 +2480,7 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     use crate::proto::{MAX_MESSAGE, VehicleLooks, checked_body};
     let envelope = |objects| ServerMsg::Welcome {
         id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64) }],
-        world: World::default(), objects, street_session: Some(123), vehicle_looks: Some(true),
+        world: World::default(), objects, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
     let all: Vec<_> = (0..4992u32).map(|i| NetObject {

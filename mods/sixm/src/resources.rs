@@ -598,6 +598,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         {
             let mut s = rt.shared.borrow_mut();
             s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
+            crate::script_map::refresh(client.and(view.as_ref()).filter(|v| v.id.is_some()));
             s.view = view;
         }
         if rt.intent.is_some() {
@@ -732,6 +733,7 @@ pub fn eval(resource: &str, code: &str) -> Result<String, String> {
 
 /// Stops every resource (leaving a server, sixm unloading).
 pub fn stop_all(m: &Mod) {
+    crate::script_map::refresh(None);
     with_rt(|rt| {
         let names: Vec<String> = rt.running.keys().cloned().collect();
         for n in names {
