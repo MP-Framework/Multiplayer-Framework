@@ -180,6 +180,13 @@ struct Shared {
     start_epoch: u64,
     /// A page may ask for input from a callback without taking NUI focus.
     callback: Option<(String, u64)>,
+    /// Resources in the order they took the keys (a menu, a box), the last
+    /// on top: one under another that took them since (the chat box under
+    /// the spawn menu) gets no keys and no typing meanwhile.
+    held: Vec<String>,
+    /// Each surface's panels, shown and not hidden since, by resource: the
+    /// one shown last at the end.
+    panels: BTreeMap<u32, Vec<(String, Panel)>>,
     /// Which resource each surface shows.
     surfaces: BTreeMap<u32, String>,
     /// Surfaces the runner shows as text (egui was not drawing yet).
@@ -217,7 +224,38 @@ impl Shared {
     fn finish_input(&mut self) { self.text_switched = false; }
 
     fn typing(&self, owner: &str) -> bool {
-        self.text_order.last().is_some_and(|name| name == owner)
+        self.typist() == Some(owner)
+    }
+
+    /// The box the typing goes to: the one opened last, unless a resource
+    /// took the keys over it since (the spawn menu over the chat box).
+    fn typist(&self) -> Option<&str> {
+        self.text_order
+            .last()
+            .filter(|n| !self.covered(n))
+            .map(String::as_str)
+    }
+
+    fn holding(&self, owner: &str) -> bool {
+        self.capture.contains_key(owner) || self.text.contains_key(owner)
+    }
+
+    /// Whether `owner` holds the keys under a resource that took them since.
+    fn covered(&self, owner: &str) -> bool {
+        let live: Vec<&String> = self.held.iter().filter(|o| self.holding(o)).collect();
+        live.iter()
+            .position(|o| *o == owner)
+            .is_some_and(|i| i + 1 < live.len())
+    }
+
+    /// The typing changed hands (a menu opened over a box, or closed): what
+    /// was typed, and the key that did it, are nobody's.
+    fn retyped(&mut self, before: Option<String>) {
+        if self.typist() != before.as_deref() {
+            self.typed.clear();
+            self.wheel = 0;
+            self.text_switched = true;
+        }
     }
 
     fn read_text(&mut self, owner: &str) -> String {
@@ -238,16 +276,132 @@ impl Shared {
 
     fn release_input(&mut self, owner: &str) {
         self.menu.withdraw(owner);
+        let before = self.typist().map(str::to_owned);
         self.capture.remove(owner);
         self.text.remove(owner);
         self.route_text(None);
+        self.retyped(before);
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
+        let before = self.typist().map(str::to_owned);
         for claims in [&mut self.capture, &mut self.text] {
             claims.retain(|owner, claim| claim.page.is_none() || generation(owner) == claim.page);
         }
         self.route_text(None);
+        self.retyped(before);
+    }
+
+    /// The panel surface `k` is to show: of the resources with one there,
+    /// the one holding the keys on top, else the one shown last.
+    fn top(&self, k: u32) -> Option<&(String, Panel)> {
+        let list = self.panels.get(&k)?;
+        let rank = |(o, _): &&(String, Panel)| {
+            self.holding(o)
+                .then(|| self.held.iter().position(|h| h == o))
+                .flatten()
+        };
+        list.iter()
+            .filter(|e| rank(e).is_some())
+            .max_by_key(rank)
+            .or(list.last())
+    }
+
+    /// `owner`'s new rows on surface `k`.
+    fn put(&mut self, k: u32, owner: &str, p: Panel) {
+        let list = self.panels.entry(k).or_default();
+        list.retain(|(o, _)| o != owner);
+        list.push((owner.to_owned(), p));
+    }
+
+    /// `owner`'s panel off surface `k`; whether it had one there.
+    fn take(&mut self, k: u32, owner: &str) -> bool {
+        let Some(list) = self.panels.get_mut(&k) else {
+            return false;
+        };
+        let had = list.len();
+        list.retain(|(o, _)| o != owner);
+        let taken = list.len() != had;
+        if list.is_empty() {
+            self.panels.remove(&k);
+        }
+        taken
+    }
+
+    /// What surface `k` is to do now: show the panel on top when it shows
+    /// another resource's (or `again`, that one's new rows), hide when none
+    /// is left; nothing when it already shows the right one.
+    fn settle(&mut self, k: u32, again: bool) -> Option<Change> {
+        match self.top(k).cloned() {
+            Some((owner, p)) => {
+                if !again && self.surfaces.get(&k) == Some(&owner) {
+                    return None;
+                }
+                self.surfaces.insert(k, owner);
+                Some(Change::Show(p))
+            }
+            None => self.surfaces.remove(&k).map(|_| Change::Hide),
+        }
+    }
+
+    /// Every surface's [`settle`](Self::settle), once the keys changed hands.
+    fn settle_all(&mut self) -> Vec<(u32, Change)> {
+        let ks: BTreeSet<u32> = self
+            .panels
+            .keys()
+            .chain(self.surfaces.keys())
+            .copied()
+            .collect();
+        ks.into_iter()
+            .filter_map(|k| self.settle(k, false).map(|c| (k, c)))
+            .collect()
+    }
+}
+
+/// What a surface is to do: show a resource's panel, or nothing.
+#[derive(Debug, PartialEq)]
+enum Change {
+    Show(Panel),
+    Hide,
+}
+
+/// Puts surface `k`'s [`Change`] on screen: drawn with egui where it draws,
+/// the runner's text otherwise. Whether a panel shows.
+fn apply(m: &Mod, sh: &mut Shared, k: u32, change: Change) -> bool {
+    let s = if k == 0 { Surface::Menu } else { Surface::Hud };
+    match change {
+        Change::Show(p) => {
+            // The console has the top right while it is open.
+            if s == Surface::Hud && console::is_open() {
+                sh.surfaces.remove(&k);
+                return false;
+            }
+            if crate::ui::show_panel(m, s, &p) {
+                if sh.native.remove(&k) {
+                    m.hide_panel(s);
+                }
+                return true;
+            }
+            sh.native.insert(k);
+            m.show_panel(s, &p)
+        }
+        Change::Hide => {
+            sh.native.remove(&k);
+            crate::ui::hide_panel(s);
+            if !(s == Surface::Hud && console::is_open()) {
+                m.hide_panel(s);
+            }
+            false
+        }
+    }
+}
+
+/// Which resource has the left when two want it, as the chat (its lines,
+/// or its box) and the spawn menu: the one that took the keys last is on top
+/// until it lets go, and lines that hold no keys never cover a menu.
+fn apply_all(m: &Mod, sh: &mut Shared) {
+    for (k, change) in sh.settle_all() {
+        apply(m, sh, k, change);
     }
 }
 
@@ -264,6 +418,7 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
         let (shared, owner) = (shared.clone(), vm.name().to_owned());
         vm.function("input", key, move |_, on: bool| {
             let mut s = shared.borrow_mut();
+            let before = s.typist().map(str::to_owned);
             let callback = s.callback.as_ref().filter(|(name, _)| name == &owner).map(|(_, g)| *g);
             let epoch = s.start_epoch;
             let claims = if key == "text" { &mut s.text } else { &mut s.capture };
@@ -281,7 +436,13 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             } else {
                 claims.remove(&owner);
             }
+            // Taking the keys anew puts it on top (a menu over the chat box).
+            if opened {
+                s.held.retain(|o| o != &owner);
+                s.held.push(owner.clone());
+            }
             if key == "text" { s.route_text(opened.then_some(owner.as_str())); }
+            s.retyped(before);
             Ok(())
         })?;
     }
@@ -506,6 +667,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             *repair = None;
         }
         drop(shared);
+        // The keys changed hands: the left shows the panel of the one on top.
+        apply_all(m, &mut rt.shared.borrow_mut());
         {
             let s = rt.shared.borrow();
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
@@ -862,14 +1025,12 @@ impl Runtime {
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
         s.release_input(name);
-        let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
-        for k in shown {
-            s.surfaces.remove(&k);
-            s.native.remove(&k);
-            let surface = if k == 0 { Surface::Menu } else { Surface::Hud };
-            crate::ui::hide_panel(surface);
-            m.hide_panel(surface);
+        let ks: Vec<u32> = s.panels.keys().copied().collect();
+        for k in ks {
+            s.take(k, name);
         }
+        // What it showed goes; another resource's panel there comes back.
+        apply_all(m, &mut s);
         drop(s);
         say(m, &format!("resource {name} stopped"), Tone::Dim);
     }
@@ -1012,7 +1173,8 @@ impl Runtime {
             s.expire_pages(crate::nui::input_generation);
             (
                 console_open || menu_open || nui_capture || s.holds_input(),
-                console_open || menu_text || (!menu_open && !nui_capture && !s.text.is_empty()),
+                // A box under a menu (`Shared::covered`) types nothing meanwhile.
+                console_open || menu_text || (!menu_open && !nui_capture && s.typist().is_some()),
             )
         };
         // The hold ends only once every key is up: the Enter or Esc that
@@ -1253,28 +1415,24 @@ impl Runtime {
             }
             let p = panel(columns, rows)?;
             let mut sh = shared.borrow_mut();
-            sh.surfaces.insert(k, owner.clone());
-            // Drawn with egui where it draws; the runner's text otherwise.
-            if crate::ui::show_panel(&mm, s, &p) {
-                if sh.native.remove(&k) {
-                    mm.hide_panel(s);
-                }
-                return Ok(true);
-            }
-            sh.native.insert(k);
-            Ok(mm.show_panel(s, &p))
+            sh.put(k, &owner, p);
+            // Under another resource's open menu (the chat's lines under the
+            // spawn menu) it waits there, and shows once that one closes.
+            let mine = sh.top(k).is_some_and(|(o, _)| *o == owner);
+            Ok(match sh.settle(k, mine) {
+                Some(change) => apply(&mm, &mut sh, k, change) && mine,
+                None => false,
+            })
         })?;
         let (shared, mm, owner) = (self.shared.clone(), m.clone(), name.clone());
         vm.function("ui", "hide", move |_, surf: String| {
-            let s = surface(&surf)?;
+            let k = surface(&surf)? as u32;
             let mut sh = shared.borrow_mut();
-            if sh.surfaces.get(&(s as u32)) == Some(&owner) {
-                sh.surfaces.remove(&(s as u32));
-                sh.native.remove(&(s as u32));
-                crate::ui::hide_panel(s);
-                if !(s == Surface::Hud && console::is_open()) {
-                    mm.hide_panel(s);
-                }
+            // Only its own: what was under it comes back.
+            if sh.take(k, &owner)
+                && let Some(change) = sh.settle(k, false)
+            {
+                apply(&mm, &mut sh, k, change);
             }
             Ok(())
         })?;
@@ -1301,8 +1459,14 @@ impl Runtime {
             Rc::new(move || {
                 let s = shared.borrow();
                 // Closing a box cannot give the same raw Enter to a later tick handler.
-                s.text_switched || (!s.text.is_empty() && !s.typing(&me))
+                s.text_switched || s.typist().is_some_and(|t| t != me)
             })
+        };
+        // Under a resource that took the keys since (the chat box under the
+        // spawn menu), none are this one's.
+        let covered = {
+            let (shared, me) = (self.shared.clone(), name.clone());
+            Rc::new(move || shared.borrow().covered(&me))
         };
         // The wheel, for the resource taking the typing (a chat box): up is
         // Page Up, down Page Down, so its history scrolls.
@@ -1318,22 +1482,37 @@ impl Runtime {
                     }
             })
         };
-        let (mm, busy) = (m.clone(), others_typing.clone());
+        let (mm, busy, under) = (m.clone(), others_typing.clone(), covered.clone());
         vm.function("input", "pad_pressed", move |_, name: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !busy()
+            Ok(!console::is_open() && !crate::menu::is_open() && !busy() && !under()
                 && !crate::nui::captures_game_input() && crate::controller::pressed(&mm, &name))
         })?;
         let mm = m.clone();
         vm.function("input", "has_key", |_, key_name: String| Ok(key(&key_name).is_some()))?;
-        let (actions, busy, turned) = (m.clone(), others_typing.clone(), wheel.clone());
+        // A shortcut on a key that types nothing (F3) still works while a
+        // chat box takes the typing: the box steps aside for it.
+        let (actions, busy, turned, under) = (
+            m.clone(),
+            others_typing.clone(),
+            wheel.clone(),
+            covered.clone(),
+        );
         vm.function("input", "action_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
-                && (crate::keys::resource_pressed(&actions,&id,false) || turned(&id)))
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !under()
+                && if busy() { crate::keys::pressed_past_box(&actions, &id) }
+                    else { crate::keys::resource_pressed(&actions,&id,false) || turned(&id) })
         })?;
-        let (buttons, busy) = (m.clone(), others_typing.clone());
+        let (buttons, busy, under) = (m.clone(), others_typing.clone(), covered.clone());
         vm.function("input", "action_pad_pressed", move |_, id: String| {
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !under()
+                && (!busy() || crate::keys::types_nothing(&buttons, &id, true))
                 && crate::keys::resource_pressed(&buttons,&id,true))
+        })?;
+        // What a box that takes the typing lets through: the same test as
+        // `action_pressed` makes for every other resource meanwhile.
+        let eligible = m.clone();
+        vm.function("input", "action_types_nothing", move |_, (id, pad): (String, Option<bool>)| {
+            Ok(crate::keys::types_nothing(&eligible, &id, pad.unwrap_or(false)))
         })?;
         let names = m.clone();
         vm.function("input", "action_key", move |_, id: String| {
@@ -1343,16 +1522,21 @@ impl Runtime {
             Ok(holding_input() || console::is_open() || crate::menu::is_open()
                 || crate::nui::captures_game_input())
         })?;
-        let (busy, turned) = (others_typing.clone(), wheel);
+        let (busy, turned, under) = (others_typing.clone(), wheel, covered.clone());
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy()
+            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
                 && (mm.key_pressed(vk) || turned(&k)))
         })?;
-        let (mm, busy) = (m.clone(), others_typing);
+        let (mm, busy, under) = (m.clone(), others_typing, covered);
         vm.function("input", "down", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
-            Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && mm.key_down(vk))
+            Ok(!console::is_open()
+                && !crate::menu::is_open()
+                && !crate::nui::captures_game_input()
+                && !busy()
+                && !under()
+                && mm.key_down(vk))
         })?;
 
         let shared = self.shared.clone();
@@ -1473,7 +1657,10 @@ mod input_tests {
         assert_eq!(rt.wanted.len(), 1);
     }
 
-    use super::{Json, Limits, Rc, RefCell, Shared, Vm, from_page, input_claims, run_started};
+    use super::{
+        Change, Json, Limits, Rc, RefCell, Shared, Vm, from_page, input_claims, run_started,
+    };
+    use larp_mod_api::{Panel, Surface, Tone};
 
     #[test]
     fn newest_editor_owns_enter_even_when_read_last() {
@@ -1679,6 +1866,112 @@ mod input_tests {
         assert!(s.holds_input(), "the other menu still holds the keys");
         s.release_input("menu");
         assert!(!s.holds_input());
+    }
+
+    /// A panel of `text`, as the chat (its lines or box) or the spawn menu
+    /// draws on the left.
+    fn panel_of(text: &str) -> Panel {
+        let mut p = Panel::new(44);
+        p.text(text, Tone::Text);
+        p
+    }
+
+    const LEFT: u32 = Surface::Menu as u32;
+
+    /// The chat and the spawn menu ("peds"), sharing the keys as in the game.
+    fn chat_and_menu() -> (Vm, Vm, Rc<RefCell<Shared>>) {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let chat = Vm::new("chat", Limits::CLIENT, |_| {}).unwrap();
+        let peds = Vm::new("peds", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&chat, &shared).unwrap();
+        input_claims(&peds, &shared).unwrap();
+        (chat, peds, shared)
+    }
+
+    #[test]
+    fn the_spawn_menu_opens_over_the_chats_lines() {
+        let (_chat, peds, shared) = chat_and_menu();
+        // The chat's lines are up (a message came in): no keys held.
+        shared.borrow_mut().put(LEFT, "chat", panel_of("Ann: hi"));
+        let mut s = shared.borrow_mut();
+        assert_eq!(
+            s.settle(LEFT, true),
+            Some(Change::Show(panel_of("Ann: hi")))
+        );
+        drop(s);
+        // F3: the spawn menu takes the keys and shows.
+        peds.load("open", "input.capture(true)").unwrap();
+        let mut s = shared.borrow_mut();
+        s.put(LEFT, "peds", panel_of("Spawn"));
+        assert_eq!(s.settle(LEFT, true), Some(Change::Show(panel_of("Spawn"))));
+        // The next frame the chat draws its lines again. They used to cover
+        // the menu, which stayed open unseen and holding the keys (F3 then
+        // closed it) until the lines faded: now they wait under it.
+        s.put(LEFT, "chat", panel_of("Ann: hi"));
+        assert_eq!(s.top(LEFT).map(|(o, _)| o.as_str()), Some("peds"));
+        assert_eq!(s.settle(LEFT, false), None);
+        assert_eq!(s.settle_all(), vec![]);
+        assert!(!s.covered("peds") && s.typist().is_none());
+        // The lines fade; then the menu closes and the left empties.
+        assert!(s.take(LEFT, "chat"));
+        assert_eq!(s.settle(LEFT, false), None);
+        drop(s);
+        peds.load("close", "input.capture(false)").unwrap();
+        let mut s = shared.borrow_mut();
+        assert!(s.take(LEFT, "peds"));
+        assert_eq!(s.settle(LEFT, false), Some(Change::Hide));
+        assert!(!s.take(LEFT, "roster"), "hiding what it never showed");
+    }
+
+    #[test]
+    fn the_spawn_menu_over_the_chat_box_has_the_keys_until_it_closes() {
+        let (chat, peds, shared) = chat_and_menu();
+        // The chat box is open: it holds the keys and takes the typing.
+        chat.load("open", "input.capture(true); input.text(true)")
+            .unwrap();
+        shared.borrow_mut().finish_input();
+        assert_eq!(shared.borrow().typist(), Some("chat"));
+        // F3 (it types nothing, so it reaches the spawn menu): the menu takes
+        // the keys over the box, which gets none, and types nothing, meanwhile.
+        peds.load("open", "input.capture(true)").unwrap();
+        {
+            let s = shared.borrow();
+            assert!(s.covered("chat") && !s.covered("peds"));
+            assert_eq!(s.typist(), None);
+            assert!(s.text_switched, "the key that opened it is nobody's text");
+        }
+        shared.borrow_mut().finish_input();
+        // Holding the keys again is no new turn on top.
+        peds.load("again", "input.capture(true)").unwrap();
+        assert!(shared.borrow().covered("chat"));
+        // The menu closes: the box has its keys and its typing back.
+        peds.load("close", "input.capture(false)").unwrap();
+        let s = shared.borrow();
+        assert!(!s.covered("chat"));
+        assert_eq!(s.typist(), Some("chat"));
+    }
+
+    #[test]
+    fn the_chat_box_opened_over_the_spawn_menu_gives_it_back() {
+        let (chat, peds, shared) = chat_and_menu();
+        peds.load("open", "input.capture(true)").unwrap();
+        shared.borrow_mut().put(LEFT, "peds", panel_of("Spawn"));
+        // T opens the chat box over it.
+        chat.load("open", "input.capture(true); input.text(true)")
+            .unwrap();
+        let mut s = shared.borrow_mut();
+        s.put(LEFT, "chat", panel_of("> "));
+        assert_eq!(s.settle(LEFT, true), Some(Change::Show(panel_of("> "))));
+        assert!(s.covered("peds") && s.typing("chat"));
+        drop(s);
+        // Enter sends and closes the box; its lines stay up a while, under
+        // the menu, which shows again with its keys.
+        chat.load("close", "input.text(false); input.capture(false)")
+            .unwrap();
+        let mut s = shared.borrow_mut();
+        s.put(LEFT, "chat", panel_of("Me: hello"));
+        assert_eq!(s.settle(LEFT, false), Some(Change::Show(panel_of("Spawn"))));
+        assert!(!s.covered("peds") && s.typist().is_none());
     }
 }
 
