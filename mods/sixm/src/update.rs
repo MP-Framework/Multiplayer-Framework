@@ -34,6 +34,8 @@ struct State {
     install_failed: Option<InstallError>,
     validator: Option<Validator>,
     waiting: Option<(u32, Vec<u8>)>,
+    written: bool,
+    join_wait: Option<(Stage, Instant)>,
     said: String,
 }
 static STATE: Mutex<State> = Mutex::new(State {
@@ -47,6 +49,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     install_failed: None,
     validator: None,
     waiting: None,
+    written: false,
+    join_wait: None,
     said: String::new(),
 });
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -161,6 +165,92 @@ pub fn start(m: &Mod) {
     }
     ask(&mut state(), false);
 }
+// A check includes the download. Only forward progress buys more time;
+// repeated polls must not strand a player if the host never reloads us.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage { Checking, Ready, Written }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Gate { Join, Announce, Wait }
+
+fn gate(
+    last: &mut Option<(Stage, Instant)>,
+    now: Instant,
+    stage: Option<Stage>,
+) -> Gate {
+    let Some(stage) = stage else { return Gate::Join };
+    let Some((previous, since)) = last else {
+        *last = Some((stage, now));
+        return Gate::Announce;
+    };
+    if now.saturating_duration_since(*since) >= Duration::from_secs(10) {
+        return Gate::Join;
+    }
+    if stage > *previous {
+        *previous = stage;
+        *since = now;
+    }
+    Gate::Wait
+}
+
+/// Only the saved last server, once the world is ready. Never block the
+/// tick: it still needs to collect the check and install a verified update.
+pub(crate) fn hold_autojoin(m: &Mod) -> bool {
+    // Plain cargo builds, including --release, are for local use.
+    if !cfg!(feature = "nui-release") || cfg!(debug_assertions) || BUILD == 0 {
+        return false;
+    }
+    if off(m) || file().is_none() {
+        return false;
+    }
+    let decision = {
+        let mut s = state();
+        let stage = if s.written {
+            Some(Stage::Written)
+        } else if s.install_failed.is_some() {
+            None
+        } else if s.waiting.is_some() {
+            Some(Stage::Ready)
+        } else {
+            s.check.as_ref().map(|_| Stage::Checking)
+        };
+        gate(&mut s.join_wait, Instant::now(), stage)
+    };
+    if decision == Gate::Announce {
+        crate::ui::notify(m, "Waiting for SixM to update before joining.", 4000);
+    }
+    decision != Gate::Join
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn announce_once_and_release_when_idle_or_stalled() {
+        let mut last = None;
+        let t = Instant::now();
+        let check = Some(Stage::Checking);
+        assert_eq!(gate(&mut last, t, None), Gate::Join);
+        assert_eq!(gate(&mut last, t, check), Gate::Announce);
+        assert_eq!(gate(&mut last, t + Duration::from_secs(9), check), Gate::Wait);
+        assert_eq!(gate(&mut last, t + Duration::from_secs(10), check), Gate::Join);
+        assert_eq!(gate(&mut last, t, None), Gate::Join);
+    }
+
+    #[test]
+    fn allow_install_and_reload_but_not_endless_polls() {
+        let mut last = None;
+        let t = Instant::now();
+        let mut at = |sec, stage| gate(&mut last, t + Duration::from_secs(sec), Some(stage));
+        assert_eq!(at(0, Stage::Checking), Gate::Announce);
+        assert_eq!(at(8, Stage::Ready), Gate::Wait);
+        assert_eq!(at(14, Stage::Written), Gate::Wait);
+        assert_eq!(at(20, Stage::Checking), Gate::Wait);
+        assert_eq!(at(24, Stage::Written), Gate::Join);
+    }
+}
+
 pub fn tick(m: &Mod, playing: bool) {
     let done = {
         let mut s = state();
@@ -311,7 +401,10 @@ fn install_waiting(m: &Mod) {
     let Some((build, dll))=waiting else { return };
     match install(&dll) {
         Ok(()) => {
-            state().install_failed = None;
+            let mut s = state();
+            s.install_failed = None;
+            s.written = true;
+            drop(s);
             say(m, format!("build {build} written to disk; waiting for the game to reload it"));
             crate::ui::notify(&m, &format!("SixM build {build} installed; reloading"), 6000);
         }

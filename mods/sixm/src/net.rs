@@ -549,6 +549,7 @@ fn autojoin_tick(m: &Mod) {
         return;
     }
     let ready = game::player_ped(m).is_some() && world::screen_faded_in(m);
+    if ready && crate::update::hold_autojoin(m) { return; }
     let Some(note) = take_startup(&AUTOJOIN, ready) else { return };
     let mut parts = note.split_whitespace();
     let addr = parts.next().unwrap_or_default().to_owned();
