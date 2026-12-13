@@ -261,6 +261,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 /// anew), so keeping them left each car and person twice once it sent them
 /// again (2026-12-12).
 fn clear_replicas(m: &Mod) {
+    crate::tp::disconnected(m);
     puppets::purge_streamed(m);
     objects::clear(m);
     crate::vehicle_looks::reset_session();
@@ -313,7 +314,7 @@ pub fn disconnect() -> bool {
 
 /// The player's state as larp-net sends it: the vehicle's place and
 /// motion when in one.
-fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerState> {
+pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerState> {
     let player = game::player_ped(m)?;
     let dead = combat::dead();
     // An unreadable health native is not a report of zero health.
@@ -336,6 +337,13 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
             let seat = world::seat_of(m, player, v);
             let sampled = PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()).sample(player, v, seat, Instant::now())?;
             let view = enrolling.map(|c| c.view());
+            if let Some(view) = view.as_ref()
+                && let Some(obj) = view.objects.get(&s.seat_parent)
+                && view.id == Some(obj.owner) && !objects::grant_ready(obj, v)
+            {
+                // objects::tick below reconciles a retained pre-grant body.
+                return None;
+            }
             let (effective_seat, effective_parent, remote_protected) =
                 crate::ride::protect_local_seat(m, view.as_ref(), player, v, s.vehicle, at, sampled, s.seat_parent);
             s.seat = effective_seat;
@@ -384,6 +392,9 @@ fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerS
             let climbing = world::is_climbing(m, player);
             let vaulting = world::is_vaulting(m, player);
             let in_air = world::is_in_air(m, player) || world::is_falling(m, player);
+            if enrolling.is_some() && !dead && !in_air && !jumping && !climbing && !vaulting {
+                crate::tp::note_ground(m, player, at);
+            }
             if jumping {
                 s.flags |= flags::JUMPING;
             }
@@ -753,7 +764,10 @@ pub fn tick(m: &Mod) {
     // unreadable-state diagnostic must inspect this sample, not take another.
     let snapshot = if send_now && (connected || n.record.is_some()) {
         let start = *n.start.get_or_insert_with(Instant::now);
-        player_state(m, start.elapsed().as_millis() as u32, n.client.as_ref())
+        let time = start.elapsed().as_millis() as u32;
+        // No fallback to the airborne native pose, even on a failed seat read.
+        crate::tp::public_state(m, time, n.client.as_ref())
+            .unwrap_or_else(|| player_state(m, time, n.client.as_ref()))
     } else { None };
     if due && connected && snapshot.is_none() {
         let mut said = UNREAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -807,10 +821,17 @@ pub fn tick(m: &Mod) {
     }
     let Some(client) = n.client.as_ref() else { return };
     // Mid-teleport the game has enough to load: nothing of others' is made.
+    // Only the car that travels goes on being shared.
     if crate::tp::busy() {
+        crate::timed(m, "net/tp", || crate::tp::underway(m, client));
         return;
     }
     let view = loopback(m, client.view());
+    // Before any puppet is taken away for being far off: our driver's is not.
+    crate::tp::watch(m, &view);
+    if crate::tp::busy() {
+        return;
+    }
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.

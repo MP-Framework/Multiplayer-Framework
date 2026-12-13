@@ -102,7 +102,7 @@ fn player_ped_presence(
     }
 }
 /// Nor one farther off than this (m): the game has nothing loaded there.
-const SHOWN: f32 = 450.0;
+pub(crate) const SHOWN: f32 = 450.0;
 /// The most network delay made up for by showing a player ahead of what has
 /// arrived: past this, guessing errs more than lagging does.
 const LEAD_MOST: Duration = Duration::from_millis(300);
@@ -1060,6 +1060,19 @@ pub(crate) fn player_cars() -> Vec<Guid> {
     puppets().by_player.values().filter_map(|p| p.vehicle.guid()).collect()
 }
 
+/// A pending spawn or an unverified handle is not proof that a driver
+/// has a private car. Proximity can veto a trip, never authorize one.
+pub(crate) fn possible_copy(g: Guid, model: u64, pos: Vector3) -> bool {
+    if is_puppet(g) { return true; }
+    {
+        let p = puppets();
+        if p.by_player.values().chain(p.by_object.values()).any(|p|
+            matches!(p.vehicle, Slot::VerifyVehicle { guid, .. } if guid == g)) { return true; }
+    }
+    awaited().iter().any(|w| w.model == model && w.at.distance(pos) <= MADE_WITHIN
+        && w.before.as_ref().is_none_or(|known| !known.contains(&(g.low, g.high))))
+}
+
 pub fn is_puppet(g: Guid) -> bool {
     if retired(g) {
         return true;
@@ -1117,11 +1130,22 @@ pub fn set_on(m: &Mod, on: bool) {
 
 /// Forget streamed puppets now; never bypass the retirement grace on a teleport, toggle or disconnect.
 pub fn purge_streamed(m: &Mod) {
+    purge_streamed_but(m, None);
+}
+
+/// The same, but the players whose puppets sit in `car` stay in it: they go
+/// where it goes.
+pub(crate) fn purge_streamed_but(m: &Mod, car: Option<Guid>) {
     crate::outfit::clear_queue();
     let (players, objects) = {
         let mut p = puppets();
         (std::mem::take(&mut p.by_player), std::mem::take(&mut p.by_object))
     };
+    let (aboard, players): (BTreeMap<_, _>, BTreeMap<_, _>) = players.into_iter().partition(|(_, p)| {
+        car.is_some_and(|car| p.vehicle.guid() == Some(car)
+            || p.ped.guid().is_some_and(|ped| world::vehicle_of(m, ped) == Some(car)))
+    });
+    puppets().by_player.extend(aboard);
     for (id, mut p) in players { remove_player(m, id, &mut p); }
     for mut p in objects.into_values() { remove_object(m, &mut p); }
 }

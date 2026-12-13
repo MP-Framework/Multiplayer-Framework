@@ -1072,6 +1072,11 @@ fn guard_driver_seat(m: &Mod) {
 
 pub fn tick(m: &Mod) {
     prune_expired_drivers(m);
+    if crate::tp::busy() {
+        clear_pending();
+        release_entry_override(m);
+        return;
+    }
     advance_pending_warp(m);
     release_entry_override(m);
     guard_driver_seat(m);
@@ -1112,6 +1117,7 @@ fn beside(m: &Mod, me: Guid) -> Option<(Guid, flight::Kind)> {
 
 /// `ride`.
 pub fn get_in(m: &Mod) -> Result<String, String> {
+    if crate::tp::busy() { return Err("still teleporting".into()); }
     net::view().ok_or("not connected")?;
     let me = game::player_ped(m).ok_or("no player")?;
     if world::vehicle_of(m, me).is_some() {
@@ -2109,6 +2115,19 @@ mod tests {
 
     fn calls_of(hash: u64) -> usize {
         MOCK.with_borrow(|h| h.calls.iter().filter(|(c, _)| *c == hash).count())
+    }
+
+    #[test]
+    fn a_pending_boarding_cannot_reseat_us_after_teleport_exit() {
+        let _guard = RIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Mod::new(&MOCK_API, "ride-tp-exit-test").unwrap();
+        let car = Guid { low: 5, high: 1 };
+        MOCK.with_borrow_mut(|host| *host = MockHost::default());
+        ride_state().pending = Some(PendingWarp { car, seat: 0, driver: None, retries_left: WARP_RETRY_TICKS });
+        clear_pending();
+        assert!(ride_state().pending.is_none());
+        advance_pending_warp(&m);
+        assert_eq!(calls_of(n::SET_PED_INTO_VEHICLE), 0);
     }
 
     #[test]
