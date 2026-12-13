@@ -5,7 +5,7 @@
 //!
 //! Protects actively-driven remote vehicles against carjacking via
 //! `SET_VEHICLE_EXCLUSIVE_DRIVER` (`CVehicleSeatManager::SetExclusiveDriver`)
-//! and the `PLAYER` relationship group, widens reach for aircraft, falls back
+//! and a relationship group the player likes, widens reach for aircraft, falls back
 //! to a direct scripted passenger warp when non-story models or aircraft cannot
 //! use native climb-in animations, verifies seating over 4 ticks with driver-seat
 //! rescue, and guards against overlapping same-model copies within 2 m.
@@ -2260,7 +2260,7 @@ mod tests {
         MOCK.with_borrow(|h| {
             assert!(h.calls.iter().any(|(hash, args)| {
                 *hash == n::SET_PED_RELATIONSHIP_GROUP_HASH
-                    && args[2] as u32 == world::REL_GROUP_PLAYER
+                    && args[2] as u32 == world::REL_GROUP_FRIEND
             }));
             assert!(h.calls.iter().any(|(hash, args)| {
                 *hash == n::SET_VEHICLE_EXCLUSIVE_DRIVER && args[2] == friend.low && args[4] == 0

@@ -337,10 +337,11 @@ pub fn in_combat(m: &Mod, ped: Guid) -> bool {
     melee || m.call(n::IS_PED_IN_COMBAT, &Args::new().guid(ped).guid(Guid::default())).is_some_and(|r| r.bool())
 }
 
-/// The `PLAYER` relationship group (joaat, matching story protagonists Jason
-/// and Lucia): `CTaskEnterVehicle` treats drivers in this group as friendly
-/// companions and routes to passenger entry instead of carjacking.
-pub(crate) const REL_GROUP_PLAYER: u32 = 0x6F07_83F5;
+/// The group a ped made by a script starts in, which the player likes. The
+/// game's enter button then takes a passenger seat beside such a driver.
+/// In `PLAYER` (0x6F0783F5, builds since PR 7) it drags the driver out, with
+/// the same flags: 5 of 5 tries against 0 of 5 here (measured 2026-12-13).
+pub(crate) const REL_GROUP_FRIEND: u32 = 0xA448_EF1C;
 
 /// `CPedConfigFlags` cleared/set for friendly remote drivers so non-story ped
 /// models are never treated as hostile targets to carjack.
@@ -348,7 +349,7 @@ const FLAG_IS_ENEMY: i32 = 183;
 const FLAG_COMPANION_FRIENDLY: i32 = 193;
 const FLAG_HOSTILE_464: i32 = 464;
 
-/// Marks `ped` as a friendly player companion (`PLAYER` relationship group
+/// Marks `ped` as a friendly player companion ([`REL_GROUP_FRIEND`]
 /// plus non-hostile config flags): the game's enter AI routes to a passenger
 /// seat in a vehicle `ped` drives instead of carjacking seat -1, even when
 /// `ped` uses a non-story NPC model.
@@ -356,7 +357,7 @@ pub fn make_liked(m: &Mod, ped: Guid) {
     m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_IS_ENEMY).bool(false));
     m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(true));
     m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_HOSTILE_464).bool(false));
-    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(REL_GROUP_PLAYER));
+    m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(REL_GROUP_FRIEND));
 }
 
 const FRIEND_FLAGS: [i32; 3] = [FLAG_IS_ENEMY, FLAG_COMPANION_FRIENDLY, FLAG_HOSTILE_464];
@@ -370,7 +371,7 @@ pub(crate) fn friend_state(m: &Mod, ped: Guid) -> [Option<u32>; 4] {
 
 /// Only write known mismatches, and only count confirmed repairs.
 pub(crate) fn repair_friend(m: &Mod, ped: Guid) -> u8 {
-    let want = [REL_GROUP_PLAYER, 0, 1, 0];
+    let want = [REL_GROUP_FRIEND, 0, 1, 0];
     let before = friend_state(m, ped);
     let mut changed = 0u8;
     for i in [1usize, 2, 3, 0] {
