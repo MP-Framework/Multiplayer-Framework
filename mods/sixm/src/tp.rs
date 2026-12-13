@@ -37,6 +37,8 @@ const STEADY: Duration = Duration::from_millis(400);
 const PROBE_LIMIT: Duration = Duration::from_secs(25);
 /// How long after the release the ground has to carry us.
 const CARRIED: Duration = Duration::from_secs(2);
+/// By then the ground is there, if it is ever going to be.
+const GROUND_LOADS: Duration = Duration::from_secs(5);
 /// A trip shorter than this (m) goes straight there.
 const NEAR: f32 = 150.0;
 /// A rider who is not out of the car by then stays in it.
@@ -528,9 +530,17 @@ fn look(z: f32, ground: Option<f32>, seen: &mut Option<(f32, Instant)>, now: Ins
     }
 }
 
-/// Straight down from where we were put: there was no floor.
-fn fell(put: Vector3, at: Vector3) -> bool {
-    put.z - at.z > 2. && (put.x - at.x).hypot(put.y - at.y) < 3.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Footing { Falling, Firm, Open }
+
+/// How we stand after the release: straight down with no ground within
+/// reach below means there was no floor. Somebody who steps or jumps off a
+/// ledge has ground below them and is left alone.
+fn footing(put: Vector3, at: Vector3, height: Option<f32>) -> Footing {
+    let height = height.filter(|h| real_height(at.z, *h));
+    if height.is_some_and(|h| h <= 2.) { return Footing::Firm; }
+    let dropped = put.z - at.z > 2. && (put.x - at.x).hypot(put.y - at.y) < 3.;
+    if dropped && height.is_none_or(|h| h > 10.) { Footing::Falling } else { Footing::Open }
 }
 
 /// Whether a teleport is asked for or under way.
@@ -610,7 +620,11 @@ fn settle(m: &Mod, h: &mut Held) -> bool {
     let g = h.body.guid;
     // A passenger follows the driver's car, which has its own check.
     let passenger = h.route.grant().is_some_and(|s| s.seat >= 0);
-    if !h.carried && !passenger && game::coords(m, g).is_some_and(|at| fell(h.to, at)) {
+    // Not on a tick that comes late: by then they may be anywhere.
+    let standing = if h.carried || passenger || h.since.elapsed() >= CARRIED * 2 { Footing::Open } else {
+        game::coords(m, g).map_or(Footing::Open, |at| footing(h.to, at, altitude(m, g)))
+    };
+    if standing == Footing::Falling {
         m.log("tp: the ground did not carry us; going back");
         crate::stats::event("ev=tp_fell".into());
         crate::ui::notify(m, "There was no ground to stand on. Taking you back.", 5000);
@@ -619,7 +633,7 @@ fn settle(m: &Mod, h: &mut Held) -> bool {
         let _ = freeze(m, g, true);
         return !finish(m, h, true);
     }
-    if !h.carried && h.since.elapsed() >= CARRIED {
+    if !h.carried && h.since.elapsed() >= CARRIED && (passenger || standing == Footing::Firm || h.since.elapsed() >= CARRIED * 2) {
         h.carried = true;
         m.log("tp: there, ground and release confirmed");
     }
@@ -713,7 +727,10 @@ fn can_release(near: bool, loaded_height: Option<f32>) -> bool {
 
 /// A disappearing handle is not a reason to write through a recycled one.
 /// A failed native query is not evidence of disappearance.
-fn release(m: &Mod, body: Body, to: Vector3) -> bool {
+///
+/// `waited`: long enough for the ground to load. Only then may a height equal
+/// to our own count, for the few places where the land is at 0.
+fn release(m: &Mod, body: Body, to: Vector3, waited: bool) -> bool {
     let g = body.guid;
     match world::existence(m, g) {
         Some(false) => return true,
@@ -731,7 +748,8 @@ fn release(m: &Mod, body: Body, to: Vector3) -> bool {
         // move. Neither dispatch substitutes for the readback below.
         if world::set_coords(m, g, to).is_none() { return false; }
     }
-    if !can_release(close(game::coords(m, g), to), altitude(m, g)) { return false; }
+    let Some(here) = game::coords(m, g) else { return false };
+    if !can_release(close(Some(here), to), altitude(m, g).filter(|h| waited || real_height(here.z, *h))) { return false; }
     entity::is_entity_frozen(m, g) == Some(false) || freeze(m, g, false)
 }
 
@@ -756,9 +774,10 @@ fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
             let _ = freeze(m, h.me, true);
         }
     }
+    let waited = (!h.probe || h.stage == Stage::Returning) && h.since.elapsed() >= GROUND_LOADS;
     if !h.released && !h.adjusted && world::model_of(m, h.body.guid) == Some(h.body.model)
-        && close(game::coords(m, h.body.guid), h.to)
-        && let Some(height) = altitude(m, h.body.guid).filter(|height| real_height(h.to.z, *height))
+        && let Some(here) = game::coords(m, h.body.guid).filter(|p| close(Some(*p), h.to))
+        && let Some(height) = altitude(m, h.body.guid).filter(|height| real_height(here.z, *height))
         && let Some(z) = corrected_z(h.to.z, height, h.clearance)
     {
         h.to.z = z;
@@ -767,7 +786,7 @@ fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
         let _ = place(m, h.body.guid, h.to);
         return false;
     }
-    if !h.released { h.released = release(m, h.body, h.to); }
+    if !h.released { h.released = release(m, h.body, h.to, waited); }
     if let Some(mut rescue) = h.detached {
         let ped = rescue.ped;
         let gone = world::existence(m, ped.guid) == Some(false)
@@ -803,10 +822,11 @@ fn rescue_ped(m: &Mod, h: &Held, r: &mut Rescue) -> bool {
     }
     let Some(mut target) = r.exit.target(h.from, h.clearance, h.refuge) else { return false };
     if let Some(z) = r.corrected { target.z = z; }
-    if release(m, r.ped, target) { return true; }
-    if close(game::coords(m, ped), target) { 
+    let waited = h.since.elapsed() >= GROUND_LOADS;
+    if release(m, r.ped, target, waited) { return true; }
+    if let Some(here) = game::coords(m, ped).filter(|p| close(Some(*p), target)) {
         // A lone false reading must not send them below the street.
-        r.observe(target, altitude(m, ped).filter(|h| *h <= 2. || real_height(target.z, *h)));
+        r.observe(target, altitude(m, ped).filter(|h| waited || real_height(here.z, *h)));
     }
     false
 }
@@ -928,9 +948,17 @@ mod tests {
     #[test]
     fn falling_straight_down_is_no_landing() {
         let put = Vector3::new(10., 10., 5.);
-        assert!(fell(put, Vector3::new(10.5, 10., 2.9)));
-        assert!(!fell(put, Vector3::new(10., 10., 3.5)));
-        assert!(!fell(put, Vector3::new(16., 10., 2.)));
+        let under = Vector3::new(10.5, 10., 2.9);
+        // Nothing below, our own height, or only the seabed far down.
+        for height in [None, Some(2.9), Some(62.)] {
+            assert_eq!(footing(put, under, height), Footing::Falling);
+        }
+        // Off a ledge: in the air with a floor below, then standing on it.
+        assert_eq!(footing(put, under, Some(3.5)), Footing::Open);
+        assert_eq!(footing(put, Vector3::new(10., 10., 1.5), Some(1.)), Footing::Firm);
+        assert_eq!(footing(put, Vector3::new(10., 10., 4.), None), Footing::Open);
+        assert_eq!(footing(put, Vector3::new(16., 10., 2.5), None), Footing::Open);
+        assert_eq!(footing(put, put, Some(1.)), Footing::Firm);
     }
 
     #[test]
