@@ -90,6 +90,7 @@ pub struct ServerOptions {
     pub introduce: Option<crate::meet::Introducer>,
     /// For tests: behave as if behind a home router.
     pub behind_router: bool,
+    pub held: bool,
 }
 
 /// How many messages a player may send in a burst, and how often the
@@ -153,7 +154,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false }
     }
 }
 
@@ -403,6 +404,7 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    held: bool,
     things: things::Ledger,
     rules: HostRules,
     bans: bans::Bans,
@@ -1217,6 +1219,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         event_limit: options.event_limit,
         character_names,
         resources: BTreeMap::new(),
+        held: options.held,
         things: Default::default(),
         voice_policy: None,
         scripts: None,
@@ -1771,6 +1774,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let session = u64::from_le_bytes(nonce[8..16].try_into().unwrap());
     let street_session=(street==Some(true)).then(||u64::from_le_bytes(nonce[..8].try_into().unwrap()).max(1));
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
+    let things = things::offer(hub(&shared).held, things);
     let admitted = (|| -> Result<_, String> {
         let admins = roles.read().unwrap_or_else(|e| e.into_inner());
         let mut h = hub(&shared);
@@ -1791,7 +1795,6 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let count = others.len() + 1;
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
         let has_chat = resources.iter().any(|r| r.name == "chat");
-        let things = things.filter(|v| *v && things::ENABLED);
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
             objects: Vec::new(), resources, street_session, things, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
@@ -2182,7 +2185,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 },
             },
             datagram = conn.read_datagram() => { if datagram.is_ok() { heard = Instant::now(); } match datagram {
-                Ok(bytes) if bytes.starts_with(b"TH1:") && things::ENABLED && things == Some(true) => {
+                Ok(bytes) if bytes.starts_with(b"TH1:") && things == Some(true) => {
                     if bytes.len() <= 192 && samples.take()
                         && let Ok(m) = serde_json::from_slice(&bytes[4..]) {
                         hub(&shared).thing_motion(id, session, m);
@@ -2309,8 +2312,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                                 .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
                             peer.heading=state.heading;
-                            peer.things_ready=things::pose(peer.things_ready,peer.alive,peer.on_foot);
-                            if peer.things.is_some() && peer.things_ready!=Some(true) { h.retire_things(id); }
+                            let before=peer.things_ready;
+                            peer.things_ready=things::pose(before,peer.alive);
+                            if peer.things.is_some() && before!=peer.things_ready {
+                                if peer.things_ready!=Some(true) { h.retire_things(id); }
+                                h.sync_things();
+                            }
                             h.hearing(&state,id)
                         };
                         relay_to(others, || Datagram::State { from: id, state }.encode(),

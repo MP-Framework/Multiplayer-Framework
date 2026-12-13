@@ -549,12 +549,24 @@ impl LookVariants {
     }
 }
 
-/// Cosmetic only. A synthetic hat is never also sent in Look. A receiver
-/// must suppress Head if its actual wardrobe slot is occupied or unknown.
+/// Hand cosmetics only. Headwear and radio keep their own paths.
+/// Bounds are wire limits, not evidence of a valid object or rig.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Prop { Hat, Bottle }
+pub struct Prop {
+    pub model: u64,
+    pub bone: u16,
+    pub offset: Option<[f32;3]>,
+    pub rotation: Option<[f32;3]>, // local degrees
+}
+impl Prop {
+    pub fn bounded(self) -> bool {
+        self.model != 0 && self.bone < 4096
+            && self.offset.is_none_or(|v| v.into_iter().map(|x| f64::from(x).powi(2)).sum::<f64>() <= 0.25)
+            && self.rotation.is_none_or(|v| v.into_iter().all(|x| x.abs() <= 180.))
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Slot { Left, Right, Head }
+pub enum Slot { Left, Right }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Place {
     Attached { holder:u32, slot:Slot },
@@ -565,6 +577,7 @@ pub struct SmallThing { pub id:u64, pub rev:u64, pub prop:Prop, pub place:Place 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ThingAction {
     Make { prop:Prop, slot:Slot },
+    Stow { id:u64, rev:u64 },
     Take { id:u64, rev:u64, slot:Slot },
     Drop { id:u64, rev:u64, pos:[f32;3] },
     Rest { id:u64, rev:u64, pos:[f32;3] },
@@ -590,7 +603,8 @@ pub enum ClientMsg {
         street: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         mod_v1: Option<u32>,
-        #[serde(default, skip_serializing_if="Option::is_none")]
+        // Never accept the earlier Hat/Bottle "things" flag as this schema.
+        #[serde(rename="held_v2", default, skip_serializing_if="Option::is_none")]
         things: Option<bool>,
     },
     /// The server's challenge signed with the key (hex).
@@ -672,7 +686,8 @@ pub enum ServerMsg {
         vehicle_looks: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         mod_v1: Option<u32>,
-        #[serde(default, skip_serializing_if="Option::is_none")]
+        // Never accept the earlier Hat/Bottle "things" flag as this schema.
+        #[serde(rename="held_v2", default, skip_serializing_if="Option::is_none")]
         things: Option<bool>,
     },
     StreetDenied { request:u32 },

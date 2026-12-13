@@ -3,12 +3,22 @@
 use super::{Hub, Instant, BTreeMap, ServerMsg, dist};
 use crate::proto::{ThingAction as Action, ThingMotion, Place, Prop, Slot, SmallThing};
 use Place::{Attached, Loose};
-// No authoritative same-zone mode lifecycle yet. Do not negotiate.
-pub(super) const ENABLED:bool=false;
+pub(super) fn offer(enabled:bool, requested:Option<bool>)->Option<bool> {
+    requested.filter(|v| enabled && *v)
+}
+
+#[test]
+fn bilateral_only() {
+    assert!(!super::ServerOptions::default().held);
+    assert_eq!(offer(false,Some(true)),None);
+    assert_eq!(offer(true,None),None);
+    assert_eq!(offer(true,Some(false)),None);
+    assert_eq!(offer(true,Some(true)),Some(true));
+}
 // None latches death. Only ordered Respawned restores Some(false); then
-// require another admitted, alive, on-foot sample before allowing actions.
-pub(super) fn pose(gate:Option<bool>,alive:bool,foot:bool)->Option<bool> {
-    if !alive && gate==Some(true) {None} else {gate.map(|_|alive && foot)}
+// require another admitted, alive sample before allowing actions.
+pub(super) fn pose(gate:Option<bool>,alive:bool)->Option<bool> {
+    if !alive && gate==Some(true) {None} else {gate.map(|_|alive)}
 }
 type Pos = [f32;3];
 pub(super) type View = BTreeMap<u64,u64>;
@@ -46,7 +56,7 @@ impl Row {
 
 impl Ledger {
     fn vacant(&self, who:u32, prop:Prop, slot:Slot)->bool {
-        (slot!=Slot::Head || prop==Prop::Hat) && !self.rows.values().any(|r|
+        prop.bounded() && !self.rows.values().any(|r|
             r.item.place==(Attached{holder:who,slot}))
     }
     fn apply(&mut self, who:u32, key:&str, zone:u32, at:Pos, action:Action, now:Instant)->Option<()> {
@@ -58,6 +68,12 @@ impl Ledger {
                 self.last=id;
                 let item=SmallThing{id,rev:1,prop,place:Attached{holder:who,slot}};
                 self.rows.insert(id,Row{item,zone,debt:String::new(),pilot:None,dropped:now,sample:now});
+            }
+            Action::Stow{id,rev} => {
+                let r=self.rows.get(&id)?;
+                if r.zone!=zone || r.item.rev!=rev
+                    || !matches!(r.item.place,Attached{holder,..} if holder==who) {return None}
+                self.rows.remove(&id);
             }
             Action::Take{id,rev,slot} => {
                 let r=self.rows.get(&id)?;
@@ -129,6 +145,14 @@ impl Hub {
     pub(super) fn sync_things(&mut self) {
         self.things.sweep(None,Instant::now());
         for p in self.peers.values_mut() {
+            if !p.announced || !p.alive || p.things_ready!=Some(true) {
+                if let Some(view)=p.things.as_mut() {
+                    for (id,rev) in std::mem::take(view) {
+                        let _=p.tx.send(ServerMsg::ThingGone{id,rev});
+                    }
+                }
+                continue;
+            }
             self.things.sync(p.things.as_mut(),p.zone,p.raw_pose.map(|v|v.0),|m|{let _=p.tx.send(m);});
         }
     }
@@ -147,11 +171,12 @@ impl Hub {
         let p=self.peers.get(&id)?;
         p.things.as_ref()?;
         let (at,t)=p.raw_pose?;
-        (p.session==session && p.announced && p.things_ready==Some(true) && p.alive && p.on_foot && valid(at)
+        (p.session==session && p.announced && p.things_ready==Some(true) && p.alive && valid(at)
             && t.elapsed().as_secs_f32()<=2.).then_some((p.zone,at))
     }
     pub(super) fn thing_action(&mut self,id:u32,session:u64,a:Action) {
         let Some((zone,at))=self.actor(id,session) else {return};
+        if matches!(a,Action::Take{..}) && !self.peers[&id].on_foot {return}
         if self.things.apply(id,&self.peers[&id].info.key,zone,at,a,Instant::now()).is_some() {
             self.sync_things();
         }
@@ -168,7 +193,7 @@ impl Hub {
         if serde_json::to_writer(&mut buf,&m).is_err() {return}
         let packet=bytes::Bytes::from(buf);
         for p in self.peers.values() {
-            if p.things.as_ref().and_then(|v|v.get(&m.id))==Some(&m.rev)
+            if p.announced && p.alive && p.things_ready==Some(true) && p.things.as_ref().and_then(|v|v.get(&m.id))==Some(&m.rev)
                 && r.visible(p.zone,p.raw_pose.map(|v|v.0)) {
                 let _=p.conn.send_datagram(packet.clone());
             }
@@ -184,26 +209,54 @@ mod tests {
     use Slot::*;
 
     const O:Pos=[0.;3];
-    const HAT:Action=Make{prop:Prop::Hat,slot:Head};
-    const HAND:Action=Make{prop:Prop::Bottle,slot:Left};
+    const PROP:Prop=Prop{model:1<<55,bone:3,offset:None,rotation:None};
+    const RIGHT:Action=Make{prop:PROP,slot:Right};
+    const HAND:Action=Make{prop:PROP,slot:Left};
     const DROP:Action=Drop{id:1,rev:1,pos:O};
 
     #[test]
     fn death_waits_for_respawn_then_pose() {
-        let dead=pose(Some(true),false,true);
-        assert_eq!(pose(dead,true,true),None);
-        assert_eq!(pose(Some(false),true,false),Some(false));
-        assert_eq!(pose(Some(false),true,true),Some(true));
+        let dead=pose(Some(true),false);
+        assert_eq!(pose(dead,true),None);
+        assert_eq!(pose(Some(false),false),Some(false));
+        assert_eq!(pose(Some(false),true),Some(true));
+    }
+    #[test]
+    fn cosmetic_limits_and_stow() {
+        let mut l=Ledger::default();
+        let t=Instant::now();
+        for prop in [
+            Prop{model:0,..PROP}, Prop{bone:4096,..PROP},
+            Prop{offset:Some([0.4,0.4,0.]),..PROP},
+            Prop{offset:Some([f32::NAN;3]),..PROP},
+            Prop{rotation:Some([f32::INFINITY;3]),..PROP},
+        ] {
+            assert!(l.apply(1,"a",0,O,Make{prop,slot:Left},t).is_none());
+        }
+        let prop=Prop{offset:Some([0.5,0.,0.]),..PROP};
+        l.apply(1,"a",0,O,Make{prop,slot:Left},t).unwrap();
+        let stow=Stow{id:1,rev:1};
+        assert!(l.apply(2,"b",0,O,stow,t).is_none());
+        assert!(l.apply(1,"a",1,O,stow,t).is_none());
+        assert!(l.apply(1,"a",0,O,Stow{id:1,rev:2},t).is_none());
+        l.apply(1,"a",0,O,stow,t).unwrap();
+        assert!(l.rows.is_empty());
     }
     #[test]
     fn wire_offer_is_optional() {
         use crate::proto::ClientMsg;
         let old=r#"{"t":"hello","name":"a","key":"b","version":11}"#;
         let mut msg:ClientMsg=serde_json::from_str(old).unwrap();
-        assert!(!serde_json::to_string(&msg).unwrap().contains("things"));
+        let mut legacy=serde_json::to_value(&msg).unwrap();
+        assert!(legacy.get("held_v2").is_none());
+        legacy["things"]=serde_json::json!(true);
+        assert!(matches!(serde_json::from_value::<ClientMsg>(legacy).unwrap(),
+            ClientMsg::Hello{things:None,..}));
         let ClientMsg::Hello{ref mut things,..}=msg else {panic!()};
         *things=Some(true);
-        assert_eq!(serde_json::to_value(msg).unwrap()["things"],true);
+        let new=serde_json::to_value(msg).unwrap();
+        assert_eq!(new["held_v2"],true);
+        assert!(new.get("things").is_none());
         let m=ClientMsg::Things{action:DROP};
         let wire=serde_json::to_vec(&m).unwrap();
         assert_eq!(serde_json::from_slice::<ClientMsg>(&wire).unwrap(),m);
@@ -213,7 +266,7 @@ mod tests {
     fn competing_claims_and_leave() {
         let mut l=Ledger::default();
         let t=Instant::now();
-        for (i,a) in [(1,HAT),(1,DROP),(3,HAND)] {
+        for (i,a) in [(1,RIGHT),(1,DROP),(3,HAND)] {
             l.apply(i,"a",0,O,a,t).unwrap();
         }
         let take=Take{id:1,rev:2,slot:Right};
@@ -234,7 +287,7 @@ mod tests {
         let mut l=Ledger::default();
         let t=Instant::now();
         let mut v=View::new();
-        l.apply(1,"a",0,O,HAT,t).unwrap();
+        l.apply(1,"a",0,O,RIGHT,t).unwrap();
         l.sync(Some(&mut v),0,Some(O),|_|{});
         l.apply(1,"a",0,O,DROP,t).unwrap();
         let mut msgs=Vec::new();
@@ -263,14 +316,18 @@ mod tests {
                 l.apply(i,&key,0,O,HAND,t).unwrap();
                 l.apply(i,&key,0,O,Drop{id:l.last,rev:1,pos:O},t).unwrap();
             }
-            for a in [HAT,HAND,Make{prop:Prop::Bottle,slot:Right}] {
+            for a in [RIGHT,HAND] {
                 l.apply(i,&key,0,O,a,t).unwrap();
                 assert!(l.apply(i,&key,0,O,a,t).is_none());
             }
             assert!(l.apply(i,&key,0,O,Drop{id:l.last,rev:1,pos:O},t).is_none());
         }
+        assert_eq!(l.rows.len(),144);
+        for i in 25..=36 {
+            for a in [RIGHT,HAND] {l.apply(i,"b",0,O,a,t).unwrap();}
+        }
         assert_eq!(l.rows.len(),168);
-        assert!(l.apply(25,"b",0,O,HAND,t).is_none());
+        assert!(l.apply(37,"b",0,O,HAND,t).is_none());
         l.sweep(None,t+Duration::from_secs(90));
         assert_eq!(l.rows.len(),72);
     }
@@ -279,7 +336,7 @@ mod tests {
     fn rest_checks_motion_and_revision() {
         let mut l=Ledger::default();
         let t=Instant::now();
-        for a in [HAT,DROP] {l.apply(1,"a",0,O,a,t).unwrap();}
+        for a in [RIGHT,DROP] {l.apply(1,"a",0,O,a,t).unwrap();}
         let later=t+Duration::from_millis(100);
         for x in [f32::NAN,3.1] {
             assert!(l.apply(1,"a",0,O,Rest{id:1,rev:2,pos:[x,0.,0.]},later).is_none());
@@ -298,7 +355,7 @@ mod tests {
         let handle=server.handle();
         let b=Bundle::new("demo",vec![],Default::default());
         handle.start_resource(b.clone());
-        hub(&handle.hub).things.apply(1,"a",0,O,HAT,Instant::now()).unwrap();
+        hub(&handle.hub).things.apply(1,"a",0,O,RIGHT,Instant::now()).unwrap();
         handle.stop_resource("demo");
         handle.start_resource(b);
         assert_eq!(hub(&handle.hub).things.rows[&1].item.rev,1);

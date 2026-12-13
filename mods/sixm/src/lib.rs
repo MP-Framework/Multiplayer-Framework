@@ -104,6 +104,7 @@ mod voice {
 mod stats;
 mod takeoff;
 mod things;
+mod held;
 mod titlecrash;
 mod scene;
 #[cfg(windows)]
@@ -325,6 +326,7 @@ fn main(m: Mod) {
         // tick queued, and the typed text), then the console (F9).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
         things::tick(&ticker);
+        timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "console", || console::tick(&ticker));
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
@@ -349,6 +351,7 @@ fn main(m: Mod) {
     let unloader = m.clone();
     m.on_unload(move || {
         things::stop();
+        held::stop(&unloader);
         tp::stop(&unloader);
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
@@ -517,6 +520,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
+        "held" => held::command(m, &w.collect::<Vec<_>>()),
         "things" => things::command(m, &w.collect::<Vec<_>>()),
         "peoplestate" => {
             let line = format!("peoplestate stalled={:?} ped_drained={:?} {} {}",

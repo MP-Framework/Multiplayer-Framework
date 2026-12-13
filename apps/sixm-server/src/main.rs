@@ -112,6 +112,9 @@ struct Args {
     /// Players near each other each keep their own people instead of sharing one set.
     #[arg(long)]
     own_peds: bool,
+    /// Experimental held_v2 opt-in.
+    #[arg(long)]
+    held: bool,
     /// Require a unique character name before joining either mode.
     #[arg(long)]
     first_join: bool,
@@ -196,6 +199,9 @@ enum Command {
         /// Cycle one worn item every ten seconds (hex; requires --stand and --model).
         #[arg(long, requires_all = ["stand", "model"], conflicts_with_all = ["walk", "path"])]
         hat: Option<String>,
+        /// Hold a hex object model[:decimal bone] for alternating ten-second periods.
+        #[arg(long, value_parser=parse_hold)]
+        hold: Option<larp_net::proto::Prop>,
         /// The circle's centre.
         #[arg(long, default_value = "-1739.3,-4256.4,2.6")]
         at: String,
@@ -350,7 +356,7 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names, rules)
+            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -358,7 +364,7 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, hat, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
             let hat = match hat {
@@ -371,7 +377,7 @@ fn main() {
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, wait_rider };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
-            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, hat, &at, seconds, moves, fight, talk, (people, people_churn, cars))
+            bot(&server, &name, key, ping, walk, stand || (hold.is_some() && !walk), path.as_deref(), model, hat, hold, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
     }
 }
@@ -621,6 +627,7 @@ fn serve(
     cert: std::path::PathBuf,
     (resource_dir, admins): (std::path::PathBuf, Admins),
     own_peds: bool,
+    held: bool,
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
 ) {
@@ -638,7 +645,7 @@ fn serve(
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
+            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
@@ -1028,6 +1035,22 @@ fn path_state(points: &[PathPoint], at_ms: u64) -> PlayerState {
     s
 }
 
+fn parse_hold(s:&str)->Result<larp_net::proto::Prop,String> {
+    let (hex,bone)=s.split_once(':').unwrap_or((s,"0"));
+    let hex=hex.strip_prefix("0x").or_else(||hex.strip_prefix("0X")).unwrap_or(hex);
+    let model=u64::from_str_radix(hex,16).map_err(|_|"expected hex object model")?;
+    let bone=bone.parse().map_err(|_|"expected decimal bone")?;
+    let prop=larp_net::proto::Prop{model,bone,offset:None,rotation:None};
+    prop.bounded().then_some(prop).ok_or_else(||"use nonzero model and bone 0..4095".into())
+}
+
+#[test]
+fn hold_argument() {
+    assert_eq!(parse_hold("0xF123456789abcdef:37").unwrap().bone,37);
+    assert_eq!(parse_hold("10").unwrap().model,16);
+    for bad in ["","0","a:","1:2:3","1:4096","1:-1"] {assert!(parse_hold(bad).is_err());}
+}
+
 #[allow(clippy::too_many_arguments)]
 fn bot(
     server: &str,
@@ -1039,6 +1062,7 @@ fn bot(
     path: Option<&str>,
     model: u64,
     hat: Option<u32>,
+    hold: Option<larp_net::proto::Prop>,
     at: &str,
     seconds: f32,
     moves: Moves,
@@ -1061,6 +1085,9 @@ fn bot(
     };
     let mirror = std::env::var_os("BOT_MIRROR").is_some();
     if mirror && hat.is_some() { return eprintln!("Disable mirror for --hat"); }
+    let mut reported=std::collections::BTreeMap::new();
+    let mut cycle=None;
+    let mut next_hold=Instant::now();
     let mut hat_tick = None;
     let mut bare = std::collections::HashMap::<u32, u32>::new();
     let mut mirror_from = None;
@@ -1086,7 +1113,7 @@ fn bot(
     let centre: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
     let centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
     println!("{} bot {name} ({}) connecting to {server}", stamp(), &identity.public_hex()[..8]);
-    let client = match Client::connect_build(server, name, identity, None, Some(larp_net::BUILD)) {
+    let client = match Client::connect_bot(server, name, identity) {
         Ok(c) => c,
         Err(e) => return eprintln!("{e}"),
     };
@@ -1108,6 +1135,41 @@ fn bot(
     let mut player_pose_updates = 0u32;
     loop {
         let v = client.view();
+        if let Some(me)=v.id {
+            use larp_net::proto::{Place,Slot,ThingAction};
+            let now=Instant::now();
+            let start=*cycle.get_or_insert_with(|| {
+                if hold.is_some() && !v.things_enabled {println!("held items disabled by server");}
+                now
+            });
+            let mut mine=None;
+            let mut seen=std::collections::BTreeMap::new();
+            for item in v.things.values() {
+                if let Place::Attached{holder,slot}=item.place {
+                    if holder==me {
+                        if slot==Slot::Right {mine=Some(item);}
+                    } else {
+                        seen.insert((holder,item.id),item.rev);
+                        if reported.get(&(holder,item.id))!=Some(&item.rev) {
+                            println!("holding holder={holder} item={} {:016x}:{}",item.id,item.prop.model,item.prop.bone);
+                        }
+                    }
+                }
+            }
+            for &(holder,id) in reported.keys() {
+                if !seen.contains_key(&(holder,id)) {println!("no longer holding holder={holder} item={id}");}
+            }
+            reported=seen;
+            if let Some(prop)=hold && v.things_enabled && now>=next_hold {
+                let on=now.duration_since(start).as_secs()%20<10;
+                match (on,mine) {
+                    (true,None)=>client.thing(ThingAction::Make{prop,slot:Slot::Right}),
+                    (false,Some(item))=>client.thing(ThingAction::Stow{id:item.id,rev:item.rev}),
+                    _=>{}
+                }
+                next_hold=now+Duration::from_millis(500);
+            }
+        }
         bare.retain(|id, item| {
             if v.looks.get(id).is_some_and(|ids| ids.contains(item)) {
                 println!("hat on {item:08x}");
