@@ -104,6 +104,35 @@ who = "everyone"
 story = true      # listed twice: "(free roam)" and "(story mode)"
 ```
 
+### Fluxer sign-in
+
+Players can sign in with their Fluxer account from the server browser (F8).
+The game opens the browser, Fluxer asks the player to allow it, and the server
+list (<https://sixm-servers.vercel.app>) finishes the sign-in: it asks Fluxer
+who it was, revokes Fluxer's tokens at once, and gives the game a **pass**: the
+Fluxer account and the player's sixm key, signed with the list's pass key. The
+game stores it for up to 30 days. Only the disclosed **Join with Fluxer**
+button on a pinned, required listing allows sharing, and only if the server
+also asks in its challenge. This gives the server your account including
+name and ID. Direct joins and automatic reconnects after reload should use
+F8 instead for required servers. The list URL must use HTTPS; on Windows
+the final exchange uses the system curl. Ordinary joins need neither.
+Expired or rejected passes require signing in again.
+
+A game server needs no Fluxer secret and asks nothing of Fluxer or the list:
+it checks the pass's signature against the list's key, built into sixm.
+
+- `[fluxer] required = true` (or `--fluxer-required`): only players with a
+  pass get in. Others are refused with a reason that starts
+  `Fluxer sign-in required:`, and their game offers to sign in. Listed with a
+  `fluxer-required` tag.
+- `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
+  signed by another key (64 hex digits), for a list of your own that signs
+  passes. The SixM list's are always taken.
+
+On required servers, resources see a signed-in player's account as `player.fluxer`
+(`{ id, username, name }`; `id` is text). Other players don't see it.
+
 ## 3. How players get in, and when they can't
 
 A home router lets no one in from outside on its own. The server gets players

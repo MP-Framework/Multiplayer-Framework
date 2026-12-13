@@ -4,7 +4,7 @@
 
 Edit the file in the working folder, then restart. A matching command-line flag wins.
 Use `--config other.toml` to select a different file; it must exist. Unknown keys
-stop startup. Put top-level settings **before** `[list]`.
+stop startup. Put top-level settings **before** `[list]` and `[fluxer]`.
 
 Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
 written by `sixm-server init` makes three important choices: home, **32** players
@@ -55,6 +55,18 @@ UTF-16 units.
 other than everyone turns listing off. A file setting for `list.site` isn't
 applied when starting unlisted: set visibility in the file and restart if
 you want a custom list.
+
+## Fluxer sign-in
+
+The optional `[fluxer]` table. With `required = false` the server neither asks for nor uses a pass. A server needs no Fluxer secret: it checks the
+pass a signed-in player's game sends against the server list's key, built into
+sixm. A `secret` key in this table stops startup. See
+[Fluxer sign-in](../../apps/sixm-server/HOSTING.md#fluxer-sign-in).
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `fluxer.required` | boolean | false | true/false: let in only players signed in with Fluxer. Others are refused with a reason that starts `Fluxer sign-in required:`, and the listing gets a `fluxer-required` tag. Same as `--fluxer-required`. | `true` |
+| `fluxer.trust` | string array | `[]` | Public keys of other signers (64 hex digits each) whose passes are taken too. The server list's passes are always taken. Same as `--fluxer-trust`. | `["<64 hex digits>"]` |
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
 

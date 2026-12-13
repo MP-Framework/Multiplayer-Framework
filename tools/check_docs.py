@@ -42,8 +42,9 @@ def server_keys():
     def fields(pattern):
         return re.findall(r'^\s*(\w+):\s*([^,\n]+)', block(src, pattern), re.M)
     for name, ty in fields(r"^pub struct Config \{"):
-        if ty == "ListConfig":
-            yield from (name + "." + key for key, _ in fields(r"^struct ListConfig \{"))
+        # A table of its own ([list], [fluxer]): its keys, as name.key.
+        if ty in ("ListConfig", "FluxerConfig"):
+            yield from (name + "." + key for key, _ in fields(rf"^struct {ty} \{{"))
         else:
             yield name
 

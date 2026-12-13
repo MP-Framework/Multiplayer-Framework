@@ -114,7 +114,7 @@ fn join_wire_versions() {
     struct OldProof { signature: String }
     let old = r#"{"t":"proof","signature":"a"}"#;
     assert!(matches!(serde_json::from_str::<ClientMsg>(old), Ok(ClientMsg::Proof { connection_signature: None, .. })));
-    let new = ClientMsg::Proof { signature: "a".into(), connection_signature: Some("b".into()) };
+    let new = ClientMsg::Proof { signature: "a".into(), connection_signature: Some("b".into()), fluxer: None };
     let wire = serde_json::to_string(&new).unwrap();
     assert_eq!(serde_json::from_str::<OldProof>(&wire).unwrap().signature, "a");
     assert_eq!(serde_json::from_str::<ClientMsg>(&wire).unwrap(), new);
@@ -628,12 +628,17 @@ pub enum ClientMsg {
         // Never accept the earlier Hat/Bottle "things" flag as this schema.
         #[serde(rename="held_v2", default, skip_serializing_if="Option::is_none")]
         things: Option<bool>,
+        /// Only read from pre-release games. New clients wait for Challenge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
     },
     /// The server's challenge signed with the key (hex).
     Proof {
         signature: String,
         #[serde(default, deserialize_with = "present_signature", skip_serializing_if = "Option::is_none")]
         connection_signature: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
     },
     /// Asks the server to pass a ping to player `to`.
     Ping { to: u32, nonce: u64 },
@@ -697,7 +702,11 @@ pub enum ServerMsg {
     ThingGone { id: u64, rev: u64 },
     ModPage { page: crate::world::Page },
     /// Sign these bytes (hex) with your key: proves the key is yours.
-    Challenge { nonce: String },
+    Challenge {
+        nonce: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer_required: Option<bool>,
+    },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {
         id: u32,
@@ -1425,6 +1434,18 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_challenge_and_proof_keep_the_old_wire_shape() {
+        let challenge = serde_json::json!({"t":"challenge","nonce":"abc"});
+        let proof = serde_json::json!({"t":"proof","signature":"abc"});
+        let c: ServerMsg = serde_json::from_value(challenge.clone()).unwrap();
+        let p: ClientMsg = serde_json::from_value(proof.clone()).unwrap();
+        assert!(matches!(&c, ServerMsg::Challenge { fluxer_required: None, .. }));
+        assert!(matches!(&p, ClientMsg::Proof { fluxer: None, .. }));
+        assert_eq!(serde_json::to_value(c).unwrap(), challenge);
+        assert_eq!(serde_json::to_value(p).unwrap(), proof);
+    }
+
+    #[test]
     fn hello_build_is_optional_in_both_directions_and_fits_the_limit() {
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
@@ -1436,12 +1457,19 @@ mod tests {
         assert!(matches!(msg, ClientMsg::Hello { build: None, mod_v1: None, .. }));
         assert!(serde_json::to_value(&msg).unwrap().get("build").is_none());
 
+        // The longest names, and a Fluxer pass with the longest account.
+        let account = crate::fluxer::Account {
+            id: "9".repeat(20), username: "\u{1f600}".repeat(32),
+            global_name: Some("\u{1f600}".repeat(32)), avatar: Some(format!("a_{}", "f".repeat(64))),
+        };
+        let issuer = crate::Identity::generate().unwrap();
+        let pass = crate::fluxer::Pass::issue(&issuer, account, &"f".repeat(64), u64::MAX / 2);
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None,
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None, fluxer: Some(pass),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
-        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
+        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096, "{} bytes", bytes.len());
         let Legacy::Hello { name, key, version, outfits, street } = serde_json::from_slice(&bytes).unwrap();
         assert_eq!((name, key, version, outfits, street), ("\u{1f600}".repeat(32), "f".repeat(64), 11, Some(true), Some(true)));
         assert_eq!(serde_json::from_slice::<ClientMsg>(&bytes).unwrap(), msg);

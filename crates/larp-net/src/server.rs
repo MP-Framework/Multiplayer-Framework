@@ -91,6 +91,18 @@ pub struct ServerOptions {
     /// For tests: behave as if behind a home router.
     pub behind_router: bool,
     pub held: bool,
+    /// Fluxer passes: whose are taken, whether one is needed
+    /// ([`crate::fluxer`]). `None`, no word of Fluxer.
+    pub fluxer: Option<FluxerOptions>,
+}
+
+/// How a server takes Fluxer passes. The server list's are always taken.
+#[derive(Clone, Debug, Default)]
+pub struct FluxerOptions {
+    /// Other signers whose passes it takes (public keys, hex).
+    pub trust: Vec<String>,
+    /// Let in only players with a pass.
+    pub required: bool,
 }
 
 /// How many messages a player may send in a burst, and how often the
@@ -154,7 +166,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
     }
 }
 
@@ -246,6 +258,8 @@ struct Peer {
     // A replacement inherits public membership until its own welcome is sent.
     announced: bool,
     info: PlayerInfo,
+    /// Their Fluxer account, where a pass was taken: for the server alone.
+    fluxer: Option<crate::fluxer::Account>,
     conn: quinn::Connection,
     tx: mpsc::UnboundedSender<ServerMsg>,
     /// Where their last state put them.
@@ -438,6 +452,7 @@ struct Hub {
     next_object: u32,
     event_limit: Option<Limit>,
     character_names: Option<Claims>,
+    fluxer: Option<Arc<FluxerOptions>>,
     /// The resources players run: their client bundles, by name.
     resources: BTreeMap<String, Bundle>,
     voice_policy: Option<VoicePolicy>,
@@ -1209,6 +1224,11 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
     }
 
+    /// Player `id`'s Fluxer account, where they signed in with one.
+    pub fn fluxer(&self, id: u32) -> Option<crate::fluxer::Account> {
+        hub(&self.hub).peers.get(&id).and_then(|p| p.fluxer.clone())
+    }
+
     /// The zone player `id` is in.
     pub fn zone(&self, id: u32) -> Option<u32> {
         hub(&self.hub).peers.get(&id).map(|p| p.zone)
@@ -1331,6 +1351,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         object_relays: BTreeMap::new(),
         event_limit: options.event_limit,
         character_names,
+        fluxer: options.fluxer.clone().map(Arc::new),
         resources: BTreeMap::new(),
         held: options.held,
         things: Default::default(),
@@ -1852,12 +1873,23 @@ fn guest_admission_never_reuses_a_player() {
     assert!(PlayerInfo { key, name: String::new(), id: 1 }.is_guest());
 }
 
+/// Only required hosts use passes, after the client proves its key.
+fn signed_in(options: Option<&FluxerOptions>, key: &str, pass: Option<crate::fluxer::Pass>)
+    -> Result<Option<crate::fluxer::Account>, String>
+{
+    let Some(options) = options else { return Ok(None) };
+    let pass = pass.ok_or_else(|| crate::fluxer::REQUIRED.to_owned())?;
+    pass.check(key, &crate::fluxer::trusted(&options.trust), crate::fluxer::now())
+        .map(|data| Some(data.account))
+        .map_err(|_| crate::fluxer::REQUIRED.to_owned())
+}
+
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1889,8 +1921,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut n).map_err(|_| Error::Key("no randomness".into()))?;
         n
     };
-    write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce) }).await?;
-    let Some(ClientMsg::Proof { signature, connection_signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    let required = hub(&shared).fluxer.clone().filter(|o| o.required);
+    write_msg(&mut send, &ServerMsg::Challenge {
+        nonce: tls::hex(&nonce),
+        fluxer_required: required.is_some().then_some(true),
+    }).await?;
+    let Some(ClientMsg::Proof { signature, connection_signature, fluxer: proof_pass }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
     let message = identity::join_message(&conn, &nonce)?;
@@ -1899,8 +1935,21 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         return Err(Error::Refused("bad signature".into()));
     };
     if !proven {
+        // Who is signed in can't be told without it.
+        if required.is_some() {
+            refuse_with(&conn, &mut send, UPDATE_JOIN.into()).await;
+            return Err(Error::Refused(UPDATE_JOIN.into()));
+        }
         warning = Some(format!("Playing as a guest. {UPDATE_JOIN}"));
     }
+    // The key is proven: a Fluxer pass for it?
+    let account = match signed_in(required.as_deref(), &key, proof_pass.or(fluxer)) {
+        Ok(signed) => signed,
+        Err(reason) => {
+            refuse_with(&conn, &mut send, reason.clone()).await;
+            return Err(Error::Refused(reason));
+        }
+    };
     // The same key again, proven: the player came back (a game that crashed,
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
@@ -1978,6 +2027,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let stale = h.peers.insert(id, Peer {
             mobility: Default::default(),
             claimed_key,
+            fluxer: account.clone(),
             admitted_at: Instant::now(),
             session,
             things_ready: Some(false),
@@ -2047,6 +2097,11 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let me = PlayerInfo { id, name, key };
     let reported = build.map_or_else(|| "old".to_owned(), |n| n.to_string());
     log(format!("{from}: #{id} {} ({}) in; {} players build={reported}", me.name, me.short_key(), count));
+    if let Some(account) = &account {
+        if !account.id.is_empty() && account.id.len() <= 32 && account.id.bytes().all(|b| b.is_ascii_digit()) {
+            log(format!("Fluxer account accepted: {}", account.id));
+        }
+    }
     let sent = write_msg(&mut send, &welcome).await;
     drop(welcome);
     if let Err(e) = sent {
@@ -2071,7 +2126,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // Notice always reaches F9. On a first visit, let the stock chat
         // bundle reach this connection first, so it hears server_notice too.
         // Cached chat never asks; keep other messages flowing while we wait.
-        if warning.is_some() || greeting.is_some() {
+        // The build warning.
+        let notices: Vec<String> = warning.into_iter().collect();
+        if !notices.is_empty() || greeting.is_some() {
             if has_chat {
                 let until = tokio::time::Instant::now() + Duration::from_secs(2);
                 while let Ok(Some(msg)) = tokio::time::timeout_at(until, rx.recv()).await {
@@ -2083,9 +2140,10 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     }
                 }
             }
-            if let Some(text) = warning
-                && write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
-                return;
+            for text in notices {
+                if write_update(&mut send, &ServerMsg::Notice { text }).await.is_err() {
+                    return;
+                }
             }
             // Only this connection; unlike Notice, chat payloads don't enter the client log.
             if let Some(msg) = greeting && write_update(&mut send, &msg).await.is_err() {

@@ -61,6 +61,7 @@ mod outfit;
 mod fivem;
 mod far_cars;
 mod flight;
+mod fluxer;
 mod parked;
 mod direct_create;
 mod direct_car;
@@ -285,6 +286,8 @@ fn main(m: Mod) {
     m.on_unload(ui::stop);
     let stopping = m.clone();
     m.on_unload(move || startup::stop(&stopping));
+    fluxer::start(&m);
+    m.on_unload(fluxer::stop);
     let ticker = m.clone();
     let mut checked = false;
     m.on_tick(move || {
@@ -317,6 +320,7 @@ fn main(m: Mod) {
         // Nothing to join, and no reload of ours, half way through a switch.
         let switching = modeswitch::busy();
         if !switching {
+            fluxer::tick(&ticker);
             timed(&ticker, "menu", || menu::tick(&ticker));
         }
         console::focus(&ticker);

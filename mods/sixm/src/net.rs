@@ -203,6 +203,7 @@ struct Net {
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
+    share_fluxer: bool,
 }
 
 static NET: Mutex<Net> = Mutex::new(Net {
@@ -215,6 +216,7 @@ static NET: Mutex<Net> = Mutex::new(Net {
     server: None,
     retry: None,
     pin: None,
+    share_fluxer: false,
 });
 
 fn net() -> std::sync::MutexGuard<'static, Net> {
@@ -275,11 +277,19 @@ pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
 /// As [`connect`], to a server whose certificate must have `pin` as its
 /// fingerprint (joined from the list).
 pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, String> {
+    connect_listed(m, addr, pin, false)
+}
+
+pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool) -> Result<String, String> {
     if disconnect() {
         // The old receiver is gone; it can no longer deliver its disconnect event.
         CLEAR_ON_TICK.store(true, Ordering::Release);
     }
-    net().pin = pin.map(str::to_owned);
+    {
+        let mut n = net();
+        n.pin = pin.map(str::to_owned);
+        n.share_fluxer = share_fluxer;
+    }
     open(m, addr)
 }
 
@@ -309,8 +319,11 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| format!("Check profile access. Keep the identity file. {e}"))?;
     let key = identity.public_hex();
     let name = name(m);
-    let pin = net().pin.clone();
-    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| format!("Check the address and port with the host. {e}"))?;
+    let (pin, share) = {
+        let n = net();
+        (n.pin.clone(), n.share_fluxer)
+    };
+    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
@@ -661,6 +674,7 @@ pub fn disconnect() -> bool {
         n.retry = None;
         n.progress.cancel();
         n.pin = None;
+        n.share_fluxer = false;
         n.send_gate.reset();
         puppets::unseen::reset();
         n.client.take()

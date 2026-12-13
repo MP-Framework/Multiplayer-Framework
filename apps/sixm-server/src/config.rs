@@ -121,6 +121,17 @@ pub struct Config {
     key: Option<String>,
     #[serde(default)]
     list: ListConfig,
+    #[serde(default)]
+    fluxer: FluxerConfig,
+}
+
+/// `[fluxer]`. A game server needs no Fluxer secret (the server list holds
+/// the only one), so a `secret` key is refused rather than kept.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct FluxerConfig {
+    required: Option<bool>,
+    trust: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -208,6 +219,16 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_open_port")
     {
         args.no_open_port = !o;
+    }
+    if let Some(v) = c.fluxer.required
+        && !flag("fluxer_required")
+    {
+        args.fluxer_required = v;
+    }
+    if let Some(v) = c.fluxer.trust
+        && !flag("fluxer_trust")
+    {
+        args.fluxer_trust = v;
     }
     let l = c.list;
     // `who` says it all; `enabled` is how older files said "everyone".
@@ -360,6 +381,18 @@ mod tests {
     fn parse(line: &[&str]) -> (Args, ArgMatches) {
         let m = Args::command().get_matches_from(line);
         (Args::from_arg_matches(&m).unwrap(), m)
+    }
+
+    #[test]
+    fn fluxer_settings_apply_and_a_secret_is_refused_in_the_file() {
+        let key = "ab".repeat(32);
+        let c: Config = toml::from_str(&format!("[fluxer]\nrequired = true\ntrust = [\"{key}\"]\n")).unwrap();
+        let (mut a, m) = parse(&["sixm-server"]);
+        apply(&mut a, &m, c);
+        assert!(a.fluxer_required);
+        assert_eq!(a.fluxer_trust, vec![key]);
+        assert!(toml::from_str::<Config>("[fluxer]\nsecret = \"x\"\n").is_err(), "the secret only comes from the environment");
+        assert!(toml::from_str::<Config>(TEMPLATE).is_ok());
     }
 
     #[test]
