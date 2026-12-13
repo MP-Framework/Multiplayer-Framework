@@ -42,9 +42,14 @@ assert(document.activeElement.matches('button.row')&&!document.querySelector('.r
 pad('accept');
 assert(sent.length===1 && sent[0][1].id==='entry-2','Accept must keep the highlighted action');
 await new Promise(r=>setTimeout(r,10));
-post({...page,revision:3,rows:[page.rows[0],{id:'entry-2',label:'Admin',kind:'button'},{id:'entry-3',label:'Characters',kind:'button'}]});
-assert(document.activeElement.dataset.id==='entry-3','A page added above must not change what is chosen');
-post({...page,page:'Characters',canBack:true,cursor:'entry-1',revision:4});
+post({...page,revision:3,rows:[page.rows[0],{id:'entry-4',label:'Characters',kind:'button'},...page.rows.slice(1)]});
+assert(document.activeElement.dataset.id==='entry-2','A row added above, even with the same name, must not change what is chosen');
+const before=sent.length;
+post({...page,revision:31,rows:[page.rows[0],{id:'entry-4',label:'Characters',kind:'button'}]});
+assert(!document.activeElement.dataset.id,'When the chosen row is gone, nothing is chosen');
+pad('accept');assert(sent.length===before,'Accept must not start another row instead');
+pad('down');assert(document.activeElement.dataset.id==='entry-1','Moving chooses again');
+post({...page,page:'Characters',canBack:true,cursor:'entry-1',revision:40});
 assert(document.activeElement.dataset.id==='entry-1'&&!by('back').hidden,'A new list starts at its own row, with a way back');
 document.querySelector('[data-id=entry-2] .name').click();
 assert(sent.at(-1)[1].id==='entry-2','A click anywhere in the row counts');

@@ -15,8 +15,10 @@ local WEB_PAGE = 20 -- rows in the browser menu, which is slimmer
 local ROOT = "SixM menu"
 
 -- side: short text at the end of the row; opens: it leads to another list.
-type Item = { label: string, side: string?, opens: boolean?, go: (() -> ())? }
-type Screen = { title: string, items: { Item }, at: number }
+-- key: what a row of the main list is, wherever it stands.
+type Item = { label: string, side: string?, opens: boolean?, key: string?, go: (() -> ())? }
+-- id: another one whenever another list, or another part of one, is shown.
+type Screen = { title: string, items: { Item }, at: number, id: number }
 
 local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
 local open = false
@@ -28,8 +30,13 @@ local show: (boolean) -> ()
 local draw: () -> ()
 
 local added = nil
+local screens = 0
+local function fresh(): number
+	screens += 1
+	return screens
+end
 local function enter(title: string, items: { Item })
-	table.insert(stack, { title = title, items = items, at = 1 })
+	table.insert(stack, { title = title, items = items, at = 1, id = fresh() })
 	draw()
 end
 
@@ -70,6 +77,17 @@ local function read(file: string, pick: (string, string) -> (), index): { Item }
 	return out
 end
 
+-- The first n letters, never half of one.
+local function letters(text: string, n: number): string
+    local stop = utf8.offset(text, n + 1)
+    return if stop then text:sub(1, stop - 1) else text
+end
+-- As much as fits in n bytes, never half a letter.
+local function fit(text: string, n: number): string
+    while #text > n do text = text:sub(1, (utf8.offset(text, -1) or #text) - 1) end
+    return text
+end
+
 -- Bookmarks of this session.
 local function remember(list, model)
     local old = table.find(list, model)
@@ -101,12 +119,12 @@ local function finder(index, pins, recent, use, home)
         end
         return out
     end
-    local function narrow(ids, prefix)
+    local function narrow(ids, prefix, depth)
         local title = if prefix == "" then "Find by name" else "Find: " .. prefix
-        if #ids <= PAGE or #prefix >= 24 then enter(title, rows(ids)); return end
+        if #ids <= PAGE or depth > 24 then enter(title, rows(ids)); return end
         local groups, keys, options = {}, {}, {}
         for _, id in ids do
-            local key = index[id].name:lower():sub(1, #prefix + 1)
+            local key = letters(index[id].name:lower(), depth)
             if not groups[key] then groups[key] = {}; table.insert(keys, key) end
             table.insert(groups[key], id)
         end
@@ -114,7 +132,7 @@ local function finder(index, pins, recent, use, home)
         for _, key in keys do
             table.insert(options, {label=key, side=tostring(#groups[key]), opens=true, go=function()
                 if key == prefix then enter("Find: " .. key, rows(groups[key]))
-                else narrow(groups[key], key) end
+                else narrow(groups[key], key, depth + 1) end
             end})
         end
         enter(title, options)
@@ -123,7 +141,7 @@ local function finder(index, pins, recent, use, home)
         local all = {}
         for id in index do table.insert(all, id) end
         table.sort(all, function(a,b) return index[a].name:lower() < index[b].name:lower() end)
-        narrow(all, "")
+        narrow(all, "", 1)
     end}
     local before = {}
     for _, list in {{"Pinned", pins}, {"Used before", recent}} do
@@ -179,10 +197,6 @@ end
 
 -- Snapshot of the existing client view; no polling, location transfer,
 -- per-peer ping guesses or mutations. Avoid splitting a UTF-8 name.
-local function clip(text, limit)
-    local cut = utf8.offset(text, limit + 1)
-    return if cut then text:sub(1, cut - 1) else text
-end
 local function roster()
     local session = if type(roster_session) == "function" then roster_session() else {}
     local title = if session.latency then "Players | my ping: " .. session.latency .. " ms" else "Players"
@@ -191,7 +205,7 @@ local function roster()
     local items = {{label="Refresh", go=function() table.remove(stack); roster() end}}
     for _, p in people do
         local name = p.name:gsub("%c", " ")
-        table.insert(items, {label=clip("#" .. p.id .. " " .. name, COLUMNS - 2)})
+        table.insert(items, {label=letters("#" .. p.id .. " " .. name, COLUMNS - 2)})
     end
     enter(title, items)
 end
@@ -219,9 +233,7 @@ local function pageItems(p)
             if #list <= PAGE or depth > 24 then enter(p.title, list); return end
             local groups, keys, options = {}, {}, {}
             for _, entry in ipairs(list) do
-                local s = entry.label:lower()
-                local stop = utf8.offset(s, depth + 1)
-                local key = if stop then s:sub(1, stop - 1) else s
+                local key = letters(entry.label:lower(), depth)
                 if not groups[key] then groups[key] = {}; table.insert(keys, key) end
                 table.insert(groups[key], entry)
             end
@@ -237,8 +249,11 @@ local function pageItems(p)
     return entries
 end
 
--- The main list. What the server's answer adds comes last, so nothing moves
--- under the pointer when it arrives; pages are sorted among themselves.
+-- The main list. It changes while it is open: the server's answer, pages that
+-- come and go. The chosen row stays the chosen one by its key, and each key has
+-- one id for the browser as long as the menu is open.
+local rowIds, rowCount = {}, 0
+local lost = false -- the chosen row is gone: what is pressed now was meant for it
 local rebuild: () -> ()
 function rebuild()
     local pages = {}
@@ -252,22 +267,24 @@ function rebuild()
         end)
     end
     local root = stack[1]
+    local chosen = root.items[root.at]
     local items = {
-        {label="Vehicles", opens=true, go=vehicleMenu},
-        {label="Characters", opens=true, go=characterMenu},
+        {key="vehicles", label="Vehicles", opens=true, go=vehicleMenu},
+        {key="characters", label="Characters", opens=true, go=characterMenu},
     }
     local stillHere = false
     for _, p in ipairs(pages) do
         local entries = pageItems(p)
         if #entries > 0 then
             if added == p.rev then stillHere = true end
-            table.insert(items, {label=p.title, opens=true, go=function()
+            table.insert(items, {key="page:" .. p.owner, label=p.title, opens=true, go=function()
                 added = p.rev
                 enter(p.title, entries)
             end})
         end
     end
     local function tool(key, row)
+        row.key = "tool:" .. key
         if allowed[key] then table.insert(items, row) end
     end
     if type(players) == "function" then tool("players", {label="Players nearby", opens=true, go=roster}) end
@@ -275,8 +292,14 @@ function rebuild()
     tool("controls", {label="Controls", go=function() show(false); execute("rebinds") end})
     if web then tool("scale", {label="Larger text", side=if large then "On" else "Off", go=function() large = not large; rebuild(); draw() end}) end
     root.items = items
-    root.at = math.min(root.at, #items)
-    if added and not stillHere and #stack > 1 then stack = {root}; root.at = 1 end
+    root.at = 1
+    local found = chosen == nil
+    for i, row in items do
+        if not rowIds[row.key] then rowCount += 1; rowIds[row.key] = rowCount end
+        if chosen and row.key == chosen.key then root.at = i; found = true end
+    end
+    if not found and #stack == 1 then lost = true end
+    if added and not stillHere and #stack > 1 then stack = {root}; root.at = 1; lost = true end
     if #stack == 1 then added = nil end
 end
 
@@ -301,24 +324,30 @@ local function browser_rows()
     local last = math.min(first + WEB_PAGE - 1, #current.items)
     local out = {}
     local function item(id, row, run)
-        table.insert(out, { id=id, label=string.sub(row.label, 1, 96), kind="button", onSelect=run, actionLabel=row.side, opens=row.opens })
+        table.insert(out, { id=id, label=fit(row.label, 96), kind="button", onSelect=run, actionLabel=row.side, opens=row.opens })
     end
+    local function id(i)
+        local row = current.items[i]
+        return "entry-" .. (if row and row.key then rowIds[row.key] else i)
+    end
+    local function turn(to) current.at = to; current.id = fresh(); draw(); return true end
     for i = first, last do
         local selected = current.items[i]
         if not selected.go then
-            table.insert(out, {id="entry-" .. i, label=selected.label, kind="info"})
+            table.insert(out, {id=id(i), label=selected.label, kind="info"})
             continue
         end
-        item("entry-" .. i, selected, function()
+        item(id(i), selected, function()
             current.at = i
             if selected.go then selected.go() end
             return true
         end)
     end
-    if first > 1 then item("prev", {label="Previous page"}, function() current.at = first - 1; draw(); return true end) end
-    if last < #current.items then item("next", {label="Next page"}, function() current.at = last + 1; draw(); return true end) end
+    if first > 1 then item("prev", {label="Previous page"}, function() return turn(first - 1) end) end
+    if last < #current.items then item("next", {label="Next page"}, function() return turn(last + 1) end) end
     if #out == 0 then item("empty", {label="No entries"}, function() return false, "No entries are available." end) end
-    page.cursor = "entry-" .. current.at
+    page.cursor = id(current.at)
+    page.screen = current.id
     page.large = large
     page.title = current.title
     -- The way back is the arrow beside the title, B or Esc.
@@ -349,9 +378,10 @@ function draw()
 	local rows: { any } = { { band = "title", spans = { { 1, s.title, "heading" } } } }
 	local first = math.floor((s.at - 1) / PAGE) * PAGE + 1
 	for i = first, math.min(first + PAGE - 1, #s.items) do
+		local side = if s.items[i].side then "  " .. s.items[i].side else ""
 		table.insert(rows, {
 			band = if i == s.at then "selected" else "plain",
-			spans = { { 1, clip(s.items[i].label .. (if s.items[i].side then "  " .. s.items[i].side else ""), COLUMNS - 2), "text" } },
+			spans = { { 1, letters(s.items[i].label, COLUMNS - 2 - #side) .. side, "text" } },
 		})
 	end
 	table.insert(rows, { band = "rule", spans = {} })
@@ -370,8 +400,9 @@ function show(on: boolean)
         return
     end
     if on then
-        stack = {{title=ROOT, items={}, at=1}}
+        stack = {{title=ROOT, items={}, at=1, id=fresh()}}
         admin, allowed, added = false, {}, nil
+        rowIds, rowCount, lost = {}, 0, false
         rebuild()
         serial = serial % 999999999 + 1
         local ticket = tostring(serial)
@@ -404,16 +435,16 @@ on("tick", function()
     if not web and action("spawn","f3","lb+left") then return show(not open) end
     if not open then return end
     if not web and input.pressed("escape") then return show(false) end
-    local changed = false
     if type(ui.page) == "function" then
         if #stack == 1 then added = nil end
         if epoch ~= ui.page("epoch") then
             rebuild()
             if #stack == 1 then draw(); if web and not menu.refresh() then show(false) end end
-            changed = true
         end
     end
     if web or not open then return end
+    local changed = lost
+    lost = false
 	local s = stack[#stack]
 	local n = #s.items
 	if input.pressed("backspace") or action("back","escape","b") then

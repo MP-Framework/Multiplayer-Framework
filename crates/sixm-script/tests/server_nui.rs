@@ -163,6 +163,9 @@ fn menu_harness(ready: bool, pages: Json) -> Harness {
     assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), pages]).is_empty());
     h
 }
+fn reply(h: &Harness, pages: Json) {
+    assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), pages]).is_empty());
+}
 fn labels(h: &Harness) -> Vec<String> {
     h.last()["rows"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap().to_owned()).collect()
 }
@@ -419,6 +422,52 @@ fn directory_sorts_filters_and_withdraws_a_focused_page() {
     click(&h,"entry-1");
     h.vm.load("check","assert(picked)").unwrap();
     assert!(!h.focus.get());
+}
+
+/// An admin page arrives with the server's answer and sorts above the row that
+/// is chosen: Enter, and the way back, still mean that row.
+#[test]
+fn rows_that_arrive_never_take_the_place_of_the_chosen_one() {
+    for web in [true, false] {
+        let h = Harness::new(web);
+        h.vm.load("fixture", r#"
+            epoch_now, titles = 1, {}
+            players = function() return {} end
+            list = {{title="Trips",owner="trips",rev=1,rows={{id="x",label="Go"}}},
+                {title="Admin",owner="admin",rev=2,rows={{id="y",label="Kick",admin=true}}}}
+            ui.page = function(op) if op == "epoch" then return epoch_now end; assert(op == "list"); return table.clone(list) end
+            local show = ui.show
+            ui.show = function(side, columns, rows) title = rows[1].spans[1][2]; return show(side, columns, rows) end
+        "#).unwrap();
+        h.vm.load("menu", MENU).unwrap();
+        h.vm.load("client", PEDS).unwrap();
+        h.tick("f3");
+        if web {
+            let trips = h.last()["rows"][2].clone();
+            assert_eq!(trips["label"], "Trips");
+            reply(&h, json!({"admin":true,"players":true}));
+            assert_eq!(labels(&h), ["Vehicles", "Characters", "Admin", "Trips", "Players nearby"]);
+            assert_eq!(h.last()["rows"][3]["id"], trips["id"], "the same row, the same id");
+            let players = h.last()["rows"][4]["id"].as_str().unwrap().to_owned();
+            assert_eq!(click(&h, &players)["ok"], true);
+            // Another page comes while the list of players is open.
+            h.vm.load("more", r#"table.insert(list,{title="Boats",owner="boats",rev=3,rows={{id="z",label="Row"}}}); epoch_now = 2"#).unwrap();
+            h.tick("");
+            h.nui("mod-menu-action", json!({"action":"back","revision":h.last()["revision"]}));
+            assert_eq!(labels(&h), ["Vehicles", "Characters", "Admin", "Boats", "Trips", "Players nearby"]);
+            assert_eq!(h.last()["cursor"], players, "back on the row it came from");
+        } else {
+            h.tick("down");
+            h.tick("down");
+            reply(&h, json!({"admin":true}));
+            h.tick("enter");
+            h.vm.load("chosen", r#"assert(title == "Trips", title)"#).unwrap();
+            // Its page is withdrawn just as Enter is pressed: nothing else opens.
+            h.vm.load("gone", "table.remove(list, 1); epoch_now = 2").unwrap();
+            h.tick("enter");
+            h.vm.load("main", r#"assert(title == "SixM menu", title)"#).unwrap();
+        }
+    }
 }
 
 #[test]

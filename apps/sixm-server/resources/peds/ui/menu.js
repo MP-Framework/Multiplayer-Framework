@@ -28,12 +28,8 @@ async function send(action,id,value){
 }
 function render(next){
   const wasHidden=panel.hidden, prevId=document.activeElement?.dataset?.id||remembered;
-  const scroll=rows.scrollTop, samePage=model?.page===next.page;
-  // The same list again, perhaps with rows added (the server's answer, a page
-  // of another resource): whoever moved meanwhile stays on the row they chose.
-  const update=samePage && next.cursor===model.cursor;
-  const chosen=update && model.rows.find(r=>r.id===prevId)?.label;
-  const keep=update && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
+  const scroll=rows.scrollTop, samePage=model?.page===next.page&&model?.screen===next.screen;
+  const keep=samePage && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
   model=next;busy=false;epoch++;
   panel.dataset.large=next.large?'yes':'no';
   panel.hidden=false;text($('title'),next.page);
@@ -98,9 +94,15 @@ function render(next){
   if(samePage)rows.scrollTop=scroll;
   if(keep)return;
   const byId=id=>inputs().find(el=>el.dataset.id===id);
-  const same=chosen && next.rows.find(r=>r.id===prevId&&r.label===chosen || r.label===chosen);
-  if(wasHidden||!samePage||!panel.contains(document.activeElement))
-    focus((same&&byId(same.id))||byId(next.cursor)||(samePage&&byId(prevId))||inputs()[0]||$('close'));
+  const first=()=>byId(next.cursor)||inputs()[0]||$('close');
+  if(wasHidden||!samePage){focus(first());return;}
+  // The same list again, perhaps with other rows in it (the server's answer, a
+  // page of another resource): an id is the same row as before. If that one is
+  // gone, nothing is chosen, so a press meant for it can't start another.
+  if(panel.contains(document.activeElement))return;
+  if(!prevId)focus(first());
+  else if(byId(prevId))focus(byId(prevId));
+  else panel.focus({preventScroll:true});
 }
 window.addEventListener('message',({data:d})=>{
   if(!Number.isSafeInteger(d?.revision) || d.revision<=lastRevision)return;
@@ -137,7 +139,7 @@ window.SixMPad?.bind(panel,{
   handle(action,active){
     if(!model)return true;
     if(action==='back')return false;
-    if(busy)return true;
+    if(busy||(action==='accept'&&active===panel))return true;
     if(action==='secondary'){void send('close');return true;}
     if(action==='up'||action==='down'){move(action==='down'?1:-1,false);return true;}
     if(action==='page_up'||action==='page_down'){
