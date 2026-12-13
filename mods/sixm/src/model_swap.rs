@@ -647,6 +647,7 @@ fn claim_swap_ped(m: &Mod, swap: &mut PendingSwap, old_guid: Option<Guid>) -> Op
                 && !crate::is_ours(g)
                 && world::model_of(m, g) == Some(swap.target_model)
         })
+        .inspect(|_| ped_admission::matched())
 }
 
 fn reset_ped_state(m: &Mod, p: &mut Puppet, s: &PlayerState) {
@@ -785,7 +786,7 @@ fn step_pending_swap(
                     spawn_heading,
                     None,
                 );
-                ped_admission::returned(ok);
+                ped_admission::returned(ok, swap.target_model, spawn_pos, false);
                 p.model_swap.arm_cooldown(now);
                 if ok {
                     p.pending_swap = Some(PendingSwap {
@@ -943,7 +944,7 @@ pub(super) fn step_model_swap(
                 spawn_heading,
                 p.look_preset,
             );
-            ped_admission::returned(ok);
+            ped_admission::returned(ok, to_model, spawn_pos, false);
             p.model_swap.arm_cooldown(now);
             if ok {
                 p.pending_swap = Some(PendingSwap {

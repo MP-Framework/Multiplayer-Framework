@@ -2132,9 +2132,8 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 gate(3);
                 return;
             }
-            if !vehicle && !ped_admission::admit() {return;}
             if let Some((state,_))=proof.as_mut(){
-                if pending_ped_at(model,at) { return; }
+                if pending_ped_at(model,at) || !ped_admission::admit() { return; }
                 let Some(full)=crate::pool::ped_snapshot() else { crate::stats::event(format!("ev=player_spawn phase=baseline_unavailable model={model:016x}")); *slot=Slot::Failed{since:Instant::now()};return };
                 state.before=full.into_iter().collect();
                 state.next_probe=None;
@@ -2200,6 +2199,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     return;
                 }
             }
+            if !vehicle && proof.is_none() && !ped_admission::admit() {return;}
             let asked = if vehicle {
                 world::request_vehicle(m, model, at, heading, if background { "ambient" } else { "priority" }, pending)
             } else {
@@ -2208,7 +2208,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
                     ok
                 }else{world::request_ped(m, model, at, heading)};
-                ped_admission::returned(result);
+                ped_admission::returned(result, model, at, false);
                 result
             };
             *slot = if asked { Slot::Asked { model, at, before, since: Instant::now() } }
@@ -2267,6 +2267,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             });
             match found {
                 Some(guid) => {
+                    if !vehicle { ped_admission::matched(); }
                     if let Some((state,_))=proof.as_mut(){state.before.clear();state.retried_here=false;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
                     m.log(&format!("puppet: found {guid}; placing"));
                     if !vehicle {
@@ -2372,14 +2373,14 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             let active = puppets().by_object.values().filter(|p| matches!(
                 p.ped, Slot::Asked {since, ..} if now.saturating_duration_since(since) <= SPAWN_WAIT
             )).count();
-            if active >= NPC_PENDING_LIMIT || !world::load_model(m, model) || !ped_admission::admit() {
+            if active >= NPC_PENDING_LIMIT || !world::load_model(m, model) || !ped_admission::admit_copy() {
                 return;
             }
             let Some(all) = crate::pool::ped_snapshot() else { return };
             p.npc_spawn.before = all.into_iter().collect();
             p.npc_spawn.checked = None;
             let asked = world::request_ped(m, model, at, heading);
-            ped_admission::returned(asked);
+            ped_admission::returned(asked, model, at, true);
             if asked {
                 p.npc_spawn.unresolved_model = Some(model);
                 p.ped = Slot::Asked { model, at, before: None, since: Instant::now() };
@@ -2422,6 +2423,7 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             });
             match vehicle_binding::resolve(candidates) {
                 Choice::Unique(guid) => {
+                    ped_admission::matched();
                     ped_admission::npc_evidence(4);
                     p.npc_spawn.unresolved_model = None;
                     p.npc_spawn.before.clear();

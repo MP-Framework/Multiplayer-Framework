@@ -422,3 +422,145 @@ fn memory_is_asked_about_a_page_at_a_time_and_quickly() {
         assert!(started.elapsed().as_millis() < 500, "{:?}", started.elapsed());
     }
 }
+
+// Read counters only. Neither a title call nor a retained engine pointer.
+// A sampled free slot isn't a reservation against another producer.
+fn header<const N: usize>(global: usize, offset: usize) -> Option<[u8; N]> {
+    let addr = title()?.checked_add(global)?;
+    let mut ptr = [0; 8];
+    let mut out = [0; N];
+    let mut again = [0; 8];
+    if !copy(addr, &mut ptr) { return None; }
+    let at = usize::from_le_bytes(ptr).checked_add(offset)?;
+    (copy(at, &mut out) && copy(addr, &mut again) && ptr == again).then_some(out)
+}
+fn word(buf: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(buf[i..i+4].try_into().unwrap())
+}
+fn checked(rva: usize, bytes: &[u8]) -> bool {
+    let mut buf = [0; 16];
+    title().is_some_and(|b| copy(b + rva, &mut buf[..bytes.len()]) && &buf[..bytes.len()] == bytes)
+}
+fn counts(global: usize) -> Option<(u32,u32)> {
+    let h = header::<8>(global, 12)?;
+    let (cap, used) = (word(&h,0), word(&h,4));
+    (cap != 0 && used <= cap).then_some((used, cap))
+}
+fn requests() -> Option<[u8; 112]> {
+    (checked(0x115b32f, &[0x4c,0x8b,0x25,0x9a,0x89,0x97,0x09])
+        && checked(0x115b425, &[0x41,0x8b,0x74,0x24,0x18,0x41,0x8b,0x6c,0x24,0x1c]))
+        .then(|| header(0xaad3cd0, 24))?
+}
+fn records() -> Option<(u32,u32)> {
+    if !checked(0xc50873, &[0x48,0x8b,0x0d,0xce,0x8e,0x64,0x08])
+        || !checked(0xc50893, &[0x48,0x8b,0x41,0x20,0x3d,0xfe,0xff,1,0])
+        || !checked(0xc508c7, &[0xf0,0xff,0x41,0x10])
+        || !checked(0x5b5cb92, &[0x48,0x8b,5,0xaf,0xcb,0x73,3,0x8b,0x58,0x0c]) { return None; }
+    let h = header::<28>(0x9299748,8)?;
+    let (cap, used, head) = (word(&h,4), word(&h,8), word(&h,24));
+    if word(&h,0) != 1536 || cap == 0 || cap > 0x1fffe || used > cap { return None; }
+    Some((if head == 0x1fffe { cap } else { used }, cap))
+}
+
+/// The two settings the title's limit on people is made of (title+4E4BC80):
+/// far fewer than the pool holds would stop every new person.
+fn people_setting() -> Option<(u32,u32)> {
+    if !checked(0x4e4bc84, &[0x48,0x8b,0x05,0x65,0x32,0xd7,5,0x48,0x8b,0x40,0x20,0x8b,0x50,0x58,0x8b,0x48]) { return None; }
+    let table = usize::from_le_bytes(header::<8>(0xabbeef0,0x20)?);
+    let mut both = [0; 8];
+    copy(table.checked_add(0x58)?, &mut both).then(|| (word(&both,0), word(&both,4)))
+}
+pub(crate) fn request_room() -> Option<u32> {
+    let q = requests()?;
+    let (used, cap) = records()?;
+    Some(room_left(cap,used,word(&q,0),word(&q,4)))
+}
+fn room_left(cap:u32, used:u32, size:u32, queued:u32) -> u32 {
+    cap.saturating_sub(used).min(size.saturating_sub(queued))
+}
+#[cfg(test)]
+#[test]
+fn tighter_resource_wins() {
+    assert_eq!(room_left(64,63,64,5),1);
+    assert_eq!(room_left(64,1,64,64),0);
+    assert_eq!(room_left(64,65,64,1),0);
+}
+
+pub(crate) fn people_snapshot() -> String {
+    let pair = |v: Option<(u32,u32)>| v.map_or_else(|| "na".to_string(), |(a,b)| format!("{a}_{b}"));
+    let mut out = format!("req={} ", pair(records()));
+    if let Some(q) = requests() {
+        out += &format!("q={}_{} ", word(&q,4),word(&q,0));
+        if checked(0x115b980, &[0x48,0x83,0xc1,0x60,0xe8,0x17,0xf4,0xc9,0])
+            && checked(0x1dfae37, &[0xff,0x41,4]) {
+            out += &format!("promises={}_{} ",word(&q,76),word(&q,72));
+        }
+        if checked(0x3b4aa9a, &[0x8b,0x81,0x84,0,0,0])
+            && checked(0x3b4aaae, &[0x8b,0xb9,0x80,0,0,0])
+            && checked(0x3b4aac4, &[0xc7,0x46,0x74,0,0,0,0]) {
+            out += &format!("selected={} budget={}_{} ",word(&q,92),word(&q,104),word(&q,108));
+        }
+    } else { out += "q=na "; }
+    if checked(0x3b4aab4, &[0x48,0x8b,0x0d,0x75,2,0xe6,5])
+        && checked(0x3f30890, &[0x0f,0xb7,0x81,0x52,0x39,0,0,0x66,0x83,0xf8,0x63])
+        && checked(0x3f3089d, &[0x0f,0xb7,0x81,0x50,0x39,0,0,0x66,0x3d,0xcc,1])
+        && let Some(h) = header::<4>(0x99aad30,0x3950) {
+        out += &format!("work={}_460 burst={}_100 ",word(&h,0)&65535,word(&h,0)>>16);
+    }
+    let ped = checked(0x4e4bc59, &[0x48,0x8b,0x0d,0xb8,0xac,0xd6,5,0x2b,0x41,0x10])
+        && checked(0x4e4bca1, &[0x48,0x8b,0x0d,0x70,0xac,0xd6,5,0x8b,0x49,0x0c]);
+    let script = checked(0xcb594d, &[0x48,0x8b,0x0d,0x84,0xf6,0xf0,6])
+        && checked(0xcb599a, &[0xf0,0xff,0x41,0x10]);
+    out += &format!("ped={} script={} ",pair(if ped {counts(0xabb6918)} else {None}),
+        pair(if script {counts(0x7bc4fd8)} else {None}));
+    out += &format!("limit={} ",pair(people_setting()));
+    // Free records for the conditional resource gates in title+184A330,
+    // in instruction order (one entry per distinct global). No heap walks.
+    let free = [
+        (0x184a3cf,0x99AAD48),
+        (0x184a3f0,0x99AAD50),
+        (0x184a4e7,0x99AAD58),
+        (0x184a50e,0x99AAD60),
+        (0x184a5dc,0x99AAD68),
+        (0x184a60d,0x99AAD70),
+        (0x184a629,0x99AAD78),
+        (0x184a669,0x99AAD80),
+        (0x184a68e,0x99AAD88),
+        (0x184a6bb,0x99AAD98),
+        (0x184a6d2,0xA21B6A0),
+        (0x184a6e9,0x99AADA0),
+        (0x184a71c,0x99AADA8),
+        (0x184a738,0x99AADB0),
+        (0x184a754,0x99AADB8),
+        (0x184a770,0xA4B9970),
+        (0x184a790,0x99AADC0),
+        (0x184a7af,0x99AADC8),
+        (0x184a7cd,0x99AADD0),
+        (0x184a7ed,0x99AB7A8),
+        (0x184a80c,0x99AADD8),
+        (0x184a82b,0x99AADE0),
+        (0x184a84b,0x99AADE8),
+        (0x184a88e,0xAAD4590),
+        (0x184a8a9,0x99AADF0),
+        (0x184a8c0,0x99AADF8),
+        (0x184abf7,0x99AAE08),
+        (0x184ac18,0x99AAE00),
+        (0x184b1a6,0x99AAE10),
+    ].map(|(rva, global): (usize,usize)| {
+        let mut sig = [0x48,0x8b,5,0,0,0,0];
+        sig[3..].copy_from_slice(&((global-rva-7) as u32).to_le_bytes());
+        if checked(rva,&sig) && let Some((n,c))=counts(global) {
+            return format!("{:04x}", (c-n).min(0xfffe));
+        }
+        "ffff".to_string()
+    });
+    out + "free=" + &free.join("")
+}
+
+// Aggregate pressure only. Even clear counters cannot prove request completion.
+pub(crate) fn ped_drained() -> Option<bool> {
+    if !checked(0x115b980, &[0x48,0x83,0xc1,0x60,0xe8,0x17,0xf4,0xc9,0])
+        || !checked(0x1dfae37, &[0xff,0x41,4]) { return None; }
+    let q = requests()?;
+    Some(word(&q,4) == 0 && word(&q,76) == 0 && records()?.0 == 0)
+}

@@ -490,6 +490,13 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
+        "peoplestate" => {
+            let line = format!("peoplestate stalled={:?} ped_drained={:?} {} {}",
+                puppets::ped_admission::stalled(), pool::ped_drained(),
+                crashfix::people_free(), pool::people_snapshot());
+            m.log(&line);
+            Ok(line)
+        }
         "rules" => Ok(menu::basic_rules()),
         "name" => {
             let rest: Vec<&str> = w.collect();

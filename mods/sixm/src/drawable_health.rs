@@ -259,3 +259,8 @@ mod tests {
         }
     }
 }
+
+pub(super) fn people_free() -> String {
+    let free = |pool| read_slots(pool).map_or_else(|_| "na".to_string(), |s| (s.capacity-s.used).to_string());
+    format!("movement_free={} drawable_free={}", free(&MOVEMENTS), free(&DRAWABLES))
+}

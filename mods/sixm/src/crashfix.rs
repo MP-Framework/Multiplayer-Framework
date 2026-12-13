@@ -15,6 +15,7 @@ use crate::native_guards as guards;
 
 #[path = "drawable_health.rs"]
 mod drawable_health;
+pub(crate) fn people_free() -> String { drawable_health::people_free() }
 pub(crate) fn admits_drawable(player: bool) -> bool { drawable_health::admits(player) }
 /// The same for a person, who takes movements too.
 pub(crate) fn admits_person(player: bool) -> bool { drawable_health::admits_person(player) }
