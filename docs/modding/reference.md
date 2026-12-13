@@ -17,6 +17,8 @@ Make a folder with 1–48 ASCII letters, digits, hyphens or underscores. Its `re
 | `files` | Extra client text paths without a page; with a page these become browser assets instead. Files alone do not start a client VM. | `files = ["ui/main.css"]` |
 | `ui_page` | Optional local HTML entry, packed automatically. See [NUI](../../NUI.md). | `ui_page = "ui/index.html"` |
 | `autostart` | Boolean, true by default. If false, use the server console to start. | `autostart = false` |
+| `stream` | Boolean, false by default. Offer the big files under `stream/` to players. [Stored only](stream-files.md), the game does not load them yet. | `stream = true` |
+| `stream_required` | Boolean, false by default. The player needs these files before joining; refusing them ends the join. Needs `stream = true`. | `stream_required = true` |
 | `voice` | Required table only for the folder named `voice`, which also needs a client script. All three distances required, nondecreasing, 1–120 metres. | `[voice]` |
 | `voice.whisper_m` | First distance, under that table. | `whisper_m = 3.0` |
 | `voice.normal_m` | Middle distance. | `normal_m = 12.0` |
