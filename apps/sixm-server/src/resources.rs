@@ -554,10 +554,10 @@ impl Host {
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
             self.api(&vm)?;
+            store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
             }
-            store_api(&vm, dir.join("store.json"))?;
             if let Some(fx) = &fx {
                 let (later, me) = (self.later.clone(), name.to_owned());
                 vm.function("__fivem", "others", move |lua, (event, args): (String, Variadic<Value>)| {
