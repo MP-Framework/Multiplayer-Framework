@@ -41,6 +41,7 @@ use std::sync::Mutex;
 #[path="ped_identity.rs"] pub(crate) mod ped_identity;
 #[path="ped_request.rs"] mod ped_request;
 #[path="receipt.rs"] mod receipt;
+#[path="unseen.rs"] pub(crate) mod unseen;
 #[path="ped_admission.rs"] pub(crate) mod ped_admission;
 #[path="model_swap.rs"] mod model_swap;
 use std::time::{Duration, Instant};
@@ -1146,6 +1147,7 @@ impl Puppet {
 
 #[path="pop_in.rs"] mod pop_in;
 struct Puppets {
+    watch: unseen::Watch,
     pop: Option<pop_in::Meter>,
     on: bool,
     by_player: BTreeMap<u32, Puppet>,
@@ -1153,7 +1155,7 @@ struct Puppets {
     by_object: BTreeMap<u32, Puppet>,
 }
 
-static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { pop: None, on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
+static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { pop: None, watch: unseen::Watch::new(), on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
 
 fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
     PUPPETS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1162,7 +1164,9 @@ fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
 /// A player joined again under the same id (a reload before the old connection
 /// timed out): their sequence numbers start over, so the take-off state starts over.
 pub fn peer_rejoined(id: u32) {
-    if let Some(p) = puppets().by_player.get_mut(&id) {
+    let mut all = puppets();
+    all.watch.forget(id);
+    if let Some(p) = all.by_player.get_mut(&id) {
         p.air.session_replaced();
     }
 }
@@ -1435,6 +1439,7 @@ pub(crate) fn purge_streamed_but(m: &Mod, car: Option<Guid>) {
     crate::outfit::clear_queue();
     let (players, objects) = {
         let mut p = puppets();
+        p.watch.stop();
         if let Some(meter) = &mut p.pop { meter.purge(); }
         (std::mem::take(&mut p.by_player), std::mem::take(&mut p.by_object))
     };
@@ -1895,6 +1900,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
     let mut hits = Vec::new();
     // As for spawns: nothing is made while the screen is faded out.
     if !puppets().on || !world::screen_faded_in(m) {
+        unseen::sample(view, None, Instant::now());
         return hits;
     }
     let now = Instant::now();
@@ -2002,6 +2008,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
         }
         puppets().by_player.insert(*id, p);
     }
+    unseen::sample(view, here.filter(|_| !crate::tp::busy()), Instant::now());
     crate::timed(m, "outfit queue", || crate::outfit::step_queue(m));
     hits
 }
