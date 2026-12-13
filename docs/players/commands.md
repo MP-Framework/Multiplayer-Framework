@@ -25,6 +25,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/msg` | `#id text` | Same as `/w`. |
 | `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
 | `/say` | `text` | **Admin:** broadcast as the server. |
+| `/kick` | `#id [reason]` | **Admin:** disconnect a non-admin. F3 Admin asks for confirmation; chat acts immediately. |
+| `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters, five seconds apart). |
 | `/players` | none | List names and IDs across zones; nonzero zones are marked. |
 | `/roster` | none | Toggle the session player list. |
 | `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
