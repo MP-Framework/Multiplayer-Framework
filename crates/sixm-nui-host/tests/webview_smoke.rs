@@ -85,7 +85,34 @@ impl Drop for Helper {
 #[test]
 #[ignore = "requires the Windows Edge WebView2 runtime and a desktop session"]
 fn real_browser_delivers_assets_messages_and_callbacks() {
+    use windows_sys::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_UNAWARE,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    };
+    // Keep the reference GetClientRect in fixture units too. The test
+    // already checks the rendered console's width and quarter-height.
+    struct Restore(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe { SetThreadDpiAwarenessContext(self.0); }
+        }
+    }
+    let awareness = match std::env::var("SIXM_FIXTURE_DPI").as_deref() {
+        Ok("pmv2") => DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        Ok("system") => DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        _ => DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+    let previous = unsafe { SetThreadDpiAwarenessContext(awareness) };
+    assert!(!previous.is_null());
+    let _restore = Restore(previous);
     let fixture = Fixture::new();
+    assert_ne!(unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(fixture.0),
+            awareness,
+        )
+    }, 0);
     let mut helper = Helper(
         Command::new(env!("CARGO_BIN_EXE_sixm-nui-host"))
             .args(["--game-pid", &std::process::id().to_string()])
@@ -111,7 +138,12 @@ fn real_browser_delivers_assets_messages_and_callbacks() {
     let js = r#"
 const options = (body) => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 window.addEventListener('message', async ({data}) => {
-    const res = await fetch('/echo', options({payload:data.payload}));
+    const edge = document.createElement('button');
+    edge.style.cssText='position:fixed;right:0;bottom:0;width:24px;height:24px';
+    document.body.appendChild(edge);
+    const x=(data.width-8)/devicePixelRatio, y=(data.height-8)/devicePixelRatio;
+    const hit=document.elementFromPoint(x,y)===edge;
+    const res = await fetch('/echo', options({payload:data.payload,hit}));
     const reply = await res.json();
     await fetch('https://' + GetParentResourceName() + '/roundtrip', options(reply));
 });
@@ -222,10 +254,27 @@ window.addEventListener('message',({data})=>{
             match (event["op"].as_str(), event["route"].as_str()) {
                 (Some("ready"), _) => {
                     ready = true;
+                    let mut client = RECT::default();
+                    unsafe {
+                        assert_ne!(GetClientRect(fixture.0, &mut client), 0);
+                        let class: Vec<_> = "SixM.NUI.Pane".encode_utf16().chain([0]).collect();
+                        let pane = FindWindowExW(fixture.0, null_mut(), class.as_ptr(), null());
+                        assert!(!pane.is_null());
+                        assert_ne!(AreDpiAwarenessContextsEqual(
+                            GetWindowDpiAwarenessContext(pane), awareness
+                        ), 0);
+                        let mut bounds = RECT::default();
+                        assert_ne!(GetClientRect(pane, &mut bounds), 0);
+                        assert_eq!((bounds.right, bounds.bottom), (client.right, client.bottom));
+                        assert_ne!(SetWindowPos(fixture.0, null_mut(), -48, 20, 0, 0,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER), 0);
+                    }
                     wire::write_frame(
                         &mut input,
                         &json!({
-                            "op":"msg", "name":"nui_demo", "data":{"payload":"hello from SixM"}
+                            "op":"msg", "name":"nui_demo", "data":{
+                                "payload":"hello from SixM","width":client.right,"height":client.bottom
+                            }
                         }),
                         wire::MAX_FRAME,
                     )
@@ -233,6 +282,7 @@ window.addEventListener('message',({data})=>{
                 }
                 (Some("call"), Some("echo")) => {
                     assert_eq!(event["data"]["payload"], "hello from SixM");
+                    assert_eq!(event["data"]["hit"], true);
                     echo = true;
                     wire::write_frame(&mut input, &json!({
                         "op":"reply", "name":"nui_demo", "gen":42, "id":event["id"], "data":{"ok":true}
