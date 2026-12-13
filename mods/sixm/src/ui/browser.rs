@@ -104,6 +104,8 @@ enum Tab {
 pub struct State {
     tab: Tab,
     filter: Filter,
+    reset_enter_held: bool,
+    reset_click: bool,
     /// The key of the server picked in the list.
     picked: Option<String>,
     favourites: Vec<String>,
@@ -343,6 +345,37 @@ fn server_row(
         colour,
     );
     (row, star.clicked())
+}
+
+// Clearing the filters of an empty list.
+impl State {
+    // Called only when the filtered list is empty. A saved key alone
+    // doesn't mean there's a listing we can bring back.
+    fn can_reset(&self, servers: &[Listed], failed: bool) -> bool {
+        if failed {
+            return false;
+        }
+        match self.tab {
+            Tab::Servers => !servers.is_empty(),
+            Tab::Favourites => servers.iter().any(|s| self.favourites.contains(&s.key)),
+            _ => false,
+        }
+    }
+
+    // Typed Enter arrives as press + release together, even on repeat.
+    // Wait for physical release AND a frame without queued Enter events.
+    fn join_enter(&mut self, pulse: bool, down: bool) -> bool {
+        self.reset_enter_held &= down || pulse;
+        pulse && !self.reset_enter_held
+    }
+
+    fn reset_filters(&mut self) {
+        self.reset_enter_held = true;
+        self.filter = Filter {
+            sort: self.filter.sort,
+            ..Filter::default()
+        };
+    }
 }
 
 impl State {
@@ -633,15 +666,14 @@ impl State {
             self.picked = Some(view.servers[shown[next]].key.clone());
             moved = step != 0;
         }
-        let picked = self
-            .picked
-            .as_ref()
-            .and_then(|k| view.servers.iter().find(|s| &s.key == k));
+        let picked = shown
+            .iter()
+            .map(|&i| &view.servers[i])
+            .find(|s| self.picked.as_ref() == Some(&s.key));
         let typing = ui.ctx().memory(|memory| memory.focused().is_some());
-        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) && !typing;
-        if let Some(server) = picked
-            && shown.iter().any(|&i| view.servers[i].key == server.key)
-        {
+        let held = self.reset_enter_held && super::mouse::down(super::vk::ENTER);
+        let enter = self.join_enter(ui.input(|i| i.key_pressed(egui::Key::Enter)), held) && !typing;
+        if let Some(server) = picked {
             if view.pad.switch && view.confirm == Some(server.key.as_str()) {
                 actions.push(Action::Switch(server.key.clone()));
             } else if enter || view.pad.accept {
@@ -663,20 +695,34 @@ impl State {
             if shown.is_empty() {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(if view.reading {
-                            "Reading the server list..."
-                        } else if self.tab == Tab::Favourites {
-                            "No favourites yet. Star a server to keep it here."
-                        } else if view.servers.is_empty() {
-                            "No servers are listed right now."
-                        } else {
-                            "No server matches the search and filters."
-                        })
-                        .color(DIM),
-                    );
+                    let reset = !view.reading && self.can_reset(view.servers, view.error.is_some());
+                    let message = if view.reading {
+                        "Reading the server list..."
+                    } else if view.error.is_some() {
+                        "Server list unavailable. Refresh to check again."
+                    } else if reset {
+                        "No server matches the search and filters."
+                    } else if self.tab != Tab::Favourites {
+                        "No servers are listed right now."
+                    } else if self.favourites.is_empty() {
+                        "No favourites yet. Star a server to keep it here."
+                    } else {
+                        "None of your favourites are listed right now."
+                    };
+                    ui.label(RichText::new(message).color(DIM));
+                    if reset {
+                        let clear = ui.button("Clear search and filters");
+                        if clear.clicked() || view.pad.accept {
+                            // Keep this frame empty: only a fresh input may join.
+                            self.reset_click = clear.clicked_by(egui::PointerButton::Primary);
+                            self.reset_filters();
+                        }
+                    }
                 });
                 return;
+            }
+            if !view.reading && view.error.is_some() {
+                ui.colored_label(WARN, "Refresh failed. Showing cached servers.");
             }
             egui::ScrollArea::vertical()
                 .id_salt("servers")
@@ -693,9 +739,11 @@ impl State {
                         }
                         if star {
                             self.star(dir, &server.key);
-                        } else if row.double_clicked() {
+                        } else if row.double_clicked() && !self.reset_click {
                             actions.push(Action::Join(server.key.clone()));
                         } else if row.clicked() {
+                            // The second click on Clear may land on a restored row.
+                            self.reset_click = false;
                             self.picked = Some(server.key.clone());
                         }
                     }
@@ -906,6 +954,59 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_waits_for_release_and_drain() {
+        let mut state = State::default();
+        state.reset_filters();
+        for pulse in [true, false, true, true] {
+            assert!(!state.join_enter(pulse, true));
+        }
+        assert!(!state.join_enter(true, false));
+        assert!(!state.join_enter(false, false));
+        assert!(state.join_enter(true, false));
+    }
+
+    #[test]
+    fn reset_needs_a_listed_key_on_this_tab() {
+        let servers = [Listed {
+            key: "listed".into(),
+            listing: Default::default(),
+            join: String::new(),
+            seen: 0,
+        }];
+        let mut state = State::default();
+        assert!(!state.can_reset(&[], false));
+        assert!(state.can_reset(&servers, false));
+        state.tab = Tab::Favourites;
+        assert!(!state.can_reset(&servers, false));
+        state.favourites.push("missing".into());
+        assert!(!state.can_reset(&servers, false));
+        state.favourites.push("listed".into());
+        assert!(!state.can_reset(&servers, true));
+        assert!(state.can_reset(&servers, false));
+        assert!(!state.can_reset(&[], false));
+        state.filter = Filter {
+            search: "absent".into(),
+            sort: Sort::Seen,
+            mode: Mode::Free,
+            hide_empty: true,
+            hide_full: true,
+            hide_other: true,
+        };
+        assert!(list::shown(&servers, &state.filter, 1).is_empty());
+        state.reset_filters();
+        assert_eq!(
+            state.filter,
+            Filter {
+                sort: Sort::Seen,
+                ..Filter::default()
+            }
+        );
+        assert_eq!(list::shown(&servers, &state.filter, 1), vec![0]);
+        assert!(state.tab == Tab::Favourites && state.can_reset(&servers, false));
+        assert_eq!(state.favourites.len(), 2);
+    }
 
     #[test]
     fn times_past_read_as_a_player_would_say_them() {
