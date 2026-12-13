@@ -49,7 +49,7 @@ fn greetings_and_free_samples() {
 
 #[test]
 fn checkpoints_and_timeouts() {
-    let vm = start("race", false);
+    let vm = start("lap", false);
     run(&vm, "demolap", &[], r#"
         tick(); assert(string.find(msg,"Go 40"))
         x=40; tick(); assert(string.find(msg,"Checkpoint"))
