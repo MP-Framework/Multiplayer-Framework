@@ -173,10 +173,17 @@ fn both_ways_restart_and_reload_where_only_sixm_is_loaded() {
     std::fs::write(dir.join("mods-data/larp_freemode/active.txt"), "1 story").unwrap();
     ALONE.store(true, Ordering::Relaxed);
 
-    // A plain game: the story runs, whatever it starts.
+    // A first game: online at once, with nobody switching.
     start(&m);
+    assert!(TITLE.with_borrow(|t| t.bare) && !active(&m) && !must_switch(&m, false));
+
+    // Story mode chosen to start in: the story runs, whatever it starts.
+    prefer(&m, true).unwrap();
+    loaded_again(&m);
     load_a_save(&m);
-    assert!(script(MISSION) && !active(&m) && must_switch(&m, false));
+    assert!(script(MISSION) && active(&m) && must_switch(&m, false));
+    // And online chosen again.
+    prefer(&m, false).unwrap();
 
     switch(&m, false);
     run(&m, "the story's scripts ended", || hashes() == [STORY000]);

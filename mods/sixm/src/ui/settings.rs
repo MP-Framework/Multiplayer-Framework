@@ -310,7 +310,7 @@ impl State {
             }
             _ => hint(
                 ui,
-                "Online is for playing on servers. Story mode plays the game's story on your own; you can still join a story server to play it alongside friends.",
+                "Online is for playing on servers. Story mode plays the game's story on your own; you can still join a story server to play it alongside friends. The game starts in the mode chosen here.",
             ),
         }
 

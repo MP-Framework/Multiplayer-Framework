@@ -987,8 +987,11 @@ fn settings_tick(m: &Mod) {
             Action::Updates(on) => crate::update::set_enabled(m, on),
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+            // The mode chosen here is the one the game starts in, too.
             Action::Mode { story: wants } => {
-                if !story::must_switch(m, wants) {
+                if let Err(e) = story::prefer(m, wants) {
+                    Err(e)
+                } else if !story::must_switch(m, wants) {
                     Ok(if wants {
                         "Already in story mode."
                     } else {
