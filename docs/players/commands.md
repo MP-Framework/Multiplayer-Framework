@@ -61,6 +61,7 @@ apply, including permissions on commands sent through `execute`.
 | `disconnect` | none | Leave and clear the remembered server. |
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
 | `players` | none | Show your session and visible players, including round trips when measured. |
+| `peoplestate` | none | Show the game's counts of people and of requests that wait, for a report about invisible players. |
 | `ping` | `[id]` or `all` | Request round trips, default all. See `players`. |
 | `tp` | `#id` or `name` | Move near another visible player. |
 | `ride` | none | Ask to enter another player's vehicle as a passenger. |
