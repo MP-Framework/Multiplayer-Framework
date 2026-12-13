@@ -380,7 +380,9 @@ pub fn available() -> bool {
             // Our own crash guard sits in front of this one (since build 182, which
             // turned all of this off): it runs the same code for a part that is there.
             pool::matches_code(*rva, bytes)
-                || *rva == VEH_CI_DEF_OF.0 && pool::title().is_some_and(crate::crashfix::control_guarded)
+                || *rva == VEH_CI_DEF_OF.0
+                    && pool::title().is_some_and(crate::crashfix::control_guarded)
+                    && pool::matches_code(rva + crate::native_guards::CONTROL_BYTES.len(), &bytes[crate::native_guards::CONTROL_BYTES.len()..])
         })
     })
 }
@@ -788,25 +790,44 @@ pub fn steer(veh: Guid, value: f32) -> bool {
     if !veh.is_some() || !available() {
         return false;
     }
-    let given_up = STORE.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
-        .and_then(|s| s.states.get(&veh)).is_some_and(|st| st.fallback);
-    if given_up {
+    steer_with(&STORE, veh, value, |keys, vals| {
+        pool::with_native_lock(|base| {
+            // SAFETY: as in `apply`.
+            unsafe {
+                let CompLookup::Ready(_, entity_id, comp) = resolve_road_comp(base, veh) else { return false };
+                write_forced(base, entity_id, comp, keys, vals);
+            }
+            true
+        }).unwrap_or(false)
+    })
+}
+
+/// A release of the four controls that still waits is done here, with the new
+/// steering in it: its next try would straighten the wheels again, and without
+/// it the car kept its throttle or brake.
+fn steer_with(store: &Mutex<Option<Store>>, veh: Guid, value: f32, write: impl FnOnce(&[u32], &[f32]) -> bool) -> bool {
+    let waiting = {
+        let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+        let s = guard.as_ref();
+        if s.and_then(|s| s.states.get(&veh)).is_some_and(|st| st.fallback) {
+            return false;
+        }
+        s.and_then(|s| s.pending_releases.get(&veh)).copied()
+    };
+    let mut vals = neutral_vals(waiting.is_some_and(|w| w.leave_parked));
+    vals[0] = sanitize(value, -1.0, 1.0);
+    let n = if waiting.is_some() { ROAD_CI_KEYS.len() } else { 1 };
+    if !write(&ROAD_CI_KEYS[..n], &vals[..n]) {
         return false;
     }
-    let value = sanitize(value, -1.0, 1.0);
-    let done = pool::with_native_lock(|base| {
-        // SAFETY: as in `apply`.
-        unsafe {
-            let CompLookup::Ready(_, entity_id, comp) = resolve_road_comp(base, veh) else { return false };
-            write_forced(base, entity_id, comp, &[CI_KEY_STEERING], &[value]);
-        }
-        true
-    }).unwrap_or(false);
-    if done {
-        STORE.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Store::default)
-            .states.entry(veh).or_default().steered = true;
+    let mut guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+    let s = guard.get_or_insert_with(Store::default);
+    if waiting.is_some() {
+        s.pending_releases.remove(&veh);
+        finalize_state(&mut s.states, veh, false);
     }
-    done
+    s.states.entry(veh).or_default().steered = true;
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1734,6 +1755,35 @@ mod tests {
         assert_eq!(wrote, vec![[0.0; 4]]);
         let state = store.lock().unwrap().as_ref().unwrap().states[&veh];
         assert!(!state.active && !state.steered);
+    }
+
+    /// A release that could not be written yet waits, and new steering comes
+    /// first: the old release neither straightens the wheels after it nor is it
+    /// forgotten for the other three.
+    #[test]
+    fn steering_takes_a_waiting_release_with_it() {
+        assert_eq!(ROAD_CI_KEYS[0], CI_KEY_STEERING);
+        let veh = Guid { low: 7, high: 8 };
+        let store = Mutex::new(Some(Store::default()));
+        let state = |active| CarInputState { active, ..CarInputState::default() };
+        store.lock().unwrap().as_mut().unwrap().states.insert(veh, state(true));
+        let now = Instant::now();
+        release_with(&store, veh, true, true, now, |_, _| ReleaseOutcome::Retry);
+        // Not there for the steering either: the release goes on waiting.
+        assert!(!steer_with(&store, veh, 0.3, |_, _| false));
+        assert!(store.lock().unwrap().as_ref().unwrap().pending_releases.contains_key(&veh));
+
+        let mut wrote = Vec::new();
+        assert!(steer_with(&store, veh, 0.3, |k, v| { wrote.push((k.to_vec(), v.to_vec())); true }));
+        assert_eq!(wrote, vec![(ROAD_CI_KEYS.to_vec(), vec![0.3, 0.0, 0.0, 1.0])]);
+        tick_retries_with(&store, now, |_, _| panic!("nothing waits"));
+        let st = store.lock().unwrap().as_ref().unwrap().states[&veh];
+        assert!(st.steered && !st.active);
+
+        // Nothing waits: the wheels alone.
+        wrote.clear();
+        assert!(steer_with(&store, veh, 2.0, |k, v| { wrote.push((k.to_vec(), v.to_vec())); true }));
+        assert_eq!(wrote, vec![(vec![CI_KEY_STEERING], vec![1.0])]);
     }
 
     /// Our crash guards change the first bytes of what they guard, which is
