@@ -627,7 +627,7 @@ fn serve(
         // A test rig on one PC ([`larp_net::meet::Ways::usual`]): act as if
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
-        let server = loop {
+        let mut server = loop {
             let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
@@ -802,6 +802,7 @@ fn serve(
             leave_list(&site, &entries).await;
         }
         let _ = router.await;
+        server.goodbye().await;
         if !store::flush(std::time::Duration::from_secs(2)) {
             println!("{} what resources stored last could not be written", stamp());
         }
