@@ -58,6 +58,7 @@ apply, including permissions on commands sent through `execute`.
 | `join` | `number` or `host:port fingerprint` | Join by list number or with a trusted 64-hex-digit server fingerprint. |
 | `connect` | `invite` or `host[:port]` | Connect directly. |
 | `autojoin` | `[on/off]` | Show or change whether to rejoin at startup. |
+| `discord` | `on` or `off` | Shows SixM on your Discord profile, or stops. Off until you turn it on. |
 | `disconnect` | none | Leave and clear the remembered server. |
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
 | `players` | none | Show your session and visible players, including round trips when measured. |

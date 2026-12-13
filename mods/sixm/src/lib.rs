@@ -34,6 +34,7 @@ mod native_guards;
 mod limp_guard;
 mod native_task_order;
 mod damage;
+mod discord;
 mod paint_factory;
 mod vehicle_lights;
 mod vehicle_looks;
@@ -267,6 +268,7 @@ fn main(m: Mod) {
     crashfix::apply(&m);
     story::start(&m);
     nameplates::load(&m);
+    discord::start(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
         Err(e) => m.log(&format!("input: the runner's input cannot be held back: {e}")),
@@ -301,6 +303,7 @@ fn main(m: Mod) {
         drive::tick(&ticker);
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
+        if discord::available() { discord::sample(net::joined(), story::active(&ticker)); }
         timed(&ticker, "tp", || tp::tick(&ticker));
         timed(&ticker, "skin", || skin::tick(&ticker));
         timed(&ticker, "ride", || ride::tick(&ticker));
@@ -563,6 +566,10 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "outfit" => Ok(outfit::report(m, w.next().map(|s| s.parse().map_err(|_| "outfit [player id]".to_owned())).transpose()?)),
         "story" => story::command(m, w.next()),
+        "discord" if discord::available() => match (w.next(), w.next()) {
+            (Some(arg @ ("on" | "off")), None) => discord::save(m, arg == "on"),
+            _ => Err("discord on|off".into()),
+        },
         "bind" => keys::command(m, w.next(), w.next()),
         "rebinds" | "settings" => {menu::open_rebinds(m,line.split_whitespace().next()==Some("rebinds"));Ok("SixM settings opened.".into())},
         "ride" => ride::get_in(m),
