@@ -457,6 +457,11 @@ pub fn pad_pressed(m: &Mod, a: Action) -> bool {
         && crate::controller::foreground()
         && crate::pad_source::sample(m).is_some_and(|p| pad_edge_matches(p.buttons, b, primary))
 }
+/// The fixed console recovery gesture takes priority even when the player
+/// gave F8 to another action (ride runs before the console sees that press).
+fn reserved(key: u32, down: impl Fn(u32) -> bool) -> bool {
+    key == vk::F8 && down(vk::CTRL) && down(vk::SHIFT)
+}
 /// Whether the pad's button for `a` is held down now.
 pub fn pad_held(m: &Mod, a: Action) -> bool {
     let primary = pad_primary(pad_bits(m, a));
@@ -466,7 +471,7 @@ pub fn pad_held(m: &Mod, a: Action) -> bool {
 }
 pub fn pressed(m: &Mod, a: Action) -> bool {
     let k = of(m, a);
-    k != 0 && m.key_pressed(k) || pad_pressed(m, a)
+    (k != 0 && m.key_pressed(k) && !reserved(k, |key| m.key_down(key))) || pad_pressed(m, a)
 }
 /// Whether the talk key or button is held. `was`: it was last time, so letting
 /// go of nothing but pressing LB or RB too does not cut a sentence off.
@@ -526,7 +531,8 @@ pub fn types_nothing(m: &Mod, id: &str, pad: bool) -> bool {
 pub fn pressed_past_box(m: &Mod, id: &str) -> bool {
     index(id).is_some_and(|a| {
         let b = all(m)[a as usize];
-        reaches(b.key, b.pad, || m.key_pressed(b.key), || pad_pressed(m, a))
+        let key_hit = || m.key_pressed(b.key) && !reserved(b.key, |key| m.key_down(key));
+        reaches(b.key, b.pad, key_hit, || pad_pressed(m, a))
     })
 }
 fn reaches(key: u32, pad: u32, key_hit: impl Fn() -> bool, pad_hit: impl Fn() -> bool) -> bool {
@@ -800,6 +806,17 @@ pub fn command(m: &Mod, action: Option<&str>, key: Option<&str>) -> Result<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_wins_over_rebound_ride_but_plain_f8_still_works() {
+        let mut p = defaults();
+        p[Menu as usize].key = vk::HOME;
+        p[Ride as usize].key = vk::F8;
+        assert!(validate(&p).is_ok());
+        assert!(reserved(p[Ride as usize].key, |_| true));
+        assert!(!reserved(vk::F8, |k| k == vk::CTRL));
+        assert!(!reserved(vk::F8, |_| false));
+        assert!(!reserved(vk::F9, |_| true));
+    }
     #[test]
     fn a_box_lets_the_key_and_the_controller_past_apart() {
         let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::LEFT);
