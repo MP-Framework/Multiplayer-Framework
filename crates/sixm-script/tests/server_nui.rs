@@ -456,16 +456,39 @@ fn rows_that_arrive_never_take_the_place_of_the_chosen_one() {
             h.nui("mod-menu-action", json!({"action":"back","revision":h.last()["revision"]}));
             assert_eq!(labels(&h), ["Vehicles", "Characters", "Admin", "Boats", "Trips", "Players nearby"]);
             assert_eq!(h.last()["cursor"], players, "back on the row it came from");
+            // The page that is open is withdrawn: back, with nothing chosen.
+            click(&h, trips["id"].as_str().unwrap());
+            assert_eq!(h.last()["page"], "Trips");
+            h.vm.load("gone", "table.remove(list, 1); epoch_now = 3").unwrap();
+            h.tick("");
+            assert_eq!(h.last()["page"], "SixM menu");
+            assert_eq!(h.last()["cursor"], "none");
         } else {
             h.tick("down");
             h.tick("down");
             reply(&h, json!({"admin":true}));
             h.tick("enter");
             h.vm.load("chosen", r#"assert(title == "Trips", title)"#).unwrap();
-            // Its page is withdrawn just as Enter is pressed: nothing else opens.
-            h.vm.load("gone", "table.remove(list, 1); epoch_now = 2").unwrap();
+            // Its page is withdrawn, at once or a moment before Enter is
+            // pressed: nothing else opens until a row is chosen again.
+            h.vm.load("gone", "trips = table.remove(list, 1); epoch_now = 2").unwrap();
+            h.tick("enter");
+            h.tick("");
             h.tick("enter");
             h.vm.load("main", r#"assert(title == "SixM menu", title)"#).unwrap();
+            h.tick("down");
+            h.tick("enter");
+            h.vm.load("first", r#"assert(title == "Vehicles", title)"#).unwrap();
+            // The same for a row of the main list itself.
+            h.tick("backspace");
+            h.vm.load("again", "table.insert(list, 1, trips); epoch_now = 3").unwrap();
+            h.tick("down");
+            h.tick("down");
+            h.tick("down");
+            h.vm.load("gone again", "table.remove(list, 1); epoch_now = 4").unwrap();
+            h.tick("");
+            h.tick("enter");
+            h.vm.load("still main", r#"assert(title == "SixM menu", title)"#).unwrap();
         }
     }
 }

@@ -17,7 +17,8 @@ local ROOT = "SixM menu"
 -- side: short text at the end of the row; opens: it leads to another list.
 -- key: what a row of the main list is, wherever it stands.
 type Item = { label: string, side: string?, opens: boolean?, key: string?, go: (() -> ())? }
--- id: another one whenever another list, or another part of one, is shown.
+-- at: the chosen row; 0: none, its row is gone, so a press meant for it starts
+-- nothing. id: another one whenever another list, or part of one, is shown.
 type Screen = { title: string, items: { Item }, at: number, id: number }
 
 local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
@@ -253,7 +254,6 @@ end
 -- come and go. The chosen row stays the chosen one by its key, and each key has
 -- one id for the browser as long as the menu is open.
 local rowIds, rowCount = {}, 0
-local lost = false -- the chosen row is gone: what is pressed now was meant for it
 local rebuild: () -> ()
 function rebuild()
     local pages = {}
@@ -292,14 +292,12 @@ function rebuild()
     tool("controls", {label="Controls", go=function() show(false); execute("rebinds") end})
     if web then tool("scale", {label="Larger text", side=if large then "On" else "Off", go=function() large = not large; rebuild(); draw() end}) end
     root.items = items
-    root.at = 1
-    local found = chosen == nil
+    if chosen then root.at = 0 end
     for i, row in items do
         if not rowIds[row.key] then rowCount += 1; rowIds[row.key] = rowCount end
-        if chosen and row.key == chosen.key then root.at = i; found = true end
+        if chosen and row.key == chosen.key then root.at = i end
     end
-    if not found and #stack == 1 then lost = true end
-    if added and not stillHere and #stack > 1 then stack = {root}; root.at = 1; lost = true end
+    if added and not stillHere and #stack > 1 then stack = {root}; root.at = 0 end
     if #stack == 1 then added = nil end
 end
 
@@ -320,7 +318,7 @@ end)
 
 local function browser_rows()
     local current = stack[#stack]
-    local first = math.floor((current.at - 1) / WEB_PAGE) * WEB_PAGE + 1
+    local first = math.floor((math.max(current.at, 1) - 1) / WEB_PAGE) * WEB_PAGE + 1
     local last = math.min(first + WEB_PAGE - 1, #current.items)
     local out = {}
     local function item(id, row, run)
@@ -346,7 +344,7 @@ local function browser_rows()
     if first > 1 then item("prev", {label="Previous page"}, function() return turn(first - 1) end) end
     if last < #current.items then item("next", {label="Next page"}, function() return turn(last + 1) end) end
     if #out == 0 then item("empty", {label="No entries"}, function() return false, "No entries are available." end) end
-    page.cursor = id(current.at)
+    page.cursor = if current.at == 0 then "none" else id(current.at)
     page.screen = current.id
     page.large = large
     page.title = current.title
@@ -376,7 +374,7 @@ function draw()
     end
 	local s = stack[#stack]
 	local rows: { any } = { { band = "title", spans = { { 1, s.title, "heading" } } } }
-	local first = math.floor((s.at - 1) / PAGE) * PAGE + 1
+	local first = math.floor((math.max(s.at, 1) - 1) / PAGE) * PAGE + 1
 	for i = first, math.min(first + PAGE - 1, #s.items) do
 		local side = if s.items[i].side then "  " .. s.items[i].side else ""
 		table.insert(rows, {
@@ -402,7 +400,7 @@ function show(on: boolean)
     if on then
         stack = {{title=ROOT, items={}, at=1, id=fresh()}}
         admin, allowed, added = false, {}, nil
-        rowIds, rowCount, lost = {}, 0, false
+        rowIds, rowCount = {}, 0
         rebuild()
         serial = serial % 999999999 + 1
         local ticket = tostring(serial)
@@ -443,8 +441,6 @@ on("tick", function()
         end
     end
     if web or not open then return end
-    local changed = lost
-    lost = false
 	local s = stack[#stack]
 	local n = #s.items
 	if input.pressed("backspace") or action("back","escape","b") then
@@ -454,13 +450,13 @@ on("tick", function()
 		else
 			show(false)
 		end
-	elseif not changed and action("accept","enter","a") then
-		local go = s.items[s.at].go
-		if go then
-			go()
+	elseif action("accept","enter","a") then
+		local row = s.items[s.at]
+		if row and row.go then
+			row.go()
 		end
 	elseif action("up","up","up") then
-		move((s.at - 2) % n + 1)
+		move(if s.at == 0 then n else (s.at - 2) % n + 1)
 	elseif action("down","down","down") then
 		move(s.at % n + 1)
 	elseif action("page_up","pageup") then

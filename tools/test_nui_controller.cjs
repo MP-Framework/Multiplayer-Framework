@@ -55,6 +55,13 @@ document.querySelector('[data-id=entry-2] .name').click();
 assert(sent.at(-1)[1].id==='entry-2','A click anywhere in the row counts');
 await new Promise(r=>setTimeout(r,10));
 pad('back');assert(sent.at(-1)[1].action==='back','B goes back');
+await new Promise(r=>setTimeout(r,10));
+post({...page,revision:41});assert(document.activeElement.dataset.id==='entry-1','Back chooses the row it came from');
+post({...page,page:'Trips',screen:7,cursor:'entry-1',revision:42});
+const open=sent.length;
+post({...page,screen:1,cursor:'none',revision:43});
+pad('accept');assert(sent.length===open&&!document.activeElement.dataset.id,'When the open page is gone, Accept must not start a row of the main list');
+pad('down');assert(document.activeElement.dataset.id==='entry-1','Moving chooses again');
 `,'peds-delayed-policy');
 check('examples/nui_mod_menu/ui/index.html',`
 post({action:'sixm-mod-menu:show',revision:1,page:'Preferences',rows:[

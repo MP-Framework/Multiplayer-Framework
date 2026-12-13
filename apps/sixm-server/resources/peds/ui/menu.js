@@ -95,7 +95,11 @@ function render(next){
   if(keep)return;
   const byId=id=>inputs().find(el=>el.dataset.id===id);
   const first=()=>byId(next.cursor)||inputs()[0]||$('close');
-  if(wasHidden||!samePage){focus(first());return;}
+  if(wasHidden||!samePage){
+    // 'none': the page that was open is gone, and what is pressed now was meant for it.
+    if(next.cursor==='none')panel.focus({preventScroll:true});else focus(first());
+    return;
+  }
   // The same list again, perhaps with other rows in it (the server's answer, a
   // page of another resource): an id is the same row as before. If that one is
   // gone, nothing is chosen, so a press meant for it can't start another.
