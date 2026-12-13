@@ -207,6 +207,10 @@ pub fn run_line(m: &Mod, l: &str) {
         }
     }
     line_from(m, "command", &format!("> {l}"), Tone::Accent);
+    if let Some(answer) = crate::street::local(l) {
+        line(m, &answer, Tone::Value);
+        return;
+    }
     match crate::command(m, l) {
         Ok(answer) => line(m, &answer, Tone::Value),
         Err(e) => line(m, &format!("error: {e}"), Tone::Warn),

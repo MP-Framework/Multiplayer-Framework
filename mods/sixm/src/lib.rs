@@ -104,6 +104,7 @@ mod game_input;
 mod startup;
 mod update;
 mod vehtrace;
+mod street;
 mod spawn_trace;
 mod walk;
 mod world;

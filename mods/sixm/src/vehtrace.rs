@@ -12,7 +12,9 @@
 //! - `behind`: how far the cursor runs behind the newest sample (negative:
 //!   extrapolating past it), the display age that the buffer adds;
 //! - arrival gaps of the owner's samples for this car (not a player's);
-//! - actual travel of the copy against the owner's speed.
+//! - actual travel of the copy against the owner's speed;
+//! - `away`: how far the copy is from our player (the game treats far cars
+//!   differently).
 //!
 //! One `ev=veh_trace` line a car about every five seconds, the rider's car
 //! first, at most one line a second in all. Nothing here writes to the game.
@@ -21,7 +23,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use larp_mod_api::Vector3;
+use larp_mod_api::{Guid, Vector3};
 use larp_net::PlayerState;
 
 /// A player's puppet car: its key is this bit with the player's id (shared
@@ -42,8 +44,10 @@ pub enum Role {
     Rider,
     /// A player's car we watch.
     Watch,
-    /// Shared traffic.
+    /// Shared traffic without a driver of its own here (a street car).
     Traffic,
+    /// Shared traffic with its driver: a copied person's car.
+    Npc,
 }
 
 impl Role {
@@ -52,6 +56,7 @@ impl Role {
             Role::Rider => "rider",
             Role::Watch => "watch",
             Role::Traffic => "traffic",
+            Role::Npc => "npc",
         }
     }
 }
@@ -78,9 +83,11 @@ struct Window {
     travel_s: f32,
     owner_mps: f32,
     rtt_ms: f32,
+    away_m: f32,
 }
 
 struct Trace {
+    body: Guid,
     role: Role,
     shown: VecDeque<Shown>,
     newest_arrival: Option<Instant>,
@@ -131,15 +138,22 @@ fn pct(v: &mut [f32], q: f32) -> f32 {
 
 /// Called each tick a copy of car `car` is steered: `history` is the run of
 /// its owner's samples the sampler used, `cursor` the owner's time it showed
-/// (s), `at` where the copy is, `target` where it was told to be.
+/// (s), `at` where the copy is, `target` where it was told to be, `here`
+/// where our player is.
 #[allow(clippy::too_many_arguments)]
-pub fn note(car: u32, role: Role, history: &VecDeque<(PlayerState, Instant)>, cursor: f64, at: Option<Vector3>, target: [f32; 3], rtt: Option<Duration>) {
+pub fn note(car: u32, role: Role, body: Guid, history: &VecDeque<(PlayerState, Instant)>, cursor: f64, at: Option<Vector3>, target: [f32; 3], rtt: Option<Duration>, here: Option<Vector3>) {
     let now = Instant::now();
     let Some((newest, arrived)) = history.back() else { return };
     let mut all = TRACES.lock().unwrap_or_else(|e| e.into_inner());
     let all = all.get_or_insert_with(Traces::default);
     all.by_car.retain(|_, t| now.saturating_duration_since(t.seen) < FORGET);
+    // Never score a rider's pending samples with a watcher's history, or
+    // continue to label a car as ridden after exit. Body is local only.
+    if all.by_car.get(&car).is_some_and(|t| t.role != role || t.body != body || newest.time < t.newest_time) {
+        all.by_car.remove(&car);
+    }
     let t = all.by_car.entry(car).or_insert_with(|| Trace {
+        body,
         role,
         shown: VecDeque::new(),
         newest_arrival: None,
@@ -150,7 +164,6 @@ pub fn note(car: u32, role: Role, history: &VecDeque<(PlayerState, Instant)>, cu
         seen: now,
     });
     t.seen = now;
-    t.role = t.role.min(role);
     // Arrivals of new samples for this car.
     if t.newest_arrival.is_some_and(|a| a != *arrived) && newest.time != t.newest_time {
         if let Some(before) = t.newest_arrival {
@@ -170,6 +183,7 @@ pub fn note(car: u32, role: Role, history: &VecDeque<(PlayerState, Instant)>, cu
     }
     w.owner_mps = newest.speed;
     w.rtt_ms = rtt.map_or(-1.0, |d| d.as_secs_f32() * 1000.0);
+    w.away_m = here.zip(at).map_or(-1.0, |(here, at)| here.distance(at));
     if let Some(at) = at {
         let at = [at.x, at.y, at.z];
         if let Some((last, when)) = t.last_at {
@@ -204,8 +218,8 @@ pub fn note(car: u32, role: Role, history: &VecDeque<(PlayerState, Instant)>, cu
     }
 }
 
-/// The car's line, when its window is over: the rider's car first, one line
-/// a second in all. Also the registry audit, when it finds anything.
+/// The car's line, when its window is over: the rider's car first, then the
+/// one that waited longest, one line a second in all. Also the registry audit, when it finds anything.
 pub fn report() {
     let now = Instant::now();
     {
@@ -229,7 +243,7 @@ pub fn report() {
             .by_car
             .iter()
             .filter(|(_, t)| now.saturating_duration_since(t.since) >= WINDOW && t.window.ticks > 0)
-            .min_by_key(|(_, t)| (t.role, t.since))
+            .min_by_key(|(_, t)| (t.role != Role::Rider, t.since))
         else {
             return;
         };
@@ -241,7 +255,7 @@ pub fn report() {
         let scored = w.err.len();
         let car = if car & PLAYER_CAR != 0 { format!("p{}", car & !PLAYER_CAR) } else { car.to_string() };
         format!(
-            "ev=veh_trace car={car} role={} secs={secs:.1} ticks={} scored={scored} unscored={} err_p50={:.2} err_p95={:.2} err_max={:.2} tgt_p50={:.2} tgt_p95={:.2} behind_ms_p50={:.0} behind_ms_min={:.0} extrap_pct={:.0} gaps={} gap_ms_p50={:.0} gap_ms_p95={:.0} gap_ms_max={:.0} actual_mps={:.1} owner_mps={:.1} rtt_ms={:.0}",
+            "ev=veh_trace car={car} role={} secs={secs:.1} ticks={} scored={scored} unscored={} err_p50={:.2} err_p95={:.2} err_max={:.2} tgt_p50={:.2} tgt_p95={:.2} behind_ms_p50={:.0} behind_ms_min={:.0} extrap_pct={:.0} gaps={} gap_ms_p50={:.0} gap_ms_p95={:.0} gap_ms_max={:.0} actual_mps={:.1} owner_mps={:.1} rtt_ms={:.0} away_m={:.0}",
             t.role.name(),
             w.ticks,
             w.unscored,
@@ -260,6 +274,7 @@ pub fn report() {
             if w.travel_s > 0.0 { w.travel_m / w.travel_s } else { -1.0 },
             w.owner_mps,
             w.rtt_ms,
+            w.away_m,
         )
     };
     crate::stats::event(line);
@@ -282,14 +297,32 @@ mod tests {
             history.push_back((state(i * 50, i as f32 * 0.5), start));
         }
         // We showed its 75 ms moment 0.3 m short of where it was (0.75 m).
-        note(7, Role::Rider, &history, 0.075, Some(Vector3::new(0.45, 0.0, 0.0)), [0.75, 0.0, 0.0], None);
+        let body = Guid { low: 1, high: 2 };
+        note(7, Role::Rider, body, &history, 0.075, Some(Vector3::new(0.45, 0.0, 0.0)), [0.75, 0.0, 0.0], None, Some(Vector3::new(3.45, 0.0, 0.0)));
         let all = TRACES.lock().unwrap();
         let w = &all.as_ref().unwrap().by_car[&7].window;
+        assert!((w.away_m - 3.0).abs() < 1e-4);
         assert_eq!(w.err.len(), 1);
         assert!((w.err[0] - 0.3).abs() < 1e-4, "{}", w.err[0]);
         assert!(w.tgt[0] < 1e-4);
         // 150 ms newest - 75 ms shown: 75 ms behind.
         assert!((w.behind_ms[0] - 75.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn trace_restarts_on_role_or_body_change() {
+        let start = Instant::now();
+        let history: VecDeque<_> = [(state(0, 0.0), start), (state(100, 1.0), start)].into();
+        let a = Guid { low: 1, high: 2 };
+        let b = Guid { low: 2, high: 2 };
+        for (role, body, ticks) in [(Role::Rider, a, 1), (Role::Watch, a, 1), (Role::Watch, a, 2), (Role::Watch, b, 1)] {
+            note(8, role, body, &history, 0.05, Some(Vector3::new(0.5, 0.0, 0.0)), [0.5, 0.0, 0.0], None, None);
+            let all = TRACES.lock().unwrap();
+            let t = &all.as_ref().unwrap().by_car[&8];
+            assert!(t.role == role && t.body == body);
+            assert_eq!(t.window.ticks, ticks);
+            assert_eq!(t.window.away_m, -1.0);
+        }
     }
 
     #[test]
