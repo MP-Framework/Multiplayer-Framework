@@ -1,3 +1,5 @@
+> Historical note. The [vehicle design](../vehicle-replication-system.md) supersedes this draft. The [server](../../crates/larp-net/src/server.rs) now checks player sequence numbers and seat parents.
+
 # SixM vehicle replication redesign
 
 Status: architecture and test gates, not live behavior. Build 93 is the
@@ -22,21 +24,21 @@ failure paths; no trace yet attributes this particular drive to one of them.
 
 ## What the reference projects establish
 
-- [MTA:SA syncer](https://wiki.multitheftauto.com/wiki/SetElementSyncer):
-  one designated vehicle/ped reporter. [Client vehicle code](https://github.com/multitheftauto/mtasa-blue/blob/master/Client/mods/deathmatch/logic/CClientVehicle.cpp#L3476-L3618)
+- MTA:SA syncer (`MTA wiki: SetElementSyncer`):
+  one designated vehicle/ped reporter. Client vehicle code (`mtasa-blue: Client/mods/deathmatch/logic/CClientVehicle.cpp#L3476-L3618`)
   excludes local authority from interpolation and corrects pose against the
   actual replica, with bounded extrapolation and separate rotation.
-- [open.mp vehicle packets](https://github.com/openmultiplayer/open.mp/blob/master/Shared/NetCode/vehicle.hpp):
+- open.mp vehicle packets (`open.mp: Shared/NetCode/vehicle.hpp`):
   SA:MP-compatible driver, passenger and unoccupied updates are distinct and
   refer to vehicle identity. This does not establish the closed SA:MP
   client's smoothing implementation.
-- [GTA Connected](https://wiki.gtaconnected.com/Element.setSyncer):
+- GTA Connected (`GTA Connected wiki: Element.setSyncer`):
   this GTA IV-capable project documents why the driver should sync a driven
   car, not a second client adding a relay. This does not establish every IV
   multiplayer project's internals.
-- [FiveM network IDs](https://docs.fivem.net/docs/scripting-manual/networking/ids/)
+- FiveM network IDs (`FiveM docs: scripting-manual/networking/ids/`)
   separate machine-local handles from shared network IDs.
-  [OneSync](https://docs.fivem.net/docs/scripting-reference/onesync/) documents
+  OneSync (`FiveM docs: scripting-reference/onesync/`) documents
   scope, migration and routing buckets.
 
 ## Target contract and migration

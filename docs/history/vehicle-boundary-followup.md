@@ -1,3 +1,5 @@
+> Historical note. The [guard definitions](../../mods/sixm/src/native_guards.rs) still include both `BOUNDARY_AT` and `SECOND_VEHICLE_AT`.
+
 # p11.44 / client build 42 follow-up
 
 The build-41 crash at `388997E` was confirmed in a run that had installed every

@@ -1,0 +1,64 @@
+# Running the server
+
+[Setup](../../apps/sixm-server/HOSTING.md) · [Settings](server-toml.md) · [Updates](updates.md)
+
+Type these in the **server window**, without a slash. Use lower case and a
+space before arguments. A player made admin gets restricted script commands,
+not access to the server window. Use Ctrl+C to shut down; `stop` is for a resource.
+
+## Visibility and people
+
+| Server command | Arguments | Result |
+| --- | --- | --- |
+| `help` | none | Short command reminder. |
+| `who` | none, or `home`, `friends`, `everyone` (also `1`, `2`, `3` respectively) | Show reach or change it immediately. Tries to save to the active config. Watch for “not saved”. |
+| `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
+| `introducing` | none | Show how many servers have signed in for introductions, or say the feature is off. |
+| `players` | none | Count, IDs, names and shortened public keys. |
+| `admin` | none or `list`; `add <player>`; `remove <player or full public key>` | Show admin count, file and online admins; grant to an online player; or revoke, including offline by key. |
+| `admins` | same as `admin` | Alias for all three operations. |
+
+Use `players` first. Match by numeric ID (with or without #), then by exact
+name ignoring ASCII case. Prefer an ID: for example, `admin add #7`, then
+`admin list` to check, and `admin remove #7` to revoke while still online.
+
+The server reads `admins.txt` beside the settings file at startup: one full public
+key per line, ignoring text from # onwards. The console updates the file.
+If removal fails to save, it still takes effect until shutdown. A repeated
+`--admin` launch option adds grants on every start; remove the corresponding
+option too if revoking permanently.
+
+## World
+
+| Server command | Arguments | Result |
+| --- | --- | --- |
+| `world` | none | Clock, rate, weather hash or local mode, and ambient state. |
+| `time` | `HH:MM` | Set the clock to 00:00–23:59, resetting seconds. |
+| `weather` | none; `cycle`; or optional `instant` followed by a name, `0x` hash or `none` | Report the weather cycle, resume it, or stop it and request a fixed type or local weather. A normal change may wait for the current blend. Use `weather instant rain` for an immediate change. |
+| `ambient` | `on` or `off` | Enable or disable game traffic and pedestrians. |
+| `objects` | none | Show shared object IDs, kinds, models, owners and positions. |
+| `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
+
+These changes don't rewrite the startup world settings.
+
+## Resources
+
+| Server command | Arguments | Result |
+| --- | --- | --- |
+| `resources` | none | Show discovered resources and status; running entries include version and memory. |
+| `refresh` | none | Scan and list names only. Does not reload scripts. |
+| `start` | resource name | Start unless already running. |
+| `restart` | resource name | Load again, or start if stopped. |
+| `ensure` | resource name | Same as restart, including reloading a running resource. |
+| `stop` | resource name | Stop that resource and notify clients if it had client content. |
+
+Other lines go to registered [resource commands](../players/commands.md)
+as source 0, the console. Player-only actions may do nothing. The stock
+restricted commands below also work for admins in chat with a leading slash.
+
+| Restricted command | Arguments | Result |
+| --- | --- | --- |
+| `say` | message | [Chat](../../apps/sixm-server/resources/chat/server.luau) broadcasts a server announcement. |
+| `bugs` | none | [Bug reports](../../apps/sixm-server/resources/bug/server.luau) prints up to ten latest reports in the server log, not a private chat reply. |
+
+[Console dispatch](../../apps/sixm-server/src/main.rs) · [Resource dispatch](../../apps/sixm-server/src/resources.rs)

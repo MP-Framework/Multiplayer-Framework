@@ -16,8 +16,9 @@ files = ["ui/index.html", "ui/main.css", "ui/main.js"]
 ```
 
 List the entry and every asset explicitly. Build npm frontends into static
-assets first. The existing resource transport caps the whole bundle at 768 KiB
-including scripts and bundle metadata. Binary assets cost extra in transport.
+assets first. Client bundle files are capped at 6 MiB. Bundles larger than the
+768 KiB inline allowance use their own stream. Binary assets cost extra in
+transport; see the [transport limits](crates/larp-net/src/proto.rs).
 Bundle dependencies locally; remote pages and CDN dependencies aren't supported.
 No additional HTTP listener or network port is needed.
 
@@ -50,7 +51,7 @@ window.addEventListener('message', ({ data }) => {
 const response = await fetch('/save', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ name: 'troid' }),
+  body: JSON.stringify({ name: 'sample' }),
 });
 const result = await response.json();
 ```
@@ -101,9 +102,8 @@ the env variable intentionally doesn't launch a separate executable.
 ## FiveM compatibility
 
 The intended compatibility surface is full-screen browser resources with JSON
-messages and Luau callbacks, based on the
-[fullscreen NUI contract](https://docs.fivem.net/docs/scripting-manual/nui-development/full-screen-nui/)
-and [callback contract](https://docs.fivem.net/docs/scripting-manual/nui-development/nui-callbacks/).
+messages and Luau callbacks. See the [script reference](docs/modding/reference.md)
+for the supported calls.
 It is not a Cfx runtime: port `fxmanifest.lua` into `resource.toml`,
 replace unsupported game natives/APIs, and prefer resource-relative callback URLs.
 The HTTPS callback URL based on `GetParentResourceName()` also works with

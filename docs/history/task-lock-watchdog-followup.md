@@ -1,3 +1,5 @@
+> Historical note. [Task dispatch](../../mods/sixm/src/native_task_order.rs) retains the native, registry, then entity lock order. This does not explain every stall.
+
 # p11.48 / client build 46
 
 ## New watchdog crash

@@ -29,7 +29,7 @@ Addresses are image-relative for this title database. Names in the first column 
 - `mods/sixm/src/world.rs:465-503`: `vehicle_of` first checks in-vehicle, then queries the car; `seat_occupant` preserves unreadable vs confirmed-empty. `board` issues the task; `put_in` uses instant seating. `passenger_seats` defaults to three on read failure: that fallback is **not evidence** that a bike or model has that many seats.
 - `mods/sixm/src/ride.rs:33-59,89-99`: local ride chooses a confirmed-empty passenger seat and asks the engine to board. Seat memory masks a missing passenger observation for at most 250 ms on the same ped/car pair; it is NOT proof of a live attachment during that gap.
 - `mods/sixm/src/puppets.rs:2052-2157`: a known network seat parent waits for the specific registered vehicle/model before binding; the fallback can consult model/proximity. The occupancy check refuses to displace another occupant or act on an unreadable seat. The reconciliation loop can try a task or an instant seat; do not use repeated insertion to chase normal streamed motion.
-- `docs/vehicle-motion-followup.md` records an occupied-vehicle component lifetime failure; never retire/hide/recreate a real local rider's vehicle before checking occupancy. A matching model or an equal network key does not make a **replacement native handle** the same seat parent.
+- `docs/history/vehicle-motion-followup.md` records an occupied-vehicle component lifetime failure; never retire/hide/recreate a real local rider's vehicle before checking occupancy. A matching model or an equal network key does not make a **replacement native handle** the same seat parent.
 
 ## Validation on the game: run separately for car and bike
 

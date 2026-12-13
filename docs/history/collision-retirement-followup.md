@@ -1,3 +1,5 @@
+> Historical note. See `COLLISION_AT` in the [guard definitions](../../mods/sixm/src/native_guards.rs) and `collect_retired` in [puppets.rs](../../mods/sixm/src/puppets.rs) for current cleanup.
+
 # p11.47 / client build 45
 
 ## Latest collision crash

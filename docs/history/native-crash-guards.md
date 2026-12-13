@@ -1,3 +1,5 @@
+> Historical note. For the current set, see the [installer](../../mods/sixm/src/crashfix.rs), including the vehicle lookup guard.
+
 # Native crash guards (p11.43 / client build 41)
 
 This release retains protocol 11 and all build-40 behavior, adding guards for

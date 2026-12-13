@@ -1,3 +1,5 @@
+> Historical note. Use the [world plan](../world/README.md) and [vehicle design](../vehicle-replication-system.md) for design goals; the [server](../../crates/larp-net/src/server.rs) defines actual relay rules.
+
 # One shared world: migration from build 99
 
 Scope: server owns what exists in each Free Roam / Story instance; one leased client runs full physics for each simulation island. Clients render nearby entities, not all entities worldwide. Passengers are never competing drivers. These are migration requirements, not claims about an already released feature.
@@ -8,7 +10,7 @@ Scope: server owns what exists in each Free Roam / Story instance; one leased cl
 - Regular ambient Share allocates another ID for each accepted proposal (crates/larp-net/src/server.rs:949-966). Street enrollment already scopes receipts to player/session/request (:1251-1272). Preserve the latter and extend it to ambient graphs. Deduplicating retries alone will not prevent two different clients proposing the same street scene.
 - Server object datagrams verify connection/owner and sequence, but only street objects get the inline model/finite pose check; the common registry update writes position and heading (:1386-1411). Persist complete last accepted baseline and validate all entity kinds. Existing population leader hysteresis (:846-857) is useful but does not identify individual cars.
 - Combat sends the rising edge of a sustained melee boolean with only an optional target (mods/sixm/src/combat.rs:281-292; proto.rs:327,396). The replay drops unstreamed attacker, ineligible puppet and absent target before queuing, then requests generic AI melee (puppets.rs:638-655). Even a network with zero loss cannot reconstruct the exact combo from this message.
-- The recorded build 98 passenger stall in docs/vehicle-replication-redesign.md had a valid seat and stable vehicle/owner, 14 zero-travel samples, seven wake attempts, and error to 463.76 m despite a 28 ms owner frame. This incident is not explained by packet delay. Do not extrapolate this diagnosis to every ride or claim that a brake was held without a control readback.
+- The recorded build 98 passenger stall in docs/history/vehicle-replication-redesign.md had a valid seat and stable vehicle/owner, 14 zero-travel samples, seven wake attempts, and error to 463.76 m despite a 28 ms owner frame. This incident is not explained by packet delay. Do not extrapolate this diagnosis to every ride or claim that a brake was held without a control readback.
 
 ## Delivery order
 
@@ -28,7 +30,7 @@ Public two-client test: record builds; spawn car, both join, drive 1 km through 
 
 ## MTA evidence and first implementation slice
 
-- MTA's [occupied vehicle receive path](https://github.com/multitheftauto/mtasa-blue/blob/master/Client/mods/deathmatch/logic/CNetAPI.cpp#L1182-L1288) separates motion updates from driver seat state, and its [control serialization](https://github.com/multitheftauto/mtasa-blue/blob/master/Client/mods/deathmatch/logic/CNetAPI.cpp#L1682-L1749) explicitly includes released controls.
-- MTA [assigns and validates an owner for unoccupied vehicles](https://github.com/multitheftauto/mtasa-blue/blob/master/Server/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp#L89-L203). Its [client interpolation](https://github.com/multitheftauto/mtasa-blue/blob/master/Client/mods/deathmatch/logic/CClientVehicle.cpp#L3485-L3500) follows remote authority but clears correction targets for the local simulator.
+- MTA's occupied vehicle receive path (`mtasa-blue: Client/mods/deathmatch/logic/CNetAPI.cpp#L1182-L1288`) separates motion updates from driver seat state, and its control serialization (`mtasa-blue: Client/mods/deathmatch/logic/CNetAPI.cpp#L1682-L1749`) explicitly includes released controls.
+- MTA assigns and validates an owner for unoccupied vehicles (`mtasa-blue: Server/mods/deathmatch/logic/CUnoccupiedVehicleSync.cpp#L89-L203`). Its client interpolation (`mtasa-blue: Client/mods/deathmatch/logic/CClientVehicle.cpp#L3485-L3500`) follows remote authority but clears correction targets for the local simulator.
 - The first SixM slice checks parked-grant provenance, fences replayed ambient Share tags on the same connection, avoids treating captured menu input as driving input, retries failed brake writes, and retries bounded target acquisition and playback for melee. Cabins log both immediate velocity readback and a later frame when an anomaly is detected.
 - Shares from different producers are not deduplicated by this fence. This slice does not recreate arbitrary combat chains and does not emit harmless shoves. Those require canonical traffic leases and action/contact attribution respectively.

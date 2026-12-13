@@ -20,7 +20,7 @@
 
 ## Fit with the existing road and vehicle plans
 
-Keep the single producer, provenance checks, audited safe retirement, early streaming and two-client scene digest goals in [traffic replication](../traffic-replication.md). Expand them to a canonical cell membership ledger instead of inferring that two views are equal from similar counts. Keep the vehicle plan's one motion owner and seat table, explicit lease activation tick, one accepted cross-owner contact and physics/runtime gates. The cell producer is a *population admission role*; it must not overwrite the vehicle's later driver/simulator. Preserve the existing limited path while measuring; never enable two creators, or let old and new authority write for the same region.
+Keep the single producer, provenance checks, audited safe retirement, early streaming and two-client scene digest goals in [traffic replication](../history/traffic-replication.md). Expand them to a canonical cell membership ledger instead of inferring that two views are equal from similar counts. Keep the vehicle plan's one motion owner and seat table, explicit lease activation tick, one accepted cross-owner contact and physics/runtime gates. The cell producer is a *population admission role*; it must not overwrite the vehicle's later driver/simulator. Preserve the existing limited path while measuring; never enable two creators, or let old and new authority write for the same region.
 
 ## Staged rollout
 

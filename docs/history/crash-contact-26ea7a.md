@@ -1,3 +1,5 @@
+> Historical note. The [guard definitions](../../mods/sixm/src/native_guards.rs) still distinguish a missing surface (`CONTACT_EMPTY`) from a valid contact.
+
 # Missing vehicle contact surface, 10 December 2026
 
 The 13:08:09 Brisbane crash in client build 73 was an access violation at

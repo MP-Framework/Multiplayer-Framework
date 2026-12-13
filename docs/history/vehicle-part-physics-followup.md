@@ -1,3 +1,5 @@
+> Historical note. See `PARTS_AT` and `STEER_AT` in the current [guard definitions](../../mods/sixm/src/native_guards.rs) for the two paths.
+
 # p11.46 / client build 44
 
 The latest crash is in `run-20261210-054536.log`, PID 22128, at local time

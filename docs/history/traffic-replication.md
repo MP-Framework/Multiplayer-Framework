@@ -1,3 +1,5 @@
+> Historical note. The [world plan](../world/README.md) carries the goals forward. The [wire format](../../crates/larp-net/src/proto.rs) now includes a seat parent, not just a model.
+
 # Shared ambient traffic and crowds
 
 ## Verified in p11.96 / build 92

@@ -1,0 +1,141 @@
+# SixM commands
+
+Press **T** and start with a slash for chat. In **F9** type the command
+without a slash or prefix. For example, `/players` asks the server; `players`
+shows your client's view. In a runner console that routes mod commands,
+use `mod sixm players`. Square brackets below mean optional; replace words
+like `id` with a value. See [playing](playing.md) for the keys.
+
+## Chat
+
+Anyone can use these with the corresponding [stock resources](../../apps/sixm-server/resources)
+running, except the **admin** rows. A server can add, remove or replace
+resources. SixM handles settings, rebinds and teleport before asking
+scripts; running client scripts get the next chance, then the server.
+
+| Chat command | Arguments | Effect |
+|---|---|---|
+| `/help` | none | Show chat controls and help. |
+| `/clear` | none | Clear local chat lines, not the server log. |
+| `/me` | `action` | Send an action to everyone. |
+| `/l` | `text` | Speak within 40 m in your zone. |
+| `/near` | `text` | Same as `/l`. |
+| `/w` | `#id text` | Whisper through the server. A single-word name also works. |
+| `/whisper` | `#id text` | Same as `/w`. |
+| `/msg` | `#id text` | Same as `/w`. |
+| `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
+| `/say` | `text` | **Admin:** broadcast as the server. |
+| `/players` | none | List names and IDs across zones; nonzero zones are marked. |
+| `/roster` | none | Toggle the session player list. |
+| `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
+| `/tp` | `#id` or `name` | Teleport near a visible player. |
+| `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
+| `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
+| `/dv` | none | Remove your `/car` vehicle. |
+| `/ped` | `[reset]` | Toggle the F3 vehicle and character menu; `reset` restores your character model. |
+| `/settings` | none | Open SixM settings. |
+| `/rebinds` | none | Open the controls page. |
+| `/voice` | none | Open voice settings. |
+| `/voicerange` | `whisper`, `normal` or `shout` | Change speaking range. |
+| `/bug` | `description` | Save a report on the server (first 300 bytes, one per 20 seconds); see [privacy](privacy.md). |
+| `/bugs` | none | **Admin:** print up to ten latest reports in the server console, not in chat. |
+
+## F9: everyday use
+
+The [SixM console](../../mods/sixm/src/lib.rs) is local. None of its
+built-ins needs a server admin role. Commands that use a session, resource,
+game character or runner feature need it available. Server rules still
+apply, including permissions on commands sent through `execute`.
+
+| Console command | Arguments | Effect |
+|---|---|---|
+| `help` | none | Short built-in list, not this full reference. |
+| `rules` | none | Show SixM's basic rules. |
+| `name` | `[new name]` | Show or save the name for next connection. `name unnamed` reopens setup; close F9. |
+| `menu` | `[open/close/classic/enter/switch]` | Toggle browser, open or close it, open classic view, choose the highlighted entry or confirm its mode switch. |
+| `site` | `[url]` | Show or set the server list source. Use a trusted HTTPS list. |
+| `servers` | none | Fetch or show the numbered list. |
+| `join` | `number` or `host:port fingerprint` | Join by list number or with a trusted 64-hex-digit server fingerprint. |
+| `connect` | `invite` or `host[:port]` | Connect directly. |
+| `autojoin` | `[on/off]` | Show or change whether to rejoin at startup. |
+| `disconnect` | none | Leave and clear the remembered server. |
+| `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
+| `players` | none | Show your session and visible players, including round trips when measured. |
+| `ping` | `[id]` or `all` | Request round trips, default all. See `players`. |
+| `tp` | `#id` or `name` | Move near another visible player. |
+| `ride` | none | Ask to enter another player's vehicle as a passenger. |
+| `settings` | none | Open settings. |
+| `rebinds` | none | Open bindings. |
+| `bind` | `[action key]` | List bindings or save a keyboard change. See [action IDs](playing.md). |
+| `ui` | `size [percent]` | Check or change the egui scale (50–250%). |
+| `voice` | `[status/on/off/diag]` or `mute id`, `unmute id` | Needs voice resource. Check devices, enable/disable, run a 30-second server diagnostic or mute/unmute a player locally. |
+| `console` | `[open/close]` | Show status and recent lines, open or close F9. |
+| `execute` | `command arguments…` | Run a slash command, e.g. `execute players`. |
+| `update` | `[check/now]` | Show build and status, check for updates or explicitly request installation. |
+| `reports` | `[on/off]` or `fatal on/off` | Check or change ordinary crash sharing. Fatal metadata is a separate opt-in while connected; see [privacy](privacy.md). |
+| `report` | none | Request a manual flight recorder upload to the current server, even with automatic reports off. Not a crash toggle. |
+
+## F9: world and diagnostics
+
+For testing, not required to play. Use a private test session with the
+host's permission. These commands are available to any client under the
+same rules as above. Some change the world or run code. Don't paste
+commands you don't understand.
+
+| Console command | Arguments | Effect |
+|---|---|---|
+| `objects` | none | Inspect shared objects and their IDs. |
+| `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
+| `drop` | `object-id` | Ask to remove a shared object; only its owner may. |
+| `vehicles` | none | Inspect parked vehicle handling. |
+| `paint` | `[#player]` or `@object` | Read vehicle paint slots if supported. Defaults to your current vehicle. |
+| `npcs` | none | Report shared population state. |
+| `peds` | none | Inspect pedestrian handling. |
+| `riders` | none | Inspect NPC riders. |
+| `boats` | none | Show boat diagnostics. |
+| `fights` | none | Show combat state. |
+| `damage` | none | Show damage diagnostics. |
+| `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
+| `outfit` | `[numeric-player-id]` | Inspect clothing data, not change clothes. |
+| `blips` | none | Report player marker state, not toggle it. |
+| `resources` | none | Inspect client resources. |
+| `fivem` | none | Report compatibility layer status. |
+| `eval` | `resource code` | Evaluate code in a running client resource. |
+| `nui` | `[status/release]` or `press resource route [json]` | Check browser UI, release focus or invoke a resource's UI callback. |
+| `puppets` | `[on/off]` | Inspect or enable/disable the local copies of other players. Off removes the copies. |
+| `clips` | `[on/off]` | Report or switch animation clip handling. |
+| `poses` | `[on/off]` | Report or switch pose handling. |
+| `npctasks` | `[on/off]` | Switch NPC copy walking tasks; no argument enables. |
+| `npcbare` | `[on/off]` | Switch NPC creation-only mode; no argument enables. |
+| `clearing` | `[on/off]` | Switch clearing of local people and cars; no argument enables. |
+| `directcars` | `[on/off/test]` | Inspect or switch queued vehicle creation; test requests a car. |
+| `loopback` | `off` or `on [rtt-ms [offset-m [auto]]]` | Simulate a local copy as player 99. Bare command enables (300 ms, 25 m). |
+| `fakelook` | `[hex,hex,…]` | Override loopback clothing items; omit to clear. |
+| `cargain` | `[gain]` | Set vehicle copy gain; bare command sets 2. |
+| `cardebug` | `[ticks]` | Log a fast vehicle copy for a number of ticks (150 if omitted). |
+| `flightlog` | `[on/off]` | Switch flight logging; no argument enables. |
+| `record` | `label` or `stop` | Record movement to a local CSV or finish recording. Reusing a label overwrites the file. |
+
+## F9: local entities
+
+Any client. Here `id` refers to the local `list`, **not** a player or
+shared object ID. Console model values are hexadecimal hashes or `player`
+for the current character model. A queued request doesn't guarantee a spawn.
+
+| Console command | Arguments | Effect |
+|---|---|---|
+| `model` | none | Show your character model hash or fallback. |
+| `spawn` | `[model [metres]]` | Queue a pedestrian (default your model, 3 m ahead). |
+| `clone` | none | Request a copy of your character. |
+| `walker` | `[metres]` | Queue a pedestrian ahead (default 3 m) to walk 15 m farther. |
+| `car` | `[model [metres]]` | Queue a local vehicle (default 6 m ahead), unlike chat `/car`. |
+| `cars` | `[radius]` | Sample nearby vehicle model hashes (default 30 m). |
+| `find` | `[radius]` | Take a nearby pedestrian into the local list (default 10 m). |
+| `list` | none | Show tracked local entities; remove stale entries. |
+| `walk` | `id here`, `id ahead metres` or `id x y z`, then optional `speed` | Send a tracked character to that spot. Default speed 1. |
+| `stop` | `id` | Stop a tracked character. |
+| `obey` | `id` | Ask a tracked character to follow tasks. |
+| `flags` | `[count]` | List enabled character config flags within the first 800 or specified count. |
+| `health` | `id [hp]` | Read or set health. |
+| `del` | `id` or `all` | Request deletion of one or all tracked entities. |
+| `delete` | `id` or `all` | Same as `del`. |

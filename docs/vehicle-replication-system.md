@@ -2,7 +2,7 @@
 
 **Design decision, not shipped behavior.** Every moving, parked, player-spawned or traffic vehicle in a shared world is a server-registered entity. One lease authorizes its physics state at a given simulation tick. Everyone else presents that history on the same timeline, with collision geometry available for queries and interaction. Being a passenger changes the camera, seat relationship and update priority, **not** the car's physics implementation. No passenger freeze, collision-off switch, model matching or extra cabin car.
 
-## Why replace the current loop?
+## Why replace the loop? (Historical measurements and source locations)
 
 - A driver currently describes their car twice: 50 ms player updates with seat/controls in `mods/sixm/src/net.rs:197–237,556–613` and object motion in `mods/sixm/src/objects.rs:419–446`. The player's schedule carries its deadline; resetting an object's deadline from its actual send time can yield ~15 Hz at a 30 FPS client. Low translation speed alone must not put a stationary burnout in the parked update tier.
 - The server validates/relays objects and assigns relay sequencing (`crates/larp-net/src/server.rs:1447–1532`); the client stores player/object histories separately (`crates/larp-net/src/client.rs:138,603–614`). Remote vehicle following estimates a source clock from arrivals and uses local velocity and heading writes (`mods/sixm/src/puppets.rs:662–689,945–1135,2836–3125`). A successful write is not proof a vehicle travelled the commanded distance.
@@ -11,10 +11,10 @@
 
 | Existing note | Keep | Change or retire |
 | --- | --- | --- |
-| `docs/netcode-overhaul.md` | Server graph, grants, reciprocal seats, idempotent lifecycle, async generation fences, capability negotiation. | Make the graph the sole motion and contact authority; remove ambient fallbacks *inside* shared gameplay coverage. |
-| `docs/vehicle-replication-redesign.md` | Stable identity independent of local handles; owner-only reporting; interpolation, coherent baselines, tests from actual rides. This borrows the documented MTA syncer and OneSync identity/scope principles, not their private physics implementations. | Replace velocity steering and passenger-specific wake/recovery; use one snapshot presenter and one interaction protocol. |
-| `docs/vehicle-motion-followup.md` | Keep component lifetime checks, fail-closed retirement and occupancy protection. | These are native safety prerequisites, not a replication algorithm. Do not substitute object deletion for ownership transfer. |
-| `docs/traffic-replication.md` | Population leases, explicit spawns, moving and parked coverage measured separately, admission before replica suppression. | Shared traffic is not a side channel: same IDs, seats, wheel state and contact rules as player cars. No local-only collidable traffic in a shared simulation region. |
+| `docs/history/netcode-overhaul.md` | Server graph, grants, reciprocal seats, idempotent lifecycle, async generation fences, capability negotiation. | Make the graph the sole motion and contact authority; remove ambient fallbacks *inside* shared gameplay coverage. |
+| `docs/history/vehicle-replication-redesign.md` | Stable identity independent of local handles; owner-only reporting; interpolation, coherent baselines, tests from actual rides. This borrows the documented MTA syncer and OneSync identity/scope principles, not their private physics implementations. | Replace velocity steering and passenger-specific wake/recovery; use one snapshot presenter and one interaction protocol. |
+| `docs/history/vehicle-motion-followup.md` | Keep component lifetime checks, fail-closed retirement and occupancy protection. | These are native safety prerequisites, not a replication algorithm. Do not substitute object deletion for ownership transfer. |
+| `docs/history/traffic-replication.md` | Population leases, explicit spawns, moving and parked coverage measured separately, admission before replica suppression. | Shared traffic is not a side channel: same IDs, seats, wheel state and contact rules as player cars. No local-only collidable traffic in a shared simulation region. |
 
 ## 1. Identity, seats and lifetime
 

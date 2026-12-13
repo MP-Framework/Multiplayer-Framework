@@ -1,3 +1,5 @@
+> Historical note. The [guard definitions](../../mods/sixm/src/native_guards.rs) retain `MOTION_ENTRY_AT` and `MOTION_AT`.
+
 # p11.45 / client build 43
 
 The latest local run (`run-20261210-052833.log`, PID 23232) installed build 42

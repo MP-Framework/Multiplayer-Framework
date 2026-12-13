@@ -2,8 +2,9 @@
 
 SixM runs FiveM resources as they are, as long as they only use what SixM has.
 Most Lua works: threads, events, commands, timers, saved values and web pages.
-What's missing is the part that **changes the game**. This page shows how to
-find out what your script needs, and how to port it.
+The original game-changing natives are not interchangeable with SixM's APIs.
+This page shows how to find what your script needs and adapt it. The
+[script reference](reference.md) lists the compatibility calls and their limits.
 
 SixM doesn't connect to FiveM. The script stays under its own licence, so
 check that you may change it, and credit its author.

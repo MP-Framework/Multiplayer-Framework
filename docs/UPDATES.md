@@ -3,14 +3,14 @@
 SixM updates itself. About once a minute, and at load, the mod asks the latest GitHub release for a
 newer `sixm.dll` that is signed with the release key. A good one is written over the `sixm.dll` in the
 mods folder, and the host reloads it as it does any changed mod. An automatic install waits while you
-are connected to a server.
+are connected to a server. It also waits until the screen has faded in and the mod has been loaded for more than a minute.
 
 ## In the game (F9 console)
 
 | Command | What it does |
 |---|---|
-| `update check` | Looks for a new build and says so, without installing it. |
-| `update now` | Checks, and installs a verified build now. |
+| `update check` | Requests a check, not a manual install. Automatic updates still apply. |
+| `update now` | Requests installation of a verified build, even while connected. Disconnect first to avoid a reload during play. |
 
 ## Turning automatic updates off
 
@@ -31,5 +31,5 @@ install SixM so a pinned set of files stays the same.
 
 ## What an update does not do
 
-It never installs an unsigned file, and it does not install while you are in a session. This page is about
+The [updater](../mods/sixm/src/update.rs) checks the signature before installation. This page is about
 the player's mod; a server host updates the server by downloading the new `sixm-server` zip from the release.

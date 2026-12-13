@@ -1,0 +1,56 @@
+# server.toml
+
+[Set up a server](../../apps/sixm-server/HOSTING.md) · [Console](admin.md) · [Updates](updates.md)
+
+Edit the file in the working folder, then restart. A matching command-line flag wins.
+Use `--config other.toml` to select a different file; it must exist. Unknown keys
+stop startup. Put top-level settings **before** `[list]`.
+
+Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
+written by `sixm-server init` makes three important choices: home, **32** players
+and its own placeholder name. With no arguments, an interactive first start
+without a file asks for visibility and name, then writes the setup.
+
+## Top level
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `who` | string | unset unless listing is enabled | `"home"` for local discovery, `"friends"` for invites, `"everyone"` for invites and listing. These control discovery and reach, not a player allowlist. | `"friends"` |
+| `open_port` | boolean | true | true/false: ask the router for a mapping in friends or everyone mode without a public override. False does not turn off introductions. | `false` |
+| `introduce` | boolean | false | true/false: act as an introducer for other servers. Leave off for normal hosting. | `false` |
+| `bind` | string | all IPv4 interfaces, UDP 30120 | Local address or resolvable host, optional port 0–65535 (0 lets the system choose). Without a public override a busy nonzero port can move up by at most nine. | `"localhost:30120"` |
+| `max_players` | integer | 64 | Nonnegative, fits the host's unsigned pointer size and TOML integer (0 admits nobody). Use 1–1024 for the supplied list. | `32` |
+| `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. | `0` |
+| `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. See [updates](updates.md). | `"refuse"` |
+| `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
+| `time` | string | `"12:00"` | Initial clock, hour 0–23 and minute 0–59 separated by a colon. | `"18:30"` |
+| `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
+| `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |
+| `ambient` | boolean | true | true/false: game pedestrians and traffic. | `false` |
+| `resources` | string | `"resources"` | Resource directory path. A missing folder means no resources, including chat. | `"resources"` |
+| `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
+
+## Listing
+
+The optional `[list]` table defaults to the values below. Use the short spelling
+inside the table: for example, write `story = true`, not `list.story = true`.
+Text limits here are those of the [included list](../../apps/sixm-list/lib/listing.js),
+not TOML limits. It trims text, removes control characters and cuts lengths in
+UTF-16 units.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `list.enabled` | boolean | false | true/false: legacy switch. True implies everyone when no explicit visibility is set. Prefer `who`. | `false` |
+| `list.site` | string | built-in public list | List site URL for a listed start; blank uses the built-in list. | `"https://example.com"` |
+| `list.name` | string | `"a sixm server"` | Nonempty listing title, cut to 48. | `"example.com"` |
+| `list.description` | string | `""` | Optional text, cut to 300. | `"Free roam"` |
+| `list.tags` | string array | `[]` | Commas split tags too. The list lowercases and keeps up to eight nonempty tags of up to 20 each. Allow room for automatic mode and first-join tags. | `["casual", "au"]` |
+| `list.public` | string | unset; list uses heartbeat source | External host with optional port. Host: 1–253 ASCII letters, digits, dots, hyphens or colons. Listed port 1–65535; omitted or 0 uses listening port. Blank means unset. | `"example.com:30120"` |
+| `list.story` | boolean | false | true/false: separate listings and counts for free roam and story (zone 1). This changes the listing, not the chat resource's zone logic. | `true` |
+
+`--list` alone overrides file visibility with everyone. An explicit `--who`
+other than everyone turns listing off. A file setting for `list.site` isn't
+applied when starting unlisted: set visibility in the file and restart if
+you want a custom list.
+
+[Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
