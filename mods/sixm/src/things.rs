@@ -37,7 +37,7 @@ fn snapshot(ped: Guid, mut call: impl FnMut(u64, &Args) -> Option<Result4>) -> L
         format!("Last dropped hat: {}", describe(hat))]
 }
 
-fn player(m: &Mod) -> Option<Guid> {
+pub(crate) fn player(m: &Mod) -> Option<Guid> {
     if m.call(n::GET_IS_LOADING_SCREEN_ACTIVE, &Args::new())?.bool() { return None; }
     let ped = game::player_ped(m)?;
     if !crate::world::exists(m, ped) || m.call(n::IS_ENTITY_DEAD, &Args::new().guid(ped))?.bool() {

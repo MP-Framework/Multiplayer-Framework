@@ -193,6 +193,9 @@ enum Command {
         /// The ped model to show as (a 64-bit hash, hex; default: the receiver's own).
         #[arg(long)]
         model: Option<String>,
+        /// Cycle one worn item every ten seconds (hex; requires --stand and --model).
+        #[arg(long, requires_all = ["stand", "model"], conflicts_with_all = ["walk", "path"])]
+        hat: Option<String>,
         /// The circle's centre.
         #[arg(long, default_value = "-1739.3,-4256.4,2.6")]
         at: String,
@@ -355,13 +358,20 @@ fn main() {
         },
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            server, name, key, ping, walk, stand, path, model, hat, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
+            let hat = match hat {
+                Some(h) => match u32::from_str_radix(h.trim_start_matches("0x"), 16) {
+                    Ok(id) if id != 0 && model != 0 => Some(id),
+                    _ => return eprintln!("Use nonzero hex --hat and --model"),
+                },
+                None => None,
+            };
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, wait_rider };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
             let talk = Talk { line: chat, every: chat_every };
-            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, &at, seconds, moves, fight, talk, (people, people_churn, cars))
+            bot(&server, &name, key, ping, walk, stand, path.as_deref(), model, hat, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
     }
 }
@@ -1028,6 +1038,7 @@ fn bot(
     stand: bool,
     path: Option<&str>,
     model: u64,
+    hat: Option<u32>,
     at: &str,
     seconds: f32,
     moves: Moves,
@@ -1035,8 +1046,9 @@ fn bot(
     talk: Talk,
     (people, churn, cars): (usize, f32, bool),
 ) {
-    // Ped models seen shared by real games.
-    const PEOPLE: [u64; 1] = [0x1eb9_238f_686a_8ffc];
+    // A man from the F3 list, who can sit in a car. The model that stood here
+    // before was a crow: it rode on the roof.
+    const PEOPLE: [u64; 1] = [0x6a80_c4af_9838_0786];
     let people_model = match std::env::var("BOT_PEOPLE_MODEL") {
         Ok(value) => {
             let hex = value.trim().trim_start_matches("0x").trim_start_matches("0X");
@@ -1048,6 +1060,9 @@ fn bot(
         Err(_) => if model != 0 { model } else { PEOPLE[0] },
     };
     let mirror = std::env::var_os("BOT_MIRROR").is_some();
+    if mirror && hat.is_some() { return eprintln!("Disable mirror for --hat"); }
+    let mut hat_tick = None;
+    let mut bare = std::collections::HashMap::<u32, u32>::new();
     let mut mirror_from = None;
     let mut mirror_look: Option<Vec<u32>> = None;
     let mut people_poses_sent = std::collections::HashMap::new();
@@ -1093,6 +1108,18 @@ fn bot(
     let mut player_pose_updates = 0u32;
     loop {
         let v = client.view();
+        bare.retain(|id, item| {
+            if v.looks.get(id).is_some_and(|ids| ids.contains(item)) {
+                println!("hat on {item:08x}");
+                return false;
+            }
+            v.look_variants.get(id).is_some_and(|l| l.knocked_off.contains(item))
+        });
+        for (&id, look) in &v.look_variants {
+            if let [item] = look.knocked_off.as_slice() && bare.insert(id, *item) != Some(*item) {
+                println!("hat off {item:08x}");
+            }
+        }
         for (&id, &(seq, _, _)) in &v.poses {
             if player_pose_seen.insert(id, seq) != Some(seq) {
                 player_pose_updates += 1;
@@ -1361,7 +1388,17 @@ fn bot(
             seq += 1;
             let state = PlayerState { seq, time: start.elapsed().as_millis() as u32, pos: centre, heading: 90.0, health: 200, model, ..PlayerState::default() };
             // BOT_LOOK=<hex,...>: the clothes the bot says it wears.
-            if seq == 1 && let Ok(look) = std::env::var("BOT_LOOK") {
+            if let Some(item) = hat {
+                let now = Instant::now();
+                if hat_tick.is_none_or(|(at, _)| now.duration_since(at) >= Duration::from_secs(10)) {
+                    let off = hat_tick.is_some_and(|(_, off): (Instant, bool)| !off);
+                    hat_tick = Some((now, off));
+                    let extra = off.then(|| larp_net::proto::LookVariants {
+                        model, pairs: vec![], preset: None, knocked_off: vec![item],
+                    });
+                    client.look_with_variants(if off { vec![] } else { vec![item] }, extra);
+                }
+            } else if seq == 1 && let Ok(look) = std::env::var("BOT_LOOK") {
                 client.look(look.split(',').filter_map(|h| u32::from_str_radix(h.trim(), 16).ok()).collect());
             }
             let mut state = moves.apply(state, start.elapsed().as_secs_f32());

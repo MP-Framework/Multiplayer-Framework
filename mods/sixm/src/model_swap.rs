@@ -667,6 +667,7 @@ fn reset_ped_state(m: &Mod, p: &mut Puppet, s: &PlayerState) {
     p.player_hard_floor_since = None;
     p.seat_fails = (None, 0);
     p.died_at = None;
+    p.dressed.clear_hat(m);
     p.dressed = Default::default();
 }
 
@@ -1474,6 +1475,7 @@ mod tests {
 
         let items_a = vec![10, 20];
         let vars_a = larp_net::proto::LookVariants {
+            knocked_off: vec![],
             model: model_a,
             pairs: vec![(10, 100)],
             preset: Some(7),
@@ -1499,6 +1501,7 @@ mod tests {
         // kept old rig A must NOT receive X's items, variants, or preset.
         let items_x = vec![99];
         let vars_x = larp_net::proto::LookVariants {
+            knocked_off: vec![],
             model: bad_x,
             pairs: vec![(99, 999)],
             preset: Some(88),
