@@ -69,9 +69,108 @@ struct Claim {
     epoch: u64,
 }
 
+#[derive(Default)]
+struct MenuPages {
+    // F3 keeps a snapshot until reopened, except for actual withdrawals.
+    removed: u64,
+    epoch: u64,
+    pages: BTreeMap<String, (u64, Json)>,
+    pending: Option<(String, u64, String)>,
+}
+
+fn valid_page(page: &Json) -> bool {
+    fn text(v: &Json, max: usize) -> bool {
+        v.as_str().is_some_and(|s| s.len() <= max && !s.trim().is_empty() && !s.contains(char::is_control))
+    }
+    let Some(rows) = page["rows"].as_array() else { return false };
+    let mut ids = BTreeSet::new();
+    text(&page["title"], 48) && page.as_object().is_some_and(|m| m.len() == 2)
+        && (1..=100).contains(&rows.len()) && rows.iter().all(|row| {
+            let Some(id) = row["id"].as_str() else { return false };
+            !id.is_empty() && id.len() <= 48 && ids.insert(id)
+                && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                && text(&row["label"], 80)
+                && row.as_object().is_some_and(|m| m.iter().all(|(k,v)| match k.as_str() {
+                    "id" | "label" => true,
+                    "admin" | "state" => v.is_boolean(),
+                    "number" => v.as_f64().is_some_and(|n| n.abs() <= 1e6 && n.fract() == 0.0),
+                    _ => false,
+                }))
+        })
+}
+
+impl MenuPages {
+    fn withdraw(&mut self, owner: &str) {
+        if self.pages.remove(owner).is_some() { self.removed += 1; }
+        if owner == "peds" || self.pending.as_ref().is_some_and(|p| p.0 == owner) {
+            self.pending = None;
+        }
+    }
+
+    fn publish(&mut self, owner: &str, page: Json) -> bool {
+        if !valid_page(&page) { return false; }
+        if let Some((_, old)) = self.pages.get_mut(owner) {
+            let a = old["rows"].as_array().unwrap();
+            let b = page["rows"].as_array().unwrap();
+            // Display-only samples do not invalidate stable actions.
+            if old["title"] == page["title"] && a.len() == b.len()
+                && a.iter().zip(b).all(|(x,y)| ["id","label","admin"].iter().all(|k| x[*k] == y[*k])) {
+                *old = page;
+                return true;
+            }
+        }
+        if self.pages.len() >= 64 && !self.pages.contains_key(owner) { return false; }
+        self.epoch += 1;
+        self.pages.insert(owner.to_owned(), (self.epoch, page));
+        true
+    }
+
+    fn pick(&mut self, owner: String, rev: u64, id: String) -> bool {
+        let Some((version, page)) = self.pages.get(&owner) else { return false };
+        if self.pending.is_some() || *version != rev
+            || !page["rows"].as_array().unwrap().iter().any(|row| row["id"] == id) {
+            return false;
+        }
+        self.pending = Some((owner, rev, id));
+        true
+    }
+
+    fn take(&mut self) -> Option<(String, String)> {
+        let (owner, rev, id) = self.pending.take()?;
+        (self.pages.get(&owner)?.0 == rev).then_some((owner, id))
+    }
+}
+
+#[test]
+fn menu_rows_are_scoped_and_expire() {
+    use serde_json::json;
+    let mut pages = MenuPages::default();
+    let row = json!({"id":"ride","label":"Ride","state":false,"number":0});
+    assert!(!pages.publish("a", json!({"title":"A","rows":[row,row]})));
+    assert!(!pages.publish("a", json!({"title":"A","rows":[{"id":"x","label":"Bad","admin":1}]})));
+    let page = json!({"title":"A","rows":[row]});
+    assert!(pages.publish("a", page.clone()));
+    assert!(!pages.pick("b".into(), 1, "ride".into()));
+    assert!(!pages.pick("a".into(), 1, "other".into()));
+    assert!(pages.pick("a".into(), 1, "ride".into()));
+    pages.withdraw("a");
+    assert!(pages.publish("a", page));
+    assert!(pages.take().is_none());
+    assert!(!pages.pick("a".into(), 1, "ride".into()));
+    assert!(pages.pick("a".into(), 2, "ride".into()));
+    for n in 1..=120 {
+        assert!(pages.publish("a", json!({"title":"A","rows":[{"id":"ride","label":"Ride","number":n}]})));
+        assert_eq!(pages.removed, 1);
+    }
+    assert_eq!(pages.take(), Some(("a".into(), "ride".into())));
+    assert!(pages.publish("a", json!({"title":"A","rows":[{"id":"ride","label":"Ride","admin":true}]})));
+    assert!(!pages.pick("a".into(), 2, "ride".into()));
+}
+
 /// What a resource's functions share with the runtime (not the VMs).
 #[derive(Default)]
 struct Shared {
+    menu: MenuPages,
     /// This tick's typed text, for the resource that wants text.
     typed: String,
     capture: BTreeMap<String, Claim>,
@@ -136,6 +235,7 @@ impl Shared {
     }
 
     fn release_input(&mut self, owner: &str) {
+        self.menu.withdraw(owner);
         self.capture.remove(owner);
         self.text.remove(owner);
         self.route_text(None);
@@ -384,6 +484,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             errors.extend(r.vm.tick());
             for e in errors {
                 say(m, &format!("[{name}] {e}"), Tone::Warn);
+            }
+        }
+        let selection = rt.shared.borrow_mut().menu.take();
+        if let Some((owner, id)) = selection {
+            if let Some(r) = rt.running.get(&owner) {
+                for e in r.vm.fire("menu_select", &[Json::from(id)]) {
+                    say(m, &format!("[{owner}] {e}"), Tone::Warn);
+                }
             }
         }
         rt.flush(m, client);
@@ -977,6 +1085,31 @@ impl Runtime {
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
         let name = b.name.clone();
+        // A named VM can only replace its own page. Only the stock F3 VM
+        // sees the directory and queues a fixed, owner-local event.
+        let shared = self.shared.clone();
+        let owner = name.clone();
+        vm.function("ui", "page", move |lua, (arg, rev, id): (Value, Option<u64>, Option<String>)| {
+            if owner == "peds" {
+                let Value::String(op) = arg else { return Ok(Value::Boolean(false)) };
+                let op = op.to_str()?.to_string();
+                if let (Some(rev), Some(id)) = (rev, id) {
+                    return Ok(Value::Boolean(shared.borrow_mut().menu.pick(op, rev, id)));
+                }
+                if op == "epoch" { return Ok(Value::Number(shared.borrow().menu.removed as f64)); }
+                if op != "list" { return Ok(Value::Nil); }
+                let snapshot = Json::Array(shared.borrow().menu.pages.iter().map(|(name,(rev,page))| {
+                    serde_json::json!({"owner":name,"rev":rev,"title":page["title"],"rows":page["rows"]})
+                }).collect());
+                return to_lua(lua, &snapshot);
+            }
+            if matches!(arg, Value::Nil) {
+                shared.borrow_mut().menu.withdraw(&owner);
+                return Ok(Value::Boolean(true));
+            }
+            let Ok(page) = sixm_script::nui::message(arg) else { return Ok(Value::Boolean(false)) };
+            Ok(Value::Boolean(shared.borrow_mut().menu.publish(&owner, page)))
+        })?;
         vm.function("", "IsTitleOverlayOpen", |_, ()| Ok(crate::map_visibility::open()))?;
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
