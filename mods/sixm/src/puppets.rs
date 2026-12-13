@@ -595,6 +595,13 @@ struct PlayerSpawnProof {
     next_probe: Option<Instant>,
     ambiguous: bool,
     retried_here: bool,
+    attempt: u8,
+    observations: Option<(bool, Duration, Duration)>,
+    legacy: bool,
+    /// Given up: what it knew may never match anybody again.
+    over: bool,
+    empty_probe: bool,
+    busy_issue: bool,
     waiting_reported: bool,
 }
 
@@ -616,13 +623,96 @@ fn ped_spawn_sites_overlap(a: Vector3, b: Vector3) -> bool {
         && (a.z - b.z).abs() < 8.0 + FIND_RADIUS
 }
 
+/// The count after a round: a free one gives back itself, never earlier ones.
+fn tries_after(before: u8, after: u8, free: bool) -> u8 {
+    if free { after.min(before) } else { after }
+}
+
+/// Whether none of these new people can be one of `model`; unreadable ones can.
+fn unmade(mut new: impl Iterator<Item=Option<u64>>, model: u64) -> bool {
+    !new.any(|v| v.is_none_or(|v| v == 0 || v == model))
+}
+
 fn is_script_spawn(m: &Mod, g: Guid) -> Option<bool> {
     use larp_mod_api::{Args, natives as n};
     m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(g)).map(|r| r.int() == 8)
 }
 
+/// Tries for a still player whose body never shows although nothing waits in
+/// the game any more. Without an end, bodies we don't recognise would pile up.
+const PLAYER_TRIES: u8 = 5;
+/// The same when several bodies could be the player's.
+const UNCLEAR_TRIES: u8 = 2;
+/// The longest a request the game still has keeps its spot for itself. Two at
+/// one spot for one character can't be told apart, and players often look alike.
+const PLAYER_SITE_HOLD: Duration = Duration::from_secs(600);
+/// After this long with nothing waiting, a newcomer is somebody else's.
+const PLAYER_LATEST: Duration = Duration::from_secs(60);
+
 impl PlayerSpawnProof {
-    fn claim(&mut self,m:&Mod,model:u64,at:Vector3)->Option<Guid>{
+    fn spent(&self)->bool { self.attempt >= if self.ambiguous { UNCLEAR_TRIES } else { PLAYER_TRIES } }
+    /// How long this request keeps its spot.
+    fn site_hold(&self)->Duration {
+        if self.legacy || self.ambiguous || self.spent() { PLAYER_SPAWN_PROOF } else { PLAYER_SITE_HOLD }
+    }
+    // Err ends this proof, never the actor. A gap is not an observation.
+    fn poll(&mut self, age:Duration, moved:bool, drained:Option<bool>, busy_ok:impl FnOnce()->bool,
+            claim:impl FnOnce(&mut Self)->Option<Guid>) -> Result<Option<Guid>,()> {
+        if age < PLAYER_SPAWN_PROOF { return Ok(claim(self)); }
+        if self.legacy || drained.is_none() {
+            self.legacy = true;
+            self.observations = None;
+            self.before.clear();
+            if moved || stationary_retry(age,self.retried_here,self.ambiguous) {
+                self.retried_here = !moved;
+                self.attempt = u8::from(!moved);
+                return Err(());
+            }
+            return Ok(None);
+        }
+        if self.over {
+            if !moved { return Ok(None); }
+            self.attempt = 0;
+            self.retried_here = false;
+            return Err(());
+        }
+        let clear = drained == Some(true);
+        let start = match self.observations {
+            Some((same,start,last)) if same == clear && age >= last &&
+                (clear || age-last <= Duration::from_secs(1)) => start,
+            _ => age,
+        };
+        self.observations = Some((clear,start,age));
+        let window = age-start;
+        let spent = !moved && self.spent();
+        if clear && spent && window >= PLAYER_LATEST { self.over = true; return Ok(None); }
+        let due = if clear {
+            let turn = if moved { 0 } else { u64::from(self.attempt.min(2)) };
+            !spent && window >= Duration::from_secs(1) && age >= Duration::from_secs(14+8*turn)
+        } else {
+            // One exception only: never exceed main's two stationary submissions while busy.
+            !self.retried_here && !self.ambiguous && window >= Duration::from_secs(60) && busy_ok()
+        };
+        self.empty_probe = false;
+        let found = claim(self);
+        // Throttled, missing or unreadable evidence isn't a negative probe.
+        if due && found.is_none() && (self.empty_probe || (clear && self.ambiguous)) {
+            self.attempt = if moved { 0 } else { self.attempt.saturating_add(1) };
+            self.retried_here = !moved;
+            return Err(());
+        }
+        Ok(found)
+    }
+    fn busy_ready()->bool {
+        crate::pool::request_room().is_some_and(|r|r>=2) && ped_admission::progressing()
+    }
+    /// Whether nobody of this character appeared since the request, anywhere.
+    fn nobody_new(&self,m:&Mod,model:u64)->bool {
+        crate::pool::ped_snapshot().is_some_and(|all|
+            unmade(ped_identity::new_handles(&self.before,all.into_iter()).map(|g|world::model_of(m,g)),model))
+    }
+    /// `late`: past the first wait, only a script-made ped can be ours.
+    fn claim(&mut self,m:&Mod,model:u64,at:Vector3,late:bool)->Option<Guid>{
         let now=Instant::now();
         if self.ambiguous || self.next_probe.is_some_and(|t|now<t) {return None;}
         self.next_probe=Some(now+Duration::from_millis(160));
@@ -634,7 +724,7 @@ impl PlayerSpawnProof {
             if live.is_some_and(|v|v!=model) {return Ok(None);}
             let site=game::coords(m,g).and_then(|v| ped_spawn_distance(at, v));
             let evidence=vehicle_binding::candidate(g,model,live,site.map(|(d,_)|d),FIND_RADIUS);
-            if site.is_some_and(|(_, grounded)| grounded) && !matches!(evidence, Ok(None)) {
+            if (late || site.is_some_and(|(_, grounded)| grounded)) && !matches!(evidence, Ok(None)) {
                 match is_script_spawn(m, g) {
                     Some(true) => evidence,
                     Some(false) => Ok(None),
@@ -642,7 +732,10 @@ impl PlayerSpawnProof {
                 }
             } else { evidence }
         });
-        match vehicle_binding::resolve(eligible) {
+        let mut complete = true;
+        let choice = vehicle_binding::resolve(eligible.inspect(|x| complete &= x.is_ok()));
+        self.empty_probe = complete && matches!(choice, Choice::Wait);
+        match choice {
             Choice::Unique(g) => Some(g),
             Choice::Wait => None,
             Choice::Ambiguous => {
@@ -662,7 +755,7 @@ fn stationary_retry(age:Duration,retried:bool,ambiguous:bool)->bool {
 pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
     puppets().by_player.values().any(|p| {
         matches!(p.ped,
-            Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=PLAYER_SPAWN_PROOF &&
+            Slot::Asked{model:m,at:there,since,..} if m==model && since.elapsed()<=p.player_spawn.site_hold() &&
             !p.player_spawn.before.contains(&g) && ped_spawn_distance(there, at).is_some_and(|(d,_)| d < FIND_RADIUS))
         || model_swap::has_pending_player_ped(p, g, model, at)
     }) || model_swap::orphan_pending_player_ped(g, model, at)
@@ -670,6 +763,112 @@ pub(crate) fn pending_player_ped(g:Guid,model:u64,at:Vector3)->bool {
 #[cfg(test)]
 mod player_spawn_recovery_tests {
     use super::*;
+    fn empty(p:&mut PlayerSpawnProof)->Option<Guid>{p.empty_probe=true; None}
+    fn tick(n:u64)->Duration{ Duration::from_millis(n*500) }
+    #[test] fn eight_wait_at_original_site_then_only_dropped_retry(){
+        for dropped in [0,4] {
+            let (mut issued,mut bound)=(8,0);
+            for i in 0..8 {
+                let mut p=PlayerSpawnProof::default();
+                let g=Guid{low:i+1,high:0};
+                let (old,target)=(v3([0.;3]),v3([300.,0.,0.]));
+                assert!(ped_spawn_distance(old,old).unwrap().0<FIND_RADIUS);
+                assert!(ped_spawn_distance(target,old).unwrap().0>=FIND_RADIUS);
+                for n in 28..120 {
+                    assert_eq!(p.poll(tick(n),old.distance(target)>2.0*FIND_RADIUS,Some(false),||false,empty),Ok(None));
+                }
+                if i>=dropped {
+                    assert_eq!(p.poll(tick(120),true,Some(true),||false,|_|Some(g)),Ok(Some(g)));
+                } else {
+                    for n in 120..=122 {
+                        assert_eq!(p.poll(tick(n),true,Some(true),||false,empty).is_err(),n==122);
+                    }
+                    issued+=1;
+                    assert_eq!(p.poll(tick(1),false,None,||false,|_|Some(g)),Ok(Some(g)));
+                }
+                bound+=1;
+            }
+            assert_eq!((issued,bound),(8+dropped,8));
+        }
+    }
+    #[test] fn only_observed_clear_counts_and_last_probe_wins(){
+        let mut p=PlayerSpawnProof::default();
+        for n in [28,29,30,36,37,38] {
+            assert_eq!(p.poll(tick(n),false,Some(n!=36 && n!=30),||false,empty),Ok(None));
+        }
+        assert_eq!(p.poll(tick(39),false,Some(true),||false,|_|None),Ok(None));
+        let g=Guid{low:1,high:0};
+        assert_eq!(p.poll(tick(40),false,Some(true),||false,|_|Some(g)),Ok(Some(g)));
+        // A busy pulse between two reads is indistinguishable from uninterrupted clear.
+        let mut unseen=PlayerSpawnProof::default();
+        for n in [28,30] {assert_eq!(unseen.poll(tick(n),false,Some(true),||false,empty).is_err(),n==30);}
+        let mut sparse=PlayerSpawnProof::default();
+        assert!(sparse.poll(tick(28),false,Some(true),||false,empty).is_ok());
+        assert!(sparse.poll(tick(90),false,Some(true),||false,empty).is_err());
+        p.ambiguous=true;
+        assert!(p.poll(tick(41),false,Some(true),||false,|_|None).is_err());
+        for (attempt,end) in [(1,44),(2,60),(PLAYER_TRIES-1,60)] {
+            let mut q=PlayerSpawnProof{attempt,..Default::default()};
+            for n in 28..=end {
+                assert_eq!(q.poll(tick(n),false,Some(true),||false,empty).is_err(),n==end);
+            }
+        }
+    }
+    #[test] fn a_still_player_is_not_asked_for_forever(){
+        let g=Guid{low:1,high:0};
+        for (unclear,most) in [(false,PLAYER_TRIES),(true,UNCLEAR_TRIES)] {
+            let mut p=PlayerSpawnProof::default();
+            let mut tries=0;
+            for _ in 0..20 {
+                p.observations=None;
+                p.ambiguous=unclear;
+                for n in 28..=400 {
+                    if p.poll(tick(n),false,Some(true),||true,|p|if unclear {None} else {empty(p)}).is_err() {tries+=1;break;}
+                }
+            }
+            assert_eq!(tries,most);
+            // Long over: whoever turns up there now is somebody else.
+            assert!(p.over);
+            // Neither a busy queue nor an empty one brings it back.
+            for drained in [true,false,true] {
+                assert_eq!(p.poll(tick(401),false,Some(drained),||true,|_|Some(g)),Ok(None));
+            }
+            // Moving on starts over, without matching by the old one first.
+            assert_eq!(p.poll(tick(402),true,Some(true),||false,|_|Some(g)),Err(()));
+            assert_eq!((p.attempt,p.retried_here),(0,false));
+        }
+    }
+    #[test] fn only_tries_that_made_nobody_are_free(){
+        assert!(unmade([].into_iter(),7));
+        assert!(unmade([Some(8),Some(9)].into_iter(),7));
+        assert!(!unmade([Some(8),Some(7)].into_iter(),7));
+        assert!(!unmade([None].into_iter(),7));
+        assert!(!unmade([Some(0)].into_iter(),7));
+        // Charged and free rounds in turn: the charged ones add up.
+        let mut n=0;
+        for round in 0..2*PLAYER_TRIES { n=tries_after(n,n+1,round%2==1); }
+        assert_eq!(n,PLAYER_TRIES);
+        // Moving on cleared the count: a free round doesn't bring it back.
+        assert_eq!(tries_after(3,0,true),0);
+    }
+    #[test] fn a_spot_is_kept_only_while_the_request_can_still_come_true(){
+        let hold=|legacy,ambiguous,attempt|PlayerSpawnProof{legacy,ambiguous,attempt,..Default::default()}.site_hold();
+        assert_eq!(hold(false,false,0),PLAYER_SITE_HOLD);
+        assert_eq!(hold(true,false,0),PLAYER_SPAWN_PROOF);
+        assert_eq!(hold(false,true,0),PLAYER_SPAWN_PROOF);
+        assert_eq!(hold(false,false,PLAYER_TRIES),PLAYER_SPAWN_PROOF);
+    }
+    #[test] fn busy_exception_bounded_and_unknown_sticky(){
+        let mut p=PlayerSpawnProof::default();
+        for n in 28..=149 {
+            assert_eq!(p.poll(tick(n),false,Some(false),||n!=148,empty).is_err(),n==149);
+        }
+        p.observations=None;
+        for n in 28..=200 {assert!(p.poll(tick(n),false,Some(false),||true,empty).is_ok());}
+        assert!(p.poll(tick(201),false,None,||true,empty).is_ok());
+        assert!(p.poll(tick(202),true,Some(false),||true,empty).is_err());
+        assert!(!p.retried_here);
+    }
     #[test] fn stationary_retry_is_bounded_and_never_resolves_ambiguity_by_respawning(){
         assert!(!stationary_retry(SPAWN_WAIT,false,false));
         assert!(!stationary_retry(SPAWN_WAIT*2,false,false));
@@ -689,7 +888,7 @@ fn pending_ped_at(model:u64,at:Vector3)->bool{
     let all=puppets();
     let near = |p: &Puppet, limit| matches!(p.ped, Slot::Asked{model:m,at:there,since,..}
         if m==model && since.elapsed()<=limit && ped_spawn_sites_overlap(there, at));
-    all.by_player.values().any(|p| near(p, PLAYER_SPAWN_PROOF) || model_swap::has_pending_at(p, model, at))
+    all.by_player.values().any(|p| near(p, p.player_spawn.site_hold()) || model_swap::has_pending_at(p, model, at))
         || all.by_object.values().any(|p| near(p, NPC_PROOF_WINDOW))
         || model_swap::orphan_pending_at(model, at)
 }
@@ -2136,6 +2335,9 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 if pending_ped_at(model,at) || !ped_admission::admit() { return; }
                 let Some(full)=crate::pool::ped_snapshot() else { crate::stats::event(format!("ev=player_spawn phase=baseline_unavailable model={model:016x}")); *slot=Slot::Failed{since:Instant::now()};return };
                 state.before=full.into_iter().collect();
+                state.observations=None;
+                state.legacy=false;
+                state.over=false;
                 state.next_probe=None;
                 state.ambiguous=false;
                 state.waiting_reported=false;
@@ -2204,6 +2406,10 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 world::request_vehicle(m, model, at, heading, if background { "ambient" } else { "priority" }, pending)
             } else {
                 let result=if let Some((state,preset))=proof.as_mut(){
+                    if state.busy_issue {
+                        if crate::pool::ped_drained()!=Some(false) || !PlayerSpawnProof::busy_ready() {return;}
+                        state.busy_issue=false;
+                    }
                     let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retried_here));
                     if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
                     ok
@@ -2219,32 +2425,16 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             // Never move, condition or retire an unidentified late ped from an
             // obsolete request. Failed is a three-second, non-mutating cooldown.
             if !vehicle && ped_request::stale(asked_model, model) {
+                if let Some((state,_))=proof.as_mut(){state.attempt=0;}
                 *slot = Slot::Failed { since: Instant::now() };
                 return;
             }
-            // Keep one bounded stationary recovery; every resubmission takes a
-            // new complete baseline, so earlier, already-present actors are excluded.
+            // Every resubmission still needs a new complete baseline and admission.
             if let Some((state,_))=proof.as_mut() {
                 let age = since.elapsed();
                 if age >= SPAWN_WAIT && !state.waiting_reported {
                     state.waiting_reported = true;
                     crate::stats::event(format!("ev=player_spawn phase=awaiting_confirmation model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
-                }
-                // Keep the original baseline and continue probing after the
-                // first warning; clearing it made late arrivals unbindable.
-                if age >= PLAYER_SPAWN_PROOF {
-                    if !state.before.is_empty() {
-                        state.before.clear();
-                        crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
-                    }
-                    if asked_at.distance(at)>2.0*FIND_RADIUS {
-                        state.retried_here=false;
-                        *slot=Slot::None;
-                    } else if stationary_retry(age,state.retried_here,state.ambiguous) {
-                        state.retried_here=true;
-                        *slot=Slot::None;
-                    }
-                    return;
                 }
             }
             let player = game::player_ped(m);
@@ -2255,7 +2445,41 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     Choice::Wait=>None,
                     Choice::Ambiguous=>{ workload(2);hold_vehicle(key,model);*slot=Slot::HeldVehicle{model};key.diag(m,2);return }
                 }
-            } else if let Some((state,_))=proof.as_mut(){state.claim(m,asked_model,asked_at)} else {closest(m,asked_at)};
+            } else if let Some((state,_))=proof.as_mut(){
+                let age=since.elapsed();
+                let drained=if age>=PLAYER_SPAWN_PROOF {crate::pool::ped_drained()} else {None};
+                if age>=PLAYER_SPAWN_PROOF && drained.is_none() && !state.legacy {
+                    crate::stats::event(format!("ev=player_spawn phase=unresolved model={asked_model:016x} ambiguous={} retry={}",u8::from(state.ambiguous),u8::from(state.retried_here)));
+                }
+                // Past the hold, others may ask at this spot. An observed competing
+                // submission freezes this old proof even if it later leaves.
+                if age>=PLAYER_SPAWN_PROOF && drained.is_some() && !state.legacy && pending_ped_at(asked_model,asked_at) {
+                    state.ambiguous=true;
+                }
+                let tries=state.attempt;
+                match state.poll(age,asked_at.distance(at)>2.0*FIND_RADIUS,drained,
+                    PlayerSpawnProof::busy_ready,
+                    |s|s.claim(m,asked_model,asked_at,age>=PLAYER_SPAWN_PROOF)) {
+                    Ok(g)=>g,
+                    Err(()) if drained==Some(false) && !state.legacy=>{
+                        // One synchronous pass through normal admission. Never
+                        // leave a busy retry queued for an unguarded later frame.
+                        let mut next=Slot::None;
+                        let mut fresh=PlayerSpawnProof{busy_issue:true,retried_here:true,attempt:1,..Default::default()};
+                        drive_slot_with_player(m,&mut next,None,model,at,heading,None,Some((&mut fresh,None)),background);
+                        if matches!(next,Slot::Asked{..}) { **state=fresh; *slot=next; }
+                        else if fresh.busy_issue {state.attempt=0;state.retried_here=false;}
+                        return
+                    }
+                    Err(())=>{
+                        // While the game makes nobody, a try says nothing about us.
+                        // A new one of this character may be ours, unrecognised: that counts.
+                        let free=ped_admission::stalled()==Some(true) && !state.ambiguous && state.nobody_new(m,asked_model);
+                        state.attempt=tries_after(tries,state.attempt,free);
+                        *slot=Slot::None;return
+                    }
+                }
+            } else {closest(m,asked_at)};
             let found = candidate.filter(|g| {
                 Some(*g) != before
                     && Some(*g) != player
@@ -2268,7 +2492,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             match found {
                 Some(guid) => {
                     if !vehicle { ped_admission::matched(); }
-                    if let Some((state,_))=proof.as_mut(){state.before.clear();state.retried_here=false;crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
+                    if let Some((state,_))=proof.as_mut(){**state=PlayerSpawnProof::default();crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
                     m.log(&format!("puppet: found {guid}; placing"));
                     if !vehicle {
                         world::set_coords(m, guid, at);

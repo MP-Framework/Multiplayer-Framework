@@ -637,7 +637,7 @@ pub(crate) fn update_look_for_model(
 
 fn claim_swap_ped(m: &Mod, swap: &mut PendingSwap, old_guid: Option<Guid>) -> Option<Guid> {
     swap.proof
-        .claim(m, swap.target_model, swap.at)
+        .claim(m, swap.target_model, swap.at, false)
         .filter(|&g| {
             Some(g) != old_guid
                 && Some(g) != game::player_ped(m)

@@ -17,6 +17,7 @@ struct Counts {
 }
 #[derive(Default)]
 struct Meter {
+    bound: Option<Instant>,
     watch: Watch,
     last: Option<Instant>,
     since: Option<Instant>,
@@ -48,6 +49,7 @@ impl Meter {
     }
 }
 static M: Mutex<Meter> = Mutex::new(Meter {
+    bound: None,
     watch: Watch::empty(),
     last: None,
     since: None,
@@ -148,8 +150,12 @@ pub(crate) fn stalled() -> Option<bool> {
     let m = M.try_lock().ok()?;
     Some(m.watch.stalled || m.watch.waiting(Instant::now()))
 }
+pub(crate) fn progressing() -> bool {
+    M.try_lock().is_ok_and(|m| !m.watch.stalled && !m.watch.waiting(Instant::now())
+        && m.bound.is_some_and(|t| t.elapsed() < EVERY))
+}
 pub(crate) fn matched() {
-    if let Ok(mut m) = M.try_lock() { m.watch.matched(); }
+    if let Ok(mut m) = M.try_lock() { m.bound = Some(Instant::now()); m.watch.matched(); }
 }
 pub(crate) fn stall_report(allowed: impl FnOnce() -> bool) -> Option<String> {
     let phase = M.try_lock().ok()?.watch.transition(Instant::now())?;
