@@ -60,6 +60,7 @@ static LOGGED: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    #[cfg(test)]
     fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
 }
 
@@ -70,8 +71,8 @@ fn base() -> Option<usize> {
 
 /// Whether the menus' tokens are refused: online, in free roam, and not
 /// while the game is switching mode or loading the save again.
-pub fn keeps_running(joined: bool, story: bool, switching: bool) -> bool {
-    joined && !story && !switching
+pub fn keeps_running(joined: bool, free: bool, switching: bool) -> bool {
+    joined && free && !switching
 }
 
 /// The hook's code. Notes the caller with the token's kind (`cl`) in its
@@ -154,7 +155,7 @@ fn ours(at: usize, refused: [usize; 2], lock: usize, back: usize) -> Option<usiz
     // SAFETY: readable, checked just now: `mov rdx, ring` with its ring.
     let ring = unsafe { std::ptr::read_unaligned((stub + 2) as *const u64) } as usize;
     let page = ring.checked_sub(RING)?;
-    let want = token_stub(page + RING, page + KEEP, refused, lock, back);
+    let want = token_stub(page + RING, page.checked_add(KEEP)?, refused, lock, back);
     if !crate::pool::readable(stub, want.len()) || !crate::pool::readable(page, 4096) {
         return None;
     }
@@ -189,11 +190,9 @@ fn hook(
     // Only a hook that reads this page counts as in.
     match ours(at, refused, lock, back) {
         Some(read) if read == page => Ok((page, true)),
-        _ => {
-            // SAFETY: the page is ours, and no code reads it.
-            unsafe { VirtualFree(page as *mut u8, 0, 0x8000) };
-            Err(put)
-        }
+        // A failed readback cannot prove the stub was never published.
+        // Retain its page for the process even if installation failed.
+        _ => Err(format!("cannot verify the pause hook ({put})")),
     }
 }
 
@@ -219,7 +218,7 @@ pub fn start(m: &Mod) {
                 "pause: the world runs behind the pause menu online: the hook from before the reload is in, and used again"
             });
         }
-        Err(why) => m.log(&format!("pause: the pause menu stops the game: {why}")),
+        Err(why) => m.log(&format!("pause: state not controlled: {why}; restart the game")),
     }
 }
 
@@ -289,7 +288,7 @@ pub fn tick(m: &Mod) {
     }
     let keep = keeps_running(
         crate::net::joined(),
-        crate::story::active(m),
+        crate::story::free(m),
         crate::modeswitch::busy(),
     );
     refuse(page, keep);
@@ -335,7 +334,7 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
                 )
             };
             format!(
-                "pause: {}; hook in {}; refusing the menus' tokens {keep}; tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
+                "pause: {}; hook managed {}; refusal requested by this copy {keep}; tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
                 crate::map_visibility::report(),
                 page != 0,
                 held[0],
@@ -346,7 +345,7 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
         }
         Some("trace") => {
             if page == 0 {
-                return Err("pause: the hook is not in".into());
+                return Err("pause: no managed hook".into());
             }
             let (count, by) = callers(page + RING, base);
             format!(
@@ -366,10 +365,10 @@ mod tests {
 
     #[test]
     fn only_a_game_online_in_free_roam_keeps_running() {
-        assert!(keeps_running(true, false, false));
-        assert!(!keeps_running(false, false, false), "not joined");
-        assert!(!keeps_running(true, true, false), "story mode");
-        assert!(!keeps_running(true, false, true), "switching mode");
+        assert!(keeps_running(true, true, false));
+        assert!(!keeps_running(false, true, false), "not joined");
+        assert!(!keeps_running(true, false, false), "story or unknown");
+        assert!(!keeps_running(true, true, true), "switching mode");
     }
 
     /// Every call goes through here, so all come from one place.
