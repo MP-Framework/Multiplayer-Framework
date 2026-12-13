@@ -423,6 +423,10 @@ struct Hub {
     /// The world as set, and when: the clock has run on since.
     world: World,
     world_at: Instant,
+    /// What the clock had run past its last whole second at `world_at`, in
+    /// sixtieths of a microsecond: without it every change of the world
+    /// would hold the clock up.
+    world_rest: u64,
     next_object: u32,
     event_limit: Option<Limit>,
     character_names: Option<Claims>,
@@ -455,7 +459,45 @@ impl Hub {
         self.objects.remove(&id)
     }
     fn world_now(&self) -> World {
-        self.world.advanced(self.world_at.elapsed())
+        self.world_then(Instant::now()).0
+    }
+
+    /// The world at `now`, and what is left over of its clock's second.
+    fn world_then(&self, now: Instant) -> (World, u64) {
+        let by = now.saturating_duration_since(self.world_at);
+        let pace = self.world.ms_per_minute;
+        let mut w = World { ms_per_minute: 0, ..self.world }.advanced(by);
+        w.ms_per_minute = pace;
+        if pace == 0 {
+            return (w, 0);
+        }
+        let second = u64::from(pace) * 1000;
+        let run = (by.as_micros() as u64).saturating_mul(60).saturating_add(self.world_rest);
+        let t = (u64::from(w.day_seconds()) + run / second) % 86_400;
+        (w.hour, w.minute, w.second) = ((t / 3600) as u8, (t / 60 % 60) as u8, (t % 60) as u8);
+        (w, run % second)
+    }
+
+    /// Tells everyone `world`. Read and told under one lock, so that an older
+    /// world never arrives after a newer one.
+    fn tell_world(&self, world: World) {
+        for p in self.peers.values() {
+            let _ = p.tx.send(ServerMsg::World { world });
+        }
+    }
+
+    /// Changes the world at `now`; `None` if that changed nothing.
+    fn change_world(&mut self, now: Instant, change: impl FnOnce(&mut World)) -> Option<World> {
+        let (before, rest) = self.world_then(now);
+        let mut w = before;
+        change(&mut w);
+        if w == before {
+            return None;
+        }
+        let clock = |w: &World| (w.hour, w.minute, w.second, w.ms_per_minute);
+        self.world_rest = if clock(&w) == clock(&before) { rest } else { 0 };
+        (self.world, self.world_at) = (w, now);
+        Some(w)
     }
 
     /// Who owns `e`, and where it last was (if known).
@@ -840,18 +882,9 @@ impl Server {
         hub(&self.hub).world_now()
     }
 
-    /// Changes the world (from now) and tells everyone.
+    /// [`Handle::set_world`].
     pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
-        let world = {
-            let mut h = hub(&self.hub);
-            let mut w = h.world_now();
-            change(&mut w);
-            h.world = w;
-            h.world_at = Instant::now();
-            w
-        };
-        broadcast(&self.hub, 0, &ServerMsg::World { world });
-        world
+        self.handle().set_world(change)
     }
 
     pub fn objects(&self) -> Vec<NetObject> {
@@ -1126,6 +1159,19 @@ impl Handle {
         }
     }
 
+    /// The world now, its clock run on.
+    pub fn world(&self) -> World {
+        hub(&self.hub).world_now()
+    }
+
+    /// Changes the world (from now) and tells everyone, if it did change.
+    pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
+        let mut h = hub(&self.hub);
+        let Some(world) = h.change_world(Instant::now(), change) else { return h.world_now() };
+        h.tell_world(world);
+        world
+    }
+
     /// A line to player `id` alone, from the server.
     pub fn notice(&self, id: u32, text: &str) {
         send_to(&self.hub, id, ServerMsg::Notice { text: text.to_owned() });
@@ -1264,6 +1310,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         peers: BTreeMap::new(),
         world: options.world,
         world_at: Instant::now(),
+        world_rest: 0,
         next_object: 1,
         grants: BTreeMap::new(),
         objects: BTreeMap::new(),
@@ -1441,8 +1488,8 @@ async fn keep(shared: Shared, log: Log) {
             }).collect();
             if !lines.is_empty() { log(format!("lines: {}", lines.join("; "))); }
             world_sent = Instant::now();
-            let world = hub(&shared).world_now();
-            broadcast(&shared, 0, &ServerMsg::World { world });
+            let h = hub(&shared);
+            h.tell_world(h.world_now());
         }
     }
 }

@@ -26,6 +26,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/msg` | `#id text` | Same as `/w`. |
 | `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
 | `/say` | `text` | **Admin:** broadcast as the server. |
+| `/time` | `21:30`, `freeze`, `run`, or nothing | **Admin:** set, stop or restart the clock for everyone, or show it. |
+| `/weather` | a name and optionally `now`, `cycle`, `none`, or nothing | **Admin:** change the weather for everyone, or show it. `cycle` lets it change by itself. |
 | `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
 | `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
 | `/bans` | `[after number]` | **Admin:** private list of bans. |
