@@ -905,8 +905,33 @@ fn choose(count: i32, preferred: i32, taken: u16, mut free: impl FnMut(i32) -> b
         .find(|&i| (0..count).contains(&i) && taken & (1 << i) == 0 && free(i))
 }
 
-fn free_seat(m: &Mod, car: Guid) -> Option<i32> {
-    retry_seat(m, car, -1)
+// The scan range can be a fallback, not a measured capacity.
+type SeatRefusal = (&'static str, &'static str);
+
+fn scan_seats(
+    count: i32, preferred: i32, taken: u16,
+    mut occupant: impl FnMut(i32) -> Option<Option<Guid>>,
+) -> Result<i32, SeatRefusal> {
+    let mut unknown = false;
+    let mut occupied = false;
+    let found = choose(count, preferred, taken, |i| match occupant(i) {
+        Some(None) => true,
+        Some(Some(_)) => { occupied = true; false }
+        None => { unknown = true; false }
+    });
+    found.ok_or_else(|| {
+        if unknown {
+            ("seat_unknown", "couldn't check the seats, try again")
+        } else if count <= 0 {
+            ("seat_unconfirmed", "no passenger seat found")
+        } else if !occupied {
+            ("seat_reserved", "somebody is already getting into the last free seat")
+        } else if taken & ((1u16 << count) - 1) != 0 {
+            ("seat_mixed", "the seats are taken, or somebody is getting in")
+        } else {
+            ("seat_occupied", "all passenger seats found are taken")
+        }
+    })
 }
 
 fn reserved(view: &View, id: u32) -> u16 {
@@ -915,8 +940,12 @@ fn reserved(view: &View, id: u32) -> u16 {
 }
 
 fn retry_seat(m: &Mod, car: Guid, seat: i32) -> Option<i32> {
+    seat_result(m, car, seat).ok()
+}
+
+fn seat_result(m: &Mod, car: Guid, seat: i32) -> Result<i32, SeatRefusal> {
     let taken = objects::object_id_for_vehicle(car).and_then(|id| net::view().map(|v| reserved(&v,id))).unwrap_or(0);
-    choose(world::passenger_seats(m, car), seat, taken, |i| world::seat_occupant(m, car, i) == Some(None))
+    scan_seats(world::passenger_seats(m, car), seat, taken, |i| world::seat_occupant(m, car, i))
 }
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);
@@ -1063,8 +1092,8 @@ fn release_entry_override(m: &Mod) {
 
 /// Finds a free passenger seat on `car` first and only then makes its driver
 /// liked and the exclusive driver, so a full car is left exactly as it was.
-fn claim_seat(m: &Mod, me: Guid, car: Guid) -> Option<(i32, Option<Guid>)> {
-    let seat = free_seat(m, car)?;
+fn claim_seat(m: &Mod, me: Guid, car: Guid) -> Result<(i32, Option<Guid>), SeatRefusal> {
+    let seat = seat_result(m, car, -1)?;
     let driver = world::ped_in_seat(m, car, -1).filter(|&d| d != me);
     if let Some(drv) = driver {
         world::make_liked(m, drv);
@@ -1072,7 +1101,7 @@ fn claim_seat(m: &Mod, me: Guid, car: Guid) -> Option<(i32, Option<Guid>)> {
             ride_state().entry_overrides.insert(car, drv);
         }
     }
-    Some((seat, driver))
+    Ok((seat, driver))
 }
 
 /// Rescues `me` out of driver seat `-1` into a free passenger seat on `car`.
@@ -1360,13 +1389,13 @@ pub fn get_in(m: &Mod) -> Result<String, String> {
         return Ok("exit requested".into());
     }
     let (car, kind, direct) = beside(m, me, &view)?;
-    let Some((seat, driver)) = claim_seat(m, me, car) else {
+    let (seat, driver) = claim_seat(m, me, car).map_err(|(reason, message)| {
         // A climb-in from an earlier press must not go on to the driver's door.
         if world::ped_in_seat(m, car, -1).is_some_and(|d| d != me) {
             world::end_tasks(m, me);
         }
-        return Err(refused("full", -1., -1., "no free seat"));
-    };
+        refused(reason, -1., -1., message)
+    })?;
     let local_story = is_story_protagonist(world::model_of(m, me).unwrap_or(0));
     let driver_story = driver.map_or(true, |d| {
         is_story_protagonist(world::model_of(m, d).unwrap_or(0))
@@ -2247,7 +2276,7 @@ mod tests {
             }
         });
         assert_eq!(world::passenger_seats(&m, bus), 15);
-        assert_eq!(free_seat(&m, bus), Some(14));
+        assert_eq!(retry_seat(&m, bus, -1), Some(14));
 
         // Warp passenger refuses driver seat -1 outright.
         assert!(!warp_passenger(&m, me, bus, -1, Some(friend)));
@@ -2453,7 +2482,7 @@ mod tests {
         reset(&m);
 
         // First attempt: the friend drives, so our entry gives them exclusive access.
-        assert_eq!(claim_seat(&m, me, car).map(|(_, d)| d), Some(Some(friend)));
+        assert_eq!(claim_seat(&m, me, car).map(|(_, d)| d), Ok(Some(friend)));
         assert_eq!(ride_state().entry_overrides.get(&car), Some(&friend));
         let pending = PendingWarp { car, seat: 0, driver: Some(friend), retries_left: WARP_RETRY_TICKS };
 
@@ -2508,8 +2537,8 @@ mod tests {
         reset(&m);
         // We ride in the first car, then board a second; the first car's driver
         // is still at its wheel.
-        assert!(claim_seat(&m, me, first).is_some());
-        assert!(claim_seat(&m, me, second).is_some());
+        assert!(claim_seat(&m, me, first).is_ok());
+        assert!(claim_seat(&m, me, second).is_ok());
         MOCK.with_borrow_mut(|h| h.calls.clear());
         release_entry_override(&m);
         assert_eq!(ride_state().entry_overrides.get(&first), Some(&friend), "the first car's access was forgotten");
@@ -2715,6 +2744,30 @@ mod tests {
     }
 
     #[test]
+    fn seat_refusal_uses_only_the_original_scan() {
+        let busy = Some(Some(Guid { low: 1, high: 1 }));
+        assert_eq!(scan_seats(0, -1, 1, |_| unreachable!()).unwrap_err().0, "seat_unconfirmed");
+        assert_eq!(scan_seats(2, -1, 3, |_| unreachable!()).unwrap_err().0, "seat_reserved");
+        assert_eq!(scan_seats(2, -1, 1, |_| busy).unwrap_err().0, "seat_mixed");
+        assert_eq!(scan_seats(1, -1, 2, |_| busy).unwrap_err().0, "seat_occupied");
+        let mut reads = Vec::new();
+        let result = scan_seats(3, -1, 2, |i| {
+            reads.push(i);
+            if i == 0 { None } else { busy }
+        });
+        assert_eq!(reads, [0, 2]);
+        assert_eq!(result.unwrap_err().0, "seat_unknown");
+
+        reads.clear();
+        let result = scan_seats(5, 3, 1, |i| {
+            reads.push(i);
+            if i == 3 { None } else { Some(None) }
+        });
+        assert_eq!(reads, [3, 1]);
+        assert_eq!(result, Ok(1));
+    }
+
+    #[test]
     fn full_car_leaves_its_driver_untouched() {
         let _guard = RIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let m = Mod::new(&MOCK_API, "ride-claim-test").unwrap();
@@ -2738,7 +2791,7 @@ mod tests {
                 );
             }
         });
-        assert_eq!(claim_seat(&m, me, car), None);
+        assert_eq!(claim_seat(&m, me, car).unwrap_err().0, "seat_occupied");
         assert_eq!(calls_of(n::SET_VEHICLE_EXCLUSIVE_DRIVER), 0);
         assert_eq!(calls_of(n::SET_PED_RELATIONSHIP_GROUP_HASH), 0);
         assert_eq!(calls_of(n::SET_PED_CONFIG_FLAG), 0);
@@ -2748,7 +2801,7 @@ mod tests {
             h.occupants.remove(&1);
             h.calls.clear();
         });
-        assert_eq!(claim_seat(&m, me, car), Some((1, Some(friend))));
+        assert_eq!(claim_seat(&m, me, car), Ok((1, Some(friend))));
         MOCK.with_borrow(|h| {
             let found = h
                 .calls
