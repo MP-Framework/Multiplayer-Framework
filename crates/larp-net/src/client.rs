@@ -433,6 +433,9 @@ pub fn resolve(addr: &str) -> Result<SocketAddr, Error> {
     all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| Error::Io(format!("{addr}: no address")))
 }
 
+/// Whether the next connection asks for items in the hand (`mod sixm held`).
+pub static OFFER_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Client {
     /// Starts connecting to `addr` as `name` with `identity`; returns at
     /// once (see [`Client::view`] and [`Client::events`]).
@@ -448,10 +451,7 @@ impl Client {
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
-        Self::connect_build_held(addr, name, identity, fingerprint, build, false)
-    }
-
-    pub fn connect_build_held(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, held: bool) -> Result<Client, Error> {
+        let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
         Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held), Ways::usual())
     }
 

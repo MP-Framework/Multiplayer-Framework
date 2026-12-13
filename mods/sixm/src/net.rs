@@ -226,7 +226,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let key = identity.public_hex();
     let name = name(m);
     let pin = net().pin.clone();
-    let client = Client::connect_build_held(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), crate::held::enabled()).map_err(|e| e.to_string())?;
+    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| e.to_string())?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.

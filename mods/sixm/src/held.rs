@@ -9,13 +9,13 @@
 //! own above the copy, empty before, and what is found there with that model
 //! and belongs to us is the one: the rule our cars and people use too.
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
+use larp_net::client::OFFER_HELD;
 use larp_net::proto::{Place, Prop, Slot, ThingAction};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-static OFFER: AtomicBool = AtomicBool::new(false);
-pub fn enabled() -> bool { OFFER.load(Ordering::Relaxed) }
+pub fn enabled() -> bool { OFFER_HELD.load(Ordering::Relaxed) }
 
 const EVERY: Duration = Duration::from_millis(100);
 /// Things made at once, and how far away a holder may be (m).
@@ -84,7 +84,7 @@ pub fn command(m: &Mod, words: &[&str]) -> Result<String, String> {
     match words {
         ["on"] | ["off"] => {
             if crate::net::has_client() { return Err("Disconnect first, then switch it.".into()); }
-            OFFER.store(words[0] == "on", Ordering::Relaxed);
+            OFFER_HELD.store(words[0] == "on", Ordering::Relaxed);
         }
         ["inspect"] => return inspect(m).ok_or("Nothing in the hand, or it couldn't be read.".into()),
         ["try", model, rest @ ..] => {
