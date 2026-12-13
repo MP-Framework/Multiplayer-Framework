@@ -219,7 +219,14 @@ fn take(m: &Mod, story: bool) -> Result<(), String> {
 /// What freemode's note says this game is in: `<process> story|free`.
 fn noted(note: &str, process: u32) -> Option<bool> {
     let (id, mode) = note.trim().split_once(' ')?;
-    (id == process.to_string()).then_some(mode == "story")
+    if id != process.to_string() {
+        return None;
+    }
+    match mode {
+        "story" => Some(true),
+        "free" => Some(false),
+        _ => None,
+    }
 }
 
 /// The mode the free-roam mod is in, if it is loaded in this game.
@@ -249,6 +256,11 @@ fn mode(m: &Mod) -> u8 {
 /// Whether this game is in story mode (no, if it isn't known).
 pub fn active(m: &Mod) -> bool {
     mode(m) == STORY
+}
+
+/// Only affirmative free roam permits overriding the title's pause.
+pub fn free(m: &Mod) -> bool {
+    mode(m) == FREE
 }
 
 /// Whether this game has to switch to be in story mode (`wants`) or free
@@ -432,6 +444,8 @@ mod tests {
         assert_eq!(noted("42 free\n", 42), Some(false));
         assert_eq!(noted("41 story", 42), None);
         assert_eq!(noted("", 42), None);
+        assert_eq!(noted("42 fre", 42), None);
+        assert_eq!(noted("42 free extra", 42), None);
     }
 }
 
