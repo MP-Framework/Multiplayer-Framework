@@ -598,6 +598,29 @@ pub(crate) fn tick_one(m: &Mod, client: &Client, view: &View, id: u32) {
     }
 }
 
+/// Whether the player in charge of a car drives it now. The mark for a parked
+/// car doesn't tell: the server takes it off only when the car changes hands,
+/// so it stays on one that its own sharer gets into and drives away.
+fn driven_by_owner(view: &View, id: u32, owner: u32) -> bool {
+    view.states.get(&owner).is_some_and(|(s, seen)| at_the_wheel(s, seen.elapsed(), id))
+}
+
+fn at_the_wheel(s: &PlayerState, age: Duration, id: u32) -> bool {
+    age <= Duration::from_secs(2) && s.seat_parent == id && s.seat == -1
+        && s.flags & larp_net::flags::DRIVER != 0
+}
+
+#[test]
+fn only_the_owner_at_the_wheel_makes_a_parked_car_a_driven_one() {
+    let driver = PlayerState { seat_parent: 7, seat: -1, flags: larp_net::flags::DRIVER, ..Default::default() };
+    let now = Duration::from_millis(50);
+    assert!(at_the_wheel(&driver, now, 7));
+    assert!(!at_the_wheel(&driver, now, 8), "another car");
+    assert!(!at_the_wheel(&driver, Duration::from_secs(3), 7), "not heard of for a while");
+    assert!(!at_the_wheel(&PlayerState { seat: 0, flags: 0, ..driver }, now, 7), "a passenger");
+    assert!(!at_the_wheel(&PlayerState::default(), now, 0), "on foot beside it");
+}
+
 /// Whether a car's copy here is of one that is elsewhere by now: nobody has
 /// told us of the car for a while, and the states its driver sends everyone
 /// now and then have it past where others' things are shown.
@@ -653,7 +676,8 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
         let locals = objects();
         for (id, net) in ordered_vehicles(&view.objects) {
             if only.is_some_and(|only| only != *id) { continue; }
-            let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none();
+            let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none()
+                && !driven_by_owner(view, *id, net.owner);
             let priority = if manual(net) { 0 } else if !parked { 1 } else { 2 };
             let pos = view.object_states.get(id).map_or(net.pos, |(s, _)| s.pos);
             let distance = here.map(|at| at.distance(Vector3::new(pos[0], pos[1], pos[2])));
@@ -771,10 +795,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
         // delete, or relocate it here. Bound and outstanding requests must
         // continue normally, even with a car at the request position.
         let key = if manual(net) { puppets::VehicleKey::Manual(*id) } else { puppets::VehicleKey::Shared(*id) };
-        let owner_driving = view.states.get(&net.owner).is_some_and(|(s, seen)| {
-            seen.elapsed() <= Duration::from_secs(2) && s.seat_parent == *id
-                && s.seat == -1 && s.flags & larp_net::flags::DRIVER != 0
-        });
+        let owner_driving = driven_by_owner(view, *id, net.owner);
         // A driver who went far in one go (a teleport) left our copy where
         // they set off, empty: a second car for whoever stood there. It goes
         // as their puppet does, and is made again when the car is heard of.
@@ -1033,7 +1054,10 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                     l.asked_take = Some(Instant::now());
                 }
             } else if let Some(s) = state {
-                let slow_window = l.parked && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+                // Marked as parked, but its owner sits at the wheel: a player's
+                // car like any other, not street traffic.
+                let standing = l.parked && !owner_driving;
+                let slow_window = standing && l.steered.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
                 let settled = slow_window && s.speed < 0.3 && l.copied.switches_match(veh, &s) && parked_copy_settled(
                     s.speed, game::coords(m, veh).map(|c| c.distance(at)),
                     world::velocity_read(m, veh).map(|v| v.x.hypot(v.y).hypot(v.z)));
@@ -1046,7 +1070,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                             if current.len() == history.len() { l.granted_at = None; }
                             &current
                         } else { history };
-                        puppets::steer_copy(m, veh, *id, h, rtt, l.parked, &mut l.copied)
+                        puppets::steer_copy(m, veh, *id, h, rtt, standing, &mut l.copied)
                     }) {
                         l.doing = doing;
                         l.steered = Some(Instant::now());
