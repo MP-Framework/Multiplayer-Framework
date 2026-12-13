@@ -128,11 +128,19 @@ pub fn set(server: &Handle, to: u32, instant: bool) -> (World, bool) {
     (w, queued)
 }
 
-/// Starts the cycle (again).
-pub fn cycle(server: &Handle) -> World {
+/// Starts the cycle (again). `true`: its first weather waits for the running
+/// change to end.
+pub fn cycle(server: &Handle) -> (World, bool) {
     let _one = deciding();
+    begin_cycle(server, false)
+}
+
+/// With [`DECIDING`] held.
+fn begin_cycle(server: &Handle, instant: bool) -> (World, bool) {
     let to = crate::joaat(start());
-    server.set_world(|w| { request(w, to, false); })
+    let mut queued = false;
+    let w = server.set_world(|w| queued = request(w, to, instant));
+    (w, queued)
 }
 
 /// Called often: sets a weather that waited, and the cycle's next when it is
@@ -182,10 +190,8 @@ pub fn choose(server: &Handle, name: &str, instant: bool) -> Result<bool, String
     let name = name.trim().to_ascii_lowercase();
     let to = match name.as_str() {
         "cycle" => {
-            if !cycling() {
-                cycle(server);
-            }
-            return Ok(false);
+            let _one = deciding();
+            return Ok(!cycling() && begin_cycle(server, instant).1);
         }
         "none" => return Ok(set(server, 0, instant).1),
         n => names().find(|w| *w == n).ok_or_else(|| format!("no weather `{n}`: {} none cycle", names().collect::<Vec<_>>().join(" ")))?,

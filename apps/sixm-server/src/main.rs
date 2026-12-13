@@ -494,7 +494,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
         }
         "weather" if rest.is_empty() => weather::report(),
         "weather" if rest == "cycle" => {
-            let w = weather::cycle(&server.handle());
+            let (w, _) = weather::cycle(&server.handle());
             format!("{}; {}", show(&w), weather::report())
         }
         "weather" => match weather_hash(rest.strip_prefix("instant ").unwrap_or(rest)) {

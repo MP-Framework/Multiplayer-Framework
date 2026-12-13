@@ -466,6 +466,14 @@ impl Hub {
         (w, run % second)
     }
 
+    /// Tells everyone `world`. Read and told under one lock, so that an older
+    /// world never arrives after a newer one.
+    fn tell_world(&self, world: World) {
+        for p in self.peers.values() {
+            let _ = p.tx.send(ServerMsg::World { world });
+        }
+    }
+
     /// Changes the world at `now`; `None` if that changed nothing.
     fn change_world(&mut self, now: Instant, change: impl FnOnce(&mut World)) -> Option<World> {
         let (before, rest) = self.world_then(now);
@@ -1052,10 +1060,7 @@ impl Handle {
     pub fn set_world(&self, change: impl FnOnce(&mut World)) -> World {
         let mut h = hub(&self.hub);
         let Some(world) = h.change_world(Instant::now(), change) else { return h.world_now() };
-        // Told under the same lock, so two changes arrive in their order.
-        for p in h.peers.values() {
-            let _ = p.tx.send(ServerMsg::World { world });
-        }
+        h.tell_world(world);
         world
     }
 
@@ -1366,8 +1371,8 @@ async fn keep(shared: Shared, log: Log) {
             }).collect();
             if !lines.is_empty() { log(format!("lines: {}", lines.join("; "))); }
             world_sent = Instant::now();
-            let world = hub(&shared).world_now();
-            broadcast(&shared, 0, &ServerMsg::World { world });
+            let h = hub(&shared);
+            h.tell_world(h.world_now());
         }
     }
 }

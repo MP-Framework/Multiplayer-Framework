@@ -69,10 +69,10 @@ register_command("weather", function(src, args)
 	if src == 0 then
 		return
 	end
-	if why == "queued" then
-		notice(src, "Next weather: " .. name .. ", as soon as the current change is done.")
-	elseif name == "cycle" then
+	if name == "cycle" then
 		notice(src, "The weather changes by itself again.")
+	elseif why == "queued" then
+		notice(src, "Next weather: " .. name .. ", as soon as the current change is done.")
 	elseif name == "none" then
 		notice(src, "Every player has their own weather now.")
 	else
