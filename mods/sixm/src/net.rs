@@ -197,6 +197,30 @@ pub fn away(m: &Mod) {
 
 /// The server last joined, `addr [pin]`: joined again when the game starts.
 const LAST_FILE: &str = "last-server.txt";
+/// The mode it was joined in, `story` or `free`, beside it: a server is
+/// joined again at start only by a game in that mode. Its own file, so
+/// that older builds still read `last-server.txt` as before.
+const LAST_MODE_FILE: &str = "last-server-mode.txt";
+
+/// Whether a game starting in story mode (`story`) joins the last server,
+/// joined in story mode or online (`joined_story`; `None`: by a build that
+/// did not note it). Story mode starts on your own; online joins a server
+/// joined online, never one joined in story mode.
+fn joins_last_at_start(story: bool, joined_story: Option<bool>) -> bool {
+    !story && joined_story != Some(true)
+}
+
+#[test]
+fn only_a_server_joined_online_is_joined_again_by_an_online_game() {
+    assert!(joins_last_at_start(false, Some(false)));
+    assert!(
+        !joins_last_at_start(false, Some(true)),
+        "a story server, from online"
+    );
+    assert!(!joins_last_at_start(true, Some(true)) && !joins_last_at_start(true, Some(false)));
+    // Noted by an older build: as before, online joins it.
+    assert!(joins_last_at_start(false, None) && !joins_last_at_start(true, None));
+}
 /// Present: no join at start (`mod sixm autojoin off`).
 const NO_AUTOJOIN_FILE: &str = "no-autojoin.txt";
 /// The server to join once our player is in the world.
@@ -254,6 +278,12 @@ pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
         failed.map_or(String::new(), |e| format!("; {e}")))
 }
 
+/// The last server, waiting to be joined once the world is up.
+#[cfg(test)]
+pub(crate) fn take_autojoin() -> Option<String> {
+    AUTOJOIN.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// Once the world is up (our ped there, the screen faded in): into the
 /// last server, unless already in one.
 fn autojoin_tick(m: &Mod) {
@@ -283,9 +313,22 @@ pub fn rejoin(m: &Mod) {
     let _ = std::fs::remove_file(&path);
     if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
         let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
-        // Story mode starts on your own: a story server is joined from the list.
-        if crate::story::active(m) && last.is_some() && autojoin_on(m) {
-            m.log("net: story mode: the last server is not joined at start");
+        // Story mode starts on your own, and online joins only a server it
+        // joined online: a story server is joined from the list.
+        let joined_story = std::fs::read_to_string(m.data_dir().join(LAST_MODE_FILE))
+            .ok()
+            .and_then(|w| match w.trim() {
+                "story" => Some(true),
+                "free" => Some(false),
+                _ => None,
+            });
+        let story = crate::story::active(m);
+        if !joins_last_at_start(story, joined_story) && last.is_some() && autojoin_on(m) {
+            m.log(if story {
+                "net: story mode: the last server is not joined at start"
+            } else {
+                "net: the last server was joined in story mode: not joined online at start"
+            });
             return;
         }
         if let Some(last) = last.filter(|_| !m.data_dir().join(NO_AUTOJOIN_FILE).exists()) {
@@ -650,6 +693,12 @@ pub fn tick(m: &Mod) {
             if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
                 let _ = std::fs::create_dir_all(m.data_dir());
                 let _ = std::fs::write(m.data_dir().join(LAST_FILE), note);
+                let mode = if crate::story::active(m) {
+                    "story"
+                } else {
+                    "free"
+                };
+                let _ = std::fs::write(m.data_dir().join(LAST_MODE_FILE), mode);
             }
             if matches!(e, Event::Connected { .. }) {
                 puppets::ped_admission::reset();

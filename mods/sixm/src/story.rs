@@ -105,9 +105,11 @@ pub fn prefer(m: &Mod, story: bool) -> Result<(), String> {
 }
 
 /// The mode to take up at load, and whether its world was up: this game's
-/// own (sixm loaded again in it), else the one chosen to start in, else
-/// online. Nothing where an old free-roam mod may keep it (`legacy`) and
-/// nothing was ever noted.
+/// own (sixm loaded again in it), else the one chosen to start in. With
+/// none chosen yet (build 187 and before kept only the mode a game was
+/// last in), that last game's mode, once, without its world; else online.
+/// Nothing where an old free-roam mod may keep it (`legacy`) and nothing
+/// was ever noted.
 fn at_start(
     own: Option<&str>,
     chosen: Option<&str>,
@@ -124,8 +126,11 @@ fn at_start(
     match chosen.map(str::trim) {
         Some("story") => Some((STORY, false)),
         Some("free") => Some((FREE, false)),
-        _ if legacy && own.is_none() => None,
-        _ => Some((FREE, false)),
+        _ => match own.and_then(|n| own_noted(n, process)) {
+            Some((mode, _)) => Some((mode, false)),
+            None if legacy && own.is_none() => None,
+            None => Some((FREE, false)),
+        },
     }
 }
 
@@ -153,6 +158,14 @@ pub fn start(m: &Mod) {
     ) else {
         return;
     };
+    // Nothing chosen yet: what was taken up is kept as the choice, so the
+    // mode from before is taken over once, and a later switch made to join
+    // a server is not.
+    if chosen.is_none()
+        && let Err(e) = prefer(m, mode == STORY)
+    {
+        m.log(&format!("mode: {e}"));
+    }
     if note(m).is_some() {
         return;
     }
@@ -380,8 +393,14 @@ mod tests {
             at_start(Some("story 3"), Some("free"), 7, false),
             Some((FREE, false))
         );
+        // Nothing chosen yet (build 187 and before): the last game's mode,
+        // once, but never that game's world.
         assert_eq!(
             at_start(Some("story 3"), None, 7, false),
+            Some((STORY, false))
+        );
+        assert_eq!(
+            at_start(Some("free 3 up"), None, 7, false),
             Some((FREE, false))
         );
         // sixm loaded again in the same game: that game's mode, world and all.
