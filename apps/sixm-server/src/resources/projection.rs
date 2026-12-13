@@ -56,7 +56,7 @@ impl Projection {
                     revision: r.rev,
                     pos: r.pos,
                     radius: r.radius,
-                    inside: false,
+                    inside: w.inside(handle,p,r.rev),
                 })
                 .collect();
             if page.len() > 64 {

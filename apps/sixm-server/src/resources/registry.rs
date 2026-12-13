@@ -24,6 +24,7 @@ struct Book {
     generation: u64,
     loads: BTreeMap<u64, Budget>,
     records: BTreeMap<String, Record>,
+    members: super::places::Members,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Scope {
@@ -55,6 +56,7 @@ impl Default for World {
             generation: 0,
             loads: BTreeMap::new(),
             records: BTreeMap::new(),
+            members: Default::default(),
         })))
     }
 }
@@ -75,6 +77,15 @@ impl World {
             generation: id,
         }))
     }
+    pub fn inside(&self, h: &str, p: larp_net::server::MapViewer, rev: u64) -> bool {
+        self.0
+            .borrow()
+            .members
+            .contains_key(&super::places::Key::new(h, p, rev))
+    }
+    pub fn swap(&self, next: super::places::Members) -> super::places::Members {
+        std::mem::replace(&mut self.0.borrow_mut().members, next)
+    }
     pub fn snapshot(&self) -> BTreeMap<String, Record> {
         self.0.borrow().records.clone()
     }
@@ -86,6 +97,7 @@ impl Lease {
     pub fn seal(&self) {
         let mut b = self.0.world.0.borrow_mut();
         b.loads.remove(&self.0.generation);
+        b.members.retain(|_, g| *g != self.0.generation);
         b.records.retain(|_, r| r.generation != self.0.generation);
     }
     pub fn report(&self) -> String {
