@@ -27,7 +27,82 @@ use larp_net::{Client, Event, Identity, PlayerState, flags};
 
 use crate::{combat, console, npcs, objects, puppets, resources, world};
 
+// A toast cannot be withdrawn. Report elapsed milestones, never current
+// state or a promised retry. The retry sentinel is not a clock for UI.
+#[derive(Clone, Copy)]
+enum JoinProgress {
+    Quiet,
+    Admission(Instant, bool, usize),
+    Backoff(Instant, usize),
+}
+
+impl JoinProgress {
+    fn observe(&mut self, event: &Event) {
+        if matches!(event, Event::Connected { .. } | Event::Refused(_)) {
+            *self = Self::Quiet;
+        }
+    }
+
+    fn cancel(&mut self) {
+        *self = Self::Quiet;
+    }
+
+    fn milestone(&mut self, now: Instant) -> Option<String> {
+        let (since, next, label, seconds): (_, _, _, &[u64]) = match self {
+            Self::Quiet => return None,
+            Self::Admission(at, retry, i) => {
+                let label = if *retry { "Tried to reconnect" } else { "Tried to join" };
+                (*at, i, label, &[5, 17, 29, 59])
+            }
+            Self::Backoff(at, i) => (*at, i, "Waited to reconnect", &[11, 23]),
+        };
+        // Skip missed milestones after a long frame instead of queuing them.
+        let elapsed = now.saturating_duration_since(since).as_secs();
+        let reached = seconds.partition_point(|&s| s <= elapsed);
+        if reached <= *next {
+            return None;
+        }
+        *next = reached;
+        Some(format!("SixM: {label} for {} seconds so far", seconds[reached - 1]))
+    }
+}
+
+#[test]
+fn join_feedback_uses_elapsed_events_only() {
+    use JoinProgress::*;
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    let mut progress = Admission(start, false, 0);
+    assert_eq!(progress.milestone(at(4)), None);
+    let toast = progress.milestone(at(5)).unwrap();
+    assert_eq!(progress.milestone(at(6)), None);
+    // A direct switch while the first toast is visible starts a new clock.
+    progress = Admission(at(7), false, 0);
+    assert_eq!(progress.milestone(at(9)), None);
+    assert_eq!(toast, "SixM: Tried to join for 5 seconds so far");
+    assert_eq!(progress.milestone(at(42)).unwrap(), "SixM: Tried to join for 29 seconds so far");
+    assert_eq!(progress.milestone(at(43)), None);
+    progress = Backoff(at(44), 0);
+    assert_eq!(progress.milestone(at(54)), None);
+    assert_eq!(progress.milestone(at(55)).unwrap(), "SixM: Waited to reconnect for 11 seconds so far");
+    assert_eq!(progress.milestone(at(67)).unwrap(), "SixM: Waited to reconnect for 23 seconds so far");
+    progress = Admission(at(74), true, 0);
+    let retry = progress.milestone(at(79)).unwrap();
+    // Admission, refusal and cancel all end feedback, even before expiry.
+    for event in [Event::Connected { id: 1, players: 0 }, Event::Refused(String::new())] {
+        let mut attempt = progress;
+        attempt.observe(&event);
+        assert_eq!(attempt.milestone(at(80)), None);
+        assert_eq!(attempt.milestone(at(200)), None);
+    }
+    progress.cancel();
+    assert_eq!(progress.milestone(at(80)), None);
+    assert_eq!(retry, "SixM: Tried to reconnect for 5 seconds so far");
+    assert_eq!(progress.milestone(at(200)), None);
+}
+
 struct Net {
+    progress: JoinProgress,
     client: Option<Client>,
     story_notice: Option<Instant>,
     send_gate: crate::takeoff::SenderThrottle,
@@ -47,6 +122,7 @@ struct Net {
 
 static NET: Mutex<Net> = Mutex::new(Net {
     client: None,
+    progress: JoinProgress::Quiet,
     story_notice: None,
     send_gate: crate::takeoff::SenderThrottle::new(SEND_EVERY),
     seq: 0,
@@ -161,6 +237,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         // Publish the destination with its receiver, including on retries.
         n.server = Some(addr.to_owned());
         resources::new_connection();
+        n.progress = JoinProgress::Admission(Instant::now(), n.retry.is_some(), 0);
         n.client = Some(client);
         n.story_notice = None;
     }
@@ -179,6 +256,7 @@ const REJOIN_WITHIN: Duration = Duration::from_secs(120);
 pub fn away(m: &Mod) {
     let (client, server, pin) = {
         let mut n = net();
+        n.progress.cancel();
         (n.client.take(), n.server.take(), n.pin.take())
     };
     if let Some(addr) = &server {
@@ -340,6 +418,7 @@ pub fn disconnect() -> bool {
         let mut n = net();
         n.server = None;
         n.retry = None;
+        n.progress.cancel();
         n.pin = None;
         n.send_gate.reset();
         n.client.take()
@@ -616,6 +695,7 @@ pub fn tick(m: &Mod) {
     autojoin_tick(m);
     let mut n = net();
     let mut dropped = None;
+    let mut progress = n.progress;
     let mut story_notice = n.story_notice;
     if let Some(client) = n.client.as_ref() {
         let events = client.events();
@@ -628,6 +708,7 @@ pub fn tick(m: &Mod) {
             send_flight(m, client, why, crate::recorder::current(), "auto");
         }
         for e in events {
+            progress.observe(&e);
             if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
                 let _ = std::fs::create_dir_all(m.data_dir());
                 let _ = std::fs::write(m.data_dir().join(LAST_FILE), note);
@@ -747,6 +828,7 @@ pub fn tick(m: &Mod) {
             }
         }
     }
+    n.progress = progress;
     n.story_notice = story_notice;
     if let Some(why) = dropped {
         // Refused or kicked, or the same player came in from elsewhere: no
@@ -758,11 +840,14 @@ pub fn tick(m: &Mod) {
             None => RETRY_FIRST,
         };
         if hopeless || n.server.is_none() {
+            n.progress.cancel();
             n.server = None;
             crate::ui::notify(&m, &format!("sixm: disconnected: {why}"), 5000);
         } else {
-            crate::ui::notify(&m, &format!("sixm: disconnected ({why}); trying again in {} s", wait.as_secs()), 5000);
-            n.retry = Some((Instant::now() + wait, wait));
+            crate::ui::notify(&m, &format!("SixM: connection lost ({why}). It reconnects by itself."), 5000);
+            let now = Instant::now();
+            n.progress = JoinProgress::Backoff(now, 0);
+            n.retry = Some((now + wait, wait));
         }
         drop(n);
         clear_replicas(m);
@@ -786,11 +871,20 @@ pub fn tick(m: &Mod) {
             Err(e) => {
                 m.log(&format!("net: again failed: {e}"));
                 let wait = (wait * 2).min(RETRY_MOST);
-                n.retry = Some((Instant::now() + wait, wait));
+                let now = Instant::now();
+                n.progress = JoinProgress::Backoff(now, 0);
+                n.retry = Some((now + wait, wait));
             }
         }
     }
     let connected = n.client.as_ref().is_some_and(Client::joined);
+    if connected {
+        n.progress.cancel();
+    } else if !matches!(n.progress, JoinProgress::Quiet)
+        && let Some(note) = n.progress.milestone(Instant::now())
+    {
+        crate::ui::notify(&m, &note, 5000);
+    }
     if connected && n.retry.is_some_and(|(at, _)| at > Instant::now() + RETRY_MOST) {
         // In again (or in for a while): the next drop starts from the first wait.
         n.retry = None;
