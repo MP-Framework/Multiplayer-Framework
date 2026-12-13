@@ -810,7 +810,8 @@ fn rescue_ped(m: &Mod, h: &Held, r: &mut Rescue) -> bool {
         return world::model_of(m, ped) == Some(r.ped.model) && freeze(m, ped, false);
     }
     if let Some(car) = world::vehicle_of(m, ped) {
-        return can_release(true, altitude(m, car)) && freeze(m, ped, false);
+        let Some(here) = game::coords(m, car) else { return false };
+        return can_release(true, altitude(m, car).filter(|h| real_height(here.z, *h))) && freeze(m, ped, false);
     }
     if game::in_any_vehicle(m, ped) != Some(false) { return false; }
 
@@ -822,11 +823,11 @@ fn rescue_ped(m: &Mod, h: &Held, r: &mut Rescue) -> bool {
     }
     let Some(mut target) = r.exit.target(h.from, h.clearance, h.refuge) else { return false };
     if let Some(z) = r.corrected { target.z = z; }
-    let waited = h.since.elapsed() >= GROUND_LOADS;
-    if release(m, r.ped, target, waited) { return true; }
+    // Each turn is another place, too short for a doubtful reading to count.
+    if release(m, r.ped, target, false) { return true; }
     if let Some(here) = game::coords(m, ped).filter(|p| close(Some(*p), target)) {
         // A lone false reading must not send them below the street.
-        r.observe(target, altitude(m, ped).filter(|h| waited || real_height(here.z, *h)));
+        r.observe(target, altitude(m, ped).filter(|h| real_height(here.z, *h)));
     }
     false
 }
