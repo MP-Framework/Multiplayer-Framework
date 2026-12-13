@@ -303,7 +303,7 @@ mod platform {
                     mounted_at: Instant::now(),
                     ready: false,
                     keep_input: false,
-                    wants_visible: true,
+                    wants_visible: !Browser::staging(resource),
                     queued: VecDeque::new(),
                 },
             );
@@ -601,6 +601,42 @@ mod platform {
     pub fn last_error() -> Option<String> {
         with_state(|s| s.last_error.clone())
     }
+    // Called only after startup scripts have queued their initial rectangle.
+    // The helper consumes the visibility request after the bounds request.
+    pub fn finish_layout(resource: &str) {
+        if !Browser::staging(resource) {
+            return;
+        }
+        with_state(|s| {
+            let Some(pane) = s.panes.get_mut(resource) else { return };
+            if let Some(engine) = &s.engine
+                && engine.browser.visibility(resource, true).is_ok()
+            {
+                pane.wants_visible = true;
+            } else {
+                s.last_error = Some("Could not reveal resource page.".into());
+                s.drop_pane(resource);
+            }
+        });
+    }
+
+    pub fn screen(resource: &str, rect: [i32; 4]) -> Result<(), String> {
+        if !Browser::staging(resource) {
+            return Err("Page screens disabled or reserved stock page.".into());
+        }
+        with_state(|s| {
+            let pane = s.panes.get(resource).ok_or("No page for this resource.")?;
+            let result = s.engine.as_ref().ok_or("Browser host closed.")?
+                .browser.screen(resource, pane.generation, rect);
+            // Rejecting bad dimensions after startup preserves the old rectangle.
+            // Never fall back to fullscreen on failed startup or transport loss.
+            if result.is_err() && (!pane.wants_visible || Browser::valid_screen(rect)) {
+                s.drop_pane(resource);
+            }
+            result
+        })
+    }
+
     pub fn visibility(resource: &str, visible: bool) -> Result<(), String> {
         with_state(|s| {
             let pane = s.panes.get_mut(resource).ok_or("No page to show.")?;
@@ -721,6 +757,10 @@ mod platform {
     pub fn set_suspended(_: bool) {}
     pub fn last_error() -> Option<String> {
         None
+    }
+    pub fn finish_layout(_: &str) {}
+    pub fn screen(_: &str, _: [i32; 4]) -> Result<(), String> {
+        Err(UNSUPPORTED.into())
     }
     pub fn visibility(_: &str, _: bool) -> Result<(), String> {
         Err(UNSUPPORTED.into())

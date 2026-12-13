@@ -197,7 +197,8 @@ struct Page {
     shown: bool,
     top_console: bool,
     position: crate::scale::ParentPosition,
-    sz: Option<(i32, i32)>,
+    screen: Option<[i32; 4]>,
+    sz: Option<[i32; 4]>,
 }
 fn harden(
     view: &WebView,
@@ -390,12 +391,33 @@ fn make_page(
         shown: false,
         top_console: name == CONSOLE_PANE,
         position: Default::default(),
+        screen: None,
         sz: None,
     })
 }
-fn resize_if_needed(
-    cached: &mut Option<(i32, i32)>,
-    dims: (i32, i32),
+fn select_screen(screen: &mut Option<[i32; 4]>, cached: &mut Option<[i32; 4]>, rect: [i32; 4]) {
+    // Ordinary layouts never verified either native or browser bounds.
+    if screen.replace(rect).is_none() {
+        *cached = None;
+    }
+}
+
+fn screen_request(v: &Value, name: &str, generation: u64) -> Option<[i32; 4]> {
+    if menu_page(name) || v["gen"].as_u64()? != generation {
+        return None;
+    }
+    let rect = serde_json::from_value::<[i32; 4]>(v["rect"].clone()).ok()?;
+    wire::screen_ok(rect).then_some(rect)
+}
+
+// Keep requested coordinates through resizes. The parent clips oversized children.
+fn layout([x, y, w, h]: [i32; 4], width: i32, height: i32) -> [i32; 4] {
+    [x.min((width - w).max(0)), y.min((height - h).max(0)), w, h]
+}
+
+fn resize_if_needed<T: Copy + Eq>(
+    cached: &mut Option<T>,
+    dims: T,
     place: impl FnOnce() -> bool,
 ) {
     if *cached != Some(dims) {
@@ -408,29 +430,62 @@ fn resize_if_needed(
     }
 }
 
-fn resize(p: &mut Page, game: HWND, visible: bool) {
+fn verified(request: [i32; 4], native: [i32; 4], browser: [i32; 4]) -> bool {
+    native == request && browser == [0, 0, request[2], request[3]]
+}
+
+fn check_bounds(game: HWND, child: HWND, view: &WebView, request: [i32; 4]) -> bool {
+    use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+    let Some((w, h)) = crate::scale::surface_size(child) else { return false };
+    let mut origin = POINT::default();
+    let mut actual = POINT::default();
+    let mut bounds = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        if ClientToScreen(game, &mut origin) == 0 || ClientToScreen(child, &mut actual) == 0
+            || view.controller().Bounds(&mut bounds).is_err()
+        {
+            return false;
+        }
+    }
+    verified(request, [actual.x - origin.x, actual.y - origin.y, w, h],
+        [bounds.left, bounds.top, bounds.right, bounds.bottom])
+}
+
+fn resize(p: &mut Page, game: HWND, visible: bool) -> bool {
     let Some((width, height)) = crate::scale::surface_size(game) else {
-        return;
+        return p.screen.is_none();
     };
-    let dims = (width.max(1), pane_height(height, p.top_console));
+    let [x, y, w, h] = p.screen.map(|rect| layout(rect, width, height))
+        .unwrap_or([0, 0, width.max(1), pane_height(height, p.top_console)]);
+    let dims = [x, y, w, h];
+    if p.screen.is_some() && p.sz != Some(dims) && p.shown {
+        unsafe { ShowWindow(p.container.0.0, SW_HIDE); }
+        p.shown = false;
+    }
     resize_if_needed(&mut p.sz, dims, || {
         let placed = unsafe {
             SetWindowPos(
                 p.container.0.0,
                 null_mut(),
-                0,
-                0,
-                dims.0,
-                dims.1,
+                x,
+                y,
+                w,
+                h,
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         };
         placed != 0 && p.view.set_bounds(Rect {
             position: PhysicalPosition::new(0, 0).into(),
-            size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
-        }).is_ok()
+            size: PhysicalSize::new(w as u32, h as u32).into(),
+        }).is_ok() && (p.screen.is_none() || check_bounds(game, p.container.0.0, &p.view, dims))
     });
-    p.position.update(game, &p.view.controller());
+    // A partial placement cannot promote a hidden page to visible.
+    if p.screen.is_some() && p.sz != Some(dims) {
+        return false;
+    }
+    // WebView handles pointer translation in its actual child client area.
+    let parent = if p.screen.is_some() { p.container.0.0 } else { game };
+    p.position.update(parent, &p.view.controller());
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
         scale.update((width, height));
@@ -441,12 +496,15 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
         if !visible {
             unsafe { ShowWindow(p.container.0.0, SW_HIDE); }
         }
-        let _ = p.view.set_visible(visible);
+        if p.view.set_visible(visible).is_err() && p.screen.is_some() {
+            return false;
+        }
         if visible {
             unsafe { ShowWindow(p.container.0.0, SW_SHOWNA); }
         }
         p.shown = visible;
     }
+    true
 }
 fn apply_focus(p: &Page, game: HWND, active: bool) {
     unsafe {
@@ -602,6 +660,14 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                "screen" => {
+                    if let Some(p) = pages.get_mut(n)
+                        && let Some(rect) = screen_request(&v, n, p.generation)
+                    {
+                        select_screen(&mut p.screen, &mut p.sz, rect);
+                        update = true;
+                    }
+                }
                 "focus" => {
                     if let Some(p) = pages.get_mut(n) {
                         p.keyboard = v["key"] == true;
@@ -633,11 +699,24 @@ pub fn run() -> Result<(), String> {
         // part of the game window and follows its z-order during Alt-Tab.
         let active = present && unsafe { GetForegroundWindow() == parent };
         if last.elapsed() >= Duration::from_millis(50) || update || previously_active != active {
-            for (n, p) in &mut pages {
-                resize(p, parent, (present || (restored && p.top_console)) && p.visible);
+            let mut lost_error = false;
+            pages.retain(|n, p| {
+                let show = (present || (restored && p.top_console)) && p.visible;
+                if !resize(p, parent, show) {
+                    if *n == focus {
+                        focus.clear();
+                    }
+                    lost_error |= ev.try_send(json!({"op":"error","name":n,
+                        "gen":p.generation,"message":"Page rectangle placement failed."})).is_err();
+                    return false;
+                }
                 if update || active != previously_active {
                     apply_focus(p, parent, !p.top_console && active && p.visible && *n == focus);
                 }
+                true
+            });
+            if lost_error {
+                return Err("Page placement failure could not be reported.".into());
             }
             let browser_focused = active && pages.get(&focus).is_some_and(|p| p.visible);
             if had_browser_focus && !browser_focused && unsafe { GetForegroundWindow() == parent } {
@@ -657,6 +736,53 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod game_window_tests {
     use super::*;
+    #[test]
+    fn stale_unknown_and_system_screen_requests_are_ignored() {
+        let req = json!({"gen":5,"rect":[10,20,640,480]});
+        assert!(screen_request(&req, "radio", 5).is_some());
+        assert!(screen_request(&req, "radio", 6).is_none());
+        assert!(screen_request(&req, DIRECTORY_PANE, 5).is_none());
+        assert!(screen_request(&req, CONSOLE_PANE, 5).is_none());
+        assert!(screen_request(&json!({"gen":5}), "radio", 5).is_none());
+    }
+
+    #[test]
+    fn screen_moves_without_resizing_and_recovers_from_clipping() {
+        let desired = [100, 200, 600, 480];
+        assert_eq!(layout(desired, 320, 240), [0, 0, 600, 480]);
+        assert_eq!(layout(desired, 640, 500), [40, 20, 600, 480]);
+        assert_eq!(layout(desired, 1920, 1080), desired);
+        let mut cached = Some(desired);
+        let moved = [20, 30, 600, 480];
+        resize_if_needed(&mut cached, moved, || true);
+        assert_eq!(cached, Some(moved));
+    }
+
+    #[test]
+    fn same_size_first_screen_still_requires_readback() {
+        let rect = [0, 0, 640, 360];
+        let mut cached = Some(rect);
+        let mut screen = None;
+        select_screen(&mut screen, &mut cached, rect);
+        assert_eq!(screen, Some(rect));
+        resize_if_needed(&mut cached, rect, || false);
+        assert_eq!(cached, None, "failed readback must block presentation");
+        resize_if_needed(&mut cached, rect, || true);
+        select_screen(&mut screen, &mut cached, rect);
+        resize_if_needed(&mut cached, rect, || panic!("already verified"));
+    }
+
+    #[test]
+    fn failed_screen_resize_does_not_retain_fullscreen() {
+        let mut cached = Some([0, 0, 1920, 1080]);
+        let screen = [80, 40, 640, 360];
+        assert!(!verified(screen, cached.unwrap(), [0, 0, 640, 360]));
+        assert!(!verified(screen, screen, cached.unwrap()));
+        assert!(verified(screen, screen, [0, 0, 640, 360]));
+        resize_if_needed(&mut cached, screen, || false);
+        assert_eq!(cached, None);
+    }
+
     #[test]
     fn returning_to_old_size_retries_after_partial_resize() {
         let a = (1920, 1080);

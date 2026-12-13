@@ -1136,6 +1136,13 @@ impl Runtime {
                 }
                 vm.enable_nui_callbacks()?;
                 let owner = name.clone();
+                vm.function("", "SetPageRect", move |_, (x, y, w, h): (i32, i32, i32, i32)| {
+                    Ok(match crate::nui::screen(&owner, [x, y, w, h]) {
+                        Ok(()) => (true, None),
+                        Err(e) => (false, Some(e)),
+                    })
+                })?;
+                let owner = name.clone();
                 vm.function("", "IsNuiReady", move |_, ()| {
                     Ok(crate::nui::page_ready(&owner))
                 })?;
@@ -1187,6 +1194,7 @@ impl Runtime {
         match made {
             Ok(vm) => {
                 let errors = run_started(&self.shared, &vm);
+                crate::nui::finish_layout(&name);
                 for e in errors {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
                 }

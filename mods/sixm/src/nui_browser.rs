@@ -49,6 +49,14 @@ pub struct Browser {
     comp_fallback: Option<Value>,
 }
 impl Browser {
+    pub fn staging(name: &str) -> bool {
+        let enabled = std::env::var_os("SIXM_PAGE_SCREENS").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+        wire::stage_page(enabled, name, crate::directory::OWNER)
+    }
+    pub fn valid_screen(rect: [i32; 4]) -> bool {
+        wire::screen_ok(rect)
+    }
     pub fn start(exe: &Path) -> Result<Self, String> {
         if !exe.is_absolute() || !exe.is_file() {
             return Err("verified NUI helper missing".into());
@@ -181,13 +189,19 @@ impl Browser {
             .into_iter()
             .map(|(k, v)| (k, STANDARD.encode(v)))
             .collect::<BTreeMap<_, _>>();
-        let mount = json!({"op":"mount","name":name,"hidden":matches!(name, crate::directory::OWNER | "sixm-system-console"),"gen":generation,"entry":entry,"files":files});
+        let mount = json!({"op":"mount","name":name,"hidden":Self::staging(name) || matches!(name, crate::directory::OWNER | "sixm-system-console"),"gen":generation,"entry":entry,"files":files});
         if name == crate::directory::OWNER && self.comp.is_some() {
             self.comp_fallback = Some(mount);
             Ok(())
         } else {
             self.send_helper(mount)
         }
+    }
+    pub fn screen(&self, name: &str, generation: u64, rect: [i32; 4]) -> Result<(), String> {
+        if !wire::screen_ok(rect) {
+            return Err("Use x/y 0..16384 and a size from 1x1 to 1920x1080.".into());
+        }
+        self.send_helper(json!({"op":"screen","name":name,"gen":generation,"rect":rect}))
     }
     pub fn remove(&mut self, name: &str) -> Result<(), String> {
         if name == crate::directory::OWNER && self.comp.take().is_some() {

@@ -28,6 +28,18 @@ pub fn write_frame(w: &mut impl Write, v: &Value, limit: usize) -> io::Result<()
     w.write_all(&b)?;
     w.flush()
 }
+pub fn stage_page(enabled: bool, name: &str, directory: &str) -> bool {
+    enabled && name != directory
+        && !matches!(name, "sixm-system-console" | "peds" | "chat" | "roster")
+}
+
+/// Client coordinates, not desktop or CSS pixels. None of these fields can
+/// address a window. The existing eight-page limit bounds the total area.
+pub fn screen_ok([x, y, w, h]: [i32; 4]) -> bool {
+    (0..=16384).contains(&x) && (0..=16384).contains(&y)
+        && (1..=1920).contains(&w) && (1..=1080).contains(&h)
+}
+
 pub fn name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
@@ -77,6 +89,22 @@ pub fn route_ok(s: &str) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+    #[test]
+    fn experimental_mount_starts_hidden_except_stock_pages() {
+        assert!(stage_page(true, "radio", "directory"));
+        assert!(!stage_page(false, "radio", "directory"));
+        for name in ["directory", "sixm-system-console", "peds", "chat", "roster"] {
+            assert!(!stage_page(true, name, "directory"));
+        }
+    }
+    #[test]
+    fn screen_caps_are_per_axis() {
+        assert!(screen_ok([0, 0, 1920, 1080]));
+        for bad in [[-1, 0, 1, 1], [0, 16385, 1, 1], [0, 0, 0, 1],
+                    [0, 0, 1, -1], [0, 0, 1921, 1], [0, 0, 1, 1081]] {
+            assert!(!screen_ok(bad));
+        }
+    }
     #[test]
     fn bounded_frames() {
         let mut v = vec![];

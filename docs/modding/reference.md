@@ -155,6 +155,7 @@ The first six functions below are limited to the named resources. The rest requi
 | `IsNuiFocused` | none | Boolean: own page holds focus. | `IsNuiFocused()` |
 | `SendNUIMessage` | `value` | Success and nil, or false and error. Up to 16 messages queued pending readiness. | `SendNUIMessage({open=true})` |
 | `SetNuiFocus` | `keyboard, cursor` | Success and nil, or false and error. Release with both false. | `SetNuiFocus(true, true)` |
+| `SetPageRect` | `x, y, width, height` | Experimental Windows client, off unless `SIXM_PAGE_SCREENS=1`. Queue placement of this resource's existing local page (not stock menus) in game client pixels. Coordinates 0..16384; size 1x1 to 1920x1080. Origin shifts inward on shrink; oversized pages clip. Returns true and nil when queued, otherwise false and an error. Call during startup for a hidden first layout; later changes move an existing page. A failed initial placement closes the page. Focus reserves game input globally, even outside the rectangle. Release with `SetNuiFocus(false,false)` or F9 `nui release`. | `SetPageRect(80, 40, 640, 360)` |
 | `SetNuiFocusKeepInput` | `keep` | Success and nil, or false and error. True removes explicit blocking, not keyboard duplication. | `SetNuiFocusKeepInput(false)` |
 | `RegisterNUICallback` | `name, fn` | Void. Up to 128 distinct names; re-register replaces. Use 1–96 ASCII letters, digits, dots, underscores or hyphens, except `.` and `..`. Reply once with `cb(value)`. | `RegisterNUICallback("ok", function(data,cb) cb({ok=true}) end)` |
 
