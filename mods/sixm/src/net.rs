@@ -183,6 +183,11 @@ const NO_AUTOJOIN_FILE: &str = "no-autojoin.txt";
 /// The server to join once our player is in the world.
 static AUTOJOIN: Mutex<Option<String>> = Mutex::new(None);
 
+/// Whether the last server is joined when the game starts.
+pub fn autojoin_on(m: &Mod) -> bool {
+    !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
+}
+
 /// `mod sixm autojoin [on|off]`.
 pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
     let off = m.data_dir().join(NO_AUTOJOIN_FILE);

@@ -2,7 +2,50 @@
 use larp_mod_api::{Args, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+
+/// Other players' names are hidden (the settings): `no-nameplates.txt`.
+const OFF_FILE: &str = "no-nameplates.txt";
+static OFF: AtomicBool = AtomicBool::new(false);
+
+/// Reads whether names are shown; once, at load.
+pub fn load(m: &Mod) {
+    OFF.store(m.data_dir().join(OFF_FILE).exists(), Ordering::Relaxed);
+}
+
+/// Whether other players' names are drawn.
+pub fn shown() -> bool {
+    !OFF.load(Ordering::Relaxed)
+}
+
+/// Shows or hides other players' names, and keeps the choice.
+pub fn set_shown(m: &Mod, on: bool) -> Result<String, String> {
+    keep(&m.data_dir(), on).map_err(|e| format!("couldn't save that: {e}"))?;
+    OFF.store(!on, Ordering::Relaxed);
+    Ok(if on {
+        "Other players' names are shown."
+    } else {
+        "Other players' names are hidden."
+    }
+    .into())
+}
+
+fn keep(dir: &std::path::Path, on: bool) -> std::io::Result<()> {
+    let file = dir.join(OFF_FILE);
+    if on {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(
+            file,
+            "Other players' names turned off in SixM's settings.\n",
+        )
+    }
+}
 
 const MAX_TAGS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
@@ -277,7 +320,7 @@ fn new_frame(drawn: &mut Option<u32>, frame: Option<u32>) -> bool {
 }
 
 pub(crate) fn draw(m: &Mod, view: &View) {
-    if crate::map_visibility::open() { return; }
+    if !shown() || crate::map_visibility::open() { return; }
     let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
     if !new_frame(&mut DRAWN.lock().unwrap_or_else(|e| e.into_inner()), frame) {
         return;
@@ -385,6 +428,18 @@ pub(crate) fn draw(m: &Mod, view: &View) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hiding_names_is_kept_in_a_file() {
+        let dir = std::env::temp_dir().join(format!("sixm-nameplates-{}", std::process::id()));
+        keep(&dir, false).unwrap();
+        assert!(dir.join(OFF_FILE).exists());
+        keep(&dir, true).unwrap();
+        assert!(!dir.join(OFF_FILE).exists());
+        // Shown twice over is no error.
+        keep(&dir, true).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn only_connected_remote_players() {
         assert!(remote(Some(2), 3, false));
