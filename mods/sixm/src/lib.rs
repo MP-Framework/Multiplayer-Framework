@@ -103,6 +103,7 @@ mod voice {
 }
 mod stats;
 mod takeoff;
+mod things;
 mod titlecrash;
 mod scene;
 #[cfg(windows)]
@@ -116,7 +117,6 @@ mod markers;
 #[path = "../../larp-freemode/src/roam.rs"]
 mod roam;
 mod resources;
-mod things;
 mod tp;
 mod ui;
 mod game_input;
