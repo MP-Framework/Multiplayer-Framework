@@ -795,7 +795,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_box_lets_the_key_and_the_controller_past_apart() {
-        let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::DPAD_LEFT);
+        let (f3, j, chord) = (vk::F1 + 2, u32::from(b'J'), pad::LEFT_SHOULDER | pad::LEFT);
         // Spawn's key and button, and which of them was hit.
         let past = |key, button, k: bool, p: bool| reaches(key, button, || k, || p);
         assert!(past(j, chord, false, true), "LB + Left with Spawn on J");
