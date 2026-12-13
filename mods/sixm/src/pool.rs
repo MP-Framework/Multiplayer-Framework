@@ -45,7 +45,7 @@ unsafe extern "system" {
 /// address with `VirtualQuery` walks every page of the region it is in:
 /// milliseconds in the title's heaps, and a game stood still in one for 30 s
 /// until its own watchdog ended it (2026-12-12).
-fn copy(at: usize, to: &mut [u8]) -> bool {
+pub(crate) fn copy(at: usize, to: &mut [u8]) -> bool {
     let mut got = 0;
     // SAFETY: into our own buffer; from ourselves (-1), where a bad address
     // fails the call.
