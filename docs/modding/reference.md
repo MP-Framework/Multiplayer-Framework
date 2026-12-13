@@ -17,6 +17,7 @@ Make a folder with 1–48 ASCII letters, digits, hyphens or underscores. Its `re
 | `files` | Extra client text paths without a page; with a page these become browser assets instead. Files alone do not start a client VM. | `files = ["ui/main.css"]` |
 | `ui_page` | Optional local HTML entry, packed automatically. See [NUI](../../NUI.md). | `ui_page = "ui/index.html"` |
 | `autostart` | Boolean, true by default. If false, use the server console to start. | `autostart = false` |
+| `maps` | Public [map files](maps.md) under `maps/`. Checked and sent; nothing is placed in the game yet. | `maps = ["maps/yard.map.json"]` |
 | `voice` | Required table only for the folder named `voice`, which also needs a client script. All three distances required, nondecreasing, 1–120 metres. | `[voice]` |
 | `voice.whisper_m` | First distance, under that table. | `whisper_m = 3.0` |
 | `voice.normal_m` | Middle distance. | `normal_m = 12.0` |
@@ -64,6 +65,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
+| `maps.read` | `path` | Text of a map file this resource declares, or nil. | `maps.read("maps/yard.map.json")` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |
 | `remove_object` | `obj` | Boolean success; takes an object ID, not a model. | `remove_object(obj)` |
 | `set_zone` | `id, zone` | Boolean success, including unchanged; false for absent or unannounced player. Not the chat command's range check. | `set_zone(id, 0)` |

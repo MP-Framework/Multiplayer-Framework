@@ -146,6 +146,7 @@ pub fn load(dir: &Path, name: &str) -> Result<(Manifest, Fx), String> {
         server_scripts: server,
         client_scripts: client,
         files: assets,
+        maps: Vec::new(),
         ui_page: page,
         autostart: true,
         voice: None,
