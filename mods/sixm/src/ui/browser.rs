@@ -58,10 +58,16 @@ pub struct View<'a> {
     /// The game is in story mode: no server can be joined, and the list is
     /// not shown.
     pub story: bool,
+    /// A switch between story mode and free roam is under way.
+    pub switching: bool,
 }
 
 /// What the browser says in story mode, in place of the servers.
-pub const STORY_LOCKED: &str = "Story Mode Active - Type Story Off in console for Online";
+pub const STORY_LOCKED: &str = "Story Mode Active";
+/// The button that leaves story mode for free roam, to go online.
+pub const GO_ONLINE: &str = "Go online";
+/// Asked before going online: the switch reloads the last save.
+pub const GO_ONLINE_ASK: &str = "Going online switches the game to free roam: your last save loads and the story stops. Go online now?";
 
 #[derive(Clone, Copy, Default)]
 pub struct Pad {
@@ -95,6 +101,8 @@ pub enum Action {
     /// Ask for a new name.
     Rename,
     Settings,
+    /// Leave story mode for free roam, so servers can be joined.
+    GoOnline,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -109,6 +117,13 @@ enum Tab {
 #[derive(Default)]
 pub struct State {
     tab: Tab,
+    /// In story mode, asked to be sure before going online.
+    online_asked: bool,
+    /// Said yes, or Back left the question, this frame. egui can lay a
+    /// frame out twice: a press is taken on the first pass and these keep
+    /// what it did for the second.
+    going_online: bool,
+    left_question: bool,
     filter: Filter,
     /// The key of the server picked in the list.
     picked: Option<String>,
@@ -488,8 +503,23 @@ impl State {
     }
 
     fn browser(&mut self, ui: &mut egui::Ui, view: &View, dir: &Path, actions: &mut Vec<Action>) {
+        let first = ui.ctx().current_pass_index() == 0;
+        if first {
+            self.going_online = false;
+            self.left_question = false;
+        }
+        if !view.story || view.switching {
+            self.online_asked = false;
+        }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) || view.pad.back {
-            actions.push(Action::Close);
+            // Back first leaves the question about going online.
+            if first && self.online_asked {
+                self.online_asked = false;
+                self.left_question = true;
+            }
+            if !self.left_question {
+                actions.push(Action::Close);
+            }
         }
         if view.pad.refresh {
             actions.push(Action::Refresh);
@@ -546,7 +576,7 @@ impl State {
         ui.allocate_ui(egui::vec2(ui.available_width(), body), |ui| {
             ui.set_min_height(body);
             if view.story {
-                return story_locked(ui, view);
+                return self.story_locked(ui, view, actions);
             }
             match self.tab {
                 Tab::Servers | Tab::Favourites => self.servers(ui, view, dir, actions),
@@ -566,10 +596,11 @@ impl State {
             } else {
                 ui.label(
                     RichText::new(format!(
-                        "{}: open or close    Enter: join    {}: console{}",
+                        "{}: open or close    Enter: {}    {}: console{}",
                         view.menu_key,
+                        if view.story { "go online" } else { "join" },
                         view.console_key,
-                        if view.tab_buttons.is_empty() {
+                        if view.tab_buttons.is_empty() || view.story {
                             String::new()
                         } else {
                             format!("    {}: tabs", view.tab_buttons)
@@ -579,6 +610,50 @@ impl State {
                 );
             }
         });
+    }
+
+    /// Story mode: the servers' place says why there are none, with a button
+    /// that goes online (free roam) once asked to be sure.
+    fn story_locked(&mut self, ui: &mut egui::Ui, view: &View, actions: &mut Vec<Action>) {
+        let first = ui.ctx().current_pass_index() == 0;
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter)) || view.pad.accept;
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() / 3.0);
+            ui.label(RichText::new(STORY_LOCKED).heading().color(PINK));
+            ui.add_space(4.0);
+            ui.label(RichText::new("Servers can't be joined from story mode.").color(DIM));
+            ui.add_space(12.0);
+            if view.switching {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Switching to free roam...");
+                });
+            } else if self.online_asked {
+                ui.colored_label(WARN, GO_ONLINE_ASK);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let yes = ui.button("Yes, go online").clicked() || enter;
+                    let no = ui.button("No").clicked();
+                    if first && (yes || no) {
+                        self.online_asked = false;
+                        self.going_online = yes;
+                    }
+                });
+            } else {
+                let go = ui
+                    .add(
+                        egui::Button::new(RichText::new(GO_ONLINE).size(18.0))
+                            .min_size(egui::vec2(180.0, 36.0)),
+                    )
+                    .clicked();
+                if first && (go || enter) {
+                    self.online_asked = true;
+                }
+            }
+        });
+        if self.going_online {
+            actions.push(Action::GoOnline);
+        }
     }
 
     fn servers(&mut self, ui: &mut egui::Ui, view: &View, dir: &Path, actions: &mut Vec<Action>) {
@@ -914,17 +989,6 @@ impl State {
     }
 }
 
-/// Story mode: the servers' place says why there are none, and how to go
-/// online.
-fn story_locked(ui: &mut egui::Ui, view: &View) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() / 3.0);
-        ui.label(RichText::new(STORY_LOCKED).heading().color(PINK));
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("{}: console", view.console_key)).color(DIM));
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -996,10 +1060,15 @@ mod tests {
                 ..Pad::default()
             },
             story,
+            switching: false,
         };
         let mut state = State::load(&dir);
         let (actions, drawn) = frame(&mut state, &view(true), &dir);
         assert!(drawn.iter().any(|t| t == STORY_LOCKED), "{drawn:?}");
+        assert!(
+            !drawn.iter().any(|t| t.contains("console for Online")),
+            "{drawn:?}"
+        );
         assert!(
             !drawn.iter().any(|t| t.contains("Vice nights")),
             "{drawn:?}"
@@ -1008,6 +1077,9 @@ mod tests {
             !actions.iter().any(|a| matches!(a, Action::Join(_))),
             "joined in story mode"
         );
+        // The pad's press asked about going online; out of story mode the
+        // question is dropped.
+        assert!(state.online_asked);
         // Out of story mode the same press joins it.
         let (actions, drawn) = frame(&mut state, &view(false), &dir);
         assert!(!drawn.iter().any(|t| t == STORY_LOCKED));
@@ -1017,6 +1089,86 @@ mod tests {
                 .any(|a| matches!(a, Action::Join(k) if k == "ab12")),
             "not joined out of story mode"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One frame laid out twice, as egui does when a pass is discarded:
+    /// what the second pass asked for.
+    fn twice(state: &mut State, view: &View, dir: &Path) -> Vec<Action> {
+        let context = egui::Context::default();
+        let mut actions = Vec::new();
+        let mut asked_discard = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 900.0),
+            )),
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = context.run_ui(input, |ui| {
+            actions.clear();
+            state.show(ui, view, dir, &mut actions);
+            if !asked_discard {
+                asked_discard = true;
+                ui.ctx().request_discard("test: lay the frame out again");
+            }
+        });
+        output.textures_delta.clear();
+        assert!(asked_discard);
+        actions
+    }
+
+    #[test]
+    fn story_mode_goes_online_only_once_asked() {
+        let dir = std::env::temp_dir().join(format!("sixm-browser-online-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let view = |accept, back, switching| View {
+            servers: &[],
+            reading: false,
+            error: None,
+            note: None,
+            confirm: None,
+            joining: None,
+            naming: None,
+            name: "andy",
+            version: 7,
+            now: 0,
+            menu_key: "F8",
+            console_key: "F9",
+            tab_buttons: "",
+            pad: Pad {
+                accept,
+                back,
+                ..Pad::default()
+            },
+            story: true,
+            switching,
+        };
+        let goes = |a: &[Action]| a.iter().any(|a| matches!(a, Action::GoOnline));
+        let closes = |a: &[Action]| a.iter().any(|a| matches!(a, Action::Close));
+        let mut state = State::load(&dir);
+        let (_, drawn) = frame(&mut state, &view(false, false, false), &dir);
+        assert!(drawn.iter().any(|t| t == GO_ONLINE), "{drawn:?}");
+        // One press, laid out twice, only asks.
+        let actions = twice(&mut state, &view(true, false, false), &dir);
+        assert!(state.online_asked && !goes(&actions), "{actions:?}");
+        let (_, drawn) = frame(&mut state, &view(false, false, false), &dir);
+        assert!(drawn.iter().any(|t| t == GO_ONLINE_ASK), "{drawn:?}");
+        // Back leaves the question, and only that: the browser stays.
+        let actions = twice(&mut state, &view(false, true, false), &dir);
+        assert!(!state.online_asked && !closes(&actions), "{actions:?}");
+        // Asked again, the next press goes online, once laid out twice too.
+        twice(&mut state, &view(true, false, false), &dir);
+        let actions = twice(&mut state, &view(true, false, false), &dir);
+        assert!(goes(&actions) && !state.online_asked, "{actions:?}");
+        // While switching there is nothing to press.
+        let (actions, drawn) = frame(&mut state, &view(true, false, true), &dir);
+        assert!(!goes(&actions) && !state.online_asked, "{actions:?}");
+        assert!(drawn.iter().any(|t| t.contains("Switching")), "{drawn:?}");
+        // Back with no question closes the browser as before.
+        let (actions, _) = frame(&mut state, &view(false, true, false), &dir);
+        assert!(closes(&actions));
         let _ = std::fs::remove_dir_all(dir);
     }
 

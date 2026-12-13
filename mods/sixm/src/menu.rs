@@ -1082,11 +1082,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         tab_buttons: &tab_buttons,
         pad,
         story,
+        switching: crate::modeswitch::busy(),
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
     for action in crate::ui::browse(m, &view) {
         match action {
-            // Story mode: no server is joined from here (`story off` first).
+            // Story mode: no server is joined from here ("Go online" first).
             Action::Join(_) | Action::Switch(_) | Action::Direct { .. } if story => {}
             Action::Close => {
                 if !unset_name(&net::name(m)) {
@@ -1118,6 +1119,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Back => with(|s| s.setup = None),
             Action::Rename => set_setup(m, None, None),
             Action::Settings => return open_rebinds(m, false),
+            // Story mode's "Go online": free roam, after the last save loads.
+            Action::GoOnline if story => match crate::modeswitch::begin(m, false, None) {
+                Ok(_) => return set_open(m, false),
+                Err(e) => with(|s| s.note = Some((cut(&e, 50), Tone::RED))),
+            },
+            Action::GoOnline => {}
         }
     }
 }
