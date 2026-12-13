@@ -1240,7 +1240,27 @@ impl Datagram {
 
 /// Writes one reliable message.
 pub async fn write_msg<T: Serialize>(send: &mut quinn::SendStream, msg: &T) -> Result<(), crate::Error> {
+    write_msg_within(send, msg, MAX_MESSAGE).await
+}
+
+pub(crate) fn checked_body<T: Serialize>(msg: &T, limit: usize) -> Result<Vec<u8>, crate::Error> {
     let body = serde_json::to_vec(msg)?;
+    if body.len() > limit {
+        // The serde tag comes first. Never log the contents of a message.
+        let kind = body.strip_prefix(b"{\"t\":\"").or_else(|| body.strip_prefix(b"{\"say\":\""))
+            .and_then(|s| s.split(|&b| b == b'"').next()).and_then(|s| std::str::from_utf8(s).ok())
+            .filter(|s| s.len() <= 48 && s.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+            .unwrap_or(std::any::type_name::<T>());
+        let reason = format!("refusing {kind}: {} bytes (limit {limit})", body.len());
+        eprintln!("{reason}");
+        return Err(crate::Error::Protocol(reason));
+    }
+    Ok(body)
+}
+
+/// The separate unidirectional bundle stream has its own reader limit.
+pub(crate) async fn write_msg_within<T: Serialize>(send: &mut quinn::SendStream, msg: &T, limit: usize) -> Result<(), crate::Error> {
+    let body = checked_body(msg, limit)?;
     send.write_all(&(body.len() as u32).to_le_bytes()).await.map_err(|e| crate::Error::Io(e.to_string()))?;
     send.write_all(&body).await.map_err(|e| crate::Error::Io(e.to_string()))?;
     Ok(())
@@ -1293,6 +1313,18 @@ pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_counts_escaped_bytes_and_respects_each_reader_limit() {
+        let msg = ServerMsg::Event { name: "notice".into(), args: vec!["\n".repeat(MAX_MESSAGE / 2).into()] };
+        let n = serde_json::to_vec(&msg).unwrap().len();
+        let error = checked_body(&msg, MAX_MESSAGE).unwrap_err().to_string();
+        assert!(error.contains("event") && error.contains(&n.to_string()));
+        assert_eq!(checked_body(&msg, n).unwrap().len(), n);
+        let bundle = Bundle::new("large", vec![], [("client".into(), "x".repeat(MAX_MESSAGE))].into());
+        assert!(checked_body(&bundle, MAX_MESSAGE).is_err());
+        assert!(checked_body(&bundle, MAX_BUNDLE_MESSAGE).is_ok());
+    }
 
     #[test]
     fn hello_build_is_optional_in_both_directions_and_fits_the_limit() {
