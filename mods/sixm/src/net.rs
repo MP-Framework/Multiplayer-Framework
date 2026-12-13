@@ -322,6 +322,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         n.server = Some(addr.to_owned());
         resources::new_connection();
         n.progress = JoinProgress::Admission(Instant::now(), n.retry.is_some(), 0);
+        puppets::unseen::reset();
         n.client = Some(client);
         n.story_notice = None;
     }
@@ -341,6 +342,7 @@ pub fn away(m: &Mod) {
     let (client, server, pin) = {
         let mut n = net();
         n.progress.cancel();
+        puppets::unseen::reset();
         (n.client.take(), n.server.take(), n.pin.take())
     };
     if let Some(addr) = &server {
@@ -657,6 +659,7 @@ pub fn disconnect() -> bool {
         n.progress.cancel();
         n.pin = None;
         n.send_gate.reset();
+        puppets::unseen::reset();
         n.client.take()
     };
     crate::ending::left();
@@ -1081,6 +1084,7 @@ pub fn tick(m: &Mod) {
     n.progress = progress;
     n.story_notice = story_notice;
     if let Some(why) = dropped {
+        puppets::unseen::reset();
         // Refused or kicked, or the same player came in from elsewhere: no
         // use trying again. Anything else (the server went, the network
         // did): try again, waiting longer each time.
@@ -1224,6 +1228,7 @@ pub fn tick(m: &Mod) {
     // Mid-teleport the game has enough to load: nothing of others' is made.
     // Only the car that travels goes on being shared.
     if crate::tp::busy() {
+        puppets::unseen::suspend(client);
         crate::timed(m, "net/tp", || crate::tp::underway(m, client));
         return;
     }
@@ -1231,12 +1236,14 @@ pub fn tick(m: &Mod) {
     // Before any puppet is taken away for being far off: our driver's is not.
     crate::tp::watch(m, &view);
     if crate::tp::busy() {
+        puppets::unseen::suspend(client);
         return;
     }
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.
     let mut hits = crate::timed(m, "net/puppets", || puppets::tick(m, &view, local, &shared));
+    puppets::unseen::flush(client);
     crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
     crate::recorder::sample(m, &view);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
@@ -1309,7 +1316,8 @@ pub fn players() -> String {
         let more = v.states.get(&p.id).map_or(String::new(), |(s, _)| {
             format!(" speed {:.1} flags {:#x} weapon {:x} vehicle {:x}", s.speed, s.flags, s.weapon, s.vehicle)
         });
-        lines.push(format!("#{} {} ({}) ping {} {state}{more}", p.id, p.name, p.short_key(), ms(v.ping_of(p.id).as_ref())));
+        let note = if puppets::unseen::waiting(&v, p.id) { " (no body here yet)" } else { "" };
+        lines.push(format!("#{} {} ({}) ping {} {state}{more}{note}", p.id, p.name, p.short_key(), ms(v.ping_of(p.id).as_ref())));
     }
     lines.push(format!("{} players", v.players.len() + usize::from(v.id.is_some())));
     lines.join("\n")
