@@ -1070,6 +1070,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                             if current.len() == history.len() { l.granted_at = None; }
                             &current
                         } else { history };
+                        let _damage = crate::damage::observe(Some(veh), view, EntityRef::Object(*id), h);
                         puppets::steer_copy(m, veh, *id, h, rtt, standing, &mut l.copied)
                     }) {
                         l.doing = doing;

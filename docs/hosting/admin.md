@@ -133,6 +133,12 @@ both while stopped and restart. Losing **both** looks like a fresh open server.
 
 These changes don't rewrite the startup world settings.
 
+## Fix and flip cars
+
+`ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
+use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
+`restart car-tools` after a change. Each player can use one every five seconds.
+
 ## Resources
 
 | Server command | Arguments | Result |
