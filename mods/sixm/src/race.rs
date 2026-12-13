@@ -439,6 +439,19 @@ impl RaceMarks {
 pub(crate) const APART: f32 = 6.0;
 /// How long the player is tried in the race's car before giving up.
 const SEAT_FOR: Duration = Duration::from_secs(20);
+/// The least time between two resets: the one before must have landed.
+const RESET_GAP: Duration = Duration::from_millis(1500);
+/// How far above a reset point the car is put, before it is set on its wheels.
+const RESET_UP: f32 = 0.5;
+
+/// Whether to put the racer back at their reset point now: asked to (the
+/// server sent them back), or out of the car they had been seated in. Only
+/// once the race has given a point (after GO), and not again before the last
+/// reset has landed.
+pub(crate) fn resets(point: bool, asked: bool, seated_and_out: bool, too_soon: bool) -> bool {
+    point && !too_soon && (asked || seated_and_out)
+}
+
 /// The see-through of a ghost car (255 is solid).
 const GHOST_ALPHA: i32 = 140;
 
@@ -500,11 +513,23 @@ pub(crate) struct RaceCar {
     closest: Option<f32>,
     /// The game's own vehicles cleared, and when last looked for.
     swept: u32,
+    /// The last car the player sat in that is not a shared one (their own,
+    /// say, left at the start): never cleared with the traffic.
+    kept: Option<larp_mod_api::Guid>,
     swept_at: Option<Instant>,
     /// Ghost calls the game would not take, and the alpha last read back from
     /// a ghost (for the `blips` report).
     refused: u32,
     alpha: Option<i32>,
+    /// `race.respawn`: where the racer goes back to (the last checkpoint
+    /// passed, facing the next; degrees), whether to go now, and when last.
+    respawn: Option<(Pos, f32)>,
+    reset_asked: bool,
+    reset_at: Option<Instant>,
+    /// Resets done, and those that found the car wrecked (the player was
+    /// put there on foot; the server makes a new car).
+    resets: u32,
+    wrecks: u32,
 }
 
 impl RaceCar {
@@ -516,6 +541,19 @@ impl RaceCar {
         self.seat_tried = None;
         self.seated = false;
         self.engine = None;
+    }
+
+    /// `race.respawn(point, now)`: where a racer who gets out is put back,
+    /// in their car, repaired; `now` puts them there at once. None: out of
+    /// the car they are put back in it where it is.
+    pub(crate) fn respawn(&mut self, at: Option<(Pos, f32)>, now: bool) {
+        self.reset_asked = now && at.is_some();
+        self.respawn = at;
+    }
+
+    /// Resets done, and the wrecked ones among them.
+    pub(crate) fn resets(&self) -> (u32, u32) {
+        (self.resets, self.wrecks)
     }
 
     /// `race.hold(on)`: the race's car held still (before GO).
@@ -536,9 +574,9 @@ impl RaceCar {
             solid(m, ours, other);
         }
         self.unhold(m);
-        let swept = self.swept;
+        let (swept, resets, wrecks, kept) = (self.swept, self.resets, self.wrecks, self.kept);
         *self = Self::default();
-        self.swept = swept;
+        (self.swept, self.resets, self.wrecks, self.kept) = (swept, resets, wrecks, kept);
     }
 
     fn unhold(&mut self, m: &Mod) {
@@ -551,7 +589,7 @@ impl RaceCar {
 
     pub(crate) fn report(&self) -> String {
         format!(
-            "Race car: {} | seating {} | seated {} | held {} | ghost {} | ghosts {} | closest since let go {} | traffic cleared {} | refused {} | alpha {}",
+            "Race car: {} | seating {} | seated {} | held {} | ghost {} | ghosts {} | closest since let go {} | traffic cleared {} | refused {} | alpha {} | reset point {} | resets {} ({} wrecked)",
             self.car.map_or("none".into(), |c| format!("object {c}")),
             self.seat_until.is_some(),
             self.seated,
@@ -561,12 +599,24 @@ impl RaceCar {
             self.closest.map_or("-".into(), |d| format!("{d:.1} m")),
             self.swept,
             self.refused,
-            self.alpha.map_or("-".into(), |a| a.to_string())
+            self.alpha.map_or("-".into(), |a| a.to_string()),
+            self.respawn.map_or("-".into(), |(p, h)| format!("{:.0},{:.0},{:.0} facing {h:.0}", p[0], p[1], p[2])),
+            self.resets,
+            self.wrecks
         )
     }
 
     pub(crate) fn tick(&mut self, m: &Mod, view: Option<&larp_net::View>) {
-        if current_lock().is_some_and(|l| !l.traffic) {
+        let lock = current_lock();
+        if lock.is_none() || self.kept.is_none() {
+            // Outside a race (and up to the frame it begins): the player's own car.
+            if let Some(v) = larp_mod_api::game::player_ped(m).and_then(|p| crate::world::vehicle_of(m, p))
+                && !crate::objects::is_object(v)
+            {
+                self.kept = Some(v);
+            }
+        }
+        if lock.is_some_and(|l| !l.traffic) {
             self.sweep_traffic(m);
         }
         if self.car.is_none() && self.ghosted.is_empty() && !self.ghost && self.held.is_none() {
@@ -655,6 +705,7 @@ impl RaceCar {
                 break;
             }
             if Some(g) == mine
+                || Some(g) == self.kept
                 || crate::objects::is_object(g)
                 || crate::puppets::is_puppet(g)
                 || crate::puppets::retired(g)
@@ -694,7 +745,16 @@ impl RaceCar {
         if !self.seated && self.seat_until.is_none() {
             return;
         }
-        let (Some(me), Some(car)) = (me, car) else { return };
+        let Some(me) = me else { return };
+        let out = car.is_none_or(|c| crate::world::vehicle_of(m, me) != Some(c));
+        let too_soon = self.reset_at.is_some_and(|t| now.saturating_duration_since(t) < RESET_GAP);
+        if let Some(at) = self.respawn
+            && resets(true, self.reset_asked, self.seated && out && !crate::world::is_dead(m, me), too_soon)
+        {
+            self.reset(m, me, car, at);
+            return;
+        }
+        let Some(car) = car else { return };
         if crate::world::vehicle_of(m, me) == Some(car) {
             if !self.seated {
                 self.seated = true;
@@ -715,6 +775,36 @@ impl RaceCar {
         if crate::world::put_in(m, me, car, -1) && self.seated {
             m.log("race: put the player back in the race's car");
         }
+    }
+
+    /// Puts the racer back at `at`: the car repaired, still, on its wheels
+    /// and facing the next checkpoint, with them in it. A car past repair
+    /// (or gone) leaves them there on foot, counted as a wreck: the script
+    /// asks the server for a new car.
+    fn reset(&mut self, m: &Mod, me: larp_mod_api::Guid, car: Option<larp_mod_api::Guid>, (at, heading): (Pos, f32)) {
+        self.reset_asked = false;
+        self.reset_at = Some(Instant::now());
+        self.resets = self.resets.saturating_add(1);
+        let to = Vector3::new(at[0], at[1], at[2] + RESET_UP);
+        let car = car.filter(|&c| {
+            crate::damage::fixed(m, c);
+            crate::damage::alive(m, c)
+        });
+        let Some(car) = car else {
+            self.wrecks = self.wrecks.saturating_add(1);
+            let _ = crate::world::set_coords(m, me, to);
+            m.log("race: the race's car is wrecked; the player is put back on foot");
+            return;
+        };
+        crate::world::set_velocity(m, car, Vector3::new(0.0, 0.0, 0.0));
+        let _ = crate::world::set_coords_heading_no_offset(m, car, to, heading);
+        crate::world::on_ground(m, car);
+        if crate::world::vehicle_of(m, me) != Some(car) {
+            crate::world::put_in(m, me, car, -1);
+        }
+        crate::world::set_engine(m, car, true);
+        self.engine = Some(car);
+        m.log(&format!("race: put back at {:.0},{:.0},{:.0}, repaired", at[0], at[1], at[2]));
     }
 }
 
@@ -862,6 +952,19 @@ mod tests {
         assert!(!ground_fits(5.5, 0.0), "nothing loaded reads 0");
         assert!(!ground_fits(5.5, 7.0));
         assert!(!ground_fits(5.5, f32::NAN));
+    }
+
+    #[test]
+    fn a_racer_is_put_back_only_with_a_point_and_not_twice_at_once() {
+        // Out of the car they were seated in, or sent back: once there is a point.
+        assert!(resets(true, false, true, false));
+        assert!(resets(true, true, false, false));
+        // Before GO there is none: put back in the car where it is.
+        assert!(!resets(false, true, true, false));
+        // In the car and not asked: nothing.
+        assert!(!resets(true, false, false, false));
+        // The last reset has not landed yet.
+        assert!(!resets(true, true, true, true));
     }
 
     #[test]

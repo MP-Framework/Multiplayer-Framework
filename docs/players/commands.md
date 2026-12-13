@@ -173,6 +173,12 @@ When you join:
 - You are moved to the grid behind the start line, the race's car appears there for you and you are put
   in the driver's seat with the engine running. It stays still until GO, and you stay in it until you
   finish.
+- Stuck, crashed, or missed a checkpoint? Get out of the car. You are put back at the last
+  checkpoint you passed (or the start), in your car, fully repaired and facing the next one. Your
+  time keeps running. If the car is wrecked beyond repair, a new one appears there for you.
+- The server watches every racer: one who jumps somewhere no car could drive in the time, or is out of
+  the race's car (or in another one) for 3 seconds, is sent back to their last checkpoint the same
+  way, and a checkpoint reached out of the race's car does not count.
 - Everyone starts from the same spot: the other racers' cars are ghosts you drive through until
   10 seconds after GO, and turn solid once you are apart.
 

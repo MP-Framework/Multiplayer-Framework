@@ -50,7 +50,7 @@ Commands call `fn(source, args, raw)`. Console source is 0; client uses its own 
 
 ## Server
 
-A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
+A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -137,6 +137,8 @@ The first six functions below are limited to the named resources. The rest requi
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid` or `start` (blips; `start` is a saved race's start); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
 | `race.hold` | `bool` | Only `race`. True: the `race.seat` car is held still. Dropped when the resource stops. | `race.hold(true)` |
+| `race.respawn` | `{x,y,z,heading}` or nil, `now?` | Only `race`. Where a racer who gets out of the `race.seat` car is put back: in it, repaired, still, on its wheels and facing `heading` (degrees, 0 north, counter-clockwise), engine on; not twice within 1.5 s. `now` true puts them there at once. A car past repair leaves them there on foot. Nil: put back in the car where it is. Bad values raise. Dropped when the resource stops. | `race.respawn({x=0,y=100,z=30,heading=90})` |
+| `race.resets` | none | Only `race`. Two numbers: the resets done since the game started, and how many found the car past repair. | `local done, wrecked = race.resets()` |
 | `race.ghost` | `bool` | Only `race`. True: every other shared car here passes through the race's car (or the one the player is in). False: each turns solid once it is 6 m from it. Dropped when the resource stops. | `race.ghost(true)` |
 | `race.world` | `{hour, minute, weather?, traffic?}` or nil | Only `race`. Holds this game's time (stopped), weather and traffic (`traffic=false` clears it, and the game's own vehicles within 300 m) to the race's; nil gives back the server's. Weather is one of the server's names. Bad values raise. Dropped when the resource stops. | `race.world({hour=21, minute=30, weather="rain", traffic=false})` |
 | `IsNuiReady` | none | Boolean: own page ready. | `IsNuiReady()` |
@@ -195,6 +197,8 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
 | `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |
 | `race:progress` | `serial, next, ok` | Client. The next point to reach; `ok` false when a claim was refused. | `net.on("race:progress", fn)` |
+| `race:back` | `serial, next` | Client, to a racer. The server sent them back (a teleport, or out of the race's car): reset now to the place before point `next`. | `net.on("race:back", fn)` |
+| `race:wrecked` | `src, serial` | Server. The racer's car was past repair at a reset; the server makes a new one at their last checkpoint once they are near it. | `net.emit("race:wrecked", serial)` |
 | `race:standings` | `serial, state, rows` | Client, every second. Rows `{id,name,place,cp,done,ms}`; `ms` false until finished. | `net.on("race:standings", fn)` |
 | `race:finish` | `serial, id, name, place, ms` | Client, to every racer. | `net.on("race:finish", fn)` |
 | `race:end` | `serial, reason` | Client. The race is over or you are out of it. | `net.on("race:end", fn)` |

@@ -1037,6 +1037,16 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| p.zone)
     }
 
+    /// The shared car player `id`'s last admitted state has them in, and
+    /// whether they drive it (a driving state within the last 2 s); None
+    /// inside when they are in no shared car, outside when there is no such
+    /// player.
+    pub fn seat(&self, id: u32) -> Option<Option<(u32, bool)>> {
+        hub(&self.hub).peers.get(&id).map(|p| {
+            p.seat_parent.map(|car| (car, p.driver_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2))))
+        })
+    }
+
     /// Moves player `id` to `zone`. Their shared cars stay behind.
     pub fn set_zone(&self, id: u32, zone: u32) -> bool {
         let (before, moved) = {
