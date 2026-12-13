@@ -504,25 +504,55 @@ fn can_probe(key:VehicleKey,model:u64)->bool{
     WORK[5].fetch_max(a.iter().filter(|w|w.before.is_some()).count() as u32,std::sync::atomic::Ordering::Relaxed);
     true
 }
-/// Only a new, unclaimed full handle may match; a second viable candidate is ambiguity.
-fn made_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
-    let direct=awaited().iter().find(|w|w.key==key && w.model==model).and_then(|w|w.direct);
-    if let Some(id)=direct {
-        return match crate::direct_car::take(id) {
-            None => Choice::Wait,
-            // Made for us, but not to be read as what was asked for: nobody
-            // would take it, so it goes, and the slot asks again.
-            Some(Some(g)) if !is_puppet(g) && !crate::objects::is_object(g) && !crate::is_ours(g) && world::model_of(m, g) != Some(model) => {
+#[derive(Debug, PartialEq)]
+enum DirectHandoff { Protected, Reject, Bind(Guid) }
+
+// take() consumes the only receipt. Decide once, not again in the generic
+// candidate filter: a second unreadable model used to strand the first match.
+fn direct_handoff(g: Guid, protected: bool, model: u64, read: impl FnOnce(Guid) -> Option<u64>) -> DirectHandoff {
+    if protected { return DirectHandoff::Protected; }
+    if read(g) == Some(model) { DirectHandoff::Bind(g) } else { DirectHandoff::Reject }
+}
+
+#[test]
+fn consumed_direct_answer_has_one_model_decision() {
+    let car = Guid { low: 7, high: 9 };
+    let mut reads = [Some(77), None].into_iter();
+    assert_eq!(direct_handoff(car, false, 77, |g| {
+        assert_eq!(g, car);
+        reads.next().unwrap()
+    }), DirectHandoff::Bind(car));
+    assert_eq!(reads.next(), Some(None));
+    for other in [None, Some(78)] {
+        assert_eq!(direct_handoff(car, false, 77, |_| other), DirectHandoff::Reject);
+    }
+    assert_eq!(direct_handoff(car, true, 77, |_| panic!("already managed")), DirectHandoff::Protected);
+}
+
+fn direct_answer(m: &Mod, id: u32, model: u64, before: Option<Guid>, player: Option<Guid>) -> Option<Guid> {
+    let answer = crate::direct_car::take(id)?;
+    if let Some(g) = answer {
+        let protected = Some(g) == before || Some(g) == player || is_puppet(g)
+            || crate::objects::is_object(g) || crate::is_ours(g);
+        match direct_handoff(g, protected, model, |car| world::model_of(m, car)) {
+            // Preserve the hold on a conflict. Never register damage proof for another slot.
+            DirectHandoff::Protected => return None,
+            DirectHandoff::Bind(car) => {
+                crate::damage::direct(car, model);
+                return Some(car);
+            }
+            DirectHandoff::Reject => {
                 crate::stats::event(format!("ev=direct_car phase=rejected model={model:016x}"));
                 retire_car(m, g);
-                awaited().retain(|w| w.direct != Some(id));
-                Choice::Wait
             }
-            Some(Some(g)) => { crate::damage::direct(g, model); Choice::Unique(g) },
-            // No car: the request goes, and the slot asks again.
-            Some(None) => { awaited().retain(|w|w.direct!=Some(id)); Choice::Wait }
-        };
+        }
     }
+    awaited().retain(|w| w.direct != Some(id));
+    None
+}
+
+/// Only a new, unclaimed full handle may match; a second viable candidate is ambiguity.
+fn searched_car(m:&Mod,key:VehicleKey,model:u64,at:Vector3)->Choice<Guid>{
     if !can_probe(key,model){return Choice::Wait}
     workload(1);
     let Some(all)=crate::pool::vehicle_snapshot() else{return Choice::Wait};
@@ -2509,12 +2539,26 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 }
             }
             let player = game::player_ped(m);
-            let candidate=if let Some(key)=key {
+            let eligible = |g: &Guid| {
+                Some(*g) != before
+                    && Some(*g) != player
+                    && !is_puppet(*g)
+                    && !retired(*g)
+                    && !crate::objects::is_object(*g)
+                    && !crate::is_ours(*g)
+                    && world::model_of(m, *g) == Some(asked_model)
+            };
+            let found=if let Some(key)=key {
                 if asked_model!=model {hold_vehicle(key,asked_model);*slot=Slot::None;key.diag(m,5);return}
-                match made_car(m,key,asked_model,asked_at){
-                    Choice::Unique(g)=>Some(g),
-                    Choice::Wait=>None,
-                    Choice::Ambiguous=>{ workload(2);hold_vehicle(key,model);*slot=Slot::HeldVehicle{model};key.diag(m,2);return }
+                let direct=awaited().iter().find(|w|w.key==key && w.model==asked_model).and_then(|w|w.direct);
+                if let Some(id) = direct {
+                    direct_answer(m, id, asked_model, before, player)
+                } else {
+                    match searched_car(m,key,asked_model,asked_at){
+                        Choice::Unique(g)=>Some(g).filter(eligible),
+                        Choice::Wait=>None,
+                        Choice::Ambiguous=>{ workload(2);hold_vehicle(key,model);*slot=Slot::HeldVehicle{model};key.diag(m,2);return }
+                    }
                 }
             } else if let Some((state,_))=proof.as_mut(){
                 let age=since.elapsed();
@@ -2549,17 +2593,8 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                         state.attempt=tries_after(tries,state.attempt,free);
                         *slot=Slot::None;return
                     }
-                }
-            } else {closest(m,asked_at)};
-            let found = candidate.filter(|g| {
-                Some(*g) != before
-                    && Some(*g) != player
-                    && !is_puppet(*g)
-                    && !retired(*g)
-                    && !crate::objects::is_object(*g)
-                    && !crate::is_ours(*g)
-                    && world::model_of(m, *g) == Some(asked_model)
-            });
+                }.filter(eligible)
+            } else {closest(m,asked_at).filter(eligible)};
             match found {
                 Some(guid) => {
                     if !vehicle { ped_admission::matched(); }
