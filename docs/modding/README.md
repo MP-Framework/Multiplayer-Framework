@@ -66,7 +66,7 @@ The [script reference](../../apps/sixm-server/resources/README.md) has every fun
 | Saved data | `store.get`, `store.set` | |
 | Fights | the `impact` event; return `false` to cancel a hit | |
 
-Not there yet: giving weapons, setting health, changing clothes, markers on
+Not there yet: ammunition, setting health, changing clothes, markers on
 the map, and making people or props.
 
 ## Good to know
