@@ -29,27 +29,42 @@ async function send(action,id,value){
 function render(next){
   const wasHidden=panel.hidden, prevId=document.activeElement?.dataset?.id||remembered;
   const scroll=rows.scrollTop, samePage=model?.page===next.page;
-  const addition=samePage && next.rows.some(r=>r.id==='tools') && !model.rows.some(r=>r.id==='tools');
-  const keep=addition && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
+  // The same list again, perhaps with rows added (the server's answer, a page
+  // of another resource): whoever moved meanwhile stays on the row they chose.
+  const update=samePage && next.cursor===model.cursor;
+  const chosen=update && model.rows.find(r=>r.id===prevId)?.label;
+  const keep=update && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
   model=next;busy=false;epoch++;
   panel.dataset.large=next.large?'yes':'no';
-  panel.hidden=false;text($('eyebrow'),next.title);text($('title'),next.page);
+  panel.hidden=false;text($('title'),next.page);
   text($('description'),next.description);$('description').hidden=!next.description;
   text(status,next.note);$('back').hidden=!next.canBack;
   rows.replaceChildren();
   for(const r of next.rows){
     if(!r||typeof r.id!=='string'||!['button','toggle','choice','submenu','slider','text','section','info'].includes(r.kind))continue;
-    const entry=document.createElement(r.kind==='section'?'h2':'div');
+    const whole=['button','submenu','toggle'].includes(r.kind);
+    const entry=document.createElement(r.kind==='section'?'h2':whole?'button':'div');
     entry.className='row kind-'+r.kind;
     if(r.kind==='section'){text(entry,r.label);rows.append(entry);continue;}
-    const info=document.createElement('div'), label=document.createElement('strong');
-    text(label,r.label);info.append(label);
+    const info=document.createElement('span'), label=document.createElement('strong');
+    info.className='name';text(label,r.label);info.append(label);
     if(r.detail){const detail=document.createElement('small');text(detail,r.detail);info.append(detail);}
     entry.append(info);
     if(r.kind==='info'){
-      const value=document.createElement('span');value.className='info-value';text(value,r.value);entry.append(value);rows.append(entry);continue;
+      const value=document.createElement('span');value.className='side';text(value,r.value);entry.append(value);rows.append(entry);continue;
     }
-    const tag=r.kind==='choice'?'select':r.kind==='slider'||r.kind==='text'?'input':'button';
+    if(whole){
+      // The row itself is the button: click or press it anywhere.
+      const side=document.createElement('span');
+      entry.type='button';entry.dataset.id=r.id;entry.dataset.disabled=String(r.disabled===true);entry.disabled=r.disabled===true;
+      side.className='side';text(side,r.kind==='toggle'?(r.value?'On':'Off'):r.actionLabel);
+      if(r.kind==='submenu'||r.opens)side.classList.add('more');
+      if(side.textContent==='On')side.classList.add('on');
+      if(r.kind==='toggle')entry.setAttribute('aria-pressed',String(r.value===true));
+      entry.onclick=()=>send('select',r.id,r.kind==='toggle'?!r.value:undefined);
+      entry.append(side);rows.append(entry);continue;
+    }
+    const tag=r.kind==='choice'?'select':'input';
     const control=document.createElement(tag);
     control.dataset.id=r.id;control.dataset.disabled=String(r.disabled===true);control.disabled=r.disabled===true;
     control.setAttribute('aria-label',r.label);
@@ -77,18 +92,15 @@ function render(next){
         if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)commit();}
       });
       wrap.append(control,save);entry.append(wrap);
-    }else{
-      control.type='button';
-      text(control,r.kind==='toggle'?(r.value?'On':'Off'):r.kind==='submenu'?(r.actionLabel||'Open ›'):(r.actionLabel||'Run'));
-      if(r.kind==='toggle')control.setAttribute('aria-pressed',String(r.value===true));
-      control.onclick=()=>send('select',r.id,r.kind==='toggle'?!r.value:undefined);
-      entry.append(control);
     }
     rows.append(entry);
   }
   if(samePage)rows.scrollTop=scroll;
   if(keep)return;
-  if(wasHidden||!panel.contains(document.activeElement))focus((addition&&inputs().find(el=>el.dataset.id===prevId))||inputs().find(el=>el.dataset.id===next.cursor)||(samePage&&inputs().find(el=>el.dataset.id===prevId))||inputs()[0]||$('close'));
+  const byId=id=>inputs().find(el=>el.dataset.id===id);
+  const same=chosen && next.rows.find(r=>r.id===prevId&&r.label===chosen || r.label===chosen);
+  if(wasHidden||!samePage||!panel.contains(document.activeElement))
+    focus((same&&byId(same.id))||byId(next.cursor)||(samePage&&byId(prevId))||inputs()[0]||$('close'));
 }
 window.addEventListener('message',({data:d})=>{
   if(!Number.isSafeInteger(d?.revision) || d.revision<=lastRevision)return;
@@ -106,6 +118,11 @@ function move(delta,wrap=true){
   const next=i+delta;
   focus(list[i<0?0:wrap?(next+list.length)%list.length:Math.max(0,Math.min(next,list.length-1))]);
 }
+// The pointer and the keys share one highlight.
+rows.addEventListener('mousemove',e=>{
+  const row=e.target.closest?.('button.row');
+  if(row&&!row.disabled&&row!==document.activeElement&&!document.activeElement?.matches?.('input[type=text],select'))row.focus({preventScroll:true});
+});
 window.addEventListener('keydown',e=>{
   if(!model||e.isComposing)return;
   if(typeof model.closeKey==='string'&&e.key.toLowerCase()===model.closeKey.toLowerCase()){if(!e.repeat){e.preventDefault();void send('close');}return;}

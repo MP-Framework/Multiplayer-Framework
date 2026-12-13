@@ -119,7 +119,8 @@ fn spawn_reuses_framework_and_preserves_classic_and_car_routes() {
     h.vm.load("client.luau", PEDS).unwrap();
     h.tick("f3");
     assert!(h.focus.get());
-    assert_eq!(h.last()["page"], "Spawn");
+    assert_eq!(h.last()["page"], "SixM menu");
+    assert_eq!(h.last()["canBack"], false);
     let click = |h: &Harness, id: &str| {
         h.nui(
             "mod-menu-action",
@@ -128,7 +129,13 @@ fn spawn_reuses_framework_and_preserves_classic_and_car_routes() {
     };
     assert_eq!(click(&h, "entry-1")["ok"], true);
     assert_eq!(h.last()["page"], "Vehicles");
-    assert_eq!(click(&h, "entry-1")["ok"], true);
+    assert_eq!(h.last()["canBack"], true);
+    // The way to remove a car comes before the categories; a category says
+    // how many it holds.
+    assert_eq!(h.last()["rows"][0]["label"], "Remove my vehicle");
+    assert_eq!(h.last()["rows"][1]["actionLabel"], "1");
+    assert_eq!(h.last()["rows"][1]["opens"], true);
+    assert_eq!(click(&h, "entry-2")["ok"], true);
     assert_eq!(h.last()["page"], "Street");
     let r = h.nui(
         "mod-menu-action",
@@ -136,7 +143,7 @@ fn spawn_reuses_framework_and_preserves_classic_and_car_routes() {
     );
     assert_eq!(r["ok"], true);
     assert_eq!(h.last()["page"], "Vehicles");
-    click(&h, "entry-1");
+    click(&h, "entry-2");
     click(&h, "entry-1");
     assert_eq!(*h.calls.borrow(), ["peds:open:1", "car 000000ff"]);
     assert!(!h.focus.get());
@@ -156,18 +163,18 @@ fn menu_harness(ready: bool, pages: Json) -> Harness {
     assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), pages]).is_empty());
     h
 }
+fn labels(h: &Harness) -> Vec<String> {
+    h.last()["rows"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap().to_owned()).collect()
+}
 fn click(h: &Harness, id: &str) -> Json {
     h.nui("mod-menu-action", json!({"action":"select","id":id,"revision":h.last()["revision"]}))
 }
 #[test]
 fn menu_limits_rows_and_releases_focus_before_settings() {
     let h = menu_harness(true, json!({"settings":true,"controls":false,"other":true}));
-    assert_eq!(click(&h, "tools")["ok"], true);
-    assert_eq!(h.last()["page"], "Local tools");
-    // What is not allowed is left out; "Go back" is always there.
-    let ids: Vec<_> = h.last()["rows"].as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
-    assert_eq!(ids, ["entry-1", "back"]);
-    assert_eq!(click(&h, "entry-1")["ok"], true);
+    // Everything is in the one main list; what is not allowed is left out.
+    assert_eq!(labels(&h), ["Vehicles", "Characters", "SixM settings"]);
+    assert_eq!(click(&h, "entry-3")["ok"], true);
     assert_eq!(*h.calls.borrow(), ["peds:open:1", "settings"]);
     assert!(!h.focus.get());
     let h = menu_harness(false, json!({"controls":true}));
@@ -214,8 +221,8 @@ fn menu_ignores_expired_receipt_before_timer_dispatch() {
 #[test]
 fn empty_policy_preserves_stock_and_late_receipts_do_not_reopen() {
     let h = menu_harness(true, json!({}));
-    assert_eq!(h.last()["page"], "Spawn");
-    assert!(!h.last()["rows"].as_array().unwrap().iter().any(|r| r["id"] == "tools"));
+    assert_eq!(h.last()["page"], "SixM menu");
+    assert_eq!(labels(&h), ["Vehicles", "Characters"]);
     h.nui("mod-menu-action", json!({"action":"close","revision":h.last()["revision"]}));
     assert!(!h.focus.get());
     assert!(h.vm.fire_net("peds:pages", None, &[json!("1"), json!({"settings":true})]).is_empty());
@@ -225,11 +232,15 @@ fn empty_policy_preserves_stock_and_late_receipts_do_not_reopen() {
 #[test]
 fn finding_a_car_does_not_spawn_or_delete() {
     let h = menu_harness(true, json!({"cars":true}));
-    for id in ["tools","entry-1","entry-1","entry-1","entry-1"] {
+    for id in ["entry-1","entry-1","entry-1"] {
         assert_eq!(click(&h,id)["ok"],true);
     }
-    assert_eq!(h.last()["page"],"Street");
+    assert_eq!(h.last()["page"],"Example Sedan");
     assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
+    // Only its own row asks for the car.
+    assert_eq!(labels(&h), ["Bring it here", "Pin for this session"]);
+    assert_eq!(click(&h,"entry-1")["ok"],true);
+    assert_eq!(*h.calls.borrow(), ["peds:open:1", "car 000000ff"]);
 }
 #[test]
 fn roster_is_a_local_snapshot_and_ping_is_ours() {
@@ -240,7 +251,7 @@ fn roster_is_a_local_snapshot_and_ping_is_ours() {
     h.vm.load("client.luau", PEDS).unwrap();
     h.tick("f3");
     assert!(h.vm.fire_net("peds:pages", None, &[json!("1"),json!({"players":true})]).is_empty());
-    for id in ["tools", "entry-1", "entry-1"] {
+    for id in ["entry-3", "entry-1"] {
         assert_eq!(click(&h, id)["ok"], true);
     }
     assert_eq!(h.last()["page"], "Players | my ping: 23 ms");
@@ -252,9 +263,13 @@ fn roster_is_a_local_snapshot_and_ping_is_ours() {
 fn pinning_a_character_does_not_apply_it() {
     let h = menu_harness(true, json!({"looks":true}));
     h.vm.load("guard", "skin.set = function() error('unexpected change') end").unwrap();
-    for id in ["tools", "entry-1", "entry-1", "entry-1", "entry-2", "entry-1", "entry-2"] {
+    // Characters, Find by name, the one there is, Pin: back in Characters.
+    for id in ["entry-2", "entry-1", "entry-1", "entry-2"] {
         assert_eq!(click(&h, id)["ok"], true);
     }
+    assert_eq!(h.last()["page"], "Characters");
+    assert_eq!(labels(&h), ["Find by name", "Be yourself again", "Pinned", "Sample"]);
+    assert_eq!(click(&h, "entry-3")["ok"], true);
     assert_eq!(h.last()["page"], "Pinned");
     assert_eq!(h.last()["rows"][0]["label"], "Example Ped");
     assert_eq!(*h.calls.borrow(), ["peds:open:1"]);
@@ -391,11 +406,12 @@ fn directory_sorts_filters_and_withdraws_a_focused_page() {
     assert_eq!(rows[2]["label"],"A");
     assert_eq!(rows[3]["label"],"B");
     assert_eq!(click(&h,"entry-3")["ok"],true);
-    assert_eq!(h.last()["rows"][0]["label"],"Ride [off]");
-    assert_eq!(h.last()["rows"][1]["id"],"back");
+    assert_eq!(h.last()["rows"][0]["label"],"Ride");
+    assert_eq!(h.last()["rows"][0]["actionLabel"],"Off");
+    assert_eq!(labels(&h).len(),1);
     h.vm.load("stop","epoch = 2").unwrap();
     h.tick("");
-    assert_eq!(h.last()["page"],"Spawn");
+    assert_eq!(h.last()["page"],"SixM menu");
     assert_eq!(click(&h,"entry-3")["ok"],false);
     h.vm.load("restart","epoch = 3").unwrap();
     h.tick("");

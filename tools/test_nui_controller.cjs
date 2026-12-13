@@ -31,15 +31,25 @@ function check(entry,body,label){
 }
 try{
 check('apps/sixm-server/resources/peds/ui/index.html',`
-const page={action:'sixm-mod-menu:show',page:'Spawn',cursor:'entry-1',
-  rows:[{id:'entry-1',label:'Vehicles',kind:'button'},{id:'entry-2',label:'Remove',kind:'button'}]};
+const page={action:'sixm-mod-menu:show',page:'SixM menu',cursor:'entry-1',
+  rows:[{id:'entry-1',label:'Vehicles',kind:'button'},{id:'entry-2',label:'Characters',kind:'button'}]};
 post({...page,revision:1});
 pad('down');
 assert(document.activeElement.dataset.id==='entry-2','Pad selects the second action');
-post({...page,revision:2,rows:[...page.rows,{id:'tools',label:'Local tools',kind:'button'}]});
+post({...page,revision:2,rows:[...page.rows,{id:'entry-3',label:'SixM settings',kind:'button'}]});
 assert(document.activeElement.dataset.id==='entry-2','Delayed policy must not change focus');
+assert(document.activeElement.matches('button.row')&&!document.querySelector('.row button'),'The whole row is the button');
 pad('accept');
 assert(sent.length===1 && sent[0][1].id==='entry-2','Accept must keep the highlighted action');
+await new Promise(r=>setTimeout(r,10));
+post({...page,revision:3,rows:[page.rows[0],{id:'entry-2',label:'Admin',kind:'button'},{id:'entry-3',label:'Characters',kind:'button'}]});
+assert(document.activeElement.dataset.id==='entry-3','A page added above must not change what is chosen');
+post({...page,page:'Characters',canBack:true,cursor:'entry-1',revision:4});
+assert(document.activeElement.dataset.id==='entry-1'&&!by('back').hidden,'A new list starts at its own row, with a way back');
+document.querySelector('[data-id=entry-2] .name').click();
+assert(sent.at(-1)[1].id==='entry-2','A click anywhere in the row counts');
+await new Promise(r=>setTimeout(r,10));
+pad('back');assert(sent.at(-1)[1].action==='back','B goes back');
 `,'peds-delayed-policy');
 check('examples/nui_mod_menu/ui/index.html',`
 post({action:'sixm-mod-menu:show',revision:1,page:'Preferences',rows:[

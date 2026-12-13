@@ -28,13 +28,16 @@ If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
 
-## F3 local tools
+## What the F3 menu shows
 
-The optional Local tools row is configured in the stock peds resource, in
-`server.luau` under `visibility`. Restart the resource after editing. Each of
+F3 is one main menu: Vehicles, Characters, pages of other resources, then
+the player list, settings and controls. Which of the optional rows players
+see is configured in the stock peds resource, in `server.luau` under
+`visibility`. `cars` and `looks` are **Find by name** and the pins inside
+Vehicles and Characters. Restart the resource after editing. Each of
 `cars`, `looks`, `players`, `settings`, `controls` and `scale` accepts
 `"all"` or `"admin"`. Omit a key to hide that shortcut. The role is sampled
-when opening; a menu already open keeps its local shortcuts until closed.
+when opening; a menu already open keeps its rows until closed.
 This is **not access control**. It does not disable stock F3 choices,
 commands, local settings, model replication or object handling. No extra
 shared or admin action is granted. With no matching reply the stock menu

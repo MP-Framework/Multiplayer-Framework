@@ -25,4 +25,6 @@ Activation closes F3 and queues menu_select(id) only to the current owning clien
 
 Up to 64 publishing resources. Each snapshot must fit the NUI data limits.
 
+The title is a row of the main menu, after Vehicles and Characters. Number and state stand at the end of a row, state as On or Off.
+
 F3 snapshots descriptions, state and numbers when opened. Reopen for current data. Stop or withdrawal removes the listing even while open. Changing a title, row order, label, ID or admin flag invalidates earlier selections; updating only state or number leaves them valid. Server actions must check current state even if displayed values are older.

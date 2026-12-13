@@ -4,21 +4,25 @@ local function action(id: string, key: string, pad: string?): boolean
 end
 
 --!strict
--- The spawn menu: vehicles and peds. F3 (or /ped) opens it; Up/Down choose, Enter picks,
+-- The main menu: vehicles, characters, pages of other resources, players and
+-- settings. F3 (or /ped) opens it; Up/Down choose, Enter picks,
 -- Backspace goes back, Page Up/Down jump, F3 or Esc closes. /ped reset makes
 -- you yourself again.
 
 local COLUMNS = 44
 local PAGE = 12
+local WEB_PAGE = 20 -- rows in the browser menu, which is slimmer
+local ROOT = "SixM menu"
 
-type Item = { label: string, go: (() -> ())? }
+-- side: short text at the end of the row; opens: it leads to another list.
+type Item = { label: string, side: string?, opens: boolean?, go: (() -> ())? }
 type Screen = { title: string, items: { Item }, at: number }
 
 local stack: { Screen } = {} -- the screens open, the last one shown; empty: closed
 local open = false
 local web = false
 local menu = nil
-local page = { title = "Spawn", items = {{id="empty",label="No entries",kind="button",disabled=true,onSelect=function() end}} }
+local page = { title = ROOT, items = {{id="empty",label="No entries",kind="button",disabled=true,onSelect=function() end}} }
 
 local show: (boolean) -> ()
 local draw: () -> ()
@@ -48,14 +52,16 @@ local function read(file: string, pick: (string, string) -> (), index): { Item }
 				end,
 			})
             if index and not index[model] then
-                index[model] = {model=model, name=name, category=cat, list=lists[cat], at=#lists[cat]}
+                index[model] = {model=model, name=name, go=lists[cat][#lists[cat]].go}
             end
 		end
 	end
 	local out: { Item } = {}
 	for _, cat in order do
 		table.insert(out, {
-			label = cat .. " (" .. #lists[cat] .. ")",
+			label = cat,
+			side = tostring(#lists[cat]),
+			opens = true,
 			go = function()
 				enter(cat, lists[cat])
 			end,
@@ -64,27 +70,24 @@ local function read(file: string, pick: (string, string) -> (), index): { Item }
 	return out
 end
 
--- Session-only bookmarks. Selection opens the original stock category
--- at that entry. It never submits a model or repeats a previous command.
+-- Bookmarks of this session.
 local function remember(list, model)
     local old = table.find(list, model)
     if old then table.remove(list, old) end
     table.insert(list, 1, model)
     if #list > 8 then table.remove(list) end
 end
-local function library(title, index, pins, recent)
+-- Rows to find something by name, and what was pinned or used before. `use` is
+-- what its own row says; `home` opens the list these rows are in again.
+local function finder(index, pins, recent, use, home)
     local function inspect(record)
         local pinned = table.find(pins, record.model)
         enter(record.name, {
-            {label="Show in " .. record.category, go=function()
-                table.insert(stack, {title=record.category, items=record.list, at=record.at})
-                draw()
-            end},
+            {label=use, go=record.go},
             {label=if pinned then "Unpin" else "Pin for this session", go=function()
                 if pinned then table.remove(pins, pinned) else remember(pins, record.model) end
-                -- Return to tools so counts and lists are rebuilt.
-                while stack[#stack].title ~= "Local tools" and #stack > 1 do table.remove(stack) end
-                draw()
+                stack = {stack[1]}
+                home()
             end},
         })
     end
@@ -93,13 +96,14 @@ local function library(title, index, pins, recent)
         for _, id in ids do
             local record = index[id]
             if record then
-                table.insert(out, {label=record.name, go=function() inspect(record) end})
+                table.insert(out, {label=record.name, opens=true, go=function() inspect(record) end})
             end
         end
         return out
     end
     local function narrow(ids, prefix)
-        if #ids <= PAGE or #prefix >= 24 then enter(title .. ": " .. prefix, rows(ids)); return end
+        local title = if prefix == "" then "Find by name" else "Find: " .. prefix
+        if #ids <= PAGE or #prefix >= 24 then enter(title, rows(ids)); return end
         local groups, keys, options = {}, {}, {}
         for _, id in ids do
             local key = index[id].name:lower():sub(1, #prefix + 1)
@@ -108,20 +112,27 @@ local function library(title, index, pins, recent)
         end
         table.sort(keys)
         for _, key in keys do
-            table.insert(options, {label=key .. " (" .. #groups[key] .. ")", go=function()
-                if key == prefix then enter(title .. ": " .. key, rows(groups[key]))
+            table.insert(options, {label=key, side=tostring(#groups[key]), opens=true, go=function()
+                if key == prefix then enter("Find: " .. key, rows(groups[key]))
                 else narrow(groups[key], key) end
             end})
         end
-        enter(title .. ": " .. prefix, options)
+        enter(title, options)
     end
-    local all = {}
-    for id in index do table.insert(all, id) end
-    table.sort(all, function(a,b) return index[a].name:lower() < index[b].name:lower() end)
-    local options = {{label="Find by name", go=function() narrow(all, "") end}}
-    if #pins > 0 then table.insert(options, {label="Pinned", go=function() enter("Pinned", rows(pins)) end}) end
-    if #recent > 0 then table.insert(options, {label="Recent requests", go=function() enter("Recent requests", rows(recent)) end}) end
-    enter(title, options)
+    local find = {label="Find by name", opens=true, go=function()
+        local all = {}
+        for id in index do table.insert(all, id) end
+        table.sort(all, function(a,b) return index[a].name:lower() < index[b].name:lower() end)
+        narrow(all, "")
+    end}
+    local before = {}
+    for _, list in {{"Pinned", pins}, {"Used before", recent}} do
+        local title, ids = list[1], list[2]
+        if #ids > 0 then
+            table.insert(before, {label=title, side=tostring(#ids), opens=true, go=function() enter(title, rows(ids)) end})
+        end
+    end
+    return find, before
 end
 
 local carPins, carRequests = {}, {}
@@ -133,35 +144,37 @@ local vehicles = read("vehicles.txt", function(name, model)
 	show(false)
 end, cars)
 
-local standard: { Item } = {
-	{
-		label = "Vehicles",
-		go = function()
-			enter("Vehicles", vehicles)
-		end,
-	},
-	{
-		label = "Remove my vehicle",
-		go = function()
-			execute("dv")
-			show(false)
-		end,
-	},
-	{
-		label = "Be yourself again",
-		go = function()
-			skin.reset()
-			show(false)
-		end,
-	},
-}
 local looks, lookPins, lookRequests = {}, {}, {}
-for _, item in read("peds.txt", function(name, model)
+local characters = read("peds.txt", function(name, model)
     remember(lookRequests, model)
 	skin.set(model)
 	ui.notify("Becoming " .. name, 3000)
-end, looks) do
-	table.insert(standard, item)
+end, looks)
+
+-- What the server lets this menu show (server.luau). It shows; it allows nothing.
+local allowed = {}
+-- One row that acts right away stands in both lists at a place that does not
+-- move while the list is open.
+local function submenu(title, act, list, index, pins, recent, use, home)
+    local items, before = {}, {}
+    if next(index) and allowed[home] then
+        local find
+        find, before = finder(index, pins, recent, use, function() submenu(title, act, list, index, pins, recent, use, home) end)
+        table.insert(items, find)
+    end
+    table.insert(items, act)
+    for _, rows in {before, list} do
+        for _, row in rows do table.insert(items, row) end
+    end
+    enter(title, items)
+end
+local function vehicleMenu()
+    submenu("Vehicles", {label="Remove my vehicle", go=function() execute("dv"); show(false) end},
+        vehicles, cars, carPins, carRequests, "Bring it here", "cars")
+end
+local function characterMenu()
+    submenu("Characters", {label="Be yourself again", go=function() skin.reset(); show(false) end},
+        characters, looks, lookPins, lookRequests, "Become this character", "looks")
 end
 
 -- Snapshot of the existing client view; no polling, location transfer,
@@ -175,7 +188,7 @@ local function roster()
     local title = if session.latency then "Players | my ping: " .. session.latency .. " ms" else "Players"
     local people = players()
     table.sort(people, function(a,b) return a.id < b.id end)
-    local items = {{label="Refresh snapshot", go=function() table.remove(stack); roster() end}}
+    local items = {{label="Refresh", go=function() table.remove(stack); roster() end}}
     for _, p in people do
         local name = p.name:gsub("%c", " ")
         table.insert(items, {label=clip("#" .. p.id .. " " .. name, COLUMNS - 2)})
@@ -183,11 +196,8 @@ local function roster()
     enter(title, items)
 end
 
--- Keep stock F3 actions independent. A receipt adds local tools only;
--- it never authorises an action on another player or vehicle.
 local serial, waiting, deadline = 0, nil, 0
 local large = false
-local extra = nil
 -- The page directory is a snapshot. Selection sends only a stable row id
 -- back to the VM that published it, never a command from a label.
 local epoch, admin = -1, false
@@ -195,11 +205,10 @@ local function pageItems(p)
     local entries = {}
     for _, row in ipairs(p.rows) do
         if not row.admin or admin then
-            local suffix = (if row.state == nil then "" elseif row.state then " [on]" else " [off]")
-                .. (if row.number then " " .. tostring(row.number) else "")
-            local label = row.label
-            while #label + #suffix > 96 do label = label:sub(1, utf8.offset(label, -1) - 1) end
-            table.insert(entries, {label=label .. suffix, go=function()
+            local side = {}
+            if row.number then table.insert(side, tostring(row.number)) end
+            if row.state ~= nil then table.insert(side, if row.state then "On" else "Off") end
+            table.insert(entries, {label=row.label, side=if #side > 0 then table.concat(side, " ") else nil, go=function()
                 show(false)
                 if not ui.page(p.owner, p.rev, row.id) then ui.notify("Page changed. Open F3 again.", 2400) end
             end})
@@ -218,48 +227,53 @@ local function pageItems(p)
             end
             table.sort(keys)
             for _, key in ipairs(keys) do
-                table.insert(options, {label=key, go=function() find(groups[key], depth+1) end})
+                table.insert(options, {label=key, side=tostring(#groups[key]), opens=true, go=function() find(groups[key], depth+1) end})
             end
             enter(p.title, options)
         end
         local all = table.clone(entries)
-        table.insert(entries, 1, {label="Find by name", go=function() find(all, 1) end})
+        table.insert(entries, 1, {label="Find by name", opens=true, go=function() find(all, 1) end})
     end
     return entries
 end
 
--- Keep delete out of the changing list. It cannot move under a
--- focused page when a publishing resource stops.
-if type(ui.page) == "function" then table.insert(vehicles, standard[2]) end
-
-local function rebuild()
-    if type(ui.page) ~= "function" then return end
-    epoch = ui.page("epoch")
-    local pages = ui.page("list")
-    table.sort(pages, function(a,b)
-        local x,y = a.title:lower(),b.title:lower()
-        if x == y then return a.owner < b.owner end
-        return x < y
-    end)
+-- The main list. What the server's answer adds comes last, so nothing moves
+-- under the pointer when it arrives; pages are sorted among themselves.
+local rebuild: () -> ()
+function rebuild()
+    local pages = {}
+    if type(ui.page) == "function" then
+        epoch = ui.page("epoch")
+        pages = ui.page("list")
+        table.sort(pages, function(a,b)
+            local x,y = a.title:lower(),b.title:lower()
+            if x == y then return a.owner < b.owner end
+            return x < y
+        end)
+    end
     local root = stack[1]
-    local items = {standard[1], {label="Characters", go=function()
-        local chars = {}
-        for i=3,#standard do table.insert(chars, standard[i]) end
-        enter("Characters", chars)
-    end}}
+    local items = {
+        {label="Vehicles", opens=true, go=vehicleMenu},
+        {label="Characters", opens=true, go=characterMenu},
+    }
     local stillHere = false
     for _, p in ipairs(pages) do
         local entries = pageItems(p)
         if #entries > 0 then
             if added == p.rev then stillHere = true end
-            table.insert(items, {label=p.title, go=function()
+            table.insert(items, {label=p.title, opens=true, go=function()
                 added = p.rev
                 enter(p.title, entries)
             end})
         end
     end
-
-    if extra and not web then table.insert(items, extra) end
+    local function tool(key, row)
+        if allowed[key] then table.insert(items, row) end
+    end
+    if type(players) == "function" then tool("players", {label="Players nearby", opens=true, go=roster}) end
+    tool("settings", {label="SixM settings", go=function() show(false); execute("settings") end})
+    tool("controls", {label="Controls", go=function() show(false); execute("rebinds") end})
+    if web then tool("scale", {label="Larger text", side=if large then "On" else "Off", go=function() large = not large; rebuild(); draw() end}) end
     root.items = items
     root.at = math.min(root.at, #items)
     if added and not stillHere and #stack > 1 then stack = {root}; root.at = 1 end
@@ -270,28 +284,11 @@ net.on("peds:pages", function(ticket, allow)
     if not open or not waiting or waiting ~= ticket or type(allow) ~= "table" then return end
     waiting = nil
     if now() >= deadline then return end
-    local tools = {}
-    local function add(key, label, go)
-        if allow[key] == true then table.insert(tools, {label=label, go=go}) end
+    for _, key in {"looks", "players", "cars", "settings", "controls", "scale"} do
+        allowed[key] = allow[key] == true
     end
-    if next(looks) then add("looks", "Character index", function() library("Characters", looks, lookPins, lookRequests) end) end
-    if type(players) == "function" then add("players", "Players in view", roster) end
-    if next(cars) then add("cars", "Car index", function() library("Cars", cars, carPins, carRequests) end) end
-    add("settings", "SixM settings", function() show(false); execute("settings") end)
-    add("controls", "Controls and menu key", function() show(false); execute("rebinds") end)
-    if web then
-        add("scale", "Toggle larger text", function() large = not large; draw() end)
-    end
-    if allow.admin == true then
-        admin = true
-        rebuild()
-        if #stack == 1 then draw(); if web and not menu.refresh() then show(false) end end
-    end
-    if #tools == 0 or not open then return end
-    local root = stack[1]
-    extra = {label="Local tools", go=function() enter("Local tools", tools) end}
-    -- Do not shift an existing row under the pointer or focused button.
-    if not web then table.insert(root.items, extra) end
+    admin = allow.admin == true
+    rebuild()
     if #stack == 1 then
         draw()
         if web and not menu.refresh() then show(false) end
@@ -300,11 +297,11 @@ end)
 
 local function browser_rows()
     local current = stack[#stack]
-    local first = math.floor((current.at - 1) / PAGE) * PAGE + 1
-    local last = math.min(first + PAGE - 1, #current.items)
+    local first = math.floor((current.at - 1) / WEB_PAGE) * WEB_PAGE + 1
+    local last = math.min(first + WEB_PAGE - 1, #current.items)
     local out = {}
-    local function item(id, label, run, detail)
-        table.insert(out, { id=id, label=label, kind="button", onSelect=run, detail=detail })
+    local function item(id, row, run)
+        table.insert(out, { id=id, label=string.sub(row.label, 1, 96), kind="button", onSelect=run, actionLabel=row.side, opens=row.opens })
     end
     for i = first, last do
         local selected = current.items[i]
@@ -312,29 +309,27 @@ local function browser_rows()
             table.insert(out, {id="entry-" .. i, label=selected.label, kind="info"})
             continue
         end
-        item("entry-" .. i, string.sub(selected.label, 1, 96), function()
+        item("entry-" .. i, selected, function()
             current.at = i
             if selected.go then selected.go() end
             return true
         end)
     end
-    if first > 1 then item("prev", "Previous page", function() current.at = first - 1; draw(); return true end) end
-    if last < #current.items then item("next", "Next page", function() current.at = last + 1; draw(); return true end) end
-    if #stack > 1 then item("back", "Go back", function() table.remove(stack); if #stack == 1 then added = nil end; draw(); return true end) end
-    if #stack == 1 and extra then
-        item("tools", extra.label, function() extra.go(); return true end)
-    end
-    if #out == 0 then item("empty", "No entries", function() return false, "No entries are available." end) end
+    if first > 1 then item("prev", {label="Previous page"}, function() current.at = first - 1; draw(); return true end) end
+    if last < #current.items then item("next", {label="Next page"}, function() current.at = last + 1; draw(); return true end) end
+    if #out == 0 then item("empty", {label="No entries"}, function() return false, "No entries are available." end) end
     page.cursor = "entry-" .. current.at
     page.large = large
     page.title = current.title
-    page.description = (#current.items > 0 and string.format("%d-%d of %d", first, last, #current.items) or "No entries")
+    -- The way back is the arrow beside the title, B or Esc.
+    page.canBack = #stack > 1
+    page.description = if #current.items > WEB_PAGE then string.format("%d-%d of %d", first, last, #current.items) else nil
     page.items = out
 end
 
 if type(SixMModMenu) == "table" then
     menu = SixMModMenu.new({
-        title = "SixM Spawn",
+        title = "SixM",
         closeKey = function() return type(input.action_key) == "function" and input.action_key("spawn") or "F3" end,
         pages = { main = page },
         onClose = function() waiting = nil; web = false; open = false; input.capture(false); ui.hide("left") end,
@@ -356,7 +351,7 @@ function draw()
 	for i = first, math.min(first + PAGE - 1, #s.items) do
 		table.insert(rows, {
 			band = if i == s.at then "selected" else "plain",
-			spans = { { 1, clip(s.items[i].label, COLUMNS - 2), "text" } },
+			spans = { { 1, clip(s.items[i].label .. (if s.items[i].side then "  " .. s.items[i].side else ""), COLUMNS - 2), "text" } },
 		})
 	end
 	table.insert(rows, { band = "rule", spans = {} })
@@ -375,21 +370,9 @@ function show(on: boolean)
         return
     end
     if on then
-        if type(ui.page) == "function" then
-            stack = {{title="Spawn", items={}, at=1}}
-            admin, extra, added = false, nil, nil
-            rebuild()
-        elseif #stack == 0 then
-            stack = {{title="Spawn", items=table.clone(standard), at=1}}
-        elseif extra then
-            local root = stack[1]
-            if stack[2] and stack[2].title == "Local tools" then stack = {root}; root.at = 1 end
-            if root.items[#root.items] == extra then
-                table.remove(root.items)
-                if root.at > #root.items then root.at = 1 end
-            end
-            extra = nil
-        end
+        stack = {{title=ROOT, items={}, at=1}}
+        admin, allowed, added = false, {}, nil
+        rebuild()
         serial = serial % 999999999 + 1
         local ticket = tostring(serial)
         waiting = ticket

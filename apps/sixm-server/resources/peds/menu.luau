@@ -26,13 +26,13 @@ local function send()
         table.insert(rows, { id = row.id, label = row.label, detail = row.detail,
             kind = row.kind, value = row.value, options = options, disabled = row.disabled == true,
             min = row.min, max = row.max, step = row.step, maxLength = row.maxLength, placeholder = row.placeholder,
-            actionLabel = row.actionLabel })
+            actionLabel = row.actionLabel, opens = row.opens == true })
     end
     local closeKey = active.spec.closeKey
     if type(closeKey) == "function" then closeKey = closeKey() end
     return SendNUIMessage({ action = "sixm-mod-menu:show", revision = revision, closeKey = closeKey,
         title = active.spec.title, page = p.title, cursor = p.cursor, large = p.large == true, description = p.description, depth = #active.path,
-        rows = rows, canBack = #active.path > 1, note = active.note })
+        rows = rows, canBack = #active.path > 1 or p.canBack == true, note = active.note })
 end
 local function close()
     if not active then return end

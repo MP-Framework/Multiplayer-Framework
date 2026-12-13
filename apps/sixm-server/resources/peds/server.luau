@@ -1,4 +1,5 @@
--- This block controls discovery of local tools, NOT gameplay authority.
+-- What the F3 menu shows besides cars, characters and pages; NOT gameplay
+-- authority. looks and cars: "Find by name" and pins in those two lists.
 -- Values: "all", "admin"; missing or anything else means hidden.
 local visibility = {
     looks = "all",
