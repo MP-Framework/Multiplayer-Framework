@@ -1105,14 +1105,16 @@ impl Puppet {
     }
 }
 
+#[path="pop_in.rs"] mod pop_in;
 struct Puppets {
+    pop: Option<pop_in::Meter>,
     on: bool,
     by_player: BTreeMap<u32, Puppet>,
     /// Clones of other games' NPCs, by object id.
     by_object: BTreeMap<u32, Puppet>,
 }
 
-static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
+static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { pop: None, on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
 
 fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
     PUPPETS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1387,6 +1389,7 @@ pub(crate) fn purge_streamed_but(m: &Mod, car: Option<Guid>) {
     crate::outfit::clear_queue();
     let (players, objects) = {
         let mut p = puppets();
+        if let Some(meter) = &mut p.pop { meter.purge(); }
         (std::mem::take(&mut p.by_player), std::mem::take(&mut p.by_object))
     };
     let (aboard, players): (BTreeMap<_, _>, BTreeMap<_, _>) = players.into_iter().partition(|(_, p)| {
@@ -2098,6 +2101,8 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     for p in &mut gone {
         remove_object(m, p);
     }
+    let mut pop = puppets().pop.take().unwrap_or_default();
+    pop.start_frame(view, here, now);
     let motion = crate::arrival::observer(here, now);
     let mut candidates = Vec::new();
     // Bound the extra streaming ring without taking slots from close traffic.
@@ -2115,6 +2120,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             // so admit fresh local traffic first, not the oldest network IDs.
             let continuing = p.by_object.get(id).is_some_and(|p| !matches!(p.ped, Slot::None));
             let distance = here.map(|pos| pos.distance(v3(latest.pos)));
+            pop.state(*id, latest, distance, now.saturating_duration_since(*received), now);
             let Some(rank) = ambient_replica_rank(continuing, distance, latest.vehicle != 0, now.saturating_duration_since(*received)) else { continue; };
             let outer = latest.vehicle != 0 && distance.is_some_and(|d| d > INNER_TRAFFIC_RING);
             if outer && continuing { outer_live += 1; }
@@ -2163,7 +2169,7 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     }
     for (_, _, outer_new, id, o, history, _) in candidates {
         if outer_new {
-            if outer_live >= OUTER_TRAFFIC_SLOTS { continue; }
+            if outer_live >= OUTER_TRAFFIC_SLOTS { pop.outer(*id); continue; }
             outer_live += 1;
         }
         let rtt = view.player_rtt.get(&o.owner).copied();
@@ -2177,15 +2183,20 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
             && !retired(car) && world::exists(m, car) && world::model_of(m, car) == Some(s.vehicle)
         {
             let cursor = ahead.as_secs_f64() - DELAY.as_secs_f64() - offset_of(history, now);
-            crate::vehtrace::note(*id, crate::vehtrace::Role::Npc, car, history, cursor, game::coords(m, car), s.pos, rtt, here);
+            let at = game::coords(m, car);
+            if let Some(at) = at { pop.observed(*id, car, at, v3(s.pos), here, now); }
+            crate::vehtrace::note(*id, crate::vehtrace::Role::Npc, car, history, cursor, at, s.pos, rtt, here);
         }
         p.air.ingest_history(history);
         step(m, &mut p, &s, model, &[], o.owner, EntityRef::Object(*id), false, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now).filter(|_| view.players.contains_key(&o.owner)));
         if let Some(i) = p.impact.take() {
             hits.push(i);
         }
+        pop.after(*id, p.ped, p.vehicle, here, now);
         puppets().by_object.insert(*id, p);
     }
+    pop.finish(now);
+    puppets().pop = Some(pop);
     hits
 }
 
