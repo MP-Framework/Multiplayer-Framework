@@ -44,6 +44,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `peds/peds.txt`: Model list data.
 - `peds/ui/`: Browser menu.
 - `playerblips/`: Map markers.
+- `race/`: Car races ([design](races.md)).
 - `roster/`: Player list scripts.
 - `roster/ui/`: Roster page and assets.
 - `save/`: Player save scripts.
@@ -135,10 +136,12 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `pool.rs`: Local character pool reads.
 - `pose.rs`: Remote body poses.
 - `puppets.rs`: Remote character creation and updates.
+- `race.rs`: The game's race checkpoints and map markers for races.
 - `radio.rs`: Radio playback synchronisation.
 - `resources.rs`: Client resource execution.
 - `ride.rs`: Passenger entry.
 - `sdl_pad.rs`: Controller state through SDL.
+- `script_markers.rs`: The game's script markers (race checkpoints) and the `marker` test command.
 - `takeoff.rs`: Airborne movement and send timing.
 - `testdata/`: Recorded driving trace fixture.
 - `tp.rs`: Teleport staging and visible state.

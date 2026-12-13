@@ -43,6 +43,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
+| `/race` | `[join, leave, list or status]`; admins also `new, edit, cp, undo, car, time, weather, save, delete, start, end` | Join a car race, or define one. See [races](#races). |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
@@ -115,7 +116,8 @@ commands you don't understand.
 | `damage` | none | Show damage diagnostics. |
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data, not change clothes. |
-| `blips` | none | Report player marker state, not toggle it. |
+| `blips` | none | Report player and race marker state, not toggle it. |
+| `marker` | `<0\|1\|2\|3\|5> [<offset><type>=<value> ...]`, `clear` | For testing: make one of the game's script markers 8 m ahead (kind 2 is the race checkpoint; see `docs/dev/races.md`), or remove those made. |
 | `resources` | none | Inspect client resources. |
 | `fivem` | none | Report compatibility layer status. |
 | `eval` | `resource code` | Evaluate code in a running client resource. |
@@ -159,6 +161,51 @@ for the current character model. A queued request doesn't guarantee a spawn.
 | `health` | `id [hp]` | Read or set health. |
 | `del` | `id` or `all` | Request deletion of one or all tracked entities. |
 | `delete` | `id` or `all` | Same as `del`. |
+
+## Races
+
+Admins define races once and the server keeps them. Anyone can then run one: one race at a time per
+server, in free roam. The server keeps the time and decides who finished where.
+
+**Running a race.** Each race's start is on the map ("Race: airport"). Go there and the panel says
+"Press E to start it". Pressing E opens the race and tells everyone in chat; they have 60 seconds to type
+`/race join` (or press E at the start). Then a five-second count begins by itself; whoever opened it can
+`/race start` to skip the wait.
+
+When you join:
+
+- You race in the race's own copy of the world: players who are not in it, the traffic, parked cars and
+  planes are gone until you leave.
+- The time and weather are the race's own, for you only.
+- You are moved to the grid behind the start line, the race's car appears there for you and you are put
+  in the driver's seat with the engine running. It stays still until GO, and you stay in it until you
+  finish.
+- Everyone starts from the same spot: the other racers' cars are ghosts you drive through until
+  10 seconds after GO, and turn solid once you are apart.
+
+Drive through each checkpoint in turn: the next one stands as a pink beam with its distance, and all of
+them are on your map. The panel on the right shows your time, checkpoints, the distance to the next one and the
+standings. Finishes are announced as they happen, then the results in chat. The others get two minutes
+after the winner. At the end, or if you `/race leave`, you are back in the shared world and the car goes.
+
+`/race list` names the races, `/race status` says what is on, and `/race end` (whoever opened it, or an
+admin) calls it off.
+
+**Defining a race (admins).**
+
+1. `/race new airport` starts a race called airport (up to 24 letters, digits, - or _).
+2. `/race cp` where you stand sets the start line. Drive the route and `/race cp` at each checkpoint
+   (at least 20 m apart, up to 63). On a controller, D-pad left does the same as `/race cp`, so you can
+   mark the route without stopping; a panel on the right shows the race and its checkpoints so far.
+   `/race undo` takes the last one back; `/race cp x y z` places one by coordinates.
+3. `/race car tulip` (or a model hash), `/race time 21:30` and `/race weather rain` set the car, time
+   and weather. The defaults are the tulip, 12:00 and clear. Weathers: sunny, clear, clouds, overcast,
+   fog, drizzle, rain, thunder, hurricane.
+4. `/race save` keeps it, and its start appears on everyone's map. Up to 16 races. Saving ends the
+   definition: D-pad left goes back to the game until the next `/race new` or `/race edit`.
+
+`/race edit airport` changes a saved race (then `/race save` again) and `/race delete airport` removes it.
+Tracks saved by the first version of races are races too, with the defaults.
 
 ## Map marker and meeting friends
 

@@ -63,6 +63,9 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("flight/server.luau", include_str!("../resources/flight/server.luau")),
     ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
     ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
+    ("race/resource.toml", include_str!("../resources/race/resource.toml")),
+    ("race/server.luau", include_str!("../resources/race/server.luau")),
+    ("race/client.luau", include_str!("../resources/race/client.luau")),
     ("save/resource.toml", include_str!("../resources/save/resource.toml")),
     ("save/server.luau", include_str!("../resources/save/server.luau")),
     ("save/client.luau", include_str!("../resources/save/client.luau")),
@@ -525,6 +528,7 @@ mod tests {
         assert!(dir.join("resources/peds/server.luau").exists());
         assert!(dir.join("resources/playerblips/client.luau").exists());
         assert!(dir.join("resources/world/server.luau").exists());
+        assert!(dir.join("resources/race/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
         assert!(init(&dir, true).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");

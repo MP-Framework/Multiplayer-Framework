@@ -97,17 +97,36 @@ impl Hub {
     }
 }
 
+/// How far from its holder a placed car may be made.
+pub const PLACE_REACH: f32 = 30.;
+
 impl Handle {
     /// Opt-in only. Keep the same lock through pose lookup, allocation,
     /// registration and publication. Never clear old cars on a failed spawn.
     pub fn spawn_held_car(&self, instance: &Arc<()>, id: u32, model: u64) -> Option<u32> {
+        self.spawn_held_car_at(instance, id, model, None)
+    }
+
+    /// As [`Self::spawn_held_car`], at `place` (a position and heading in
+    /// degrees) instead of 5 m ahead: within [`PLACE_REACH`] of the holder,
+    /// whose game makes the car.
+    pub fn spawn_held_car_at(&self, instance: &Arc<()>, id: u32, model: u64, place: Option<([f32; 3], f32)>) -> Option<u32> {
         let mut h = hub(&self.hub);
         let p = h.peers.get(&id)?;
         if model == 0 || !p.announced || p.conn.close_reason().is_some() { return None; }
         let (holder, zone) = ((id, p.conn.stable_id()), p.zone);
         let (at, heading) = (p.pos?, p.heading);
-        let (sin, cos) = heading.to_radians().sin_cos();
-        let pos = [at[0] - sin * 5., at[1] + cos * 5., at[2]];
+        let (pos, heading) = match place {
+            Some((pos, heading)) => {
+                let (dx, dy, dz) = (pos[0] - at[0], pos[1] - at[1], pos[2] - at[2]);
+                if (dx * dx + dy * dy + dz * dz).sqrt() > PLACE_REACH || !heading.is_finite() { return None; }
+                (pos, heading.rem_euclid(360.))
+            }
+            None => {
+                let (sin, cos) = heading.to_radians().sin_cos();
+                ([at[0] - sin * 5., at[1] + cos * 5., at[2]], heading)
+            }
+        };
         if !pos.iter().all(|x| x.is_finite()) { return None; }
         let old = h.held(instance, holder);
         let (said, msg) = h.spawn_object(id, ObjectKind::Vehicle, model, pos, heading);
