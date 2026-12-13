@@ -267,15 +267,18 @@ pub struct CarInputState {
     pub fallback: bool,
     pub ranges: [Option<(f32, f32)>; 4],
     pub last_written: Option<[f32; 4]>,
+    /// What the game adds to our steering, eased: taken off what is written.
+    pub added: f32,
     pub checked_frames: u32,
     pub won_frames: u32,
     pub consecutive_misses: u32,
     pub unavailable_reads: u32,
 }
 
-/// How far the steering may be from what was written and still be ours: the
-/// game adds some of its own to a car that moves (up to 0.16 seen, 2026-12-14).
-/// The other three come back as written.
+/// How far the steering may be from what was written and still be ours. The
+/// character at the wheel of a copy has the game's own driving in it, which
+/// adds some steering to ours (`title+3D72620`; 0.29 seen at a red light,
+/// 2026-12-14). The other three come back as written.
 const CI_STEERING_TOLERANCE: f32 = 0.3;
 
 #[inline]
@@ -308,11 +311,15 @@ impl CarInputState {
             });
         }
 
+        let off: [f32; 4] = std::array::from_fn(|i| (expected[i] - got[i]).abs());
+        if off[0] <= CI_STEERING_TOLERANCE {
+            self.added += (got[0] - expected[0] - self.added) * 0.3;
+        }
+
         if is_neutral(expected) && is_neutral(got) {
             return;
         }
 
-        let off: [f32; 4] = std::array::from_fn(|i| (expected[i] - got[i]).abs());
         let others = off[1..].iter().all(|&o| o <= CI_READBACK_TOLERANCE);
         let matched = others && off[0] <= CI_STEERING_TOLERANCE;
         // A little steering and nothing else: no proof of a write that arrived.
@@ -682,6 +689,8 @@ fn apply_step(
         return ApplyOutcome::Fallback;
     }
 
+    let mut vals = vals;
+    vals[0] = (vals[0] - st.added).clamp(-1.0, 1.0);
     write_vals(entity_id, comp, vals);
     st.active = true;
     st.last_written = Some(vals);
@@ -887,6 +896,7 @@ fn finalize_state(states: &mut HashMap<Guid, CarInputState>, veh: Guid, remove: 
         st.active = false;
         st.steered = false;
         st.last_written = None;
+        st.added = 0.0;
     }
 }
 
@@ -1754,6 +1764,30 @@ mod tests {
         st.last_written = Some([0.1, 0.0, 0.0, 0.0]);
         st.record_readback(Some([0.0; 4]));
         assert_eq!((st.checked_frames, st.consecutive_misses), (202, 2));
+    }
+
+    /// The driver holds the wheel straight at a red light and the game adds a
+    /// quarter to the left: the wheels end up straight all the same.
+    #[test]
+    fn what_the_game_adds_is_taken_off_again() {
+        for (want, adds) in [(0.0, -0.25), (0.4, 0.15), (-0.7, 0.2), (0.3, 0.0)] {
+            let mut st = CarInputState::default();
+            let car = std::cell::Cell::new(0.0);
+            for _ in 0..40 {
+                apply_step(
+                    &mut st,
+                    CompLookup::Ready(VehicleClass::Road, 0x4_0001, 0x1000),
+                    [want, 0.4, 0.0, 0.0],
+                    |_, _| (Some((-1.0, 1.0)), Some(1)),
+                    |_| Some([car.get(), 0.4, 0.0, 0.0]),
+                    |_| panic!("nothing to enable"),
+                    |_| false,
+                    |_, _, v| car.set((v[0] + adds).clamp(-1.0, 1.0)),
+                );
+            }
+            assert!((car.get() - want).abs() < 0.01, "{want} {adds}: {}", car.get());
+            assert!(!st.fallback);
+        }
     }
 
     #[test]
