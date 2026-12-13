@@ -477,9 +477,14 @@ pub fn pressed(m: &Mod, a: Action) -> bool {
 /// go of nothing but pressing LB or RB too does not cut a sentence off.
 pub fn talk_held(m: &Mod, was: bool) -> bool {
     let b = all(m)[Talk as usize];
-    let key = b.key != 0 && if b.key < 0x08 { mouse_down(b.key) } else { m.key_down(b.key) };
+    let key = b.key != 0 && down(m, b.key);
     key || b.pad != 0
         && crate::pad_source::sample(m).is_some_and(|p| pad_matches(p.buttons, b.pad) || was && p.buttons & b.pad == b.pad)
+}
+/// Whether a key or a mouse button is down: the host follows no mouse buttons
+/// (it begins at virtual key 8), so they are asked for from Windows.
+pub(crate) fn down(m: &Mod, k: u32) -> bool {
+    if k < 0x08 { mouse_down(k) } else { m.key_down(k) }
 }
 #[cfg(windows)]
 fn mouse_down(k: u32) -> bool {
