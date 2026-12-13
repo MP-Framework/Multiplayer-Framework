@@ -100,7 +100,7 @@ fn parked_and_empty(
     passengers: Option<i32>,
     seat: impl FnMut(i32) -> Option<Option<Guid>>,
 ) -> bool {
-    let Some(count) = passengers.filter(|count| (0..=15).contains(count)) else { return false };
+    let Some(count) = passengers.and_then(crate::world::capped_passengers) else { return false };
     if !speed.is_some_and(|speed| (0.0..=0.35).contains(&speed)) { return false; }
     let mut seat = seat;
     (-1..count).all(|index| seat(index) == Some(None))

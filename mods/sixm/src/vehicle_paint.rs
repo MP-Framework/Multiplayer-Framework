@@ -167,7 +167,7 @@ impl Playback {
         { return; }
         let speed = m.call(n::GET_ENTITY_SPEED, &Args::new().guid(car)).map(|r| r.float());
         let count = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car))
-            .map(|r| r.int()).filter(|n| (0..=15).contains(n));
+            .map(|r| r.int()).and_then(crate::world::capped_passengers);
         if !speed.is_some_and(|v| (0.0..0.15).contains(&v))
             || !count.is_some_and(|n| (-1..n).all(|seat| crate::world::seat_occupant(m, car, seat) == Some(None)))
             || crate::paint_factory::fitted_kit(car) != Some(paint.kit)

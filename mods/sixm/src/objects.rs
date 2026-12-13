@@ -119,9 +119,8 @@ fn settling(m: &Mod, veh: Guid, model: u64, pending: &mut Option<Settle>, now: I
         && game::coords(m, veh).is_some_and(|p| p.distance(job.initial) < 0.05)
         && m.call(n::GET_ENTITY_SPEED, &args).is_some_and(|v| (0.0..0.01).contains(&v.float()))
         && m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &args).is_some_and(|r| {
-            let count = r.int();
-            (0..i32::from(world::MAX_SEATS)).contains(&count)
-                && (-1..count).all(|i| world::seat_occupant(m, veh, i) == Some(None))
+            world::capped_passengers(r.int()).is_some_and(|count|
+                (-1..count).all(|i| world::seat_occupant(m, veh, i) == Some(None)))
         });
     let age = now.duration_since(job.start);
     let due = now >= job.next;

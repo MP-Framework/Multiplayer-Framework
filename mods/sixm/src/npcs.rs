@@ -811,7 +811,7 @@ fn traffic_group_is_driver_only(
     passenger_count: Option<i32>,
     mut seat: impl FnMut(i32) -> Option<Option<Guid>>,
 ) -> bool {
-    let Some(count) = passenger_count.filter(|v| (0..=15).contains(v)) else { return false; };
+    let Some(count) = passenger_count.and_then(crate::world::capped_passengers) else { return false; };
     seat(-1) == Some(Some(driver)) && (0..count).all(|index| seat(index) == Some(None))
 }
 
