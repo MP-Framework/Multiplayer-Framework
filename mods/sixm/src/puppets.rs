@@ -406,7 +406,11 @@ pub fn on_its_way(model:u64, at:Vector3)->bool {
     awaited().iter().any(|w|w.model==model && w.since.elapsed()<w.key.bind_window() && w.at.distance(at)<MADE_WITHIN)
 }
 /// Drops the request held for `key`'s `model`, so a new one may go out.
-fn forget_held(key:VehicleKey,model:u64){awaited().retain(|w|!(w.key==key && w.model==model && w.before.is_none()));}
+fn forget_held(key:VehicleKey,model:u64){awaited().retain(|w|{
+    let drop=w.key==key && w.model==model && w.before.is_none();
+    if drop && let Some(id)=w.direct { crate::direct_car::dropped(id,"forget_held"); }
+    !drop
+});}
 fn hold_vehicle(key:VehicleKey,model:u64){if let Some(w)=awaited().iter_mut().find(|w|w.key==key && w.model==model){w.before=None;}}
 // Counts only, never coordinates; sent to the server with the gates below.
 static WORK:[std::sync::atomic::AtomicU32;6]=[const {std::sync::atomic::AtomicU32::new(0)};6];
@@ -536,12 +540,17 @@ fn direct_answer(m: &Mod, id: u32, model: u64, before: Option<Guid>, player: Opt
             || crate::objects::is_object(g) || crate::is_ours(g);
         match direct_handoff(g, protected, model, |car| world::model_of(m, car)) {
             // Preserve the hold on a conflict. Never register damage proof for another slot.
-            DirectHandoff::Protected => return None,
+            DirectHandoff::Protected => {
+                crate::direct_car::disposition(g, "refused reason=already_managed", false);
+                return None;
+            }
             DirectHandoff::Bind(car) => {
                 crate::damage::direct(car, model);
+                crate::direct_car::disposition(car, "bound", false);
                 return Some(car);
             }
             DirectHandoff::Reject => {
+                crate::direct_car::disposition(g, "refused reason=model", false);
                 crate::stats::event(format!("ev=direct_car phase=rejected model={model:016x}"));
                 retire_car(m, g);
             }
@@ -1341,6 +1350,13 @@ pub(crate) fn possible_copy(g: Guid, model: u64, pos: Vector3) -> bool {
         && w.before.as_ref().is_none_or(|known| !known.contains(&(g.low, g.high))))
 }
 
+pub(crate) fn verifying_car(g: Guid) -> bool {
+    let p = puppets();
+    let found = p.by_player.values().chain(p.by_object.values()).any(|p|
+        matches!(p.vehicle, Slot::VerifyVehicle { guid, .. } if guid == g));
+    found
+}
+
 pub fn is_puppet(g: Guid) -> bool {
     if retired(g) {
         return true;
@@ -1520,6 +1536,7 @@ pub(crate) fn retire_car(m: &Mod, car: Guid) {
         None
     };
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((car, hidden, true));
+    crate::direct_car::disposition(car,"retirement_queued",false);
 }
 
 fn retired_hidden(m: &Mod, car: Guid, hidden: bool) {
@@ -1608,12 +1625,18 @@ fn bury(m: &Mod, unloading: bool) {
             inspected += 1;
         }
         // Most entries are just waiting for their grace. Do not poll every handle each frame.
-        if action != Disposal::Wait && !world::exists(m, g) { continue; }
+        if action != Disposal::Wait && !world::exists(m, g) {
+            if car { crate::direct_car::disposition(g,"retirement_lost_or_unreadable",true); }
+            continue;
+        }
         match action {
             Disposal::Delete => {
                 if let Some(gone) = world::try_delete(m, g, car) {
                     deleted += 1;
-                    if gone { continue; }
+                    if gone {
+                        if car { crate::direct_car::disposition(g,"taken_away evidence=delete_ack",true); }
+                        continue;
+                    }
                 }
                 retry.push((g, Some(Instant::now()), car)); // includes any newly detached occupant
                 continue;
@@ -1853,7 +1876,11 @@ fn v3(p: [f32; 3]) -> Vector3 {
 pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
     crate::far_cars::reconcile(m, view);
     report_work(m,Instant::now());
-    if view.id.is_some() { awaited().retain(|w|w.key.live(view)); }
+    if view.id.is_some() { awaited().retain(|w| {
+        let keep=w.key.live(view);
+        if !keep && let Some(id)=w.direct { crate::direct_car::dropped(id,"left_view"); }
+        keep
+    }); }
     let mut hits = Vec::new();
     // As for spawns: nothing is made while the screen is faded out.
     if !puppets().on || !world::screen_faded_in(m) {
@@ -2471,7 +2498,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 }
                 // Asked directly, the car comes back by its request id: no
                 // pool snapshot to tell it from the cars already there.
-                let direct = if vehicle { crate::direct_car::submit(model, [at.x, at.y, at.z], heading) } else { None };
+                let direct = if vehicle { crate::direct_car::submit(Some(key), model, [at.x, at.y, at.z], heading) } else { None };
                 // Refused: the title makes no car now, for CREATE_VEHICLE
                 // neither. Asked again shortly. Searched for instead, it was
                 // never found, held back every other car for up to 18 s and
