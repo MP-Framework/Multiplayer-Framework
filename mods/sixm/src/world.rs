@@ -740,17 +740,6 @@ pub fn board(m: &Mod, ped: Guid, vehicle: Guid, seat: i32) {
     m.call(n::TASK_ENTER_VEHICLE, &Args::new().guid(ped).guid(vehicle).int(-1).int(seat).float(1.0).int(1));
 }
 
-/// The seat `ped` is on its way into (-1 the driver's) while it is getting
-/// into a vehicle (`IS_PED_GETTING_INTO_A_VEHICLE`, then
-/// `GET_SEAT_PED_IS_TRYING_TO_ENTER`); None when it is not, or either answer
-/// could not be read.
-pub fn entering_seat(m: &Mod, ped: Guid) -> Option<i32> {
-    if getting_in(m, ped) != Some(true) {
-        return None;
-    }
-    trying_seat(m, ped)
-}
-
 /// Whether `ped` is getting into a vehicle (`IS_PED_GETTING_INTO_A_VEHICLE`,
 /// one native); None when it could not be read.
 pub fn getting_in(m: &Mod, ped: Guid) -> Option<bool> {
