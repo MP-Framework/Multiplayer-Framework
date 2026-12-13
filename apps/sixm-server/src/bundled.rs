@@ -12,9 +12,14 @@
 //! - otherwise left alone, as the host changed it: the new version goes to
 //!   `resources/.new/<path>` for them to compare and merge.
 //!
-//! Replaced files are copied to `resources/.previous/` first, with what the
-//! update added and the record before it, so going back to the previous
-//! program ([`restore`]) puts the old files back too. Nothing else in the
+//! An update is all or nothing: every new file is written beside its target
+//! first, and only once all are written are they renamed into place. The
+//! files it replaces, what it added and the record before it go to
+//! `resources/.previous/`, which takes the place of the last update's backup
+//! only once everything has worked. Going back to the previous program
+//! ([`restore`]) puts the old files back, except those the host changed
+//! since. A file that can't be read stops the update: only a missing one
+//! counts as missing. Nothing else in the
 //! folder is touched: saved data (`store.json`, `kvp.json`) and resources of
 //! the host's own. Hashes ignore CRLF against LF line ends: Windows and Linux
 //! builds bundle the same files with different ones, and editors change them.
@@ -31,6 +36,10 @@ const RECORD: &str = ".bundled.json";
 const NEW: &str = ".new";
 const PREVIOUS: &str = ".previous";
 const ABOUT: &str = "update.json";
+/// The next backup, while an update is under way.
+const PREVIOUS_NEXT: &str = ".previous.next";
+/// The end of a new file's name while it waits beside its target.
+const WAITING: &str = ".sixm-new";
 
 /// What was written, by which build.
 #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -48,6 +57,10 @@ struct About {
     added: Vec<String>,
     /// Whether there was a record before (else going back removes it).
     had_record: bool,
+    /// The hash of what the update wrote at each path: going back leaves a
+    /// file the host changed since.
+    #[serde(default)]
+    wrote: BTreeMap<String, String>,
 }
 
 /// The hash a bundled file is known by: of its text with CRLF made LF.
@@ -78,6 +91,8 @@ pub enum Action {
     Edited,
     /// Its resource folder was removed by the host: leave it out.
     Removed,
+    /// Not the current version, and updates are off: left as it is.
+    Kept,
 }
 
 /// What to do with a bundled file whose new text hashes to `new`, given what
@@ -177,9 +192,57 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// What is at `path`: `None` only when nothing is there.
+fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("can't read {}: {e}", path.display())),
+    }
+}
+
+/// `chat/server.luau` → `chat/server.luau.sixm-new`.
+fn waiting(target: &Path) -> std::path::PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(WAITING);
+    target.with_file_name(name)
+}
+
+/// Writes `bytes` beside `path` and renames it into place.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let next = waiting(path);
+    write(&next, bytes)?;
+    std::fs::rename(&next, path).map_err(|e| {
+        let _ = std::fs::remove_file(&next);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// A backup an update made and then couldn't put in place of the last one
+/// (it stopped at the very end) is put there now; one from an update that
+/// never finished goes.
+fn settle_backup(dir: &Path, build: u32) {
+    let next = dir.join(PREVIOUS_NEXT);
+    if !next.exists() {
+        return;
+    }
+    let finished = std::fs::read(next.join(ABOUT))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<About>(&b).ok())
+        .is_some_and(|a| a.to == build);
+    if finished {
+        let previous = dir.join(PREVIOUS);
+        if !previous.exists() || std::fs::remove_dir_all(&previous).is_ok() {
+            let _ = std::fs::rename(&next, &previous);
+        }
+    } else {
+        let _ = std::fs::remove_dir_all(&next);
+    }
+}
+
 /// Brings the bundled `files` in `dir` to `build`'s versions. With `replace`
 /// off (`update_resources = false`) only missing files are written, as
-/// `init` always did.
+/// `init` always did. On `Err` nothing in the folder has changed.
 pub fn update(
     dir: &Path,
     build: u32,
@@ -194,6 +257,7 @@ pub fn update(
         .and_then(|b| serde_json::from_slice::<Record>(&b).ok());
     let had_record = old_record.is_some();
     let record = old_record.unwrap_or_default();
+    settle_backup(dir, record.build);
     let mut report = Report {
         from: record.build,
         ..Report::default()
@@ -222,7 +286,7 @@ pub fn update(
     let mut plan = Vec::new();
     for (path, text) in files {
         let target = dir.join(path);
-        let on_disk = std::fs::read(&target).ok();
+        let on_disk = read_existing(&target).map_err(|e| format!("{e}: nothing was updated"))?;
         let new = text_hash(text.as_bytes());
         let mut action = decide(
             on_disk.as_deref(),
@@ -230,90 +294,149 @@ pub fn update(
             |h| in_history(history, path, h),
             &new,
         );
-        let top = top(path);
         if action == Action::Write
             && when == When::Start
-            && !dir.join(&top).exists()
-            && shipped_before(&top)
+            && !dir.join(top(path)).exists()
+            && shipped_before(&top(path))
         {
             action = Action::Removed;
         }
+        if matches!(action, Action::Replace | Action::Edited) && !replace {
+            action = Action::Kept;
+        }
         plan.push((*path, *text, target, on_disk, action));
     }
-    let changes = plan
+    let changing: Vec<_> = plan
         .iter()
-        .any(|(.., a)| *a == Action::Replace || *a == Action::Write);
-    if upgrade && changes {
-        let previous = dir.join(PREVIOUS);
-        if previous.exists() {
-            std::fs::remove_dir_all(&previous)
-                .map_err(|e| format!("{}: {e}", previous.display()))?;
-        }
+        .filter(|(.., a)| matches!(a, Action::Replace | Action::Write))
+        .collect();
+
+    // 1. The backup, beside the last one.
+    let backup = dir.join(PREVIOUS_NEXT);
+    let backing_up = upgrade && !changing.is_empty();
+    if backing_up {
+        let _ = std::fs::remove_dir_all(&backup);
         let mut about = About {
             from: record.build,
             to: build,
             had_record,
             ..About::default()
         };
-        for (path, _, _, on_disk, action) in &plan {
-            match (action, on_disk) {
-                (Action::Replace, Some(bytes)) => {
-                    write(&previous.join(path), bytes)?;
+        let made = (|| {
+            for (path, text, _, on_disk, action) in &changing {
+                if let (Action::Replace, Some(bytes)) = (action, on_disk) {
+                    write(&backup.join(path), bytes)?;
                     about.replaced.push((*path).to_owned());
+                } else {
+                    about.added.push((*path).to_owned());
                 }
-                (Action::Write, _) => about.added.push((*path).to_owned()),
-                _ => {}
+                about
+                    .wrote
+                    .insert((*path).to_owned(), text_hash(text.as_bytes()));
             }
+            if had_record {
+                let bytes = std::fs::read(&record_path)
+                    .map_err(|e| format!("{}: {e}", record_path.display()))?;
+                write(&backup.join(RECORD), &bytes)?;
+            }
+            write(
+                &backup.join(ABOUT),
+                &serde_json::to_vec_pretty(&about).map_err(|e| e.to_string())?,
+            )
+        })();
+        if let Err(e) = made {
+            let _ = std::fs::remove_dir_all(&backup);
+            return Err(format!(
+                "couldn't back up the default resources: {e}; nothing was updated"
+            ));
         }
-        if had_record {
-            std::fs::copy(&record_path, previous.join(RECORD))
-                .map_err(|e| format!("{}: {e}", previous.display()))?;
-        }
-        let about = serde_json::to_vec_pretty(&about).map_err(|e| e.to_string())?;
-        write(&previous.join(ABOUT), &about)?;
     }
+    let give_up = |e: String| {
+        if backing_up {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        format!("{e}; nothing was updated")
+    };
+
+    // 2. Every new file beside its target.
+    for (i, (_, text, target, ..)) in changing.iter().enumerate() {
+        if let Err(e) = write(&waiting(target), text.as_bytes()) {
+            for (.., t, _, _) in &changing[..=i] {
+                let _ = std::fs::remove_file(waiting(t));
+            }
+            return Err(give_up(e));
+        }
+    }
+
+    // 3. All into place, or none.
+    for (i, (_, _, target, ..)) in changing.iter().enumerate() {
+        if let Err(e) = std::fs::rename(waiting(target), target) {
+            for (_, _, t, on_disk, _) in &changing[..i] {
+                match on_disk {
+                    Some(bytes) => {
+                        let _ = std::fs::write(t, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(t);
+                    }
+                }
+            }
+            for (_, _, t, ..) in &changing[i..] {
+                let _ = std::fs::remove_file(waiting(t));
+            }
+            return Err(give_up(format!("{}: {e}", target.display())));
+        }
+    }
+
+    // 4. The record, then the backup in place of the last one.
     let mut next = Record {
         build: if report.newer { record.build } else { build },
         files: record.files.clone(),
     };
-    for (path, text, target, _, action) in plan {
-        let pending = dir.join(NEW).join(path);
+    for (path, text, _, _, action) in &plan {
         match action {
-            Action::Write => {
-                write(&target, text.as_bytes())?;
-                report.written.push(path.to_owned());
-            }
-            Action::Replace if replace => {
-                write(&target, text.as_bytes())?;
-                report.replaced.push(path.to_owned());
-            }
-            Action::Edited if replace => {
-                if std::fs::read(&pending).ok().as_deref() != Some(text.as_bytes()) {
-                    write(&pending, text.as_bytes())?;
-                }
-                report.edited.push(path.to_owned());
-            }
-            Action::Current => {
-                // Merged by the host: what waited in `.new` is done with.
-                let _ = std::fs::remove_file(&pending);
-            }
-            Action::Replace | Action::Edited | Action::Removed => continue,
+            Action::Write => report.written.push((*path).to_owned()),
+            Action::Replace => report.replaced.push((*path).to_owned()),
+            Action::Edited => report.edited.push((*path).to_owned()),
+            _ => {}
         }
-        if !report.newer {
+        if matches!(action, Action::Write | Action::Replace | Action::Current) && !report.newer {
             next.files
-                .insert(path.to_owned(), text_hash(text.as_bytes()));
+                .insert((*path).to_owned(), text_hash(text.as_bytes()));
         }
     }
     if replace && next != record {
         let bytes = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
-        write(&record_path, &bytes)?;
+        put(&record_path, &bytes)?;
+    }
+    if backing_up {
+        settle_backup(dir, next.build);
+    }
+
+    // 5. What waits for the host to merge.
+    for (path, text, _, _, action) in &plan {
+        let pending = dir.join(NEW).join(path);
+        match action {
+            Action::Edited => {
+                if std::fs::read(&pending).ok().as_deref() != Some(text.as_bytes()) {
+                    write(&pending, text.as_bytes())?;
+                }
+            }
+            // Merged by the host: what waited in `.new` is done with.
+            Action::Current => {
+                let _ = std::fs::remove_file(&pending);
+            }
+            _ => {}
+        }
     }
     Ok(report)
 }
 
 /// Undoes the update that brought `dir` to `build`, if that was the last
-/// one: the replaced files come back, the added ones go, and the record is
-/// as it was. For going back to the previous program. Says what it did.
+/// one: the replaced files come back and the added ones go, except those
+/// the host changed since, and the record is as it was. For going back to
+/// the previous program. Says what it did. What fails is said, and can be
+/// tried again (the next failed start does).
 pub fn restore(dir: &Path, build: u32) -> Option<String> {
     let previous = dir.join(PREVIOUS);
     let about: About = serde_json::from_slice(&std::fs::read(previous.join(ABOUT)).ok()?).ok()?;
@@ -321,42 +444,89 @@ pub fn restore(dir: &Path, build: u32) -> Option<String> {
         return None;
     }
     let mut failed = Vec::new();
+    let mut kept = Vec::new();
+    // What is at `path` now: as the update wrote it (or no hash to tell),
+    // as it was before (already put back), or changed since.
+    let state = |path: &str, before: Option<&[u8]>| -> Result<Option<bool>, String> {
+        let now = read_existing(&dir.join(path))?;
+        let now_hash = now.as_deref().map(text_hash);
+        if now_hash.as_deref() == before.map(text_hash).as_deref() {
+            return Ok(None);
+        }
+        Ok(Some(match (about.wrote.get(path), &now_hash) {
+            (None, _) => true,
+            (Some(w), Some(h)) => w == h,
+            (Some(_), None) => false,
+        }))
+    };
     for path in &about.replaced {
-        if std::fs::copy(previous.join(path), dir.join(path)).is_err() {
+        let Ok(old) = std::fs::read(previous.join(path)) else {
             failed.push(path.clone());
+            continue;
+        };
+        match state(path, Some(&old)) {
+            Ok(None) => {}
+            Ok(Some(true)) => {
+                if put(&dir.join(path), &old).is_err() {
+                    failed.push(path.clone());
+                }
+            }
+            Ok(Some(false)) => kept.push(path.clone()),
+            Err(_) => failed.push(path.clone()),
         }
     }
     for path in &about.added {
-        let _ = std::fs::remove_file(dir.join(path));
+        match state(path, None) {
+            Ok(None) => {}
+            Ok(Some(true)) => {
+                if std::fs::remove_file(dir.join(path)).is_err() {
+                    failed.push(path.clone());
+                }
+            }
+            Ok(Some(false)) => kept.push(path.clone()),
+            Err(_) => failed.push(path.clone()),
+        }
     }
     let record = dir.join(RECORD);
-    if about.had_record {
-        if std::fs::copy(previous.join(RECORD), &record).is_err() {
-            failed.push(RECORD.to_owned());
-        }
+    let record_back = if about.had_record {
+        std::fs::read(previous.join(RECORD))
+            .map_err(|_| ())
+            .and_then(|b| put(&record, &b).map_err(|_| ()))
     } else {
-        let _ = std::fs::remove_file(&record);
-    }
-    let _ = std::fs::remove_file(previous.join(ABOUT));
-    Some(if failed.is_empty() {
-        {
-            let which = if about.from == 0 {
-                format!("from before build {}", about.to)
-            } else {
-                format!("of build {}", about.from)
-            };
-            format!(
-                "resources: the default resources {which} are back in {}",
-                dir.display()
-            )
+        match std::fs::remove_file(&record) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(()),
+            _ => Ok(()),
         }
+    };
+    if record_back.is_err() {
+        failed.push(RECORD.to_owned());
+    }
+    let which = if about.from == 0 {
+        format!("from before build {}", about.to)
+    } else {
+        format!("of build {}", about.from)
+    };
+    let mut said = if failed.is_empty() {
+        // Done: not again.
+        let _ = std::fs::remove_file(previous.join(ABOUT));
+        format!(
+            "resources: the default resources {which} are back in {}",
+            dir.display()
+        )
     } else {
         format!(
-            "resources: couldn't put back {} in {}: copy them from {PREVIOUS}",
+            "resources: couldn't put back {} in {}: the next failed start tries again, or copy them from {PREVIOUS}",
             failed.join(", "),
             dir.display()
         )
-    })
+    };
+    if !kept.is_empty() {
+        said += &format!(
+            "; kept {}, changed since the update (the versions before it are in {PREVIOUS})",
+            kept.join(", ")
+        );
+    }
+    Some(said)
 }
 
 #[cfg(test)]
@@ -583,18 +753,177 @@ mod tests {
 
     #[test]
     fn history_has_this_builds_files() {
-        // Not required (the record covers later builds), but a stale list
-        // can't recognise these versions on a folder without a record.
+        // A stale list can't recognise this build's versions on a folder
+        // set up by it before it had a record: release it complete.
         let missing: Vec<_> = crate::config::bundled_files()
             .iter()
             .filter(|(p, t)| !in_history(HISTORY, p, &text_hash(t.as_bytes())))
             .map(|(p, _)| *p)
             .collect();
-        if !missing.is_empty() {
-            eprintln!(
-                "shipped-resources.txt lacks this version of {missing:?}: python tools/shipped_resources.py"
-            );
-        }
+        assert!(
+            missing.is_empty(),
+            "shipped-resources.txt lacks this version of {missing:?}: run python tools/shipped_resources.py"
+        );
+    }
+
+    #[test]
+    fn an_update_that_only_adds_files_works_and_goes_back() {
+        let d = temp("adds");
+        let v1: &[(&str, &str)] = &[("chat/server.luau", "chat")];
+        update(&d, 188, v1, "", true, When::Init).unwrap();
+        let v2: &[(&str, &str)] = &[("chat/server.luau", "chat"), ("race/server.luau", "race")];
+        let r = update(&d, 189, v2, "", true, When::Start).unwrap();
+        assert_eq!(r.written, ["race/server.luau"]);
+        assert!(r.replaced.is_empty());
+        assert!(d.join(".previous/update.json").exists());
+        assert!(restore(&d, 189).unwrap().contains("are back"));
+        assert!(!d.join("race/server.luau").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_update_that_fails_half_way_changes_nothing_and_keeps_the_backup() {
+        let d = temp("halfway");
+        let v1: &[(&str, &str)] = &[("chat/server.luau", "chat 1"), ("bug/server.luau", "bug 1")];
+        update(&d, 188, v1, "", true, When::Init).unwrap();
+        let v2: &[(&str, &str)] = &[("chat/server.luau", "chat 2"), ("bug/server.luau", "bug 2")];
+        update(&d, 189, v2, "", true, When::Start).unwrap();
+        // 190 can't write its new resource: a file is where its folder goes.
+        std::fs::write(d.join("race"), "in the way").unwrap();
+        let v3: &[(&str, &str)] = &[
+            ("chat/server.luau", "chat 3"),
+            ("bug/server.luau", "bug 3"),
+            ("race/server.luau", "race"),
+        ];
+        assert!(
+            update(&d, 190, v3, "", true, When::Init)
+                .unwrap_err()
+                .contains("nothing was updated")
+        );
+        assert_eq!(read(&d, "chat/server.luau"), "chat 2", "nothing changed");
+        assert_eq!(read(&d, "bug/server.luau"), "bug 2");
+        assert_eq!(
+            read(&d, ".previous/chat/server.luau"),
+            "chat 1",
+            "the last backup stays"
+        );
+        assert!(!d.join(".previous.next").exists());
+        assert!(!d.join("chat/server.luau.sixm-new").exists());
+        // The next start, with the way clear, backs up what was there.
+        std::fs::remove_file(d.join("race")).unwrap();
+        let r = update(&d, 190, v3, "", true, When::Start).unwrap();
+        assert_eq!(r.replaced.len(), 2);
+        assert_eq!(read(&d, ".previous/chat/server.luau"), "chat 2");
+        assert!(restore(&d, 190).is_some());
+        assert_eq!(read(&d, "chat/server.luau"), "chat 2");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_backup_left_by_an_update_that_stopped_at_the_very_end_is_kept() {
+        let d = temp("settle");
+        let v1: &[(&str, &str)] = &[("chat/server.luau", "chat 1")];
+        update(&d, 188, v1, "", true, When::Init).unwrap();
+        update(
+            &d,
+            189,
+            &[("chat/server.luau", "chat 2")],
+            "",
+            true,
+            When::Init,
+        )
+        .unwrap();
+        // As if 189 stopped after its record, before its backup took the old one's place.
+        std::fs::rename(d.join(".previous"), d.join(".previous.next")).unwrap();
+        update(
+            &d,
+            189,
+            &[("chat/server.luau", "chat 2")],
+            "",
+            true,
+            When::Start,
+        )
+        .unwrap();
+        assert_eq!(read(&d, ".previous/chat/server.luau"), "chat 1");
+        assert!(!d.join(".previous.next").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_cant_be_read_stops_the_update() {
+        let d = temp("unreadable");
+        update(
+            &d,
+            188,
+            &[("chat/server.luau", "chat 1"), ("bug/server.luau", "bug 1")],
+            "",
+            true,
+            When::Init,
+        )
+        .unwrap();
+        // A folder where the file is: there, but not readable as one.
+        std::fs::remove_file(d.join("chat/server.luau")).unwrap();
+        std::fs::create_dir_all(d.join("chat/server.luau/x")).unwrap();
+        let e = update(
+            &d,
+            189,
+            &[("chat/server.luau", "chat 2"), ("bug/server.luau", "bug 2")],
+            "",
+            true,
+            When::Start,
+        )
+        .unwrap_err();
+        assert!(e.contains("can't read"), "{e}");
+        assert_eq!(
+            read(&d, "bug/server.luau"),
+            "bug 1",
+            "nothing else changed either"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn going_back_keeps_what_the_host_changed_since_and_retries_what_failed() {
+        let d = temp("back");
+        let v1: &[(&str, &str)] = &[("chat/server.luau", "chat 1"), ("bug/server.luau", "bug 1")];
+        update(&d, 188, v1, "", true, When::Init).unwrap();
+        let v2: &[(&str, &str)] = &[
+            ("chat/server.luau", "chat 2"),
+            ("bug/server.luau", "bug 2"),
+            ("race/server.luau", "race"),
+            ("roster/server.luau", "roster"),
+        ];
+        update(&d, 189, v2, "", true, When::Start).unwrap();
+        // The host changes one replaced and one added file after the update.
+        std::fs::write(d.join("chat/server.luau"), "chat 2, mine").unwrap();
+        std::fs::write(d.join("race/server.luau"), "race, mine").unwrap();
+        // And an added file can't be removed: a folder is there now.
+        std::fs::remove_file(d.join("roster/server.luau")).unwrap();
+        std::fs::create_dir_all(d.join("roster/server.luau/x")).unwrap();
+        let said = restore(&d, 189).unwrap();
+        assert!(
+            said.contains("couldn't put back roster/server.luau"),
+            "{said}"
+        );
+        assert!(
+            said.contains("kept chat/server.luau, race/server.luau"),
+            "{said}"
+        );
+        assert_eq!(read(&d, "bug/server.luau"), "bug 1");
+        assert_eq!(read(&d, "chat/server.luau"), "chat 2, mine");
+        assert_eq!(read(&d, "race/server.luau"), "race, mine");
+        assert!(
+            d.join(".previous/update.json").exists(),
+            "can be tried again"
+        );
+        // Once the way is clear, trying again finishes it.
+        std::fs::remove_dir_all(d.join("roster/server.luau")).unwrap();
+        std::fs::write(d.join("roster/server.luau"), "roster").unwrap();
+        let said = restore(&d, 189).unwrap();
+        assert!(said.contains("are back"), "{said}");
+        assert!(!d.join("roster/server.luau").exists());
+        assert!(!d.join(".previous/update.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     trait TapDir {

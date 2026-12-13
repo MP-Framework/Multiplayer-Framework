@@ -87,9 +87,14 @@ them up to date:
 - Saved data (`store.json`, `kvp.json`) and your own resources are never
   touched.
 
-Before replacing anything the server copies the old files to
-`resources/.previous/`. If the new build then can't start and `restart`
-goes back to the previous program, the old resource files come back with it.
+An update either finishes or changes nothing: the new files are written
+beside the old ones first and put in place together, and a file the server
+can't read stops it (the console says which). The files it replaces go to
+`resources/.previous/`, which keeps the update before until this one has
+worked. If the new build then can't start and `restart` goes back to the
+previous program, the old resource files come back with it, except any you
+changed after the update; the console lists those, and anything it couldn't
+put back (the next failed start tries again).
 To go back by hand, copy the files in `resources/.previous/` back over
 `resources/`. `resources/.bundled.json` records which build wrote what; keep
 it with the folder. With `update_resources = false` in `server.toml` (or

@@ -1,5 +1,5 @@
 """Lists every version of every bundled server resource file that git history
-has: `apps/sixm-server/shipped-resources.txt`, one `<path> <sha256>` a line.
+has, and the files as they are now: `apps/sixm-server/shipped-resources.txt`, one `<path> <sha256>` a line.
 
 A server updating its bundled resources replaces a file only if it is a
 version some build shipped (or the one it recorded writing): this list lets a
@@ -38,6 +38,12 @@ def main():
         text = git("cat-file", "blob", blob, binary=True).replace(b"\r\n", b"\n")
         digest = hashlib.sha256(text).hexdigest()
         seen.update((path, digest) for path in paths)
+    # And the files as they are now, before they are committed.
+    folder = ROOT / FOLDER
+    for file in folder.rglob("*"):
+        if file.is_file():
+            text = file.read_bytes().replace(b"\r\n", b"\n")
+            seen.add((file.relative_to(folder).as_posix(), hashlib.sha256(text).hexdigest()))
     lines = [f"{path} {digest}" for path, digest in sorted(seen)]
     OUT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print(f"{len(lines)} versions of {len({p for p, _ in seen})} files in {OUT.relative_to(ROOT)}")
