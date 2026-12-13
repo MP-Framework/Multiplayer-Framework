@@ -1,6 +1,13 @@
 //! Supported-build, read-only capture of per-item appearance keys. No raw title
 //! pointers, opaque descriptors or renderer buffers are returned.
 use super::{base, read, Guid, MOST};
+
+/// The most pieces a person is drawn from that their record has room for: 43
+/// blocks of three lie between its +168 and the next list's count at +2c4.
+/// Not the most items a look may have: a story character in the clothes they
+/// start in is drawn from 48, so one hat more and, held to that, neither
+/// their colours could be read nor that anything was taken off (2026-12-13).
+const DRAWN: usize = (0x2c0 - 0x168) / 8 * 3;
 #[path = "outfit_hair.rs"]
 pub(crate) mod hair;
 
@@ -83,7 +90,7 @@ pub(super) fn checked_wearing(ped:Guid, expected_model:u64, item:u32) -> Option<
         if app==0 {return None;}
         let n=read::<u32>(app.checked_add(0x160)?)? as usize;
         let m=read::<u32>(app.checked_add(0x2c4)?)? as usize;
-        if n>MOST || m>MOST {return None;}
+        if n>DRAWN || m>DRAWN {return None;}
         // Both empty is safe as evidence only when the base appearance is
         // loaded; otherwise an entity still streaming looks identical.
         if n==0 && m==0 {
@@ -145,9 +152,8 @@ pub(super) fn ordinary_records(ped:Guid,filter:Option<&[u32]>)->Option<Vec<(u32,
         if appearance == 0 { return None; }
         // 0x8746b0: grouped tables, three records per block, stride 40.
         // 0x4da2350 is identity; conservative cap for inline block pointers.
-        // +168 to +2c4 is a hard upper limit, not evidence of a maximum.
         let n=read::<u32>(appearance.checked_add(0x160)?)? as usize;
-        if n > MOST { return None; }
+        if n > DRAWN { return None; }
         let mut result = Vec::new();
         for i in 0..n {
             let block=read::<usize>(appearance.checked_add(0x168+8*(i/3))?)?;

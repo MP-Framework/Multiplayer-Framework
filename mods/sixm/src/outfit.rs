@@ -638,7 +638,9 @@ fn merge_sources(inv:Option<Vec<u32>>, render:Option<&[u32]>, last:Option<&[u32]
         }
     }
     items.sort_unstable(); items.dedup();
-    if items.len()>WIRE_ITEMS {return (None,Vec::new());}
+    // Too many to send: what was seen off is kept, so that the next look, seeing
+    // it off again, drops it and fits. Forgotten, every look after failed alike.
+    if items.len()>WIRE_ITEMS {return (None,off);}
     (Some(items),off)
 }
 
@@ -661,6 +663,10 @@ fn wire_look_variants(
     preset: Option<u32>,
 ) -> Option<larp_net::proto::LookVariants> {
     pairs.sort_unstable();
+    if pairs.len() > WIRE_VARIANT_PAIRS {
+        // The normal colour is what a garment is given without a key.
+        pairs.retain(|p| p.1 != BASE_VARIANT);
+    }
     pairs.truncate(WIRE_VARIANT_PAIRS);
     (!pairs.is_empty() || preset.is_some())
         .then_some(larp_net::proto::LookVariants { model, pairs, preset })
@@ -675,12 +681,14 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     };
     if !sent.1.model_ready(model) { sent.1.off_evidence.clear(); sent.1.sampled_ped=None; return None; }
     let inv = worn(m,ped);
+    let inv_items = inv.as_ref().map(Vec::len);
     // Visible membership and exact colour are separate observations. Read
     // both from one bounded locked pass so they refer to the same records.
     let captured = variants::ordinary_records(ped,None)
         .and_then(|records| confirmed_render(records, |item| wearing(m,ped,item)));
     let prior_off = if sent.1.sampled_ped==Some(ped) { &sent.1.off_evidence[..] } else { &[] };
     let (sample,off)=merge_sources(inv,captured.as_ref().map(|(ids,_)| ids.as_slice()),sent.1.last.as_deref(),prior_off,|id| variants::checked_wearing(ped,model,id));
+    let drawn = captured.as_ref().map(|(ids,_)| ids.len());
     let variants = captured.map(|(_,pairs)| pairs);
     let preset_read = variants::active_preset(ped);
     // Discard transition samples instead of pairing one rig's keys with another.
@@ -689,6 +697,17 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     }
     sent.1.off_evidence=off;
     sent.1.sampled_ped=Some(ped);
+    // Others see us in whatever we wore last, or in the model's own clothes:
+    // without this nothing said so.
+    if sample.is_none() || variants.is_none() {
+        static SAID: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if said.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            *said = Some(Instant::now());
+            crate::stats::event(format!("ev=outfit_unread look={} inventory={} drawn={} sent_before={} model={model:x}",
+                u8::from(sample.is_some()), inv_items.map_or(-1, |n| n as i32), drawn.map_or(-1, |n| n as i32), u8::from(sent.1.last.is_some())));
+        }
+    }
     let previous=sent.1.preset;
     if let Some(current)=preset_read { sent.1.preset=current; }
     let preset=sent.1.preset;
@@ -779,6 +798,23 @@ mod tests {
         assert_eq!(merge_sources(None,Some(&[]),Some(&[7]),&off,|_|Some(false)).0,Some(vec![]));
         assert_eq!(merge_sources(None,Some(&[]),previous,&off,|_|None),(Some(vec![7,9]),vec![]));
         assert_eq!(merge_sources(None,Some(&[7]),Some(&[7]),&off,|_|panic!()),(Some(vec![7]),vec![]));
+    }
+    /// A whole other outfit with both too many to send together: the old one is
+    /// dropped on the second look, not held on to for good.
+    #[test]
+    fn a_big_change_of_clothes_settles_on_the_new_ones() {
+        let old: Vec<u32>=(1..=30).collect();
+        let new: Vec<u32>=(101..=107).collect();
+        let (first,off)=merge_sources(Some(new.clone()),None,Some(&old),&[],|_|Some(false));
+        assert_eq!((first,off.as_slice()),(None,&old[..]));
+        assert_eq!(merge_sources(Some(new.clone()),None,Some(&old),&off,|_|Some(false)).0,Some(new));
+    }
+    #[test]
+    fn colours_worth_saying_come_before_normal_ones() {
+        let pairs: Vec<(u32,u32)>=(1..=40).map(|i|(i,if i<=38 {BASE_VARIANT} else {i})).collect();
+        assert_eq!(wire_look_variants(1,pairs,None).unwrap().pairs,vec![(39,39),(40,40)]);
+        let few=vec![(1,BASE_VARIANT),(2,7)];
+        assert_eq!(wire_look_variants(1,few.clone(),None).unwrap().pairs,few);
     }
     #[test]
     fn repeated_readback_mismatch_does_not_requeue_forever() {
