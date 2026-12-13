@@ -120,6 +120,16 @@ private beside the settings. Back them up together. If enabled and the list is
 missing or unreadable, or the switch is damaged, only admins get in. Restore
 both while stopped and restart. Losing **both** looks like a fresh open server.
 
+## Visiting and inviting
+
+Use chat in main Free Roam with one admin and one non-admin, both alive.
+An admin can visit with `/goto #3` or invite with `/bring #3`. Only the latest
+invitation works, for 30 seconds, within the same connections and lives.
+Host scripts can already move players and could accept on a player's behalf.
+Passengers must exit; drivers must be alone. Old clients or missing updates
+can prevent travel. Retry with a new invite. Normal teleport recovery applies.
+Stop moderation to disable these commands and other moderation tools.
+
 ## World
 
 | Server command | Arguments | Result |
