@@ -23,6 +23,8 @@ without a file asks for visibility and name, then writes the setup.
 | `min_build` | integer | server BUILD | 0–4294967295, capped at this server's build. Zero disables the build check only. | `0` |
 | `old_builds` | string | `"warn"` | `"warn"` privately or `"refuse"` clients below the minimum or without a build. See [updates](updates.md). | `"refuse"` |
 | `first_join` | boolean | false | true/false: require unique saved character names across both modes. | `true` |
+| `stream_player_kib` | integer | 512 | KiB per second for [resource downloads](stream-files.md) to one player, at least 1. | `1024` |
+| `stream_server_kib` | integer | 4096 | KiB per second for resource downloads to all players together, at least 1. Keep it well below your spare upload. | `2048` |
 | `time` | string | `"12:00"` | Initial clock, hour 0–23 and minute 0–59 separated by a colon. | `"18:30"` |
 | `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
 | `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |

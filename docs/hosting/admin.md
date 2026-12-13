@@ -46,6 +46,7 @@ These changes don't rewrite the startup world settings.
 | Server command | Arguments | Result |
 | --- | --- | --- |
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
+| `downloads` | none | Running [resource downloads](stream-files.md): shortened player keys and files. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
 | `restart` | resource name | Load again, or start if stopped. |
