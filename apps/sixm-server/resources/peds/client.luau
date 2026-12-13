@@ -469,6 +469,9 @@ end)
 register_command("ped", function(_, args)
 	if args[1] == "reset" then
 		skin.reset()
+	elseif args[1] == "open" then
+		-- Opened from elsewhere (the chat box's F3): open, never closed.
+		if not open then show(true) end
 	else
 		show(not open)
 	end

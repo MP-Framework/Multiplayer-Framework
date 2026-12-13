@@ -107,3 +107,11 @@ The previous flight file isn't attached to a crash receipt.
 The [spawn logs](../../mods/sixm/src/spawn_trace.rs) are separate local
 diagnostics. They record dispatch and return details, not proof that a
 spawn completed. See [log locations and safe reporting](troubleshooting.md#reporting).
+
+## Discord
+
+If Discord's desktop app is open, your profile shows that you play SixM: “In the menus”, “Story mode” or
+“Playing online”, and for how long. Never which server, who is there or any address.
+
+It's on unless you turn it off: **Settings > General > Show SixM on Discord**, or `mod sixm discord off`.
+Your profile clears right away and it stays off.

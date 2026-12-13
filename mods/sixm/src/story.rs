@@ -90,6 +90,50 @@ fn own_noted(note: &str, process: u32) -> Option<(u8, bool)> {
     Some((mode, here && words.next() == Some("up")))
 }
 
+/// The mode the player chose in the settings (or with `story on|off`):
+/// `story` or `free`. The game starts in it; with none, online. A switch
+/// made to join a server of the other mode lasts until the game closes.
+fn chosen_file(m: &Mod) -> PathBuf {
+    m.data_dir().join("start-mode.txt")
+}
+
+/// Keeps `story` (or online) as the mode the game starts in from now on.
+pub fn prefer(m: &Mod, story: bool) -> Result<(), String> {
+    std::fs::create_dir_all(m.data_dir())
+        .and_then(|()| std::fs::write(chosen_file(m), if story { "story" } else { "free" }))
+        .map_err(|e| format!("the mode to start in was not saved: {e}"))
+}
+
+/// The mode to take up at load, and whether its world was up: this game's
+/// own (sixm loaded again in it), else the one chosen to start in. With
+/// none chosen yet (build 187 and before kept only the mode a game was
+/// last in), that last game's mode, once, without its world; else online.
+/// Nothing where an old free-roam mod may keep it (`legacy`) and nothing
+/// was ever noted.
+fn at_start(
+    own: Option<&str>,
+    chosen: Option<&str>,
+    process: u32,
+    legacy: bool,
+) -> Option<(u8, bool)> {
+    let this_game = own.and_then(|n| {
+        let here = n.split_whitespace().nth(1) == Some(&process.to_string());
+        here.then(|| own_noted(n, process)).flatten()
+    });
+    if this_game.is_some() {
+        return this_game;
+    }
+    match chosen.map(str::trim) {
+        Some("story") => Some((STORY, false)),
+        Some("free") => Some((FREE, false)),
+        _ => match own.and_then(|n| own_noted(n, process)) {
+            Some((mode, _)) => Some((mode, false)),
+            None if legacy && own.is_none() => None,
+            None => Some((FREE, false)),
+        },
+    }
+}
+
 fn note_own(m: &Mod, mode: u8, up: bool) -> Result<(), String> {
     let word = if mode == STORY { "story" } else { "free" };
     std::fs::create_dir_all(m.data_dir())
@@ -97,11 +141,31 @@ fn note_own(m: &Mod, mode: u8, up: bool) -> Result<(), String> {
         .map_err(|e| format!("the mode was not written down: {e}"))
 }
 
-/// At load: takes up the mode chosen last, where no free-roam mod does.
+/// At load: takes up the mode chosen to start in (online, unless story mode
+/// was chosen), or this game's own, where no free-roam mod keeps it.
 pub fn start(m: &Mod) {
     let asker = m.clone();
     m.on_script_start(move |hash| OWN.load(Ordering::Relaxed) != FREE || roam::may_start(&asker, hash));
-    let Some((mode, up)) = std::fs::read_to_string(own_file(m)).ok().and_then(|n| own_noted(&n, std::process::id())) else { return };
+    let legacy =
+        !ALONE.load(Ordering::Relaxed) && mods().is_some_and(|f| f.join(FREEMODE_FILE).is_file());
+    let own = std::fs::read_to_string(own_file(m)).ok();
+    let chosen = std::fs::read_to_string(chosen_file(m)).ok();
+    let Some((mode, up)) = at_start(
+        own.as_deref(),
+        chosen.as_deref(),
+        std::process::id(),
+        legacy,
+    ) else {
+        return;
+    };
+    // Nothing chosen yet: what was taken up is kept as the choice, so the
+    // mode from before is taken over once, and a later switch made to join
+    // a server is not.
+    if chosen.is_none()
+        && let Err(e) = prefer(m, mode == STORY)
+    {
+        m.log(&format!("mode: {e}"));
+    }
     if note(m).is_some() {
         return;
     }
@@ -228,7 +292,7 @@ pub fn choose(m: &Mod, story: bool) -> Result<(), String> {
     std::fs::create_dir_all(&folder).map_err(said)?;
     let (wanted, active) = (folder.join("story.txt"), folder.join("active.txt"));
     if story {
-        std::fs::write(&wanted, "story mode is on; delete this file for free roam\n").map_err(said)?;
+        std::fs::write(&wanted, "story mode is on; delete this file to play online\n").map_err(said)?;
     } else if wanted.exists() {
         std::fs::remove_file(&wanted).map_err(said)?;
     }
@@ -274,8 +338,22 @@ pub fn take_over(m: &Mod, story: bool) -> Result<(), String> {
 /// `story [on|off]`.
 pub fn command(m: &Mod, arg: Option<&str>) -> Result<String, String> {
     match arg {
-        Some(to @ ("on" | "off")) if must_switch(m, to == "on") => crate::modeswitch::begin(m, to == "on", None),
-        Some("on" | "off") | None => Ok(format!("this game is in {} (story on|off switches; your last save loads)", match mode(m) { STORY => "story mode", UNKNOWN => "a mode that isn't known", _ => "free roam" }) + &if OWN.load(Ordering::Relaxed) == FREE { format!("; sixm keeps it: {}", roam::said()) } else { String::new() }),
+        Some(to @ ("on" | "off")) => {
+            prefer(m, to == "on")?;
+            if must_switch(m, to == "on") {
+                crate::modeswitch::begin(m, to == "on", None)
+            } else {
+                Ok(format!(
+                    "already {}; the game starts so from now on",
+                    if to == "on" {
+                        "in story mode"
+                    } else {
+                        "online"
+                    }
+                ))
+            }
+        }
+        None => Ok(format!("this game is {} (story on|off switches; your last save loads)", match mode(m) { STORY => "in story mode", UNKNOWN => "in a mode that isn't known", _ => "online" }) + &if OWN.load(Ordering::Relaxed) == FREE { format!("; sixm keeps it: {}", roam::said()) } else { String::new() }),
         Some(_) => Err("story [on|off]".into()),
     }
 }
@@ -298,6 +376,45 @@ mod tests {
         let us = std::env::current_exe().unwrap();
         assert_eq!(module_of(std::ptr::from_ref(&HERE) as usize).unwrap().file_name(), us.file_name());
         assert_eq!(module_of(16), None);
+    }
+
+    #[test]
+    fn the_game_starts_online_unless_story_mode_was_chosen() {
+        // Nothing noted yet: online.
+        assert_eq!(at_start(None, None, 7, false), Some((FREE, false)));
+        // Story mode chosen in the settings: story, in every game after.
+        assert_eq!(
+            at_start(Some("free 3 up"), Some("story"), 7, false),
+            Some((STORY, false))
+        );
+        // A switch to story mode made to join a server: not kept after the
+        // game closes.
+        assert_eq!(
+            at_start(Some("story 3"), Some("free"), 7, false),
+            Some((FREE, false))
+        );
+        // Nothing chosen yet (build 187 and before): the last game's mode,
+        // once, but never that game's world.
+        assert_eq!(
+            at_start(Some("story 3"), None, 7, false),
+            Some((STORY, false))
+        );
+        assert_eq!(
+            at_start(Some("free 3 up"), None, 7, false),
+            Some((FREE, false))
+        );
+        // sixm loaded again in the same game: that game's mode, world and all.
+        assert_eq!(
+            at_start(Some("story 7"), Some("free"), 7, false),
+            Some((STORY, false))
+        );
+        assert_eq!(
+            at_start(Some("free 7 up"), Some("story"), 7, false),
+            Some((FREE, true))
+        );
+        // An old free-roam mod, and nothing ever noted: its mode, not ours.
+        assert_eq!(at_start(None, None, 7, true), None);
+        assert_eq!(at_start(None, Some("story"), 7, true), Some((STORY, false)));
     }
 
     #[test]
