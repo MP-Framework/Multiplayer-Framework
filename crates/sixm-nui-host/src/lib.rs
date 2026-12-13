@@ -509,6 +509,15 @@ mod runtime {
                     return Ok(());
                 }
                 let completed = ExecuteScriptCompletedHandler::create(Box::new(|s, _| s));
+                // This backend only serves the silent built-in directory.
+                // If silence cannot be guaranteed, defer to the normal helper.
+                let audio = core.cast::<ICoreWebView2_8>()?;
+                audio.SetIsMuted(true)?;
+                let mut silent = Default::default();
+                audio.IsMuted(&mut silent)?;
+                if !silent.as_bool() {
+                    return Err(windows::core::Error::from(E_POINTER));
+                }
                 core.Navigate(w!("https://sixm.invalid/index.html"))?;
                 let mut visible = false;
                 let mut shown = false;

@@ -207,7 +207,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release|mute on/off] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause)";
@@ -275,6 +275,8 @@ fn main(m: Mod) {
     m.on_unload(pad_source::stop);
     microphones::start(&m);
     m.on_unload(microphones::stop);
+    #[cfg(windows)]
+    nui::load_audio(&m.data_dir());
     voice::start(&m);
     m.on_unload(voice::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
@@ -693,12 +695,17 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "fivem" => Ok(fivem::report()),
         "nui" => match w.next() {
             None | Some("status") => Ok(nui::status()),
+            #[cfg(windows)]
+            Some("mute") => match (w.next(), w.next()) {
+                (Some(v @ ("on" | "off")), None) => nui::mute(&m.data_dir(), v == "on"),
+                _ => Err("nui mute on|off".into()),
+            },
             Some("release") => { nui::release_focus(); Ok("NUI focus released.".into()) }
             Some("press") => {
                 let (Some(resource), Some(route)) = (w.next(), w.next()) else { return Err("nui press <resource> <route> [json]".into()) };
                 resources::press(resource, route, &w.collect::<Vec<_>>().join(" "))
             }
-            _ => Err("nui [status|release|press]".into()),
+            _ => Err("nui [status|release|press|mute on/off]".into()),
         },
         "console" => match w.next() {
             Some("open") => {

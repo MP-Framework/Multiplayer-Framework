@@ -287,12 +287,31 @@ fn harden(
     };
     guard().map_err(|e| e.to_string())
 }
+// Apply to the WebView itself, before the first possible autoplay.
+fn set_muted(view: &WebView, value: bool) -> Result<(), String> {
+    let apply = || -> windows::core::Result<bool> {
+        unsafe {
+            let audio = view.controller().CoreWebView2()?.cast::<ICoreWebView2_8>()?;
+            audio.SetIsMuted(value)?;
+            let mut actual = Default::default();
+            audio.IsMuted(&mut actual)?;
+            Ok(actual.as_bool() == value)
+        }
+    };
+    if matches!(apply(), Ok(true)) {
+        Ok(())
+    } else {
+        Err("Page audio control unsupported; page blocked.".into())
+    }
+}
+
 fn make_page(
     parent: HWND,
     class: &[u16],
     v: &Value,
     ev: &Emitter,
     epoch: u64,
+    muted: bool,
 ) -> Result<Page, String> {
     let name = v["name"].as_str().ok_or("name")?.to_owned();
     let generation = v["gen"].as_u64().ok_or("gen")?;
@@ -351,6 +370,9 @@ fn make_page(
  }).with_on_page_load_handler(move|e,url|{if matches!(e,PageLoadEvent::Finished)&&url==readyurl {let _=ready.try_send(json!({"op":"ready","name":readyname,"gen":generation}));}})
  .build_as_child(&container.0).map_err(|e|e.to_string())?;
     harden(&view, &host, ev, &name, generation)?;
+    if muted {
+        set_muted(&view, true)?;
+    }
     view.load_url(&url).map_err(|e| e.to_string())?;
     Ok(Page {
         scale: if menu_page(&name) {
@@ -494,6 +516,7 @@ pub fn run() -> Result<(), String> {
     let mut pages: BTreeMap<String, Page> = BTreeMap::new();
     let mut focus = String::new();
     let mut suspended = false;
+    let mut muted = false;
     let mut epoch = 0;
     let mut last = Instant::now();
     let mut previously_active = false;
@@ -519,6 +542,17 @@ pub fn run() -> Result<(), String> {
             };
             let n = v["name"].as_str().unwrap_or("");
             match v["op"].as_str().unwrap_or("") {
+                "audio" => {
+                    let next = v["muted"].as_bool().ok_or("missing mute selection")?;
+                    if muted == next {
+                        continue;
+                    }
+                    muted = next;
+                    // Do not continue playing if an existing view cannot change state.
+                    for p in pages.values() {
+                        set_muted(&p.view, muted)?;
+                    }
+                }
                 "mount" => {
                     if pages.len() >= 8 && !pages.contains_key(n) {
                         let _=ev.try_send(json!({"op":"error","name":n,"gen":v["gen"],"message":"maximum eight NUI pages"}));
@@ -529,7 +563,7 @@ pub fn run() -> Result<(), String> {
                         focus.clear();
                     }
                     epoch += 1;
-                    match make_page(parent, &class, &v, &ev, epoch) {
+                    match make_page(parent, &class, &v, &ev, epoch, muted) {
                         Ok(p) => {
                             pages.insert(n.into(), p);
                         }

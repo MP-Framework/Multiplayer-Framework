@@ -85,6 +85,7 @@ mod platform {
         keymap_sent: Option<(u64,u64)>,
         suspended: bool,
         map_hidden: bool,
+        mute_pages: bool,
         chat_mask_generation: Option<u64>,
         last_error: Option<String>,
     }
@@ -93,6 +94,75 @@ mod platform {
         f(&mut STATE
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    const MUTE_MARKER: &str = "mute-pages";
+    fn read_audio(dir: &std::path::Path) -> std::io::Result<bool> {
+        dir.join(MUTE_MARKER).try_exists()
+    }
+
+    fn save_audio(dir: &std::path::Path, muted: bool) -> std::io::Result<()> {
+        let marker = dir.join(MUTE_MARKER);
+        if muted {
+            std::fs::create_dir_all(dir)?;
+            match std::fs::File::create_new(marker) {
+                Ok(_) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                Err(e) => Err(e),
+            }
+        } else {
+            match std::fs::remove_file(marker) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        }
+    }
+
+    pub fn load_audio(dir: &std::path::Path) {
+        with_state(|s| {
+            s.mute_pages = read_audio(dir).unwrap_or_else(|e| {
+                s.last_error = Some(format!("Could not read page mute setting: {e}"));
+                true
+            });
+        });
+    }
+
+    fn change_audio(current: &mut bool, next: bool) -> bool {
+        std::mem::replace(current, next) != next
+    }
+
+    #[test]
+    fn redundant_unmute_never_requires_runtime_audio_support() {
+        let mut current = false;
+        let changes = [false, false, true, true, false, false]
+            .into_iter().filter(|&next| change_audio(&mut current, next)).collect::<Vec<_>>();
+        assert_eq!(changes, [true, false]);
+    }
+
+    pub fn mute(dir: &std::path::Path, muted: bool) -> Result<String, String> {
+        with_state(|s| {
+            save_audio(dir, muted).map_err(|e| format!("Could not save page mute: {e}"))?;
+            if change_audio(&mut s.mute_pages, muted)
+                && let Some(engine) = &s.engine
+                && let Err(e) = engine.browser.audio(muted)
+            {
+                s.fail(format!("Page audio change failed: {e}"));
+                return Err("Preference saved; closed browser after transport failure.".into());
+            }
+            let choice = if muted { "on" } else { "off" };
+            Ok(format!("Page mute preference saved: {choice}. Check nui status for errors."))
+        })
+    }
+
+    #[test]
+    fn page_mute_survives_restart_and_repeated_changes() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(!read_audio(dir.path())?);
+        for muted in [true, true, false, true, false, false] {
+            save_audio(dir.path(), muted)?;
+            assert_eq!(read_audio(dir.path())?, muted);
+        }
+        Ok(())
     }
 
     impl State {
@@ -200,6 +270,10 @@ mod platform {
             }
             if s.engine.is_none() {
                 let engine = Engine::start().inspect_err(|e| s.last_error = Some(e.clone()))?;
+                // The helper consumes one ordered queue: apply before any page is mounted.
+                if s.mute_pages {
+                    engine.browser.audio(true)?;
+                }
                 s.engine = Some(engine);
                 if s.suspended {
                     let result = s.engine.as_mut().unwrap().browser.suspend(true);
@@ -549,6 +623,11 @@ mod platform {
                 s.panes.len(),
                 s.suspended
             );
+            out.push_str(if s.mute_pages {
+                "\nPage mute requested; unsupported pages are blocked."
+            } else {
+                "\nPage mute off."
+            });
             if HOST.is_empty() {
                 out.push_str("\nThis build lacks the embedded NUI helper.");
             }

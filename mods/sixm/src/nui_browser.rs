@@ -131,6 +131,9 @@ impl Browser {
             comp_fallback: None,
         })
     }
+    pub fn audio(&self, muted: bool) -> Result<(), String> {
+        self.send_helper(json!({"op":"audio","muted":muted}))
+    }
     fn send(&self, v: Value) -> Result<(), String> {
         if let Some(comp) = self.comp.as_ref() {
             if v["name"] == crate::directory::OWNER {

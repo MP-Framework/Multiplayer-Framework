@@ -123,7 +123,7 @@ commands you don't understand.
 | `resources` | none | Inspect client resources. |
 | `fivem` | none | Report compatibility layer status. |
 | `eval` | `resource code` | Evaluate code in a running client resource. |
-| `nui` | `[status/release]` or `press resource route [json]` | Check browser UI, release focus or invoke a resource's UI callback. |
+| `nui` | `[status/release]`, `mute on/off` or `press resource route [json]` | Check pages, release focus or invoke a UI callback. Experimental Windows `nui mute on` saves a page-only mute request (default off); `nui mute off` restores page audio. Voice and game audio are separate. Changes are queued; check `nui status` for errors. Unsupported pages are blocked; a failed live change can close the helper. |
 | `puppets` | `[on/off]` | Inspect or enable/disable the local copies of other players. Off removes the copies. |
 | `things` | none, or `watch <seconds>` | Show what your own character carries, uses and which hat it last lost. `watch` shows changes for up to 60 seconds. For testing; nothing is shared. |
 | `held` | none, `on`, `off`, `inspect`, or `try <model> [bone]` | Test of items in the hand that other players see. Off at first; switch it while disconnected, and the server needs `--held` too. `inspect` describes what you hold, `try` puts an object in your own hand for 20 seconds. |
