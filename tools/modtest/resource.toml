@@ -1,0 +1,4 @@
+description = "Disposable two-peer lifecycle checks"
+version = "1"
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
