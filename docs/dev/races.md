@@ -131,8 +131,11 @@ Kind [2] (type id `E13A804E0E7E7522`) is the race checkpoint:
 | +1A byte | 1: the beam stands in the world, with the distance on top; 0: on the map only. |
 | +1C float, eight optional floats | Not needed: unset, the game's own marker settings give the look. |
 
-Kind [0] draws a loaded model tinted by a colour hash (`color_red`, `color_objective`); kinds [1], [3]
-and [5] are not tried yet. `_MODIFY_MARKER` (`F328ABEBE20D5E19`) exists; a moved checkpoint is remade
+Kind [0] reads a model name and a colour hash (`color_red`, `color_objective`), which is how the game
+could draw a street race's pink direction chevrons. In the game it refused every name tried: its
+defaults, `tulip`, and the older games' marker models `prop_mk_race_chevron_01`, `prop_mk_arrow_3d` and
+`prop_mk_cylinder`. Something else must be loaded or set first: its handler needs reading. Kinds [1],
+[3] and [5] are not tried yet. `_MODIFY_MARKER` (`F328ABEBE20D5E19`) exists; a moved checkpoint is remade
 instead.
 
 ## On the client
