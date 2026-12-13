@@ -716,8 +716,9 @@ impl PlayerSpawnProof {
         crate::pool::ped_snapshot().is_some_and(|all|
             unmade(ped_identity::new_handles(&self.before,all.into_iter()).map(|g|world::model_of(m,g)),model))
     }
-    /// `late`: past the first wait, only a script-made ped can be ours.
-    fn claim(&mut self,m:&Mod,model:u64,at:Vector3,late:bool)->Option<Guid>{
+    /// `age` of the request: past the first wait, only a script-made ped can be ours.
+    fn claim(&mut self,m:&Mod,model:u64,at:Vector3,age:Duration)->Option<Guid>{
+        let late = age >= PLAYER_SPAWN_PROOF;
         let now=Instant::now();
         if self.ambiguous || self.next_probe.is_some_and(|t|now<t) {return None;}
         self.next_probe=Some(now+Duration::from_millis(160));
@@ -752,21 +753,31 @@ impl PlayerSpawnProof {
         let mut complete = true;
         let choice = vehicle_binding::resolve(eligible.by_ref().inspect(|x| complete &= x.is_ok()));
         // resolve stops at two nearby bodies. A third could be an exact twin.
-        if marked { eligible.for_each(drop); }
-        if let Some(g) = scan.unique().filter(|&g| is_script_spawn(m,g) == Some(true)) {
+        if marked { eligible.for_each(drop); } else { drop(eligible); }
+        let hit = scan.unique().filter(|&g| is_script_spawn(m,g) == Some(true));
+        let found = self.finish_probe(hit, choice, complete, age, ped_admission::stalled);
+        if self.ambiguous { m.log(&format!("player_spawn model={model:016x} result=ambiguous")); }
+        found
+    }
+    fn finish_probe(&mut self, hit:Option<Guid>, choice:Choice<Guid>, complete:bool,
+                    age:Duration, stalled:impl FnOnce()->Option<bool>)->Option<Guid>{
+        if let Some(g) = hit {
             self.received = Some(g);
             self.mark = None;
             self.empty_probe = false;
             return Some(g);
         }
         self.empty_probe = complete && matches!(choice, Choice::Wait);
+        // A deferred candidate is not an empty probe. Keep the late script-only path intact.
+        // Without a mark (another character, say) no receipt can come: nothing to wait for.
         match choice {
+            Choice::Unique(_) if self.mark.is_some() && age < PLAYER_SPAWN_PROOF &&
+                (age < Duration::from_secs(5) || stalled() == Some(true)) => None,
             Choice::Unique(g) => Some(g),
             Choice::Wait => None,
             Choice::Ambiguous => {
                 // A later departure from the area can't establish which ped was ours.
                 self.ambiguous=true;
-                m.log(&format!("player_spawn model={model:016x} result=ambiguous"));
                 None
             }
         }
@@ -2517,7 +2528,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 let tries=state.attempt;
                 match state.poll(age,asked_at.distance(at)>2.0*FIND_RADIUS,drained,
                     PlayerSpawnProof::busy_ready,
-                    |s|s.claim(m,asked_model,asked_at,age>=PLAYER_SPAWN_PROOF)) {
+                    |s|s.claim(m,asked_model,asked_at,age)) {
                     Ok(g)=>g,
                     Err(()) if drained==Some(false) && !state.legacy=>{
                         // One synchronous pass through normal admission. Never
