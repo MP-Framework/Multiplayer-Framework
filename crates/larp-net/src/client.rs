@@ -94,6 +94,24 @@ impl std::fmt::Display for Event {
     }
 }
 
+#[test]
+fn departure_history_is_bounded_and_per_connection() {
+    let mut v = View::default();
+    for id in 1..=257 {
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: id.to_string() });
+        v.remember_departure(id);
+    }
+    assert_eq!(v.departed.len(), 256);
+    assert_eq!(v.departed[0].0.id, 2);
+    let snapshot = v.clone();
+    v.players.insert(2, PlayerInfo { id: 2, name: "New".into(), key: "new".into() });
+    v.remember_departure(2);
+    assert_eq!(v.departed.len(), 256);
+    assert_eq!(v.departed[255].0.key, "new");
+    assert_eq!(snapshot.departed[0].0.key, "2");
+    assert!(View::default().departed.is_empty());
+}
+
 /// The connection as it stands.
 #[derive(Clone, Debug, Default)]
 pub struct View {
@@ -106,6 +124,9 @@ pub struct View {
     pub id: Option<u32>,
     /// Everyone else, by id.
     pub players: BTreeMap<u32, PlayerInfo>,
+    /// Newest departure last. A new connection starts with a fresh View.
+    /// Share across tick snapshots; only a departure needs to copy this.
+    pub departed: Arc<std::collections::VecDeque<(PlayerInfo, Instant)>>,
     /// The last round trip to the server (datagram echo).
     pub server_rtt: Option<Duration>,
     /// The round trip to each player: through the server, so our own way to
@@ -165,6 +186,14 @@ pub struct View {
 }
 
 impl View {
+    fn remember_departure(&mut self, id: u32) {
+        let Some(peer) = self.players.remove(&id) else { return };
+        let recent = Arc::make_mut(&mut self.departed);
+        recent.retain(|(p, _)| p.id != id);
+        if recent.len() == 256 { recent.pop_front(); }
+        recent.push_back((peer, Instant::now()));
+    }
+
     /// What a game calls a player's ping: their own round trip to the
     /// server. Ours to them, less our own.
     pub fn ping_of(&self, id: u32) -> Option<Duration> {
@@ -883,7 +912,7 @@ async fn run(
                 }
                 Some(ServerMsg::Left { id }) => {
                     let mut v = lock(&view);
-                    v.players.remove(&id);
+                    v.remember_departure(id);
                     v.clear_peer_samples(id);
                     drop(v);
                     let _ = events.send(Event::Left(id));

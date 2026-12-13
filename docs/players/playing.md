@@ -14,6 +14,10 @@ friend's number. If `/players` shows them but the roster doesn't, compare
 `/zone` and game mode. When you're both visible, try `/tp #12`. This puts
 you **near** them, not in their car. Wait for a fresh position and for
 them to be alive and on the ground. Use the number if names are ambiguous.
+A name prefix must match just one visible peer. A recent old number can
+follow the same player to a new number only while they are visible in
+this connection. If alone in Story Mode, check the roster hint. To switch,
+select a Free Roam server and confirm the mode change.
 `/blips status` checks nearby player markers.
 
 These controls assume the server runs the corresponding supplied resources.

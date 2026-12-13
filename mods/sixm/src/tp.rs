@@ -13,6 +13,7 @@ use crate::{net, objects, world};
 mod target;
 #[path = "tp_follow.rs"]
 mod follow;
+pub(crate) use target::STORY_HINT;
 
 /// How high above the ground the trip goes (m).
 const HIGH: f32 = 600.0;
@@ -269,9 +270,9 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let v = net::view().ok_or("not connected")?;
-    let id = target::resolve(who,v.id,v.players.values().map(|p|(p.id,p.name.as_str())))?;
+    let (id, notice) = target::resolve(who, &v)?;
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
-    let (s, received) = v.states.get(&id).ok_or("Player is visible, but no position has arrived yet.")?;
+    let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
     if s.flags & (flags::DEAD | flags::IN_AIR | flags::JUMPING | flags::RAGDOLL) != 0 {
         return Err("wait until they are on the ground".into());
@@ -287,7 +288,7 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
     let to=Vector3::new(x,y,z);
     start(m, to, &format!("#{}", player.id))?;
-    Ok(format!("teleporting to {} (#{})", player.name, player.id))
+    Ok(format!("{notice}Teleporting to {} (#{})", player.name, player.id))
 }
 
 

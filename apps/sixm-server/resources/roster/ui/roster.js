@@ -52,6 +52,7 @@ function draw(){
   const found=model.rows.filter(r=>!query||r.name.toLowerCase().includes(query)||String(r.id).includes(query));
   const previous=list.scrollTop;
   $('total').textContent=model.rows.length;
+  $('story-hint').hidden=!(model.mode==='story'&&model.rows.length===1&&model.rows[0].self);
   $('matches').textContent=query?found.length+' found':'';
   $('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
   $('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
