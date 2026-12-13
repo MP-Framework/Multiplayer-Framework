@@ -6,6 +6,7 @@ services:
       dockerfile: apps/sixm-server/docker/Dockerfile
     image: sixm-server
     container_name: sixm-server
+    # Also how `restart` in the console comes back: the server exits with code 75 and this starts it again.
     restart: unless-stopped
     # The host's own network: the server learns its real outside address, and UDP isn't translated twice.
     network_mode: host

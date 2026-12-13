@@ -20,7 +20,12 @@ COPY --from=build /usr/local/bin/sixm-server /usr/local/bin/sixm-server
 COPY apps/sixm-server/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 755 /usr/local/bin/entrypoint.sh
 USER sixm
-# server.toml, admins.txt, resources/ and the server's key and certificate: keep this volume.
+# `restart` in the console: a newer release goes into the volume (the image
+# can't change), and the server exits for the restart policy to start it
+# again. The entrypoint runs that download when it is newer than this image.
+ENV SIXM_UPDATE_DIR=/data/server-update SIXM_RESTART=exit
+# server.toml, admins.txt, resources/, the server's key and certificate, and
+# any downloaded update: keep this volume.
 WORKDIR /data
 VOLUME /data
 EXPOSE 30120/udp
