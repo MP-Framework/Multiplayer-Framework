@@ -14,6 +14,9 @@
 //!   process, terminal and service), on Windows as a new process in the same
 //!   window. A new build that then fails to start puts the previous program
 //!   back and starts that ([`failed_start`]).
+//!   With `SIXM_RESTART=exit` (the release zip's `start.bat`, a service
+//!   manager) it exits with [`EXIT_CODE`] instead, for that to start it
+//!   again; a note beside the program then names the previous one.
 //! - **In Docker** (`SIXM_UPDATE_DIR` and `SIXM_RESTART=exit`, set by the
 //!   image): the image's own program can't be replaced, so the new one goes
 //!   into the data volume, `SIXM_UPDATE_DIR/sixm-server`, with its build in
@@ -409,8 +412,15 @@ pub fn relaunch(prepared: Prepared, log: impl Fn(String)) -> ! {
         },
     }
     if leave_to_supervisor() {
+        // Started again by someone else, without `SIXM_PREVIOUS`: a note
+        // beside the program says what to go back to until it has started.
+        if let (Some(p), Some(exe)) = (&previous, &program)
+            && let Err(e) = std::fs::write(unproven(exe), p.as_os_str().as_encoded_bytes())
+        {
+            log(format!("couldn't note the previous program: {e}"));
+        }
         log(format!(
-            "exiting with code {EXIT_CODE}: the restart policy starts it again"
+            "exiting with code {EXIT_CODE} for start.bat or the restart policy to start it again"
         ));
         std::process::exit(EXIT_CODE);
     }
@@ -431,7 +441,11 @@ pub fn failed_start() {
     let Some(exe) = STARTED_AS.0.clone() else {
         return;
     };
-    if let Some(previous) = std::env::var_os(PREVIOUS_VAR).map(PathBuf::from) {
+    let noted = std::fs::read(unproven(&exe))
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(PathBuf::from);
+    if let Some(previous) = std::env::var_os(PREVIOUS_VAR).map(PathBuf::from).or(noted) {
         let place = Place::beside(&exe);
         if !previous.is_file() {
             return;
@@ -449,6 +463,10 @@ pub fn failed_start() {
             eprintln!("couldn't put {} back: start it by hand", previous.display());
             return;
         }
+        let _ = std::fs::remove_file(unproven(&exe));
+        if leave_to_supervisor() {
+            std::process::exit(EXIT_CODE);
+        }
         starts_again(&exe, None);
     }
     if let Some(dir) = std::env::var_os(DIR_VAR).filter(|d| !d.is_empty()) {
@@ -460,6 +478,23 @@ pub fn failed_start() {
                 larp_net::BUILD
             );
         }
+    }
+}
+
+/// `sixm-server.exe` → `sixm-server.unproven`: names the previous program
+/// while a new build hasn't started yet, when no `SIXM_PREVIOUS` is passed.
+fn unproven(exe: &Path) -> PathBuf {
+    let stem = exe
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "sixm-server".into());
+    exe.with_file_name(format!("{stem}.unproven"))
+}
+
+/// The server is up: a new build has proven itself.
+pub fn started() {
+    if let Some(exe) = &STARTED_AS.0 {
+        let _ = std::fs::remove_file(unproven(exe));
     }
 }
 

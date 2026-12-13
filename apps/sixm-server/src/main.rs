@@ -655,6 +655,7 @@ fn serve(
             println!("{} UDP port {} is in use on this PC: using {} instead", stamp(), bind.port(), server.addr.port());
         }
         server.set_own_peds(own_peds);
+        restart::started();
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));

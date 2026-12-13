@@ -41,13 +41,18 @@ Copy-Item (Join-Path $root 'NUI.md') $stage
 $exampleStage = Join-Path $stage 'examples'
 New-Item -ItemType Directory -Force $exampleStage | Out-Null
 Copy-Item (Join-Path $root 'examples/nui_demo') $exampleStage -Recurse
-Set-Content -Path (Join-Path $stage 'start.bat') -Encoding ascii -Value @'
+# Batch labels (`goto start`) need CRLF line ends.
+Set-Content -Path (Join-Path $stage 'start.bat') -Encoding ascii -Value ((@'
 @echo off
 rem Starts the sixm server with server.toml's settings. Close the window (or Ctrl+C) to stop it.
+rem `restart` in its console ends it with code 75, and it starts again here.
 cd /d "%~dp0"
+set SIXM_RESTART=exit
+:start
 sixm-server.exe %*
+if errorlevel 75 if not errorlevel 76 goto start
 pause
-'@
+'@) -replace "`r?`n", "`r`n")
 
 foreach ($must in 'sixm-server.exe', 'admins.txt', 'start.bat', 'HOSTING.md', 'resources\chat\resource.toml', 'resources\README.md') {
     if (-not (Test-Path (Join-Path $stage $must))) { throw "the package lacks $must" }

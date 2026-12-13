@@ -30,7 +30,12 @@ program. After the clean stop the running program becomes
 `sixm-server.previous.exe` and the new one takes its name. On Linux the
 server starts again in the same process: the same terminal, and a service
 manager such as systemd sees no stop. On Windows it starts again in the same
-window, as a new process. The program's folder must be writable by the
+window, as a new process. The `start.bat` in release zips from this version
+on sets `SIXM_RESTART=exit` and starts the server again itself when it ends
+with code 75. An older `start.bat` shows its "Press any key" line after a
+restart while the server keeps running. Take `start.bat` from a new zip, or
+start `sixm-server.exe` directly. Under another service manager, set
+`SIXM_RESTART=exit` and have it restart the server on exit code 75. The program's folder must be writable by the
 server; if it is not, it restarts on the old build. If the new build then
 can't start (a setting it doesn't accept, say), the previous program is put
 back and started, and the new one is kept as `sixm-server.failed.exe`. To
