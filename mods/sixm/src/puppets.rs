@@ -3317,9 +3317,10 @@ fn keep_up(m: &Mod, p: &mut Puppet, veh: Guid, s: &PlayerState, v: Vector3, at: 
                 return false;
             }
         }
-        // On nobody, and not into another car.
+        // On nobody, not into another car, and not from under us.
         Next::Place => {
-            if !ours() || someone_at(m, target, 4.0, driver)
+            let me = game::player_ped(m).and_then(|me| game::coords(m, me));
+            if !ours() || me.is_none_or(|me| me.distance(at) < 5.0) || someone_at(m, target, 4.0, driver)
                 || world::closest_vehicle_read(m, target, 2.5, 0).is_none_or(|c| c.is_some_and(|c| c != veh)) {
                 return false;
             }

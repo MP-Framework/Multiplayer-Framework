@@ -56,6 +56,8 @@ pub(crate) struct Street {
     woken: Option<(Instant, bool)>,
     unmoved: u8,
     carried: Option<Instant>,
+    /// Being tried again after it was carried.
+    retried: bool,
     behind: Option<Instant>,
     placed: Option<Instant>,
 }
@@ -76,12 +78,12 @@ impl Street {
         if self.carried.is_some() && goes {
             if !past(self.carried, CARRY_FOR) { return Next::Carry; }
             // Once more: it may have come near enough to drive.
-            *self = Street { born: self.born, unmoved: TRIES - 1, placed: self.placed, ..Default::default() };
+            *self = Street { born: self.born, unmoved: TRIES - 1, retried: true, placed: self.placed, ..Default::default() };
         }
         self.stood = stands.then(|| self.stood.unwrap_or(now));
         self.went = (!stands).then(|| self.went.unwrap_or(now));
         self.behind = (gap > BEHIND_M).then(|| self.behind.unwrap_or(now));
-        if past(self.went, AWAKE) { (self.unmoved, self.woken) = (0, None); }
+        if past(self.went, AWAKE) { (self.unmoved, self.woken, self.retried) = (0, None, false); }
         if stands && goes {
             match self.woken {
                 Some((at, true)) if !past(Some(at), SHOWS_AFTER) => return Next::Drive,
@@ -110,9 +112,11 @@ impl Street {
     }
 
     /// What became of a wake-up: one held back by traffic says nothing of
-    /// whether the game moves the car.
+    /// whether the game moves the car. One that was carried is carried on,
+    /// or it would sleep behind any car its owner follows.
     pub(crate) fn pushed(&mut self, now: Instant, made: bool) {
         self.woken = Some((now, made));
+        if !made && self.retried { self.carried = Some(now); }
     }
 }
 
@@ -204,6 +208,28 @@ mod tests {
             s.pushed(at(t, ms), false);
             assert_eq!(s.next(at(t, ms + 200), CAR, true, true, Some(6.0), 5.0), Next::Drive);
         }
+    }
+
+    #[test]
+    fn a_carried_copy_behind_another_car_is_carried_on() {
+        let (mut s, t) = (Street::default(), Instant::now());
+        s.next(t, CAR, true, true, None, 4.0);
+        s.next(at(t, 1000), CAR, true, true, None, 4.0);
+        assert_eq!(s.next(at(t, 2000), CAR, true, true, None, 4.0), Next::Carry);
+        for ms in [5100, 8200, 11300] {
+            assert_eq!(s.next(at(t, ms), CAR, true, true, Some(6.0), 0.2), Next::Wake(6.0), "{ms}");
+            s.pushed(at(t, ms), false);
+            for on in [16, 1000, 2900] {
+                assert_eq!(s.next(at(t, ms + on), CAR, on > 16, true, Some(6.0), 0.2), Next::Carry, "{ms}+{on}");
+            }
+        }
+        // Awake again, a car in its way is waited for like any other's.
+        assert_eq!(s.next(at(t, 14400), CAR, true, true, Some(6.0), 0.2), Next::Wake(6.0));
+        s.pushed(at(t, 14400), true);
+        for ms in [14433, 14800] { assert_eq!(s.next(at(t, ms), CAR, false, true, Some(6.0), 0.5), Next::Drive); }
+        assert_eq!(s.next(at(t, 20000), CAR, true, true, Some(6.0), 3.0), Next::Wake(6.0));
+        s.pushed(at(t, 20000), false);
+        assert_eq!(s.next(at(t, 20200), CAR, true, true, Some(6.0), 3.0), Next::Drive);
     }
 
     #[test]
