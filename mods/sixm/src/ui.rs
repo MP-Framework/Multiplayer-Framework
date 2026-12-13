@@ -28,12 +28,25 @@ const PAGE_DOWN: u32 = 0x22;
 const LEFT_BUTTON: u32 = 0x01;
 const RIGHT_BUTTON: u32 = 0x02;
 
+/// The keys that go with Ctrl: copy, cut, paste and select all.
+const SHORTCUTS: [u32; 4] = [b'C' as u32, b'X' as u32, b'V' as u32, b'A' as u32];
+
+/// Which of the [`SHORTCUTS`] went down with Ctrl since `held` was seen;
+/// `held` becomes `down`. A key held stays one press.
+fn shortcuts_pressed(ctrl: bool, down: [bool; 4], held: &mut [bool; 4]) -> [bool; 4] {
+    let pressed = std::array::from_fn(|i| ctrl && down[i] && !held[i]);
+    *held = down;
+    pressed
+}
+
 struct Ui {
     context: egui::Context,
     /// Typed since the last frame built (see [`typed`]).
     typed: String,
     /// The mouse buttons as last seen: left, right.
     held: [bool; 2],
+    /// The [`SHORTCUTS`] keys as last seen.
+    shortcuts_held: [bool; 4],
     said_error: bool,
     browser: browser::State,
     settings: settings::State,
@@ -87,6 +100,7 @@ pub fn start(m: &Mod) {
                 context,
                 typed: String::new(),
                 held: [false; 2],
+                shortcuts_held: [false; 4],
                 said_error: false,
                 browser: browser::State::load(&dir),
                 settings: settings::State::default(),
@@ -346,10 +360,14 @@ fn held(virtual_key: u32, down: impl Fn(u32) -> bool) -> bool {
 /// What the player did since the last frame, as egui takes it.
 fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> egui::RawInput {
     let mut events = Vec::new();
+    // The keys as Windows has them too, where the game's runner does not
+    // pass the mod a key (Ctrl and a letter, while text is typed).
+    let in_front = mouse::in_front(window);
+    let ctrl = either_down(m, CONTROL) || (in_front && held(CONTROL, mouse::down));
     let modifiers = egui::Modifiers {
-        ctrl: either_down(m, CONTROL),
+        ctrl,
         shift: either_down(m, SHIFT),
-        command: either_down(m, CONTROL),
+        command: ctrl,
         ..Default::default()
     };
     events.push(egui::Event::ModifiersChanged(modifiers));
@@ -392,13 +410,27 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32) -> e
     ] {
         key(m, &mut events, modifiers, virtual_key, named);
     }
-    if modifiers.ctrl {
-        if m.key_pressed(b'V' as u32)
-            && let Some(text) = mouse::clipboard()
-        {
-            events.push(egui::Event::Paste(text));
+    let down = SHORTCUTS.map(|k| m.key_down(k) || (in_front && mouse::down(k)));
+    let [copy, cut, paste, all] = shortcuts_pressed(ctrl, down, &mut u.shortcuts_held);
+    if copy {
+        events.push(egui::Event::Copy);
+    }
+    if cut {
+        events.push(egui::Event::Cut);
+    }
+    if paste && let Some(text) = mouse::clipboard() {
+        events.push(egui::Event::Paste(text));
+    }
+    if all {
+        for pressed in [true, false] {
+            events.push(egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
         }
-        key(m, &mut events, modifiers, b'A' as u32, egui::Key::A);
     }
     if let Some((x, y)) = mouse::position(window, size) {
         let at = egui::pos2(x / points, y / points);
@@ -483,7 +515,7 @@ pub fn command(m: &Mod, what: Option<&str>, value: Option<&str>) -> Result<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::points_per_pixel;
+    use super::{points_per_pixel, shortcuts_pressed};
 
     #[test]
     fn a_place_in_the_window_is_found_in_a_frame_of_another_size() {
@@ -494,6 +526,37 @@ mod tests {
         assert_eq!(in_frame((1280, 720), window, frame), (1920.0, 1080.0));
         // A minimised window has no size.
         assert_eq!(in_frame((5, 6), (0, 0), frame), (5.0, 6.0));
+    }
+
+    #[test]
+    fn a_shortcut_is_one_press_while_held_and_only_with_ctrl() {
+        let mut held = [false; 4];
+        // Ctrl and C: copy, once however long it is held.
+        assert_eq!(
+            shortcuts_pressed(true, [true, false, false, false], &mut held),
+            [true, false, false, false]
+        );
+        assert_eq!(
+            shortcuts_pressed(true, [true, false, false, false], &mut held),
+            [false; 4]
+        );
+        // Let go, then Ctrl and V.
+        shortcuts_pressed(true, [false; 4], &mut held);
+        assert_eq!(
+            shortcuts_pressed(true, [false, false, true, false], &mut held),
+            [false, false, true, false]
+        );
+        // V without Ctrl is typed, not pasted.
+        let mut held = [false; 4];
+        assert_eq!(
+            shortcuts_pressed(false, [false, false, true, false], &mut held),
+            [false; 4]
+        );
+        // Ctrl pressed while V is already down: not a paste.
+        assert_eq!(
+            shortcuts_pressed(true, [false, false, true, false], &mut held),
+            [false; 4]
+        );
     }
 
     #[test]
@@ -649,6 +712,14 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     });
     u.drew = true;
     u.shown = true;
+    // What was copied or cut goes to Windows' clipboard.
+    for command in &output.platform_output.commands {
+        if let egui::OutputCommand::CopyText(text) = command
+            && !text.is_empty()
+        {
+            mouse::set_clipboard(text);
+        }
+    }
     let primitives = context.tessellate(output.shapes, output.pixels_per_point);
     sixm_egui::submit(sixm_egui::Frame {
         primitives,
@@ -796,6 +867,45 @@ mod mouse {
         }
     }
 
+    /// Whether the game's window is the one in front.
+    pub fn in_front(window: usize) -> bool {
+        // SAFETY: a plain query.
+        window != 0 && unsafe { GetForegroundWindow() } == window as HWND
+    }
+
+    /// Puts `text` on the clipboard; whether it went.
+    pub fn set_clipboard(text: &str) -> bool {
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+        use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+        const CF_UNICODETEXT: u32 = 13;
+        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: the clipboard opened and closed here; the memory is
+        // `wide`'s size, and Windows owns it once it is on the clipboard.
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return false;
+            }
+            let mut put = false;
+            if EmptyClipboard() != 0 {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+                if !memory.is_null() {
+                    let at = GlobalLock(memory) as *mut u16;
+                    if !at.is_null() {
+                        std::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
+                        GlobalUnlock(memory);
+                        put = !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+                    }
+                    if !put {
+                        GlobalFree(memory);
+                    }
+                }
+            }
+            CloseClipboard();
+            put
+        }
+    }
+
     pub fn down(virtual_key: u32) -> bool {
         // SAFETY: a plain query.
         unsafe { GetAsyncKeyState(virtual_key as i32) < 0 }
@@ -849,7 +959,13 @@ mod mouse {
     pub fn down(_: u32) -> bool {
         false
     }
+    pub fn in_front(_: usize) -> bool {
+        false
+    }
     pub fn clipboard() -> Option<String> {
         None
+    }
+    pub fn set_clipboard(_: &str) -> bool {
+        false
     }
 }
