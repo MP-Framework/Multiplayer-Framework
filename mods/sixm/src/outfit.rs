@@ -384,7 +384,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     dressed.hat.sync(m, ped, model, &dressed.items, now);
     if !full { return; } // a prop retry must not advance clothing queues or variant budgets
     dressed.checked = Some(now);
-    let waiting = dressed.hat.bare.then_some(hat::CAP);
+    let waiting = dressed.hat.waiting;
     let mut put = 0;
     let mut on = 0;
     let mut unknown = 0;
