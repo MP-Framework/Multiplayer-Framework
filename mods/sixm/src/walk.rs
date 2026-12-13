@@ -1175,6 +1175,7 @@ pub(crate) fn steer(
     at: Vector3,
     s: &PlayerState,
     player_replica: bool,
+    allow_placement: bool,
 ) -> &'static str {
     if state.last_ped != Some(ped) {
         state.walker.reset_handback();
@@ -1259,7 +1260,9 @@ pub(crate) fn steer(
             // Task native refused for this run: fall back to direct placement.
             state.walker.forget();
             state.clear_boost(m, ped);
-            world::set_coords(m, ped, Vector3::new(s.pos[0], s.pos[1], s.pos[2]));
+            if !allow_placement || world::set_coords(m, ped, Vector3::new(s.pos[0], s.pos[1], s.pos[2])).is_none() {
+                return "waiting for placement";
+            }
             world::set_heading(m, ped, s.heading);
             return "placed (no go-to native)";
         }

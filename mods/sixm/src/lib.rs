@@ -31,6 +31,7 @@ mod recorder;
 mod crashfix;
 mod code_patch;
 mod native_guards;
+mod limp_guard;
 mod native_task_order;
 mod damage;
 mod paint_factory;

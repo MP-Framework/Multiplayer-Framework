@@ -68,9 +68,26 @@ fn ordered<N, R, T>(native: impl FnOnce() -> N, registry: impl FnOnce() -> R, ca
     result
 }
 
+fn player(original: Invoke) -> larp_mod_api::Guid {
+    let mut out = [0u64; 4];
+    if !original(natives::PLAYER_PED_ID, [].as_ptr(), 0, out.as_mut_ptr()) { return larp_mod_api::Guid::NONE; }
+    larp_mod_api::Guid { low: out[0], high: out[1] }
+}
+
 extern "C" fn invoke(hash: u64, args: *const u64, count: u32, out: *mut u64) -> bool {
     let Some(original) = ORIGINAL.get() else { return false };
     let Some(game) = GAME.get() else { return false };
+    // SAFETY: the caller's slots, as the host gets them.
+    let given = if args.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(args, count as usize) } };
+    match crate::limp_guard::check(hash, given, || player(*original)) {
+        crate::limp_guard::Do::Call => {}
+        crate::limp_guard::Do::NotNow => return false,
+        crate::limp_guard::Do::Gently => {
+            // CLEAR_PED_TASKS(ped, false, 0)
+            let gentle = [given[0], given[1], 0, 0];
+            return invoke(natives::CLEAR_PED_TASKS, gentle.as_ptr(), 4, out);
+        }
+    }
     if !task(hash) { return original(hash, args, count, out); }
     ordered(
         || unsafe { Held::enter(*game, game.base + NATIVE) },

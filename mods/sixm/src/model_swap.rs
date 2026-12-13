@@ -660,6 +660,8 @@ fn reset_ped_state(m: &Mod, p: &mut Puppet, s: &PlayerState) {
     p.aiming = None;
     p.stale_knockdown = None;
     p.player_floor_attempt = None;
+    p.move_refused_at = None;
+    p.seat_deferred = false;
     p.player_hard_floor_since = None;
     p.seat_fails = (None, 0);
     p.died_at = None;

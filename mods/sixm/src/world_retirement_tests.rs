@@ -8,6 +8,7 @@ struct Host {
     passengers: i32,
     occupied_seat: Option<i32>,
     failed_seat: Option<i32>,
+    held_driver: bool,
     local_player_seated: bool,
     consume_delete: bool,
     calls: Vec<u64>,
@@ -15,7 +16,7 @@ struct Host {
 impl Default for Host {
     fn default() -> Self {
         Self { occupied: Some(false), passengers: 6, occupied_seat: None,
-            failed_seat: None, local_player_seated: false, consume_delete: true, calls: Vec::new() }
+            failed_seat: None, held_driver: false, local_player_seated: false, consume_delete: true, calls: Vec::new() }
     }
 }
 thread_local! { static HOST: RefCell<Host> = RefCell::new(Host::default()); }
@@ -35,13 +36,19 @@ extern "C" fn invoke(hash: u64, args: *const u64, count: u32, out: *mut u64) -> 
             n::GET_PED_IN_VEHICLE_SEAT => {
                 let seat = args[2] as i32;
                 if h.failed_seat == Some(seat) { return false; }
-                if h.occupied_seat == Some(seat) {
+                if seat == -1 && h.held_driver {
+                    unsafe { out.write(3); out.add(1).write(4); }
+                } else if h.occupied_seat == Some(seat) {
                     let (low, high) = if h.local_player_seated { (100, 200) } else { (1, 2) };
                     unsafe { out.write(low); out.add(1).write(high); }
                 }
             }
             n::GET_ENTITY_COORDS | n::GET_ENTITY_HEADING => {}
-            n::SET_ENTITY_COORDS => { h.occupied = Some(false); h.occupied_seat = None; }
+            n::SET_ENTITY_COORDS => {
+                if h.held_driver && args[0] == 3 { return false; }
+                h.occupied = Some(false);
+                h.occupied_seat = None;
+            }
             n::DELETE_PED | n::DELETE_VEHICLE => {
                 if h.consume_delete { unsafe { (args[0] as *mut Guid).write(Guid::NONE); } }
             }
@@ -107,6 +114,15 @@ fn deletion_waits_after_detach_covers_rear_seats_and_consumes_each_request_once(
     assert!(delete(&m, entity, true));
     assert_eq!(deletions(), 1);
 
+    reset(Host { held_driver: true, occupied_seat: Some(5), ..Host::default() });
+    assert_eq!(try_delete(&m, entity, true), None); // not charged against the delete limit
+    assert!(HOST.with_borrow(|h| h.occupied_seat.is_none())); // passenger still moved
+    assert_eq!(try_delete(&m, entity, true), None);
+    assert_eq!(deletions(), 0);
+    HOST.with_borrow_mut(|h| h.held_driver = false);
+    assert_eq!(try_delete(&m, entity, true), Some(true));
+    assert_eq!(deletions(), 1);
+
     reset(Host { occupied_seat: Some(5), local_player_seated: true, ..Host::default() });
     assert!(!delete(&m, entity, true)); // player entered after an earlier clear snapshot
     assert_eq!(deletions(), 0);
@@ -120,5 +136,6 @@ fn deletion_waits_after_detach_covers_rear_seats_and_consumes_each_request_once(
     assert_eq!(deletions(), 0);
 
     reset(Host { consume_delete: false, ..Host::default() });
-    assert!(!delete(&m, entity, false)); // declined requests stay in retirement
+    assert_eq!(try_delete(&m, entity, false), Some(false)); // declined but charged
+    assert_eq!(deletions(), 1);
 }
