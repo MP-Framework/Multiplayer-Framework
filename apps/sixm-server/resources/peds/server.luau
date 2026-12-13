@@ -15,7 +15,7 @@ net.on("peds:open", function(src, ticket, ...)
     if last[src] and stamp - last[src] < 0.5 then return end
     last[src] = stamp
     local admin = is_admin(src)
-    local allow = {}
+    local allow = {admin = admin == true}
     for key, role in visibility do
         if role == "all" or (role == "admin" and admin) then allow[key] = true end
     end

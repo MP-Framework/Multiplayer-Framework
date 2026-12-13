@@ -86,6 +86,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `teleport.to` | `x, y, z` | Void. Request a move. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
+| `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
 | `ui.hide` | `surface` | Void. Only clears a panel still owned by this resource. | `ui.hide("left")` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
@@ -158,6 +159,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `chat:suggestions` | `list` | Client. Array of `{name,help}` for unrestricted commands, refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
+| `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |

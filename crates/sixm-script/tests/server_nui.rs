@@ -362,3 +362,79 @@ fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on
             .contains("Car #11 registered")
     );
 }
+
+#[test]
+fn directory_sorts_filters_and_withdraws_a_focused_page() {
+    let h = Harness::new(true);
+    h.vm.load("directory", r#"
+        epoch = 1
+        ui.page = function(op, rev, id)
+            if op == "epoch" then return epoch end
+            if op == "list" then
+                if epoch == 2 then return {} end
+                return {
+                    {title="Z",owner="z",rev=1,rows={{id="x",label="End",admin=true}}},
+                    {title="B",owner="b",rev=2,rows={{id="list",label="List"}}},
+                    {title="A",owner="a",rev=3,rows={{id="join",label="Ride",state=false},{id="end",label="End",admin=true}}},
+                }
+            end
+            assert(op == "a" and rev == 3 and id == "join")
+            picked = true
+            return true
+        end
+    "#).unwrap();
+    h.vm.load("menu.luau", MENU).unwrap();
+    h.vm.load("client.luau", PEDS).unwrap();
+    h.tick("f3");
+    let rows = h.last()["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(),4);
+    assert_eq!(rows[2]["label"],"A");
+    assert_eq!(rows[3]["label"],"B");
+    assert_eq!(click(&h,"entry-3")["ok"],true);
+    assert_eq!(h.last()["rows"][0]["label"],"Ride [off]");
+    assert_eq!(h.last()["rows"][1]["id"],"back");
+    h.vm.load("stop","epoch = 2").unwrap();
+    h.tick("");
+    assert_eq!(h.last()["page"],"Spawn");
+    assert_eq!(click(&h,"entry-3")["ok"],false);
+    h.vm.load("restart","epoch = 3").unwrap();
+    h.tick("");
+    click(&h,"entry-3");
+    click(&h,"entry-1");
+    h.vm.load("check","assert(picked)").unwrap();
+    assert!(!h.focus.get());
+}
+
+#[test]
+fn directory_churn_never_traps_input() {
+    for web in [true,false] {
+        let h = Harness::new(web);
+        h.vm.load("fixture", r#"
+            counter = 0
+            ui.page = function(op)
+                if op == "epoch" then counter += 1; return counter end
+                assert(op == "list")
+                return {{title="A",owner="a",rev=1,rows={{id="x",label="Count",number=counter}}}}
+            end
+            input.capture = function(active) captured = active end
+        "#).unwrap();
+        h.vm.load("menu", MENU).unwrap();
+        h.vm.load("client", PEDS).unwrap();
+        h.tick("f3");
+        if web {
+            click(&h, "entry-3");
+            h.tick("");
+            assert_eq!(h.last()["page"],"A");
+            h.focus.set(false);
+            h.tick("");
+        } else {
+            h.tick("down");
+            h.tick("escape");
+            h.vm.load("escape", "assert(not captured)").unwrap();
+            h.tick("f3");
+            h.vm.load("open", "assert(captured)").unwrap();
+            h.tick("f3");
+        }
+        h.vm.load("close", "assert(not captured)").unwrap();
+    }
+}

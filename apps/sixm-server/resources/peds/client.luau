@@ -23,6 +23,7 @@ local page = { title = "Spawn", items = {{id="empty",label="No entries",kind="bu
 local show: (boolean) -> ()
 local draw: () -> ()
 
+local added = nil
 local function enter(title: string, items: { Item })
 	table.insert(stack, { title = title, items = items, at = 1 })
 	draw()
@@ -187,6 +188,84 @@ end
 local serial, waiting, deadline = 0, nil, 0
 local large = false
 local extra = nil
+-- The page directory is a snapshot. Selection sends only a stable row id
+-- back to the VM that published it, never a command from a label.
+local epoch, admin = -1, false
+local function pageItems(p)
+    local entries = {}
+    for _, row in ipairs(p.rows) do
+        if not row.admin or admin then
+            local suffix = (if row.state == nil then "" elseif row.state then " [on]" else " [off]")
+                .. (if row.number then " " .. tostring(row.number) else "")
+            local label = row.label
+            while #label + #suffix > 96 do label = label:sub(1, utf8.offset(label, -1) - 1) end
+            table.insert(entries, {label=label .. suffix, go=function()
+                show(false)
+                if not ui.page(p.owner, p.rev, row.id) then ui.notify("Page changed. Open F3 again.", 2400) end
+            end})
+        end
+    end
+    if #entries > PAGE then
+        local function find(list, depth)
+            if #list <= PAGE or depth > 24 then enter(p.title, list); return end
+            local groups, keys, options = {}, {}, {}
+            for _, entry in ipairs(list) do
+                local s = entry.label:lower()
+                local stop = utf8.offset(s, depth + 1)
+                local key = if stop then s:sub(1, stop - 1) else s
+                if not groups[key] then groups[key] = {}; table.insert(keys, key) end
+                table.insert(groups[key], entry)
+            end
+            table.sort(keys)
+            for _, key in ipairs(keys) do
+                table.insert(options, {label=key, go=function() find(groups[key], depth+1) end})
+            end
+            enter(p.title, options)
+        end
+        local all = table.clone(entries)
+        table.insert(entries, 1, {label="Find by name", go=function() find(all, 1) end})
+    end
+    return entries
+end
+
+-- Keep delete out of the changing list. It cannot move under a
+-- focused page when a publishing resource stops.
+if type(ui.page) == "function" then table.insert(vehicles, standard[2]) end
+
+local function rebuild()
+    if type(ui.page) ~= "function" then return end
+    epoch = ui.page("epoch")
+    local pages = ui.page("list")
+    table.sort(pages, function(a,b)
+        local x,y = a.title:lower(),b.title:lower()
+        if x == y then return a.owner < b.owner end
+        return x < y
+    end)
+    local root = stack[1]
+    local items = {standard[1], {label="Characters", go=function()
+        local chars = {}
+        for i=3,#standard do table.insert(chars, standard[i]) end
+        enter("Characters", chars)
+    end}}
+    local stillHere = false
+    for _, p in ipairs(pages) do
+        local entries = pageItems(p)
+        if #entries > 0 then
+            if added == p.rev then stillHere = true end
+            table.insert(items, {label=p.title, go=function()
+                added = p.rev
+                enter(p.title, entries)
+            end})
+        end
+    end
+
+    if extra and not web then table.insert(items, extra) end
+    root.items = items
+    root.at = math.min(root.at, #items)
+    if added and not stillHere and #stack > 1 then stack = {root}; root.at = 1 end
+    if #stack == 1 then added = nil end
+end
+
 net.on("peds:pages", function(ticket, allow)
     if not open or not waiting or waiting ~= ticket or type(allow) ~= "table" then return end
     waiting = nil
@@ -203,7 +282,12 @@ net.on("peds:pages", function(ticket, allow)
     if web then
         add("scale", "Toggle larger text", function() large = not large; draw() end)
     end
-    if #tools == 0 then return end
+    if allow.admin == true then
+        admin = true
+        rebuild()
+        if #stack == 1 then draw(); if web and not menu.refresh() then show(false) end end
+    end
+    if #tools == 0 or not open then return end
     local root = stack[1]
     extra = {label="Local tools", go=function() enter("Local tools", tools) end}
     -- Do not shift an existing row under the pointer or focused button.
@@ -236,7 +320,7 @@ local function browser_rows()
     end
     if first > 1 then item("prev", "Previous page", function() current.at = first - 1; draw(); return true end) end
     if last < #current.items then item("next", "Next page", function() current.at = last + 1; draw(); return true end) end
-    if #stack > 1 then item("back", "Go back", function() table.remove(stack); draw(); return true end) end
+    if #stack > 1 then item("back", "Go back", function() table.remove(stack); if #stack == 1 then added = nil end; draw(); return true end) end
     if #stack == 1 and extra then
         item("tools", extra.label, function() extra.go(); return true end)
     end
@@ -256,7 +340,7 @@ if type(SixMModMenu) == "table" then
         onClose = function() waiting = nil; web = false; open = false; input.capture(false); ui.hide("left") end,
         onBack = function()
             if #stack <= 1 then return false end
-            table.remove(stack); draw(); return true
+            table.remove(stack); if #stack == 1 then added = nil end; draw(); return true
         end,
     })
 end
@@ -291,7 +375,11 @@ function show(on: boolean)
         return
     end
     if on then
-        if #stack == 0 then
+        if type(ui.page) == "function" then
+            stack = {{title="Spawn", items={}, at=1}}
+            admin, extra, added = false, nil, nil
+            rebuild()
+        elseif #stack == 0 then
             stack = {{title="Spawn", items=table.clone(standard), at=1}}
         elseif extra then
             local root = stack[1]
@@ -329,28 +417,30 @@ local function move(to: number)
 end
 
 on("tick", function()
-    if web then
-        if type(IsNuiFocused) == "function" and not IsNuiFocused() then show(false) end
-        return
+    if web and type(IsNuiFocused) == "function" and not IsNuiFocused() then return show(false) end
+    if not web and action("spawn","f3","lb+left") then return show(not open) end
+    if not open then return end
+    if not web and input.pressed("escape") then return show(false) end
+    local changed = false
+    if type(ui.page) == "function" then
+        if #stack == 1 then added = nil end
+        if epoch ~= ui.page("epoch") then
+            rebuild()
+            if #stack == 1 then draw(); if web and not menu.refresh() then show(false) end end
+            changed = true
+        end
     end
-	if action("spawn","f3","lb+left") then
-		return show(not open)
-	end
-	if not open then
-		return
-	end
+    if web or not open then return end
 	local s = stack[#stack]
 	local n = #s.items
-	if input.pressed("escape") then
-		show(false)
-	elseif input.pressed("backspace") or action("back","escape","b") then
+	if input.pressed("backspace") or action("back","escape","b") then
 		if #stack > 1 then
 			table.remove(stack)
 			draw()
 		else
 			show(false)
 		end
-	elseif action("accept","enter","a") then
+	elseif not changed and action("accept","enter","a") then
 		local go = s.items[s.at].go
 		if go then
 			go()
