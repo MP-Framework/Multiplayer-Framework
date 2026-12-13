@@ -95,6 +95,7 @@ mod tests {
         let p = Vector3::new(1., 2., 3.);
         let mut r = Request::new(p, 9, 0.);
         let stranger = Vector3::new(1.1, 2., 3.);
+        proof.mark = Some(Request::new(p, 9, 0.));
         let mut scan = Scan::default();
         r.observe(&mut scan, A, Some(9), Some(stranger), true);
         assert_eq!(proof.finish_probe(scan.unique(), Choice::Unique(A), true, Duration::from_secs(1), || Some(false)), None);
@@ -109,6 +110,7 @@ mod tests {
     #[test]
     fn no_receipt_waits_for_five_seconds_and_known_stall_to_clear() {
         let mut proof = super::super::PlayerSpawnProof::default();
+        proof.mark = Some(Request::new(Vector3::new(1., 2., 3.), 9, 0.));
         let mut probe = |ms, stall| proof.finish_probe(None, Choice::Unique(A), true,
             Duration::from_millis(ms), || stall);
         assert_eq!(probe(4999, Some(false)), None);
@@ -118,6 +120,12 @@ mod tests {
         assert_eq!(probe(13999, Some(true)), None);
         assert_eq!(probe(14000, Some(true)), Some(A)); // already script-checked late candidate
         assert_eq!(proof.received, None);
+    }
+
+    #[test]
+    fn a_request_that_can_get_no_receipt_does_not_wait_for_one() {
+        let mut proof = super::super::PlayerSpawnProof::default();
+        assert_eq!(proof.finish_probe(None, Choice::Unique(A), true, Duration::ZERO, || Some(true)), Some(A));
     }
 
     #[test]

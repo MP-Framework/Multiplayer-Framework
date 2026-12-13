@@ -714,7 +714,7 @@ impl PlayerSpawnProof {
         crate::pool::ped_snapshot().is_some_and(|all|
             unmade(ped_identity::new_handles(&self.before,all.into_iter()).map(|g|world::model_of(m,g)),model))
     }
-    /// `late`: past the first wait, only a script-made ped can be ours.
+    /// `age` of the request: past the first wait, only a script-made ped can be ours.
     fn claim(&mut self,m:&Mod,model:u64,at:Vector3,age:Duration)->Option<Guid>{
         let late = age >= PLAYER_SPAWN_PROOF;
         let now=Instant::now();
@@ -751,7 +751,7 @@ impl PlayerSpawnProof {
         let mut complete = true;
         let choice = vehicle_binding::resolve(eligible.by_ref().inspect(|x| complete &= x.is_ok()));
         // resolve stops at two nearby bodies. A third could be an exact twin.
-        if marked { eligible.for_each(drop); }
+        if marked { eligible.for_each(drop); } else { drop(eligible); }
         let hit = scan.unique().filter(|&g| is_script_spawn(m,g) == Some(true));
         let found = self.finish_probe(hit, choice, complete, age, ped_admission::stalled);
         if self.ambiguous { m.log(&format!("player_spawn model={model:016x} result=ambiguous")); }
@@ -767,8 +767,9 @@ impl PlayerSpawnProof {
         }
         self.empty_probe = complete && matches!(choice, Choice::Wait);
         // A deferred candidate is not an empty probe. Keep the late script-only path intact.
+        // Without a mark (another character, say) no receipt can come: nothing to wait for.
         match choice {
-            Choice::Unique(_) if age < PLAYER_SPAWN_PROOF &&
+            Choice::Unique(_) if self.mark.is_some() && age < PLAYER_SPAWN_PROOF &&
                 (age < Duration::from_secs(5) || stalled() == Some(true)) => None,
             Choice::Unique(g) => Some(g),
             Choice::Wait => None,
