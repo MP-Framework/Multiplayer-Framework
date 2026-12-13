@@ -28,6 +28,10 @@ const LOADS_WITHIN: Duration = Duration::from_secs(10);
 const FOUND_WITHIN: Duration = Duration::from_secs(12);
 /// The longest side a thing in a hand may have (m): nobody sends a house.
 const LONGEST: f32 = 1.5;
+/// Between two requests to the game.
+const APART_IN_TIME: Duration = Duration::from_millis(250);
+/// Asked to go and still there after this: said in the log and left.
+const GONE_WITHIN: Duration = Duration::from_secs(60);
 /// An own item counts once it was the same for this long.
 const STEADY: Duration = Duration::from_millis(250);
 /// Further from every bone than this, it isn't in the hand (m).
@@ -47,17 +51,29 @@ enum Stage {
     Load,
     Find(Vector3),
     Hold(Guid),
+    /// It didn't stay in the hand: it goes, then nothing more.
+    Bad(Guid),
     /// Given up: nothing more until the thing or the body changes.
     Rest(&'static str),
 }
 
-struct Row { want: Want, slot: usize, stage: Stage, since: Instant, again: u8 }
+struct Row {
+    want: Want,
+    slot: usize,
+    stage: Stage,
+    since: Instant,
+    again: u8,
+    /// The model is an object's: asked once, the answer doesn't change.
+    object: bool,
+    /// Since when it should go.
+    leaving: Option<Instant>,
+}
 
 /// Our own item: what was seen last, and since when.
 struct Own { item: Guid, model: u64, since: Instant, prop: Option<Prop> }
 
-struct State { rows: Vec<Row>, own: Option<Own>, asked: Option<Instant>, next: Option<Instant>, trial: Option<(Prop, Instant)> }
-impl State { const fn new() -> Self { State { rows: Vec::new(), own: None, asked: None, next: None, trial: None } } }
+struct State { rows: Vec<Row>, own: Option<Own>, asked: Option<Instant>, next: Option<Instant>, made: Option<Instant>, trial: Option<(Prop, Instant)> }
+impl State { const fn new() -> Self { State { rows: Vec::new(), own: None, asked: None, next: None, made: None, trial: None } } }
 
 // Taken out while natives run: never a lock across one.
 static STATE: Mutex<State> = Mutex::new(State::new());
@@ -133,14 +149,18 @@ fn in_hand(m: &Mod, ped: Guid) -> Option<(Guid, u64)> {
     if m.call(n::_GET_PED_LAST_DROPPED_HAT, &who)?.guid() == item { return None; }
     if m.call(n::GET_CURRENT_PED_WEAPON_ENTITY_INDEX, &Args::new().guid(ped).int(0)).is_some_and(|r| r.guid() == item) { return None; }
     let model = crate::world::model_of(m, item).filter(|&v| v != 0)?;
-    holdable(m, model).then_some((item, model))
+    (object_model(m, model)? && fits_a_hand(m, model)).then_some((item, model))
 }
 
-/// An object, and small enough for a hand. The model may come from anybody.
-fn holdable(m: &Mod, model: u64) -> bool {
+/// Not a person's and not a car's. The model may come from anybody.
+/// `None`: the game didn't say.
+fn object_model(m: &Mod, model: u64) -> Option<bool> {
     let one = Args::new().u64(model);
-    let is = |h: u64| m.call(h, &one).map(|r| r.bool());
-    if !crate::world::model_valid(m, model) || is(n::IS_MODEL_A_PED) != Some(false) || is(n::IS_MODEL_A_VEHICLE) != Some(false) { return false; }
+    Some(crate::world::model_validity(m, model)? && !m.call(n::IS_MODEL_A_PED, &one)?.bool() && !m.call(n::IS_MODEL_A_VEHICLE, &one)?.bool())
+}
+
+/// Small enough for a hand. The size is only known once the model is loaded.
+fn fits_a_hand(m: &Mod, model: u64) -> bool {
     // Room for a vector in any of the ways the game stores one.
     let (mut min, mut max) = ([0f32; 8], [0f32; 8]);
     let args = Args::new().u64(model).ptr(min.as_mut_ptr()).ptr(max.as_mut_ptr());
@@ -154,24 +174,33 @@ fn small(min: Vector3, max: Vector3) -> bool {
 }
 
 /// The object with `model` at the place of a request.
-fn at_spot(m: &Mod, spot: Vector3, model: u64) -> Option<Guid> {
+fn at_spot(m: &Mod, spot: Vector3, model: u64) -> Option<Option<Guid>> {
     let args = Args::new().vector(spot).float(1.0).u64(model).bool(false).bool(false).bool(false);
-    m.call(n::GET_CLOSEST_OBJECT_OF_TYPE, &args).map(|r| r.guid()).filter(|g| g.is_some())
+    let result = m.call(n::GET_CLOSEST_OBJECT_OF_TYPE, &args)?.guid();
+    Some(result.is_some().then_some(result))
+}
+
+// Two one-metre search spheres must not overlap while either request is pending.
+fn spot_available(spot: Vector3, pending: &[Vector3]) -> bool {
+    pending.iter().all(|p| p.distance(spot) > 2.0)
 }
 
 /// Surely the one we asked for there: ours, this model, an object, loose.
 fn made_here(m: &Mod, spot: Vector3, model: u64) -> Option<Guid> {
-    let g = at_spot(m, spot, model)?;
+    let g = at_spot(m, spot, model)??;
     let a = Args::new().guid(g);
-    (ours(m, g, model) && m.call(n::GET_ENTITY_ATTACHED_TO, &a)?.guid() == Guid::NONE
+    (ours(m, g, model) == Some(true) && m.call(n::GET_ENTITY_ATTACHED_TO, &a)?.guid() == Guid::NONE
         && game::coords(m, g)?.distance(spot) <= 1.0).then_some(g)
 }
 
-fn ours(m: &Mod, g: Guid, model: u64) -> bool {
+/// Whether `g` is still the object of ours with that model. `None`: the game
+/// didn't say, which is no proof that it's gone.
+fn ours(m: &Mod, g: Guid, model: u64) -> Option<bool> {
+    if !crate::world::existence(m, g)? { return Some(false); }
     let a = Args::new().guid(g);
-    crate::world::exists(m, g) && crate::world::model_of(m, g) == Some(model)
-        && m.call(n::GET_ENTITY_TYPE, &a).is_some_and(|r| r.int() == 3)
-        && m.call(n::DOES_ENTITY_BELONG_TO_THIS_SCRIPT, &Args::new().guid(g).bool(false)).is_some_and(|r| r.bool())
+    Some(crate::world::model_of(m, g)? == model
+        && m.call(n::GET_ENTITY_TYPE, &a)?.int() == 3
+        && m.call(n::DOES_ENTITY_BELONG_TO_THIS_SCRIPT, &Args::new().guid(g).bool(false))?.bool())
 }
 
 fn create(m: &Mod, spot: Vector3, model: u64) -> bool {
@@ -201,37 +230,52 @@ impl Row {
 
     /// The next step for a thing that should be seen. `make` is the one
     /// request this tick may send.
-    fn step(&mut self, m: &Mod, now: Instant, make: &mut bool) {
+    fn step(&mut self, m: &Mod, now: Instant, make: &mut bool, pending: &mut Vec<Vector3>) {
         let model = self.want.prop.model;
         match self.stage {
             Stage::Rest(_) => {}
+            Stage::Bad(g) => if removed(m, g, model) || now.duration_since(self.since) > GONE_WITHIN { self.give_up("fell", now); },
             Stage::Load => {
                 if now.duration_since(self.since) > LOADS_WITHIN { return self.give_up("load", now); }
-                if !holdable(m, model) { return self.give_up("model", now); }
-                if crate::pose::bone_count(self.want.key.ped).is_none_or(|c| usize::from(self.want.prop.bone) >= c) { return self.give_up("bone", now); }
+                if !self.object {
+                    match object_model(m, model) {
+                        None => return,
+                        Some(false) => return self.give_up("model", now),
+                        Some(true) => self.object = true,
+                    }
+                }
                 if !*make || !crate::world::load_model(m, model) { return; }
+                if !fits_a_hand(m, model) { return self.give_up("size", now); }
+                if crate::pose::bone_count(self.want.key.ped).is_none_or(|c| usize::from(self.want.prop.bone) >= c) { return self.give_up("bone", now); }
                 let Some(p) = game::coords(m, self.want.key.ped) else { return };
                 let spot = Vector3::new(p.x + APART * self.slot as f32, p.y, p.z + ABOVE);
-                // Something like it there already: wait for another place.
-                if at_spot(m, spot, model).is_some() { return; }
+                // A failed lookup is not proof that the spot is empty.
+                if !spot_available(spot, pending) || !matches!(at_spot(m, spot, model), Some(None)) { return; }
                 *make = false;
-                if create(m, spot, model) { self.go(Stage::Find(spot), now); } else { self.give_up("create", now); }
+                if create(m, spot, model) {
+                    pending.push(spot);
+                    self.go(Stage::Find(spot), now);
+                } else { self.give_up("create", now); }
             }
             Stage::Find(spot) => {
                 if let Some(g) = made_here(m, spot, model) {
-                    if attach(m, g, &self.want) { self.go(Stage::Hold(g), now); } else { remove(m, g, model); self.give_up("attach", now); }
+                    if attach(m, g, &self.want) { self.go(Stage::Hold(g), now); } else { self.go(Stage::Bad(g), now); }
                 } else if now.duration_since(self.since) > FOUND_WITHIN { self.give_up("find", now); }
             }
             Stage::Hold(g) => {
                 if now.duration_since(self.since) < Duration::from_secs(1) { return; }
-                if !ours(m, g, model) {
+                let Some(here) = ours(m, g, model) else { return };
+                let parent = m.call(n::GET_ENTITY_ATTACHED_TO, &Args::new().guid(g)).map(|r| r.guid());
+                if !here {
                     self.again += 1;
                     return if self.again > 3 { self.give_up("lost", now) } else { self.go(Stage::Load, now) };
                 }
-                if m.call(n::GET_ENTITY_ATTACHED_TO, &Args::new().guid(g)).is_some_and(|r| r.guid() != self.want.key.ped) {
-                    self.again += 1;
-                    if self.again > 3 { remove(m, g, model); return self.give_up("fell", now); }
-                    attach(m, g, &self.want);
+                match parent {
+                    Some(p) if p == self.want.key.ped => {}
+                    None => return,
+                    Some(Guid::NONE) if self.again < 3 => { self.again += 1; attach(m, g, &self.want); }
+                    // It keeps falling, or something else has it.
+                    Some(_) => return self.go(Stage::Bad(g), now),
                 }
                 self.since = now;
             }
@@ -241,24 +285,38 @@ impl Row {
     /// The next step for one that should go; true once the row is done with.
     fn leave(&mut self, m: &Mod, now: Instant) -> bool {
         let model = self.want.prop.model;
+        let since = *self.leaving.get_or_insert(now);
         match self.stage {
             Stage::Load | Stage::Rest(_) => true,
-            Stage::Hold(g) => { remove(m, g, model); true }
+            Stage::Hold(g) | Stage::Bad(g) => {
+                if removed(m, g, model) { return true; }
+                let late = now.duration_since(since) > GONE_WITHIN;
+                if late { crate::stats::event(format!("ev=held_left model={model:016x}")); }
+                late
+            }
             // Asked for, so it may still come: it must not stay in the sky.
-            Stage::Find(spot) => match made_here(m, spot, model) {
-                Some(g) => { remove(m, g, model); true }
-                None => now.duration_since(self.since) > FOUND_WITHIN,
-            },
+            Stage::Find(spot) => {
+                if let Some(g) = made_here(m, spot, model) { self.go(Stage::Bad(g), now); return removed(m, g, model); }
+                now.duration_since(self.since) > FOUND_WITHIN
+            }
         }
     }
 }
 
-fn remove(m: &Mod, g: Guid, model: u64) {
-    if !ours(m, g, model) { return; }
+/// Asks for one of ours to go; true once it's gone. The game removes it over
+/// several frames and may refuse, so it's asked again (the delete ledger
+/// keeps the requests apart) until it isn't there any more.
+fn removed(m: &Mod, g: Guid, model: u64) -> bool {
+    match ours(m, g, model) {
+        None => return false,
+        Some(false) => return true,
+        Some(true) => {}
+    }
     if m.call(n::GET_ENTITY_ATTACHED_TO, &Args::new().guid(g)).is_some_and(|r| r.guid().is_some()) {
         m.call(n::DETACH_ENTITY, &Args::new().guid(g).bool(false).bool(false));
     }
     crate::world::delete_object(m, g);
+    false
 }
 
 /// The nearest ones within reach, at most [`MOST`].
@@ -293,7 +351,7 @@ fn own(m: &Mod, me: Guid, was: Option<Own>, now: Instant) -> Option<Own> {
             crate::stats::event(format!("ev=held_own model={model:016x} bone={bone} off={off:.3}"));
             if off <= IN_HAND { o.prop = Some(Prop { model, bone, offset: None, rotation: None }); }
             else { o.since = now + Duration::from_secs(2); }
-        }
+        } else { o.since = now + Duration::from_secs(1); }
     }
     Some(o)
 }
@@ -337,12 +395,21 @@ pub fn tick(m: &Mod) {
     for &w in &want {
         if s.rows.iter().any(|r| same(r, &w)) { continue; }
         let Some(slot) = (0..=MOST).find(|i| s.rows.iter().all(|r| r.slot != *i)) else { break };
-        s.rows.push(Row { want: w, slot, stage: Stage::Load, since: now, again: 0 });
+        s.rows.push(Row { want: w, slot, stage: Stage::Load, since: now, again: 0, object: false, leaving: None });
     }
-    let mut make = true;
+    let mut pending: Vec<_> = s.rows.iter().filter_map(|r| match r.stage {
+        Stage::Find(spot) => Some(spot),
+        _ => None,
+    }).collect();
+    let may = s.made.is_none_or(|t| now.duration_since(t) >= APART_IN_TIME);
+    let mut make = may;
     for r in &mut s.rows {
-        if want.iter().any(|w| same(r, w)) { r.step(m, now, &mut make); }
+        if want.iter().any(|w| same(r, w)) {
+            r.leaving = None;
+            r.step(m, now, &mut make, &mut pending);
+        }
     }
+    if may && !make { s.made = Some(now); }
 
     // Our own.
     let had = s.own.take();
@@ -359,7 +426,8 @@ pub fn tick(m: &Mod) {
     put(s);
 }
 
-/// The mod goes: what we made goes with it.
+/// The mod goes: what we made goes with it. One asked for in the last moment
+/// and not there yet can't be found any more.
 pub fn stop(m: &Mod) {
     let mut s = take();
     let now = Instant::now();
@@ -412,6 +480,14 @@ mod tests {
         assert_eq!(tell(Some(A), Some((5, 2, A))), None);
         assert_eq!(tell(Some(b), Some((5, 2, A))), Some(ThingAction::Stow { id: 5, rev: 2 }));
         assert_eq!(tell(None, Some((5, 2, A))), Some(ThingAction::Stow { id: 5, rev: 2 }));
+    }
+
+    #[test]
+    fn pending_search_spheres_do_not_overlap() {
+        let pending = [Vector3::new(3.0, 0.0, 20.0)];
+        assert!(!spot_available(Vector3::new(3.0, 0.0, 20.0), &pending));
+        assert!(!spot_available(Vector3::new(5.0, 0.0, 20.0), &pending));
+        assert!(spot_available(Vector3::new(6.0, 0.0, 20.0), &pending));
     }
 
     #[test]
