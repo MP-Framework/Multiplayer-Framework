@@ -973,7 +973,7 @@ fn settings_tick(m: &Mod) {
                     Ok(if wants {
                         "Already in story mode."
                     } else {
-                        "Already in free roam."
+                        "Already online."
                     }
                     .to_owned())
                 } else {
@@ -1065,7 +1065,9 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         (a, b) if a.is_empty() || b.is_empty() => format!("{a}{b}"),
         (a, b) => format!("{a} / {b}"),
     };
-    let story = story::active(m);
+    // Story mode locks the browser, unless already on a server (joined at
+    // start, or a story server): then there is nothing to go online for.
+    let story = story::active(m) && !net::joined();
     let view = View {
         servers,
         reading,

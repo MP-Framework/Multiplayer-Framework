@@ -107,7 +107,7 @@ pub enum Action {
     CheckUpdates,
     /// Other players' names shown, or not.
     Nameplates(bool),
-    /// Switch to story mode (`true`) or free roam: the last save loads.
+    /// Switch to story mode (`true`) or online: the last save loads.
     Mode { story: bool },
     /// Back to the server browser.
     Back,
@@ -266,7 +266,7 @@ impl State {
         let mut story = shown;
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!g.switching, |ui| {
-                ui.selectable_value(&mut story, false, "Free roam");
+                ui.selectable_value(&mut story, false, "Online");
                 ui.selectable_value(&mut story, true, "Story mode");
             });
             if g.switching {
@@ -294,7 +294,7 @@ impl State {
             }
             _ => hint(
                 ui,
-                "Free roam is the open world without the story's missions. Story mode plays the game's story.",
+                "Online is for playing on servers. Story mode plays the game's story; servers can't be joined from it.",
             ),
         }
 
