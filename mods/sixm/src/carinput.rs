@@ -842,9 +842,11 @@ fn steer_with(store: &Mutex<Option<Store>>, veh: Guid, value: f32, write: impl F
     }
     let mut guard = store.lock().unwrap_or_else(PoisonError::into_inner);
     let s = guard.get_or_insert_with(Store::default);
-    if waiting.is_some() {
+    if let Some(w) = waiting {
         s.pending_releases.remove(&veh);
-        finalize_state(&mut s.states, veh, false);
+        // One that was to forget the car does so too: what is kept from here
+        // on begins with this steering.
+        finalize_state(&mut s.states, veh, w.remove);
     }
     s.states.entry(veh).or_default().steered = true;
     true
@@ -1840,7 +1842,7 @@ mod tests {
         assert_eq!(ROAD_CI_KEYS[0], CI_KEY_STEERING);
         let veh = Guid { low: 7, high: 8 };
         let store = Mutex::new(Some(Store::default()));
-        let state = |active| CarInputState { active, ..CarInputState::default() };
+        let state = |active| CarInputState { active, fallback: true, ..CarInputState::default() };
         store.lock().unwrap().as_mut().unwrap().states.insert(veh, state(true));
         let now = Instant::now();
         release_with(&store, veh, true, true, now, |_, _| ReleaseOutcome::Retry);
@@ -1854,6 +1856,7 @@ mod tests {
         tick_retries_with(&store, now, |_, _| panic!("nothing waits"));
         let st = store.lock().unwrap().as_ref().unwrap().states[&veh];
         assert!(st.steered && !st.active);
+        assert!(!st.fallback, "the release was to forget the car");
 
         // Nothing waits: the wheels alone.
         wrote.clear();
