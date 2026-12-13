@@ -83,6 +83,20 @@ fn define(vm: &Vm) {
 }
 
 #[test]
+fn rejoining_a_lobby_keeps_one_entry_per_racer() {
+    let vm = server();
+    define(&vm);
+    open(&vm, 2, "airport");
+    run(&vm, 3, "join");
+    run(&vm, 3, "leave");
+    run(&vm, 3, "join");
+    run(&vm, 2, "start");
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(2));
+    run(&vm, 2, "end");
+    assert_eq!(vm.eval("return removed").unwrap(), json!([3, 2, 3]));
+}
+
+#[test]
 fn only_admins_define_races_and_they_are_kept() {
     let vm = server();
     run(&vm, 2, "new airport");

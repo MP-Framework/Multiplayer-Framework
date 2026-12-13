@@ -469,9 +469,10 @@ pub(crate) fn games_own(population: Option<i32>) -> bool {
 }
 
 /// Whether another racer's car stays a ghost: while the start's ghosting is
-/// on, and after it while it is still inside (or unknown against) ours.
-pub(crate) fn stays_ghost(on: bool, gap: Option<f32>) -> bool {
-    on || gap.is_none_or(|d| d < APART)
+/// on, and after it while it was one (`was`) and is still inside (or unknown
+/// against) ours. Once let go, a pair never turns ghost again by driving close.
+pub(crate) fn stays_ghost(on: bool, was: bool, gap: Option<f32>) -> bool {
+    on || was && gap.is_none_or(|d| d < APART)
 }
 
 /// The race's car on this game: the player put in it when it comes, and the
@@ -599,7 +600,7 @@ impl RaceCar {
                     }
                     self.closest = Some(d);
                 }
-                if !stays_ghost(self.ghost, gap) {
+                if !stays_ghost(self.ghost, self.ghosted.contains(&(ours, other)), gap) {
                     continue;
                 }
                 // Asked again every frame. The last argument must be false:
@@ -877,12 +878,15 @@ mod tests {
     #[test]
     fn a_ghost_stays_one_until_the_cars_are_apart() {
         // On: every other car, wherever it is.
-        assert!(stays_ghost(true, Some(50.0)));
-        assert!(stays_ghost(true, None));
+        assert!(stays_ghost(true, false, Some(50.0)));
+        assert!(stays_ghost(true, false, None));
         // Off: only while still inside ours (or where it is is unknown).
-        assert!(stays_ghost(false, Some(2.0)));
-        assert!(stays_ghost(false, None));
-        assert!(!stays_ghost(false, Some(APART + 0.5)));
+        assert!(stays_ghost(false, true, Some(2.0)));
+        assert!(stays_ghost(false, true, None));
+        assert!(!stays_ghost(false, true, Some(APART + 0.5)));
+        // Let go of once: cars that come close hit each other.
+        assert!(!stays_ghost(false, false, Some(2.0)));
+        assert!(!stays_ghost(false, false, None));
         // A car seated, then forgotten, makes nothing solid it did not ghost.
         let mut c = RaceCar::default();
         c.seat(Some(7));
