@@ -804,7 +804,7 @@ async fn run(
     };
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
     write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
-    let (id, players) = match read_msg::<ServerMsg>(&mut recv).await? {
+    let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
@@ -1397,4 +1397,58 @@ fn only_moderation_closes() {
     assert_eq!(kick_reason(3, b"kicked: one\ntwo").as_deref(), Some("kicked: onetwo"));
     assert_eq!(kick_reason(2, b"kicked: one"), None);
     assert_eq!(kick_reason(3, b"other"), None);
+}
+
+#[cfg(test)]
+mod old_server_tests {
+    use super::*;
+
+    /// Servers from before build 185 sent every car and person in the welcome,
+    /// over `MAX_MESSAGE` once busy: a game of today still gets in.
+    #[test]
+    fn a_busy_old_servers_long_welcome_is_taken() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (config, _, _) = tls::server_config(None, false).unwrap();
+        let endpoint = rt.block_on(async { quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()) }).unwrap();
+        let at = endpoint.local_addr().unwrap();
+        let objects: Vec<NetObject> = (1..=9_000)
+            .map(|id| NetObject {
+                id,
+                owner: 1,
+                kind: ObjectKind::Vehicle,
+                model: u64::MAX - u64::from(id),
+                pos: [1234.5, 678.25, 3.5],
+                heading: 1.25,
+                tag: crate::PARKED_TAG | id,
+                parked_source: None,
+                street: None,
+                paint_epoch: None,
+                paint: None,
+                owner_epoch: 0,
+                looks: None,
+            })
+            .collect();
+        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None };
+        let body = serde_json::to_vec(&welcome).unwrap();
+        assert!(body.len() > crate::proto::MAX_MESSAGE && body.len() < crate::proto::MAX_WELCOME);
+        rt.spawn(async move {
+            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Hello { .. }))));
+            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]) }).await.unwrap();
+            assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Proof { .. }))));
+            // As they wrote it: no look at its length.
+            send.write_all(&(body.len() as u32).to_le_bytes()).await.unwrap();
+            send.write_all(&body).await.unwrap();
+            conn.closed().await;
+        });
+        let client = Client::connect(&at.to_string(), "late", Identity::generate().unwrap()).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while !client.joined() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let view = client.view();
+        assert!(client.joined(), "{}", view.status);
+        assert_eq!(view.objects.len(), 9_000);
+    }
 }
