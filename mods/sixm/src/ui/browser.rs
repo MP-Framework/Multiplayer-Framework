@@ -782,11 +782,12 @@ impl State {
         }
         ui.add_space(8.0);
         if l.version == view.version {
-            ui.colored_label(GOOD, "Compatible with your game");
+            ui.colored_label(GOOD, "Protocol matches. The server may still require a newer build.");
         } else {
             ui.colored_label(
                 WARN,
-                format!("Runs protocol {} (yours is {})", l.version, view.version),
+                format!("Runs protocol {} (yours is {}). {}", l.version, view.version,
+                    if l.version > view.version { "Update SixM and restart." } else { "Ask the host to update SixM." }),
             );
         }
         ui.label(
