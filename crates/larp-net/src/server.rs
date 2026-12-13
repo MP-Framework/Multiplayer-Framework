@@ -65,6 +65,8 @@ impl BuildPolicy {
     }
 }
 
+mod bans;
+
 /// How a server runs.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
@@ -390,6 +392,7 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    bans: bans::Bans,
     object_window: ObjectWindow,
     /// Every player runs their own people: no one is told to show another's.
     own_peds: bool,
@@ -902,11 +905,23 @@ impl Handle {
     /// Called with the admin read lock held. Check both peers under the admission lock.
     pub fn moderate(&self, src: u32, context: (Option<u64>, Instant), admins: &std::collections::HashSet<String>,
         action: &str, id: u32, reason: &str, selected: Option<&str>) -> String {
-        let h = hub(&self.hub);
+        let mut h = hub(&self.hub);
         let (session, queued) = context;
         let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
         let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && admins.contains(&p.info.key));
         if src != 0 && actor.is_none() { return "Admin access required.".into() }
+        if action == "bans" {
+            let lines = h.bans.list(id);
+            if let Some(actor) = actor {
+                for text in lines { let _ = actor.tx.send(ServerMsg::Notice { text }); }
+                return String::new()
+            }
+            return lines.join("\n")
+        }
+        if action == "unban" {
+            if !h.bans.remove(id) { return "No such ban.".into() }
+            return self.save_bans(h, src, format!("Removed ban {id}."));
+        }
         let serial = session.unwrap_or_default();
         if action == "list" {
             if let Some(actor) = actor {
@@ -919,13 +934,33 @@ impl Handle {
         }
         let Some(target) = h.peers.get(&id).filter(live) else { return "That player has left.".into() };
         if !allowed(src == 0, actor.is_some(), admins.contains(&target.info.key), selected, &ticket(serial, target.session))
-            || (action == "confirm" && selected.is_none()) || !matches!(action, "kick" | "confirm") {
+            || (action == "confirm" && selected.is_none()) || !matches!(action, "kick" | "confirm" | "ban") {
             return "An admin can only be removed from the server window. For anyone else, refresh the list and try again.".into()
+        }
+        if action == "ban" {
+            let by = actor.map_or_else(|| "console".into(), |p| format!("#{src} {}", p.info.name));
+            let info = target.info.clone();
+            let conn = target.conn.clone();
+            let Some(n) = h.bans.add(info.key, &info.name, &by, reason) else { return "Ban not added.".into() };
+            close_kicked(&conn, reason);
+            return self.save_bans(h, src, format!("Banned #{id} (ban {n})."));
         }
         close_kicked(&target.conn, reason);
         drop(h);
         (self.log)(format!("#{src} kicked #{id}"));
         format!("Kicked #{id}.")
+    }
+
+    fn save_bans(&self, h: std::sync::MutexGuard<'_, Hub>, src: u32, mut result: String) -> String {
+        let snapshot = h.bans.clone();
+        drop(h); // Disk I/O never holds the admission lock.
+        if snapshot.save().is_err() {
+            result.push_str(" Not saved: change lasts only until restart.");
+        } else {
+            hub(&self.hub).bans.dirty = false;
+        }
+        (self.log)(format!("#{src}: {result}"));
+        result
     }
 
     /// Change voice policy and reset session modes on resource start/stop.
@@ -1049,6 +1084,12 @@ impl Handle {
 
 /// Starts serving on the current Tokio runtime; `log` gets a line per event.
 pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    start_with_bans(options, None, log).await
+}
+
+pub async fn start_with_bans(options: ServerOptions, file: Option<std::path::PathBuf>, log: impl Fn(String) + Send + Sync + 'static) -> Result<Server, Error> {
+    let bans = file.map(bans::Bans::open).unwrap_or_default();
+    if bans.broken { log(bans::WARNING.into()); }
     let (config, cert, key) = tls::server_config(options.cert.as_deref(), options.introduce.is_some())?;
     let fingerprint = tls::fingerprint(&cert);
     let socket = std::net::UdpSocket::bind(options.bind).and_then(|s| crate::socket::Shared::new(s, options.behind_router)).map_err(|e| Error::Io(e.to_string()))?;
@@ -1058,6 +1099,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
+        bans,
         object_window: ObjectWindow::default(),
         own_peds: false,
         next_id: 1,
@@ -1626,6 +1668,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMsg>();
     let admitted = (|| -> Result<_, String> {
         let mut h = hub(&shared);
+        h.bans.check(&key)?;
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
         if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {

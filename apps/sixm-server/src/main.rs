@@ -68,7 +68,7 @@ mod store;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use larp_net::server::{BuildPolicy, ServerOptions, start};
+use larp_net::server::{BuildPolicy, ServerOptions, start_with_bans};
 use larp_net::{Client, Event, Identity, Impact, ImpactKind, ObjectKind, PlayerState, World, flags};
 
 #[derive(Parser)]
@@ -621,7 +621,7 @@ fn serve(
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
             let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
-            match start(options, |line| println!("{} {line}", stamp())).await {
+            match start_with_bans(options, Some(admins.file.with_file_name("bans.json")), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
                 Err(e) => return stop(format!("could not start: {e} (is UDP port {} in use?)", bind.port())),
