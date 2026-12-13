@@ -179,7 +179,7 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{Handle, Bundle, hub, Arc, Mutex, Duration};
+    use super::super::{Bundle, hub, Duration};
     use Action::*;
     use Slot::*;
 
@@ -291,15 +291,11 @@ mod tests {
 
     #[test]
     fn resource_restart_keeps_player_ledger() {
-        let h=Hub {
-            things:Default::default(),rules:Default::default(),bans:Default::default(),whitelist:Default::default(),
-            object_window:Default::default(),own_peds:false,next_id:1,ids:Default::default(),
-            zones:Default::default(),peers:BTreeMap::new(),world:Default::default(),
-            world_at:Instant::now(),world_rest:0,next_object:1,event_limit:None,character_names:None,
-            resources:BTreeMap::new(),voice_policy:None,scripts:None,grants:BTreeMap::new(),
-            objects:BTreeMap::new(),object_relays:BTreeMap::new(),
-        };
-        let handle=Handle{hub:Arc::new(Mutex::new(h)),log:Arc::new(|_|{})};
+        let rt=tokio::runtime::Runtime::new().unwrap();
+        let server=rt.block_on(crate::server::start(crate::server::ServerOptions {
+            bind:"127.0.0.1:0".parse().unwrap(),..Default::default()
+        },|_|{})).unwrap();
+        let handle=server.handle();
         let b=Bundle::new("demo",vec![],Default::default());
         handle.start_resource(b.clone());
         hub(&handle.hub).things.apply(1,"a",0,O,HAT,Instant::now()).unwrap();
