@@ -359,6 +359,36 @@ pub fn make_liked(m: &Mod, ped: Guid) {
     m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(REL_GROUP_PLAYER));
 }
 
+const FRIEND_FLAGS: [i32; 3] = [FLAG_IS_ENEMY, FLAG_COMPANION_FRIENDLY, FLAG_HOSTILE_464];
+
+pub(crate) fn friend_state(m: &Mod, ped: Guid) -> [Option<u32>; 4] {
+    let group = m.call(n::GET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped)).map(|r| r.uint());
+    let [a,b,c] = FRIEND_FLAGS.map(|id| m.call(n::GET_PED_CONFIG_FLAG,
+        &Args::new().guid(ped).int(id).bool(true)).map(|r| u32::from(r.bool())));
+    [group,a,b,c]
+}
+
+/// Only write known mismatches, and only count confirmed repairs.
+pub(crate) fn repair_friend(m: &Mod, ped: Guid) -> u8 {
+    let want = [REL_GROUP_PLAYER, 0, 1, 0];
+    let before = friend_state(m, ped);
+    let mut changed = 0u8;
+    for i in [1usize, 2, 3, 0] {
+        if before[i].is_none_or(|v| v == want[i]) { continue; }
+        changed |= 1 << i;
+        if i == 0 {
+            m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(want[i]));
+        } else {
+            m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FRIEND_FLAGS[i-1]).bool(want[i] != 0));
+        }
+    }
+    if changed == 0 { return 0; }
+    for (i, value) in friend_state(m, ped).into_iter().enumerate() {
+        if value != Some(want[i]) { changed &= !(1 << i); }
+    }
+    changed
+}
+
 pub fn make_fightable(m: &Mod, ped: Guid) {
     m.call(n::SET_PED_CONFIG_FLAG, &Args::new().guid(ped).int(FLAG_COMPANION_FRIENDLY).bool(false));
     m.call(n::SET_PED_RELATIONSHIP_GROUP_HASH, &Args::new().guid(ped).uint(CRIMINAL));
