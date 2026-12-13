@@ -9,10 +9,14 @@
 //! into it, and the same for the calls that led there: places in code, the
 //! same on every PC. Never an address, a name, a file or text. Nothing is
 //! written or sent with `mod sixm reports off`.
+//!
+//! A module is said by a word of ours from [`NAMES`]. What is not there is only
+//! `other`; code in no module at all is `nowhere` (made while running, or
+//! left by something unloaded), and a call through nothing is `null`.
 use std::fs::File;
 use std::os::windows::fs::FileExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use larp_mod_api::Mod;
@@ -20,35 +24,67 @@ use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_STACK
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, EXCEPTION_POINTERS, RtlLookupFunctionEntry, RtlVirtualUnwind, SetUnhandledExceptionFilter, UNW_FLAG_NHANDLER,
 };
+use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleA, GetModuleHandleExW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentThreadId, GetCurrentThreadStackLimits};
+use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId, GetCurrentThreadStackLimits};
 
 const FILE: &str = "crash-place.txt";
 /// The server's `stats` resource takes lines shorter than 400.
 const LONGEST: usize = 360;
 const FRAMES: usize = 16;
 
-/// The modules told apart; any other is `other`.
-const KNOWN: [(&str, &std::ffi::CStr); 12] = [
-    ("title", c"larp-image-b99f876b74d4a77f.dll"),
-    ("ntdll", c"ntdll.dll"),
-    ("kernel32", c"kernel32.dll"),
-    ("kernelbase", c"kernelbase.dll"),
-    ("ucrt", c"ucrtbase.dll"),
-    ("vcrt", c"vcruntime140.dll"),
-    ("d3d12", c"d3d12core.dll"),
-    ("dxgi", c"dxgi.dll"),
-    ("nvidia", c"nvwgf2umx.dll"),
-    ("amd", c"amdxc64.dll"),
-    ("intel", c"igd12umd64.dll"),
-    ("sixmhost", c"sixm_host.dll"),
+/// The modules told apart, by how their file's name starts (small letters);
+/// the first that fits counts. The title and sixm itself are found by where
+/// they are, and the program is `runner`, whatever it is called.
+const NAMES: &[(&str, &str)] = &[
+    // Windows.
+    ("ntdll.", "ntdll"), ("kernel32.", "kernel32"), ("kernelbase.", "kernelbase"), ("ucrtbase.", "ucrt"),
+    ("vcruntime140", "vcrt"), ("msvcp140", "msvcp"), ("win32u.", "win32u"), ("user32.", "user32"),
+    ("combase.", "combase"), ("rpcrt4.", "rpcrt"), ("ws2_32.", "winsock"), ("mswsock.", "winsock"),
+    ("xaudio2", "xaudio"), ("audioses.", "audioses"), ("xinput", "xinput"), ("sdl3.", "sdl"),
+    // Graphics: Windows' part, then each maker's driver.
+    ("d3d12core.", "d3d12"), ("d3d12.", "d3d12api"), ("d3d12sdklayers.", "d3d12layers"), ("d3d11", "d3d11"),
+    ("dxgi.", "dxgi"), ("dxcore.", "dxcore"), ("dcomp.", "dcomp"), ("dstorage", "dstorage"), ("dxcompiler.", "dxc"), ("dxil.", "dxil"),
+    ("nvwgf2um", "nvidia"), ("nvldumd", "nvidialoader"), ("nvgpucomp64", "nvidiacompiler"), ("nvrtum64", "nvidiart"), ("nvapi64.", "nvapi"),
+    ("amdxc64.", "amd"), ("amdxcffx64.", "amdffx"), ("amdxx64.", "amd11"), ("atidxx64.", "amd11"), ("amdihk64.", "amdoverlay"), ("amdenc64.", "amdenc"),
+    ("igd12um", "intel"), ("igc64.", "intelcompiler"), ("igc1", "intelcompiler"), ("igd", "intelother"),
+    // Upscalers and frame generation.
+    ("sl.dlss_g.", "sldlssg"), ("sl.", "streamline"), ("nvngx_dlssg.", "dlssg"), ("nvngx_dlssd.", "dlssrr"), ("nvngx_dlss.", "dlss"),
+    ("nvngx", "ngx"), ("_nvngx", "ngx"), ("mfgunlocker.", "mfgunlocker"),
+    ("amd_fidelityfx_framegen", "fsrfg"), ("amd_fidelityfx_upscaler", "fsr"), ("amd_fidelityfx", "ffx"), ("ffx_", "ffx"),
+    ("libxess_fg.", "xessfg"), ("libxess", "xess"), ("libxell.", "xell"),
+    // What draws or records over a game.
+    ("gameoverlayrenderer", "steamoverlay"), ("discordhook", "discordoverlay"), ("discord_", "discordoverlay"),
+    ("nvspcap", "nvidiaoverlay"), ("nvcamera", "nvidiaoverlay"), ("rtsshooks", "rivatuner"), ("graphics-hook", "obs"),
+    ("medal", "medal"), ("owclient.", "overwolf"), ("ow-graphics-hook", "overwolf"), ("overwolf", "overwolf"),
+    ("reshade", "reshade"), ("eosovh", "epicoverlay"), ("specialk", "specialk"),
+    // The game's own helpers, and ours.
+    ("bink2", "bink"), ("xboxbvhbuilder.", "bvh"), ("libhttpclient.", "httpclient"), ("xgameruntime", "gameruntime"),
+    ("sixm_host", "sixmhost"), ("sixm", "sixmold"), ("larp_freemode", "freemode"), ("larp_probe", "probe"),
+    ("example_trainer", "trainer"), ("scripthook", "scripthook"),
 ];
 
+type Module = (&'static str, usize, usize);
 /// Where each lies: looked up beforehand, as asking in a crash may wait for
-/// a lock the crashed thread holds.
-static MODULES: OnceLock<Vec<(&'static str, usize, usize)>> = OnceLock::new();
+/// a lock the crashed thread holds. Replaced whole at each join, for what
+/// was loaded since; the one before is left be, as a crash may be reading it.
+static MODULES: AtomicPtr<Vec<Module>> = AtomicPtr::new(std::ptr::null_mut());
+
+fn known_modules() -> &'static [Module] {
+    // SAFETY: null or a list that is never taken back.
+    unsafe { MODULES.load(Ordering::Acquire).as_ref() }.map_or(&[], Vec::as_slice)
+}
+
+/// Our word for a module's file name.
+fn said(file: &str) -> &'static str {
+    let file = file.to_ascii_lowercase();
+    NAMES.iter().find(|(start, _)| file.starts_with(start)).map_or("other", |n| n.1)
+}
 /// Kept open, so writing needs no memory.
 static MARK: OnceLock<File> = OnceLock::new();
 static FILTER_BEFORE: AtomicUsize = AtomicUsize::new(0);
@@ -64,8 +100,10 @@ pub fn start(m: &Mod) {
     open(&m.data_dir().join(FILE));
     watch();
     let (module, off) = place(FILTER_BEFORE.load(Ordering::Acquire) as u64);
-    let known = MODULES.get().map_or(0, Vec::len);
-    m.log(&format!("crash place: watching, in front of {module}+0x{off:x}, {known} modules known"));
+    let all = known_modules();
+    let known = all.iter().filter(|m| m.0 != "other").count();
+    let title = if all.iter().any(|m| m.0 == "title") { "" } else { ", the title not among them" };
+    m.log(&format!("crash place: watching, in front of {module}+0x{off:x}, {known} of {} modules known{title}", all.len()));
 }
 
 fn open(path: &Path) {
@@ -96,8 +134,12 @@ fn told() -> Option<String> {
 }
 
 /// In a server now: the line about the last crash, once. The watch is set
-/// again too, as the game may have set a filter of its own since.
+/// again too, as the game may have set a filter of its own since, and more
+/// modules are there by now.
 pub fn joined() -> Option<String> {
+    // The game is there by now, so the answer kept for everyone is right. On a
+    // runner with a name of its own, looking anew walks all of its memory.
+    look(crate::pool::title());
     watch();
     told()
 }
@@ -134,13 +176,18 @@ fn size_of_image(base: usize) -> usize {
     }
 }
 
-fn modules() -> Vec<(&'static str, usize, usize)> {
-    let mut out = Vec::new();
-    let mut add = |name, base: usize| {
+/// And whether Windows gave its list.
+fn modules(title: Option<usize>) -> (Vec<Module>, bool) {
+    let mut listed = false;
+    let mut out: Vec<Module> = Vec::new();
+    let mut add = |name, base: usize, size: Option<usize>| {
         if base != 0 && !out.iter().any(|&(_, b, _)| b == base) {
-            out.push((name, base, base + size_of_image(base)));
+            out.push((name, base, base + size.unwrap_or_else(|| size_of_image(base))));
         }
     };
+    // By its code: each runner loads it under a name of its own, or maps it
+    // without one, and its crashes came as `other` (2026-12-13).
+    add("title", title.unwrap_or(0), None);
     // SAFETY: looks modules up; no references taken.
     unsafe {
         let mut own = std::ptr::null_mut();
@@ -149,17 +196,37 @@ fn modules() -> Vec<(&'static str, usize, usize)> {
             modules as *const () as *const u16,
             &mut own,
         );
-        add("sixm", own as usize);
-        for (name, file) in KNOWN {
-            add(name, GetModuleHandleA(file.as_ptr().cast()) as usize);
+        add("sixm", own as usize, None);
+        add("runner", GetModuleHandleA(std::ptr::null()) as usize, None);
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+        if all != INVALID_HANDLE_VALUE {
+            let mut m = MODULEENTRY32W { dwSize: size_of::<MODULEENTRY32W>() as u32, ..std::mem::zeroed() };
+            let mut more = Module32FirstW(all, &mut m);
+            listed = more != 0;
+            while more != 0 {
+                let end = m.szModule.iter().position(|c| *c == 0).unwrap_or(m.szModule.len());
+                add(said(&String::from_utf16_lossy(&m.szModule[..end])), m.modBaseAddr as usize, Some(m.modBaseSize as usize));
+                more = Module32NextW(all, &mut m);
+            }
+            CloseHandle(all);
         }
-        add("larp", GetModuleHandleA(std::ptr::null()) as usize);
     }
-    out
+    (out, listed)
+}
+
+fn look(title: Option<usize>) {
+    let (found, listed) = modules(title);
+    // A look that failed takes no names away.
+    if !listed && !known_modules().is_empty() { return; }
+    MODULES.store(Box::into_raw(Box::new(found)), Ordering::Release);
 }
 
 fn watch() {
-    MODULES.get_or_init(modules);
+    if MODULES.load(Ordering::Acquire).is_null() {
+        // The mod loads, maybe before the game is there, and `pool::title`
+        // keeps its first answer for everyone.
+        look(crate::pool::title_if_there());
+    }
     // SAFETY: a filter of the right type; the one it replaces is called by it.
     let before = unsafe { SetUnhandledExceptionFilter(Some(filter)) }.map_or(0, |f| f as *const () as usize);
     if before != filter as *const () as usize {
@@ -245,7 +312,10 @@ impl Hex {
 }
 
 fn place(at: u64) -> (&'static str, u64) {
-    MODULES.get().into_iter().flatten().find(|(_, from, to)| (*from..*to).contains(&(at as usize))).map_or(("other", 0), |&(n, from, _)| (n, at - from as u64))
+    if at < 0x1_0000 {
+        return ("null", at);
+    }
+    known_modules().iter().find(|(_, from, to)| (*from..*to).contains(&(at as usize))).map_or(("nowhere", 0), |&(n, from, _)| (n, at - from as u64))
 }
 
 /// SAFETY: `info` is the exception being dispatched, on its own thread.
@@ -327,7 +397,8 @@ unsafe fn calls(context: &CONTEXT, line: &mut Line) {
             let off = hex(off);
             let fits = match module {
                 "title" => line.put(&[dot, off.text()]),
-                "other" => line.put(&[dot, b"other"]),
+                // How far into it says nothing without its name.
+                "other" | "nowhere" => line.put(&[dot, module.as_bytes()]),
                 _ => line.put(&[dot, module.as_bytes(), b"-", off.text()]),
             };
             if !fits {
@@ -348,6 +419,38 @@ mod tests {
         for bad in ["", "ev=crash_place code=c0000005 C:\\Users\\x\n", "ev=join build=1\n", &format!("ev=crash_place code={}\n", "1".repeat(400))] {
             assert_eq!(checked(bad.as_bytes()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn modules_are_told_apart_by_our_words_only() {
+        for (file, word) in [
+            ("NTDLL.DLL", "ntdll"), ("D3D12Core.dll", "d3d12"), ("D3D12.dll", "d3d12api"), ("nvwgf2umx.dll", "nvidia"),
+            ("amdxc64.dll", "amd"), ("igd12um64xel.dll", "intel"), ("nvngx_dlssg.dll", "dlssg"), ("nvngx_dlss.dll", "dlss"), ("sl.dlss_g.dll", "sldlssg"),
+            ("sl.interposer.dll", "streamline"), ("sixm_host.dll", "sixmhost"), ("sixm-2712-3.dll", "sixmold"), ("larp_freemode-2712-1.dll", "freemode"),
+            ("GameOverlayRenderer64.dll", "steamoverlay"), ("somebody's own.dll", "other"), ("", "other"),
+        ] {
+            assert_eq!(said(file), word, "{file}");
+        }
+        // Each goes into a line that is checked before it is sent.
+        assert!(NAMES.iter().all(|(start, word)| *start == start.to_ascii_lowercase() && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())));
+        // A longer start stands before a shorter one that would take it.
+        for (i, (start, word)) in NAMES.iter().enumerate() {
+            let first = NAMES[..i].iter().find(|(earlier, w)| start.starts_with(earlier) && w != word);
+            assert!(first.is_none(), "{start} never reached: {first:?}");
+        }
+    }
+
+    #[test]
+    fn every_place_in_this_process_has_a_word() {
+        look(None);
+        let here = place(every_place_in_this_process_has_a_word as *const () as u64);
+        assert_eq!(here.0, "sixm");
+        assert!(here.1 > 0);
+        // SAFETY: looks a module up.
+        let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) } as u64;
+        assert_eq!(place(ntdll + 0x1234), ("ntdll", 0x1234));
+        assert_eq!(place(0x18), ("null", 0x18));
+        assert_eq!(place(0x7FFF_FFFF_0000), ("nowhere", 0));
     }
 
     #[test]

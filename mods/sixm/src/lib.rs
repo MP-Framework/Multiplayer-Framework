@@ -247,7 +247,6 @@ fn main(m: Mod) {
     m.on_unload(voice::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
-    direct_create::report(&m);
     story::start(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
@@ -261,8 +260,14 @@ fn main(m: Mod) {
     let stopping = m.clone();
     m.on_unload(move || startup::stop(&stopping));
     let ticker = m.clone();
+    let mut checked = false;
     m.on_tick(move || {
         let _working = crash_place::Working::now();
+        // Not while the mod loads: it asks for the title, which may not be
+        // there yet, and the first answer is kept for everyone.
+        if !std::mem::replace(&mut checked, true) {
+            direct_create::report(&ticker);
+        }
         startup::tick(&ticker);
         pad_source::begin_frame();
         if let Some(note) = sdl_pad::take_note() {

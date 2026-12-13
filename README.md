@@ -54,8 +54,12 @@ files or log text. `mod sixm reports off` keeps crashes and the last session to 
 the game is still an ordinary goodbye.
 
 After a crash, the next server you join also hears where in the code it was: the exception's number,
-which module it was in (the game, larp, sixm, the graphics driver, or "other") and how far into that
-module, and the same for up to 16 calls that led there. If the game was reading or writing next to
+which module it was in and how far into that module, and the same for up to 16 calls that led there.
+A module is said by a word from a fixed list: the game, the program that runs it, sixm and other mods
+we know, Windows and DirectX, the graphics driver, upscalers and frame generation (DLSS, FSR, XeSS),
+and overlays and recorders (Steam, Discord, OBS, Medal and the like). One that is not on the list is
+only "other". So the server can learn that you use one of these programs, but only when the crash was
+in it or went through it. If the game was reading or writing next to
 address zero, that small number too, and whether sixm was at work at the time. These are places in
 code, the same on every PC. No names, files, memory contents or real addresses, and nothing about
 you. It is kept in `crash-place.txt` next to sixm's settings until it is sent.
