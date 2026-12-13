@@ -49,23 +49,36 @@ not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
 survive a reconnect. Never use a local menu receipt as that check.
 
-## Kick and announce
+## Kick, ban and announce
 
 These work in the server window, and with a leading slash for admins in chat.
 
 | Command | Arguments | Result |
 | --- | --- | --- |
 | `kick` | `#id [reason]` | Disconnect a player, who reads the reason. Admins can only be removed from the server window. |
+| `ban` | `#id [reason]` | Disconnect a player and refuse them from now on. Admins can only be banned from the server window. |
+| `bans` | `[after number]` | Five bans at a time: number, name, day, who and why. |
+| `unban` | `number` | Lift a ban by its number in `bans`, not by player ID. |
 | `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
 
 For example `kick #7 Please reconnect` and `announce Restart in ten minutes`.
 Admins also have **F3 → Admin**, with a list of up to 99 players and a second
 step that asks before anyone is removed. If a player reconnects in between,
 choose them again. A kicked player may come back.
+Ban by command only.
 
 The commands are the [moderation](../../apps/sixm-server/resources/moderation/server.luau)
 resource, which new servers have by default. On an older server, copy its folder
-from a fresh `init`. `stop moderation` turns it off.
+from a fresh `init`. `stop moderation` turns the
+commands off; bans still hold.
+
+A ban is for the player's key. Somebody who makes a new key can join again; SixM
+doesn't use addresses or hardware to recognise people. Bans are kept in
+`bans.json` beside the settings file. Keep it private, don't share it between
+servers, and edit it only while the server is stopped. If the file can't be
+read, the server says so at startup and in `bans`, leaves it as it is, and the
+saved bans **don't** hold until you repair it. If a ban can't be saved, you are
+told, and it holds until the restart.
 
 ## World
 

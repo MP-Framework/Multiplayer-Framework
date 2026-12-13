@@ -25,6 +25,9 @@ scripts; running client scripts get the next chance, then the server.
 | `/msg` | `#id text` | Same as `/w`. |
 | `/r` | `text` | Reply to your last whisper partner, including someone you wrote to. |
 | `/say` | `text` | **Admin:** broadcast as the server. |
+| `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
+| `/bans` | `[after number]` | **Admin:** private list of bans. |
+| `/unban` | `number` | **Admin:** remove a ban by its list number. |
 | `/kick` | `#id [reason]` | **Admin:** disconnect a non-admin. F3 Admin asks for confirmation; chat acts immediately. |
 | `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters, five seconds apart). |
 | `/players` | none | List names and IDs across zones; nonzero zones are marked. |
