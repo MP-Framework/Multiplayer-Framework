@@ -77,7 +77,7 @@ struct Args {
     /// The settings file (each setting as the flag of the same name; a flag given wins).
     #[arg(long, default_value = "server.toml")]
     config: String,
-    /// Who can join: `home`, `friends` (`invite` shows the code to send them) or `everyone` (on the server list too).
+    /// Who can join: `home`, `friends` or `private` (not on the server list; `invite` shows the code to send them) or `everyone` (on the server list too).
     #[arg(long, value_enum)]
     who: Option<reach::Who>,
     /// Don't ask the router to open the port.
@@ -522,7 +522,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "who [home|friends|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
+        "help" => "who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
@@ -748,9 +748,9 @@ fn serve(
                         let mut words = line.split_whitespace();
                         let said = match (words.next(), words.next()) {
                             (Some("invite"), w) => reach.invite(w == Some("address")),
-                            (_, None) => format!("{}\nwho home | who friends | who everyone: changes it", reach.about()),
+                            (_, None) => format!("{}\nwho home | who private (or friends) | who everyone: changes it", reach.about()),
                             (_, Some(w)) => match reach::Who::parse(w) {
-                                None => "who home | who friends | who everyone".into(),
+                                None => "who home | who private (or friends) | who everyone".into(),
                                 Some(w) => {
                                     if reach.on_list() && w != reach::Who::Everyone {
                                         leave_list(&site, &entries).await;

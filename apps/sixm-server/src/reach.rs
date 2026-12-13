@@ -4,7 +4,8 @@
 //!
 //! - home: this PC and this home. Games there find it by themselves
 //!   ([`larp_net::nearby`]); nothing is opened.
-//! - friends: whoever is given the invite code (`invite` shows it). The router
+//! - friends (or `private`, the same): whoever is given the invite code
+//!   (`invite` shows it); never on the public list. The router
 //!   is asked to let them in ([`larp_net::portmap`]), and whether it does or
 //!   not, games are led here by an introducer ([`larp_net::meet`]).
 //! - everyone: the same, and it is on the public server list.
@@ -24,7 +25,9 @@ use larp_net::portmap::{self, Mapping, Problem};
 pub enum Who {
     /// People on this PC and in this home.
     Home,
-    /// People given the invite code.
+    /// People given the invite code: private, not on the public list.
+    #[serde(alias = "private")]
+    #[value(alias = "private")]
     Friends,
     /// Anyone: on the public server list.
     Everyone,
@@ -39,11 +42,19 @@ impl Who {
         }
     }
 
-    /// `1`, `2`, `3` or its name.
+    /// Its name, as the host is told it.
+    fn shown(self) -> &'static str {
+        match self {
+            Who::Friends => "friends (private: not on the public server list)",
+            w => w.name(),
+        }
+    }
+
+    /// `1`, `2`, `3` or its name (`private` is friends).
     pub fn parse(s: &str) -> Option<Who> {
         match s.trim().to_lowercase().as_str() {
             "1" | "home" => Some(Who::Home),
-            "2" | "friends" => Some(Who::Friends),
+            "2" | "friends" | "private" => Some(Who::Friends),
             "3" | "everyone" => Some(Who::Everyone),
             _ => None,
         }
@@ -183,16 +194,16 @@ impl Reach {
             Who::Everyone => "It is on the server list: players find it under F8.",
         };
         if self.public.is_some() {
-            return format!("who can join: {}, at your `public` address. {found}", who.name());
+            return format!("who can join: {}, at your `public` address. {found}", who.shown());
         }
         match self.standing {
             _ if self.mapped() => {}
-            Standing::Trying => return format!("who can join: {}; opening the way for them...", who.name()),
+            Standing::Trying => return format!("who can join: {}; opening the way for them...", who.shown()),
             Standing::Open => {
                 return format!(
                     "who can join: {}. Players are led to you directly; no tunnel is needed. {found} \
                      (A few people on strict networks may still not get in: UPnP on your router, or UDP port {port} forwarded to this PC, lets them in too.)",
-                    who.name()
+                    who.shown()
                 );
             }
             Standing::Strict | Standing::Down => {}
@@ -200,7 +211,7 @@ impl Reach {
         let trouble = match &self.opened {
             None => format!("forward UDP port {port} to this PC on your router (open_port is off)."),
             Some(Ok(m)) if m.is_outside() != Some(false) => {
-                return format!("who can join: {}. Your router lets them in (UDP port {}). {found}", who.name(), m.port);
+                return format!("who can join: {}. Your router lets them in (UDP port {}). {found}", who.shown(), m.port);
             }
             Some(Ok(_)) => {
                 "your router did its part, but your internet provider has you behind a router of its own (a shared address), which lets no one in. \
@@ -307,7 +318,7 @@ pub fn ask(input: &mut dyn BufRead, out: &mut dyn Write, name: &str) -> Option<(
         out,
         "\nWho should be able to join your server?\n\n  \
          1  home      - you, and people in your home\n  \
-         2  friends   - people you send an invite code to\n  \
+         2  friends   - private: people you send an invite code to, not on the public list\n  \
          3  everyone  - anyone: it goes on the public server list\n\n\
          No tunnel is needed for any of them.\n"
     );
@@ -338,6 +349,7 @@ mod tests {
         assert_eq!(run("3\nBeach\n"), Some((Who::Everyone, "Beach".into())));
         assert_eq!(run("\n\n"), Some((Who::Home, "mine".into())));
         assert_eq!(run("what\n9\nfriends\n\n"), Some((Who::Friends, "mine".into())));
+        assert_eq!(run("private\n\n"), Some((Who::Friends, "mine".into())));
         assert_eq!(run("2\n"), None, "closed before the end");
     }
 
@@ -364,6 +376,19 @@ mod tests {
         for mut off in [Reach::new(Some(Who::Friends), Some("t.example:1".into()), true, 1, FP), Reach::new(Some(Who::Friends), None, false, 1, FP), Reach::new(None, None, true, 1, FP)] {
             assert!(off.ask_now().is_none());
         }
+    }
+
+    #[test]
+    fn a_private_server_stays_off_the_list_and_says_so() {
+        let mut r = Reach::new(Some(Who::Everyone), None, false, 30120, FP);
+        r.standing = Standing::Open;
+        assert!(r.on_list());
+        let said = r.set(Who::parse("private").unwrap());
+        assert!(!r.on_list() && r.wants_outside(), "still open to whoever has the code");
+        assert!(said.contains("not on the public server list"), "{said}");
+        r.standing = Standing::Trying;
+        assert!(r.about().contains("not on the public server list"), "also before the way is open");
+        assert!(r.invite(false).contains(&meet::code(FP)));
     }
 
     #[test]

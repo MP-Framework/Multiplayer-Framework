@@ -15,7 +15,7 @@ without a file asks for visibility and name, then writes the setup.
 
 | Key | Type | Default | Allowed values and effect | Example value |
 | --- | --- | --- | --- | --- |
-| `who` | string | unset unless listing is enabled | `"home"` for local discovery, `"friends"` for invites, `"everyone"` for invites and listing. These control discovery and reach, not a player allowlist. | `"friends"` |
+| `who` | string | unset unless listing is enabled | `"home"` for local discovery, `"friends"` or `"private"` (the same) for invites without a public listing, `"everyone"` for invites and listing. These control discovery and reach, not a player allowlist. | `"friends"` |
 | `open_port` | boolean | true | true/false: ask the router for a mapping in friends or everyone mode without a public override. False does not turn off introductions. | `false` |
 | `introduce` | boolean | false | true/false: act as an introducer for other servers. Leave off for normal hosting. | `false` |
 | `bind` | string | all IPv4 interfaces, UDP 30120 | Local address or resolvable host, optional port 0–65535 (0 lets the system choose). Without a public override a busy nonzero port can move up by at most nine. | `"localhost:30120"` |

@@ -347,6 +347,8 @@ mod tests {
         assert_eq!(of(&me, "who = \"friends\"\n[list]\nenabled = true"), (Some(Who::Friends), false));
         assert_eq!(of(&me, "[list]\nenabled = true"), (Some(Who::Everyone), true), "an older file");
         assert_eq!(of(&me, ""), (None, false), "never said");
+        assert_eq!(of(&me, "who = \"private\"\n[list]\nenabled = true"), (Some(Who::Friends), false));
+        assert_eq!(of(&["sixm-server", "--who", "private"], "who = \"everyone\""), (Some(Who::Friends), false));
         assert_eq!(of(&["sixm-server", "--who", "home"], "who = \"everyone\""), (Some(Who::Home), false));
         assert_eq!(of(&["sixm-server", "--list"], "who = \"home\""), (Some(Who::Everyone), true));
         assert_eq!(of(&["sixm-server", "--who", "everyone"], ""), (Some(Who::Everyone), true));

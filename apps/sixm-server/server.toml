@@ -3,7 +3,8 @@
 
 # Who can join:
 #   "home"      you, and people in your home
-#   "friends"   people you send the invite code to (type `invite`)
+#   "friends"   private: people you send the invite code to (type `invite`);
+#               not on the public server list. "private" means the same
 #   "everyone"  anyone: it is on the public server list
 # None of them needs a tunnel or router settings. Typing `who friends` in the running server
 # changes it at once, and here.

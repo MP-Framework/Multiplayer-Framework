@@ -11,7 +11,7 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | Server command | Arguments | Result |
 | --- | --- | --- |
 | `help` | none | Short command reminder. |
-| `who` | none, or `home`, `friends`, `everyone` (also `1`, `2`, `3` respectively) | Show reach or change it immediately. Tries to save to the active config. Watch for “not saved”. |
+| `who` | none, or `home`, `friends`, `everyone` (also `1`, `2`, `3` respectively). `private` is the same as `friends`: not on the public list | Show reach or change it immediately. Tries to save to the active config. Watch for “not saved”. |
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
 | `introducing` | none | Show how many servers have signed in for introductions, or say the feature is off. |
 | `players` | none | Count, IDs, names and shortened public keys. |

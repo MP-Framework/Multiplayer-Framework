@@ -17,7 +17,7 @@ things:
 Who should be able to join your server?
 
   1  home      - you, and people in your home
-  2  friends   - people you send an invite code to
+  2  friends   - private: people you send an invite code to, not on the public list
   3  everyone  - anyone: it goes on the public server list
 
 1, 2 or 3 [1]: 2
@@ -62,7 +62,7 @@ Type one of these into the running server; it changes at once and is kept in
 | | |
 |---|---|
 | `who home` | you, and people in your home |
-| `who friends` | also whoever you send your invite code to: `invite` shows it |
+| `who private` or `who friends` | also whoever you send your invite code to: `invite` shows it. Not on the public list |
 | `who everyone` | also anyone: it is on the public server list |
 | `who` | who can join now, and what is in the way if something is |
 
@@ -75,6 +75,22 @@ player allowlist.
 The code stays the same for as long as you keep the server's `.cert` file, also
 when your internet address changes, and it holds no address. Anyone who has it
 can join, so send it to people you want there.
+
+### A private server
+
+For a server that only people you invite can find:
+
+1. Choose **2** at the first start, type `who private` into the running
+   server, or set `who = "private"` in `server.toml` and restart it.
+2. Type `invite` and send friends the line it shows.
+
+It isn't on the public list. If it was listed before, it is taken off when you
+make the change. `private` and `friends` are the same setting, and the file
+keeps it as `friends` when you change it in the console.
+
+Private means not listed, not locked: there is no password. Anyone who has the
+code or the address can join, also people who kept it from when the server was
+listed. People on your own network still see it under F8.
 
 **Everyone:** the public list appears under F8 and at
 <https://sixm-servers.vercel.app>. It gives players the address your server is
