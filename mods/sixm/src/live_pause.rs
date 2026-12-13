@@ -12,6 +12,11 @@
 //! they hold none. The token function's start is hooked: while online, those
 //! two are refused (no token), so the clock never stops for them. Every call
 //! is noted with its caller and kind, for `pause trace` and the log.
+//!
+//! sixm can be replaced while the game runs (`update now`, a reload). The
+//! hook stays, and keeps reading the page the copy before made, so a new
+//! copy finds that page in the hook and goes on with it; a copy unloading
+//! clears its answer, so the menus pause as usual if none comes back.
 
 use larp_mod_api::{Args, Mod, natives as n};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,7 +42,8 @@ const PAUSED: usize = 0xABB_E2E0;
 
 /// Calls kept in the notes.
 const KEPT: usize = 16;
-/// In the notes' page: the count of calls, then the last calls.
+/// In the notes' page: the count of calls noted, the count of slots taken,
+/// then the last calls.
 const RING: usize = 0;
 /// The byte that says to refuse the menus' tokens.
 const KEEP: usize = 0x800;
@@ -54,6 +60,7 @@ static LOGGED: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
 }
 
 fn base() -> Option<usize> {
@@ -79,7 +86,7 @@ fn token_stub(ring: usize, keep: usize, refused: [usize; 2], lock: usize, back: 
     s.extend_from_slice(&[0x48, 0xBA]); // mov rdx, ring
     imm(&mut s, ring);
     s.extend_from_slice(&[0xB8, 0x01, 0x00, 0x00, 0x00]); // mov eax, 1
-    s.extend_from_slice(&[0xF0, 0x0F, 0xC1, 0x02]); // lock xadd [rdx], eax
+    s.extend_from_slice(&[0xF0, 0x0F, 0xC1, 0x42, 0x04]); // lock xadd [rdx+4], eax: a slot
     s.extend_from_slice(&[0x83, 0xE0, (KEPT - 1) as u8]); // and eax, KEPT - 1
     s.extend_from_slice(&[0x4C, 0x8B, 0x04, 0x24]); // mov r8, [rsp]: the caller
     s.extend_from_slice(&[0x4C, 0x0F, 0xB6, 0xC9]); // movzx r9, cl: the kind
@@ -101,11 +108,13 @@ fn token_stub(ring: usize, keep: usize, refused: [usize; 2], lock: usize, back: 
     land(&mut s, to_refuse); // refuse:
     s.extend_from_slice(&[0x49, 0x0F, 0xBA, 0xE8, 0x3F]); // bts r8, 63: refused
     s.extend_from_slice(&[0x4C, 0x89, 0x44, 0xC2, 0x08]); // mov [rdx+rax*8+8], r8
+    s.extend_from_slice(&[0xF0, 0xFF, 0x02]); // lock inc dword [rdx]: noted
     s.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax: no token
     s.push(0xC3); // ret
     land(&mut s, to_go); // go:
     land(&mut s, to_go_too);
     s.extend_from_slice(&[0x4C, 0x89, 0x44, 0xC2, 0x08]); // mov [rdx+rax*8+8], r8
+    s.extend_from_slice(&[0xF0, 0xFF, 0x02]); // lock inc dword [rdx]: noted
     s.extend_from_slice(&[0x56, 0x57, 0x53]); // push rsi; push rdi; push rbx
     s.extend_from_slice(&[0x48, 0x83, 0xEC, 0x30]); // sub rsp, 30h
     s.extend_from_slice(&[0x89, 0xCB]); // mov ebx, ecx
@@ -130,28 +139,108 @@ fn land(s: &mut [u8], at: usize) {
         .expect("a short jump");
 }
 
+/// The page of the hook at `at`, if it is this one: a jump to code that is
+/// the stub made for that page. After a reload it is the copy before's.
+fn ours(at: usize, refused: [usize; 2], lock: usize, back: usize) -> Option<usize> {
+    // SAFETY: the start of a function in the title's code, mapped for good.
+    let code = unsafe { std::ptr::read_volatile(at as *const [u8; 14]) };
+    if code[..6] != [0xFF, 0x25, 0, 0, 0, 0] {
+        return None;
+    }
+    let stub = u64::from_le_bytes(code[6..].try_into().ok()?) as usize;
+    if !crate::pool::readable(stub, 10) {
+        return None;
+    }
+    // SAFETY: readable, checked just now: `mov rdx, ring` with its ring.
+    let ring = unsafe { std::ptr::read_unaligned((stub + 2) as *const u64) } as usize;
+    let page = ring.checked_sub(RING)?;
+    let want = token_stub(page + RING, page + KEEP, refused, lock, back);
+    if !crate::pool::readable(stub, want.len()) || !crate::pool::readable(page, 4096) {
+        return None;
+    }
+    // SAFETY: all of it readable, checked just now.
+    let now = unsafe { std::slice::from_raw_parts(stub as *const u8, want.len()) };
+    (now == want.as_slice()).then_some(page)
+}
+
+/// Puts the hook in at `at`, or finds the one a copy before this left in:
+/// the page it reads, and whether it was put in now; or why there is none.
+fn hook(
+    at: usize,
+    expect: &[u8],
+    refused: [usize; 2],
+    lock: usize,
+    back: usize,
+) -> Result<(usize, bool), String> {
+    if let Some(page) = ours(at, refused, lock, back) {
+        return Ok((page, false));
+    }
+    // SAFETY: the start of a function in the title's code, as above.
+    if unsafe { std::ptr::read_volatile(at as *const [u8; 2]) } == [0xFF, 0x25] {
+        return Err("another hook is in there (from an older sixm?)".into());
+    }
+    // SAFETY: a new page of our own for the hook's notes.
+    let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x04) } as usize;
+    if page == 0 {
+        return Err("no memory for the hook".into());
+    }
+    let code = token_stub(page + RING, page + KEEP, refused, lock, back);
+    let put = crate::crashfix::install(at, expect, expect.len(), &code);
+    // Only a hook that reads this page counts as in.
+    match ours(at, refused, lock, back) {
+        Some(read) if read == page => Ok((page, true)),
+        _ => {
+            // SAFETY: the page is ours, and no code reads it.
+            unsafe { VirtualFree(page as *mut u8, 0, 0x8000) };
+            Err(put)
+        }
+    }
+}
+
 /// Puts the hook in, once, on this build of the title only.
 pub fn start(m: &Mod) {
     let Some(base) = base() else {
         return m.log("pause: another build of the title; the pause menu stops the game");
     };
-    // SAFETY: a new page of our own for the hook's notes.
-    let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x04) } as usize;
-    if page == 0 {
-        return m.log("pause: no memory for the hook; the pause menu stops the game");
-    }
-    let code = token_stub(
-        page + RING,
-        page + KEEP,
+    match hook(
+        base + TOKEN_AT,
+        &TOKEN_EXPECT,
         REFUSED.map(|at| base + at),
         base + TOKEN_LOCK,
         base + TOKEN_AT + TOKEN_EXPECT.len(),
-    );
-    let put = crate::crashfix::install(base + TOKEN_AT, &TOKEN_EXPECT, TOKEN_EXPECT.len(), &code);
-    NOTES.store(page, Ordering::Release);
-    m.log(&format!(
-        "pause: the world runs behind the pause menu online: {put}"
-    ));
+    ) {
+        Ok((page, new)) => {
+            // Calls from before a reload were logged by the copy before.
+            LOGGED.store(noted(page), Ordering::Relaxed);
+            NOTES.store(page, Ordering::Release);
+            m.log(if new {
+                "pause: the world runs behind the pause menu online: the hook is in"
+            } else {
+                "pause: the world runs behind the pause menu online: the hook from before the reload is in, and used again"
+            });
+        }
+        Err(why) => m.log(&format!("pause: the pause menu stops the game: {why}")),
+    }
+}
+
+/// On unload: the menus pause as usual, unless a new copy says otherwise.
+pub fn stop() {
+    let page = NOTES.swap(0, Ordering::AcqRel);
+    if page != 0 {
+        refuse(page, false);
+    }
+}
+
+/// Sets whether the hook refuses the menus' tokens.
+fn refuse(page: usize, on: bool) {
+    // SAFETY: a byte of the hook's page, which stays; the hook only reads it.
+    unsafe { std::ptr::write_volatile((page + KEEP) as *mut u8, on as u8) };
+}
+
+/// The calls the hook has noted.
+fn noted(page: usize) -> usize {
+    // SAFETY: the hook's page, which stays.
+    unsafe { std::ptr::read_volatile((page + RING) as *const u32) as usize }
 }
 
 /// The calls the hook noted, latest first, as title offsets where they are
@@ -162,10 +251,14 @@ fn callers(ring: usize, base: usize) -> (u32, Vec<String>) {
     let count = unsafe { std::ptr::read_volatile(ring as *const u32) };
     let seen = (count as usize).min(KEPT);
     let named = (0..seen)
-        .map(|back| {
+        .filter_map(|back| {
             let slot = (count as usize + KEPT - 1 - back) % KEPT;
             // SAFETY: as above, inside the page.
             let noted = unsafe { std::ptr::read_volatile((ring + 8 + slot * 8) as *const u64) };
+            // A slot taken by a call on another thread, not noted yet.
+            if noted == 0 {
+                return None;
+            }
             let at = (noted & 0x00FF_FFFF_FFFF_FFFF) as usize;
             let kind = (noted >> 56) & 0x7F;
             let at = match at.checked_sub(base) {
@@ -177,7 +270,7 @@ fn callers(ring: usize, base: usize) -> (u32, Vec<String>) {
             } else {
                 ""
             };
-            format!("{at} (kind {kind}{refused})")
+            Some(format!("{at} (kind {kind}{refused})"))
         })
         .collect();
     (count, named)
@@ -199,10 +292,8 @@ pub fn tick(m: &Mod) {
         crate::story::active(m),
         crate::modeswitch::busy(),
     );
-    // SAFETY: a byte of our own page, which the hook only reads.
-    unsafe { std::ptr::write_volatile((page + KEEP) as *mut u8, keep as u8) };
-    // SAFETY: as above.
-    let count = unsafe { std::ptr::read_volatile((page + RING) as *const u32) } as usize;
+    refuse(page, keep);
+    let count = noted(page);
     let logged = LOGGED.swap(count, Ordering::Relaxed);
     if count == logged {
         return;
@@ -244,8 +335,9 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
                 )
             };
             format!(
-                "pause: {}; refusing the menus' tokens {keep}; tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
+                "pause: {}; hook in {}; refusing the menus' tokens {keep}; tokens held {} and {} (bits {bits}); clock paused {} system {}; game timer {timer:?}",
                 crate::map_visibility::report(),
+                page != 0,
                 held[0],
                 held[1],
                 paused[0],
@@ -254,7 +346,7 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
         }
         Some("trace") => {
             if page == 0 {
-                return Err("pause: the hook is not in (or from before a reload)".into());
+                return Err("pause: the hook is not in".into());
             }
             let (count, by) = callers(page + RING, base);
             format!(
@@ -272,11 +364,6 @@ pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
-    }
-
     #[test]
     fn only_a_game_online_in_free_roam_keeps_running() {
         assert!(keeps_running(true, false, false));
@@ -291,19 +378,22 @@ mod tests {
         f(kind)
     }
 
-    /// Runs the hook's code into a stand-in for the rest of the title's
-    /// function, which gives back the lock plus the kind it was left with
-    /// (in `rcx` and `ebx`) and undoes the first instructions.
+    /// A stand-in for the rest of the title's function: gives back the lock
+    /// plus the kind it was left with (in `rcx` and `ebx`), and undoes the
+    /// first instructions.
+    const REST: [u8; 17] = [
+        0x48, 0x89, 0xC8, // mov rax, rcx
+        0x0F, 0xB6, 0xDB, // movzx ebx, bl: the kind is a byte, as the title reads it
+        0x48, 0x01, 0xD8, // add rax, rbx
+        0x48, 0x83, 0xC4, 0x30, // add rsp, 30h
+        0x5B, 0x5F, 0x5E, // pop rbx; pop rdi; pop rsi
+        0xC3, // ret
+    ];
+
+    /// Runs the hook's code into `REST`.
     #[test]
     fn the_hook_refuses_only_the_menus_while_online_and_notes_every_call() {
-        let rest = [
-            0x48, 0x89, 0xC8, // mov rax, rcx
-            0x0F, 0xB6, 0xDB, // movzx ebx, bl: the kind is a byte, as the title reads it
-            0x48, 0x01, 0xD8, // add rax, rbx
-            0x48, 0x83, 0xC4, 0x30, // add rsp, 30h
-            0x5B, 0x5F, 0x5E, // pop rbx; pop rdi; pop rsi
-            0xC3, // ret
-        ];
+        let rest = REST;
         let mut ring = vec![0u64; 1 + KEPT];
         let mut keep = 0u8;
         let lock = 0x7000_0000usize;
@@ -349,6 +439,7 @@ mod tests {
             assert_eq!(take(hook, 1), lock as u64 + 1, "another caller");
             assert_eq!(VirtualFree(at, 0, 0x8000), 1);
         }
+        assert_eq!(ring[0], 6 | 6 << 32, "noted, and slots taken");
         let (count, by) = callers(ring.as_ptr() as usize, 0);
         assert_eq!(count, 6);
         let ends: Vec<&str> = by.iter().map(|c| &c[c.find('(').unwrap()..]).collect();
@@ -364,6 +455,93 @@ mod tests {
             ],
             "latest first"
         );
+    }
+
+    /// sixm is replaced while the game runs: the second start finds the hook
+    /// the first put in and goes on with its page, whatever answer the copy
+    /// before left there, so the new copy's answer is the one read. Unloading
+    /// clears it.
+    #[test]
+    fn a_reload_goes_on_with_the_hook_in_and_its_own_answer() {
+        let lock = 0x7000_0000usize;
+        let mask = 0x00FF_FFFF_FFFF_FFFF;
+        // SAFETY: executable memory of our own: a stand-in for the title's
+        // function (its first instructions, then `REST`), hooked as it is.
+        unsafe {
+            let new_function = || {
+                let at = VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40);
+                assert!(!at.is_null());
+                std::ptr::copy_nonoverlapping(TOKEN_EXPECT.as_ptr(), at, TOKEN_EXPECT.len());
+                std::ptr::copy_nonoverlapping(REST.as_ptr(), at.add(16), REST.len());
+                at
+            };
+            // First, where `take` calls from, through a stub of its own.
+            let probe = new_function();
+            let mut ring = vec![0u64; 1 + KEPT];
+            let keep = 0u8;
+            let code = token_stub(
+                ring.as_mut_ptr() as usize,
+                &keep as *const u8 as usize,
+                [1, 2],
+                lock,
+                probe as usize + 16,
+            );
+            std::ptr::copy_nonoverlapping(code.as_ptr(), probe.add(0x400), code.len());
+            let f = std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(probe.add(0x400));
+            assert_eq!(take(f, 1), lock as u64 + 1);
+            let from = (ring[1] & mask) as usize;
+            assert_eq!(VirtualFree(probe, 0, 0x8000), 1);
+
+            for old in [true, false] {
+                let at = new_function();
+                let (fun, back, refused) = (at as usize, at as usize + 16, [3, from]);
+                let f = std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(at);
+                let (first, put) = hook(fun, &TOKEN_EXPECT, refused, lock, back).unwrap();
+                assert!(put, "put in by the first copy");
+                refuse(first, old);
+                let (page, put) = hook(fun, &TOKEN_EXPECT, refused, lock, back).unwrap();
+                assert_eq!(
+                    (page, put),
+                    (first, false),
+                    "the same hook and page, left {old}"
+                );
+                refuse(page, !old);
+                let want = if old { lock as u64 + 1 } else { 0 };
+                assert_eq!(
+                    take(f, 1),
+                    want,
+                    "the new copy's answer ({}), not the old",
+                    !old
+                );
+                NOTES.store(page, Ordering::Release);
+                stop();
+                assert_eq!(NOTES.load(Ordering::Acquire), 0);
+                assert_eq!(take(f, 1), lock as u64 + 1, "after unloading: a token");
+                assert_eq!(noted(page), 2);
+            }
+        }
+    }
+
+    /// A hook that isn't this one is left alone, and not taken as in.
+    #[test]
+    fn another_hook_is_not_taken_for_this_one() {
+        // SAFETY: memory of our own, starting with a jump elsewhere.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40);
+            assert!(!at.is_null());
+            let other = crate::crashfix::jump(at as usize + 0x800);
+            std::ptr::copy_nonoverlapping(other.as_ptr(), at, other.len());
+            let got = hook(
+                at as usize,
+                &TOKEN_EXPECT,
+                [3, 4],
+                0x7000_0000,
+                at as usize + 16,
+            );
+            assert!(got.is_err(), "{got:?}");
+            assert_eq!(std::slice::from_raw_parts(at, 14), other, "left as it was");
+            assert_eq!(VirtualFree(at, 0, 0x8000), 1);
+        }
     }
 
     #[test]

@@ -269,6 +269,7 @@ fn main(m: Mod) {
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     live_pause::start(&m);
+    m.on_unload(live_pause::stop);
     story::start(&m);
     nameplates::load(&m);
     discord::start(&m);
