@@ -29,6 +29,8 @@ scripts; running client scripts get the next chance, then the server.
 | `/roster` | none | Toggle the session player list. |
 | `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
 | `/tp` | `#id` or `name` | Teleport near a visible player. |
+| `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
+| `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
 | `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
@@ -141,3 +143,16 @@ for the current character model. A queued request doesn't guarantee a spawn.
 | `health` | `id [hp]` | Read or set health. |
 | `del` | `id` or `all` | Request deletion of one or all tracked entities. |
 | `delete` | `id` or `all` | Same as `del`. |
+
+## Map marker and meeting friends
+
+Set a marker on the pause map first (**A** on a controller), in free roam.
+
+- `/tpwp` takes you there. If you drive, your car comes along, as with `/tp`.
+- `/meet` invites everyone in free roam to your marker, `/meet #2` only player 2.
+- Invited? `/meet go` takes you there, `/meet off` declines. An invitation ends
+  after five minutes. Nobody is moved without accepting.
+- `/meet off` also takes your own invitations back.
+
+All of it is in **F3 → Map marker** too. If the place can't be reached safely,
+you are brought back. A host can turn this off.

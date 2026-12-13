@@ -1397,12 +1397,26 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        let mm = m.clone();
+        vm.function("", "waypoint", move |lua, ()| {
+            use mlua::IntoLuaMulti;
+            let active = mm.call(larp_mod_api::natives::IS_WAYPOINT_ACTIVE,
+                &larp_mod_api::Args::new()).map(|r| r.int());
+            if let Some(point) = read_marker(active, || larp_mod_api::script::map::get_waypoint_coords(&mm)) {
+                return (point.x, point.y, point.z).into_lua_multi(lua);
+            }
+            Value::Nil.into_lua_multi(lua)
+        })?;
         // Going to a place (`crate::tp`, in stages when it is far).
-        vm.function("teleport", "to", move |_, (x, y, z): (f32, f32, f32)| {
+        vm.function("teleport", "to", move |_, (x, y, z, ground): (f32, f32, f32, Option<bool>)| {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
-            crate::tp::ask_at(x, y, z);
+            if ground == Some(true) {
+                crate::tp::ask_ground(x, y);
+            } else {
+                crate::tp::ask_at(x, y, z);
+            }
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
@@ -1644,5 +1658,37 @@ mod input_tests {
         assert!(s.holds_input(), "the other menu still holds the keys");
         s.release_input("menu");
         assert!(!s.holds_input());
+    }
+}
+
+fn read_marker(active: Option<i32>, read: impl FnOnce() -> Option<larp_mod_api::Vector3>) -> Option<larp_mod_api::Vector3> {
+    if active != Some(1) { return None; }
+    read().filter(|p| [p.x, p.y, p.z].iter().all(|v| v.abs() < 100_000.)
+        && (p.x != 0. || p.y != 0. || p.z != 0.))
+}
+
+#[test]
+fn only_read_an_active_marker() {
+    use larp_mod_api::Vector3;
+    for flag in [None, Some(0), Some(257)] {
+        assert!(read_marker(flag, || panic!()).is_none());
+    }
+    let point = Vector3::new(-1731., -3975.8, 0.38);
+    assert_eq!(read_marker(Some(1), || Some(point)), Some(point));
+    assert!(read_marker(Some(1), || Some(Vector3::default())).is_none());
+    assert!(read_marker(Some(1), || Some(Vector3::new(1., f32::NAN, 0.))).is_none());
+}
+
+#[test]
+fn waypoint_event_preserves_native_precision() {
+    for coordinate in [123.45_f32, -3975.8, 0.38, 0., 99999.99] {
+        let original = f64::from(coordinate);
+        let mut echo = original;
+        for _ in 0..2 {
+            let bytes = serde_json::to_vec(&[echo]).unwrap();
+            echo = serde_json::from_slice::<Vec<f64>>(&bytes).unwrap()[0];
+        }
+        assert!((echo - original).abs() <= original.abs() * 1e-12);
+        assert_eq!(echo as f32, coordinate);
     }
 }
