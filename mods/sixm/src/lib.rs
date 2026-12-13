@@ -103,6 +103,7 @@ mod voice {
 }
 mod stats;
 mod takeoff;
+mod things;
 mod titlecrash;
 mod scene;
 #[cfg(windows)]
@@ -199,7 +200,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
@@ -324,6 +325,7 @@ fn main(m: Mod) {
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F9).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
+        things::tick(&ticker);
         timed(&ticker, "console", || console::tick(&ticker));
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
@@ -347,6 +349,7 @@ fn main(m: Mod) {
     });
     let unloader = m.clone();
     m.on_unload(move || {
+        things::stop();
         tp::stop(&unloader);
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
@@ -516,6 +519,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
+        "things" => things::command(m, &w.collect::<Vec<_>>()),
         "peoplestate" => {
             let line = format!("peoplestate stalled={:?} ped_drained={:?} {} {}",
                 puppets::ped_admission::stalled(), pool::ped_drained(),

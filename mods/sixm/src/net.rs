@@ -312,6 +312,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
     let pin = net().pin.clone();
     let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
+    crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
     #[cfg(windows)]
     crate::voice::new_session();
@@ -627,6 +628,7 @@ fn clear_replicas(m: &Mod) {
     npcs::release_population(m);
     npcs::clear();
     combat::reset();
+    crate::things::stop();
     combat::disconnected(m);
     crate::ride::reset(m);
     crate::radio::reset();

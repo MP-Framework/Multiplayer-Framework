@@ -118,7 +118,7 @@
 | 8E62ADF720093A6E |  | slots `v i` -> `q` |  | title+0x44bed60 |
 | 442FF77C7FBBDA3B | GET_ITEM_INTERACTION_ITEM_ID | Any GET_ITEM_INTERACTION_ITEM_ID(Entity p0, bool p1) | db | title+0x44bedd0 |
 | 31226DE2E6DC2476 |  | slots `v i` -> `q` |  | title+0x44bee40 |
-| 58EB2497FA5FEFF1 | _GET_ITEM_INTERACTION_ENTITY_FROM_PED | Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Entity p0, int p1) | db | title+0x44beeb0 |
+| 58EB2497FA5FEFF1 | _GET_ITEM_INTERACTION_ENTITY_FROM_PED | Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Ped ped, int selector) | untested | Static only, title+0x44BEEB0. Use selector zero only. |
 | 390A1492955C235D | GET_ITEM_INTERACTION_STATE | int GET_ITEM_INTERACTION_STATE(Entity p0) | db | title+0x44bef20 |
 | 5680856F01EE7C7F |  | slots `v q` -> `q` |  | title+0x44bef80 |
 | 7B1CA18912F391E0 |  | slots `v` -> `q` |  | title+0x44beff0 |

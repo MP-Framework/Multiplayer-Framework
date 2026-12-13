@@ -554,7 +554,11 @@ pub mod entity {
     pub const GET_CARRIABLE_ENTITY_STATE: u64 = 0x3c9102249e6ebdf6;
     /// `int GET_ENTITY_ALPHA(Entity p0)`
     pub const GET_ENTITY_ALPHA: u64 = 0xb050d415e44afe9d;
-    /// `Entity GET_ENTITY_ATTACHED_TO(Entity p0)`
+    /// `Entity GET_ENTITY_ATTACHED_TO(Entity entity)`
+    ///
+    /// Static only, title+0x3C09A90. Direct parent, not ownership.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const GET_ENTITY_ATTACHED_TO: u64 = 0x75a99b7ea928ec77;
     /// `int GET_ENTITY_BONE_INDEX_BY_NAME(Entity p0, int p1)`
     pub const GET_ENTITY_BONE_INDEX_BY_NAME: u64 = 0x3893edb145357016;
@@ -578,7 +582,11 @@ pub mod entity {
     pub const GET_ENTITY_LOD_DIST: u64 = 0xd56b797c20dbf2f3;
     /// `int GET_ENTITY_MAX_HEALTH(Entity p0, Any p1)`
     pub const GET_ENTITY_MAX_HEALTH: u64 = 0x92e8f3c3ea28a89f;
-    /// `Any GET_ENTITY_MODEL(Entity p0)`
+    /// `Any GET_ENTITY_MODEL(Entity entity)`
+    ///
+    /// Static only, title+0x3C0A460. Whole model word. Zero is unresolved.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const GET_ENTITY_MODEL: u64 = 0x6def2c9a2589560c;
     /// `Any GET_ENTITY_POPULATION_TYPE(Entity p0)`
     pub const GET_ENTITY_POPULATION_TYPE: u64 = 0x492847a4521d779d;
@@ -2591,7 +2599,11 @@ pub mod ped {
     pub const _GET_CARRIER_AS_HUMAN: u64 = 0x3720ba1186bbc2a9;
     /// `Ped _GET_CARRIER_AS_PED(Ped p0)`
     pub const _GET_CARRIER_AS_PED: u64 = 0x21ffb32bf647c197;
-    /// `Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped p0)`
+    /// `Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped ped)`
+    ///
+    /// Static only, title+0x4BCAD20. First enumerated carry, not necessarily a hand.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _GET_FIRST_ENTITY_PED_IS_CARRYING: u64 = 0xb0d3d66927f932d5;
     /// `int _GET_GROUP_FORMATION(Ped p0)`
     pub const _GET_GROUP_FORMATION: u64 = 0xff836f94ec5e4f9e;
@@ -2631,7 +2643,11 @@ pub mod ped {
     pub const _GET_PED_HEIGHT: u64 = 0x8dee048be2b6e330;
     /// `int _GET_PED_INTERACTION_PERSONALITY(Ped p0)`
     pub const _GET_PED_INTERACTION_PERSONALITY: u64 = 0x4507736d2852c381;
-    /// `Ped _GET_PED_LAST_DROPPED_HAT(Ped p0)`
+    /// `Entity _GET_PED_LAST_DROPPED_HAT(Ped ped)`
+    ///
+    /// Static only, title+0x4BCD0D0. Historical reference only; class and current wear unknown.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _GET_PED_LAST_DROPPED_HAT: u64 = 0x625203bde08eb185;
     /// `float _GET_PED_MAX_STAMINA(Ped p0)`
     pub const _GET_PED_MAX_STAMINA: u64 = 0x49ec11aa34bd501d;
@@ -3661,7 +3677,11 @@ pub mod task {
     pub const _DOES_SCENARIO_GROUP_EXIST_HASH: u64 = 0xc965d763891674ad;
     /// `int _GET_HOLD_TO_REEL_SETTING_ENABLED()`
     pub const _GET_HOLD_TO_REEL_SETTING_ENABLED: u64 = 0x705ad601a6ad205c;
-    /// `Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Entity p0, int p1)`
+    /// `Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Ped ped, int selector)`
+    ///
+    /// Static only, title+0x44BEEB0. Use selector zero only.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const _GET_ITEM_INTERACTION_ENTITY_FROM_PED: u64 = 0x58eb2497fa5feff1;
     /// `Vector3 _GET_PED_USING_SCENARIO_POINT(Any p0, Any p1)`
     pub const _GET_PED_USING_SCENARIO_POINT: u64 = 0xac964f1da459a66a;
