@@ -923,8 +923,68 @@ fn choose(m: &Mod, server: &Listed) {
 }
 
 /// The key settings as egui draws them.
+/// Everyone on the server joined, this player first and the others by name,
+/// for the settings' Players list; none off a server. Each other player is
+/// pinged every few seconds while the settings are open, for their ping.
+fn server_players(m: &Mod) -> Option<Vec<crate::ui::settings::Player>> {
+    use crate::ui::settings::Player;
+    static PINGED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let me = net::name(m);
+    let ms = |d: std::time::Duration| d.as_millis().min(9_999) as u32;
+    net::with_client(|c| {
+        if !c.joined() {
+            return None;
+        }
+        let mut pinged = PINGED.lock().unwrap_or_else(|e| e.into_inner());
+        let due = pinged.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(3));
+        if due {
+            *pinged = Some(std::time::Instant::now());
+        }
+        let muted = crate::voice::mutes();
+        c.with_view(|v| {
+            if due {
+                for &id in v.players.keys() {
+                    c.ping(id);
+                }
+            }
+            let mut list = vec![Player {
+                id: v.id.unwrap_or(0),
+                name: me,
+                me: true,
+                ping: v.server_rtt.map(ms),
+                talking: false,
+                muted: false,
+            }];
+            let mut others: Vec<Player> = v
+                .players
+                .values()
+                .map(|p| Player {
+                    id: p.id,
+                    name: p.name.clone(),
+                    me: false,
+                    ping: v.ping_of(p.id).map(ms),
+                    talking: false,
+                    muted: muted.contains(&p.id),
+                })
+                .collect();
+            others.sort_by_key(|p| (p.name.to_lowercase(), p.id));
+            list.extend(others);
+            Some(list)
+        })
+    })
+    .flatten()
+    .map(|mut list| {
+        // Out of the view's lock: the voice takes its own.
+        for p in &mut list {
+            p.talking = crate::voice::talking((!p.me).then_some(p.id));
+        }
+        list
+    })
+}
+
 fn settings_tick(m: &Mod) {
     use crate::ui::settings::{Action, General, View, Voice};
+    let players = server_players(m);
     let rows = keys::settings(m);
     let name = net::name(m);
     let update_note = crate::update::said();
@@ -967,6 +1027,7 @@ fn settings_tick(m: &Mod) {
             story: story::active(m),
             switching: crate::modeswitch::busy(),
         },
+        players: players.as_deref(),
     };
     for action in crate::ui::settings(m, &view) {
         let said = match action {
@@ -1010,6 +1071,22 @@ fn settings_tick(m: &Mod) {
                         Err(e) => Err(e),
                     }
                 }
+            }
+            Action::Mute { id, mute } => {
+                crate::voice::set_muted(id, mute);
+                let who = players
+                    .iter()
+                    .flatten()
+                    .find(|p| p.id == id)
+                    .map_or_else(|| format!("Player #{id}"), |p| p.name.clone());
+                Ok(format!(
+                    "{who} {}.",
+                    if mute {
+                        "is muted"
+                    } else {
+                        "can be heard again"
+                    }
+                ))
             }
             Action::Rename => {
                 crate::ui::stop_choosing();

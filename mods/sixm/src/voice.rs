@@ -140,8 +140,31 @@ pub fn set_muted(id: u32, mute: bool) {
     if mute { muted.insert(id); } else { muted.remove(&id); }
 }
 
+/// When each player was last heard, and this one last sent its voice: who
+/// is talking, for the Players list.
+static HEARD: Mutex<Option<HashMap<u32, Instant>>> = Mutex::new(None);
+static SENT: Mutex<Option<Instant>> = Mutex::new(None);
+/// How long after the last voice heard a player still shows as talking:
+/// frames come every 20 ms, so a short pause is not an end.
+const STILL_TALKING: Duration = Duration::from_millis(400);
+
+/// Whether player `id` (or this one, `None`) talked a moment ago.
+pub fn talking(id: Option<u32>) -> bool {
+    let at = match id {
+        Some(id) => HEARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|h| h.get(&id).copied()),
+        None => *SENT.lock().unwrap_or_else(|e| e.into_inner()),
+    };
+    at.is_some_and(|at| at.elapsed() < STILL_TALKING)
+}
+
 pub(crate) fn new_session() {
     *MUTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *SENT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     // The next game's decoder and wideband negotiation also start clean.
     stop();
 }
@@ -697,10 +720,14 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
                 d.signal += u32::from(frame[1..WIRE].iter().any(|x| x.abs_diff(128) > 10));
             }
             c.send_voice(SEQ.fetch_add(1, Ordering::Relaxed), frame);
+            *SENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(now);
         }
     }
     let muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut heard = HEARD.lock().unwrap_or_else(|e| e.into_inner());
     for frame in c.take_voice() {
+        // A muted player still shows as talking: the list says who it is.
+        heard.get_or_insert_with(HashMap::new).insert(frame.0, now);
         let is_muted = muted.as_ref().is_some_and(|m| m.contains(&frame.0));
         let queued = !is_muted && a.play.try_send(frame).is_ok();
         if let Some(d) = counts.as_deref_mut() {
