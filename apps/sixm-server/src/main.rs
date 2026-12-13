@@ -63,6 +63,7 @@ use std::time::{Duration, Instant};
 mod bundled;
 mod config;
 mod host_check;
+mod hostwatch;
 mod links;
 mod reach;
 mod resources;
@@ -604,7 +605,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             _ => format!("no object `{rest}`"),
         },
         "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
-admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
+hostwatch [on|off|log <page>] | admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,
     })
@@ -802,6 +803,8 @@ fn serve(
         // off the server's threads).
         let mut beats = tokio::time::interval(larp_net::list::HEARTBEAT_EVERY);
         let mut weather_beat = tokio::time::interval(Duration::from_secs(15));
+        use hostwatch::Phase;
+        let mut watch = hostwatch::Watch::default();
         let mut console = true;
         // Typed lines, read on a thread of their own (stdin blocks).
         let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -856,6 +859,7 @@ fn serve(
                     break;
                 }
                 _ = near_beat.tick() => {
+                    let started = watch.begin();
                     let all: Vec<_> = entries.iter().map(|(to, _, mode)| (entry(to, *mode), to.identity.public_hex())).collect();
                     near.set(&all, port);
                     reach.known().iter().for_each(|a| near.known_as(a));
@@ -866,6 +870,7 @@ fn serve(
                         let opened = opened.clone();
                         tokio::spawn(async move { let _ = opened.send(reach::open(port).await); });
                     }
+                    watch.finish(Phase::Nearby, started);
                 }
                 Some(r) = openings.recv() => {
                     if let Some(said) = reach.answered(r) {
@@ -875,11 +880,14 @@ fn serve(
                     beats.reset_immediately();
                 }
                 _ = weather_beat.tick() => {
+                    let started = watch.begin();
                     if let Some((name, w)) = weather::beat(&server.handle()) {
                         println!("{} weather now {name}: {}", stamp(), show(&w));
                     }
+                    watch.finish(Phase::Weather, started);
                 }
                 _ = beats.tick(), if reach.on_list() && !reach.waiting() => {
+                    let started = watch.begin();
                     for (to, last, mode) in &mut entries {
                         let mut listing = entry(to, *mode);
                         // Seen on the list before it goes.
@@ -910,8 +918,12 @@ fn serve(
                             *last = Some(now);
                         }
                     }
+                    watch.finish(Phase::Listing, started);
                 }
                 line = lines.recv(), if console => match line {
+                    Some(line) if matches!(line.split_whitespace().next(), Some("hostwatch")) => {
+                        println!("{}", watch.command(&line, server.players().len(), max_players));
+                    }
                     Some(line) if line.trim() == "check" => {
                         host_check::running(&reach, server.addr, bind.port());
                         if checking.as_ref().is_some_and(|task| !task.is_finished()) {
@@ -992,7 +1004,9 @@ fn serve(
                             }
                             continue;
                         }
+                        let started = watch.begin();
                         let said = admin(&server, &admins, &line).unwrap_or_else(|| resources.console(&line));
+                        watch.finish(Phase::Console, started);
                         if !said.is_empty() {
                             println!("{} {said}", stamp());
                         }

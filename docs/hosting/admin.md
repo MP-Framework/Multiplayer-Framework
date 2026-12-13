@@ -23,10 +23,22 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 `restart` on its own restarts the whole server, with an update if there is one;
 `restart <name>` restarts one resource.
 
+## Host timings
+
+Experimental, off at each start. In the server window use hostwatch on,
+then hostwatch for last completed durations. Nearby, Weather, Listing
+(including waiting for the list), and Console (admin and resource commands)
+are separate. A warning prints once at 100 ms or more until a shorter
+sample of that phase. These measure host work, not simulation frame time.
+Use hostwatch log 1 through hostwatch log 8 for 64 recent samples in
+memory, newest first. Pages move as samples arrive. Only sequence,
+phase and duration are kept, never console input or ordinary log text.
+
 ## Visibility and people
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
+| `hostwatch` | none, `on`, `off`, or `log N` | Show announced players and an upper bound on free slots (pending joins may occupy slots), enable timings, clear and disable, or read page N from 1. |
 | `help` | none | Short command reminder. |
 | `who` | none, or `home`, `friends`, `everyone` (also `1`, `2`, `3` respectively). `private` is the same as `friends`: not on the public list | Show reach or change it immediately. Tries to save to the active config. Watch for “not saved”. |
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
