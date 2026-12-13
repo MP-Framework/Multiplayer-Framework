@@ -179,7 +179,14 @@ enum Later {
     Execute(String),
 }
 
+// One token per load, including server-only resources and failed starts.
+struct Cars(Handle, Arc<()>);
+impl Drop for Cars {
+    fn drop(&mut self) { self.0.stop_cars(&self.1); }
+}
+
 struct Running {
+    _cars: Cars,
     vm: Vm,
     manifest: Manifest,
     has_client: bool,
@@ -553,7 +560,8 @@ impl Host {
             let bundle = client_bundle(name, &dir, &manifest, fx.as_ref())?;
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
-            self.api(&vm)?;
+            let cars = Cars(self.handle.clone(), Arc::new(()));
+            self.api(&vm, cars.1.clone())?;
             store_api(&vm, dir.join("store.json"))?;
             if let Some(fx) = &fx {
                 let (later, me) = (self.later.clone(), name.to_owned());
@@ -587,7 +595,7 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { vm, manifest, has_client })
+            Ok(Running { vm, manifest, has_client, _cars: cars })
         })();
         match loaded {
             Ok(r) => {
@@ -630,7 +638,7 @@ impl Host {
     }
 
     /// The server's functions for a resource's scripts.
-    fn api(&self, vm: &Vm) -> Result<(), String> {
+    fn api(&self, vm: &Vm, instance: Arc<()>) -> Result<(), String> {
         if vm.name() == VOICE_RESOURCE {
             let h = self.handle.clone();
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
@@ -662,8 +670,16 @@ impl Host {
         vm.function("", "kick", move |_, (id, reason): (u32, Option<String>)| Ok(h.kick(id, reason.as_deref().unwrap_or("kicked"))))?;
         let h = self.handle.clone();
         // The model is a string: a Lua number can't hold 64 bits.
-        vm.function("", "spawn_car", move |_, (id, model): (u32, String)| {
-            Ok(u64::from_str_radix(&model, 16).ok().and_then(|model| h.spawn_car(id, model, 5.0)))
+        let fleet = instance.clone();
+        vm.function("", "spawn_car", move |_, (id, model, options): (u32, String, Value)| {
+            let handoff = matches!(options, Value::Table(t) if matches!(t.raw_get::<Value>("handoff")?, Value::Boolean(true)));
+            Ok(u64::from_str_radix(&model, 16).ok().and_then(|model| {
+                if handoff { h.spawn_held_car(&fleet, id, model) } else { h.spawn_car(id, model, 5.0) }
+            }))
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "remove_held_car", move |_, id: u32| {
+            Ok(h.remove_held_car(&instance, id))
         })?;
         let h = self.handle.clone();
         vm.function("", "remove_object", move |_, object: u32| Ok(h.remove_object(object)))?;

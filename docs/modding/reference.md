@@ -65,6 +65,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. 
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
 | `spawn_car` | `id, model` | Shared object ID or nil. Hex string up to 64 bits without prefix. Needs player position; requests a car 5 m ahead. Server cap 16 non-ambient objects per owner. | `spawn_car(id, "3d45e1e69ec09232")` |
+| `spawn_car` (opt in) | `id, model, {handoff=true}` | Same return. Replaces this resource's empty cars for the holder only on success. Leave, reconnect or zone change transfers to a connected exact rider in the old zone (accepted state <=2 s, driver then seat then ID); otherwise deletes. Seat reports are not independent proof. Stop/reload clears even inherited cars. Do not also delete on leave. | |
+| `remove_held_car` | `id` | Boolean. Deletes one opt-in car held in this resource instance, seated car first then newest ID, even if occupied. No effect on ordinary spawns. | |
 | `remove_object` | `obj` | Boolean success; takes an object ID, not a model. | `remove_object(obj)` |
 | `set_zone` | `id, zone` | Boolean success, including unchanged; false for absent or unannounced player. Not the chat command's range check. | `set_zone(id, 0)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |

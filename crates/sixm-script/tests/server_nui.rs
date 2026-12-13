@@ -299,7 +299,8 @@ fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on
         .unwrap();
     let next = Rc::new(Cell::new(Some(10u32)));
     let spawn = next.clone();
-    vm.function("", "spawn_car", move |_, (id, model): (u32, String)| {
+    vm.function("", "spawn_car", move |_, (id, model, options): (u32, String, mlua::Table)| {
+        assert!(options.raw_get::<bool>("handoff")?);
         assert_eq!(id, 2);
         assert_eq!(model, "3d45e1e69ec09232");
         Ok(spawn.get())
@@ -307,7 +308,7 @@ fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on
     .unwrap();
     let deleted = Rc::new(RefCell::new(Vec::new()));
     let removed = deleted.clone();
-    vm.function("", "remove_object", move |_, id: u32| {
+    vm.function("", "remove_held_car", move |_, id: u32| {
         removed.borrow_mut().push(id);
         Ok(true)
     })
@@ -353,7 +354,8 @@ fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on
     now.set(15.0);
     next.set(Some(11));
     car();
-    assert_eq!(*deleted.borrow(), [10]);
+    // The script no longer deletes on replacement: the hub checks occupancy.
+    assert!(deleted.borrow().is_empty());
     assert!(
         notices
             .borrow()
@@ -361,4 +363,6 @@ fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on
             .unwrap()
             .contains("Car #11 registered")
     );
+    vm.command("dv", 2, &[], "dv").unwrap().unwrap();
+    assert_eq!(*deleted.borrow(), [2]);
 }

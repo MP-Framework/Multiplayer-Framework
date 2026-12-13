@@ -32,6 +32,8 @@ use crate::{Error, tls};
 
 #[path = "character_names.rs"]
 mod character_names;
+#[path = "handoff.rs"]
+mod handoff;
 use character_names::Claims;
 
 /// A compatibility hint, never proof of a client's version or identity.
@@ -404,12 +406,27 @@ struct Hub {
     resources: BTreeMap<String, Bundle>,
     voice_policy: Option<VoicePolicy>,
     scripts: Option<Arc<dyn Scripts>>,
+    grants: BTreeMap<u32, handoff::Grant>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
 }
 
 impl Hub {
+    fn spawn_object(&mut self, id: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32) -> (String, Option<ServerMsg>) {
+        if self.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
+            bump(&mut self.object_window.spawn_cap, kind);
+            return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
+        }
+        let oid = self.next_object;
+        self.next_object += 1;
+        let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
+        self.objects.insert(oid, object.clone());
+        bump(&mut self.object_window.spawn_ok, kind);
+        (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
+    }
+
     fn remove_object(&mut self, id: u32) -> Option<NetObject> {
+        self.grants.remove(&id);
         self.object_relays.remove(&id);
         self.objects.remove(&id)
     }
@@ -481,6 +498,7 @@ impl Hub {
         self.zones.insert(info.key.clone(), zone);
         // What was seen there goes from their game, and they from the others'.
         let seen: Vec<u32> = self.objects.values().filter(|o| self.zone_of(o.owner) == old).map(|o| o.id).collect();
+        self.release_cars((id, self.peers[&id].conn.stable_id()), old);
         let (handed, removed) = self.give_up(id, old);
         for object in seen {
             let _ = tx.send(ServerMsg::Removed { object });
@@ -987,6 +1005,7 @@ pub async fn start(options: ServerOptions, log: impl Fn(String) + Send + Sync + 
         world: options.world,
         world_at: Instant::now(),
         next_object: 1,
+        grants: BTreeMap::new(),
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
         event_limit: options.event_limit,
@@ -1118,7 +1137,9 @@ async fn keep(shared: Shared, log: Log) {
                 }
                 if o.street.is_some() && !h.object_relays.contains_key(&id) {continue}
                 let owner_far = owner_at.is_some_and(|p| dist(p, o.pos) > HANDOVER_FAR);
-                if !owner_far || owner_driving(&h, o) {
+                if !owner_far || owner_driving(&h, o) || (h.grants.contains_key(&id)
+                    && h.peers.get(&o.owner).is_some_and(|p| p.seat_parent == Some(id)
+                        && p.passenger_at.is_some_and(|at| at.elapsed() <= Duration::from_secs(2)))) {
                     continue;
                 }
                 let at = o.pos;
@@ -1343,18 +1364,7 @@ fn follows_ambient_at(h: &Hub, id: u32, at: [f32; 3]) -> bool {
 fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<ServerMsg>) {
     let mut h = hub(shared);
     let result = match msg {
-        ClientMsg::Spawn { kind, model, pos, heading } => {
-            if h.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
-                bump(&mut h.object_window.spawn_cap, kind);
-                return (format!("#{id} has {MAX_OBJECTS_EACH} objects already"), None);
-            }
-            let oid = h.next_object;
-            h.next_object += 1;
-            let object = NetObject { id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
-            h.objects.insert(oid, object.clone());
-            bump(&mut h.object_window.spawn_ok, kind);
-            (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
-        }
+        ClientMsg::Spawn { kind, model, pos, heading } => h.spawn_object(id, kind, model, pos, heading),
         ClientMsg::Share { kind, model, pos, heading, tag } => {
             // Reliable Share commands carry a client-generated serial, not a
             // model-based identity. A retry/replay must not allocate another
@@ -1587,7 +1597,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         // A reconnect has a new receipt scope; its old, possibly occupied native
         // handle is not evidence for the new process. Preserve a confirmed car on
         // another capable participant when possible; discard never-confirmed grants.
-        if h.peers.contains_key(&id) {
+        if let Some(previous) = h.peers.get(&id) {
+            let session = (id, previous.conn.stable_id());
+            h.release_cars(session, zone);
             let old:Vec<u32>=h.objects.values().filter(|o|o.owner==id && o.street.is_some()).map(|o|o.id).collect();
             for oid in old {
                 let next=h.object_relays.contains_key(&oid).then(||h.nearest_for(h.objects[&oid].pos,id,zone,true)).flatten();
@@ -2105,6 +2117,7 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
         let mut h = hub(shared);
         let Some(peer) = take_if_current(&mut h.peers, id, |p| p.conn.stable_id() == connection) else { return false };
         let zone = peer.zone;
+        h.release_cars((id, connection), zone);
         let (handed, removed) = h.give_up(id, zone);
         if peer.announced { h.tell_zone(zone, id, &ServerMsg::Left { id }); }
         for o in &handed { h.tell_zone(zone, 0, &ServerMsg::Object { object: o.clone() }); }
