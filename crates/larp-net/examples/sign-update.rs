@@ -1,5 +1,8 @@
-//! Signs a release's `sixm.dll` for the mod's self-update:
-//! `sign-update <release.key> [<build> <sixm.dll> <out folder>]`.
+//! Signs a release's `sixm.dll` for the mod's self-update, and optionally
+//! the server programs for the server's `restart`:
+//! `sign-update <release.key> [<build> <sixm.dll> <out folder> [<server program>...]]`.
+//! Each server program is named in the manifest by its file name, which must
+//! be its name on the release (`sixm-server.exe`, `sixm-server-linux-x86_64`).
 //! The key is made if missing; its public half is printed, and goes in the
 //! mod. Keep the key file private and backed up.
 
@@ -11,8 +14,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let key = larp_net::Identity::load_or_create(Path::new(args.first().ok_or("give the key file")?))?;
     println!("public key {}", key.public_hex());
-    if let [_, build, dll, out] = args.as_slice() {
-        let manifest = serde_json::to_vec(&Manifest { build: build.parse()?, sha256: sha256_hex(&std::fs::read(dll)?) })?;
+    if let [_, build, dll, out, servers @ ..] = args.as_slice() {
+        let mut manifest = serde_json::to_value(Manifest { build: build.parse()?, sha256: sha256_hex(&std::fs::read(dll)?) })?;
+        if !servers.is_empty() {
+            let mut hashes = serde_json::Map::new();
+            for s in servers {
+                let name = Path::new(s).file_name().and_then(|n| n.to_str()).ok_or("a server program's name")?;
+                hashes.insert(name.to_owned(), sha256_hex(&std::fs::read(s)?).into());
+            }
+            manifest["servers"] = hashes.into();
+        }
+        let manifest = serde_json::to_vec(&manifest)?;
         std::fs::write(Path::new(out).join("update.sig"), key.sign_hex(&manifest))?;
         std::fs::write(Path::new(out).join("update.json"), manifest)?;
         println!("signed build {build}");

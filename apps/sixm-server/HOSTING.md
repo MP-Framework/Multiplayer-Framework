@@ -201,6 +201,7 @@ everything.
 | `objects`, `remove <id>` | the shared cars and objects |
 | `resources` | the resources and whether they run |
 | `start <name>`, `stop <name>`, `restart <name>`, `refresh` | run them; `restart` after editing one sends players the new version at once; `refresh` looks for new folders |
+| `restart`, `restart now`, `restart cancel` | restart the whole server after telling everyone (30 s, or `restart 5m`), on the latest release if it is newer ([how](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md#restart-from-the-console)) |
 | anything else | a resource's command, as the console: `say hello` (the chat's) |
 
 ## 7. Your own resources
@@ -255,8 +256,11 @@ self-reported, not proof of who is joining.
 Building a release? Raise `larp_net::BUILD` with the mod's `update::BUILD`.
 The mod tests fail if the numbers differ.
 
-Follow [Updating a server](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md) for the stop, backup,
-resource update and restart order.
+`restart` in the console updates the server program by itself when the
+latest release is a newer build, and keeps the previous program to fall back
+on. It doesn't change your resources. Follow
+[Updating a server](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md) for what it does, and for the stop,
+backup, resource update and restart order when updating by hand.
 
 ## 9. On Linux, in Docker
 
@@ -284,6 +288,7 @@ in your provider's panel).
 | `docker attach sixm-server` | the console (`who`, `invite`, `players`, `admin add`): leave it with Ctrl+P then Ctrl+Q. Ctrl+C there stops the server, but `restart: unless-stopped` starts it again straight away |
 | `docker logs -f sixm-server` | what it says |
 | `docker compose -f apps/sixm-server/docker/compose.yml restart -t 15` | restart it; it gets 15 s to leave the list cleanly |
+| `restart` in the console | restart it after telling players, on a newer release if there is one for Linux (downloaded into `data/server-update/`); the restart policy brings it back, then `docker attach` again |
 | `docker compose -f apps/sixm-server/docker/compose.yml stop` | stop it until you start it again (`... start`), also after a reboot |
 | `git pull`, then the `up -d --build` line again | update it; `data/` is kept |
 
@@ -292,6 +297,13 @@ missing: your edited `server.toml`, `admins.txt` and resources are kept. The
 server makes its key and certificate (`sixm-server.key`, `sixm-server.cert`)
 in `data/` on its first start and reuses them after. Keep `data/` backed up:
 the key and certificate are your server's identity.
+
+The container runs as user 10001, which must own `data/` and everything in
+it. A file written there as root (a key copied in with `sudo`, say) stops the
+server with "Permission denied": `sudo chown -R 10001:10001 apps/sixm-server/docker/data`.
+`restart` downloads newer builds into `data/server-update/`. The entrypoint
+runs one only when it is newer than the image's own build and starts.
+Delete that folder to go back to the image's build.
 
 ## Troubleshooting
 

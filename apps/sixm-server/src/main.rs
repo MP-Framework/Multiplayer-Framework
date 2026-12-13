@@ -66,6 +66,7 @@ mod links;
 mod reach;
 mod resources;
 mod scaffold;
+mod restart;
 mod store;
 mod weather;
 
@@ -178,6 +179,9 @@ enum Command {
     Links { what: String },
     /// Opens a `sixm://join/<address>?fp=<fingerprint>` link: sends `mod sixm join` to the running game.
     Open { link: String },
+    /// Prints the program the Docker entrypoint should run: a build `restart` downloaded into this folder (default `SIXM_UPDATE_DIR`) when it is newer and runs, else this one.
+    #[command(hide = true)]
+    PickBinary { dir: Option<String> },
     /// A headless client, for testing.
     Bot {
         /// The server: ip, host, or ip:port.
@@ -285,6 +289,7 @@ fn stamp() -> String {
 }
 
 fn main() {
+    restart::remember();
     let given = Args::command().get_matches();
     let mut args = match Args::from_arg_matches(&given) {
         Ok(a) => a,
@@ -373,8 +378,11 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules)
+            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules) {
+                restart::relaunch(next, |line| println!("{} {line}", stamp()));
+            }
         }
+        Some(Command::PickBinary { dir }) => restart::pick_command(dir),
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
             Err(e) => eprintln!("links: {e}"),
@@ -404,6 +412,8 @@ fn main() {
 /// close with the reason in it: Enter is waited for.
 fn stop(why: String) {
     eprintln!("{why}");
+    // A build `restart` just put in that can't start gives way to the one before.
+    restart::failed_start();
     if std::env::args_os().len() == 1 && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         eprintln!("\nPress Enter to close.");
         let _ = std::io::stdin().read_line(&mut String::new());
@@ -648,12 +658,17 @@ fn serve(
     held: bool,
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
-) {
+) -> Option<restart::Prepared> {
+    // A new build that ended before it had started last time gives way.
+    restart::starting();
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
         let bind = match larp_net::client::resolve(&bind) {
             Ok(b) => b,
-            Err(e) => return stop(format!("--bind: {e}")),
+            Err(e) => {
+                stop(format!("--bind: {e}"));
+                return None;
+            }
         };
         // Another server on this PC may have the port: the next free one then
         // (not with a tunnel, which leads to the port it was given).
@@ -667,19 +682,23 @@ fn serve(
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
-                Err(e) => return stop(format!("could not start: {e} (is UDP port {} in use?)", bind.port())),
+                Err(e) => {
+                    stop(format!("could not start: {e} (is UDP port {} in use?)", bind.port()));
+                    return None;
+                }
             }
         };
         if server.addr.port() != bind.port() && bind.port() != 0 {
             println!("{} UDP port {} is in use on this PC: using {} instead", stamp(), bind.port(), server.addr.port());
         }
         server.set_own_peds(own_peds);
+        restart::started();
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
         println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
         println!("{} world: {}", stamp(), show(&server.world()));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
-        let resources = resources::Resources::start(&server, resource_dir, admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let resources = resources::Resources::start(&server, resource_dir.clone(), admins.keys.clone(), |line| println!("{} {line}", stamp()));
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;
@@ -728,10 +747,47 @@ fn serve(
         });
         let closing = closed();
         tokio::pin!(closing);
+        // `restart`: the countdown under way, and once it is over, what to start on.
+        let mut restarting: Option<restart::Pending> = None;
+        let mut restart_beat = tokio::time::interval(Duration::from_secs(1));
+        restart_beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut restart_next = None;
+        let tell_everyone = |text: &str| {
+            let handle = server.handle();
+            for p in server.players() {
+                handle.notice(p.id, text);
+            }
+            println!("{} {text}", stamp());
+        };
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
                 _ = &mut closing => break,
+                _ = restart_beat.tick(), if restarting.is_some() => {
+                    let Some(r) = restarting.as_mut() else { continue };
+                    let left = r.left(Instant::now());
+                    if restart::tell_now(left, r.told) {
+                        r.told = Some(left);
+                        tell_everyone(&format!("The server restarts {}. Your game reconnects by itself.", restart::wait_words(left)));
+                    }
+                    if left > 0 {
+                        continue;
+                    }
+                    let ready = r.update.as_ref().is_none_or(|u| u.is_finished());
+                    if !ready {
+                        if !r.waiting_said {
+                            r.waiting_said = true;
+                            println!("{} waiting for the update check to finish", stamp());
+                        }
+                        continue;
+                    }
+                    let prepared = match r.update.take() {
+                        Some(u) => u.await.unwrap_or_else(|e| restart::Prepared::Same(format!("the update check failed: {e}"))),
+                        None => restart::Prepared::Same("no update check".into()),
+                    };
+                    restart_next = Some(prepared);
+                    break;
+                }
                 _ = near_beat.tick() => {
                     let all: Vec<_> = entries.iter().map(|(to, _, mode)| (entry(to, *mode), to.identity.public_hex())).collect();
                     near.set(&all, port);
@@ -759,6 +815,10 @@ fn serve(
                 _ = beats.tick(), if reach.on_list() && !reach.waiting() => {
                     for (to, last, mode) in &mut entries {
                         let mut listing = entry(to, *mode);
+                        // Seen on the list before it goes.
+                        if restarting.is_some() {
+                            listing.tags.insert(0, "restarting".into());
+                        }
                         if !with_public && let Some(port) = reach.outside_port() {
                             listing.port = port;
                         }
@@ -819,6 +879,44 @@ fn serve(
                         };
                         println!("{} {said}", stamp());
                     }
+                    Some(line) if restart_words(&line, &resource_dir).is_some() => {
+                        let said = match restart_words(&line, &resource_dir) {
+                            Some(restart::Asked::Cancel) => match restarting.take() {
+                                Some(r) => {
+                                    if let Some(u) = r.update {
+                                        tokio::spawn(async move {
+                                            if let Ok(restart::Prepared::Update(s)) = u.await {
+                                                s.discard();
+                                            }
+                                        });
+                                    }
+                                    beats.reset_immediately();
+                                    tell_everyone("The restart is called off.");
+                                    String::new()
+                                }
+                                None => "no restart is coming (restart: in 30 seconds; restart now; restart 5m)".into(),
+                            },
+                            Some(restart::Asked::In(wait)) => match restarting.as_mut() {
+                                Some(r) if wait.is_zero() => {
+                                    r.at = Instant::now();
+                                    r.told = None;
+                                    String::new()
+                                }
+                                Some(r) => format!("a restart is coming {} (restart now: at once; restart cancel: not at all)", restart::wait_words(r.left(Instant::now()))),
+                                None => {
+                                    let update = tokio::task::spawn_blocking(|| restart::prepare(larp_net::BUILD));
+                                    restarting = Some(restart::Pending { at: Instant::now() + wait, told: None, update: Some(update), waiting_said: false });
+                                    restart_beat.reset_immediately();
+                                    beats.reset_immediately();
+                                    format!("restarting {}, on the latest release if it is newer than build {} (restart cancel: not at all)", restart::wait_words(wait.as_secs()), larp_net::BUILD)
+                                }
+                            },
+                            None => String::new(),
+                        };
+                        if !said.is_empty() {
+                            println!("{} {said}", stamp());
+                        }
+                    }
                     Some(line) => {
                         if line.trim() == "rules reload" {
                             match config::read(&config_path, true).ok().flatten().and_then(|c| c.rules(&config_path).ok()) {
@@ -847,8 +945,30 @@ fn serve(
         let _ = router.await;
         if !store::flush(std::time::Duration::from_secs(2)) {
             println!("{} what resources stored last could not be written", stamp());
+            // Starting again would carry on without it: the host decides.
+            if let Some(next) = restart_next.take() {
+                if let restart::Prepared::Update(s) = next {
+                    s.discard();
+                }
+                println!("{} not restarting: check the storage, then start the server again", stamp());
+            }
         }
-    });
+        restart_next
+    })
+}
+
+/// `restart` for the whole server (`restart`, `restart now|cancel|<seconds>|<n>m`),
+/// unless the word after it is a resource's folder: `restart <resource>` stays the resource's.
+fn restart_words(line: &str, resources: &std::path::Path) -> Option<restart::Asked> {
+    let rest = line.trim().strip_prefix("restart")?;
+    if !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    let rest = rest.trim();
+    if !rest.is_empty() && resources.join(rest).is_dir() {
+        return None;
+    }
+    restart::parse(rest)
 }
 
 /// Each entry, what the list last said of it, and whose players it counts.
