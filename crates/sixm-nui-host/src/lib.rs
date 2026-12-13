@@ -4,6 +4,8 @@ mod composition;
 #[cfg(windows)]
 #[path = "../../../mods/sixm/src/directory/assets.rs"]
 mod menu_assets;
+#[cfg(windows)]
+mod scale;
 
 #[cfg(windows)]
 mod runtime {
@@ -522,6 +524,7 @@ mod runtime {
                 let mut pointer = Pointer::default();
                 let mut focused = false;
                 let mut size = (0, 0);
+                let mut scale = super::scale::MenuScale::new(&surface.controller, false);
                 let created = Instant::now();
                 loop {
                     pump();
@@ -605,6 +608,9 @@ mod runtime {
                         && !minimized
                         && size.0 > 0
                         && size.1 > 0;
+                    if show && let Some(scale) = &mut scale {
+                        scale.update(size);
+                    }
                     let input = show && active;
                     accepting.store(input, Ordering::Release);
                     if shown != show {

@@ -1,4 +1,4 @@
-use crate::wire;
+use crate::{scale::MenuScale, wire};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use raw_window_handle::{
     HandleError, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle,
@@ -177,10 +177,17 @@ fn asset(
 type Emitter = SyncSender<Value>;
 // Native-owned passive F8 console. No server resource can claim this name.
 const CONSOLE_PANE: &str = "sixm-system-console";
+const DIRECTORY_PANE: &str = "sixm-system-browser";
+// Same stock resource names as the SixM controller keymap. Other pages
+// keep their own layout and WebView2's normal monitor-relative scaling.
+fn menu_page(name: &str) -> bool {
+    matches!(name, DIRECTORY_PANE | CONSOLE_PANE | "peds" | "chat" | "roster")
+}
 fn pane_height(game_height: i32, top_console: bool) -> i32 {
     if top_console {(game_height / 4).max(1)} else {game_height.max(1)}
 }
 struct Page {
+    scale: Option<MenuScale>,
     view: WebView,
     container: Owned,
     _context: WebContext,
@@ -346,6 +353,11 @@ fn make_page(
     harden(&view, &host, ev, &name, generation)?;
     view.load_url(&url).map_err(|e| e.to_string())?;
     Ok(Page {
+        scale: if menu_page(&name) {
+            MenuScale::new(&view.controller(), name != DIRECTORY_PANE)
+        } else {
+            None
+        },
         view,
         container,
         _context: context,
@@ -381,6 +393,10 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
             size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
         });
         p.sz = dims;
+    }
+    if visible && let Some(scale) = &mut p.scale {
+        // Even the quarter-height console uses the full game's text scale.
+        scale.update((rect.right, rect.bottom));
     }
     if visible != p.shown {
         // Remove the native pane from the compositor before asking WebView
@@ -594,6 +610,17 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod game_window_tests {
     use super::*;
+    #[test]
+    fn only_the_stock_menus_follow_the_game_and_only_console_is_short() {
+        for page in ["sixm-system-browser", CONSOLE_PANE, "peds", "chat", "roster"] {
+            assert!(menu_page(page));
+        }
+        assert!(!menu_page("nui_demo"));
+        assert!(!menu_page("chat-custom"));
+        assert_eq!(pane_height(2160, true), 540);
+        assert_eq!(pane_height(2160, false), 2160);
+    }
+
     #[test]
     fn accepts_the_game_class_without_matching_foreign_window_classes() {
         for name in ["sgaWindowClass", "larp"] {

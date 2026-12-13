@@ -2,6 +2,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
 mod host;
+#[cfg(any(windows, test))]
+mod scale;
 mod wire;
 #[cfg(windows)]
 fn main() {
