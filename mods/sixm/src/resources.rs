@@ -751,11 +751,13 @@ pub fn report() -> String {
     })
 }
 
-/// Whether any key of the keyboard is down (mouse buttons aside).
+/// Every key, mouse button and pad control that is down. When a menu closes
+/// they stay its own until let go of: the click that closed it is no shot,
+/// and doesn't open the microphone either.
 fn held_controls(m: &Mod) -> [u64;5] {
     let mut bits = [0;5];
     for k in (1u32..=6).filter(|k| *k != 3).chain(8..=254) {
-        if m.key_down(k) { bits[(k/64) as usize] |= 1 << (k%64); }
+        if crate::keys::down(m, k) { bits[(k/64) as usize] |= 1 << (k%64); }
     }
     if let Some(p) = crate::pad_source::sample(m) {
         bits[4] = crate::focus_release::held_pad(p);
