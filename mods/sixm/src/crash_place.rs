@@ -70,6 +70,16 @@ const NAMES: &[(&str, &str)] = &[
 ];
 
 type Module = (&'static str, usize, usize);
+/// Only process-lifetime executable bytes, not data or page padding.
+/// Populated before watch(), never locked or allocated in the filter.
+static CODE: Mutex<Vec<Module>> = Mutex::new(Vec::new());
+
+pub(super) fn register_code(tag: &'static str, start: usize, len: usize) {
+    if let Some(end) = start.checked_add(len).filter(|&end| end > start) {
+        CODE.lock().unwrap_or_else(PoisonError::into_inner).push((tag, start, end));
+    }
+}
+
 /// Where each lies: looked up beforehand, as asking in a crash may wait for
 /// a lock the crashed thread holds. Replaced whole at each join, for what
 /// was loaded since; the one before is left be, as a crash may be reading it.
@@ -179,7 +189,7 @@ fn size_of_image(base: usize) -> usize {
 /// And whether Windows gave its list.
 fn modules(title: Option<usize>) -> (Vec<Module>, bool) {
     let mut listed = false;
-    let mut out: Vec<Module> = Vec::new();
+    let mut out = CODE.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let mut add = |name, base: usize, size: Option<usize>| {
         if base != 0 && !out.iter().any(|&(_, b, _)| b == base) {
             out.push((name, base, base + size.unwrap_or_else(|| size_of_image(base))));
@@ -312,10 +322,14 @@ impl Hex {
 }
 
 fn place(at: u64) -> (&'static str, u64) {
+    locate(known_modules(), at)
+}
+
+fn locate(spans: &[Module], at: u64) -> (&'static str, u64) {
     if at < 0x1_0000 {
         return ("null", at);
     }
-    known_modules().iter().find(|(_, from, to)| (*from..*to).contains(&(at as usize))).map_or(("nowhere", 0), |&(n, from, _)| (n, at - from as u64))
+    spans.iter().find(|(_, from, to)| (*from..*to).contains(&(at as usize))).map_or(("nowhere", 0), |&(n, from, _)| (n, at - from as u64))
 }
 
 /// SAFETY: `info` is the exception being dispatched, on its own thread.
@@ -341,7 +355,11 @@ unsafe fn record(info: *const EXCEPTION_POINTERS) {
     if what.ExceptionCode != EXCEPTION_STACK_OVERFLOW {
         line.put(&[b" calls="]);
         // SAFETY: this thread's context, copied.
-        unsafe { calls(context, &mut line) };
+        let mut last = None;
+        unsafe { calls(context, &mut line, &mut last) };
+        if let Some(tag) = last {
+            line.put(&[b" last=", tag.as_bytes()]);
+        }
         line.save();
     }
 }
@@ -367,7 +385,7 @@ struct Aligned(CONTEXT);
 /// `<module>-<offset>` elsewhere.
 ///
 /// SAFETY: `context` is of this thread.
-unsafe fn calls(context: &CONTEXT, line: &mut Line) {
+unsafe fn calls(context: &CONTEXT, line: &mut Line, last: &mut Option<&'static str>) {
     let (mut low, mut high) = (0, 0);
     let mut c = Aligned(*context);
     let c = &mut c.0;
@@ -393,6 +411,9 @@ unsafe fn calls(context: &CONTEXT, line: &mut Line) {
                 return;
             }
             let (module, off) = place(c.Rip);
+            // Nearest identifiable image on the walked stack, not a
+            // history of execution. Generated code stays in calls.
+            note_caller(last, module);
             let dot: &[u8] = if n == 0 { b"" } else { b"." };
             let off = hex(off);
             let fits = match module {
@@ -408,9 +429,29 @@ unsafe fn calls(context: &CONTEXT, line: &mut Line) {
     }
 }
 
+fn note_caller(last: &mut Option<&'static str>, module: &'static str) {
+    if last.is_none() && !matches!(module, "other" | "nowhere" | "null") && !module.starts_with("guard") {
+        *last = Some(module);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_registered_bytes_have_offsets() {
+        let spans = [("guard_walk", 0x20000, 0x20015)];
+        assert_eq!(locate(&spans, 0x1ffff), ("nowhere", 0));
+        assert_eq!(locate(&spans, 0x20000), ("guard_walk", 0));
+        assert_eq!(locate(&spans, 0x20014), ("guard_walk", 20));
+        assert_eq!(locate(&spans, 0x20015), ("nowhere", 0));
+        let mut last = None;
+        for tag in ["guard_walk", "nowhere", "other", "null", "title", "sixm"] {
+            note_caller(&mut last, tag);
+        }
+        assert_eq!(last, Some("title"));
+    }
 
     #[test]
     fn only_our_own_line_is_sent() {
