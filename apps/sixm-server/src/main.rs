@@ -115,6 +115,12 @@ struct Args {
     /// Require a unique character name before joining either mode.
     #[arg(long)]
     first_join: bool,
+    /// Let in only players signed in with Fluxer.
+    #[arg(long)]
+    fluxer_required: bool,
+    /// Another signer's key (hex) whose Fluxer passes this server takes, besides the server list's; repeatable.
+    #[arg(long)]
+    fluxer_trust: Vec<String>,
     /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
     #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
     list: Option<String>,
@@ -347,7 +353,11 @@ fn main() {
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
             let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
-            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names, rules)
+            let fluxer = match fluxer_options(&args) {
+                Ok(f) => f,
+                Err(e) => return stop(e),
+            };
+            serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, character_names, rules, fluxer)
         }
         Some(Command::Links { what }) => match links::links(&what) {
             Ok(said) => println!("{said}"),
@@ -562,6 +572,23 @@ fn split(to: ToList) -> Vec<(ToList, Option<bool>)> {
     vec![(entry(identity, "free roam", "freeroam"), Some(false)), (entry(key, "story mode", "story"), Some(true))]
 }
 
+/// How this server takes Fluxer passes: the server list's, and those of the
+/// signers named.
+fn fluxer_options(args: &Args) -> Result<larp_net::server::FluxerOptions, String> {
+    let mut trust = Vec::new();
+    for key in &args.fluxer_trust {
+        let key = key.trim().to_ascii_lowercase();
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("--fluxer-trust {key}: a key is 64 hex digits"));
+        }
+        trust.push(key);
+    }
+    if args.fluxer_required {
+        println!("{} Fluxer sign-in: required to join", stamp());
+    }
+    Ok(larp_net::server::FluxerOptions { trust, required: args.fluxer_required })
+}
+
 fn listing_of(args: &Args) -> Result<ToList, String> {
     let identity = Identity::load_or_create(std::path::Path::new(&args.key)).map_err(|e| format!("--key {}: {e}", args.key))?;
     let (address, port) = match &args.public {
@@ -572,9 +599,13 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
         },
     };
     let mut tags: Vec<String> = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
-    tags.retain(|t| t != "first-join-v1");
+    tags.retain(|t| t != "first-join-v1" && t != "fluxer-required");
     if args.first_join {
         tags.push("first-join-v1".into());
+    }
+    // Games say which servers let in only players signed in with Fluxer.
+    if args.fluxer_required {
+        tags.push("fluxer-required".into());
     }
     let story = if args.list_story {
         // Each entry says its own mode.
@@ -613,6 +644,7 @@ fn serve(
     own_peds: bool,
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
+    fluxer: larp_net::server::FluxerOptions,
 ) {
     let rt = tokio::runtime::Runtime::new().expect("a Tokio runtime");
     rt.block_on(async move {
@@ -628,7 +660,7 @@ fn serve(
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
+            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),

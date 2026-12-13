@@ -366,11 +366,11 @@ impl Host {
     fn take(&mut self, i: In) {
         match i {
             In::Joined(p) => {
-                let player = player_json(&p, None, self.handle.zone(p.id));
+                let player = player_json(&p, None, self.handle.zone(p.id), self.handle.fluxer(p.id));
                 self.fire_all("player_joined", &[player]);
             }
             In::Left(p) => {
-                let player = player_json(&p, None, self.handle.zone(p.id));
+                let player = player_json(&p, None, self.handle.zone(p.id), None);
                 self.fire_all("player_left", &[player]);
             }
             In::Event { from, name, args } => {
@@ -664,7 +664,7 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("", "players", move |lua, ()| {
-            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id))).collect();
+            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id), h.fluxer(p.id))).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
         })?;
         if vm.name() == "moderation" {
@@ -678,7 +678,7 @@ impl Host {
         }
         let h = self.handle.clone();
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
-            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id))),
+            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id), h.fluxer(id))),
             None => Ok(Value::Nil),
         })?;
         let h = self.handle.clone();
@@ -772,8 +772,12 @@ fn store_api(vm: &Vm, file: std::path::PathBuf) -> Result<(), String> {
 }
 
 /// A player as scripts see them.
-fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>) -> Json {
+fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer: Option<larp_net::fluxer::Account>) -> Json {
     let mut j = serde_json::json!({"id": p.id, "name": p.name, "key": p.key, "zone": zone.unwrap_or(0)});
+    // Signed in with Fluxer: who on Fluxer (ids are text: too long for a number).
+    if let Some(a) = fluxer {
+        j["fluxer"] = serde_json::json!({"id": a.id, "username": a.username, "name": a.shown()});
+    }
     if let Some([x, y, z]) = pos {
         j["pos"] = serde_json::json!({"x": x, "y": y, "z": z});
     }

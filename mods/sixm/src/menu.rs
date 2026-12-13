@@ -724,6 +724,8 @@ pub fn tick(m: &Mod) {
         net::disconnect_and_clear(m);
         if let Some(hint) = name_refusal(&reason) {
             set_setup(m, Some(&server), Some(hint));
+        } else if reason.starts_with("Fluxer sign-in required") {
+            with(|s| s.note = Some(("This server needs a Fluxer sign-in: sign in with Fluxer, then join again.".into(), Tone::Warn)));
         } else {
             with(|s| s.note = Some((cut(&reason, 50), Tone::RED)));
         }
@@ -1142,6 +1144,7 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
     });
     let saved = if valid_name(&name) { name.clone() } else { String::new() };
     let rules = basic_rules();
+    let fluxer = crate::fluxer::view();
     let (menu_key, console_key) = (keys::name(m, keys::Action::Menu), keys::name(m, keys::Action::Console));
     let chord = keys::pad_pressed(m, keys::Action::Menu);
     let pad = Pad {
@@ -1171,8 +1174,22 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
         console_key: &console_key,
         tab_buttons: &tab_buttons,
         pad,
+        fluxer: crate::ui::browser::Fluxer {
+            account: fluxer.account.as_deref(),
+            waiting: fluxer.waiting,
+            finishing: fluxer.finishing,
+            failed: fluxer.failed.as_deref(),
+            name_fits: fluxer.username.as_deref().is_some_and(|u| valid_name(u) && u != name),
+        },
     };
     let listed = |key: &str| servers.iter().find(|s| s.key == key);
+    // Back from Fluxer, with a server waiting to be joined.
+    if let Some(key) = crate::fluxer::take_join()
+        && let Some(server) = listed(&key)
+    {
+        with(|s| s.chosen = Some(key.clone()));
+        choose(m, server);
+    }
     for action in crate::ui::browse(m, &view) {
         match action {
             Action::Close => {
@@ -1205,6 +1222,19 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Back => with(|s| s.setup = None),
             Action::Rename => set_setup(m, None, None),
             Action::Settings => return open_rebinds(m, false),
+            Action::FluxerSignIn => crate::fluxer::sign_in(m, None),
+            Action::FluxerJoin(key) => {
+                if listed(&key).is_some() {
+                    crate::fluxer::sign_in(m, Some(key));
+                }
+            }
+            Action::FluxerCancel => crate::fluxer::cancel(),
+            Action::FluxerSignOut => crate::fluxer::sign_out(m),
+            Action::FluxerName => {
+                if let Some(username) = fluxer.username.as_deref().filter(|u| valid_name(u)) {
+                    submit_name(m, username);
+                }
+            }
         }
     }
 }

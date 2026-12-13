@@ -44,6 +44,12 @@ key = "sixm-server.key"
 # Admins (who may run restricted commands, such as /say) are in admins.txt:
 # type `admin add <player>` into the server while they are in.
 
+[fluxer]
+# Fluxer sign-in (HOSTING.md, "Fluxer sign-in"). Players sign in from the game; the
+# server list signs their passes, and this server checks them. No secret is needed here.
+required = false   # true: only players signed in with Fluxer get in
+trust = []         # other signers' keys (hex) whose passes are taken, besides the list's
+
 [list]
 # How it looks on the server list and under F8.
 name = "my sixm server"

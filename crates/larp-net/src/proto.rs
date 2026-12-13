@@ -557,6 +557,10 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
+        /// The player's Fluxer pass ([`crate::fluxer`]). Older games send
+        /// none; older servers read none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
     },
     /// The server's challenge signed with the key (hex).
     Proof { signature: String },
@@ -1353,12 +1357,19 @@ mod tests {
         assert!(matches!(msg, ClientMsg::Hello { build: None, .. }));
         assert!(serde_json::to_value(&msg).unwrap().get("build").is_none());
 
+        // The longest names, and a Fluxer pass with the longest account.
+        let account = crate::fluxer::Account {
+            id: "9".repeat(20), username: "\u{1f600}".repeat(32),
+            global_name: Some("\u{1f600}".repeat(32)), avatar: Some(format!("a_{}", "f".repeat(64))),
+        };
+        let issuer = crate::Identity::generate().unwrap();
+        let pass = crate::fluxer::Pass::issue(&issuer, account, &"f".repeat(64), u64::MAX / 2);
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX),
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), fluxer: Some(pass),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
-        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
+        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096, "{} bytes", bytes.len());
         let Legacy::Hello { name, key, version, outfits, street } = serde_json::from_slice(&bytes).unwrap();
         assert_eq!((name, key, version, outfits, street), ("\u{1f600}".repeat(32), "f".repeat(64), 11, Some(true), Some(true)));
         assert_eq!(serde_json::from_slice::<ClientMsg>(&bytes).unwrap(), msg);

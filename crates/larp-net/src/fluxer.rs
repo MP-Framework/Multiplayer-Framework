@@ -1,0 +1,506 @@
+//! Signing in with Fluxer (<https://fluxer.com>), the chat SixM's community
+//! is on.
+//!
+//! A game signs in through the player's browser: Fluxer's OAuth2 with PKCE,
+//! answered on a port of this PC ([`redirect_uri`]). The code it gets is no
+//! use without the application's secret, which only the server list has (in
+//! its environment: `apps/sixm-list`, `lib/fluxer.js`). So the game sends the
+//! code there ([`sign_in`]); the list asks Fluxer who signed in, revokes
+//! Fluxer's tokens at once, and answers with a [`Pass`]: the Fluxer account
+//! and the game's key, signed with the list's pass key ([`ISSUER`]).
+//!
+//! A game sends its pass in every `Hello` until it expires, and a server
+//! checks the signature, the signer and that the key is the one the game
+//! proves it holds. A server can let in only players with a pass. Servers
+//! need no secret, and ask nothing of Fluxer or the list.
+//!
+//! On the wire this is one optional field: older games send no pass, older
+//! servers read none.
+
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::identity::{self, Identity};
+
+/// SixM's Fluxer application (its id is public; its secret is only in the
+/// server list's environment).
+pub const CLIENT_ID: &str = "1581318667008737280";
+/// The public half of the server list's pass key: every server takes passes
+/// it signed.
+pub const ISSUER: &str = "568550d2db8bd69bf31afe63264579588bec24177cba30586b14ffd8a302344d";
+/// Fluxer's public API (`endpoints.api_public` in
+/// `https://fluxer.com/.well-known/fluxer`).
+pub const API: &str = "https://fluxer.com/api";
+/// The ports a game listens on for the browser's answer, tried in turn. Each
+/// one's [`redirect_uri`] is registered on the Fluxer application.
+pub const CALLBACK_PORTS: [u16; 3] = [53682, 53683, 53684];
+/// The path the browser comes back to.
+pub const CALLBACK_PATH: &str = "/fluxer";
+/// What is asked of Fluxer: who the player is, nothing more.
+pub const SCOPE: &str = "identify";
+/// How long a pass lets a player in (as the list issues them).
+pub const PASS_LASTS: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The most a pass's data may be.
+const PASS_MOST: usize = 4096;
+/// Why a server that lets in only signed-in players refused one. It starts
+/// as the game knows it, to offer signing in.
+pub const REQUIRED: &str = "Fluxer sign-in required: this server lets in only players signed in with Fluxer. \
+Sign in from the server browser (F8), then join again.";
+
+/// A Fluxer account, as Fluxer told the list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    /// Fluxer's id for it (a snowflake, kept as its digits).
+    pub id: String,
+    pub username: String,
+    /// The name it shows, where it has one.
+    #[serde(default)]
+    pub global_name: Option<String>,
+    /// Its avatar's hash, where it has one.
+    #[serde(default)]
+    pub avatar: Option<String>,
+}
+
+impl Account {
+    /// The name to show for it.
+    pub fn shown(&self) -> &str {
+        self.global_name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or(&self.username)
+    }
+}
+
+/// What a game got back from Fluxer, for the list to redeem.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    pub code: String,
+    /// PKCE: what the challenge sent to Fluxer was made from.
+    pub verifier: String,
+    /// The address Fluxer sent the code to (sent again with it).
+    pub redirect_uri: String,
+}
+
+/// A Fluxer account and a game's key, signed: `data` is [`PassData`] as JSON,
+/// and the signature is of exactly those bytes, so no one has to write them
+/// the same way twice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pass {
+    pub data: String,
+    /// The issuer's signature (hex) of `data`.
+    pub signature: String,
+}
+
+/// What a pass says.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PassData {
+    /// The format: 1.
+    pub v: u32,
+    pub account: Account,
+    /// The game's public key (hex): only that game can use the pass.
+    pub key: String,
+    /// The signer's public key (hex).
+    pub issuer: String,
+    /// Seconds since 1970.
+    pub issued: u64,
+    pub expires: u64,
+}
+
+/// Why a pass was not taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    Unreadable,
+    NotTrusted,
+    OtherKey,
+    Expired,
+    BadSignature,
+}
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unfit::Unreadable => "it could not be read",
+            Unfit::NotTrusted => "signed by a key this server does not trust",
+            Unfit::OtherKey => "made for another player's key",
+            Unfit::Expired => "expired",
+            Unfit::BadSignature => "its signature does not match",
+        })
+    }
+}
+
+impl Pass {
+    /// A pass for `account` and the game holding `key`, signed by `issuer`
+    /// (as the list makes them; here for tests and for anyone running their
+    /// own).
+    pub fn issue(issuer: &Identity, account: Account, key: &str, now: u64) -> Pass {
+        let data = PassData {
+            v: 1,
+            account,
+            key: key.to_ascii_lowercase(),
+            issuer: issuer.public_hex(),
+            issued: now,
+            expires: now + PASS_LASTS.as_secs(),
+        };
+        let data = serde_json::to_string(&data).unwrap_or_default();
+        let signature = issuer.sign_hex(data.as_bytes());
+        Pass { data, signature }
+    }
+
+    /// What it says, unchecked.
+    pub fn read(&self) -> Option<PassData> {
+        if self.data.len() > PASS_MOST {
+            return None;
+        }
+        serde_json::from_str::<PassData>(&self.data)
+            .ok()
+            .filter(|d| d.v == 1)
+    }
+
+    /// What it says, if it lets the game holding `key` in where passes signed
+    /// by `trusted` keys (hex) are taken.
+    pub fn check(&self, key: &str, trusted: &[String], now: u64) -> Result<PassData, Unfit> {
+        let data = self.read().ok_or(Unfit::Unreadable)?;
+        if !trusted.iter().any(|t| t.eq_ignore_ascii_case(&data.issuer)) {
+            return Err(Unfit::NotTrusted);
+        }
+        if !data.key.eq_ignore_ascii_case(key) {
+            return Err(Unfit::OtherKey);
+        }
+        if now >= data.expires || data.issued > now + 300 {
+            return Err(Unfit::Expired);
+        }
+        if !identity::verify(&data.issuer, self.data.as_bytes(), &self.signature) {
+            return Err(Unfit::BadSignature);
+        }
+        Ok(data)
+    }
+
+    /// Whether it is still good at `now` (and a while after: one about to
+    /// expire is not worth sending).
+    pub fn fresh(&self, now: u64) -> bool {
+        self.read().is_some_and(|d| now + 60 < d.expires)
+    }
+}
+
+/// The keys whose passes a server takes: the list's, and `also`.
+pub fn trusted(also: &[String]) -> Vec<String> {
+    let mut keys = vec![ISSUER.to_owned()];
+    for key in also {
+        if !keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            keys.push(key.to_ascii_lowercase());
+        }
+    }
+    keys
+}
+
+/// Seconds since 1970.
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The pass the game sends when it next connects.
+static OFFER: Mutex<Option<Pass>> = Mutex::new(None);
+
+/// Tests that set [`offer`] hold this: it is one for the whole process.
+#[cfg(test)]
+pub(crate) static TEST_OFFER: Mutex<()> = Mutex::new(());
+
+/// Sets the pass the game sends in each `Hello` from now on.
+pub fn offer(pass: Option<Pass>) {
+    *OFFER.lock().unwrap_or_else(|e| e.into_inner()) = pass;
+}
+
+/// The pass for this `Hello`.
+pub(crate) fn for_hello() -> Option<Pass> {
+    OFFER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The address Fluxer sends the browser back to, on `port`.
+pub fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}{CALLBACK_PATH}")
+}
+
+/// Random bytes, base64url: a PKCE verifier (43 letters) or a state.
+pub fn random_text(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut b);
+    base64url(&b)
+}
+
+/// The PKCE challenge (S256) for `verifier`.
+pub fn challenge(verifier: &str) -> String {
+    base64url(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(LETTERS[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+/// `text` for a URL's query.
+pub fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A query's `name`, decoded.
+pub fn query_value(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        (k == name).then(|| decode(v))
+    })
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                match u8::from_str_radix(
+                    std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""),
+                    16,
+                ) {
+                    Ok(b) => {
+                        out.push(b);
+                        i += 3;
+                        continue;
+                    }
+                    Err(_) => out.push(b'%'),
+                }
+            }
+            b'+' => out.push(b' '),
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Where the browser goes to sign in.
+pub fn authorize_url(client_id: &str, redirect_uri: &str, challenge: &str, state: &str) -> String {
+    format!(
+        "{API}/v1/oauth2/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
+        encode(client_id),
+        encode(redirect_uri),
+        encode(SCOPE),
+        encode(state),
+        encode(challenge),
+    )
+}
+
+/// What a game signs to show the list the pass is for its key.
+pub fn signed_request(key: &str, code: &str) -> String {
+    format!("sixm fluxer sign-in 1\n{key}\n{code}")
+}
+
+/// Has the list at `list` (the site's address) finish signing in with
+/// `grant`, for the game holding `identity`. Blocks for the request (Fluxer
+/// is asked in turn: at most 30 s).
+pub fn sign_in(list: &str, grant: &Grant, identity: &Identity) -> Result<Pass, String> {
+    #[derive(Serialize)]
+    struct Ask<'a> {
+        code: &'a str,
+        verifier: &'a str,
+        redirect_uri: &'a str,
+        key: &'a str,
+        signature: &'a str,
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        pass: Option<Pass>,
+        #[serde(default)]
+        error: Option<String>,
+    }
+    let key = identity.public_hex();
+    let signature = identity.sign_hex(signed_request(&key, &grant.code).as_bytes());
+    let body = serde_json::to_string(&Ask {
+        code: &grant.code,
+        verifier: &grant.verifier,
+        redirect_uri: &grant.redirect_uri,
+        key: &key,
+        signature: &signature,
+    })
+    .map_err(|e| e.to_string())?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut r = agent
+        .post(&format!("{}/api/fluxer", list.trim_end_matches('/')))
+        .header("Content-Type", "application/json")
+        .send(body.as_bytes())
+        .map_err(|e| format!("The server list could not be reached: {e}"))?;
+    let status = r.status();
+    let text = r.body_mut().read_to_string().unwrap_or_default();
+    let answer: Option<Answer> = serde_json::from_str(&text).ok();
+    if let Some(why) = answer.as_ref().and_then(|a| a.error.clone()) {
+        return Err(why);
+    }
+    let pass = answer
+        .and_then(|a| a.pass)
+        .ok_or_else(|| format!("The server list's answer could not be read ({status})."))?;
+    match pass.read() {
+        Some(data) if data.key.eq_ignore_ascii_case(&key) => Ok(pass),
+        _ => Err("The server list's answer was not a pass for this game.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account() -> Account {
+        Account {
+            id: "1234567890123456789".into(),
+            username: "sam_99".into(),
+            global_name: Some("Sam".into()),
+            avatar: None,
+        }
+    }
+
+    #[test]
+    fn a_pass_lets_in_only_its_key_from_a_trusted_signer_until_it_expires() {
+        let server = Identity::generate().unwrap();
+        let player = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        let trusted = vec![server.public_hex()];
+        let now = 1_800_000_000;
+        let pass = Pass::issue(&server, account(), &player.public_hex(), now);
+        assert_eq!(
+            pass.check(&player.public_hex(), &trusted, now + 10)
+                .map(|d| d.account),
+            Ok(account())
+        );
+        assert!(
+            pass.check(&player.public_hex().to_ascii_uppercase(), &trusted, now)
+                .is_ok()
+        );
+        assert_eq!(
+            pass.check(&other.public_hex(), &trusted, now),
+            Err(Unfit::OtherKey)
+        );
+        assert_eq!(
+            pass.check(&player.public_hex(), &[other.public_hex()], now),
+            Err(Unfit::NotTrusted)
+        );
+        assert_eq!(
+            pass.check(&player.public_hex(), &trusted, now + PASS_LASTS.as_secs()),
+            Err(Unfit::Expired)
+        );
+        let mut forged = pass.clone();
+        forged.data = forged.data.replace("1234567890123456789", "1");
+        assert_eq!(
+            forged.check(&player.public_hex(), &trusted, now),
+            Err(Unfit::BadSignature)
+        );
+        let mut garbled = pass.clone();
+        garbled.data.push('}');
+        assert_eq!(
+            garbled.check(&player.public_hex(), &trusted, now),
+            Err(Unfit::Unreadable)
+        );
+        // As it goes over the wire and comes back.
+        let back: Pass = serde_json::from_str(&serde_json::to_string(&pass).unwrap()).unwrap();
+        assert!(back.check(&player.public_hex(), &trusted, now).is_ok());
+        assert!(pass.fresh(now) && !pass.fresh(now + PASS_LASTS.as_secs() - 30));
+    }
+
+    #[test]
+    fn a_pass_the_list_made_is_taken() {
+        // Made by apps/sixm-list/lib/fluxer.js (issuePass), with a throwaway key.
+        let issuer = "76a875359577e2cc325714fbb7f2088be66d4031073d3db9e56565acfa091014";
+        let pass = Pass {
+            data: r#"{"v":1,"account":{"id":"1234567890123456789","username":"sam_99","global_name":"Sâm \"S\"","avatar":null},"key":"abababababababababababababababababababababababababababababababab","issuer":"76a875359577e2cc325714fbb7f2088be66d4031073d3db9e56565acfa091014","issued":1800000000,"expires":1802592000}"#.into(),
+            signature: "a93b8972020ddde8add49ed8fc3a3a3157b4327286e653911362f6a3a3f35aa0865462e86cc10a4e9935496348de96e74b5360fe80bf6bc0749aad1033acee06".into(),
+        };
+        let data = pass
+            .check(&"ab".repeat(32), &trusted(&[issuer.into()]), 1_800_000_100)
+            .unwrap();
+        assert_eq!(data.account.shown(), "Sâm \"S\"");
+        assert_eq!(data.account.avatar, None);
+        assert_eq!(
+            pass.check(&"ab".repeat(32), &trusted(&[]), 1_800_000_100),
+            Err(Unfit::NotTrusted)
+        );
+        assert_eq!(
+            trusted(&[ISSUER.to_ascii_uppercase()]),
+            vec![ISSUER.to_owned()]
+        );
+    }
+
+    #[test]
+    fn pkce_matches_the_rfc_example() {
+        // RFC 7636, appendix B.
+        assert_eq!(
+            challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+        assert_eq!(random_text(32).len(), 43);
+        assert_eq!(base64url(b"f"), "Zg");
+        assert_eq!(base64url(b"fo"), "Zm8");
+        assert_eq!(base64url(b"foo"), "Zm9v");
+    }
+
+    #[test]
+    fn urls_and_queries() {
+        let url = authorize_url("42", &redirect_uri(53682), "abc", "s t");
+        assert!(url.starts_with(
+            "https://fluxer.com/api/v1/oauth2/authorize?response_type=code&client_id=42&"
+        ));
+        assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Ffluxer"));
+        assert!(url.contains("state=s%20t"));
+        assert!(url.contains("code_challenge_method=S256"));
+        assert_eq!(
+            query_value("code=a%2Fb&state=x+y", "code").as_deref(),
+            Some("a/b")
+        );
+        assert_eq!(
+            query_value("code=a%2Fb&state=x+y", "state").as_deref(),
+            Some("x y")
+        );
+        assert_eq!(query_value("error=access_denied", "code"), None);
+        assert_eq!(query_value("code=50%", "code").as_deref(), Some("50%"));
+    }
+
+    #[test]
+    fn the_pass_goes_with_every_hello() {
+        let _offer = TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let pass = Pass::issue(&Identity::generate().unwrap(), account(), "ab", now());
+        offer(Some(pass.clone()));
+        assert_eq!(for_hello(), Some(pass.clone()));
+        assert_eq!(for_hello(), Some(pass));
+        offer(None);
+        assert_eq!(for_hello(), None);
+        let me = Identity::generate().unwrap();
+        assert!(identity::verify(
+            &me.public_hex(),
+            signed_request(&me.public_hex(), "c").as_bytes(),
+            &me.sign_hex(format!("sixm fluxer sign-in 1\n{}\nc", me.public_hex()).as_bytes())
+        ));
+    }
+}

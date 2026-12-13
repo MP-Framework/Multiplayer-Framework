@@ -16,6 +16,7 @@
 mod ambient_registry;
 pub mod client;
 mod feed;
+pub mod fluxer;
 pub mod identity;
 mod keyfile;
 mod line;
@@ -185,6 +186,51 @@ mod tests {
         assert!(wait_for(&a, |v| v.players.is_empty()).players.is_empty(), "a saw b leave");
         drop(a);
         drop(server);
+    }
+
+    #[test]
+    fn a_server_that_needs_fluxer_takes_only_passes_it_trusts() {
+        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let issuer = Identity::generate().unwrap();
+        let stranger = Identity::generate().unwrap();
+        let options = server::ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            fluxer: Some(server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
+            ..Default::default()
+        };
+        let server = rt.block_on(server::start(options, |_| {})).unwrap();
+        let addr = server.addr.to_string();
+        let account = fluxer::Account { id: "42".into(), username: "sam".into(), global_name: None, avatar: None };
+        let refused = |c: &Client| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(reason) = c.events().into_iter().find_map(|e| if let Event::Refused(r) = e { Some(r) } else { None }) {
+                    assert!(reason.starts_with("Fluxer sign-in required:"), "{reason}");
+                    break;
+                }
+                assert!(Instant::now() < until, "expected a refusal");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // No pass: refused.
+        fluxer::offer(None);
+        refused(&Client::connect(&addr, "Sam", Identity::generate().unwrap()).unwrap());
+        // A pass from a signer it does not trust: refused.
+        let player = Identity::generate().unwrap();
+        let pass = fluxer::Pass::issue(&stranger, account.clone(), &player.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        // A trusted pass, for another player's key: refused.
+        let pass = fluxer::Pass::issue(&issuer, account.clone(), &stranger.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        refused(&Client::connect(&addr, "Sam", Identity::from_pkcs8(player.pkcs8()).unwrap()).unwrap());
+        // A trusted pass for this key: in.
+        let pass = fluxer::Pass::issue(&issuer, account, &player.public_hex(), fluxer::now());
+        fluxer::offer(Some(pass));
+        let ok = Client::connect(&addr, "Sam", player).unwrap();
+        assert!(wait_for(&ok, |v| v.id.is_some()).id.is_some(), "the pass let the player in");
+        fluxer::offer(None);
     }
 
     #[test]
