@@ -224,6 +224,38 @@ pub struct ServerBinary {
     /// Its SHA-256, as the signed manifest gives it: kept beside it to check
     /// it again before it runs.
     pub sha256: String,
+    pub proof: ServerProof,
+}
+
+/// Keep the original signed bytes: a checksum in the same writable folder
+/// as the program would not authenticate anything on the next start.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerProof {
+    pub manifest: Vec<u8>,
+    pub signature: String,
+}
+
+impl ServerProof {
+    fn expected(&self, key: &str, have: u32, asset: &str) -> Result<(u32, String), String> {
+        let signed = newer(&self.manifest, &self.signature, key, have)?.ok_or("not a newer signed build")?;
+        let hashes: ServerHashes = serde_json::from_slice(&self.manifest).map_err(|e| e.to_string())?;
+        let hash = hashes.servers.get(asset)
+            .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("build {} has no {asset} signed hash", signed.build))?;
+        Ok((signed.build, hash.to_ascii_lowercase()))
+    }
+
+    pub fn verify_file(&self, key: &str, have: u32, asset: &str, path: &std::path::Path) -> Result<u32, String> {
+        use std::io::Read;
+        let (build, want) = self.expected(key, have, asset)?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).and_then(|f| f.take(MOST_SERVER + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MOST_SERVER || sha256_hex(&bytes) != want {
+            return Err(format!("{asset} does not match its signed hash"));
+        }
+        Ok(build)
+    }
 }
 
 /// The release file `asset` (a server program), if the latest release is a
@@ -270,7 +302,7 @@ pub fn server_binary(from: &str, key: &str, have: u32, asset: &str) -> Result<Op
     if sha256_hex(&bytes) != want {
         return Err(format!("the downloaded {asset} is not the one the release lists"));
     }
-    Ok(Some(ServerBinary { build: signed.build, bytes, sha256: want }))
+    Ok(Some(ServerBinary { build: signed.build, bytes, sha256: want, proof: ServerProof { manifest, signature: sig } }))
 }
 
 pub fn fetch(from: &str, key: &str, have: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
