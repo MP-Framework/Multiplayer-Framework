@@ -223,6 +223,11 @@ fn cancelled_startup_cannot_be_claimed_when_the_world_appears() {
     assert_eq!(take_startup(&queue, true), None);
 }
 
+/// Whether the last server is joined when the game starts.
+pub fn autojoin_on(m: &Mod) -> bool {
+    !m.data_dir().join(NO_AUTOJOIN_FILE).exists()
+}
+
 /// `mod sixm autojoin [on|off]`.
 pub fn set_autojoin(m: &Mod, on: Option<bool>) -> String {
     let off = m.data_dir().join(NO_AUTOJOIN_FILE);

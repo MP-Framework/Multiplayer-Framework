@@ -257,6 +257,7 @@ fn main(m: Mod) {
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     story::start(&m);
+    nameplates::load(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
         Err(e) => m.log(&format!("input: the runner's input cannot be held back: {e}")),

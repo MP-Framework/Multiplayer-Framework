@@ -911,8 +911,10 @@ fn choose(m: &Mod, server: &Listed) {
 
 /// The key settings as egui draws them.
 fn settings_tick(m: &Mod) {
-    use crate::ui::settings::{Action, View, Voice};
+    use crate::ui::settings::{Action, General, View, Voice};
     let rows = keys::settings(m);
+    let name = net::name(m);
+    let update_note = crate::update::said();
     let pads = keys::pad_choices();
     let note = with(|s| s.settings_note.clone());
     let tab_buttons = match (
@@ -936,6 +938,16 @@ fn settings_tick(m: &Mod) {
             defaults: crate::voice::Preferences::default(),
             running: crate::resources::voice_running(),
         },
+        general: General {
+            name: if unset_name(&name) { "" } else { &name },
+            autojoin: net::autojoin_on(m),
+            updates: crate::update::enabled(m),
+            build: crate::update::BUILD,
+            update_note: &update_note,
+            nameplates: crate::nameplates::shown(),
+            story: story::active(m),
+            switching: crate::modeswitch::busy(),
+        },
     };
     for action in crate::ui::settings(m, &view) {
         let said = match action {
@@ -944,6 +956,51 @@ fn settings_tick(m: &Mod) {
             Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
                 if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
             }),
+            Action::Autojoin(on) => {
+                net::set_autojoin(m, Some(on));
+                Ok(if on {
+                    "The last server is joined when the game starts."
+                } else {
+                    "No server is joined when the game starts."
+                }
+                .to_owned())
+            }
+            Action::Updates(on) => crate::update::set_enabled(m, on),
+            Action::CheckUpdates => Ok(crate::update::check_now(m)),
+            Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+            Action::Mode { story: wants } => {
+                if !story::must_switch(m, wants) {
+                    Ok(if wants {
+                        "Already in story mode."
+                    } else {
+                        "Already in free roam."
+                    }
+                    .to_owned())
+                } else {
+                    match crate::modeswitch::begin(m, wants, None) {
+                        // The game loads the last save: the menu goes.
+                        Ok(_) => {
+                            crate::ui::stop_choosing();
+                            with(|s| {
+                                s.rebinds = false;
+                                s.settings_note = None;
+                            });
+                            set_open(m, false);
+                            return;
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+            }
+            Action::Rename => {
+                crate::ui::stop_choosing();
+                with(|s| {
+                    s.rebinds = false;
+                    s.settings_note = None;
+                });
+                set_setup(m, None, None);
+                return;
+            }
             Action::Back => {
                 crate::ui::stop_choosing();
                 with(|s| {

@@ -63,8 +63,52 @@ fn file() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var_os("LARP_MODS")?).join("sixm.dll");
     p.is_file().then_some(p)
 }
+const OFF_FILE: &str = "no-update.txt";
+
 fn off(m: &Mod) -> bool {
-    m.data_dir().join("no-update.txt").exists()
+    m.data_dir().join(OFF_FILE).exists()
+}
+
+/// Whether SixM updates itself.
+pub fn enabled(m: &Mod) -> bool {
+    !off(m)
+}
+
+/// Turns updating itself on or off (the settings).
+pub fn set_enabled(m: &Mod, on: bool) -> Result<String, String> {
+    keep_off(&m.data_dir(), !on).map_err(|e| format!("couldn't save that: {e}"))?;
+    Ok(if on {
+        "SixM updates itself again.".into()
+    } else {
+        "SixM won't update itself until this is turned back on.".into()
+    })
+}
+
+/// Writes or removes `no-update.txt` in `dir`.
+fn keep_off(dir: &std::path::Path, off: bool) -> std::io::Result<()> {
+    let file = dir.join(OFF_FILE);
+    if off {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(
+            file,
+            "Updates turned off in SixM's settings. Delete this file, or turn them on there, to update again.\n",
+        )
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A check for an update, asked for now (the settings' button).
+pub fn check_now(m: &Mod) -> String {
+    manual(m, false)
+}
+
+/// What the updater said last.
+pub fn said() -> String {
+    state().said.clone()
 }
 fn interval() -> Option<u64> {
     std::env::var("LARP_SIXM_UPDATE_EVERY").ok()?.parse().ok()
@@ -334,6 +378,23 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
         Some("now") => manual(m, true),
         Some("check") => manual(m, false),
         _ => format!("sixm build {BUILD}: {}", state().said),
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::{OFF_FILE, keep_off};
+
+    #[test]
+    fn updates_turned_off_and_on_from_the_settings() {
+        let dir = std::env::temp_dir().join(format!("sixm-no-update-{}", std::process::id()));
+        keep_off(&dir, true).unwrap();
+        assert!(dir.join(OFF_FILE).exists());
+        keep_off(&dir, false).unwrap();
+        assert!(!dir.join(OFF_FILE).exists());
+        // On twice over is no error.
+        keep_off(&dir, false).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
