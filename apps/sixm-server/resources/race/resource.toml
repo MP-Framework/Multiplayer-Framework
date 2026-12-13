@@ -1,4 +1,0 @@
-description = "Checkpoint races for free roam"
-autostart = false
-server_scripts = ["server.luau"]
-client_scripts = ["client.luau"]
