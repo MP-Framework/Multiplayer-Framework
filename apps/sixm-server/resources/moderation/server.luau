@@ -96,6 +96,10 @@ local function number(src, args, action)
 	run(src, action, n, "")
 end
 
+register_command("whitelist", function(src, args)
+	run(src, "whitelist", 0, table.concat(args, " "))
+end, {restricted=true, help="Manage invitations: /whitelist [on|off|add|remove|refused]"})
+
 register_command("bans", function(src, args) number(src, args, "bans") end,
 	{restricted=true, help="Show bans: /bans [after number]"})
 register_command("unban", function(src, args) number(src, args, "unban") end,
