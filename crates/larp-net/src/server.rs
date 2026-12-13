@@ -282,6 +282,8 @@ struct Peer {
     mod_bits: u32,
     mod_view: u64,
     on_foot: bool,
+    /// By their last state here; not before the first one.
+    alive: bool,
     map_seq: u64,
 }
 
@@ -532,6 +534,7 @@ impl Hub {
         }
         if let Some(p) = self.peers.get_mut(&id) {
             p.mod_view=next_view;
+            p.alive=false;
             p.zone = zone;
             p.raw_pose=None;
             p.driver_hold=None;
@@ -907,6 +910,20 @@ fn role_and_reconnect() {
     }
 }
 
+/// Somebody dead is in no area: they leave it, and come in anew after.
+fn map_alive(s: &PlayerState) -> bool {
+    s.health > 0 && s.flags & crate::proto::flags::DEAD == 0
+}
+
+#[test]
+fn the_dead_are_in_no_area() {
+    use crate::proto::flags::DEAD;
+    let up = PlayerState { health: 100, ..PlayerState::default() };
+    assert!(map_alive(&up));
+    assert!(!map_alive(&PlayerState { health: 0, ..up }));
+    assert!(!map_alive(&PlayerState { flags: up.flags | DEAD, ..up }));
+}
+
 #[derive(Clone,Copy,Debug)]
 pub struct MapViewer {
     pub id:u32, pub session:u64, pub view:u64, pub zone:u32, pub bits:u32,
@@ -914,7 +931,7 @@ pub struct MapViewer {
 }
 impl MapViewer {
     fn of(p:&Peer)->Self{
-        let fresh=p.raw_pose.is_some_and(|(_,at)|at.elapsed()<=std::time::Duration::from_secs(2));
+        let fresh=p.alive && p.raw_pose.is_some_and(|(_,at)|at.elapsed()<=std::time::Duration::from_secs(2));
         Self{id:p.info.id,session:p.session,view:p.mod_view,zone:p.zone,bits:p.mod_bits,
              pos:p.pos.filter(|pos|fresh && pos.iter().all(|v|v.abs()<=100000.)),
              driving:fresh && p.driver_at.is_some(),walking:fresh && p.on_foot}
@@ -1836,6 +1853,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
             mod_view: 1,
             on_foot: false,
+            alive: false,
             map_seq: 0,
         });
         // Serialize the tail and initial looks with all later zone updates.
@@ -2245,6 +2263,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             let peer=h.peers.get_mut(&id).expect("same locked peer");
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.on_foot=state.vehicle==0 && state.flags & crate::proto::flags::IN_VEHICLE==0 && admitted.is_none();
+                            peer.alive=map_alive(&state);
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
                             peer.seat_parent=admitted;

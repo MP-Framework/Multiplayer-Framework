@@ -225,6 +225,21 @@ mod tests {
         ));
     }
     #[test]
+    fn dying_leaves_and_coming_back_enters() {
+        for mode in ["walk", "drive", "any"] {
+            let w = World::default();
+            let l = w.load("x").unwrap();
+            l.0.create(Scope::Zone(4), [0.; 3], 5., mode).unwrap();
+            let up = MapViewer { driving: mode == "drive", walking: mode != "drive", ..viewer() };
+            let dead = MapViewer { pos: None, driving: false, walking: false, ..up };
+            for (p, inside) in [(up, 1), (dead, 0), (up, 1)] {
+                let (m, _) = gather(&w, &[p]);
+                assert_eq!(m.len(), inside, "{mode}");
+                w.swap(m);
+            }
+        }
+    }
+    #[test]
     fn overflow_not_partial() {
         let w = World::default();
         let l = w.load("x").unwrap();

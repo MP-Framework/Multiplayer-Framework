@@ -490,7 +490,8 @@ do not grant a reward from this alone. No story-mode interface.
   Mode is "walk" (on foot), "drive" (accepted driver seat) or "any".
 - world.inside(handle,id) reads sampled membership. Checks run up to five times a
   second. Enter at radius, exit beyond radius + 0.5 m or when the pose is over
-  two seconds old, no longer visible or in the wrong mode. Fast crossings between
+  two seconds old, no longer visible or in the wrong mode. Dying exits, and coming
+  back inside enters again. Fast crossings between
   samples may be missed. world.inspect(handle) gives kind, scope, pos, radius,
   mode, rev and status. world.move(handle,pos) starts a new membership revision.
   world.remove(handle) revokes it. Both return true on success.
