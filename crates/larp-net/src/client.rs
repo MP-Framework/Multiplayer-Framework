@@ -121,6 +121,7 @@ pub struct View {
     pub street_denied: Option<u32>,
     /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
     pub vehicle_looks: bool,
+    pub mod_bits:u32,
     pub id: Option<u32>,
     /// Everyone else, by id.
     pub players: BTreeMap<u32, PlayerInfo>,
@@ -788,7 +789,7 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true) }).await?;
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), mod_v1: crate::world::offer() }).await?;
     let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce }) => nonce,
         Some(ServerMsg::Refused { reason }) => {
@@ -800,10 +801,11 @@ async fn run(
     let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
     write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
     let (id, players) = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
+        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1 }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
             v.street_session = street_session.filter(|_| street);
+            v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
@@ -900,6 +902,7 @@ async fn run(
                 }
             },
             msg = incoming.recv() => match msg.unwrap_or(Ok(None))? {
+                Some(ServerMsg::ModPage { .. }) => {} // disabled until projection installed
                 Some(ServerMsg::Joined { player }) => {
                     {
                         // A player who came back over a connection not yet

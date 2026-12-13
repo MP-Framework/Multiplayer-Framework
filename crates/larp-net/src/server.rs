@@ -230,6 +230,8 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 struct Peer {
+    mod_bits:u32,
+    mod_view:u64,
     admitted_at: Instant,
     session: u64,
     // A replacement inherits public membership until its own welcome is sent.
@@ -507,6 +509,7 @@ impl Hub {
         if old == zone {
             return true;
         }
+        let Some(next_view)=me.mod_view.checked_add(1) else {return false};
         self.zones.insert(info.key.clone(), zone);
         // What was seen there goes from their game, and they from the others'.
         let seen: Vec<u32> = self.objects.values().filter(|o| self.zone_of(o.owner) == old).map(|o| o.id).collect();
@@ -526,6 +529,7 @@ impl Hub {
             self.tell_zone(old, id, &ServerMsg::Removed { object });
         }
         if let Some(p) = self.peers.get_mut(&id) {
+            p.mod_view=next_view;
             p.zone = zone;
             p.raw_pose=None;
             p.driver_hold=None;
@@ -1659,7 +1663,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1 }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1728,7 +1732,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let has_chat = resources.iter().any(|r| r.name == "chat");
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
-            objects: Vec::new(), resources, street_session, vehicle_looks: Some(true),
+            objects: Vec::new(), resources, street_session, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
         let name = match &mut h.character_names {
@@ -1763,7 +1767,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { mod_bits:crate::world::accepted(mod_v1).unwrap_or(0), mod_view:1, admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -2311,7 +2315,7 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     use crate::proto::{MAX_MESSAGE, VehicleLooks, checked_body};
     let envelope = |objects| ServerMsg::Welcome {
         id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64) }],
-        world: World::default(), objects, street_session: Some(123), vehicle_looks: Some(true),
+        world: World::default(), objects, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
     let all: Vec<_> = (0..4992u32).map(|i| NetObject {
