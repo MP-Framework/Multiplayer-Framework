@@ -273,6 +273,20 @@ if type(RegisterNUICallback) == "function" then
     end)
 end
 
+-- Whether the spawn menu's shortcut was pressed in a way it reaches the
+-- menu while the box takes the typing: a key that types nothing (F3), or
+-- a controller shortcut held with LB or RB. The key and the controller
+-- press are told apart: Spawn on the A button that Accept also has stays
+-- the box's, and confirms the message.
+local function spawn_steps_aside(): boolean
+	local reaches = input.action_types_nothing
+	if type(reaches) ~= "function" then return false end
+	if type(input.action_pad_pressed) == "function" and input.action_pad_pressed("spawn") then
+		return reaches("spawn", true)
+	end
+	return action("spawn","f3","lb+left") and reaches("spawn", false)
+end
+
 local function keys()
     if web then
         if type(IsNuiFocused) == "function" and not IsNuiFocused() then close_box() end
@@ -286,12 +300,11 @@ local function keys()
 		end
 		return
 	end
-	-- The spawn menu's key works from here when it types nothing (F3): the
-	-- menu sees it and opens itself, and the box steps aside, keeping what
-	-- was typed for next time. Bound to a key that types (J), it is the
-	-- box's to type with, as the menu does not see it then.
-	if action("spawn","f3","lb+left") and type(input.action_types_nothing) == "function"
-		and input.action_types_nothing("spawn") then
+	-- The spawn menu's shortcut works from here when it reaches the menu
+	-- (F3): the menu opens itself, and the box steps aside, keeping what
+	-- was typed for next time. Bound to a key that types (J), or a plain
+	-- controller button, it is the box's, as the menu does not see it then.
+	if spawn_steps_aside() then
 		suspend_box()
 		return
 	end

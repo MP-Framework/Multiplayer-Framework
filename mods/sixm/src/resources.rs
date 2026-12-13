@@ -1511,8 +1511,8 @@ impl Runtime {
         // What a box that takes the typing lets through: the same test as
         // `action_pressed` makes for every other resource meanwhile.
         let eligible = m.clone();
-        vm.function("input", "action_types_nothing", move |_, id: String| {
-            Ok(crate::keys::types_nothing(&eligible, &id, false))
+        vm.function("input", "action_types_nothing", move |_, (id, pad): (String, Option<bool>)| {
+            Ok(crate::keys::types_nothing(&eligible, &id, pad.unwrap_or(false)))
         })?;
         let names = m.clone();
         vm.function("input", "action_key", move |_, id: String| {
