@@ -58,6 +58,7 @@ mod platform {
 
     struct Pane {
         generation: u64,
+        input_generation: u64,
         mounted_at: Instant,
         ready: bool,
         keep_input: bool,
@@ -125,6 +126,18 @@ mod platform {
             self.panes.clear();
             self.callbacks.clear();
             self.engine = None;
+        }
+
+        fn force_release_focus(&mut self) {
+            // Revoke both input claims without invalidating the browser session,
+            // its outstanding replies or any other pane's input.
+            if let Some((owner, _, _)) = &self.focus
+                && let Some(pane) = self.panes.get_mut(owner)
+            {
+                self.next_generation = self.next_generation.wrapping_add(1);
+                pane.input_generation = self.next_generation;
+            }
+            self.release_focus();
         }
 
         fn release_focus(&mut self) {
@@ -212,6 +225,7 @@ mod platform {
                 resource.into(),
                 Pane {
                     generation,
+                    input_generation: generation,
                     mounted_at: Instant::now(),
                     ready: false,
                     keep_input: false,
@@ -326,6 +340,15 @@ mod platform {
     pub fn has_page(resource: &str) -> bool {
         with_state(|s| s.panes.contains_key(resource))
     }
+    pub fn input_generation(resource: &str) -> Option<u64> {
+        with_state(|s| s.panes.get(resource).map(|p| p.input_generation))
+    }
+    pub fn focused_input_generation(resource: &str) -> Option<u64> {
+        with_state(|s| {
+            s.focus.as_ref().filter(|f| f.0 == resource)?;
+            s.panes.get(resource).map(|p| p.input_generation)
+        })
+    }
     pub fn page_ready(resource: &str) -> bool {
         with_state(|s| s.panes.get(resource).is_some_and(|p| p.ready))
     }
@@ -382,7 +405,7 @@ mod platform {
         });
     }
 
-    pub fn pop_callback() -> Option<(String, String, u64, Value)> {
+    pub fn pop_callback() -> Option<(String, String, u64, u64, Value)> {
         with_state(|s| {
             s.callbacks
                 .retain(|_, req| req.received.elapsed() < CALLBACK_TTL);
@@ -395,7 +418,7 @@ mod platform {
                         s.fail(message);
                         return None;
                     }
-                    Some(Event::ReleaseFocus) => s.release_focus(),
+                    Some(Event::ReleaseFocus) => s.force_release_focus(),
                     Some(Event::Ready {
                         resource,
                         generation,
@@ -446,7 +469,8 @@ mod platform {
                                 received: Instant::now(),
                             },
                         );
-                        return Some((resource, route, token, data));
+                        let input_generation = s.panes[&resource].input_generation;
+                        return Some((resource, route, token, input_generation, data));
                     }
                     Some(Event::Error {
                         resource,
@@ -540,7 +564,33 @@ mod platform {
     }
 
     pub fn release_focus() {
-        with_state(State::release_focus);
+        with_state(State::force_release_focus);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn forced_release_keeps_the_page_but_retires_its_input_generation() {
+        let mut s = State::default();
+        for (name, generation) in [("editor", 1), ("other", 2)] {
+            s.panes.insert(name.into(), Pane {
+                generation,
+                input_generation: generation,
+                mounted_at: Instant::now(),
+                ready: true,
+                keep_input: false,
+                wants_visible: true,
+                queued: VecDeque::new(),
+            });
+        }
+        s.next_generation = 2;
+        s.focus = Some(("editor".into(), true, false));
+        s.force_release_focus();
+        assert!(s.focus.is_none());
+        assert!(s.live("editor", 1));
+        assert_eq!(s.panes["editor"].input_generation, 3);
+        assert_eq!(s.panes["other"].input_generation, 2);
+        s.force_release_focus(); // No current owner.
+        assert_eq!(s.panes["editor"].input_generation, 3);
     }
 
     pub fn shutdown() {
@@ -568,6 +618,12 @@ mod platform {
     pub fn has_page(_: &str) -> bool {
         false
     }
+    pub fn input_generation(_: &str) -> Option<u64> {
+        None
+    }
+    pub fn focused_input_generation(_: &str) -> Option<u64> {
+        None
+    }
     pub fn page_ready(_: &str) -> bool {
         false
     }
@@ -578,7 +634,7 @@ mod platform {
         false
     }
     pub fn controller_tick(_: &larp_mod_api::Mod) {}
-    pub fn pop_callback() -> Option<(String, String, u64, Value)> {
+    pub fn pop_callback() -> Option<(String, String, u64, u64, Value)> {
         None
     }
     pub fn reply(_: &str, _: u64, _: Result<Value, String>) {}

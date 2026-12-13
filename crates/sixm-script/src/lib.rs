@@ -386,11 +386,17 @@ impl Vm {
 
     /// Fires local event `event` with `args`. Returns the handlers' errors.
     pub fn fire(&self, event: &str, args: &[Json]) -> Vec<String> {
+        self.fire_with_rollback(event, args, || || ())
+    }
+
+    /// As `fire`, with a host checkpoint before each handler. Run the
+    /// returned rollback only if that handler fails, before its next sibling.
+    pub fn fire_with_rollback<F: FnOnce()>(&self, event: &str, args: &[Json], checkpoint: impl FnMut() -> F) -> Vec<String> {
         let args = match self.args(None, args) {
             Ok(a) => a,
             Err(e) => return vec![e],
         };
-        self.guarded(|| Ok(call_all(&self.handlers, event, &args))).unwrap_or_else(|e| vec![e])
+        self.guarded(|| Ok(call_each(&self.handlers, event, &args, checkpoint))).unwrap_or_else(|e| vec![e])
     }
 
     /// Fires local event `event` with `args` as a question: `false` if a
@@ -505,10 +511,16 @@ fn add_handler(lua: &Lua, handlers: &Table, event: &str, f: Function) -> mlua::R
 /// Calls each handler of `event` with `args`; one failing does not stop
 /// the others. Returns their errors.
 fn call_all(handlers: &Table, event: &str, args: &MultiValue) -> Vec<String> {
+    call_each(handlers, event, args, || || ())
+}
+
+fn call_each<F: FnOnce()>(handlers: &Table, event: &str, args: &MultiValue, mut checkpoint: impl FnMut() -> F) -> Vec<String> {
     let Ok(Value::Table(list)) = handlers.raw_get::<Value>(event) else { return Vec::new() };
     let mut errors = Vec::new();
     for f in list.sequence_values::<Function>().flatten() {
+        let rollback = checkpoint();
         if let Err(e) = f.call::<()>(args.clone()) {
+            rollback();
             errors.push(format!("{event}: {}", err(e)));
         }
     }

@@ -19,7 +19,7 @@
 //!   "rule"|"head", spans = {{col, text, color}}}`, a colour `{r, g, b}`
 //!   or "text", "heading", "dim", "value", "good", "warn", "accent";
 //! - `input.capture(on)` (the game gets no keys), `input.text(on)` (keys
-//!   type), `input.typed()` (what was typed since: text, "\r" Enter, "\b"
+//!   type and request capture), `input.typed()` (what was typed: text, "\r" Enter, "\b"
 //!   Backspace, "\27" Escape), `input.pressed(key)`, `input.down(key)`
 //!   (keys: a letter or digit, "enter", "escape", "tab", "space",
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
@@ -61,14 +61,24 @@ pub fn holding_input() -> bool {
     HOLDING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[derive(Default)]
+struct Claim {
+    /// Native editor (None), or the input generation of the page that asked.
+    page: Option<u64>,
+    /// Distinguishes a fresh request from a handler repeating an old one.
+    epoch: u64,
+}
+
 /// What a resource's functions share with the runtime (not the VMs).
 #[derive(Default)]
 struct Shared {
     /// This tick's typed text, for the resource that wants text.
     typed: String,
-    /// Resources holding the keys, and wanting text.
-    capture: BTreeSet<String>,
-    text: BTreeSet<String>,
+    capture: BTreeMap<String, Claim>,
+    text: BTreeMap<String, Claim>,
+    start_epoch: u64,
+    /// A page may ask for input from a callback without taking NUI focus.
+    callback: Option<(String, u64)>,
     /// Which resource each surface shows.
     surfaces: BTreeMap<u32, String>,
     /// Surfaces the runner shows as text (egui was not drawing yet).
@@ -82,6 +92,83 @@ struct Shared {
     view: Option<View>,
     me: Option<(u32, String)>,
     player_blips: bool,
+}
+
+impl Shared {
+    /// Asking the host for characters does not consume the keys that made
+    /// them. A text box holds input even without a separate capture request.
+    fn holds_input(&self) -> bool {
+        !self.capture.is_empty() || !self.text.is_empty()
+    }
+
+    fn release_input(&mut self, owner: &str) {
+        self.capture.remove(owner);
+        self.text.remove(owner);
+    }
+
+    fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
+        let had_text = !self.text.is_empty();
+        for claims in [&mut self.capture, &mut self.text] {
+            claims.retain(|owner, claim| claim.page.is_none() || generation(owner) == claim.page);
+        }
+        if had_text && self.text.is_empty() {
+            self.typed.clear();
+        }
+    }
+}
+
+/// No borrow of Shared across a Lua call: its input functions borrow it too.
+fn from_page<T>(shared: &RefCell<Shared>, owner: &str, page: Option<u64>, call: impl FnOnce() -> T) -> T {
+    let old = std::mem::replace(&mut shared.borrow_mut().callback, page.map(|g| (owner.to_owned(), g)));
+    let result = call();
+    shared.borrow_mut().callback = old;
+    result
+}
+
+fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
+    for key in ["capture", "text"] {
+        let (shared, owner) = (shared.clone(), vm.name().to_owned());
+        vm.function("input", key, move |_, on: bool| {
+            let mut s = shared.borrow_mut();
+            let callback = s.callback.as_ref().filter(|(name, _)| name == &owner).map(|(_, g)| *g);
+            let epoch = s.start_epoch;
+            let claims = if key == "text" { &mut s.text } else { &mut s.capture };
+            if on {
+                // Idempotent: a later handler cannot change an existing
+                // native claim into a page claim (or vice versa).
+                let page = callback.or_else(|| crate::nui::focused_input_generation(&owner));
+                let claim = claims.entry(owner.clone()).or_insert(Claim { page, epoch });
+                // A callback can reclaim before the next frame sweeps stale claims.
+                if page.is_some() && claim.page.is_some() && page != claim.page {
+                    *claim = Claim { page, epoch };
+                }
+            } else {
+                claims.remove(&owner);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Only the failing handler's new claims are lost. Never undo a release.
+fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
+    let owner = vm.name();
+    vm.fire_with_rollback("resource_started", &[Json::from(owner)], || {
+        let epoch = {
+            let mut s = shared.borrow_mut();
+            s.start_epoch = s.start_epoch.wrapping_add(1);
+            s.start_epoch
+        };
+        move || {
+            let s = &mut *shared.borrow_mut();
+            for claims in [&mut s.capture, &mut s.text] {
+                if claims.get(owner).is_some_and(|claim| claim.epoch == epoch) {
+                    claims.remove(owner);
+                }
+            }
+        }
+    })
 }
 
 enum Out {
@@ -220,19 +307,19 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         // work bounded and let the browser expire unanswered requests.
         let start = std::time::Instant::now();
         for _ in 0..4 {
-            let Some((owner, route, id, data)) = crate::nui::pop_callback() else {
+            let Some((owner, route, id, generation, data)) = crate::nui::pop_callback() else {
                 break;
             };
             if owner == crate::directory::OWNER {
                 crate::directory::enqueue(route, id, data);
             } else if let Some(r) = rt.running.get(&owner) {
                 let target = owner.clone();
-                if r.vm
-                    .dispatch_nui(&route, &data, move |answer| {
+                let sent = from_page(&rt.shared, &owner, Some(generation), || {
+                    r.vm.dispatch_nui(&route, &data, move |answer| {
                         crate::nui::reply(&target, id, answer)
                     })
-                    .is_err()
-                {
+                });
+                if sent.is_err() {
                     crate::nui::reply(&owner, id, Err("NUI callback unavailable".into()));
                 }
             } else {
@@ -284,7 +371,9 @@ pub fn press(resource: &str, route: &str, data: &str) -> Result<String, String> 
     let mut sent = Err(format!("{resource} isn't running"));
     with_rt(|rt| {
         if let Some(r) = rt.running.get(resource) {
-            sent = r.vm.dispatch_nui(route, &data, move |v| *a.borrow_mut() = Some(v)).map_err(|e| format!("{e:?}"));
+            sent = from_page(&rt.shared, resource, crate::nui::input_generation(resource), || {
+                r.vm.dispatch_nui(route, &data, move |v| *a.borrow_mut() = Some(v))
+            }).map_err(|e| format!("{e:?}"));
         }
     });
     sent?;
@@ -555,8 +644,7 @@ impl Runtime {
             s.player_blips = false;
             self.player_blips.retire(m);
         }
-        s.capture.remove(name);
-        s.text.remove(name);
+        s.release_input(name);
         let shown: Vec<u32> = s.surfaces.iter().filter(|(_, owner)| *owner == name).map(|(k, _)| *k).collect();
         for k in shown {
             s.surfaces.remove(&k);
@@ -639,7 +727,8 @@ impl Runtime {
         })();
         match made {
             Ok(vm) => {
-                for e in vm.fire("resource_started", &[Json::from(name.clone())]) {
+                let errors = run_started(&self.shared, &vm);
+                for e in errors {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
                 }
                 say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
@@ -648,6 +737,9 @@ impl Runtime {
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
             }
             Err(e) => {
+                // A script can ask for input before a later load fails.
+                // No running VM means stop() will never release its claims.
+                self.shared.borrow_mut().release_input(&name);
                 if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
                     crate::nui::unmount(&name);
                 }
@@ -657,8 +749,9 @@ impl Runtime {
     }
 
     fn capture_requested(&self) -> bool {
+        self.shared.borrow_mut().expire_pages(crate::nui::input_generation);
         console::is_open() || crate::menu::is_open() || crate::nui::captures_game_input()
-            || !self.shared.borrow().capture.is_empty()
+            || self.shared.borrow().holds_input()
     }
 
     fn capture(&mut self, m: &Mod, keep: bool) {
@@ -696,9 +789,14 @@ impl Runtime {
         crate::nui::set_suspended(console_open || (menu_open && !directory_ready));
         let nui_capture = crate::nui::captures_game_input();
         let (capture, text) = {
-            let s = self.shared.borrow();
-            // The browser accepts typing only in its first-join name field.
-            (console_open || menu_open || nui_capture || !s.capture.is_empty(), console_open || menu_text || (!menu_open && !nui_capture && !s.text.is_empty()))
+            // Forced release retires input even if the page is still mounted.
+            // The ordinary held-control grace below still applies.
+            let mut s = self.shared.borrow_mut();
+            s.expire_pages(crate::nui::input_generation);
+            (
+                console_open || menu_open || nui_capture || s.holds_input(),
+                console_open || menu_text || (!menu_open && !nui_capture && !s.text.is_empty()),
+            )
         };
         // The hold ends only once every key is up: the Enter or Esc that
         // closed a box is still down that frame, and the title would take
@@ -903,27 +1001,12 @@ impl Runtime {
             Ok(())
         })?;
 
-        let (shared, owner) = (self.shared.clone(), name.clone());
-        vm.function("input", "capture", move |_, on: bool| {
-            let mut s = shared.borrow_mut();
-            if on { s.capture.insert(owner.clone()) } else { s.capture.remove(&owner) };
-            Ok(())
-        })?;
-        let (shared, owner) = (self.shared.clone(), name.clone());
-        vm.function("input", "text", move |_, on: bool| {
-            let mut s = shared.borrow_mut();
-            if on {
-                s.text.insert(owner.clone());
-            } else {
-                s.text.remove(&owner);
-            }
-            Ok(())
-        })?;
+        input_claims(vm, &self.shared)?;
         let (shared, owner) = (self.shared.clone(), name.clone());
         vm.function("input", "typed", move |_, ()| {
             let mut s = shared.borrow_mut();
             // The text goes to a resource that asked for it, once.
-            if crate::nui::captures_game_input() || !s.text.contains(&owner) {
+            if crate::nui::captures_game_input() || !s.text.contains_key(&owner) {
                 return Ok(String::new());
             }
             Ok(std::mem::take(&mut s.typed))
@@ -934,7 +1017,7 @@ impl Runtime {
             let (shared, me) = (self.shared.clone(), name.clone());
             Rc::new(move || {
                 let s = shared.borrow();
-                !s.text.is_empty() && !s.text.contains(&me)
+                !s.text.is_empty() && !s.text.contains_key(&me)
             })
         };
         // The wheel, for the resource taking the typing (a chat box): up is
@@ -943,7 +1026,7 @@ impl Runtime {
             let (shared, me) = (self.shared.clone(), name.clone());
             Rc::new(move |id: &str| {
                 let s = shared.borrow();
-                s.text.contains(&me)
+                s.text.contains_key(&me)
                     && match id {
                         "page_up" | "pageup" => s.wheel > 0,
                         "page_down" | "pagedown" => s.wheel < 0,
@@ -1055,5 +1138,167 @@ impl Runtime {
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;
         vm.set("CLIENT", true)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::{Json, Limits, Rc, RefCell, Shared, Vm, from_page, input_claims, run_started};
+
+    fn editor() -> (Vm, Rc<RefCell<Shared>>) {
+        let vm = Vm::new("editor", Limits::CLIENT, |_| {}).unwrap();
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        input_claims(&vm, &shared).unwrap();
+        (vm, shared)
+    }
+
+    #[test]
+    fn failed_start_rolls_back_before_the_next_sibling() {
+        let (vm, shared) = editor();
+        shared.borrow_mut().capture.insert("menu".into(), Default::default());
+        let state = shared.clone();
+        vm.function("", "captured", move |_, ()| Ok(state.borrow().capture.contains_key("editor"))).unwrap();
+        vm.load("handlers", r#"
+            on("resource_started", function() input.text(true) end)
+            on("resource_started", function() input.capture(true); error("bad") end)
+            on("resource_started", function() assert(not captured()) end)
+        "#).unwrap();
+        assert_eq!(run_started(&shared, &vm).len(), 1);
+        let s = shared.borrow();
+        assert!(s.capture.contains_key("menu"));
+        assert!(!s.capture.contains_key("editor"));
+        assert!(s.text.contains_key("editor"));
+    }
+
+    #[test]
+    fn failed_start_respects_releases_and_later_success() {
+        let (vm, shared) = editor();
+        vm.load("handlers", r#"
+            input.capture(true)
+            on("resource_started", function()
+                input.capture(false); input.text(true); error("bad")
+            end)
+            on("resource_started", function() input.text(true) end)
+        "#).unwrap();
+        assert_eq!(run_started(&shared, &vm).len(), 1);
+        let s = shared.borrow();
+        assert!(s.text.contains_key("editor"));
+        assert!(s.capture.is_empty());
+    }
+
+    #[test]
+    fn a_release_then_reacquire_is_a_new_claim() {
+        let (vm, shared) = editor();
+        vm.load("handlers", r#"
+            input.capture(true)
+            input.text(true)
+            on("resource_started", function()
+                input.capture(false); input.capture(true)
+                input.text(true); error("bad")
+            end)
+        "#).unwrap();
+        assert_eq!(run_started(&shared, &vm).len(), 1);
+        let s = shared.borrow();
+        assert!(s.text.contains_key("editor"), "a repeated claim is not new");
+        assert!(s.capture.is_empty());
+    }
+
+    #[test]
+    fn a_dead_page_loses_its_claims_but_not_a_native_editor() {
+        let (vm, shared) = editor();
+        vm.enable_nui_callbacks().unwrap();
+        vm.load("page", r#"
+            input.capture(true)
+            RegisterNUICallback("edit", function(_, cb)
+                input.capture(true); input.text(true); cb({})
+            end)
+        "#).unwrap();
+        from_page(&shared, vm.name(), Some(7), || {
+            vm.dispatch_nui("edit", &Json::Null, |_| {}).unwrap();
+        });
+        let mut s = shared.borrow_mut();
+        assert!(s.callback.is_none());
+        s.expire_pages(|_| Some(7));
+        assert_eq!(s.text["editor"].page, Some(7));
+        s.typed.push('a');
+        s.expire_pages(|_| None);
+        assert!(s.text.is_empty() && s.typed.is_empty());
+        assert_eq!(s.capture["editor"].page, None);
+    }
+
+    #[test]
+    fn forced_release_needs_no_close_callback_or_unmount() {
+        let (vm, shared) = editor();
+        from_page(&shared, vm.name(), Some(1), || {
+            vm.load("open", "input.text(true); input.capture(true)").unwrap();
+        });
+        let mut s = shared.borrow_mut();
+        s.typed.push('a');
+        s.capture.insert("native".into(), Default::default());
+        s.text.insert("other".into(), super::Claim { page: Some(2), epoch: 0 });
+        let mounted = |owner: &str| Some(if owner == "editor" { 3 } else { 2 });
+        s.expire_pages(mounted);
+        assert!(!s.capture.contains_key("editor") && !s.text.contains_key("editor"));
+        assert!(s.capture.contains_key("native") && s.text.contains_key("other"));
+        s.release_input("native");
+        s.release_input("other");
+        s.expire_pages(mounted);
+        assert!(!s.holds_input());
+        drop(s);
+        from_page(&shared, vm.name(), Some(3), || {
+            vm.load("reopen", "input.text(true)").unwrap();
+        });
+        assert_eq!(shared.borrow().text["editor"].page, Some(3));
+    }
+
+    #[test]
+    fn a_new_page_claim_can_arrive_before_the_release_sweep() {
+        let (vm, shared) = editor();
+        for generation in [1, 3] {
+            from_page(&shared, vm.name(), Some(generation), || {
+                vm.load("edit", "input.text(true)").unwrap();
+            });
+        }
+        let mut s = shared.borrow_mut();
+        s.expire_pages(|_| Some(3));
+        assert_eq!(s.text["editor"].page, Some(3));
+    }
+
+    #[test]
+    fn a_replacement_page_does_not_inherit_either_claim() {
+        let (vm, shared) = editor();
+        from_page(&shared, vm.name(), Some(7), || {
+            vm.load("open", "input.text(true); input.capture(true)").unwrap();
+        });
+        let mut s = shared.borrow_mut();
+        assert!(s.holds_input());
+        s.expire_pages(|_| Some(8));
+        assert!(!s.holds_input());
+    }
+
+    #[test]
+    fn text_alone_holds_the_keys_until_typing_ends() {
+        let mut s = Shared::default();
+        assert!(!s.holds_input());
+        s.text.insert("editor".into(), Default::default());
+        assert!(s.holds_input());
+        s.capture.insert("editor".into(), Default::default());
+        s.capture.remove("editor");
+        assert!(s.holds_input(), "ending explicit capture does not end text");
+        s.text.remove("editor");
+        assert!(!s.holds_input());
+    }
+
+    #[test]
+    fn failed_or_stopped_owner_releases_only_its_own_claims() {
+        let mut s = Shared::default();
+        s.capture.insert("menu".into(), Default::default());
+        s.capture.insert("editor".into(), Default::default());
+        s.text.insert("editor".into(), Default::default());
+        s.release_input("editor");
+        assert!(s.text.is_empty());
+        assert!(s.holds_input(), "the other menu still holds the keys");
+        s.release_input("menu");
+        assert!(!s.holds_input());
     }
 }
