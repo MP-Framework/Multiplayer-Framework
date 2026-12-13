@@ -1840,17 +1840,21 @@ async fn write_update(send: &mut quinn::SendStream, msg: &ServerMsg) -> Result<(
 }
 
 const UPDATE_JOIN: &str = "Update sixm to join with your identity and permissions.";
+/// An older game whose link broke: its last connection is held until it times out.
+const STILL_OPEN: &str = "Your last connection is still open here. Wait 15 seconds and join again, or update sixm.";
 
 fn guest_key(nonce: &[u8; 32], gated: bool, occupied: bool) -> Result<String, String> {
-    if gated || occupied { return Err(UPDATE_JOIN.into()) }
+    if gated { return Err(UPDATE_JOIN.into()) }
+    if occupied { return Err(STILL_OPEN.into()) }
     // A separate namespace keeps guest play out of saved roles, zones and IDs.
     Ok(format!("guest:{}", tls::hex(&nonce[16..])))
 }
 
 #[test]
 fn guest_admission_never_reuses_a_player() {
-    assert!(guest_key(&[1; 32], true, false).is_err());
-    assert!(guest_key(&[1; 32], false, true).is_err());
+    assert_eq!(guest_key(&[1; 32], true, false).unwrap_err(), UPDATE_JOIN);
+    assert_eq!(guest_key(&[1; 32], true, true).unwrap_err(), UPDATE_JOIN);
+    assert_eq!(guest_key(&[1; 32], false, true).unwrap_err(), STILL_OPEN);
     let key = guest_key(&[1; 32], false, false).unwrap();
     assert_ne!(key, guest_key(&[2; 32], false, false).unwrap());
     assert!(PlayerInfo { key, name: String::new(), id: 1 }.is_guest());
