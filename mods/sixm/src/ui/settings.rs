@@ -1,7 +1,7 @@
-//! The settings: what each key and pad button does, voice chat, and the
-//! interface's size. A key is chosen by clicking its binding and pressing
-//! the key; a pad button from a list. Changes are saved at once (`keys`,
-//! `voice`).
+//! The settings, in categories listed down the left: General (your name,
+//! the interface, joining, the game mode and updates), Voice chat, and Keybinds (what each key and pad button
+//! does). A key is chosen by clicking its binding and pressing the key; a
+//! pad button from a list. Changes are saved at once (`keys`, `voice`).
 
 use std::ops::RangeInclusive;
 use std::path::Path;
@@ -20,9 +20,61 @@ pub struct View<'a> {
     pub pads: &'a [(u32, String)],
     /// The last change's answer: what moved, or why it could not be made.
     pub note: Option<(&'a str, bool)>,
-    /// The pad this frame: back.
+    /// The pad this frame: back, and the category turned to (-1, 0, 1).
     pub back: bool,
+    pub tab: i32,
+    /// The pad buttons that turn categories, as shown; empty if none.
+    pub tab_buttons: &'a str,
+    /// Opened for the keys (`rebinds`): Keybinds comes first.
+    pub keys_first: bool,
     pub voice: Voice,
+    pub general: General<'a>,
+}
+
+/// General's settings as they are now.
+pub struct General<'a> {
+    /// The name other players see.
+    pub name: &'a str,
+    /// The last server is joined when the game starts.
+    pub autojoin: bool,
+    /// SixM updates itself; the build running, and what the updater said.
+    pub updates: bool,
+    pub build: u32,
+    pub update_note: &'a str,
+    /// Other players' names are drawn over their heads.
+    pub nameplates: bool,
+    /// The game is in story mode; a switch is under way.
+    pub story: bool,
+    pub switching: bool,
+}
+
+/// The settings' categories, in the order listed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Category {
+    #[default]
+    General,
+    Voice,
+    Keybinds,
+}
+
+const CATEGORIES: [Category; 3] = [Category::General, Category::Voice, Category::Keybinds];
+
+impl Category {
+    fn title(self) -> &'static str {
+        match self {
+            Category::General => "General",
+            Category::Voice => "Voice chat",
+            Category::Keybinds => "Keybinds",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Category::General => "Your name, how SixM looks, joining, game mode and updates.",
+            Category::Voice => "Talking to players near you on servers that run voice chat.",
+            Category::Keybinds => "The keys and controller buttons for SixM's shortcuts and menus.",
+        }
+    }
 }
 
 /// Voice chat's settings as they are now.
@@ -45,6 +97,18 @@ pub enum Action {
     Reset,
     /// Voice chat's settings changed to these.
     Voice(Preferences),
+    /// The name prompt, to change the name.
+    Rename,
+    /// The last server joined at start, or not.
+    Autojoin(bool),
+    /// SixM updates itself, or not.
+    Updates(bool),
+    /// Look for an update now.
+    CheckUpdates,
+    /// Other players' names shown, or not.
+    Nameplates(bool),
+    /// Switch to story mode (`true`) or free roam: the last save loads.
+    Mode { story: bool },
     /// Back to the server browser.
     Back,
 }
@@ -57,8 +121,14 @@ pub struct State {
     refused: bool,
     /// Asked to be sure before resetting everything.
     confirm_reset: bool,
+    /// The game mode chosen, asked to be sure before switching to it.
+    mode_asked: Option<bool>,
     /// Voice levels while a slider is being dragged: saved once let go.
     voice: Option<Preferences>,
+    /// The category shown.
+    category: Category,
+    /// Shown since it was last closed.
+    opened: bool,
 }
 
 /// A level slider; whether it moved, and whether the change is done (let
@@ -112,7 +182,142 @@ impl State {
         self.waiting = None;
         self.refused = false;
         self.confirm_reset = false;
+        self.mode_asked = None;
         self.voice = None;
+        self.opened = false;
+    }
+
+    /// The category shown.
+    #[cfg(test)]
+    fn category(&self) -> Category {
+        self.category
+    }
+
+    /// Shows `to`; a key choice or reset asked for elsewhere is left.
+    fn turn_to(&mut self, to: Category) {
+        if to != self.category {
+            self.category = to;
+            self.waiting = None;
+            self.refused = false;
+            self.confirm_reset = false;
+            self.mode_asked = None;
+        }
+    }
+
+    /// Your name, the interface, joining, the game mode and updates.
+    fn general(
+        &mut self,
+        ui: &mut egui::Ui,
+        g: &General,
+        sizes: &mut browser::State,
+        dir: &Path,
+        actions: &mut Vec<Action>,
+    ) {
+        group(ui, "Player", true);
+        ui.horizontal(|ui| {
+            let name = if g.name.is_empty() {
+                "No name yet"
+            } else {
+                g.name
+            };
+            ui.label(RichText::new(name).size(16.0));
+            if ui.button("Change name").clicked() {
+                actions.push(Action::Rename);
+            }
+        });
+        hint(ui, "The name other players see.");
+
+        group(ui, "Interface", false);
+        ui.horizontal(|ui| {
+            ui.label("Size");
+            let mut size = sizes.size();
+            for choice in store::SIZES {
+                ui.selectable_value(&mut size, choice, format!("{choice}%"));
+            }
+            if size != sizes.size() {
+                sizes.set_size(dir, size);
+            }
+        });
+        hint(ui, "Also Ctrl and + or - while a menu is open.");
+        let mut names = g.nameplates;
+        if ui
+            .checkbox(&mut names, "Show other players' names")
+            .changed()
+        {
+            actions.push(Action::Nameplates(names));
+        }
+        hint(ui, "The names over other players' heads.");
+
+        group(ui, "Online", false);
+        let mut join = g.autojoin;
+        if ui
+            .checkbox(&mut join, "Join the last server when the game starts")
+            .changed()
+        {
+            actions.push(Action::Autojoin(join));
+        }
+        hint(
+            ui,
+            "Once your world is up, SixM goes back to the server you were in last.",
+        );
+
+        group(ui, "Game mode", false);
+        let shown = self.mode_asked.unwrap_or(g.story);
+        let mut story = shown;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!g.switching, |ui| {
+                ui.selectable_value(&mut story, false, "Free roam");
+                ui.selectable_value(&mut story, true, "Story mode");
+            });
+            if g.switching {
+                ui.label(RichText::new("Switching...").color(PINK));
+            }
+        });
+        if story != shown {
+            self.mode_asked = (story != g.story).then_some(story);
+        }
+        match self.mode_asked {
+            Some(story) if !g.switching => {
+                ui.horizontal(|ui| {
+                    ui.colored_label(
+                        WARN,
+                        "Switching reloads your last save and leaves the server. Switch now?",
+                    );
+                    if ui.button("Yes, switch").clicked() {
+                        self.mode_asked = None;
+                        actions.push(Action::Mode { story });
+                    }
+                    if ui.button("No").clicked() {
+                        self.mode_asked = None;
+                    }
+                });
+            }
+            _ => hint(
+                ui,
+                "Free roam is the open world without the story's missions. Story mode plays the game's story.",
+            ),
+        }
+
+        group(ui, "Updates", false);
+        let mut updates = g.updates;
+        if ui
+            .checkbox(&mut updates, "Update SixM automatically")
+            .changed()
+        {
+            actions.push(Action::Updates(updates));
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Build {}", g.build)).color(DIM));
+            if ui
+                .add_enabled(g.updates, egui::Button::new("Check for updates"))
+                .clicked()
+            {
+                actions.push(Action::CheckUpdates);
+            }
+        });
+        if !g.update_note.is_empty() {
+            hint(ui, g.update_note);
+        }
     }
 
     /// Voice chat: on or off, noise suppression, and the microphone's and
@@ -124,7 +329,6 @@ impl State {
         talk: Option<&str>,
         actions: &mut Vec<Action>,
     ) {
-        ui.label(RichText::new("Voice chat").strong().color(PINK));
         let mut p = self.voice.unwrap_or(voice.now);
         let (mut moved, mut done) = (false, false);
         ui.horizontal(|ui| {
@@ -154,9 +358,9 @@ impl State {
                     .to_owned()
             }
             (true, Some(key)) if !key.is_empty() => {
-                format!("Hold {key} to talk. Its key is under Shortcuts.")
+                format!("Hold {key} to talk. Its key is under Keybinds.")
             }
-            (true, _) => "Push to talk has no key: give it one under Shortcuts.".to_owned(),
+            (true, _) => "Push to talk has no key: give it one under Keybinds.".to_owned(),
         };
         ui.label(RichText::new(said).small().color(DIM));
         if done {
@@ -203,6 +407,22 @@ impl State {
             actions.push(Action::Back);
         }
 
+        if !self.opened {
+            self.opened = true;
+            if view.keys_first {
+                self.turn_to(Category::Keybinds);
+            }
+        }
+        // egui may lay a frame out twice: the press turns once.
+        if view.tab != 0 && self.waiting.is_none() && ui.ctx().current_pass_index() == 0 {
+            let at = CATEGORIES
+                .iter()
+                .position(|&c| c == self.category)
+                .unwrap_or(0) as i32;
+            let to = CATEGORIES[(at + view.tab).rem_euclid(CATEGORIES.len() as i32) as usize];
+            self.turn_to(to);
+        }
+
         let panel = panel(ui);
         region(ui, panel.shrink(20.0), |ui| {
             ui.horizontal(|ui| {
@@ -216,65 +436,73 @@ impl State {
             });
             ui.separator();
 
-            // The interface's size.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Interface size").strong());
-                let mut size = sizes.size();
-                for choice in store::SIZES {
-                    ui.selectable_value(&mut size, choice, format!("{choice}%"));
-                }
-                if size != sizes.size() {
-                    sizes.set_size(dir, size);
-                }
-                ui.label(RichText::new("(also Ctrl and + or -)").color(DIM));
-            });
-            ui.add_space(6.0);
-            let talk = view
-                .rows
-                .iter()
-                .find(|r| r.id == "talk")
-                .map(|r| r.key.as_str());
-            self.voice(ui, &view.voice, talk, actions);
-            ui.add_space(6.0);
-
             let foot = 44.0;
             let height = ui.available_height() - foot;
-            egui::ScrollArea::vertical()
-                .id_salt("bindings")
-                .max_height(height)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (title, menu_control) in [("Shortcuts", false), ("Menu controls", true)] {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(title).strong().color(PINK));
-                        if menu_control {
-                            ui.label(
-                                RichText::new(
-                                    "Used inside SixM's menus. They may share a key with a shortcut.",
-                                )
-                                .small()
-                                .color(DIM),
-                            );
-                        }
-                        ui.add_space(2.0);
-                        egui::Grid::new(title)
-                            .num_columns(4)
-                            .spacing([18.0, 6.0])
-                            .min_col_width(80.0)
-                            .striped(true)
-                            .show(ui, |ui| {
-                                ui.label(RichText::new("Action").color(DIM));
-                                ui.label(RichText::new("Keyboard").color(DIM));
-                                ui.label(RichText::new("Controller").color(DIM));
-                                ui.label("");
-                                ui.end_row();
-                                for row in view.rows.iter().filter(|r| r.menu_control == menu_control) {
-                                    self.row(ui, row, view.pads, now, actions);
-                                    ui.end_row();
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, height),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    ui.set_height(height);
+                    // The categories, down the left.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(170.0, height),
+                        egui::Layout::top_down_justified(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_max_height(height);
+                            ui.add_space(4.0);
+                            for category in CATEGORIES {
+                                let text = RichText::new(category.title()).size(16.0);
+                                let shown = self.category == category;
+                                let item = egui::Button::selectable(shown, text)
+                                    .min_size(egui::vec2(170.0, 32.0));
+                                if ui.add(item).clicked() {
+                                    self.turn_to(category);
                                 }
+                            }
+                            if !view.tab_buttons.is_empty() {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    RichText::new(format!("{}: categories", view.tab_buttons))
+                                        .small()
+                                        .color(DIM),
+                                );
+                            }
+                        },
+                    );
+                    ui.separator();
+                    // The category shown.
+                    ui.vertical(|ui| {
+                        ui.set_max_height(height);
+                        ui.label(
+                            RichText::new(self.category.title())
+                                .strong()
+                                .size(18.0)
+                                .color(PINK),
+                        );
+                        ui.label(RichText::new(self.category.about()).small().color(DIM));
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("settings", self.category.title()))
+                            .max_height(ui.available_height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.category {
+                                Category::General => {
+                                    self.general(ui, &view.general, sizes, dir, actions)
+                                }
+                                Category::Voice => {
+                                    let talk = view
+                                        .rows
+                                        .iter()
+                                        .find(|r| r.id == "talk")
+                                        .map(|r| r.key.as_str());
+                                    self.voice(ui, &view.voice, talk, actions);
+                                }
+                                Category::Keybinds => self.keybinds(ui, view, now, actions),
                             });
-                    }
-                });
+                    });
+                },
+            );
 
             ui.separator();
             ui.horizontal(|ui| {
@@ -288,7 +516,9 @@ impl State {
                         self.confirm_reset = false;
                     }
                 } else {
-                    if ui.button("Reset all to defaults").clicked() {
+                    if self.category == Category::Keybinds
+                        && ui.button("Reset keybinds to defaults").clicked()
+                    {
                         self.confirm_reset = true;
                     }
                     if self.waiting.is_some() && self.refused {
@@ -312,6 +542,40 @@ impl State {
                 }
             });
         });
+    }
+
+    /// Shortcuts, then the controls used inside the menus.
+    fn keybinds(&mut self, ui: &mut egui::Ui, view: &View, now: f64, actions: &mut Vec<Action>) {
+        for (title, menu_control) in [("Shortcuts", false), ("Menu controls", true)] {
+            ui.label(RichText::new(title).strong());
+            ui.label(
+                RichText::new(if menu_control {
+                    "Used inside SixM's menus. They may share a key with a shortcut."
+                } else {
+                    "Work anywhere in the game."
+                })
+                .small()
+                .color(DIM),
+            );
+            ui.add_space(2.0);
+            egui::Grid::new(title)
+                .num_columns(4)
+                .spacing([18.0, 6.0])
+                .min_col_width(80.0)
+                .striped(true)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Action").color(DIM));
+                    ui.label(RichText::new("Keyboard").color(DIM));
+                    ui.label(RichText::new("Controller").color(DIM));
+                    ui.label("");
+                    ui.end_row();
+                    for row in view.rows.iter().filter(|r| r.menu_control == menu_control) {
+                        self.row(ui, row, view.pads, now, actions);
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(14.0);
+        }
     }
 
     fn row(
@@ -376,6 +640,20 @@ impl State {
     }
 }
 
+/// A group's title within a category.
+fn group(ui: &mut egui::Ui, title: &str, first: bool) {
+    if !first {
+        ui.add_space(14.0);
+    }
+    ui.label(RichText::new(title).strong());
+    ui.add_space(2.0);
+}
+
+/// A line saying what a setting does.
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(DIM));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,12 +671,18 @@ mod tests {
         time: f64,
         /// The voice settings saved, as `menu` hands them back.
         voice: Option<Preferences>,
+        /// The pad's category turn next frame, and opened for the keys.
+        tab: i32,
+        keys_first: bool,
+        /// General's settings as `menu` hands them back.
+        updates: bool,
+        story: bool,
     }
 
     impl Page {
         fn new() -> Page {
             let context = egui::Context::default();
-            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None }
+            Page { context, state: State::default(), sizes: browser::State::default(), time: 1.0, voice: None, tab: 0, keys_first: false, updates: true, story: false }
         }
 
         /// A click on the text `text`; what the page asked for.
@@ -418,7 +702,8 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, voice };
+            let general = General { name: "Andy", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),
@@ -452,6 +737,8 @@ mod tests {
         for _ in 0..3 {
             page.frame(vec![], None, 0.02);
         }
+        page.click("Keybinds");
+        assert_eq!(page.state.category(), Category::Keybinds);
         let (_, out) = page.frame(vec![], None, 0.02);
         let at = out.shapes.iter().find_map(|s| find_text(&s.shape, "T")).expect("the chat key's button");
         let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -476,9 +763,107 @@ mod tests {
         }
         let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
         let off = Preferences { enabled: false, ..on };
+        page.click("Voice chat");
         assert_eq!(page.click("Voice chat on"), [Action::Voice(off)]);
         page.voice = Some(off);
         // Off is not the default: the page offers it back.
         assert_eq!(page.click("Defaults"), [Action::Voice(on)]);
+    }
+
+    #[test]
+    fn each_category_shows_only_its_own_settings() {
+        let mut page = Page::new();
+        let texts = |page: &mut Page| {
+            let (_, out) = page.frame(vec![], None, 0.02);
+            let has = |t: &str| out.shapes.iter().any(|s| find_text(&s.shape, t).is_some());
+            (has("Change name"), has("Voice chat on"), has("Shortcuts"))
+        };
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        assert_eq!(texts(&mut page), (true, false, false), "General first");
+        page.click("Voice chat");
+        assert_eq!(texts(&mut page), (false, true, false));
+        page.click("Keybinds");
+        assert_eq!(texts(&mut page), (false, false, true));
+        // The reset is the keybinds' own.
+        assert!(page.click("Reset keybinds to defaults").is_empty());
+        page.click("General");
+        assert!(
+            !page.state.confirm_reset,
+            "the question left with its category"
+        );
+    }
+
+    #[test]
+    fn the_pad_turns_categories_and_rebinds_opens_on_the_keys() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        for (turn, to) in [
+            (1, Category::Voice),
+            (1, Category::Keybinds),
+            (1, Category::General),
+            (-1, Category::Keybinds),
+        ] {
+            page.tab = turn;
+            page.frame(vec![], None, 0.02);
+            assert_eq!(page.state.category(), to);
+        }
+        page.click("General");
+        // Closed, and opened again with `rebinds`.
+        page.state.cancel();
+        page.keys_first = true;
+        page.frame(vec![], None, 0.02);
+        assert_eq!(page.state.category(), Category::Keybinds);
+        // Only as it opens: a click away stays.
+        page.click("Voice chat");
+        assert_eq!(page.state.category(), Category::Voice);
+    }
+
+    #[test]
+    fn general_turns_its_settings_on_and_off() {
+        let mut page = Page::new();
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        assert_eq!(page.click("Change name"), [Action::Rename]);
+        assert_eq!(
+            page.click("Show other players' names"),
+            [Action::Nameplates(false)]
+        );
+        assert_eq!(
+            page.click("Join the last server when the game starts"),
+            [Action::Autojoin(false)]
+        );
+        assert_eq!(
+            page.click("Update SixM automatically"),
+            [Action::Updates(false)]
+        );
+        assert_eq!(page.click("Check for updates"), [Action::CheckUpdates]);
+        // With updates off there is nothing to check.
+        page.updates = false;
+        assert!(page.click("Check for updates").is_empty());
+    }
+
+    #[test]
+    fn the_game_mode_switches_only_once_asked() {
+        let mut page = Page::new();
+        for _ in 0..3 {
+            page.frame(vec![], None, 0.02);
+        }
+        assert!(page.click("Story mode").is_empty(), "not at once");
+        assert!(page.click("No").is_empty());
+        assert_eq!(page.state.mode_asked, None);
+        page.click("Story mode");
+        assert_eq!(page.click("Yes, switch"), [Action::Mode { story: true }]);
+        // Asked again, then left for another category: the question goes.
+        page.click("Story mode");
+        page.click("Keybinds");
+        assert_eq!(page.state.mode_asked, None);
+        // Back to the mode it is in: nothing to ask.
+        page.click("General");
+        page.story = true;
+        assert!(page.click("Story mode").is_empty());
+        assert_eq!(page.state.mode_asked, None);
     }
 }
