@@ -73,7 +73,7 @@
 | ECDA45FE2912BC38 |  | slots `v` -> `v` |  | title+0x3c09920 |
 | 562E4C2A72A20A2F |  | slots `v` -> `v` |  | title+0x3c09990 |
 | 191D55E268D66BAE |  | slots `q q` -> `q` |  | title+0x3c09a00 |
-| 75A99B7EA928EC77 | GET_ENTITY_ATTACHED_TO | Entity GET_ENTITY_ATTACHED_TO(Entity p0) | db | title+0x3c09a90 |
+| 75A99B7EA928EC77 | GET_ENTITY_ATTACHED_TO | Entity GET_ENTITY_ATTACHED_TO(Entity entity) | untested | Static only, title+0x3C09A90. Direct parent, not ownership. |
 | 3893EDB145357016 | GET_ENTITY_BONE_INDEX_BY_NAME | int GET_ENTITY_BONE_INDEX_BY_NAME(Entity p0, int p1) | db | title+0x3c09b00 |
 | 0D0FFA028A20618C | _GET_ENTITY_CAN_BE_DAMAGED | bool _GET_ENTITY_CAN_BE_DAMAGED(Entity p0) | db | title+0x3c09b60 |
 | 87A9219D7F7F889B | _GET_ENTITY_CARRYING_FLAG | bool _GET_ENTITY_CARRYING_FLAG(Entity p0, Any p1) | db | title+0x3c09bc0 |
@@ -96,7 +96,7 @@
 | D56B797C20DBF2F3 | GET_ENTITY_LOD_DIST | int GET_ENTITY_LOD_DIST(Entity p0) | db | title+0x3c0a310 |
 | A558E927B96DD88C |  | slots `v` -> `f` |  | title+0x3c0a370 |
 | 92E8F3C3EA28A89F | GET_ENTITY_MAX_HEALTH | int GET_ENTITY_MAX_HEALTH(Entity p0, Any p1) | db | title+0x3c0a3e0 |
-| 6DEF2C9A2589560C | GET_ENTITY_MODEL | Any GET_ENTITY_MODEL(Entity p0) | db | title+0x3c0a460 |
+| 6DEF2C9A2589560C | GET_ENTITY_MODEL | Any GET_ENTITY_MODEL(Entity entity) | untested | Static only, title+0x3C0A460. Whole model word. Zero is unresolved. |
 | E956E86716429496 |  | slots `v` -> `v` |  | title+0x3c0a4c0 |
 | 2C729AAE36200A80 |  | slots `v q` -> `q` |  | title+0x3c0a530 |
 | 492847A4521D779D | GET_ENTITY_POPULATION_TYPE | Any GET_ENTITY_POPULATION_TYPE(Entity p0) | db | title+0x3c0a5a0 |

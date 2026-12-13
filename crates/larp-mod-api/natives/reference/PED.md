@@ -275,7 +275,7 @@
 | 3720BA1186BBC2A9 | _GET_CARRIER_AS_HUMAN | Entity _GET_CARRIER_AS_HUMAN(Ped p0) | db | title+0x4bca7e0 |
 | 21FFB32BF647C197 | _GET_CARRIER_AS_PED | Ped _GET_CARRIER_AS_PED(Ped p0) | db | title+0x4bca850 |
 | 58807E9B3CC54789 | GET_CLOSEST_PED | bool GET_CLOSEST_PED(Vector3 pos, float radius, bool p3, bool p4, Guid* out_ped, int p6, int p7, int p8, int p9) | ours | title+0x4BCA8C0. Whether a ped is within radius of pos; its guid (two slots) written to out_ped. sixm calls it (pos, r, true, true, &out, 0, 0, 0, 0); the player counts. |
-| B0D3D66927F932D5 | _GET_FIRST_ENTITY_PED_IS_CARRYING | Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped p0) | db | title+0x4bcad20 |
+| B0D3D66927F932D5 | _GET_FIRST_ENTITY_PED_IS_CARRYING | Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped ped) | untested | Static only, title+0x4BCAD20. First enumerated carry, not necessarily a hand. |
 | BB1B5FAE4489DB07 |  | slots `i` -> `-` |  | title+0x4bcadb0 |
 | FF836F94EC5E4F9E | _GET_GROUP_FORMATION | int _GET_GROUP_FORMATION(Ped p0) | db | title+0x4bcae10 |
 | A35F65BA7219601C | GET_GROUP_SIZE | void GET_GROUP_SIZE(Ped p0, Any p1, Any p2) | db | title+0x4bcae70 |
@@ -350,7 +350,7 @@
 | EE449C98F1661C40 | GET_PED_IS_GRAPPLING | bool GET_PED_IS_GRAPPLING(Ped p0) | db | title+0x4bccf40 |
 | CA018921C3D2107A |  | slots `q q` -> `q` |  | title+0x4bccfc0 |
 | 1A1EA23ED253F291 |  | slots `q q q` -> `v` |  | title+0x4bcd040 |
-| 625203BDE08EB185 | _GET_PED_LAST_DROPPED_HAT | Ped _GET_PED_LAST_DROPPED_HAT(Ped p0) | db | title+0x4bcd0d0 |
+| 625203BDE08EB185 | _GET_PED_LAST_DROPPED_HAT | Entity _GET_PED_LAST_DROPPED_HAT(Ped ped) | untested | Static only, title+0x4BCD0D0. Historical reference only; class and current wear unknown. |
 | F70DA920004908BA |  | slots `v` -> `q` |  | title+0x4bcd140 |
 | 9B2B5774602469A3 |  | slots `q q i` -> `f` |  | title+0x4bcd1b0 |
 | D02624B2F79FC723 |  | slots `q q` -> `q` |  | title+0x4bcd240 |

@@ -21,7 +21,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [DECORATOR](DECORATOR.md) | 21 | 16 | 16 | 0 |
 | [DLC](DLC.md) | 12 | 1 | 0 | 0 |
 | [DRAW](DRAW.md) | 86 | 19 | 0 | 0 |
-| [ENTITY](ENTITY.md) | 514 | 160 | 11 | 5 |
+| [ENTITY](ENTITY.md) | 514 | 160 | 13 | 5 |
 | [EVENT](EVENT.md) | 43 | 14 | 0 | 0 |
 | [FIRE](FIRE.md) | 38 | 16 | 0 | 0 |
 | [FLOCK](FLOCK.md) | 7 | 4 | 0 | 0 |
@@ -40,7 +40,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [OBJECT](OBJECT.md) | 190 | 40 | 2 | 8 |
 | [PAD](PAD.md) | 46 | 13 | 0 | 1 |
 | [PATH](PATH.md) | 111 | 39 | 0 | 1 |
-| [PED](PED.md) | 877 | 356 | 13 | 5 |
+| [PED](PED.md) | 877 | 356 | 15 | 5 |
 | [PERSCHAR](PERSCHAR.md) | 55 | 15 | 4 | 0 |
 | [PHYSICS](PHYSICS.md) | 27 | 5 | 0 | 0 |
 | [PLAYER](PLAYER.md) | 515 | 63 | 2 | 4 |
@@ -50,7 +50,7 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [SHAPETEST](SHAPETEST.md) | 41 | 6 | 0 | 0 |
 | [STATS](STATS.md) | 211 | 10 | 0 | 2 |
 | [STREAMING](STREAMING.md) | 101 | 36 | 0 | 1 |
-| [TASK](TASK.md) | 566 | 238 | 7 | 2 |
+| [TASK](TASK.md) | 566 | 238 | 8 | 2 |
 | [UIAPPS](UIAPPS.md) | 3 | 1 | 0 | 0 |
 | [UIEVENTS](UIEVENTS.md) | 19 | 3 | 0 | 0 |
 | [UILOG](UILOG.md) | 6 | 2 | 0 | 0 |
