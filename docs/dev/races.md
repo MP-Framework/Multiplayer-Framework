@@ -92,15 +92,21 @@ grid, zone changes, the host leaving, saved tracks, the client's countdown with 
 its claims and markers, and an older client; and the host's handling of markers (moving them on,
 remaking a dropped one, the limit).
 
-Not yet checked in the game: how `blip_style_objective` looks when SixM makes it (and whether it draws a
-GPS route by itself), how the countdown feels across real latency, and whether 60 m of slack suits fast
-cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
+Checked in the game (one client on a local server, build 188, a start line and four checkpoints at the
+airport): the race blips are made (`blips` in the F9 console: race marks live 2, none failed). They show
+on the pause map as pink dots, labelled "Checkpoint 1" with the distance when pointed at. They draw no
+GPS line by themselves. The panel, the count of 4, 3, 2, 1 and GO, the server's "Go!", accepted
+checkpoints, the finish ("finished 1st in 1:01.3") and the results all worked, and the blips were gone
+after it ended. The client was moved between checkpoints by teleport, not driven.
+
+Not yet checked: two clients in one race, the countdown across real latency, the minimap (it was not on
+screen), and whether 60 m of slack suits fast cars. A client can still lie about reaching a checkpoint near where it is; a minimum time per stretch
 (distance over a top speed) would catch a teleport.
 
 ## Next
 
-1. In the game: two clients on a local server, a three-checkpoint track; look at the blips, the GPS line,
-   the count and the claims in the server log.
+1. In the game: two clients, driving rather than teleporting, to see the count line up and the standings
+   change places.
 2. Find the game's checkpoint draw, starting with `DB107A3FA834D989`, and a blip route; put each behind
    the host's race markers.
 3. Laps, a shared car for everyone at the grid (`spawn_car`), and a move to the grid spot on start.

@@ -323,11 +323,14 @@ fn an_older_client_races_without_map_marks() {
     frame(&vm, 3.0);
     frame(&vm, 4.0);
     assert_eq!(
-        vm.eval("return hud[4].spans[2][2]").unwrap(),
-        json!("100 m")
+        vm.eval("return {hud[3].spans[2][2], hud[4].spans[2][2]}").unwrap(),
+        json!(["0/1", "100 m"])
     );
     vm.load("p", "pos = {x=0, y=100, z=0}").unwrap();
     frame(&vm, 5.0);
+    frame(&vm, 5.5);
+    // Through it: one of one, counted at once.
+    assert_eq!(vm.eval("return hud[3].spans[2][2]").unwrap(), json!("1/1"));
     assert_eq!(
         vm.eval("return emitted").unwrap(),
         json!([["race:hit", 1, 2]])

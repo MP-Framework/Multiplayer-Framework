@@ -79,7 +79,7 @@ local function hud()
     if r.finished then
         table.insert(rows, {spans = {{0, "Finished", "good"}, {14, string.format("%s %s", ordinal(r.finished.place), clock(r.finished.ms)), "good"}}})
     else
-        table.insert(rows, {spans = {{0, "Checkpoint", "dim"}, {14, string.format("%d/%d", math.max(0, math.min(r.next - 1, total)), total), "value"}}})
+        table.insert(rows, {spans = {{0, "Checkpoint", "dim"}, {14, string.format("%d/%d", math.max(0, math.min(r.next - 2, total)), total), "value"}}})
         local pos, target = mine(), r.points[if r.state == "running" then r.next else 2]
         if pos and target then
             table.insert(rows, {spans = {{0, "Next", "dim"}, {14, string.format("%d m", math.floor(flat(pos, target))), "value"}}})
