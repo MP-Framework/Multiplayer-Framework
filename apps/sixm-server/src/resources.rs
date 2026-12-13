@@ -669,10 +669,14 @@ impl Host {
         })?;
         if vm.name() == "moderation" {
             let (h, admins, session) = (self.handle.clone(), self.admins.clone(), self.session.clone());
+            let moves = std::cell::RefCell::new(larp_net::server::Moves::default());
             vm.function("", "moderate", move |_, (src, action, id, reason, selected): (u32, String, u32, String, Option<String>)| {
                 let roles = admins.read().unwrap_or_else(|e| e.into_inner());
                 let Some(context) = session.get() else { return Ok("Run this command directly.".to_owned()) };
                 if (src == 0) != context.0.is_none() { return Ok("Admin access required.".to_owned()) }
+                if matches!(action.as_str(), "goto" | "bring" | "acceptbring") {
+                    return Ok(moves.borrow_mut().run(&h, &roles, context, src, &action, id, &reason));
+                }
                 Ok(h.moderate(src, context, &roles, &action, id, &reason, selected.as_deref()))
             })?;
         }

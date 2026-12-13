@@ -50,6 +50,9 @@ Commands call `fn(source, args, raw)`. Console source is 0; client uses its own 
 
 ## Server
 
+Moderation also uses `moderate` for goto, bring and acceptbring (code in reason)
+from a live player command. Reserve `moderation:move` for server replies.
+
 A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
 | Function | Arguments | Result and limits | Example |

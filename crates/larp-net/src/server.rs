@@ -229,7 +229,12 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 /// others see them leave only if no connection with their key comes by then.
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
+#[path = "admin_moves.rs"]
+mod admin_moves;
+pub use admin_moves::Moves;
+
 struct Peer {
+    mobility: admin_moves::Status,
     admitted_at: Instant,
     session: u64,
     // A replacement inherits public membership until its own welcome is sent.
@@ -527,6 +532,7 @@ impl Hub {
         }
         if let Some(p) = self.peers.get_mut(&id) {
             p.zone = zone;
+            p.mobility.reset();
             p.raw_pose=None;
             p.driver_hold=None;
             p.seat_parent=None;
@@ -712,6 +718,7 @@ impl Hub {
         let everyone = p.far_sent.is_none_or(|t| t.elapsed() >= FAR_EVERY);
         if everyone {
             p.far_sent = Some(Instant::now());
+            p.mobility.broadcast(state.seq);
         }
         let says = Some(said(state));
         let changed = std::mem::replace(&mut p.said, says) != says;
@@ -1764,6 +1771,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
         let stale = h.peers.insert(id, Peer {
+            mobility: Default::default(),
             admitted_at: Instant::now(),
             session,
             announced,
@@ -1908,7 +1916,15 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             }
                         } else if let Some(s) = scripts() {
                             match m {
-                                ClientMsg::Event { name, args } => s.event(id, name, args),
+                                ClientMsg::Event { name, args } => {
+                                    if name == "sixm:mode" {
+                                        if let Some(p) = hub(&shared).peers.get_mut(&id).filter(|p| p.session == session) {
+                                            p.mobility.free = args.as_slice() == [serde_json::Value::Bool(false)];
+                                            p.mobility.reset();
+                                        }
+                                    }
+                                    s.event(id, name, args)
+                                },
                                 ClientMsg::Command { line } => s.session_command(id, session, line),
                                 _ => {}
                             }
@@ -2205,6 +2221,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             peer.seat=if admitted.is_some() { state.seat } else { crate::proto::NO_SEAT };
                             peer.raw_pose=Some((raw,Instant::now()));
                             peer.last_state_seq=Some(state.seq);
+                            peer.mobility.sample(state.time, state.flags);
                             peer.seat_parent=admitted;
                             let driving=crate::proto::flags::IN_VEHICLE | crate::proto::flags::DRIVER;
                             peer.driver_at=(admitted.is_some() && state.seat == -1 && state.flags & driving == driving).then(Instant::now);
