@@ -1827,6 +1827,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             pos: None,
             far_sent: None,
             last_state_seq: None,
+            drive_run: DriveRun::default(),
             street_session,
             last_enroll:0,
             last_share:[None;3],
