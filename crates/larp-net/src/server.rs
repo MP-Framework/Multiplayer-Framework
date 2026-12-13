@@ -230,6 +230,8 @@ async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientM
 pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 
 struct Peer {
+    // For duplicate checks only. Scripts and role checks use info.key.
+    claimed_key: String,
     admitted_at: Instant,
     session: u64,
     // A replacement inherits public membership until its own welcome is sent.
@@ -912,12 +914,12 @@ impl Handle {
         let mut h = hub(&self.hub);
         let (session, queued) = context;
         let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
-        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && admins.contains(&p.info.key));
+        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && !p.info.is_guest() && admins.contains(&p.info.key));
         if src != 0 && actor.is_none() { return "Admin access required.".into() }
         if action == "whitelist" {
             let tx = actor.map(|p| p.tx.clone());
             let Hub { whitelist, peers, .. } = &mut *h;
-            let online = peers.values().filter(|p| p.conn.close_reason().is_none())
+            let online = peers.values().filter(|p| !p.info.is_guest() && p.conn.close_reason().is_none())
                 .map(|p| (p.info.id, p.info.key.as_str(), p.info.name.as_str(), p.announced && p.admitted_at <= queued));
             let lines = match whitelist.command(reason, online) {
                 Ok(change) => {
@@ -963,6 +965,7 @@ impl Handle {
             return "An admin can only be removed from the server window. For anyone else, refresh the list and try again.".into()
         }
         if action == "ban" {
+            if target.info.is_guest() { return "Guests have no verified key. Use kick instead.".into() }
             let by = actor.map_or_else(|| "console".into(), |p| format!("#{src} {}", p.info.name));
             let info = target.info.clone();
             let conn = target.conn.clone();
@@ -1654,6 +1657,23 @@ async fn write_update(send: &mut quinn::SendStream, msg: &ServerMsg) -> Result<(
     }
 }
 
+const UPDATE_JOIN: &str = "Update sixm to join with your identity and permissions.";
+
+fn guest_key(nonce: &[u8; 32], gated: bool, occupied: bool) -> Result<String, String> {
+    if gated || occupied { return Err(UPDATE_JOIN.into()) }
+    // A separate namespace keeps guest play out of saved roles, zones and IDs.
+    Ok(format!("guest:{}", tls::hex(&nonce[16..])))
+}
+
+#[test]
+fn guest_admission_never_reuses_a_player() {
+    assert!(guest_key(&[1; 32], true, false).is_err());
+    assert!(guest_key(&[1; 32], false, true).is_err());
+    let key = guest_key(&[1; 32], false, false).unwrap();
+    assert_ne!(key, guest_key(&[2; 32], false, false).unwrap());
+    assert!(PlayerInfo { key, name: String::new(), id: 1 }.is_guest());
+}
+
 async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
@@ -1692,12 +1712,16 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         n
     };
     write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&nonce) }).await?;
-    let Some(ClientMsg::Proof { signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    let Some(ClientMsg::Proof { signature, connection_signature }) = read_msg::<ClientMsg>(&mut recv).await? else {
         return Err(Error::Protocol("no proof".into()));
     };
-    if !key.bytes().all(|c| c.is_ascii_hexdigit()) || !identity::verify(&key, &nonce, &signature) {
+    let message = identity::join_message(&conn, &nonce)?;
+    let Some(proven) = identity::check_join(&key, &nonce, &signature, connection_signature.as_deref(), &message) else {
         refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
         return Err(Error::Refused("bad signature".into()));
+    };
+    if !proven {
+        warning = Some(format!("Playing as a guest. {UPDATE_JOIN}"));
     }
     // The same key again, proven: the player came back (a game that crashed,
     // reloaded sixm or lost its network) before its old connection timed
@@ -1711,8 +1735,16 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let mut h = hub(&shared);
         // After proof, before invitation refusal history or a name claim.
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
-        let Hub { bans, whitelist, .. } = &mut *h;
-        whitelist.admit(bans, &key, &name, admins.contains(&key))?;
+        let claimed_key = key;
+        let key = if proven {
+            let Hub { bans, whitelist, .. } = &mut *h;
+            whitelist.admit(bans, &claimed_key, &name, admins.contains(&claimed_key))?;
+            claimed_key.clone()
+        } else {
+            h.bans.check(&claimed_key)?;
+            guest_key(&nonce, h.character_names.is_some() || h.whitelist.requires_identity(),
+                h.peers.values().any(|p| p.claimed_key == claimed_key))?
+        };
         drop(admins);
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
@@ -1763,7 +1795,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
-        let stale = h.peers.insert(id, Peer { admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
+        let stale = h.peers.insert(id, Peer { claimed_key, admitted_at: Instant::now(), session, announced, info: PlayerInfo { id, name: name.clone(), key: key.clone() }, conn: conn.clone(), tx, pos: None, far_sent: None, last_state_seq: None, street_session,last_enroll:0, last_share:[None;3], raw_pose:None, driver_hold:None, seat_parent: None, passenger_at: None, driver_at: None, seat: crate::proto::NO_SEAT, car: None, heading: 0.0, population: None, look: None, receives_looks, zone, voice_sent: None, radio_sent: None, voice_mode: 1, voice_wideband:false, voice_heard: Vec::new(), feed: Feed::default(), out: Outbox::new(conn.clone(), GATHER), said: None });
         // Serialize the tail and initial looks with all later zone updates.
         let tx = &h.peers[&id].tx;
         let visible = h.objects.values().filter(|o| h.zone_of(o.owner) == zone
@@ -1775,9 +1807,9 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let greeting = if has_chat { h.rules.greeting(&name) } else { None };
-        Ok((id, name, count, has_chat, welcome, stale, greeting))
+        Ok((id, name, key, count, has_chat, welcome, stale, greeting))
     })();
-    let (id, name, count, has_chat, welcome, stale, greeting) = match admitted {
+    let (id, name, key, count, has_chat, welcome, stale, greeting) = match admitted {
         Ok(join) => join,
         Err(reason) => {
             refuse_with(&conn, &mut send, reason.clone()).await;
@@ -2248,7 +2280,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     // Away for a moment: hold the place until the same key comes back.
     writer.abort();
     let mine = |h: &Hub| h.peers.get(&id).is_some_and(|p| p.conn.stable_id() == conn.stable_id());
-    if ended == "away for a moment" {
+    if proven && ended == "away for a moment" {
         let until = Instant::now() + AWAY_HOLD;
         while Instant::now() < until && mine(&hub(&shared)) {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2274,6 +2306,10 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
         let mut h = hub(shared);
         let Some(peer) = take_if_current(&mut h.peers, id, |p| p.conn.stable_id() == connection) else { return false };
         let zone = peer.zone;
+        if me.is_guest() {
+            h.ids.remove(&me.key);
+            h.zones.remove(&me.key);
+        }
         h.release_cars((id, connection), zone);
         let (handed, removed) = h.give_up(id, zone);
         if peer.announced { h.tell_zone(zone, id, &ServerMsg::Left { id }); }
