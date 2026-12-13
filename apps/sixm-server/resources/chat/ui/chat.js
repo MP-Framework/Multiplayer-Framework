@@ -58,6 +58,7 @@ function present(next){
       line.setSelectionRange(line.value.length,line.value.length);
     }
     lastEdit=next.edit;line.focus();
+    if(!composing)checkLength();
   }
   if(!wasOpen||wasAtBottom)toBottom();else log.scrollTop=oldScroll;
   suggestions();

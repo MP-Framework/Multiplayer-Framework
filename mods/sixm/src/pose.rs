@@ -894,6 +894,12 @@ pub fn posed(id: u32) -> bool {
     TARGETS.read().ok().is_some_and(|t| t.as_ref().is_some_and(|t| t.values().any(|x| !x.npc && x.player == id && x.at.elapsed().as_millis() <= STALE_MS)))
 }
 
+fn pose_counts(is_npc: impl Iterator<Item = bool>) -> (usize, usize) {
+    is_npc.fold((0, 0), |(players, npcs), npc| {
+        if npc { (players, npcs + 1) } else { (players + 1, npcs) }
+    })
+}
+
 /// `mod sixm poses`.
 pub fn report(m: &Mod, view: Option<&View>) -> String {
     let me = larp_mod_api::game::player_ped(m);
@@ -904,7 +910,9 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
     // our own pose back): mean and worst turn of shared bones, degrees.
     let ours = me.and_then(sample);
     let mut matches = Vec::new();
-    for (&skeleton, t) in TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default().iter() {
+    let targets = TARGETS.read().ok().and_then(|t| t.clone()).unwrap_or_default();
+    let (players, npcs) = pose_counts(targets.values().map(|t| t.npc));
+    for (&skeleton, t) in &targets {
         if t.npc { continue }
         let Some(ped) = puppets::ped_of(t.player) else { continue };
         let theirs = sample(ped);
@@ -960,7 +968,7 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
         NPC_SENDING.lock().map_or(0, |s| s.sent),
         NPC_SENDING.lock().map_or((0, 0, 0, 0, None), |s| (s.last_round.0, s.last_round.1, s.no_model, s.no_sample, s.last_refusal.clone())),
         view.map_or(0, |v| v.object_poses.len()),
-        TARGETS.read().ok().and_then(|t| t.as_ref().map(|t| t.values().filter(|x| x.npc).count())).unwrap_or(0),
+        npcs,
         HOOKED.load(Ordering::Relaxed),
         ours.as_ref().map_or_else(String::new, |(print, l, _, _)| {
             let b = bones_of(*print, l.len());
@@ -969,7 +977,7 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
         }),
         own, shape, me.and_then(|p| crate::world::model_of(m, p)).map(|v| format!("{v:x}")),
         view.map_or(0, |v| v.poses.len()),
-        TARGETS.read().ok().and_then(|t| t.as_ref().map(HashMap::len)).unwrap_or(0),
+        players,
         APPLIED.load(Ordering::Relaxed),
         DRIVEN.load(Ordering::Relaxed)
     )
@@ -978,6 +986,13 @@ pub fn report(m: &Mod, view: Option<&View>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_targets_are_not_player_puppets() {
+        assert_eq!(pose_counts([false, true, true].into_iter()), (1, 2));
+        assert_eq!(pose_counts([true].into_iter()), (0, 1));
+        assert_eq!(pose_counts(std::iter::empty()), (0, 0));
+    }
 
     #[test]
     fn rotations_survive_the_wire() {

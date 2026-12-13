@@ -344,8 +344,22 @@ pub fn drive(m: &Mod, id: u32, puppet: Guid, clips: &[Clip], at: Instant) {
     }
 }
 
+// Mirror the lookup windows. Old component addresses otherwise survive
+// every departure and are scanned again on each later clip.
+fn expire<T>(items: &mut Vec<T>, now: Instant, ms: u128, at: impl Fn(&T) -> Instant) {
+    items.retain(|entry| now.saturating_duration_since(at(entry)).as_millis() < ms);
+}
+
 /// Ends the clips of puppets whose sender's clips stopped coming.
 pub fn tidy(m: &Mod) {
+    // Do not hold either lock while taking the other.
+    let now = Instant::now();
+    if let Ok(mut d) = DRIVE.try_write() {
+        expire(&mut d, now, 2000, |d| d.at);
+    }
+    if let Ok(mut w) = WRITTEN.try_lock() {
+        expire(&mut w, now, 500, |w| w.1);
+    }
     let ended: Vec<Playing> = {
         let mut playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
         let Some(playing) = playing.as_mut() else { return };
@@ -360,7 +374,7 @@ pub fn tidy(m: &Mod) {
 }
 
 pub fn report() -> String {
-    let drive = DRIVE.read().map(|d| d.len()).unwrap_or(0);
+    let drive = DRIVE.read().map(|d| d.iter().filter(|d| d.at.elapsed().as_secs() < 2).count()).unwrap_or(0);
     let own = SEEN.lock().map(|s| s.iter().filter(|e| e.1.elapsed().as_millis() < GONE_MS).count()).unwrap_or(0);
     format!("clip sync {}; hooked {}; {own} own clip records; {drive} puppets driven", if on() { "on" } else { "off" }, HOOKED.load(Ordering::Acquire))
 }
@@ -368,6 +382,18 @@ pub fn report() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_history_stops_at_each_lookup_boundary() {
+        use std::time::Duration;
+        let at = Instant::now();
+        for ms in [500_u64, 2000] {
+            let mut entries = vec![(1, at), (2, at + Duration::from_millis(1))];
+            expire(&mut entries, at + Duration::from_millis(ms), ms.into(), |e| e.1);
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].0, 2);
+        }
+    }
 
     #[test]
     fn clips_round_trip_after_a_body() {

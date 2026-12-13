@@ -1282,6 +1282,28 @@ impl Allowance {
     }
 }
 
+// Audience selection updates the relay even when nobody listens.
+fn relay_to<T>(audience: Vec<T>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
+    if audience.is_empty() { return; }
+    let bytes = bytes::Bytes::from(encode());
+    for peer in audience { send(peer, bytes.clone()); }
+}
+
+#[test]
+fn relay_encodes_once_only_with_listeners() {
+    use std::cell::Cell;
+    let count = Cell::new(0);
+    let encode = || { count.set(count.get() + 1); vec![42] };
+    relay_to(Vec::<u8>::new(), encode, |_, _| unreachable!());
+    assert_eq!(count.get(), 0);
+    let sum = Cell::new(0);
+    relay_to(vec![1, 2], encode, |id, bytes| {
+        assert_eq!(bytes.as_ref(), &[42]);
+        sum.set(sum.get() + id);
+    });
+    assert_eq!((count.get(), sum.get()), (1, 3));
+}
+
 fn send_to(shared: &Shared, to: u32, msg: ServerMsg) -> bool {
     hub(shared).peers.get(&to).is_some_and(|p| p.tx.send(msg).is_ok())
 }
@@ -1891,15 +1913,13 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                 }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
-                        let out = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
                         let others = {
                             let mut h = hub(&shared);
                             let Some(at) = h.peers.get(&id).and_then(|p| p.pos) else { continue };
                             h.pose_audience(Thing::Player(id), at, id)
                         };
-                        for o in others {
-                            o.send(Kind::Pose(Thing::Player(id)), out.clone());
-                        }
+                        relay_to(others, || crate::proto::encode_pose(id, seq, pose),
+                            |o, out| o.send(Kind::Pose(Thing::Player(id)), out));
                     }
                 }
                 Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
@@ -1999,10 +2019,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             peer.heading=state.heading;
                             h.hearing(&state,id)
                         };
-                        let out:bytes::Bytes=Datagram::State{from:id,state}.encode().into();
-                        for o in others {
-                            o.send(Kind::State(Thing::Player(id), said(&state)), out.clone());
-                        }
+                        relay_to(others, || Datagram::State { from: id, state }.encode(),
+                            |o, out| o.send(Kind::State(Thing::Player(id), said(&state)), out));
                     }
                     Some(Datagram::Object { id: oid, mut state }) => {
                         let relay = {
@@ -2045,8 +2063,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                             } else { None }
                         };
                         if let Some(others) = relay {
-                            let out: bytes::Bytes = Datagram::Object { id: oid, state }.encode().into();
-                            for o in others { o.send(Kind::State(Thing::Object(oid), said(&state)), out.clone()); }
+                            relay_to(others, || Datagram::Object { id: oid, state }.encode(),
+                                |o, out| o.send(Kind::State(Thing::Object(oid), said(&state)), out));
                         }
                     }
                     None => {}

@@ -229,6 +229,7 @@ struct Runtime {
     wanted: BTreeMap<String, String>,
     /// The network's events for resources, until the next tick.
     queue: Vec<Event>,
+    changing_server: bool,
     shared: Rc<RefCell<Shared>>,
     /// Whether sixm holds the keys / wants text (for the console or a resource).
     capturing: bool,
@@ -269,6 +270,12 @@ static VOICE_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 pub fn voice_running() -> bool {
     VOICE_RUNNING.load(std::sync::atomic::Ordering::Acquire)
+}
+
+// Called while publishing a receiver, before it can queue any events.
+// The menu may switch servers between the network and resource ticks.
+pub fn new_connection() {
+    with_rt(Runtime::change_server);
 }
 
 pub fn queue(e: &Event) {
@@ -322,6 +329,7 @@ fn say(m: &Mod, text: &str, tone: Tone) {
 /// the typed text, runs the scripts, sends what they asked to.
 pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
     with_rt(|rt| {
+        rt.finish_change(|rt, name| rt.stop(m, name));
         {
             let mut s = rt.shared.borrow_mut();
             s.me = view.as_ref().and_then(|v| v.id).map(|id| (id, crate::net::name(m)));
@@ -579,6 +587,24 @@ fn panel(columns: u16, rows: Table) -> mlua::Result<Panel> {
 }
 
 impl Runtime {
+    fn change_server(&mut self) {
+        self.queue.clear();
+        self.changing_server = true;
+    }
+
+    fn finish_change(&mut self, mut stop: impl FnMut(&mut Self, &str)) {
+        if !std::mem::take(&mut self.changing_server) { return; }
+        for name in self.running.keys().cloned().collect::<Vec<_>>() {
+            stop(self, &name);
+        }
+        self.wanted.clear();
+        // Stop handlers and commands queued before the switch belong to
+        // the previous server. Keep the incoming receiver's events.
+        let mut s = self.shared.borrow_mut();
+        s.out.clear();
+        s.typed.clear();
+    }
+
     fn event(&mut self, m: &Mod, client: Option<&Client>, e: Event) {
         match e {
             Event::Disconnected(_) | Event::Refused(_) => {
@@ -1181,6 +1207,29 @@ impl Runtime {
 
 #[cfg(test)]
 mod input_tests {
+    #[test]
+    fn switching_receivers_keeps_only_incoming_events() {
+        use super::{Event, Runtime, Out};
+        let mut rt = Runtime::default();
+        rt.wanted.insert("chat".into(), "same".into());
+        let (vm, _) = editor();
+        rt.running.insert("chat".into(), super::Running { vm, hash: "same".into() });
+        rt.queue.push(Event::Notice("old".into()));
+        rt.shared.borrow_mut().out.push(Out::Command("old".into()));
+        rt.change_server();
+        rt.queue.push(Event::Resources(vec![]));
+        rt.finish_change(|rt, name| {
+            assert_eq!(rt.running.remove(name).unwrap().hash, "same");
+            rt.shared.borrow_mut().out.push(Out::Command("stopping".into()));
+        });
+        assert!(rt.running.is_empty());
+        assert!(matches!(rt.queue.as_slice(), [Event::Resources(_)]));
+        assert!(rt.wanted.is_empty() && rt.shared.borrow().out.is_empty());
+        rt.wanted.insert("chat".into(), "same".into());
+        rt.finish_change(|_, _| unreachable!());
+        assert_eq!(rt.wanted.len(), 1);
+    }
+
     use super::{Json, Limits, Rc, RefCell, Shared, Vm, from_page, input_claims, run_started};
 
     #[test]

@@ -902,7 +902,8 @@ const POSE: u8 = 4;
 pub const MAX_POSE: usize = 1100;
 
 pub fn encode_pose(from: u32, seq: u32, pose: &[u8]) -> Vec<u8> {
-    let mut b = vec![POSE];
+    let mut b = Vec::with_capacity(9 + pose.len());
+    b.push(POSE);
     b.extend_from_slice(&from.to_le_bytes());
     b.extend_from_slice(&seq.to_le_bytes());
     b.extend_from_slice(pose);
@@ -1102,7 +1103,17 @@ const STATE_LEN: usize = 1 + 4 + 4 + 4 + 12 + 4 + 4 + 12 + 2 + 2 + 8 + 8 + 8 + 4
 
 impl Datagram {
     pub fn encode(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(STATE_LEN);
+        let capacity = match *self {
+            Datagram::Echo { .. } => 17,
+            Datagram::State { state: s, .. } | Datagram::Object { state: s, .. } => {
+                let parent = matches!(self, Datagram::State { .. }) && s.seat_parent != 0
+                    && s.vehicle != 0 && s.flags & flags::IN_VEHICLE != 0 && s.seat >= -1;
+                STATE_LEN + 8 * usize::from(parent)
+                    + 8 * usize::from(s.driver_inputs.is_some() && s.vehicle != 0)
+                    + 6 * usize::from(s.lights.is_some())
+            }
+        };
+        let mut b = Vec::with_capacity(capacity);
         match *self {
             Datagram::State { from: who, state: s } | Datagram::Object { id: who, state: s } => {
                 b.push(if matches!(self, Datagram::Object { .. }) { OBJECT } else { STATE });
@@ -1575,6 +1586,13 @@ mod tests {
         };
         let both_bytes = both.encode();
         assert_eq!(both_bytes.len(), STATE_LEN + 8 + 8 + 6);
+        assert_eq!(both_bytes.capacity(), both_bytes.len());
+        for n in [0, 1, 12, MAX_POSE] {
+            let pose = vec![1; n];
+            let bytes = encode_pose(3, 4, &pose);
+            assert_eq!(bytes.capacity(), bytes.len());
+            assert_eq!(decode_pose(&bytes), Some((3, 4, pose.as_slice())));
+        }
         assert_eq!(&both_bytes[STATE_LEN + 16..STATE_LEN + 20], b"VL01");
         let Some(Datagram::State { state: got, .. }) = Datagram::decode(&both_bytes) else { panic!("both extensions decode") };
         assert_eq!(got.lights, Some(lights));

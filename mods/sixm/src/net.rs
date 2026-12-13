@@ -160,6 +160,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         n.send_gate.reset();
         // Publish the destination with its receiver, including on retries.
         n.server = Some(addr.to_owned());
+        resources::new_connection();
         n.client = Some(client);
         n.story_notice = None;
     }
