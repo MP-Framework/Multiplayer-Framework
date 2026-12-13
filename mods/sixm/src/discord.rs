@@ -1,4 +1,4 @@
-//! Opt-in, one worker. Neither pipe I/O nor the shutdown join holds STATE.
+//! On unless the player turned it off, one worker. Neither pipe I/O nor the shutdown join holds STATE.
 use larp_mod_api::Mod;
 use serde_json::{Value, json};
 use std::{
@@ -18,7 +18,7 @@ fn configured(id: &str) -> bool {
 pub fn available() -> bool {
     cfg!(windows) && configured(APP)
 }
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
 struct State {
@@ -26,19 +26,20 @@ struct State {
     clear: bool,
     stop: bool,
 }
-static MODE: AtomicU8 = AtomicU8::new(0);
-/// When what is shown began, in seconds since 1970; 0: not known yet.
-static SINCE: AtomicU64 = AtomicU64::new(0);
+/// What is shown (the low 2 bits) and since when, in seconds since 1970: one
+/// value, so the two always belong together. 0: not known yet.
+static SHOWN: AtomicU64 = AtomicU64::new(0);
 pub fn sample(joined: bool, story: bool) {
-    let mode = if joined { 2 } else { u8::from(story) };
-    if SINCE.load(Ordering::Relaxed) == 0 || MODE.load(Ordering::Relaxed) != mode {
+    let mode = if joined { 2 } else { u64::from(story) };
+    let was = SHOWN.load(Ordering::Relaxed);
+    if was == 0 || was & 3 != mode {
         let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
-        SINCE.store(now, Ordering::Relaxed);
-        MODE.store(mode, Ordering::Relaxed);
+        SHOWN.store(now << 2 | mode, Ordering::Relaxed);
     }
 }
 /// Fixed words and how long, never which server.
-fn activity(mode: u8, since: u64) -> Value {
+fn activity(shown: u64) -> Value {
+    let (mode, since) = (shown & 3, shown >> 2);
     let details = match mode {
         0 => "In the menus",
         1 => "Story mode",
@@ -55,22 +56,44 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 pub fn preferences() -> Option<bool> {
     available().then(|| state().on)
 }
+/// On for a player who never chose; off for "off", and for a choice that
+/// cannot be read.
+fn wanted(pref: std::io::Result<String>) -> bool {
+    match pref {
+        Ok(p) => p.trim() == "on",
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
 pub fn start(m: &Mod) {
     if !available() {
         return;
     }
-    let pref = std::fs::read_to_string(m.data_dir().join(PREF)).unwrap_or_default();
-    *state() = State { on: pref == "on", ..Default::default() };
+    let on = wanted(std::fs::read_to_string(m.data_dir().join(PREF)));
+    *state() = State { on, ..Default::default() };
     let worker = thread::Builder::new().name("sixm-presence".into()).spawn(|| run(&STATE, pipe)).ok();
     *WORKER.lock().unwrap() = worker;
     m.on_unload(|| {
         state().stop = true;
         if let Some(t) = WORKER.lock().unwrap().take() {
-            t.thread().unpark();
+            while !t.is_finished() {
+                t.thread().unpark();
+                cancel(&t);
+                thread::sleep(Duration::from_millis(5));
+            }
             let _ = t.join();
         }
     });
 }
+/// Ends a call to the pipe that `t` is stuck in. None should be: this is so
+/// that no Discord can ever hold up the unload.
+#[cfg(windows)]
+fn cancel(t: &thread::JoinHandle<()>) {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the thread's own handle, open while `t` lives.
+    unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(t.as_raw_handle()) };
+}
+#[cfg(not(windows))]
+fn cancel(_: &thread::JoinHandle<()>) {}
 pub fn save(m: &Mod, on: bool) -> Result<String, String> {
     let worker = WORKER.lock().unwrap();
     let pref = if on { "on" } else { "off" };
@@ -95,17 +118,14 @@ impl Read for Pipe {
     #[cfg(windows)]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         use std::os::windows::io::AsRawHandle;
-        // Asked first: a read of an empty pipe comes back as a closed one
-        // (`File` takes ERROR_NO_DATA for the end).
-        let (mut ready, none) = (0, std::ptr::null_mut::<std::ffi::c_void>());
-        // SAFETY: our own open handle; only the count is written.
-        let open = unsafe {
-            windows_sys::Win32::System::Pipes::PeekNamedPipe(self.0.as_raw_handle(), none, 0, none.cast(), &mut ready, none.cast())
+        // Not `File::read`: that takes "nothing there yet" (ERROR_NO_DATA,
+        // 232) for the end of the pipe.
+        let (mut got, len) = (0, u32::try_from(buf.len()).unwrap_or(u32::MAX));
+        // SAFETY: our own open handle, and no more than `buf` holds.
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::ReadFile(self.0.as_raw_handle(), buf.as_mut_ptr(), len, &mut got, std::ptr::null_mut())
         };
-        if open != 0 && ready == 0 {
-            return Err(std::io::ErrorKind::WouldBlock.into());
-        }
-        self.0.read(buf)
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(got as usize) }
     }
     #[cfg(not(windows))]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -186,7 +206,7 @@ fn session(p: &mut (impl Read + Write), state: &Mutex<State>, pace: &mut Pace) -
             }
             return Some(());
         }
-        let activity = activity(MODE.load(Ordering::Relaxed), SINCE.load(Ordering::Relaxed));
+        let activity = activity(SHOWN.load(Ordering::Relaxed));
         let at = Instant::now();
         if ack.is_some_and(|d| at >= d) {
             return None;
@@ -397,10 +417,16 @@ mod tests {
         });
     }
     #[test]
+    fn on_until_turned_off() {
+        assert!(wanted(Err(io::ErrorKind::NotFound.into())), "never chose");
+        assert!(wanted(Ok("on".into())) && !wanted(Ok("off".into())));
+        assert!(!wanted(Err(io::ErrorKind::PermissionDenied.into())) && !wanted(Ok(String::new())));
+    }
+    #[test]
     fn privacy() {
         assert!(!configured(""));
-        assert_eq!(activity(2, 0), json!({"details":"Playing online"}));
-        assert_eq!(activity(1, 7), json!({"details":"Story mode","timestamps":{"start":7}}));
+        assert_eq!(activity(2), json!({"details":"Playing online"}));
+        assert_eq!(activity(7 << 2 | 1), json!({"details":"Story mode","timestamps":{"start":7}}));
     }
     /// A real pipe, served slowly: waiting for an answer is not the end.
     #[cfg(windows)]
@@ -415,28 +441,41 @@ mod tests {
         assert!(server as isize != -1);
         // SAFETY: the handle just made, owned from here.
         let server = unsafe { std::fs::File::from_raw_handle(server) };
-        let mut ours = open(&name).unwrap();
+        let ours = open(&name).unwrap();
         let s = enabled();
         thread::scope(|scope| {
             let state = &s;
-            let client = scope.spawn(move || session(&mut ours, state, &mut Pace::default()));
-            let next = || {
+            // `ours` closes when the session ends, which ends our reads too.
+            let client = scope.spawn(move || {
+                let mut ours = ours;
+                session(&mut ours, state, &mut Pace::default())
+            });
+            // A failed check below stops the session as well.
+            struct Stop<'a>(&'a Mutex<State>);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
+                }
+            }
+            let _stop = Stop(&s);
+            let next = |op: u32| {
                 let mut head = [0; 8];
                 (&server).read_exact(&mut head).unwrap();
+                assert_eq!(head[..4], op.to_le_bytes());
                 let mut body = vec![0; u32::from_le_bytes(head[4..].try_into().unwrap()) as usize];
                 (&server).read_exact(&mut body).unwrap();
                 serde_json::from_slice::<Value>(&body).unwrap()
             };
-            assert_eq!(next()["client_id"], APP);
+            assert_eq!(next(0), json!({"v":1,"client_id":APP}));
             thread::sleep(Duration::from_millis(300));
             send(&mut &server, 1, READY).unwrap();
-            let shown = next();
+            let shown = next(1);
             assert!(shown["args"]["activity"]["details"].is_string());
             send(&mut &server, 1, json!({"cmd":"SET_ACTIVITY","nonce":shown["nonce"]}).to_string().as_bytes()).unwrap();
             thread::sleep(Duration::from_millis(300));
             assert!(!client.is_finished(), "a quiet Discord is not a closed one");
             s.lock().unwrap().on = false;
-            assert_eq!(next()["args"]["activity"], Value::Null);
+            assert_eq!(next(1)["args"].get("activity"), Some(&Value::Null));
             assert!(client.join().unwrap().is_some());
         });
     }
