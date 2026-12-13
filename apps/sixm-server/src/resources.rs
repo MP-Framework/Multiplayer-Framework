@@ -563,6 +563,9 @@ impl Host {
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
             store_api(&vm, dir.join("store.json"))?;
+            if name == "weapons" {
+                vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
+            }
             if let Some(fx) = &fx {
                 let (later, me) = (self.later.clone(), name.to_owned());
                 vm.function("__fivem", "others", move |lua, (event, args): (String, Variadic<Value>)| {
@@ -704,6 +707,13 @@ impl Host {
         let later = self.later.clone();
         vm.function("", "emit", move |lua, (name, args): (String, Variadic<Value>)| {
             later.borrow_mut().push(Later::Local(name, to_json(lua, args)?));
+            Ok(())
+        })?;
+        let later = self.later.clone();
+        vm.function("", "give_weapon", move |_, (id, name): (u32, String)| {
+            if id != 0 && !name.is_empty() && name.len() <= 40 {
+                later.borrow_mut().push(Later::Local("weapons:script".into(), vec![Json::from(id), Json::from(name)]));
+            }
             Ok(())
         })?;
         vm.set("SERVER", true)?;

@@ -1,5 +1,20 @@
 # Running the server
 
+## Optional equipment
+
+Set `access` in `resources/weapons/server.luau` to `admins` (default),
+`everyone` or `nobody`. Run `restart weapons`. Clients refresh the F3 page
+within 30 seconds; permissions are checked again for every request.
+Keep the kind headers in `weapons.txt` and at least one named row. Remove
+unwanted rows. Only verified IDs in their original kinds are allowed.
+Lines starting with # are inactive. Menu, `/weapon` and script requests share
+a three-second limit per recipient. No refill command is registered.
+Update both server and client for the expanded list.
+Stopping the resource ends polling; already issued items belong to the game.
+This controls grants, **not** inventory or combat. The server sees a reported
+held item, not where it came from. It cannot distinguish an independent
+client change from an ordinary pickup, nor revoke it.
+
 [Setup](../../apps/sixm-server/HOSTING.md) · [Settings](server-toml.md) · [Updates](updates.md)
 
 Type these in the **server window**, without a slash. Use lower case and a
