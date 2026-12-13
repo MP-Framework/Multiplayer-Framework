@@ -18,7 +18,7 @@ use larp_net::update::{Checked, FROM, Failure, Validator, check};
 mod policy;
 
 /// This build. Raised for every release: only a higher one replaces it.
-pub const BUILD: u32 = 187;
+pub const BUILD: u32 = 188;
 /// The release key's public half.
 const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 
@@ -34,6 +34,8 @@ struct State {
     install_failed: Option<InstallError>,
     validator: Option<Validator>,
     waiting: Option<(u32, Vec<u8>)>,
+    written: bool,
+    join_wait: Option<(Stage, Instant)>,
     said: String,
 }
 static STATE: Mutex<State> = Mutex::new(State {
@@ -47,6 +49,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     install_failed: None,
     validator: None,
     waiting: None,
+    written: false,
+    join_wait: None,
     said: String::new(),
 });
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -63,8 +67,60 @@ fn file() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var_os("LARP_MODS")?).join("sixm.dll");
     p.is_file().then_some(p)
 }
+const OFF_FILE: &str = "no-update.txt";
+
 fn off(m: &Mod) -> bool {
-    m.data_dir().join("no-update.txt").exists()
+    m.data_dir().join(OFF_FILE).exists()
+}
+
+/// Whether SixM updates itself.
+pub fn enabled(m: &Mod) -> bool {
+    !off(m)
+}
+
+/// Turns updating itself on or off (the settings).
+pub fn set_enabled(m: &Mod, on: bool) -> Result<String, String> {
+    keep_off(&m.data_dir(), !on).map_err(|e| format!("couldn't save that: {e}"))?;
+    // Started with updates off, the checker never ran, so nothing is due:
+    // it starts now, as at load, and goes on by the usual policy after.
+    if on {
+        let mut s = state();
+        if s.check.is_none() && s.finished.is_none() {
+            ask(&mut s, false);
+        }
+    }
+    Ok(if on {
+        "SixM updates itself again.".into()
+    } else {
+        "SixM won't update itself until this is turned back on.".into()
+    })
+}
+
+/// Writes or removes `no-update.txt` in `dir`.
+fn keep_off(dir: &std::path::Path, off: bool) -> std::io::Result<()> {
+    let file = dir.join(OFF_FILE);
+    if off {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(
+            file,
+            "Updates turned off in SixM's settings. Delete this file, or turn them on there, to update again.\n",
+        )
+    } else {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A check for an update, asked for now (the settings' button).
+pub fn check_now(m: &Mod) -> String {
+    manual(m, false)
+}
+
+/// What the updater said last.
+pub fn said() -> String {
+    state().said.clone()
 }
 fn interval() -> Option<u64> {
     std::env::var("LARP_SIXM_UPDATE_EVERY").ok()?.parse().ok()
@@ -109,6 +165,92 @@ pub fn start(m: &Mod) {
     }
     ask(&mut state(), false);
 }
+// A check includes the download. Only forward progress buys more time;
+// repeated polls must not strand a player if the host never reloads us.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage { Checking, Ready, Written }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Gate { Join, Announce, Wait }
+
+fn gate(
+    last: &mut Option<(Stage, Instant)>,
+    now: Instant,
+    stage: Option<Stage>,
+) -> Gate {
+    let Some(stage) = stage else { return Gate::Join };
+    let Some((previous, since)) = last else {
+        *last = Some((stage, now));
+        return Gate::Announce;
+    };
+    if now.saturating_duration_since(*since) >= Duration::from_secs(10) {
+        return Gate::Join;
+    }
+    if stage > *previous {
+        *previous = stage;
+        *since = now;
+    }
+    Gate::Wait
+}
+
+/// Only the saved last server, once the world is ready. Never block the
+/// tick: it still needs to collect the check and install a verified update.
+pub(crate) fn hold_autojoin(m: &Mod) -> bool {
+    // Plain cargo builds, including --release, are for local use.
+    if !cfg!(feature = "nui-release") || cfg!(debug_assertions) || BUILD == 0 {
+        return false;
+    }
+    if off(m) || file().is_none() {
+        return false;
+    }
+    let decision = {
+        let mut s = state();
+        let stage = if s.written {
+            Some(Stage::Written)
+        } else if s.install_failed.is_some() {
+            None
+        } else if s.waiting.is_some() {
+            Some(Stage::Ready)
+        } else {
+            s.check.as_ref().map(|_| Stage::Checking)
+        };
+        gate(&mut s.join_wait, Instant::now(), stage)
+    };
+    if decision == Gate::Announce {
+        crate::ui::notify(m, "Waiting for SixM to update before joining.", 4000);
+    }
+    decision != Gate::Join
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    #[test]
+    fn announce_once_and_release_when_idle_or_stalled() {
+        let mut last = None;
+        let t = Instant::now();
+        let check = Some(Stage::Checking);
+        assert_eq!(gate(&mut last, t, None), Gate::Join);
+        assert_eq!(gate(&mut last, t, check), Gate::Announce);
+        assert_eq!(gate(&mut last, t + Duration::from_secs(9), check), Gate::Wait);
+        assert_eq!(gate(&mut last, t + Duration::from_secs(10), check), Gate::Join);
+        assert_eq!(gate(&mut last, t, None), Gate::Join);
+    }
+
+    #[test]
+    fn allow_install_and_reload_but_not_endless_polls() {
+        let mut last = None;
+        let t = Instant::now();
+        let mut at = |sec, stage| gate(&mut last, t + Duration::from_secs(sec), Some(stage));
+        assert_eq!(at(0, Stage::Checking), Gate::Announce);
+        assert_eq!(at(8, Stage::Ready), Gate::Wait);
+        assert_eq!(at(14, Stage::Written), Gate::Wait);
+        assert_eq!(at(20, Stage::Checking), Gate::Wait);
+        assert_eq!(at(24, Stage::Written), Gate::Join);
+    }
+}
+
 pub fn tick(m: &Mod, playing: bool) {
     let done = {
         let mut s = state();
@@ -259,7 +401,10 @@ fn install_waiting(m: &Mod) {
     let Some((build, dll))=waiting else { return };
     match install(&dll) {
         Ok(()) => {
-            state().install_failed = None;
+            let mut s = state();
+            s.install_failed = None;
+            s.written = true;
+            drop(s);
             say(m, format!("build {build} written to disk; waiting for the game to reload it"));
             crate::ui::notify(&m, &format!("SixM build {build} installed; reloading"), 6000);
         }
@@ -419,6 +564,23 @@ pub fn command(m: &Mod, arg: Option<&str>) -> String {
             };
             format!("sixm build {BUILD}: {status}")
         }
+    }
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::{OFF_FILE, keep_off};
+
+    #[test]
+    fn updates_turned_off_and_on_from_the_settings() {
+        let dir = std::env::temp_dir().join(format!("sixm-no-update-{}", std::process::id()));
+        keep_off(&dir, true).unwrap();
+        assert!(dir.join(OFF_FILE).exists());
+        keep_off(&dir, false).unwrap();
+        assert!(!dir.join(OFF_FILE).exists());
+        // On twice over is no error.
+        keep_off(&dir, false).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

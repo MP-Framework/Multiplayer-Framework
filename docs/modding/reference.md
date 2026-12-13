@@ -116,6 +116,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.action_pressed` | `id` | Boolean keyboard or controller edge; unknown actions false. Page actions also follow wheel during text entry. | `input.action_pressed("accept")` |
 | `input.action_pad_pressed` | `id` | Boolean controller edge only; unknown false. | `input.action_pad_pressed("back")` |
 | `input.action_key` | `id` | DOM-style key string or nil for unknown action. | `input.action_key("chat")` |
+| `input.action_types_nothing` | `id`, `pad?` | Boolean: the action's key types nothing (F1-F12), or with `pad` true its controller shortcut is held with LB or RB, so it reaches other resources while a box takes the typing; unknown false. | `input.action_types_nothing("spawn", true)` |
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
 
 Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down.

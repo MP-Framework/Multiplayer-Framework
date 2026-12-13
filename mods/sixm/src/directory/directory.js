@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [], setupKey: null, nameError: '' };
-const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Free Roam' : 'Multiplayer';
+const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
 function validCharacterName(raw) {

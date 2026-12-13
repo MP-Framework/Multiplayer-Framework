@@ -220,6 +220,90 @@ mod chat_tests {
             tick(); tick("t"); assert(view.edit~=first.edit and #sent==1 and sent[1]=="draft 42")
         "#).exec().unwrap();
     }
+    /// The chat with Spawn on the key `spawn` and the controller `pad`
+    /// (Accept on A), and the game's tests of what reaches past a box: a
+    /// function key, or a controller shortcut held with LB or RB.
+    fn chat_with_spawn_on_pad(spawn: &str, pad: &str) -> mlua::Lua {
+        let lua = chat(false);
+        lua.globals().set("spawn_key", spawn).unwrap();
+        lua.globals().set("spawn_pad", pad).unwrap();
+        lua.load(
+            r#"
+            local binds={chat="t",spawn=spawn_key}
+            local pads={spawn=spawn_pad,accept="a"}
+            button=""
+            input.action_pad_pressed=function(id) return pads[id]~=nil and pads[id]==button end
+            input.action_pressed=function(id)
+                return (binds[id]~=nil and binds[id]==key) or input.action_pad_pressed(id)
+            end
+            input.action_types_nothing=function(id,pad)
+                if pad then return (pads[id] or ""):match("^[lr]b%+")~=nil end
+                return (binds[id] or ""):match("^f%d+$")~=nil
+            end
+            function press(b) button=b; hooks.tick(); button="" end
+        "#,
+        )
+        .exec()
+        .unwrap();
+        lua
+    }
+    fn chat_with_spawn_on(spawn: &str) -> mlua::Lua {
+        chat_with_spawn_on_pad(spawn, "lb+left")
+    }
+    #[test]
+    fn a_controller_button_spawn_shares_with_accept_stays_the_boxs() {
+        // Spawn and Accept both on A: A confirms the message.
+        let lua = chat_with_spawn_on_pad("f3", "a");
+        lua.load(
+            r#"
+            tick("t"); buf="draft"; tick()
+            press("a"); assert(#sent==1 and sent[1]=="draft", "A opened the menu")
+        "#,
+        )
+        .exec()
+        .unwrap();
+        // On LB + Left (it reaches the menu): the box steps aside, and F3
+        // still does too.
+        let lua = chat_with_spawn_on("f3");
+        lua.load(
+            r#"
+            tick("t"); buf="draft"; tick()
+            press("lb+left"); assert(not cap and not text and #sent==0)
+            tick("t"); tick("f3"); assert(not cap and #sent==0)
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+    #[test]
+    fn a_spawn_key_that_types_stays_in_the_draft() {
+        // Spawn bound to J: J is typed into the box, which stays open.
+        let lua = chat_with_spawn_on("j");
+        lua.load(
+            r#"
+            tick("t"); assert(cap and text)
+            buf="dra"; tick()
+            buf="j"; tick("j"); assert(cap and text, "the box stepped aside for J")
+            tick("enter"); assert(#sent==1 and sent[1]=="draj")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+    #[test]
+    fn f3_steps_the_box_aside_and_the_draft_comes_back() {
+        let lua = chat_with_spawn_on("f3");
+        lua.load(
+            r#"
+            tick("t"); buf="draft"; tick()
+            tick("f3"); assert(not cap and not text and #sent==0)
+            tick("t"); assert(cap and text)
+            tick("enter"); assert(#sent==1 and sent[1]=="draft")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
     #[test]
     fn browser_submit_racing_pause_is_rejected_before_tick() {
         let lua=chat(true);
