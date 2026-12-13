@@ -1508,6 +1508,12 @@ impl Runtime {
                 && (!busy() || crate::keys::types_nothing(&buttons, &id, true))
                 && crate::keys::resource_pressed(&buttons,&id,true))
         })?;
+        // What a box that takes the typing lets through: the same test as
+        // `action_pressed` makes for every other resource meanwhile.
+        let eligible = m.clone();
+        vm.function("input", "action_types_nothing", move |_, id: String| {
+            Ok(crate::keys::types_nothing(&eligible, &id, false))
+        })?;
         let names = m.clone();
         vm.function("input", "action_key", move |_, id: String| {
             Ok(crate::keys::resource_key(&names,&id))

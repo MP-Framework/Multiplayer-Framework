@@ -286,9 +286,12 @@ local function keys()
 		end
 		return
 	end
-	-- The spawn menu's key (F3) works from here: it opens the menu itself,
-	-- and the box steps aside, keeping what was typed for next time.
-	if action("spawn","f3","lb+left") then
+	-- The spawn menu's key works from here when it types nothing (F3): the
+	-- menu sees it and opens itself, and the box steps aside, keeping what
+	-- was typed for next time. Bound to a key that types (J), it is the
+	-- box's to type with, as the menu does not see it then.
+	if action("spawn","f3","lb+left") and type(input.action_types_nothing) == "function"
+		and input.action_types_nothing("spawn") then
 		suspend_box()
 		return
 	end

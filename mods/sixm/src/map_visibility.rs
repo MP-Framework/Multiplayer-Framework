@@ -220,6 +220,47 @@ mod chat_tests {
             tick(); tick("t"); assert(view.edit~=first.edit and #sent==1 and sent[1]=="draft 42")
         "#).exec().unwrap();
     }
+    /// The chat with the actions bound as `spawn` says, and the game's
+    /// test of a key that types nothing (a function key).
+    fn chat_with_spawn_on(spawn: &str) -> mlua::Lua {
+        let lua = chat(false);
+        lua.globals().set("spawn_key", spawn).unwrap();
+        lua.load(r#"
+            local binds={chat="t",spawn=spawn_key}
+            input.action_pressed=function(id) return binds[id]~=nil and binds[id]==key end
+            input.action_types_nothing=function(id) return (binds[id] or ""):match("^f%d+$")~=nil end
+        "#).exec().unwrap();
+        lua
+    }
+    #[test]
+    fn a_spawn_key_that_types_stays_in_the_draft() {
+        // Spawn bound to J: J is typed into the box, which stays open.
+        let lua = chat_with_spawn_on("j");
+        lua.load(
+            r#"
+            tick("t"); assert(cap and text)
+            buf="dra"; tick()
+            buf="j"; tick("j"); assert(cap and text, "the box stepped aside for J")
+            tick("enter"); assert(#sent==1 and sent[1]=="draj")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+    #[test]
+    fn f3_steps_the_box_aside_and_the_draft_comes_back() {
+        let lua = chat_with_spawn_on("f3");
+        lua.load(
+            r#"
+            tick("t"); buf="draft"; tick()
+            tick("f3"); assert(not cap and not text and #sent==0)
+            tick("t"); assert(cap and text)
+            tick("enter"); assert(#sent==1 and sent[1]=="draft")
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
     #[test]
     fn browser_submit_racing_pause_is_rejected_before_tick() {
         let lua=chat(true);
