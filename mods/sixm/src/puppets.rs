@@ -40,6 +40,7 @@ use vehicle_binding::Choice;
 use std::sync::Mutex;
 #[path="ped_identity.rs"] pub(crate) mod ped_identity;
 #[path="ped_request.rs"] mod ped_request;
+#[path="receipt.rs"] mod receipt;
 #[path="ped_admission.rs"] pub(crate) mod ped_admission;
 #[path="model_swap.rs"] mod model_swap;
 use std::time::{Duration, Instant};
@@ -591,6 +592,8 @@ impl Slot {
 
 #[derive(Default,Debug)]
 struct PlayerSpawnProof {
+    mark: Option<receipt::Request>,
+    received: Option<Guid>,
     before: std::collections::HashSet<Guid>,
     next_probe: Option<Instant>,
     ambiguous: bool,
@@ -718,22 +721,42 @@ impl PlayerSpawnProof {
         self.next_probe=Some(now+Duration::from_millis(160));
         let local=game::player_ped(m)?;
         let all=crate::pool::ped_snapshot()?;
-        let eligible=ped_identity::new_handles(&self.before,all.into_iter()).map(|g|{
-            if local==g || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g) {return Ok(None);}
+        self.received = None;
+        if late || self.mark.as_ref().is_some_and(|r| r.expired(now)) { self.mark = None; }
+        let marked = self.mark.is_some();
+        let mut scan = receipt::Scan::default();
+        let mark = &mut self.mark;
+        let mut eligible=ped_identity::new_handles(&self.before,all.into_iter()).map(|g|{
+            let excluded = local==g || is_puppet(g) || crate::objects::is_object(g) || crate::is_ours(g) || crate::npcs::is_shared(g);
+            if excluded && !marked { return Ok(None); }
             let live=world::model_of(m,g).filter(|v| *v!=0);
-            if live.is_some_and(|v|v!=model) {return Ok(None);}
-            let site=game::coords(m,g).and_then(|v| ped_spawn_distance(at, v));
+            let other = live.is_some_and(|v|v!=model);
+            let pos = if other { None } else { game::coords(m,g) };
+            let site=pos.and_then(|v| ped_spawn_distance(at, v));
             let evidence=vehicle_binding::candidate(g,model,live,site.map(|(d,_)|d),FIND_RADIUS);
-            if (late || site.is_some_and(|(_, grounded)| grounded)) && !matches!(evidence, Ok(None)) {
+            let result = if excluded || other { Ok(None) }
+            else if (late || site.is_some_and(|(_, grounded)| grounded)) && !matches!(evidence, Ok(None)) {
                 match is_script_spawn(m, g) {
                     Some(true) => evidence,
                     Some(false) => Ok(None),
                     None => Err(()),
                 }
-            } else { evidence }
+            } else { evidence };
+            if let Some(r) = mark.as_mut() {
+                r.observe(&mut scan, g, live, pos, matches!(result, Ok(Some(_))));
+            }
+            result
         });
         let mut complete = true;
-        let choice = vehicle_binding::resolve(eligible.inspect(|x| complete &= x.is_ok()));
+        let choice = vehicle_binding::resolve(eligible.by_ref().inspect(|x| complete &= x.is_ok()));
+        // resolve stops at two nearby bodies. A third could be an exact twin.
+        if marked { eligible.for_each(drop); }
+        if let Some(g) = scan.unique().filter(|&g| is_script_spawn(m,g) == Some(true)) {
+            self.received = Some(g);
+            self.mark = None;
+            self.empty_probe = false;
+            return Some(g);
+        }
         self.empty_probe = complete && matches!(choice, Choice::Wait);
         match choice {
             Choice::Unique(g) => Some(g),
@@ -2421,7 +2444,11 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                         if crate::pool::ped_drained()!=Some(false) || !PlayerSpawnProof::busy_ready() {return;}
                         state.busy_issue=false;
                     }
-                    let (ok,used)=world::request_ped_with_preset(m,model,at,heading,player_spawn_preset(*preset,state.retried_here));
+                    // Keep the original spot for admission, distance, retries and placement.
+                    let (spot, mark) = receipt::issue(at, model, heading);
+                    let (ok,used)=world::request_ped_with_preset(m,model,spot,heading,player_spawn_preset(*preset,state.retried_here));
+                    state.mark = if ok { mark } else { None };
+                    state.received = None;
                     if ok { crate::stats::event(format!("ev=player_spawn phase=issued model={model:016x} preset={} retry={}",u8::from(used.is_some()),u8::from(state.retried_here))); }
                     ok
                 }else{world::request_ped(m, model, at, heading)};
@@ -2503,7 +2530,11 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             match found {
                 Some(guid) => {
                     if !vehicle { ped_admission::matched(); }
-                    if let Some((state,_))=proof.as_mut(){**state=PlayerSpawnProof::default();crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));}
+                    if let Some((state,_))=proof.as_mut(){
+                        let received = state.received.filter(|g| *g == guid);
+                        **state=PlayerSpawnProof { received, ..Default::default() };
+                        crate::stats::event(format!("ev=player_spawn phase=bound model={asked_model:016x}"));
+                    }
                     m.log(&format!("puppet: found {guid}; placing"));
                     if !vehicle {
                         world::set_coords(m, guid, at);
@@ -2754,7 +2785,11 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
         p.air.reset_active(s.time);
     }
     if let (EntityRef::Player(_), Slot::Have { guid, model: had }) = (entity, p.ped) {
-        match player_ped_presence(&mut p.ped_missing_since, Instant::now(), world::existence(m, guid)) {
+        let exists = world::existence(m, guid);
+        if exists != Some(true) || p.player_spawn.received != Some(guid) {
+            p.player_spawn.received = None;
+        }
+        match player_ped_presence(&mut p.ped_missing_since, Instant::now(), exists) {
             PlayerPedPresence::Wait => {
                 p.doing = "waiting to verify player ped";
                 return;
@@ -2778,6 +2813,7 @@ fn step(m: &Mod, p: &mut Puppet, s: &PlayerState, model: u64, hosts: &[Host], pl
                     return;
                 }
                 ped_identity::Bound::Forget => {
+                    p.player_spawn.received = None;
                     crate::outfit::cancel_ped(guid);
                     p.ped = Slot::None;
                     p.model_swap.reset();
@@ -4346,6 +4382,7 @@ pub fn report(view: &View) -> String {
     for (id, q) in p.by_player.iter_mut() {
         let name = view.players.get(id).map_or("?", |i| i.name.as_str());
         let ped = q.ped.guid().map_or(format!("{:?}", q.ped).chars().take(40).collect(), |g| g.to_string());
+        let ped = format!("{ped} {}", receipt::label(q.player_spawn.received, q.ped.guid()));
         let veh = q.vehicle.guid().map(|g| format!(" vehicle {g}")).unwrap_or_default();
         let mean = if q.ticks > 0 { q.error_sum / q.ticks as f32 } else { 0.0 };
         let (_, flat, up, n) = std::mem::replace(&mut q.shake, (None, 0.0, 0.0, 0));
