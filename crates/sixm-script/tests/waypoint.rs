@@ -152,7 +152,7 @@ fn one_tp_goes_to_the_waypoint_a_player_or_moves_others() {
     assert_eq!(tp(&vm, "@s").0, "That's you.");
     // Others: only an admin, and the server checks again.
     assert_eq!(
-        tp(&vm, "Andy Tide"),
+        tp(&vm, "#2 #4"),
         (
             "Only an admin can move other players.".into(),
             "".into(),
@@ -163,7 +163,7 @@ fn one_tp_goes_to_the_waypoint_a_player_or_moves_others() {
     let admin = tp_client(Some(
         json!({"travel": true, "share": true, "player": true, "admin": true}),
     ));
-    assert_eq!(tp(&admin, "Andy Tide").2, "move Andy Tide");
+    assert_eq!(tp(&admin, "#2 #4").2, "move #2 #4");
     assert_eq!(tp(&admin, "@a @s").2, "move @a @s");
     assert_eq!(
         tp(&admin, "two words").1,
@@ -242,4 +242,20 @@ fn the_server_decides_who_may_tp_where() {
         json!(true),
         "only who changed"
     );
+}
+
+#[test]
+fn departure_never_turns_a_visit_into_a_move() {
+    for admin in [false, true] {
+        let vm = tp_client(Some(json!({"admin":admin, "player":true})));
+        vm.load("rename", r#"people[3].name = "Andy Tide""#).unwrap();
+        assert_eq!(tp(&vm, "Andy Tide").1, "Andy Tide");
+        vm.load("leave", "table.remove(people, 3)").unwrap();
+        for line in ["Andy Tide", "player #4", "#3", "Andy @s"] {
+            let (_, visit, moved) = tp(&vm, line);
+            assert_eq!(visit, line);
+            assert!(moved.is_empty());
+        }
+        assert!(tp(&vm, "@s #2").2.is_empty());
+    }
 }

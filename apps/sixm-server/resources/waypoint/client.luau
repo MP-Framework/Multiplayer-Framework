@@ -96,16 +96,9 @@ local function others()
     return out
 end
 
--- Whether `text` is the start of exactly one other player's name, so a
--- name with a space in it is still one player.
-local function one_player(text)
-    local found, start = 0, string.lower(text)
-    for _, p in others() do
-        local name = string.lower(p.name)
-        if name == start then return true end
-        if string.sub(name, 1, #start) == start then found += 1 end
-    end
-    return found == 1
+-- Only explicit tokens in BOTH positions can request a move.
+local function explicit(word)
+    return word:match("^#%d+$") or word:lower():match("^@[spra]$")
 end
 
 local function nearest()
@@ -135,11 +128,13 @@ end
 local function tp(_, args)
     if #args == 0 then return request("travel", 0) end
     local text = table.concat(args, " ")
-    local selector = false
-    for _, a in args do
-        if string.sub(a, 1, 1) == "@" then selector = true end
+    if #args == 2 and explicit(args[1]) and explicit(args[2]) then
+        if not rights.admin then return ui.notify("Only an admin can move other players.") end
+        if args[1]:lower() == "@s" then return ui.notify("To visit someone, use /tp #id.") end
+        if args[2]:lower() == "@a" then return ui.notify("Choose one destination.") end
+        return execute("move " .. text)
     end
-    if #args == 1 and selector then
+    if #args == 1 and args[1]:sub(1,1) == "@" then
         local s = string.lower(args[1])
         if s == "@s" then return ui.notify("That's you.") end
         if s == "@p" then
@@ -152,24 +147,21 @@ local function tp(_, args)
             if #list == 0 then return ui.notify("Nobody else is here.") end
             return to_player("#" .. list[math.random(#list)].id)
         end
-        if s == "@a" then return ui.notify("/tp @a <player> moves everyone to that player (admins only).") end
+        if s == "@a" then return ui.notify("/tp @a #id requests a group move (admins only).") end
         return ui.notify("Use @p (the nearest player), @r (anyone), @s (you) or, for admins, @a (everyone).")
     end
-    if #args == 1 or (not selector and one_player(text)) then return to_player(text) end
-    -- Someone else, somewhere: the server checks again that this is an admin.
-    if not rights.admin then return ui.notify("Only an admin can move other players.") end
-    execute("move " .. text)
+    return to_player(text)
 end
 
 register_command("tp", tp, {help="go to your waypoint, or to a player: /tp [name]",
     usage="/tp [name, #id, @p or @r]   admins: /tp <who> <to>",
     details={
         "nothing: go to your waypoint (place one on the map first)",
-        "name: the start of a player's name, e.g. /tp An; Tab completes it",
+        "name: the start of a player's name, e.g. /tp An; Tab inserts #id",
         "#id: a player's number, from /players, e.g. /tp #5",
         "@p: the nearest player   @r: a random player",
-        "admins: /tp <who> <to> moves a player at once, e.g. /tp An @s",
-        "admins: @a is everyone, e.g. /tp @a @s brings everyone to you",
+        "admins: use #id or selectors for BOTH values, e.g. /tp #2 @s",
+        "admins: @a only first (group), @s only second (you); @p may be you",
     }})
 register_command("tpwp", function() ui.notify("/tpwp is gone: place a waypoint on the map and type /tp.") end)
 register_command("meet", function(_,args)
