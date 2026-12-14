@@ -971,6 +971,7 @@ fn pending_ped_at(model:u64,at:Vector3)->bool{
 }
 #[derive(Debug)]
 struct Puppet {
+    bullet_block: Option<BulletBlock>,
     player_spawn: PlayerSpawnProof,
     npc_spawn: NpcSpawnProof,
     model_swap: model_swap::ModelSwapTracker,
@@ -1153,7 +1154,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { bullet_block: None, move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -1648,7 +1649,95 @@ fn remove_object(m: &Mod, p: &mut Puppet) {
     }
 }
 
+/// Owned by one remote player body. The shared retirement queue also
+/// contains NPCs, which must never be cleared indiscriminately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BulletBlock { ped: Guid, model: u64 }
+
+impl BulletBlock {
+    fn matches(self, current: Option<Self>, local: Option<Guid>, own: bool) -> bool {
+        current == Some(self) && local.is_some_and(|g| g.is_some() && g != self.ped) && !own
+    }
+
+    fn verified(self, m: &Mod) -> bool {
+        if !world::exists(m, self.ped) { return false; }
+        let current = world::model_of(m, self.ped).map(|model| Self { ped: self.ped, model });
+        self.matches(current, game::player_ped(m), crate::skin::is_own(self.ped))
+    }
+
+    // Game-thread only. Reserve space before SET, never evict a live obligation.
+    fn install(self, m: &Mod) -> bool {
+        if !self.verified(m) { return false; }
+        {
+            let mut list = BULLET_BLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+            if !reserve_block(&mut list, self) { return false; }
+        }
+        if world::bullet_block(m, self.ped, true) { return true; }
+        forget_block(self.ped);
+        false
+    }
+}
+
+const MAX_BLOCKS: usize = 512;
+static BULLET_BLOCKS: Mutex<Vec<BulletBlock>> = Mutex::new(Vec::new());
+
+fn reserve_block(list: &mut Vec<BulletBlock>, block: BulletBlock) -> bool {
+    if list.len() >= MAX_BLOCKS || list.iter().any(|b| b.ped == block.ped) { return false; }
+    list.push(block);
+    true
+}
+
+fn forget_block(ped: Guid) {
+    BULLET_BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).retain(|b| b.ped != ped);
+}
+
+// Drop the obligation only on successful CLEAR or confirmed loss of the body.
+// A transient failure during retirement gets one more chance at unload.
+fn restore_block(m: &Mod, ped: Guid) -> bool {
+    let block = BULLET_BLOCKS.lock().unwrap_or_else(|e| e.into_inner())
+        .iter().copied().find(|b| b.ped == ped);
+    let Some(block) = block else { return true };
+    let exists = world::existence(m, ped);
+    let model = (exists == Some(true)).then(|| world::model_of(m, ped)).flatten();
+    let local = game::player_ped(m);
+    let own = crate::skin::is_own(ped);
+    if exists == Some(false) || own || local == Some(ped)
+        || model.is_some_and(|v| v != 0 && v != block.model)
+    {
+        // The original body is gone or no longer ours. Do not retain a
+        // reservation that could later point at a recycled actor.
+        forget_block(ped);
+        return false;
+    }
+    let current = model.map(|model| BulletBlock { ped, model });
+    if !block.matches(current, local, own) || !world::bullet_block(m, ped, false) { return false; }
+    forget_block(ped);
+    true
+}
+
+#[test]
+fn restore_only_the_marked_player_body() {
+    let ped = Guid { low: 1, high: 2 };
+    let me = Guid { low: 1, high: 3 };
+    let b = BulletBlock { ped, model: 17 };
+    assert!(b.matches(Some(b), Some(me), false));
+    assert!(!b.matches(None, Some(me), false));
+    assert!(!b.matches(Some(BulletBlock { model: 18, ..b }), Some(me), false));
+    assert!(!b.matches(Some(BulletBlock { ped: me, ..b }), Some(me), false));
+    assert!(!b.matches(Some(b), Some(ped), false));
+    assert!(!b.matches(Some(b), None, false));
+    assert!(!b.matches(Some(b), Some(me), true));
+    assert!(Puppet::new().bullet_block.is_none());
+    let mut pending = vec![];
+    assert!(reserve_block(&mut pending, b));
+    assert!(!reserve_block(&mut pending, BulletBlock { model: 18, ..b }));
+    pending.resize(MAX_BLOCKS, b);
+    assert!(!reserve_block(&mut pending, BulletBlock { ped: me, ..b }));
+    assert_eq!(pending[0], b);
+}
+
 fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
+    if let Some(old) = p.bullet_block.take() { restore_block(m, old.ped); }
     p.dressed.clear_hat(m);
     let _freeze = crate::Freeze(m, "remove_player", Instant::now());
     crate::ride::release_driver(m, id);
@@ -1831,6 +1920,7 @@ fn bury(m: &Mod, unloading: bool) {
         }
         // Most entries are just waiting for their grace. Do not poll every handle each frame.
         if action != Disposal::Wait && !world::exists(m, g) {
+            if !car && world::existence(m, g) == Some(false) { forget_block(g); }
             if car { crate::direct_car::disposition(g,"retirement_lost_or_unreadable",true); }
             continue;
         }
@@ -1839,6 +1929,7 @@ fn bury(m: &Mod, unloading: bool) {
                 if let Some(gone) = world::try_delete(m, g, car) {
                     deleted += 1;
                     if gone {
+                        if !car { forget_block(g); }
                         if car { crate::direct_car::disposition(g,"taken_away evidence=delete_ack",true); }
                         continue;
                     }
@@ -1847,6 +1938,10 @@ fn bury(m: &Mod, unloading: bool) {
                 continue;
             }
             Disposal::Restore => {
+                if !car && !restore_block(m, g) {
+                    m.log("puppet: bullet reset unconfirmed, withholding handback");
+                    continue;
+                }
                 retired_hidden(m, g, false);
                 if unloading && clear == Some(true) {
                     if !car { world::block_events(m, g, false); }
@@ -2228,7 +2323,14 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         }
         if newest.flags & flags::DEAD != 0 { p.cancel_swing(); }
         let before = p.ped.guid();
+        let previous_block = p.bullet_block;
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now));
+        // step can retire the predecessor AND initialise its replacement.
+        // Undo the old flag before the retirement queue can release the body.
+        if let Some(old) = previous_block && p.ped.guid() != Some(old.ped) {
+            restore_block(m, old.ped);
+            if p.bullet_block == Some(old) { p.bullet_block = None; }
+        }
         let hp = if p.dead || newest.flags & flags::DEAD != 0 { 0 } else { i32::from(newest.health).max(1) };
         {
             let mut all = puppets();
@@ -2610,6 +2712,14 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
         p.fight_cleared_at = Some(Instant::now());
         p.walk.reset(m, Some(ped));
         p.fights_stopped += 1;
+    }
+    // Retry independently of the health baseline: a missing local ped or
+    // failed SET must not disable this copy for its entire lifetime.
+    if !npc && let Slot::Have { guid, model } = p.ped
+        && guid == ped && model != 0
+    {
+        let block = BulletBlock { ped, model };
+        if p.bullet_block != Some(block) && block.install(m) { p.bullet_block = Some(block); }
     }
     let Some(base) = p.base else {
         world::make_fightable(m, ped);

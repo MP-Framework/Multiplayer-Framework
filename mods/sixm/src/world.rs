@@ -411,6 +411,17 @@ pub(crate) fn repair_friend(m: &Mod, ped: Guid) -> u8 {
     changed
 }
 
+/// The ragdoll a bullet starts (`SET_RAGDOLL_BLOCKING_FLAGS`). Checked live
+/// 2026-12-14 on a player's copy: 15 of 15 bullets in 3.3 s landed with it,
+/// and bits 2 and 4 made no difference. Blows and cars still knock it over.
+const RAGDOLL_BULLET: i32 = 1;
+
+/// Change only the bullet bit. The caller owns the matching rollback.
+pub fn bullet_block(m: &Mod, ped: Guid, on: bool) -> bool {
+    let native = if on { n::SET_RAGDOLL_BLOCKING_FLAGS } else { n::CLEAR_RAGDOLL_BLOCKING_FLAGS };
+    m.call(native, &Args::new().guid(ped).int(RAGDOLL_BULLET)).is_some()
+}
+
 /// `TASK_GO_STRAIGHT_TO_COORD(ped, struct)`: +0 target, +10h speed (1 walk,
 /// 2 run, 3 sprint), +14h time-out in ms (-1 none), +1Ch the distance to
 /// slide into place, +20h the heading to end on (40000: any).
