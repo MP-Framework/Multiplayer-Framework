@@ -182,6 +182,19 @@ fn scan(
     drop(bytes);
     Ok((stream.hashes, skipped))
 }
+/// Every row that points at another table still finds its row there.
+fn linked(db: &Connection) -> DatabaseResult<()> {
+    let mut all = db.prepare("PRAGMA foreign_key_check").map_err(err)?;
+    let mut broken = all.query([]).map_err(err)?;
+    if let Some(row) = broken.next().map_err(err)? {
+        let (from, to): (String, String) =
+            (row.get(0).map_err(err)?, row.get(2).map_err(err)?);
+        return Err(format!(
+            "rows in {from:?} would point at nothing in {to:?}; export both tables together"
+        ));
+    }
+    Ok(())
+}
 pub(super) struct Source {
     input: File,
     expected: Vec<String>,
@@ -196,6 +209,7 @@ impl Source {
         let mut input = File::open(path).map_err(|_| "cannot open dump")?;
         let mut plan = dump_ddl::Plan::default();
         let (expected, skipped) = scan(&mut input, stop, |line, sql| plan.observe(sql, line))?;
+        plan.finish()?;
         eprintln!("db import: skipped {skipped} comments and session directives");
         Ok(Self {
             input,
@@ -213,7 +227,10 @@ impl Source {
         db.set_prepared_statement_cache_capacity(0);
         db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 << 20)
             .map_err(err)?;
-        db.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+        // As the export programs themselves do: tables come in any order, and
+        // replacing one must not delete the rows that point at it. All links
+        // are checked below, before anything is kept.
+        db.execute_batch("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE").map_err(err)?;
         db.authorizer(Some(authorize)).map_err(err)?;
         let signal = stop.clone();
         db.progress_handler(1000, Some(move || signal.load(Ordering::Acquire)))
@@ -255,9 +272,10 @@ impl Source {
         if actual != self.expected {
             return Err("dump changed during import; rolled back".into());
         }
-        db.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
             .map_err(err)?;
+        linked(db)?;
+        db.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
         checkpoint(stop)?;
         if let Err(failure) = db.execute_batch("COMMIT") {
             if db.is_autocommit() {
@@ -407,5 +425,48 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&dir);
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Files that would take good data away without saying so.
+    #[test]
+    fn a_partial_file_keeps_what_is_there() {
+        let dir = std::env::temp_dir().join(format!("sixm-partial-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let (path, file) = (dir.join("a.sql"), dir.join("a.db"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let cfg = Settings::default();
+        let load = |text: &str| {
+            fs::write(&path, text).unwrap();
+            let mut db = Connection::open(&file).unwrap();
+            Source::parse(&path, &stop).and_then(|mut s| s.apply(&mut db, &cfg, &stop))
+        };
+        let count = |sql: &str| {
+            Connection::open(&file).unwrap().query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        // The child comes first, as in a file sorted by name; loading it again works too.
+        let both = "DROP TABLE IF EXISTS `cars`;
+            CREATE TABLE `cars` (`id` INT NOT NULL, `owner` INT, PRIMARY KEY (`id`),
+              CONSTRAINT `o` FOREIGN KEY (`owner`) REFERENCES `people` (`id`) ON DELETE CASCADE);
+            INSERT INTO `cars` VALUES (1,1),(2,2);
+            DROP TABLE IF EXISTS `people`;
+            CREATE TABLE `people` (`id` INT NOT NULL, `name` TEXT, PRIMARY KEY (`id`));
+            INSERT INTO `people` VALUES (1,'a'),(2,'b');";
+        for _ in 0..2 {
+            load(both).unwrap();
+            assert_eq!(count("SELECT count(*) FROM cars"), 2);
+        }
+        // Cut short right after the DROP.
+        assert!(load("DROP TABLE IF EXISTS `people`;").unwrap_err().contains("never made again"));
+        assert_eq!(count("SELECT count(*) FROM people"), 2);
+        // Only the parent, complete: the cars stay.
+        let parent = "DROP TABLE IF EXISTS `people`;
+            CREATE TABLE `people` (`id` INT NOT NULL, `name` TEXT, PRIMARY KEY (`id`));";
+        load(&format!("{parent} INSERT INTO `people` VALUES (1,'x'),(2,'y');")).unwrap();
+        assert_eq!(count("SELECT count(*) FROM cars"), 2);
+        // Only the parent, with an owner missing: refused as a whole.
+        let why = load(&format!("{parent} INSERT INTO `people` VALUES (1,'z');")).unwrap_err();
+        assert!(why.contains("point at nothing"), "{why}");
+        assert_eq!(count("SELECT count(*) FROM people WHERE name IN ('x','y')"), 2);
+        fs::remove_dir_all(dir).unwrap();
     }
 }
