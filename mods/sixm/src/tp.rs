@@ -312,7 +312,7 @@ pub fn go(m: &Mod, who: &str) -> Result<String, String> {
 }
 
 // Resource calls already hold NET. Only use their snapshot, not a name lookup.
-pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, group: Option<(u8, target::Anchors)>) -> Result<String, String> {
+pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, group: Option<(u8, [f32; 3])>) -> Result<String, String> {
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
@@ -327,14 +327,8 @@ pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, gro
     } else {
         target::BY_CAR
     };
-    let [x,y,z] = if let Some((slot, anchors)) = group {
-        let history = v.history.get(&id).ok_or("Group destination sample unavailable.")?;
-        let (at, seen) = target::known_anchor(anchors, |a| history.iter().find(|(p, _)| (p.time, p.seq) == a))
-            .ok_or("Group destination sample unavailable.")?;
-        if at.flags & (flags::DEAD | flags::IN_AIR | flags::JUMPING | flags::RAGDOLL) != 0 {
-            return Err("wait until they are on the ground".into());
-        }
-        target::anchored_slot(at.pos, seen.elapsed(), s.pos, received.elapsed(), slot)?
+    let [x,y,z] = if let Some((slot, centre)) = group {
+        target::group_slot(centre, s.pos, received.elapsed(), slot)?
     } else {
         target::destination(s.pos,received.elapsed(),clearance)?
     };

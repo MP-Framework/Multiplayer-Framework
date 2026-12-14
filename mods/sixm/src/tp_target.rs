@@ -75,23 +75,18 @@ pub(super) fn destination(pos: [f32; 3], age: Duration, clearance: f32) -> Resul
     Ok(offset)
 }
 
-/// The states of the player to go to that the server named: their latest, and
-/// the last two that everyone in the zone was sent.
-pub(super) type Anchors = [Option<(u32, u32)>; 3];
+/// How far (m, each way) a group's centre may be from where we see the target.
+const CENTRE_DRIFT: f32 = 10.0;
 
-/// The newest of `anchors` this game has. From far away that is hardly ever
-/// the latest: a far player's state comes once a second only.
-pub(super) fn known_anchor<T>(anchors: Anchors, find: impl FnMut((u32, u32)) -> Option<T>) -> Option<T> {
-    anchors.into_iter().flatten().find_map(find)
-}
-
-pub(super) fn anchored_slot(anchor: [f32; 3], age: Duration, current: [f32; 3],
-                            current_age: Duration, slot: u8) -> Result<[f32; 3], String> {
-    destination(current, current_age, 0.0)?;
-    if anchor.iter().zip(current).any(|(a, b)| (*a - b).abs() > 2.0) {
+/// The slot's place around `centre`, which the server gives everybody alike:
+/// each game's own view of the target differs by a moment, and laying slots
+/// out around those put two players in one spot. Ours only checks it.
+pub(super) fn group_slot(centre: [f32; 3], seen: [f32; 3], age: Duration, slot: u8) -> Result<[f32; 3], String> {
+    destination(seen, age, 0.0)?;
+    if !centre.iter().zip(seen).all(|(a, b)| (*a - b).abs() <= CENTRE_DRIFT) {
         return Err("Group destination has moved.".into());
     }
-    group_destination(anchor, age, slot)
+    group_destination(centre, Duration::ZERO, slot)
 }
 
 /// How many slots each ring has, and how far (m) it is from the target. Nobody
@@ -224,23 +219,13 @@ fn group_slots_fit_cars_and_reject_unusable_targets() {
 }
 
 #[test]
-fn a_newer_position_cannot_shift_a_group_slot() {
+fn everybody_in_a_group_uses_the_same_centre() {
     let fresh = Duration::ZERO;
-    let old = Duration::from_secs(4);
-    let slot = |age, x, current_age| anchored_slot([0.; 3], age, [x, 0., 0.], current_age, 0);
-    assert_eq!(slot(fresh, 1., fresh).unwrap(), [16., 0., 0.5]);
-    assert!(slot(fresh, 3., fresh).is_err());
-    assert!(slot(old, 0., fresh).is_err());
-    assert!(slot(fresh, 0., old).is_err());
-}
-
-#[test]
-fn a_far_player_finds_the_group_target_by_a_state_everyone_was_sent() {
-    // The latest is 25; everyone in the zone was sent 20 and 5.
-    let anchors = [Some((1250, 25)), Some((1000, 20)), Some((250, 5))];
-    let has = |known: &'static [u32]| known_anchor(anchors, |a| known.contains(&a.1).then_some(a.1));
-    assert_eq!(has(&[24, 25]), Some(25), "near: the latest");
-    assert_eq!(has(&[5, 20]), Some(20), "far: the newest of those");
-    assert_eq!(has(&[5]), Some(5), "far, with the last one still on its way");
-    assert_eq!(has(&[19, 21]), None, "never one the server didn't name");
+    let slot = |x, age, n| group_slot([0.; 3], [x, 0., 0.], age, n);
+    // Two games that see the target in different places.
+    assert_eq!(slot(0., fresh, 0).unwrap(), [16., 0., 0.5]);
+    assert_eq!(slot(3., fresh, 0).unwrap(), [16., 0., 0.5]);
+    assert!(slot(11., fresh, 0).is_err(), "the target isn't there any more");
+    assert!(slot(f32::NAN, fresh, 0).is_err());
+    assert!(slot(0., Duration::from_secs(4), 0).is_err(), "not seen lately");
 }

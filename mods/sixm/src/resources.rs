@@ -536,10 +536,22 @@ struct Running {
     hash: String,
 }
 
+/// A player's slot in a group move, and the centre everybody's is around.
+type GroupSpot = (u8, [f32; 3]);
+
+/// Reads `5 1.5 -20 3.25` (`group_code` in larp-net).
+fn group_spot(code: &str) -> Option<GroupSpot> {
+    let mut words = code.split(' ');
+    let slot = words.next()?.parse::<u8>().ok().filter(|s| *s < 64)?;
+    let mut centre = [0f32; 3];
+    for n in &mut centre { *n = words.next()?.parse::<f32>().ok().filter(|n| n.is_finite())?; }
+    words.next().is_none().then_some((slot, centre))
+}
+
 #[derive(Default)]
 struct Runtime {
     intent: Option<(u32, String, std::time::Instant, larp_mod_api::Guid)>,
-    visit: Option<(u32,u32,[Option<(u32,u32)>;3],Option<u8>)>,
+    visit: Option<(u32,u32,[Option<(u32,u32)>;3],Option<GroupSpot>)>,
     running: BTreeMap<String, Running>,
     /// Resources asked for: name -> the hash expected.
     wanted: BTreeMap<String, String>,
@@ -715,9 +727,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let result = if v.id.is_some() && live_ped(m).is_some() && !crate::tp::pending()
                 && crate::net::sample_clock().wrapping_sub(stamp) < 2000
                 && v.history.get(&id).is_some_and(|h| h.iter().any(|(s,_)| anchors.contains(&Some((s.time,s.seq))))) {
-                // A group's slots are laid out around a place the server named,
-                // never one only this game knows.
-                crate::tp::visit(m,&v,id,String::new(),true,slot.map(|n| (n, anchors))).map(|_| "Admin travel starting.".to_string())
+                crate::tp::visit(m,&v,id,String::new(),true,slot).map(|_| "Admin travel starting.".to_string())
             } else { Err("Admin visit unavailable. Try again in Free Roam.".into()) };
             crate::ui::notify(m,&result.unwrap_or_else(|e| e),4000);
         }
@@ -1137,8 +1147,8 @@ impl Runtime {
             self.visit = Some((id, stamp, anchors,None));
         }
         // Separate operation: old clients ignore it rather than stack at one point.
-        if op == "summon_group" && let Ok(slot @ 0..=63) = code.parse::<u8>() {
-            self.visit = Some((id, stamp, anchors,Some(slot)));
+        if op == "summon_group" && let Some(spot) = group_spot(&code) {
+            self.visit = Some((id, stamp, anchors,Some(spot)));
         }
     }
 
@@ -2659,4 +2669,12 @@ fn only_the_oldest_bundles_go_when_they_take_too_much() {
     assert!(written.exists() && !new.exists());
     assert!(others.iter().all(|p| p.exists()), "nothing else is touched");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_group_spot_is_a_slot_and_a_centre() {
+    assert_eq!(group_spot("5 1.5 -20 3.25"), Some((5, [1.5, -20.0, 3.25])));
+    for bad in ["", "5", "64 1 2 3", "-1 1 2 3", "5 1 2", "5 1 2 3 4", "5 1 NaN 3", "5 1 inf 3"] {
+        assert_eq!(group_spot(bad), None, "{bad}");
+    }
 }
