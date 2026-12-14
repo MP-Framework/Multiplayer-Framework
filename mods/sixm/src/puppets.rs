@@ -2007,6 +2007,7 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             .and_then(|v| v.knocked_off.first().copied()));
         let declared=unbound.get(id).is_some_and(|cars|cars.iter().any(|(model,at)|*model==s.vehicle && at.distance(v3(s.pos))<RIDE_NEAR));
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now));
+        if p.ped.guid().is_some() { crate::low_fps::shown(); }
         if let Some(i) = p.impact.take() {
             hits.push(i);
         }

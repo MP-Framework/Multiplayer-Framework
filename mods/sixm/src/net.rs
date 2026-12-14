@@ -1166,6 +1166,7 @@ pub fn tick(m: &Mod) {
         }
     }
     let connected = n.client.as_ref().is_some_and(Client::joined);
+    crate::low_fps::joined(connected);
     if connected {
         n.progress.cancel();
     } else if !matches!(n.progress, JoinProgress::Quiet)

@@ -107,6 +107,7 @@ mod voice {
     }
 }
 mod stats;
+mod low_fps;
 mod takeoff;
 mod things;
 mod held;
@@ -250,11 +251,13 @@ impl Drop for Freeze<'_> {
     }
 }
 
-pub(crate) fn timed<R>(m: &Mod, what: &str, f: impl FnOnce() -> R) -> R {
+pub(crate) fn timed<R>(m: &Mod, what: &'static str, f: impl FnOnce() -> R) -> R {
     static SAID: Mutex<Option<Instant>> = Mutex::new(None);
     let began = Instant::now();
+    let before = low_fps::mark();
     let r = f();
     let took = began.elapsed();
+    low_fps::charge(what, before, took);
     if took >= Duration::from_millis(25) {
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         // A freeze (a second or more) is always said, inner parts and all.
@@ -308,6 +311,7 @@ fn main(m: Mod) {
     let ticker = m.clone();
     let mut checked = false;
     m.on_tick(move || {
+        let frame = low_fps::begin();
         let _working = crash_place::Working::now();
         // Not while the mod loads: it asks for the title, which may not be
         // there yet, and the first answer is kept for everyone.
@@ -323,11 +327,12 @@ fn main(m: Mod) {
         if modeswitch::tick(&ticker) {
             #[cfg(windows)]
             rig::drive::revoke();
+            low_fps::end(&ticker, frame);
             return;
         }
-        puppets::collect_retired(&ticker);
-        carinput::tick(&ticker);
-        drive::tick(&ticker);
+        low_fps::part(frame, "retired", || puppets::collect_retired(&ticker));
+        low_fps::part(frame, "carinput", || carinput::tick(&ticker));
+        low_fps::part(frame, "drive", || drive::tick(&ticker));
         timed(&ticker, "spawns", || tick(&ticker));
         timed(&ticker, "net", || net::tick(&ticker));
         if discord::available() { discord::sample(net::joined(), story::active(&ticker)); }
@@ -349,13 +354,14 @@ fn main(m: Mod) {
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F9).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
-        things::tick(&ticker);
+        low_fps::part(frame, "things", || things::tick(&ticker));
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "console", || console::tick(&ticker));
-        net::with_client_or_none(|c| voice::tick(&ticker, c));
-        ui::end_tick(&ticker);
+        low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
+        low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
-        rig::drive::tick(&ticker);
+        low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
+        low_fps::end(&ticker, frame);
     });
     update::start(&m);
     m.on_unload(update::stop);
