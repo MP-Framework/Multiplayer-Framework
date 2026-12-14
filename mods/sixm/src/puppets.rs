@@ -4345,6 +4345,14 @@ fn fell_under(below: f32, flat: f32, vz: f32) -> bool {
 /// there: past what following by speed closes (a few metres a second).
 const DESYNC_M: f32 = 12.0;
 
+/// Whether a car copy is one we only watch while its owner drives it, with
+/// fresh word of where: a player's car (a race's, a friend's passing by),
+/// not the street's traffic, a parked car, or one we ride in (which has
+/// its own rule).
+fn watched_drive(local_rider: bool, source: &str, tier: Option<crate::far_cars::Tier>, fresh_owner: bool) -> bool {
+    !local_rider && fresh_owner && source == "shared" && tier == Some(crate::far_cars::Tier::Driven)
+}
+
 /// Whether a car copy `far` metres off, for `for_` so far, is put on its
 /// owner's place: only one a player rides in or a player's own car
 /// (`eligible`), after a second, and not again within the cooldown.
@@ -4957,11 +4965,20 @@ fn steer_vehicle(m: &Mod, place: Option<&mut bool>, p: &mut Puppet, veh: Guid, s
     // DESYNC_M off is put on the owner's place, heading and velocity, the
     // way FiveM puts a far-off entity where it is. Shared traffic keeps
     // closing in by speed (a jump there shows to everyone on the street).
+    // So is a car one only watches while its owner drives it: every car of
+    // a race is one. Left behind (held up here by something its owner never
+    // met, or its owner put back at a checkpoint), such a copy drove after
+    // its owner at a few metres a second, there for the others to pass and
+    // to hit, and nothing put it back. Only to a place with no car, no one
+    // and not us in it, and only on fresh word of where its owner is.
     let far = (target.x - at.x).hypot(target.y - at.y);
     p.far_since = (far > DESYNC_M).then(|| p.far_since.unwrap_or(now));
-    if desync_due(far, p.far_since.map(|t| now.saturating_duration_since(t)), local_rider || source == "player_copy",
+    let watched = watched_drive(local_rider, source, tier.map(|(_, _, tier)| tier), fresh_owner);
+    if desync_due(far, p.far_since.map(|t| now.saturating_duration_since(t)), local_rider || source == "player_copy" || watched,
         p.freed_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)))
-        && !someone_at(m, target, 2.5, driver) {
+        && !someone_at(m, target, 2.5, driver)
+        && (!watched || known_clear(crate::far_cars::from_us(target), || world::closest_vehicle_read(m, target, 4.0, 0),
+            || world::closest_ped_read(m, target, 4.0))) {
         p.freed_at = Some(now);
         p.far_since = None;
         p.snaps += 1;
@@ -5724,6 +5741,15 @@ mod tests {
         assert!(!desync_due(8.0, s1, true, true));
         assert!(!desync_due(30.0, s1, false, true));
         assert!(!desync_due(30.0, s1, true, false));
+        // A watched car is put back only while its owner drives it and says
+        // where: not traffic, a parked car, old word, or one we ride in.
+        use crate::far_cars::Tier;
+        assert!(watched_drive(false, "shared", Some(Tier::Driven), true));
+        assert!(!watched_drive(false, "shared", Some(Tier::Traffic), true));
+        assert!(!watched_drive(false, "ambient_shared", Some(Tier::Driven), true));
+        assert!(!watched_drive(false, "shared", None, true));
+        assert!(!watched_drive(false, "shared", Some(Tier::Driven), false));
+        assert!(!watched_drive(true, "shared", Some(Tier::Driven), true));
         assert!(!fell_under(6.0, 3.0, -0.2));
         assert!(!fell_under(1.0, 3.0, -9.0));
         assert!(!fell_under(6.0, 40.0, -23.0));

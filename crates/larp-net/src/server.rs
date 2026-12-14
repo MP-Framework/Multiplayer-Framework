@@ -348,6 +348,7 @@ struct ObjectWindow {
     share_zero_tag: [u64; 2],
     share_nonfinite: [u64; 2],
     share_follower_overlap: [u64; 2],
+    share_quiet_zone: [u64; 2],
     transferred: [u64; 2],
     removed: [u64; 2],
     // Accepted object-state packets, not counts of unique entities.
@@ -457,9 +458,34 @@ struct Hub {
     grants: BTreeMap<u32, handoff::Grant>,
     objects: BTreeMap<u32, NetObject>,
     object_relays: BTreeMap<u32, ObjectRelay>,
+    /// Zones whose games share none of their own people, traffic and parked
+    /// cars: only what players and scripts put there is seen in one.
+    quiet_zones: std::collections::BTreeSet<u32>,
 }
 
 impl Hub {
+    /// Whether the games in `zone` share their own people, traffic and
+    /// parked cars (they do unless told otherwise). Turned off, what was
+    /// shared there goes (a parked car someone sits in stays): its ids.
+    fn set_zone_ambient(&mut self, zone: u32, on: bool) -> Vec<u32> {
+        if on {
+            self.quiet_zones.remove(&zone);
+            return Vec::new();
+        }
+        if !self.quiet_zones.insert(zone) {
+            return Vec::new();
+        }
+        let gone: Vec<u32> = self.objects.values()
+            .filter(|o| ambient(o) && self.zone_of(o.owner) == zone && !occupied_parked(self, o))
+            .map(|o| o.id)
+            .collect();
+        for object in &gone {
+            if let Some(o) = self.remove_object(*object) { bump(&mut self.object_window.removed, o.kind); }
+            self.tell_zone(zone, 0, &ServerMsg::Removed { object: *object });
+        }
+        gone
+    }
+
     fn spawn_object(&mut self, id: u32, kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32) -> (String, Option<ServerMsg>) {
         if self.objects.values().filter(|o| o.owner == id && !ambient(o)).count() >= MAX_OBJECTS_EACH {
             bump(&mut self.object_window.spawn_cap, kind);
@@ -647,7 +673,7 @@ impl Hub {
                 .collect();
             let objects = self.objects.values()
                 .filter(|o| o.owner != id && self.zone_of(o.owner) == zone)
-                .filter_map(|o| Some((o.id, near(o.pos)?, o.kind == ObjectKind::Ped)))
+                .filter_map(|o| Some((o.id, near(o.pos)?, o.kind == ObjectKind::Ped, !ambient(o))))
                 .collect();
             if let Some(p) = self.peers.get_mut(&id) {
                 p.feed.rank(now, players, objects);
@@ -1234,6 +1260,17 @@ impl Handle {
         moved
     }
 
+    /// Whether the games in `zone` share their own people, traffic and
+    /// parked cars with each other (they do until told otherwise). Off, a
+    /// zone shows only what players and scripts put there: a race's track
+    /// is not filled with every racer's street life. What was shared there
+    /// goes when it is turned off.
+    pub fn set_zone_ambient(&self, zone: u32, on: bool) {
+        let gone = hub(&self.hub).set_zone_ambient(zone, on);
+        (self.log)(format!("zone {zone}: the games' own people and cars are {}{}", if on { "shared" } else { "not shared" },
+            if gone.is_empty() { String::new() } else { format!(" ({} taken away)", gone.len()) }));
+    }
+
     /// A shared car `ahead` metres in front of player `owner`, theirs to
     /// run. None without their place, a model, or room for another.
     pub fn spawn_car(&self, owner: u32, model: u64, ahead: f32) -> Option<u32> {
@@ -1336,6 +1373,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         grants: BTreeMap::new(),
         objects: BTreeMap::new(),
         object_relays: BTreeMap::new(),
+        quiet_zones: Default::default(),
         event_limit: options.event_limit,
         character_names,
         fluxer: options.fluxer.clone().map(Arc::new),
@@ -1425,7 +1463,8 @@ async fn keep(shared: Shared, log: Log) {
             let zones: std::collections::BTreeSet<u32> = h.peers.values().map(|p| p.zone).collect();
             // No groups: every leader None, no followers.
             let zones = if h.own_peds { Default::default() } else { zones };
-            for zone in zones {
+            // A quiet zone has no shared population: no leader there either.
+            for zone in zones.into_iter().filter(|z| !h.quiet_zones.contains(z)) {
                 let there: Vec<(u32, [f32; 3])> = at.iter().copied().filter(|(id, _)| h.zone_of(*id) == zone).collect();
                 now.extend(populations_riding(&there, &before, &riding));
             }
@@ -1737,6 +1776,10 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                 _ => MAX_OBJECTS_EACH,
             };
             if h.object_window.reject_share(kind, have >= most, tag, &pos) {
+                return (String::new(), None);
+            }
+            if (kind == ObjectKind::Ped || parked) && h.quiet_zones.contains(&h.zone_of(id)) {
+                bump(&mut h.object_window.share_quiet_zone, kind);
                 return (String::new(), None);
             }
             if (kind == ObjectKind::Ped || parked) && follows_ambient_at(&h, id, pos) {

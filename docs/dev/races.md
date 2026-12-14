@@ -118,6 +118,12 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    parked cars, the airport's planes) within 300 m of the racer, up to eight a second. It keeps the last
    car the player sat in that is not shared (their own, left at the start): their own cars read the
    same population types as the game's, so the type alone does not tell them apart.
+   The race's zone also takes none of the racers' street life (`set_zone_ambient(zone, false)` when the
+   race opens, on again when it ends): the server refuses a racer's game's people, traffic and parked
+   cars there and names no one to run a shared population, and a game holding a race without traffic
+   shares none and takes back what it had shared. Until 2026-12-14 every racer's game went on sharing
+   what stood around it into the race while the host cleared it: see "Cars out of place in a full
+   race" below.
 4. **Grid and car.** Each racer has a grid spot of their own, facing the first checkpoint: two
    columns 2.5 m either side of the line through the start, the first row 6 m behind it and one
    every 8 m back. A racer gets the lowest spot nobody in the race has and keeps it, so nobody's car
@@ -366,6 +372,47 @@ Also not checked: a wrecked car and its replacement (only the tests), the out-of
 client puts a racer back before the 3 s run out, so only the tests), two clients in one race, the
 countdown across real latency, the minimap (it was not on screen), and whether 60 m of slack suits fast
 cars.
+
+## Cars out of place in a full race (2026-12-14)
+
+A session on the public server with about 90 players had races of five to seven where the other cars
+were badly out of place. The client's log of one of them (four minutes, seven racers) showed the first
+of four causes; the other three are from reading the code with it, and none of the four has been
+measured in a race since. All were changed that day:
+
+1. **Street life shared into the race.** One racer's game shared 131 cars and 32 people into the race's
+   zone in those four minutes, another 130 cars, and 1,961 shared things were taken away again, up to
+   29 new ones a second. Each was made and deleted in every other racer's game, and the server sends
+   states of the nearest 40 things each time and of the rest half as often: with that many parked cars
+   and people nearer than the car ahead, the race cars were the rest. A race's zone now has no street
+   life (step 3 above), and the server puts kept cars (a player's, a script's) before a game's own
+   people and parked cars when it orders what is near a player.
+2. **Fifteen states a second, not twenty.** A car's next state was due 50 ms after the last was sent, so
+   a frame late each time: every fourth frame at 60 frames a second. It is now due 50 ms after the last
+   was due (`objects::sent_at`), as a player's own states are.
+3. **Half and a third of those farther off.** The server sent a car's states each time within 60 m,
+   every other to 150 m and every third beyond: 7.5 and 5 a second of 15, for cars that are mostly
+   60 m and more apart in a race and cover 5 m between two states at 50 m/s. With no more than 16 kept
+   cars near a player, theirs now come each time to 150 m and every other beyond. And where states are
+   thinned it is by turns as well as by time, so a game's frames or a bunched network do not cost a
+   far car another turn.
+4. **A copy left behind stayed behind.** A copy more than 12 m from its owner's car for a second was
+   put there only if a player of this game rode in it. A watched car's copy that hit something its
+   owner missed (or whose owner was put back at a checkpoint) drove after it at a few metres a second.
+   A watched car its owner drives is now put on its owner's place too, where no car and no one is in
+   the way.
+
+Checked by test: the zone switch end to end between two clients, the order and the turns of the feed,
+the twenty states a second at 24 to 144 frames, and the race script turning the switch off and on. On
+a local server a script moved two headless clients to a zone, one of them sharing 12 people as a
+game's population: turned off, the server took the 12 away and refused the 231 it asked to share in the next 35 s; turned on
+again, they were shared as before. Not checked in the game: a race of several real clients, which is
+where this showed, nor the copy put back on its owner's place.
+
+Also seen in that log: a racer's game sent its flight recorder (450 lines, for a `seat_stuck`) 19 s into
+the race, all at once, and the server answered "you are sending too much: wait a moment": it takes 60
+messages at once and 20 a second, so it kept about 60 of the lines, and anything else that game sent in
+that moment (a checkpoint claim) went the same way. A report's lines now go ten a second.
 
 What the checks cannot do: every position comes from the racer's own game, so a client changed to lie
 (moving in steps under the speed limit, or claiming a car it is not in) is not caught. They catch the

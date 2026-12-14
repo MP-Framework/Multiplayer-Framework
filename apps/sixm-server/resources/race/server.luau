@@ -394,6 +394,15 @@ local function send_home(id)
     end
 end
 
+-- Whether the games in a race's world share their own people, traffic and
+-- parked cars with each other. A race has no traffic, so its racers' games
+-- share none: with it, every racer's street life was copied onto the track
+-- of every other (hundreds of cars a race), which cost the race cars their
+-- share of updates. A server before 2026-12-14 has no such switch.
+local function zone_ambient(zone, on)
+    if set_zone_ambient then set_zone_ambient(zone, on) end
+end
+
 local function finish_race(reason)
     local r = race
     if not r then return end
@@ -411,6 +420,7 @@ local function finish_race(reason)
         net.emit(id, "race:end", r.serial, reason)
         send_home(id)
     end
+    zone_ambient(r.zone, true)
     race = nil
     send_starts(-1)
 end
@@ -464,6 +474,7 @@ local function open(src, name, def)
     race = {serial = serial, name = name, def = def, points = def.points, zone = ZONE_BASE + serial,
         opener = src, state = "lobby", createdAt = now(), closesAt = now() + JOIN_WAIT,
         racers = {}, order = {}, finished = 0, reminded = false}
+    zone_ambient(race.zone, false)
     add_racer(src)
     shout(string.format("%s is starting the %s race! Type /race join in the next %d seconds to take part.",
         clean(p.name), name, JOIN_WAIT))
