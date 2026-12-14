@@ -582,7 +582,11 @@ pub(crate) fn forget_session() {
 /// Keeps `CVehicleSeatManager::SetExclusiveDriver` synced with whether remote
 /// player `player_id` (currently puppet `ped`) is actively driving a vehicle copy.
 pub(crate) fn sync_driver(m: &Mod, player_id: u32, ped: Guid, driving_veh: Option<Guid>) {
-    if !crate::story::free(m) { return; }
+    sync_driver_in_mode(m, player_id, ped, driving_veh, crate::story::free(m))
+}
+
+fn sync_driver_in_mode(m: &Mod, player_id: u32, ped: Guid, driving_veh: Option<Guid>, free: bool) {
+    if !free { return; }
     let action = ride_state()
         .exclusive
         .update(player_id, ped, driving_veh, Instant::now());
@@ -640,7 +644,11 @@ fn prune_expired_drivers(m: &Mod) {
 /// or stale entries and clears native exclusive-driver slots, never holding `RIDE` across
 /// native calls.
 fn is_vehicle_protected(m: &Mod, veh: Guid) -> bool {
-    if !crate::story::free(m) { return false; }
+    is_vehicle_protected_in_mode(m, veh, crate::story::free(m))
+}
+
+fn is_vehicle_protected_in_mode(m: &Mod, veh: Guid, free: bool) -> bool {
+    if !free { return false; }
     let now = Instant::now();
     let (expired, candidates) = {
         let mut s = ride_state();
@@ -692,7 +700,11 @@ pub(crate) fn clear_pending() {
 
 /// Clears pending warps and releases all tracked exclusive-driver locks.
 pub(crate) fn reset(m: &Mod) {
-    if !crate::story::free(m) { forget_session(); return; }
+    reset_in_mode(m, crate::story::free(m))
+}
+
+fn reset_in_mode(m: &Mod, free: bool) {
+    if !free { forget_session(); return; }
     let vehicles = {
         let mut s = ride_state();
         s.pending = None;
@@ -1085,7 +1097,11 @@ fn override_step(
 /// Clears the exclusive access our entries set once each driver has left the
 /// wheel; an entry whose clear fails stays for the next tick.
 fn release_entry_override(m: &Mod) {
-    if !crate::story::free(m) { return; }
+    release_entry_override_in_mode(m, crate::story::free(m))
+}
+
+fn release_entry_override_in_mode(m: &Mod, free: bool) {
+    if !free { return; }
     let entries: Vec<(Guid, Guid)> = ride_state().entry_overrides.iter().map(|(&c, &d)| (c, d)).collect();
     for (car, driver) in entries {
         let existence = world::existence(m, car);
@@ -2274,7 +2290,7 @@ mod tests {
     fn warp_and_anti_carjack_preserve_exclusive_driver_and_support_sixteen_seats() {
         let _guard = RIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let m = Mod::new(&MOCK_API, "ride-test").unwrap();
-        reset(&m);
+        reset_in_mode(&m, true);
         let me = Guid { low: 10, high: 1 };
         let friend = Guid { low: 20, high: 1 };
         let bus = Guid { low: 30, high: 2 };
@@ -2363,7 +2379,28 @@ mod tests {
             (8, world::SeatCountSource::ModelInfo)
         );
         assert_eq!(world::passenger_seats(&m, bus), 7);
-        reset(&m);
+        reset_in_mode(&m, true);
+    }
+
+    // Exercise the mode gates without sharing the process-wide story cache
+    // with other tests or asking this mock host for a real data folder.
+    #[test]
+    fn story_or_unknown_forgets_access_without_touching_the_vehicle() {
+        let _guard = RIDE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Mod::new(&MOCK_API, "ride-story-test").unwrap();
+        let car = Guid { low: 52, high: 2 };
+        let ped = Guid { low: 22, high: 1 };
+        forget_session();
+        MOCK.with_borrow_mut(|h| *h = MockHost::default());
+        sync_driver_in_mode(&m, 9, ped, Some(car), false);
+        assert!(ride_state().exclusive.entries_for(car).is_empty());
+        ride_state().entry_overrides.insert(car, ped);
+        release_entry_override_in_mode(&m, false);
+        assert_eq!(ride_state().entry_overrides.get(&car), Some(&ped));
+        assert!(!is_vehicle_protected_in_mode(&m, car, false));
+        reset_in_mode(&m, false);
+        assert!(ride_state().entry_overrides.is_empty());
+        MOCK.with_borrow(|h| assert!(h.calls.is_empty()));
     }
 
     #[test]
@@ -2381,11 +2418,11 @@ mod tests {
             *h = MockHost::default();
             h.occupants.insert(-1, ped1);
         });
-        reset(&m);
+        reset_in_mode(&m, true);
 
         // Remote driver starts driving `car` with `ped1`.
-        sync_driver(&m, pid, ped1, Some(car));
-        assert!(is_vehicle_protected(&m, car));
+        sync_driver_in_mode(&m, pid, ped1, Some(car), true);
+        assert!(is_vehicle_protected_in_mode(&m, car, true));
 
         // Puppet ped is replaced mid-drive (e.g. character switch or cull/respawn):
         // old `ped1` disappears, `ped2` takes seat -1 and sync_driver updates player `pid`.
@@ -2394,8 +2431,8 @@ mod tests {
             h.occupants.insert(-1, ped2);
             h.calls.clear();
         });
-        sync_driver(&m, pid, ped2, Some(car));
-        assert!(is_vehicle_protected(&m, car));
+        sync_driver_in_mode(&m, pid, ped2, Some(car), true);
+        assert!(is_vehicle_protected_in_mode(&m, car, true));
         MOCK.with_borrow(|h| {
             assert!(h.calls.iter().any(|(hash, args)| {
                 *hash == n::SET_VEHICLE_EXCLUSIVE_DRIVER && args[2] == ped2.low && args[4] == 0
@@ -2407,8 +2444,8 @@ mod tests {
             h.occupants.clear();
             h.calls.clear();
         });
-        sync_driver(&m, pid, ped2, None);
-        assert!(!is_vehicle_protected(&m, car));
+        sync_driver_in_mode(&m, pid, ped2, None, true);
+        assert!(!is_vehicle_protected_in_mode(&m, car, true));
         MOCK.with_borrow(|h| {
             assert!(
                 h.calls
@@ -2423,15 +2460,15 @@ mod tests {
             h.missing.clear();
             h.occupants.insert(-1, ped2);
         });
-        sync_driver(&m, pid, ped2, Some(car));
-        assert!(is_vehicle_protected(&m, car));
+        sync_driver_in_mode(&m, pid, ped2, Some(car), true);
+        assert!(is_vehicle_protected_in_mode(&m, car, true));
         MOCK.with_borrow_mut(|h| {
             h.missing.insert(ped2);
             h.occupants.clear();
             h.occupants.insert(-1, me);
             h.calls.clear();
         });
-        assert!(!is_vehicle_protected(&m, car));
+        assert!(!is_vehicle_protected_in_mode(&m, car, true));
         MOCK.with_borrow(|h| {
             assert!(
                 h.calls
@@ -2446,7 +2483,7 @@ mod tests {
             model,
             pos: Vector3::new(0.0, 0.0, 0.0),
             object_id: Some(77),
-            driver_active: is_vehicle_protected(&m, car),
+            driver_active: is_vehicle_protected_in_mode(&m, car, true),
         }];
         let mut tracker = LocalDriveTracker::default();
         let matched = tracker.evaluate(
@@ -2463,7 +2500,7 @@ mod tests {
         assert_eq!(rescue_target_for_match(matched), None);
         assert_eq!(clamp_protected_seat(matched, -1, 77, None), (-1, 77, false));
 
-        reset(&m);
+        reset_in_mode(&m, true);
     }
 
     fn calls_of(hash: u64) -> usize {
@@ -2497,7 +2534,7 @@ mod tests {
             h.occupants.insert(-1, friend);
             h.clear_excl_supported = true;
         });
-        reset(&m);
+        reset_in_mode(&m, true);
 
         // First attempt: the friend drives, so our entry gives them exclusive access.
         assert_eq!(claim_seat(&m, me, car).map(|(_, d)| d), Ok(Some(friend)));
@@ -2519,10 +2556,10 @@ mod tests {
             );
         });
         // The access our entry set is cleared now that its driver has left.
-        release_entry_override(&m);
+        release_entry_override_in_mode(&m, true);
         assert!(ride_state().entry_overrides.is_empty());
         assert!(calls_of(n::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS) >= 1);
-        reset(&m);
+        reset_in_mode(&m, true);
     }
 
     #[test]
@@ -2552,13 +2589,13 @@ mod tests {
             h.occupants.insert(-1, friend);
             h.clear_excl_supported = true;
         });
-        reset(&m);
+        reset_in_mode(&m, true);
         // We ride in the first car, then board a second; the first car's driver
         // is still at its wheel.
         assert!(claim_seat(&m, me, first).is_ok());
         assert!(claim_seat(&m, me, second).is_ok());
         MOCK.with_borrow_mut(|h| h.calls.clear());
-        release_entry_override(&m);
+        release_entry_override_in_mode(&m, true);
         assert_eq!(ride_state().entry_overrides.get(&first), Some(&friend), "the first car's access was forgotten");
         assert_eq!(ride_state().entry_overrides.get(&second), Some(&friend));
         assert_eq!(calls_of(n::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS), 0);
@@ -2566,10 +2603,10 @@ mod tests {
         MOCK.with_borrow_mut(|h| {
             h.occupants.remove(&-1);
         });
-        release_entry_override(&m);
+        release_entry_override_in_mode(&m, true);
         assert!(ride_state().entry_overrides.is_empty());
         assert_eq!(calls_of(n::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS), 2);
-        reset(&m);
+        reset_in_mode(&m, true);
     }
 
     #[test]
@@ -2594,7 +2631,7 @@ mod tests {
             h.occupants.insert(0, seat_taker(0));
             h.occupants.insert(1, seat_taker(1));
         });
-        reset(&m);
+        reset_in_mode(&m, true);
         let pending = PendingWarp {
             car,
             seat: 2,
@@ -2641,7 +2678,7 @@ mod tests {
                     .all(|(c, a)| *c != n::SET_PED_INTO_VEHICLE || a[4] as i32 == 1)
             );
         });
-        reset(&m);
+        reset_in_mode(&m, true);
     }
 
     #[test]
