@@ -1,6 +1,7 @@
 //! Says which part of sixm is slow when the frame rate falls: while joined,
-//! a 5 s window under 15 fps is told to the log and the server, at most twice
-//! a minute. `ours_ms` is all of sixm's tick per frame; when it is small, the
+//! a 5 s window under 15 fps is told to the server, at most twice a minute.
+//! Nothing here waits: no file, and a busy queue drops the line.
+//! `ours_ms` is all of sixm's tick per frame; when it is small, the
 //! time goes to the game or the graphics card. Numbers only: no names, no
 //! places. `SIXM_LOW_FPS=0` turns it off.
 
@@ -72,7 +73,10 @@ impl State {
         let previous = self.last.take();
         if self.joined { self.last = Some(now); }
         let Some(last) = previous.filter(|_| self.joined) else {
-            self.window = Window::default();
+            // Not joined: start over, with the list's memory kept.
+            let mut parts = std::mem::take(&mut self.window.parts);
+            parts.clear();
+            self.window = Window { parts, ..Default::default() };
             return None;
         };
         self.charge("other", Duration::ZERO, tick);
@@ -103,12 +107,11 @@ impl State {
     }
 }
 
-pub fn end(m: &crate::Mod, start: Option<Instant>) {
+pub fn end(start: Option<Instant>) {
     let Some(start) = start else { return };
     let now = Instant::now();
     if let Some(line) = STATE.with_borrow_mut(|s| s.finish(now, now - start)) {
-        m.log(&line);
-        crate::stats::event(line);
+        crate::stats::offer(line);
     }
 }
 
