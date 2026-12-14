@@ -75,6 +75,16 @@ pub(super) fn destination(pos: [f32; 3], age: Duration, clearance: f32) -> Resul
     Ok(offset)
 }
 
+/// The states of the player to go to that the server named: their latest, and
+/// the last two that everyone in the zone was sent.
+pub(super) type Anchors = [Option<(u32, u32)>; 3];
+
+/// The newest of `anchors` this game has. From far away that is hardly ever
+/// the latest: a far player's state comes once a second only.
+pub(super) fn known_anchor<T>(anchors: Anchors, find: impl FnMut((u32, u32)) -> Option<T>) -> Option<T> {
+    anchors.into_iter().flatten().find_map(find)
+}
+
 pub(super) fn anchored_slot(anchor: [f32; 3], age: Duration, current: [f32; 3],
                             current_age: Duration, slot: u8) -> Result<[f32; 3], String> {
     destination(current, current_age, 0.0)?;
@@ -84,12 +94,23 @@ pub(super) fn anchored_slot(anchor: [f32; 3], age: Duration, current: [f32; 3],
     group_destination(anchor, age, slot)
 }
 
-/// Four rings of 16 slots, 32-80 m from the locally seen target.
+/// How many slots each ring has, and how far (m) it is from the target. Nobody
+/// lands nearer than [`BY_AIRCRAFT`], and cars have over 12 m between them.
+const RINGS: [(u8, f32); 4] = [(6, 16.0), (12, 29.0), (18, 42.0), (28, 55.0)];
+
+/// The slot's place around the locally seen target, the nearest ring first.
 pub(super) fn group_destination(pos: [f32; 3], age: Duration, slot: u8) -> Result<[f32; 3], String> {
-    if slot >= 64 { return Err("Invalid group landing slot.".into()); }
+    let mut at = slot;
+    let (count, radius) = RINGS
+        .into_iter()
+        .find(|(count, _)| {
+            let here = at < *count;
+            if !here { at -= count; }
+            here
+        })
+        .ok_or("Invalid group landing slot.")?;
     let [x, y, z] = destination(pos, age, 0.0)?;
-    let radius = 32.0 + f32::from(slot / 16) * 16.0;
-    let angle = f32::from(slot % 16) * std::f32::consts::TAU / 16.0;
+    let angle = f32::from(at) * std::f32::consts::TAU / f32::from(count);
     let (dy, dx) = angle.sin_cos();
     let offset = [x + radius * dx, y + radius * dy, z];
     if !offset.iter().all(|n| n.is_finite() && n.abs() < 100_000.0) {
@@ -194,6 +215,8 @@ fn group_slots_fit_cars_and_reject_unusable_targets() {
             let [a,b,_] = at(j);
             assert!((x-a).hypot(y-b) > 12.0);
         }
+        let [x,y,_] = at(i);
+        assert!(x.hypot(y) >= BY_AIRCRAFT);
     }
     assert!(group_destination([0.; 3], Duration::ZERO, 64).is_err());
     assert!(group_destination([0.; 3], Duration::from_secs(4), 0).is_err());
@@ -205,8 +228,19 @@ fn a_newer_position_cannot_shift_a_group_slot() {
     let fresh = Duration::ZERO;
     let old = Duration::from_secs(4);
     let slot = |age, x, current_age| anchored_slot([0.; 3], age, [x, 0., 0.], current_age, 0);
-    assert_eq!(slot(fresh, 1., fresh).unwrap(), [32., 0., 0.5]);
+    assert_eq!(slot(fresh, 1., fresh).unwrap(), [16., 0., 0.5]);
     assert!(slot(fresh, 3., fresh).is_err());
     assert!(slot(old, 0., fresh).is_err());
     assert!(slot(fresh, 0., old).is_err());
+}
+
+#[test]
+fn a_far_player_finds_the_group_target_by_a_state_everyone_was_sent() {
+    // The latest is 25; everyone in the zone was sent 20 and 5.
+    let anchors = [Some((1250, 25)), Some((1000, 20)), Some((250, 5))];
+    let has = |known: &'static [u32]| known_anchor(anchors, |a| known.contains(&a.1).then_some(a.1));
+    assert_eq!(has(&[24, 25]), Some(25), "near: the latest");
+    assert_eq!(has(&[5, 20]), Some(20), "far: the newest of those");
+    assert_eq!(has(&[5]), Some(5), "far, with the last one still on its way");
+    assert_eq!(has(&[19, 21]), None, "never one the server didn't name");
 }
