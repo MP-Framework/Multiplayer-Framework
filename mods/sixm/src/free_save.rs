@@ -50,7 +50,7 @@ const HEADER_LEN: usize = 296;
 
 /// The save to start from: the title's header, then its data. Beside our
 /// settings, `free-roam.save` is taken instead.
-static BUILT_IN: &[u8] = &[];
+static BUILT_IN: &[u8] = include_bytes!("../assets/free-roam.save");
 const FILE: &str = "free-roam.save";
 /// What the next load of free roam is to start from instead of its save:
 /// `new` (the one SixM brings) or `own` (the player's story, as a copy).
@@ -792,6 +792,12 @@ pub fn command(m: &Mod, arg: Option<&str>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_save_we_bring_is_whole() {
+        assert!(whole(BUILT_IN));
+        assert!(!whole(&BUILT_IN[..BUILT_IN.len() - 1]), "cut short");
+    }
 
     #[test]
     fn each_mode_sees_only_its_own_saves() {
