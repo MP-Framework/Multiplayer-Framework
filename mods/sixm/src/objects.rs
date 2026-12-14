@@ -20,6 +20,20 @@ use crate::puppets::{self, Slot};
 use crate::world;
 
 const SEND_EVERY: Duration = Duration::from_millis(50);
+
+/// When a car's state sent at `now` counts as sent, for the next to be due
+/// [`SEND_EVERY`] later: on time, `every` after the one before, so twenty a
+/// second stay twenty whatever the frames. Counted from `now`, the next was
+/// due a frame late each time: a game at 60 frames sent every fourth frame,
+/// fifteen a second, of which the server passes on half or a third to
+/// those farther off (as players' own states are sent, `takeoff`'s
+/// `SenderThrottle`). From `now` after a gap of two turns or more.
+fn sent_at(last: Option<Instant>, now: Instant, every: Duration) -> Instant {
+    match last {
+        Some(last) if now.saturating_duration_since(last) < every * 2 => last + every,
+        _ => now,
+    }
+}
 const TAKE_EVERY: Duration = Duration::from_secs(1);
 const SPAWN_NOTICE: Duration = Duration::from_secs(8);
 const PARKED_INNER: f32 = 160.0;
@@ -1024,6 +1038,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             // spotted a door/lights change or scheduled a 250 ms settle tick.
             let every = if l.parked && world::speed(m, veh) < 0.3 { Duration::from_secs(1) } else { SEND_EVERY };
             let send_due = post_exit_sample.is_some() || l.last_sent.is_none_or(|t| t.elapsed() >= every);
+            let on_time = post_exit_sample.is_none() && every == SEND_EVERY;
             // A remote rider can be announced before their ped appears here.
             if net.owner_epoch != 0 { l.settle = None; }
             let remote = l.settle.is_some() && view.states.values().any(|(s, seen)| {
@@ -1082,7 +1097,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                 s.seq = o.seq;
                 drop(o);
                 crate::low_fps::span("car_send", || client.send_object_state(*id, s));
-                l.last_sent = Some(now);
+                l.last_sent = Some(if on_time { sent_at(l.last_sent, now, every) } else { now });
             }
         } else {
             if let Some(looks) = net.looks.as_ref() {
@@ -1211,6 +1226,36 @@ pub fn report(view: Option<&View>) -> String {
 mod spawn_tests {
     use super::*;
     use larp_net::{NetObject, ObjectKind, PARKED_TAG};
+
+    /// States sent in ten seconds by a game drawing a frame every `frame`.
+    fn sent_in_ten_seconds(frame: Duration) -> usize {
+        let start = Instant::now();
+        let (mut last, mut sent, mut now) = (None::<Instant>, 0, start);
+        while now < start + Duration::from_secs(10) {
+            if last.is_none_or(|t| now.saturating_duration_since(t) >= SEND_EVERY) {
+                last = Some(sent_at(last, now, SEND_EVERY));
+                sent += 1;
+            }
+            now += frame;
+        }
+        sent
+    }
+
+    #[test]
+    fn a_car_sends_twenty_states_a_second_whatever_the_frames() {
+        for fps in [144.0, 90.0, 72.0, 60.0, 45.0, 30.0, 24.0] {
+            let sent = sent_in_ten_seconds(Duration::from_secs_f64(1.0 / fps));
+            assert!((198..=201).contains(&sent), "{fps} frames a second: {sent}");
+        }
+        // Slower than the states themselves: one a frame, never two.
+        assert_eq!(sent_in_ten_seconds(Duration::from_millis(100)), 100);
+        // After a stall the count starts again: no burst to catch up.
+        let start = Instant::now();
+        let late = start + Duration::from_millis(400);
+        assert_eq!(sent_at(Some(start), late, SEND_EVERY), late);
+        assert_eq!(sent_at(None, start, SEND_EVERY), start);
+        assert_eq!(sent_at(Some(start), start + Duration::from_millis(66), SEND_EVERY), start + SEND_EVERY);
+    }
 
     #[test]
     fn refuses_overlapping_centers_not_adjacent_spaces_or_decks() {

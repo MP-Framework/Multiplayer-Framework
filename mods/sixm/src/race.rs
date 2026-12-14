@@ -351,6 +351,22 @@ pub(crate) fn current_lock() -> Option<Lock> {
     *LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether this game shares none of its own people, traffic and parked
+/// cars: in a race without traffic. Its track has only the racers on it,
+/// and what the game still has standing about is being cleared, not shown
+/// to the other racers. Each racer's game shared its street life into the
+/// race otherwise: one game put 131 cars and 32 people there in four
+/// minutes of one race (2026-12-14), each made and taken away again in the
+/// others' games, and so many things near each racer that the server sent
+/// the race cars themselves half as often.
+pub(crate) fn no_street_life() -> bool {
+    shares_nothing(current_lock().map(|l| l.traffic))
+}
+
+fn shares_nothing(race_traffic: Option<bool>) -> bool {
+    race_traffic == Some(false)
+}
+
 /// The server's world as this game should show it: the race's own while
 /// one is locked. The clock stands still at the race's time.
 pub(crate) fn locked(mut w: larp_net::World) -> larp_net::World {
@@ -1184,6 +1200,13 @@ mod tests {
         set_lock(None);
         assert_eq!((w.hour, w.minute, w.second, w.weather, w.ambient), (21, 30, 0, l.weather, false));
         assert_eq!(locked(server), server);
+    }
+
+    #[test]
+    fn a_race_without_traffic_shares_no_street_life() {
+        assert!(shares_nothing(Some(false)), "a race without traffic");
+        assert!(!shares_nothing(Some(true)), "a race with traffic shares as free roam does");
+        assert!(!shares_nothing(None), "no race");
     }
 
     #[test]

@@ -282,6 +282,29 @@ fn a_race_opened_at_its_start_runs_in_its_own_world() {
     assert!(last_said(&vm, 2).contains("No race is on"));
 }
 
+/// A race's world takes none of its racers' street life, from before the
+/// first racer is moved there until the race is over. A server without
+/// the switch (the fixture has none) runs races as before.
+#[test]
+fn a_races_world_shares_no_street_life() {
+    let vm = Vm::new("race", Limits::SERVER, |_| {}).unwrap();
+    vm.load("fixture", SERVER_FIXTURE).unwrap();
+    vm.load(
+        "switch",
+        "quiet = {} function set_zone_ambient(zone, on) table.insert(quiet, {zone, on, #zones}) end",
+    )
+    .unwrap();
+    vm.load("server.luau", SERVER).unwrap();
+    define(&vm);
+    open(&vm, 1, "airport");
+    // Off before anyone was moved there.
+    assert_eq!(vm.eval("return quiet").unwrap(), json!([[ZONE + 1, false, 0]]));
+    assert_eq!(vm.eval("return zones[1]").unwrap(), json!([1, ZONE + 1]));
+    run(&vm, 1, "end");
+    assert_eq!(vm.eval("return {quiet[2][1], quiet[2][2]}").unwrap(), json!([ZONE + 1, true]));
+    assert_eq!(vm.eval("return #quiet").unwrap(), json!(2));
+}
+
 #[test]
 fn one_race_at_a_time_and_a_racer_who_drops_comes_back_home() {
     let vm = server();
