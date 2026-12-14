@@ -182,6 +182,45 @@ fn scan(
     drop(bytes);
     Ok((stream.hashes, skipped))
 }
+/// How many rows each of these tables has; 0 for one that isn't there.
+fn rows<'a>(db: &Connection, tables: impl Iterator<Item = &'a String>) -> DatabaseResult<Vec<(&'a String, i64)>> {
+    tables
+        .map(|table| {
+            let there: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1 COLLATE NOCASE)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .map_err(err)?;
+            let count = if there {
+                let sql = format!("SELECT count(*) FROM \"{}\"", table.replace('"', "\"\""));
+                db.query_row(&sql, [], |r| r.get(0)).map_err(err)?
+            } else {
+                0
+            };
+            Ok((table, count))
+        })
+        .collect()
+}
+/// A file cut short after a CREATE is valid SQL that empties a table. Only
+/// the owner can know whether fewer rows are meant, so none at all is
+/// refused and the rest is said.
+fn still_filled(db: &Connection, before: &[(&String, i64)]) -> DatabaseResult<()> {
+    let after = rows(db, before.iter().map(|(table, _)| *table))?;
+    for ((table, old), (_, new)) in before.iter().zip(after) {
+        if *old > 0 && new == 0 {
+            return Err(format!(
+                "{table:?} has {old} rows now and the file has none for it; is the file complete? \
+                 If it is meant to be empty, delete its rows first"
+            ));
+        }
+        if new < *old {
+            eprintln!("db import: {table:?} goes from {old} rows to {new}");
+        }
+    }
+    Ok(())
+}
 /// Every row that points at another table still finds its row there.
 fn linked(db: &Connection) -> DatabaseResult<()> {
     let mut all = db.prepare("PRAGMA foreign_key_check").map_err(err)?;
@@ -231,10 +270,11 @@ impl Source {
         // replacing one must not delete the rows that point at it. All links
         // are checked below, before anything is kept.
         db.execute_batch("PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE").map_err(err)?;
-        db.authorizer(Some(authorize)).map_err(err)?;
         let signal = stop.clone();
         db.progress_handler(1000, Some(move || signal.load(Ordering::Acquire)))
             .map_err(err)?;
+        let before = rows(db, self.plan.replaced.iter())?;
+        db.authorizer(Some(authorize)).map_err(err)?;
         let mut count = 0usize;
         let mut latest = String::new();
         let (actual, _) = scan(&mut self.input, stop, |line, sql| {
@@ -275,6 +315,7 @@ impl Source {
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
             .map_err(err)?;
         linked(db)?;
+        still_filled(db, &before)?;
         db.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
         checkpoint(stop)?;
         if let Err(failure) = db.execute_batch("COMMIT") {
@@ -458,6 +499,15 @@ mod tests {
         // Cut short right after the DROP.
         assert!(load("DROP TABLE IF EXISTS `people`;").unwrap_err().contains("never made again"));
         assert_eq!(count("SELECT count(*) FROM people"), 2);
+        // Cut short right after the CREATE, of a table nothing points at.
+        let cars = both.split_once("INSERT INTO `cars`").unwrap().0;
+        let why = load(cars).unwrap_err();
+        assert!(why.contains("has 2 rows now"), "{why}");
+        assert_eq!(count("SELECT count(*) FROM cars"), 2);
+        // Fewer rows are the owner's to decide.
+        load(&format!("{cars} INSERT INTO `cars` VALUES (1,1);")).unwrap();
+        assert_eq!(count("SELECT count(*) FROM cars"), 1);
+        load(both).unwrap();
         // Only the parent, complete: the cars stay.
         let parent = "DROP TABLE IF EXISTS `people`;
             CREATE TABLE `people` (`id` INT NOT NULL, `name` TEXT, PRIMARY KEY (`id`));";

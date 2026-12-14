@@ -362,7 +362,11 @@ impl Job {
                             eprintln!("db {label} import still running: {}s", started.elapsed().as_secs());
                         }
                     });
-                    let result = job.one(&base, &settings, &key);
+                    // The job, and with it the lease, outlives what is done about a failure.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.one(&base, &settings, &key)
+                    }))
+                    .unwrap_or_else(|_| Err("database commit uncertain: import worker stopped".into()));
                     drop(completed);
                     if let Err(e) = &result {
                         if e.starts_with("database commit") || e.starts_with("database corrupt") {
