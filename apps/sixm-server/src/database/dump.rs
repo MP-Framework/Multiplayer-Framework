@@ -391,7 +391,7 @@ mod tests {
         );
         drop(db);
         drop(changed);
-        fs::write(&path, "DROP TABLE IF EXISTS t;\nINSERT INTO t VALUES (1);").unwrap();
+        fs::write(&path, "DROP TABLE IF EXISTS t; CREATE TABLE t (body TEXT);\nINSERT INTO nowhere VALUES (1);").unwrap();
         let mut fail = Source::parse(&path, &stop).unwrap();
         let mut db = Connection::open(&dbfile).unwrap();
         assert!(fail.apply(&mut db, &cfg, &stop).unwrap_err().contains("line 2"));
