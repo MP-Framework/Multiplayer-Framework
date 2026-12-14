@@ -63,6 +63,7 @@ use std::time::{Duration, Instant};
 
 mod bundled;
 mod config;
+mod fight_rig;
 mod host_check;
 mod links;
 mod reach;
@@ -195,6 +196,8 @@ enum Command {
     PickBinary { dir: Option<String> },
     /// A headless client, for testing.
     Bot {
+        #[command(flatten)]
+        rig: fight_rig::Options,
         /// The server: ip, host, or ip:port.
         server: String,
         #[arg(long, default_value = "bot")]
@@ -427,8 +430,9 @@ fn main() {
         Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            rig, server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
         }) => {
+            if rig.requested() { return rig.run(&server); }
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
             let hat = match hat {
                 Some(h) => match u32::from_str_radix(h.trim_start_matches("0x"), 16) {
