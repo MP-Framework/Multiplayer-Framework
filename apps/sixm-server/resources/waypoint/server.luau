@@ -32,8 +32,12 @@ local function clear(id)
     end
 end
 
+-- Whether each player was an admin when they were last told their rights:
+-- `admin add` in the console doesn't restart this, so it is checked again.
+local told_admin = {}
+
 on("player_left", function(p)
-    cooldown[p.id], shareAfter[p.id] = nil, nil
+    cooldown[p.id], shareAfter[p.id], told_admin[p.id] = nil, nil, nil
     clear(p.id)
 end)
 
@@ -41,6 +45,7 @@ end)
 -- server checks travel and share again; going to a player is done by
 -- their game, so this is what holds it.
 local function rights(id)
+    told_admin[id] = is_admin(id)
     net.emit(id, "waypoint:access", {travel=allowed(id, access.travel), share=allowed(id, access.share),
         player=allowed(id, access.player), admin=is_admin(id)})
 end
@@ -57,6 +62,10 @@ end
 set_interval(1000, function()
     for id, a in invites do
         if not current(id, a) then remove(id) end
+    end
+    -- Made an admin, or no longer one, since they were told.
+    for _, p in players() do
+        if told_admin[p.id] ~= nil and told_admin[p.id] ~= is_admin(p.id) then rights(p.id) end
     end
 end)
 

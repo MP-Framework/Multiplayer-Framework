@@ -364,10 +364,23 @@ local function suggestions(id: number): { any }
 	return out
 end
 
+-- Whether each player was an admin when they were last sent the list:
+-- `admin add` in the console doesn't restart this, so it is checked again.
+local told_admin: { [number]: boolean } = {}
+local function suggest(id: number)
+	told_admin[id] = is_admin(id)
+	net.emit(id, "chat:suggestions", suggestions(id))
+end
+set_interval(2000, function()
+	for _, p in players() do
+		if told_admin[p.id] ~= nil and told_admin[p.id] ~= is_admin(p.id) then suggest(p.id) end
+	end
+end)
+
 on("player_joined", function(p)
 	-- A lost connection taken over: its game has yet to say its mode.
 	stop_waiting(p.id)
-	net.emit(p.id, "chat:suggestions", suggestions(p.id))
+	suggest(p.id)
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " joined" })
 end)
 
@@ -376,12 +389,13 @@ on("player_left", function(p)
 	story[p.id] = nil
 	stop_waiting(p.id)
 	last_whisper[p.id] = nil
+	told_admin[p.id] = nil
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)
 
 -- Started (or restarted) with players in: they get the suggestions again.
 on("resource_started", function()
 	for _, p in players() do
-		net.emit(p.id, "chat:suggestions", suggestions(p.id))
+		suggest(p.id)
 	end
 end)

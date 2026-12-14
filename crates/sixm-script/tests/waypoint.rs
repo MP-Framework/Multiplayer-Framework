@@ -212,7 +212,7 @@ fn the_server_decides_who_may_tp_where() {
         function is_admin(id) return id == 1 end
         function now() return 0 end
         function notice() end
-        function set_interval() end
+        function set_interval(_, f) tick = f end
         function net.emit(id, name, r) if name == "waypoint:access" then sent[id] = r end end
     "#,
         &SERVER.replace(r#"player="all""#, r#"player="admin""#),
@@ -225,5 +225,21 @@ fn the_server_decides_who_may_tp_where() {
     assert_eq!(
         server.eval("return sent[2]").unwrap(),
         json!({"travel": true, "share": true, "player": false, "admin": false})
+    );
+    // Made an admin while in: told within a second, without a rejoin.
+    server
+        .load(
+            "promoted",
+            "sent = {}; function is_admin(id) return true end; tick()",
+        )
+        .unwrap();
+    assert_eq!(
+        server.eval("return sent[2]").unwrap(),
+        json!({"travel": true, "share": true, "player": true, "admin": true})
+    );
+    assert_eq!(
+        server.eval("return sent[1] == nil").unwrap(),
+        json!(true),
+        "only who changed"
     );
 }

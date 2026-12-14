@@ -353,6 +353,22 @@ fn whole_evening() {
     }
     h.console(&format!("admin add #{}", p.ids[0]));
     h.output("fixture0 is an admin");
+    // Made an admin while in: their game is told, without a rejoin.
+    let (mut told, mut listed) = (false, false);
+    until(deadline, "a new admin is told", || {
+        for e in p.client(0).events() {
+            if let Event::Script { name, args } = e {
+                told |=
+                    name == "waypoint:access" && args.first().is_some_and(|r| r["admin"] == true);
+                listed |= name == "chat:suggestions"
+                    && args
+                        .first()
+                        .and_then(|l| l.as_array())
+                        .is_some_and(|l| l.iter().any(|c| c["name"] == "time"));
+            }
+        }
+        told && listed
+    });
     p.check("free roam");
     p.client(2).command(&format!("move #{} @s", p.ids[1]));
     until(deadline, "only an admin moves others", || {
