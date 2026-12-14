@@ -306,6 +306,7 @@ pub fn end_tick(m: &Mod) {
             std::mem::take(&mut u.drew),
             u.panels.iter().any(Option::is_some)
                 || u.notice.is_some()
+                || crate::voice::badge()
                 || !u.toasts.is_empty()
                 || !u.plates().is_empty(),
             u.shown,
@@ -821,6 +822,8 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     let context = u.context.clone();
     context.set_pixels_per_point(points);
     let dir = m.data_dir();
+    #[cfg(windows)]
+    let badge = crate::voice::badge();
     let output = context.run_ui(raw, |ui| {
         // Not with a page open: the names would lie over its text.
         if !screen {
@@ -840,6 +843,19 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         }
         build(ui, u, &dir);
         panels::toasts(ui, &u.toasts);
+        #[cfg(windows)]
+        if badge {
+            let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip, egui::Id::new("sixm_hot_mic")));
+            let sending = crate::voice::transmitting();
+            let at = ui.max_rect().right_top() + egui::vec2(-14.0, 12.0);
+            let rect = egui::Rect::from_min_size(at - egui::vec2(172.0,0.0), egui::vec2(172.0,28.0));
+            painter.rect_filled(rect, 5.0, egui::Color32::from_gray(20));
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                if sending { "HOT MIC · SENDING" } else { "HOT MIC" },
+                egui::FontId::proportional(15.0),
+                if sending { egui::Color32::LIGHT_GREEN } else { egui::Color32::YELLOW });
+        }
         // Never two: the runner shows the system's own whenever it lets the
         // mouse go, and hides it while it looks around with it.
         if screen && !mouse::system_pointer_shown() {
@@ -872,6 +888,8 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         textures: output.textures_delta,
         pixels_per_point: output.pixels_per_point,
     });
+    #[cfg(windows)]
+    if badge { crate::voice::submitted(sixm_egui::status().drawn); }
 }
 
 /// Where in a frame of `frame` pixels a place in a window of `client` pixels
