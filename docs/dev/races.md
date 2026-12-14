@@ -99,7 +99,15 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
 3. **Joining.** The server notes the racer's zone and moves them to the race's own (`0x52430000` plus the
    race's number): to the network that is leaving one copy of the world for another, so the players not
    in the race, and their cars and traffic, go from the racer's game. The racer gets the track, their
-   grid spot and the race's world (`race:track`). The client moves 3 m beside the grid spot once, and
+   grid spot and the race's world (`race:track`). Within 120 m of the grid spot (as from the organizer)
+   the client stays where it is and says so at once (`race:here`): the racer is put in the car where
+   they stand. A move would hold the car back until it has settled (6 s after landing), because a game
+   makes no shared thing, not even its own race car, while a teleport is under way: 10 to 12 s from E
+   to the seat on build 190, about 2 s without it. Should they still not be in the car 6 s after it came,
+   they are moved to it after all. Further away the client moves 3 m beside the grid spot. A move that
+   does not start (one asked while the game has not confirmed the seat of a car the racer is in is
+   refused, and the script is not told) is asked again every 2 s, up to six times, and then the racer
+   is told to leave and join again; on build 190 they had to do that by hand. The client also
    holds the race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
    No traffic means the game makes none, and the host takes away the game's own vehicles (traffic,
    parked cars, the airport's planes) within 300 m of the racer, up to eight a second. It keeps the last
