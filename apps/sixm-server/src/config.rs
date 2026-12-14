@@ -64,6 +64,7 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
     ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
     ("race/resource.toml", include_str!("../resources/race/resource.toml")),
+    ("race/races.luau", include_str!("../resources/race/races.luau")),
     ("race/server.luau", include_str!("../resources/race/server.luau")),
     ("race/client.luau", include_str!("../resources/race/client.luau")),
     ("save/resource.toml", include_str!("../resources/save/resource.toml")),

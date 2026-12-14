@@ -122,7 +122,10 @@ commands you don't understand.
 | `spawnpoint` | `[here/clear]` | Set your respawn point here; clear to respawn where you die. |
 | `outfit` | `[numeric-player-id]` | Inspect clothing data, not change clothes. |
 | `blips` | none | Report player and race marker state, not toggle it. |
-| `marker` | `<0\|1\|2\|3\|5> [<offset><type>=<value> ...]`, `clear` | For testing: make one of the game's script markers 8 m ahead (kind 2 is the race checkpoint; see `docs/dev/races.md`), or remove those made. |
+| `blipstyle` | `<style>[:<sprite>] ...`, `clear`, `remove <handle> ...`, `list [n]`, `dump <handle>` | For testing: make blips of a style (a name or `0x` hash, with a sprite after a colon) ahead of you, or list the game's blips nearest you with their style and sprite. |
+| `listmenu` | `<row> \| <row> ...`, `hl <n>`, `close` | For testing: the game's own list menu with these rows (up to 12) in mid-screen; `hl` moves its highlight (from 0). |
+| `notice` | `<big\|toast\|tip\|card\|banner> <title> [\| line]` | For testing: post one of the game's own HUD notices. |
+| `marker` | `<0\|1\|2\|3\|5> [<offset><type>=<value> ...]`, `clear`, `models` | For testing: make one of the game's script markers 8 m ahead (kind 2 is the race checkpoint, kind 0 one of the game's marker models; see `docs/dev/races.md`), remove those made, or list the marker models. A vector field takes `x,y,z`, `here` or `here+dx,dy,dz`. |
 | `resources` | none | Inspect client resources. |
 | `fivem` | none | Report compatibility layer status. |
 | `eval` | `resource code` | Evaluate code in a running client resource. |
@@ -212,7 +215,10 @@ admin) calls it off.
    `/race undo` takes the last one back; `/race cp x y z` places one by coordinates.
 3. `/race car tulip` (or a model hash), `/race time 21:30` and `/race weather rain` set the car, time
    and weather. The defaults are the tulip, 12:00 and clear. Weathers: sunny, clear, clouds, overcast,
-   fog, drizzle, rain, thunder, hurricane.
+   fog, drizzle, rain, thunder, hurricane. `/race ghost on` makes it a ghost race: the cars pass through
+   each other the whole way (off by default: they collide from 10 seconds after GO). `/race organizer`
+   puts the race's organizer where you stand, facing the start line; `/race organizer start` puts them
+   back beside it (6 m to the right of the start line as the race sets off).
 4. `/race save` keeps it, and its start appears on everyone's map. Up to 16 races. Saving ends the
    definition: E goes back to the game until the next `/race new` or `/race edit`.
 

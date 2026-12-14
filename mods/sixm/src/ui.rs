@@ -10,6 +10,7 @@ pub mod console;
 pub mod list;
 pub mod panels;
 pub mod plates;
+pub mod race_hud;
 pub mod settings;
 pub mod store;
 
@@ -69,6 +70,8 @@ struct Ui {
     /// Other players' nameplates, nearest first, and when they were placed.
     plates: Vec<plates::Plate>,
     plates_at: Option<std::time::Instant>,
+    /// The race's numbers in the game's look (`race.hud`).
+    race_hud: Option<race_hud::RaceHud>,
 }
 
 impl Ui {
@@ -99,6 +102,9 @@ pub fn start(m: &Mod) {
             clear_host_note_soon(m);
             let context = egui::Context::default();
             browser::style(&context);
+            if let Err(e) = race_hud::load_font(&context) {
+                m.log(&format!("ui: the race HUD's type: {e}; egui's own instead"));
+            }
             *ui() = Some(Ui {
                 context,
                 typed: String::new(),
@@ -117,6 +123,7 @@ pub fn start(m: &Mod) {
                 toasts: Vec::new(),
                 plates: Vec::new(),
                 plates_at: None,
+                race_hud: None,
             });
             m.log("ui: the game's frames are hooked for egui");
         }
@@ -194,6 +201,20 @@ pub fn show_plates(m: &Mod, list: Vec<plates::Plate>) -> bool {
         u.plates_at = Some(std::time::Instant::now());
     }
     true
+}
+
+/// Shows the race's numbers in the game's look, or takes them away: false
+/// where egui is not drawing (show them another way).
+pub fn show_race_hud(m: &Mod, hud: Option<race_hud::RaceHud>) -> bool {
+    let shown = hud.is_some();
+    if shown && !usable(m) {
+        return false;
+    }
+    if let Some(u) = ui().as_mut() {
+        u.race_hud = hud;
+        return true;
+    }
+    !shown
 }
 
 pub fn hide_panel(surface: larp_mod_api::Surface) {
@@ -308,7 +329,8 @@ pub fn end_tick(m: &Mod) {
                 || u.notice.is_some()
                 || crate::voice::badge()
                 || !u.toasts.is_empty()
-                || !u.plates().is_empty(),
+                || !u.plates().is_empty()
+                || u.race_hud.is_some(),
             u.shown,
         )
     };
@@ -836,6 +858,10 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             if let Some(panel) = &u.panels[i] {
                 panels::paint(ui, surface, panel);
             }
+        }
+        // Not over a page or the console.
+        if !screen && let Some(hud) = &u.race_hud {
+            race_hud::paint(ui, hud);
         }
         if let Some((key, until)) = &u.notice {
             let left = until.saturating_duration_since(std::time::Instant::now());

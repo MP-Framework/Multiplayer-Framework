@@ -440,6 +440,12 @@ pub fn paint_vehicle(view: &View, id: u32) -> Option<(Guid, u64)> {
 
 /// Shared objects' vehicles here with their owners and models, for puppets
 /// to sit in.
+/// Each shared car here: its object id and the game's car.
+pub fn vehicle_ids(view: &View) -> Vec<(u32, Guid)> {
+    let o = objects();
+    view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.id, g))).collect()
+}
+
 pub fn vehicles(view: &View) -> Vec<(u32, Guid, u64)> {
     let o = objects();
     view.objects.values().filter_map(|n| o.by_id.get(&n.id).and_then(|l| l.slot.guid()).map(|g| (n.owner, g, n.model))).collect()
