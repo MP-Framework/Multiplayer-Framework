@@ -106,6 +106,7 @@ commands you don't understand.
 | Console command | Arguments | Effect |
 |---|---|---|
 | `objects` | none | Inspect shared objects and their IDs. |
+| `crashcam` | none | Show whether a car crash's crash camera is kept off (on a server only) and for how many frames it has been, for reports about the camera. |
 | `share` | `[model [metres]]` | Request a shared vehicle, normally 6 m ahead. |
 | `drop` | `object-id` | Ask to remove a shared object; only its owner may. |
 | `vehicles` | none | Inspect parked vehicle handling. |

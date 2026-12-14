@@ -325,6 +325,7 @@ pub(crate) fn install(what: &str, at: usize, expect: &[u8], len: usize, stub: &[
             "vehicle controls" => "guard_control",
             "blip lookup" => "guard_blip",
             "pause" => "guard_pause",
+            "crash camera" => "guard_crashcam",
             _ => "guard",
         };
         crate::crash_place::register_code(tag, mem as usize, stub.len());
