@@ -1808,6 +1808,33 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
     result
 }
 
+// A bad optional push never vetoes otherwise valid damage.
+fn bounded_fall(mut impact: Impact) -> Impact {
+    let [x,y,z] = impact.impulse;
+    if impact.ragdoll && !(impact.kind == ImpactKind::Melee && impact.damage > 0
+        && matches!(impact.target,EntityRef::Player(_))
+        && z == 0.0 && x.hypot(y) <= 2.001)
+    {
+        impact.ragdoll = false;
+        impact.impulse = [0.;3];
+    }
+    impact
+}
+
+#[test]
+fn optional_fall_rejects_invalid_motion_without_losing_damage() {
+    let mut i = Impact::hit(1,ImpactKind::Melee,8,0,[0.;3]);
+    i.ragdoll = true;
+    assert!(bounded_fall(i).ragdoll);
+    for delta in [[3.,0.,0.],[f32::NAN,0.,0.],[0.,0.,1.]] {
+        i.impulse = delta;
+        let result = bounded_fall(i);
+        assert!(!result.ragdoll);
+        assert_eq!(result.damage,8);
+        assert_eq!(result.impulse,[0.;3]);
+    }
+}
+
 /// Whose `impact` from player `from` is, or why it goes no further (an
 /// empty reason: dropped without a word, as an impact on one's own entity).
 fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
@@ -2393,6 +2420,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         if !impacts.take() {
                             continue;
                         }
+                        let mut impact = bounded_fall(impact);
                         let (owner, problem) = check_impact(&hub(&shared), id, &impact);
                         if let Some(problem) = problem {
                             if !problem.is_empty() {
@@ -2404,11 +2432,16 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         if let Some(s) = scripts() {
                             let (tx, rx) = tokio::sync::oneshot::channel();
                             s.impact(id, impact, tx);
-                            if let Ok(Ok(false)) = tokio::time::timeout(IMPACT_WAIT, rx).await {
-                                continue;
+                            match tokio::time::timeout(IMPACT_WAIT, rx).await {
+                                Ok(Ok(false)) => continue,
+                                Ok(Ok(true)) => (),
+                                _ => {
+                                    // Preserve existing damage behaviour but not optional motion.
+                                    impact.ragdoll = false;
+                                    impact.impulse = [0.;3];
+                                }
                             }
                         }
-                        let mut impact = impact;
                         impact.damage = impact.damage.clamp(0, 10_000);
                         if send_to(&shared, owner, ServerMsg::Impact { from: id, impact }) && impact.damage > 0 {
                             log(format!("#{id} hit {} for {} ({:?})", impact.target, impact.damage, impact.kind));
