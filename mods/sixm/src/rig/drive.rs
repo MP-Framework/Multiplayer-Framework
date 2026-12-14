@@ -27,9 +27,46 @@ struct Sample {
     source: (u64, [u64; 3]),
     raw: [f32; 3],
     values: [f32; 3],
+    buttons: [Option<(u64, bool)>; ACTIONS.len() - DIGITAL],
 }
 
-struct Controls([Binding; 3]);
+#[derive(Default)]
+struct Buttons {
+    targets: [Option<(Binding, u32)>; ACTIONS.len() - DIGITAL],
+    released: [Option<u64>; ACTIONS.len() - DIGITAL],
+}
+
+impl Buttons {
+    fn new(p: &Profile) -> Self {
+        let mut buttons = Self::default();
+        for (i, target) in buttons.targets.iter_mut().enumerate() {
+            if let (Some(b), Some(bit)) = (&p.bindings[DIGITAL + i], p.pad[i])
+                && b.button
+                && b.id.local.starts_with("di:")
+                && PAD_BUTTONS.iter().any(|&(mask, _)| mask == bit)
+            {
+                *target = Some((b.clone(), bit));
+            }
+        }
+        buttons
+    }
+
+    // Require an observed release after opening, losing or replacing a device.
+    // A missing button box does not interrupt the steering or pedals.
+    fn read(&mut self, s: &Sample) -> u32 {
+        let mut bits = 0;
+        for ((target, armed), state) in self.targets.iter().zip(&mut self.released).zip(s.buttons) {
+            match (target, state) {
+                (Some(_), Some((epoch, false))) => *armed = Some(epoch),
+                (Some((_, bit)), Some((epoch, true))) if *armed == Some(epoch) => bits |= *bit,
+                _ => *armed = None,
+            }
+        }
+        bits
+    }
+}
+
+struct Controls([Binding; 3], Buttons);
 impl Controls {
     fn new(p: &Profile) -> Option<Self> {
         let [Some(steer), Some(gas), Some(brake), ..] = &p.bindings else {
@@ -51,7 +88,10 @@ impl Controls {
                 return None;
             }
         }
-        Some(Self([steer.clone(), gas.clone(), brake.clone()]))
+        Some(Self(
+            [steer.clone(), gas.clone(), brake.clone()],
+            Buttons::new(p),
+        ))
     }
 
     fn sample(&self, f: &Frame) -> Option<Sample> {
@@ -60,6 +100,11 @@ impl Controls {
             source: (f.generation, [0; 3]),
             raw: [0.; 3],
             values: [0.; 3],
+            buttons: self.1.targets.each_ref().map(|target| {
+                let (binding, _) = target.as_ref()?;
+                let d = f.device(&binding.id)?;
+                Some((d.epoch, *d.buttons.get(binding.index)?))
+            }),
         };
         for (i, b) in self.0.iter().enumerate() {
             let d = f.device(&b.id)?;
@@ -178,12 +223,14 @@ fn zones(mut read: impl FnMut(usize) -> Option<f32>) -> [Zone; 3] {
 
 fn stock(p: &Pad) -> Channels {
     Channels {
+        buttons: p.buttons,
         lx: p.left_x,
         lt: p.left_trigger,
         rt: p.right_trigger,
     }
 }
 fn copy(p: &mut Pad, c: Channels) {
+    p.buttons |= c.buttons;
     p.left_x = c.lx;
     p.left_trigger = c.lt;
     p.right_trigger = c.rt;
@@ -234,7 +281,7 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
         let at = ms(Instant::now());
         let value = input.read(!again, &mut cache, receiver, at, Some(stock(pad)), z);
         cell.set(cache);
-        if let Some(channels) = value
+        if let Some(mut channels) = value
             && ENABLED.load(SeqCst)
             && EPOCH.load(SeqCst) == epoch
             && !crate::game_input::blocked()
@@ -246,6 +293,11 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
                         .is_some_and(|age| age < 200)
             })
         {
+            // A release may have arrived since the first read. Never add
+            // a new press here: stock-only paths must stay stock-only.
+            channels.buttons &= slot
+                .digital(epoch, ms(Instant::now()))
+                .map_or(0, |(_, bits)| bits);
             copy(pad, channels);
         }
     });
@@ -362,6 +414,7 @@ impl Runtime {
 
 impl Drive {
     fn pause(&mut self, now: u64, keep: bool) {
+        self.controls.1.released.fill(None);
         if self.car.take().is_some() {
             revoke();
         }
@@ -413,7 +466,8 @@ impl Drive {
             self.pause(now, false);
             return PROFILE;
         };
-        let rig = Channels {
+        let mut rig = Channels {
+            buttons: 0,
             lx: s.values[0],
             lt: s.values[2],
             rt: s.values[1],
@@ -421,8 +475,13 @@ impl Drive {
         let at = ms(s.at);
         let check = ms(Instant::now());
         if !self.cert.sample(expected, at, check, rig, [brake, gas]) {
+            // A repeated frame is not a release. Only disarm on certification loss.
+            if !self.cert.ready() {
+                self.controls.1.released.fill(None);
+            }
             return ARM;
         }
+        rig.buttons = self.controls.1.read(&s);
         let oldest = now.min(at);
         if !check.checked_sub(oldest).is_some_and(|a| a < 200)
             || !ENABLED.load(SeqCst)
@@ -542,7 +601,7 @@ pub(crate) fn unload() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn controls() -> (Controls, Frame) {
+    fn profile() -> (Profile, Frame) {
         let mut f = setup::simulated();
         for d in &mut f.devices {
             d.id.local = format!("di:{}", d.name);
@@ -567,12 +626,60 @@ mod tests {
                 },
             });
         }
-        (Controls::new(&p).unwrap(), f)
+        (p, f)
+    }
+
+    #[test]
+    fn paddle_profile_is_opt_in_and_requires_release_after_open_or_reconnect() {
+        let (mut p, mut f) = profile();
+        let mut box_device = f.devices[0].clone();
+        box_device.id.local = "di:box".into();
+        box_device.id.hats = 1;
+        box_device.buttons.resize(10, false);
+        f.devices.push(box_device);
+        let base = f.clone();
+        f.devices[2].buttons[2] = true;
+        p.bindings[DIGITAL] = f.capture(&base, true).unwrap();
+        let mut old = serde_json::to_value(&p).unwrap();
+        old.as_object_mut().unwrap().remove("pad");
+        let legacy: Profile = serde_json::from_value(old).unwrap();
+        assert!(Buttons::new(&legacy).targets[0].is_none());
+        for invalid in [1, 2, 12, u32::MAX] {
+            p.pad[0] = Some(invalid);
+            assert!(Buttons::new(&p).targets[0].is_none());
+        }
+        p.pad[0] = Some(0x0400);
+        let saved = serde_json::to_vec(&p).unwrap();
+        let loaded: Profile = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(loaded, p);
+        let mut c = Controls::new(&loaded).unwrap();
+        let mut read = |frame: &Frame| {
+            let sample = c.sample(frame).unwrap();
+            c.1.read(&sample)
+        };
+        assert_eq!(read(&f), 0);
+        assert_eq!(read(&base), 0);
+        assert_eq!(read(&f), 0x0400);
+        assert_eq!(read(&f), 0x0400);
+        f.devices[2].epoch += 1;
+        assert_eq!(read(&f), 0);
+        let mut off = f.clone();
+        off.devices[2].buttons[2] = false;
+        assert_eq!(read(&off), 0);
+        assert_eq!(read(&f), 0x0400);
+        let mut absent = f.clone();
+        absent.devices.pop();
+        assert_eq!(read(&absent), 0);
+        assert_eq!(read(&f), 0);
+        assert_eq!(read(&off), 0);
+        assert_eq!(read(&f), 0x0400);
+        assert_eq!(read(&off), 0);
     }
 
     #[test]
     fn bindings_preserve_separate_sources() {
-        let (c, mut f) = controls();
+        let (p, mut f) = profile();
+        let c = Controls::new(&p).unwrap();
         let sample = c.sample(&f).unwrap();
         assert!(c.travel(&sample, 1).is_some());
         f.devices.pop();

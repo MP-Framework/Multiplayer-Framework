@@ -191,6 +191,23 @@ impl Curve {
     }
 }
 
+// GameInputGamepadButtons v0 (Microsoft GameInput.h), not XInput masks.
+// No menu or view: never open system UI from a driving binding.
+const PAD_BUTTONS: [(u32, &str); 12] = [
+    (0x0004, "A"),
+    (0x0008, "B"),
+    (0x0010, "X"),
+    (0x0020, "Y"),
+    (0x0040, "D-pad up"),
+    (0x0080, "D-pad down"),
+    (0x0100, "D-pad left"),
+    (0x0200, "D-pad right"),
+    (0x0400, "Left bumper"),
+    (0x0800, "Right bumper"),
+    (0x1000, "Left stick click"),
+    (0x2000, "Right stick click"),
+];
+const DIGITAL: usize = 5;
 const ACTIONS: [&str; 18] = [
     "Steering",
     "Gas",
@@ -216,6 +233,9 @@ struct Profile {
     #[serde(default)]
     drive: bool,
     bindings: [Option<Binding>; ACTIONS.len()],
+    // Independent opt-in per physical button. Old bindings stay preview-only.
+    #[serde(default)]
+    pad: [Option<u32>; ACTIONS.len() - DIGITAL],
     // Intent only; no keyboard polling or change to existing shortcuts.
     keys: [Option<u32>; ACTIONS.len()],
 }

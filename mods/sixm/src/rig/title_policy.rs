@@ -2,6 +2,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Channels {
+    pub buttons: u32,
     pub lx: f32,
     pub lt: f32,
     pub rt: f32,
@@ -61,6 +62,7 @@ fn contribute(stock: Channels, rig: Channels, zones: [Zone; 3]) -> Option<Channe
     }
     let lx = zones[0].inverse(rig.lx)?;
     Some(Channels {
+        buttons: stock.buttons | rig.buttons,
         lx: if lx.abs() > stock.lx.abs() {
             lx
         } else {
@@ -157,6 +159,8 @@ pub struct Slot {
     seq: AtomicU64,
     epoch: AtomicU64,
     oldest: AtomicU64,
+    // Timestamp and digital level move together, even during an axes write.
+    digital: AtomicU64,
     axes: [AtomicU64; 3],
 }
 
@@ -187,13 +191,35 @@ impl Slot {
             self.seq.store(version + 2, SeqCst);
             return false;
         }
+        if last != s.epoch {
+            // Epochs only increase. Clear before changing identity so neither
+            // side of the transition can see buttons from the other session.
+            self.digital.store(0, SeqCst);
+        }
         self.epoch.store(s.epoch, SeqCst);
         self.oldest.store(s.oldest, SeqCst);
         for (out, x) in self.axes.iter().zip([s.rig.lx, s.rig.lt, s.rig.rt]) {
             out.store(u64::from(x.to_bits()), SeqCst);
         }
+        // Low 14 bits fit GameInput v0. No timestamp wrap or age extension.
+        let digital = if s.oldest <= u64::MAX >> 14 {
+            (s.oldest << 14) | u64::from(s.rig.buttons & 0x3ffc)
+        } else {
+            0
+        };
+        self.digital.store(digital, SeqCst);
         self.seq.store(version + 2, SeqCst);
         true
+    }
+
+    pub fn digital(&self, epoch: u64, now: u64) -> Option<(u64, u32)> {
+        if epoch == 0 || self.epoch.load(SeqCst) != epoch {
+            return None;
+        }
+        let word = self.digital.load(SeqCst);
+        let at = word >> 14;
+        (self.epoch.load(SeqCst) == epoch && at != 0 && now.checked_sub(at)? < 200)
+            .then_some((at, (word & 0x3ffc) as u32))
     }
 
     // Cache is per consumer. Revoke by invalidating the independent live epoch,
@@ -206,6 +232,7 @@ impl Slot {
                 epoch: self.epoch.load(SeqCst),
                 oldest: self.oldest.load(SeqCst),
                 rig: Channels {
+                    buttons: 0,
                     lx: axis(0),
                     lt: axis(1),
                     rt: axis(2),
@@ -215,13 +242,38 @@ impl Slot {
                 *cache = Some(sample);
             }
         }
-        let sample = (*cache)?;
-        (epoch != 0
+        // The analog fallback can be older than the latest release. Never
+        // reuse a button from it, or drop a hold just because seq is odd.
+        let (at, buttons) = self.digital(epoch, now).unwrap_or_default();
+        if let Some(sample) = *cache
+            && epoch != 0
             && sample.epoch == epoch
             && sample.oldest != 0
-            && now.checked_sub(sample.oldest)? < 200
-            && sample.rig.valid())
-        .then_some(sample.rig)
+            && now.checked_sub(sample.oldest).is_some_and(|d| d < 200)
+            && sample.rig.valid()
+        {
+            return Some(Channels {
+                buttons,
+                ..sample.rig
+            });
+        }
+        if buttons == 0 {
+            return None;
+        }
+        // Cold consumer during publication: stock axes and a fresh digital
+        // level. Cache only neutral axes for the callback's final age check.
+        let rig = Channels {
+            buttons: 0,
+            lx: 0.,
+            lt: 0.,
+            rt: 0.,
+        };
+        *cache = Some(Snapshot {
+            epoch,
+            oldest: at,
+            rig,
+        });
+        Some(Channels { buttons, ..rig })
     }
 }
 
@@ -272,6 +324,10 @@ pub struct Certification {
 }
 
 impl Certification {
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
     /// Invalidate the live epoch before soft stop; preserve prior exercise only
     /// when identity, layout and uninterrupted physical presence are proven.
     pub fn stop(&mut self, now: u64, continuity: bool) {
@@ -413,11 +469,13 @@ mod tests {
         assert!(r.only(85, 1005));
     }
     const REST: Channels = Channels {
+        buttons: 0,
         lx: 0.0,
         lt: 0.0,
         rt: 0.0,
     };
     const PEDAL: Channels = Channels {
+        buttons: 0,
         lx: -0.5,
         lt: 0.0,
         rt: 1.0,
@@ -473,6 +531,95 @@ mod tests {
         assert_eq!(read(75, 1201), Some(both));
         live.store(0, SeqCst);
         assert_eq!(read(75, 1202), Some(REST));
+    }
+
+    #[test]
+    fn digital_merge_uses_fresh_stock_through_takeover_stop_and_release() {
+        let recent = Recent::default();
+        let slot = Slot::default();
+        let live = AtomicU64::new(5);
+        let input = Input {
+            recent: &recent,
+            slot: &slot,
+            live: &live,
+        };
+        let mut cache = None;
+        let mut read = |first, now, buttons| {
+            let stock = Channels {
+                buttons,
+                lx: -1.,
+                ..REST
+            };
+            input
+                .read(first, &mut cache, 7, now, Some(stock), ZONES)
+                .unwrap()
+        };
+        let publish = |oldest, buttons| {
+            slot.publish(Snapshot {
+                oldest,
+                epoch: 5,
+                rig: Channels {
+                    buttons,
+                    lx: 0.3,
+                    ..REST
+                },
+            })
+        };
+        assert!(publish(1, 0x0404));
+        let mixed = read(true, 1, 0x8000_0004);
+        assert_eq!(mixed.buttons, 0x8000_0404);
+        assert_eq!(mixed.lx, -1.);
+        assert_eq!(read(false, 2, 8).buttons, 8);
+        assert_eq!(read(true, 200, 0).buttons, 0x0404);
+        assert_eq!(read(true, 201, 8).buttons, 8);
+        assert!(publish(202, 0));
+        assert_eq!(read(true, 202, 4).buttons, 4);
+        assert!(publish(203, 0x0400));
+        assert_eq!(read(true, 203, 0).buttons, 0x0400);
+        live.store(6, SeqCst);
+        assert_eq!(read(true, 204, 0).buttons, 0);
+    }
+
+    #[test]
+    fn busy_axes_never_replay_released_or_unplugged_buttons() {
+        let slot = Slot::default();
+        let mut a = None;
+        let mut b = None;
+        let publish = |epoch, oldest, buttons| {
+            assert!(slot.publish(Snapshot {
+                epoch,
+                oldest,
+                rig: Channels { buttons, ..PEDAL },
+            }));
+        };
+        let held = Channels {
+            buttons: 4,
+            ..PEDAL
+        };
+        publish(5, 10, 4);
+        assert_eq!(slot.get(&mut a, 5, 10), Some(held));
+        assert_eq!(a.unwrap().rig.buttons, 0);
+        publish(5, 11, 0); // released or disconnected
+        assert_eq!(slot.get(&mut b, 5, 11), Some(PEDAL));
+        slot.seq.store(5, SeqCst);
+        assert_eq!(slot.get(&mut a, 5, 12), Some(PEDAL));
+        slot.seq.store(6, SeqCst);
+        publish(5, 13, 4);
+        slot.seq.store(9, SeqCst);
+        for cache in [&mut a, &mut b] {
+            assert_eq!(slot.get(cache, 5, 14), Some(held));
+        }
+        let cold = Channels { buttons: 4, ..REST };
+        assert_eq!(slot.get(&mut None, 5, 14), Some(cold));
+        assert_eq!(slot.get(&mut a, 5, 212), Some(cold));
+        assert_eq!(slot.get(&mut a, 5, 213), None);
+        assert_eq!(slot.get(&mut b, 6, 14), None);
+        slot.seq.store(10, SeqCst);
+        publish(6, 15, 8);
+        slot.seq.store(13, SeqCst);
+        assert_eq!(slot.get(&mut b, 5, 15), Some(PEDAL));
+        assert_eq!(slot.get(&mut b, 6, 15).unwrap().buttons, 8);
+        assert_eq!(slot.digital(5, 15), None);
     }
 
     #[test]
@@ -545,6 +692,7 @@ mod tests {
         assert_eq!(z.inverse(-0.5), Some(-0.625));
         assert_eq!(z.inverse(0.0), Some(0.0));
         let stock = Channels {
+            buttons: 0,
             lx: 0.625,
             lt: 0.4,
             rt: 0.1,

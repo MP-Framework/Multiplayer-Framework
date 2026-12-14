@@ -474,6 +474,24 @@ impl Setup {
             self.preview = Preview::default();
         }
         let a = self.action;
+        if a >= DIGITAL {
+            ui.small("Slot names are labels only. Choose a controller button to send while driving. This cannot select gears or open setup.");
+            let target = &mut profile.pad[a - DIGITAL];
+            let label = PAD_BUTTONS
+                .iter()
+                .find(|(bit, _)| Some(*bit) == *target)
+                .map_or("Off", |(_, name)| *name);
+            egui::ComboBox::from_id_salt("rig pad")
+                .selected_text(format!("Controller: {label}"))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(target, None, "Off");
+                    for (bit, name) in PAD_BUTTONS {
+                        ui.selectable_value(target, Some(bit), name);
+                    }
+                });
+        } else if a >= 3 {
+            ui.small("This axis is for preview only.");
+        }
         let key = &mut profile.keys[a];
         egui::ComboBox::from_id_salt("rig key")
             .selected_text(format!("Key: {}", key_label(*key)))
@@ -531,6 +549,9 @@ impl Setup {
                 }
                 if ui.button("Clear control").clicked() {
                     *binding = None;
+                    if a >= DIGITAL {
+                        profile.pad[a - DIGITAL] = None;
+                    }
                     self.preview = Preview::default();
                 }
             });
@@ -652,6 +673,7 @@ mod tests {
         fs::write(dir.path().join(format!("{CONFIG}.tmp")), b"interrupted").unwrap();
         let mut p = Profile::default();
         p.keys[2] = Some(66);
+        p.pad[0] = Some(0x0400);
         save(dir.path(), CONFIG, serde_json::to_vec(&p).unwrap()).unwrap();
         let loaded = Setup::load_settings(dir.path());
         assert_eq!(loaded.profile, p);
