@@ -46,8 +46,8 @@ fn authorize(c:AuthContext<'_>)->Authorization {
     if allowed {Authorization::Allow} else {Authorization::Deny}
 }
 struct Query { kind:String, sql:String, params:BTreeMap<String,V> }
-enum Answer { Count(i64), Rows(Vec<Vec<(String,V)>>), One(Option<Vec<(String,V)>>), Scalar(V) }
-struct Ticket { at:Instant, alive:Arc<AtomicBool>, file:String, queries:Vec<Query>, reply:mpsc::Sender<R<Answer>> }
+enum Answer { Committed, Count(i64), Rows(Vec<Vec<(String,V)>>), One(Option<Vec<(String,V)>>), Scalar(V) }
+struct Ticket { transaction:bool, at:Instant, alive:Arc<AtomicBool>, file:String, queries:Vec<Query>, reply:mpsc::Sender<R<Answer>> }
 fn no_link(p:&Path)->R<()> {
     match p.symlink_metadata() {
         Ok(m)=>{
@@ -103,7 +103,7 @@ fn perform(root:&Path,c:&Settings,t:&Ticket)->R<Answer>{
     db.authorizer(None::<fn(AuthContext<'_>)->Authorization>).map_err(err)?;
     if !t.alive.load(Ordering::Acquire){return Err("resource stopped".into())}
     db.execute_batch("COMMIT").map_err(|_|"database commit outcome unknown; reconcile before retry")?;
-    Ok(result)
+    Ok(if t.transaction{Answer::Committed}else{result})
 }
 fn execute(db:&Connection,c:&Settings,q:&Query)->R<Answer>{
     // 0.43 prepare_with_flags itself rejects nonempty statement tails.
@@ -179,6 +179,7 @@ fn render(lua:&mlua::Lua,a:Answer)->mlua::Result<Value>{
         Ok(Value::Table(t))
     };
     match a {
+        Answer::Committed=>Ok(Value::Boolean(true)),
         Answer::Rows(rows)=>{
             let t=lua.create_table()?;
             for r in rows {t.raw_push(row(r)?)?}
@@ -190,23 +191,47 @@ fn render(lua:&mlua::Lua,a:Answer)->mlua::Result<Value>{
 }
 enum Work { Request(Ticket), Fence(mpsc::Sender<()>) }
 pub struct Engine { tx:mpsc::SyncSender<Work>, settings:Arc<Settings> }
-type Queue=Rc<RefCell<std::collections::VecDeque<(Function,mpsc::Receiver<R<Answer>>)>>>;
+fn transaction(input:Value,c:&Settings)->R<Vec<Query>>{
+    let Value::Table(list)=input else{return Err("expected a transaction list".into())};
+    let n=list.raw_len();
+    if n==0||n>c.statements||list.clone().pairs::<Value,Value>().take(n+1).count()!=n{return Err("invalid or oversized transaction".into())}
+    let mut out=Vec::new(); let mut left=c.bytes;
+    for i in 1..=n{
+        let item=list.raw_get::<Value>(i).map_err(|_|"bad statement")?;
+        let (sql,args)=match item{
+            Value::String(s)=>(s.to_str().map_err(|_|"invalid SQL")?.to_string(),None),
+            Value::Table(t)=>{
+                let sql=t.raw_get::<Option<String>>("query").map_err(|_|"expected query")?
+                    .or_else(||t.raw_get(1).ok()).ok_or("missing SQL")?;
+                let args=t.raw_get::<Option<Table>>("values").map_err(|_|"expected parameters")?
+                    .or(t.raw_get::<Option<Table>>(2).map_err(|_|"expected parameters")?);
+                (sql,args)
+            },
+            _=>return Err("expected statement".into())
+        };
+        let q=query("run",sql,args,c)?;
+        left=left.checked_sub(q.sql.len()+q.params.iter().map(|(k,v)|k.len()+match v{V::Text(s)=>s.len(),_=>8}).sum::<usize>()).ok_or("transaction too large")?;
+        out.push(q);
+    }
+    Ok(out)
+}
+type Queue=Rc<RefCell<std::collections::VecDeque<(bool,Function,mpsc::Receiver<R<Answer>>)>>>;
 pub struct Session { live:Arc<AtomicBool>, queue:Queue }
 impl Session {
     pub fn activate(&self){self.live.store(true,Ordering::Release)}
     pub fn stop(&self){self.live.store(false,Ordering::Release); self.queue.borrow_mut().clear()}
     pub fn pump(&self,vm:&Vm)->R<()>{
-        let (cb,result)={
+        let (batch,cb,result)={
             let mut q=self.queue.borrow_mut();
-            let Some((_,rx))=q.front() else{return Ok(())};
+            let Some((_,_,rx))=q.front() else{return Ok(())};
             let result=match rx.try_recv(){
                 Ok(v)=>v, Err(mpsc::TryRecvError::Empty)=>return Ok(()),
                 Err(_)=>Err("database worker gone".into()),
             };
-            (q.pop_front().unwrap().0,result)
+            let (batch,cb,_)=q.pop_front().unwrap(); (batch,cb,result)
         };
         vm.guarded(||match result.and_then(|a|render(vm.lua(),a).map_err(|_|"answer exceeds VM memory".into())) {
-            Ok(v)=>cb.call::<()>((v,Value::Nil)), Err(e)=>cb.call::<()>((Value::Nil,e)),
+            Ok(v)=>cb.call::<()>((v,Value::Nil)), Err(e)=>cb.call::<()>((if batch{Value::Boolean(false)}else{Value::Nil},e)),
         })
     }
 }
@@ -232,31 +257,38 @@ impl Engine {
     pub fn bind(&self,vm:&Vm)->R<Session>{
         let session=Session{live:Arc::new(AtomicBool::new(false)),queue:Default::default()};
         vm.api("db").raw_set("NULL",Value::NULL).map_err(|e|e.to_string())?;
-        for kind in ["run","insert","scalar","one","all"]{
+        for kind in ["run","insert","scalar","one","all","transaction"]{
+            let batch=kind=="transaction";
             let (tx,alive,queue,c)=(self.tx.clone(),session.live.clone(),session.queue.clone(),self.settings.clone());
             let file=c.file(vm.name());
-            vm.function("db",kind,move|_,(sql,args,cb):(String,Value,Option<Function>)|{
+            vm.function("db",kind,move|_,(input,args,cb):(Value,Value,Option<Function>)|{
                 let (args,cb)=match (args,cb){
                     (Value::Function(f),None)=>(None,f),
                     (Value::Table(t),Some(f))=>(Some(t),f),
                     (Value::Nil,Some(f))=>(None,f),
-                    (_,Some(f))=>return f.call::<()>((Value::Nil,"expected parameter table")),
+                    (_,Some(f))=>return f.call::<()>((if batch{Value::Boolean(false)}else{Value::Nil},"expected parameter table")),
                     _=>return Err(mlua::Error::runtime("database callback required")),
                 };
                 let submit=||->R<_>{
                     if !alive.load(Ordering::Acquire){return Err("database requires a started resource".into())}
                     if queue.borrow().len()>=c.open{return Err("database busy".into())}
                     let (reply,rx)=mpsc::channel();
-                    let ticket=Ticket{at:Instant::now(),alive:alive.clone(),file:file.clone()?,queries:vec![query(kind,sql,args,&c)?],reply};
+                    let queries=if batch {transaction(input,&c)?}else{
+                        let Value::String(sql)=input else{return Err("expected SQL string".into())};
+                        vec![query(kind,sql.to_str().map_err(|_|"invalid SQL")?.to_string(),args,&c)?]
+                    };
+                    let ticket=Ticket{transaction:batch,at:Instant::now(),alive:alive.clone(),file:file.clone()?,queries,reply};
                     tx.try_send(Work::Request(ticket)).map_err(|_|"database queue full")?;
                     Ok(rx)
                 };
                 match submit(){
-                    Ok(rx)=>{queue.borrow_mut().push_back((cb,rx));Ok(())},
-                    Err(e)=>cb.call::<()>((Value::Nil,e))
+                    Ok(rx)=>{queue.borrow_mut().push_back((batch,cb,rx));Ok(())},
+                    Err(e)=>cb.call::<()>((if batch{Value::Boolean(false)}else{Value::Nil},e))
                 }
             })?;
         }
+        vm.database_budget()?;
+        vm.load("db-await",include_str!("database.luau"))?;
         Ok(session)
     }
 }
@@ -286,5 +318,18 @@ mod tests {
         assert!(q("select load_extension(NULL)","scalar").is_err());
         assert!(q("begin","run").is_err());
         assert!(matches!(q("select sum(id) from notes","scalar"),Ok(Answer::Scalar(V::Integer(1)))));
+    }
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    #[test]
+    fn invalid_batch_rejected_before_execution(){
+        let lua=mlua::Lua::new();
+        for s in ["{}", "{true}", "{[2]='DELETE FROM t'}", "{{query='UPDATE t SET x=1'},false}"] {
+            let list=lua.load(format!("return {s}")).eval::<Value>().unwrap();
+            assert!(transaction(list,&Settings::default()).is_err());
+        }
     }
 }

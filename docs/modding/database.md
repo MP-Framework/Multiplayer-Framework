@@ -27,3 +27,6 @@ db.all("SELECT plate FROM garage WHERE owner=@p", {p="demo"}, print)
 db.insert("INSERT INTO shop_log(body) VALUES(?)", {"sale"}, print)
 ```
 Create garage and shop_log tables before the last two examples. Bind player input rather than constructing SQL. The script is responsible for checking player identity and zone again at callback time. No bank ledger or KVP changes.
+
+Transactions accept a dense array of SQL strings or {query=...,values={...}} tables, and call back with true or false and an optional error. A failed statement rolls the whole list back when the private connection closes. No manually supplied transaction control.
+Use db.thread(function() local v,e=db.scalar.await("SELECT 1"); print(v,e) end) in native server resources, or use CreateThread with FiveM scripts. Await resumes with the remaining budget. Recheck the original player before sending responses.
