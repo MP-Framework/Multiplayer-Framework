@@ -154,16 +154,24 @@ fn hook(at: usize) -> Result<usize, String> {
     if page == 0 {
         return Err("no memory".into());
     }
-    let put = crate::crashfix::install("wheel input", at, &SITE, SITE.len(), &stub(page, back));
+    let code = stub(page, back);
+    let mut put = String::new();
+    // Putting it in stops every other thread for a moment, and is refused
+    // while one of them is just ending or stands there: then a little later.
+    for _ in 0..10 {
+        put = crate::crashfix::install("wheel input", at, &SITE, SITE.len(), &code);
+        if !put.starts_with("peer ") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Only a hook that reads this page counts. If it can't be told, the page
     // is kept: the hook may be in. It calls nothing of ours before `set`.
     if ours(at, back) != Some(page) {
         return Err(format!("cannot verify the hook ({put})"));
     }
     let mut to = [0; 8];
-    if !crate::pool::copy(at + 6, &mut to)
-        || !describe(usize::from_le_bytes(to), stub(page, back).len())
-    {
+    if !crate::pool::copy(at + 6, &mut to) || !describe(usize::from_le_bytes(to), code.len()) {
         return Err("Windows does not take the hook's frame".into());
     }
     Ok(page)
