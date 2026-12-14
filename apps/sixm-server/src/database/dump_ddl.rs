@@ -9,6 +9,8 @@ pub(super) struct Plan {
     tables: HashMap<String, Table>,
     /// Dropped, and not made again yet.
     dropped: HashMap<String, usize>,
+    /// Every table the file drops, to compare its rows before and after.
+    pub(super) replaced: std::collections::BTreeSet<String>,
     bytes: usize,
 }
 
@@ -164,6 +166,7 @@ impl Plan {
                 return Err("too much schema metadata".into());
             }
             self.dropped.insert(name(&t, i)?, line);
+            self.replaced.insert(name(&t, i)?);
         } else if at(&t, 0, &["ALTER", "TABLE"]) {
             let table = name(&t, 2)?;
             let changes = parts(&t[3..])?;
