@@ -374,7 +374,8 @@ mod tests {
     /// Every call goes through here, so all come from one place.
     #[inline(never)]
     fn take(f: extern "system" fn(u8) -> u64, kind: u8) -> u64 {
-        f(kind)
+        // Not as the last thing: a jump would leave the test's own place as the caller.
+        std::hint::black_box(f(kind))
     }
 
     /// A stand-in for the rest of the title's function: gives back the lock
