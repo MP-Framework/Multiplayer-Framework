@@ -573,9 +573,16 @@ pub(super) fn may_board<T>(observed: Option<Option<T>>) -> bool {
     matches!(observed, Some(None))
 }
 
+/// Free-roam seat reservations cache only GUIDs, not story receipt generations.
+/// Forget them in memory; even clearing a stale reservation writes to the car.
+pub(crate) fn forget_session() {
+    *ride_state() = RideState::default();
+}
+
 /// Keeps `CVehicleSeatManager::SetExclusiveDriver` synced with whether remote
 /// player `player_id` (currently puppet `ped`) is actively driving a vehicle copy.
 pub(crate) fn sync_driver(m: &Mod, player_id: u32, ped: Guid, driving_veh: Option<Guid>) {
+    if !crate::story::free(m) { return; }
     let action = ride_state()
         .exclusive
         .update(player_id, ped, driving_veh, Instant::now());
@@ -603,6 +610,7 @@ pub(crate) fn sync_driver(m: &Mod, player_id: u32, ped: Guid, driving_veh: Optio
 /// Clears exclusive-driver protection when a remote driver's ped is replaced,
 /// retired, killed, or removed.
 pub(crate) fn release_driver(m: &Mod, player_id: u32) {
+    if !crate::story::free(m) { return; }
     if let Some(old) = ride_state().exclusive.release(player_id)
         && world::exists(m, old)
     {
@@ -618,6 +626,7 @@ pub(crate) fn left_local_vehicle() {
 /// Prunes exclusive-driver entries that have gone past [`EXCL_TIMEOUT`] without a refresh
 /// and clears native exclusive-driver slots on those vehicles.
 fn prune_expired_drivers(m: &Mod) {
+    if !crate::story::free(m) { return; }
     let expired = ride_state().exclusive.prune_expired(Instant::now());
     for veh in expired {
         if world::exists(m, veh) {
@@ -631,6 +640,7 @@ fn prune_expired_drivers(m: &Mod) {
 /// or stale entries and clears native exclusive-driver slots, never holding `RIDE` across
 /// native calls.
 fn is_vehicle_protected(m: &Mod, veh: Guid) -> bool {
+    if !crate::story::free(m) { return false; }
     let now = Instant::now();
     let (expired, candidates) = {
         let mut s = ride_state();
@@ -682,6 +692,7 @@ pub(crate) fn clear_pending() {
 
 /// Clears pending warps and releases all tracked exclusive-driver locks.
 pub(crate) fn reset(m: &Mod) {
+    if !crate::story::free(m) { forget_session(); return; }
     let vehicles = {
         let mut s = ride_state();
         s.pending = None;
@@ -821,6 +832,7 @@ pub(crate) fn protect_local_seat(
     sampled_seat: i8,
     seat_parent: u32,
 ) -> (i8, u32, bool) {
+    if !crate::story::free(m) { return (sampled_seat, seat_parent, false); }
     let Some(view) = view else {
         return (sampled_seat, seat_parent, false);
     };
@@ -987,6 +999,7 @@ fn ambient(player: Option<bool>, mission: Option<bool>) -> bool {
 }
 
 pub(super) fn make_room(m: &Mod, car: Guid, seat: i32, ped: Guid) {
+    if !crate::story::free(m) { return; }
     use larp_mod_api::{Args, natives as n};
     if seat < 0 || game::player_ped(m).is_none_or(|me| me == ped) || puppets::is_puppet(ped)
         || crate::skin::is_own(ped) || crate::is_ours(ped) || crate::npcs::is_shared(ped)
@@ -1072,6 +1085,7 @@ fn override_step(
 /// Clears the exclusive access our entries set once each driver has left the
 /// wheel; an entry whose clear fails stays for the next tick.
 fn release_entry_override(m: &Mod) {
+    if !crate::story::free(m) { return; }
     let entries: Vec<(Guid, Guid)> = ride_state().entry_overrides.iter().map(|(&c, &d)| (c, d)).collect();
     for (car, driver) in entries {
         let existence = world::existence(m, car);
@@ -1281,6 +1295,7 @@ fn observe_try(m: &Mod) -> Option<()> {
 }
 
 pub fn tick(m: &Mod) {
+    if !crate::story::free(m) { return; }
     prune_expired_drivers(m);
     if crate::tp::busy() {
         clear_pending();
@@ -1380,6 +1395,7 @@ fn beside(m: &Mod, me: Guid, view: &View) -> Result<(Guid, flight::Kind, bool), 
 
 /// `ride`.
 pub fn get_in(m: &Mod) -> Result<String, String> {
+    if !crate::story::free(m) { return Err("use normal vehicle entry in story".into()); }
     if crate::tp::busy() { return Err("still teleporting".into()); }
     let view = net::view().ok_or("not connected")?;
     let me = game::player_ped(m).ok_or("no player")?;

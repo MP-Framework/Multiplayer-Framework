@@ -375,6 +375,27 @@ fn a_spawned_car_is_overdue_for_its_spot_after_two_seconds_only() {
     assert!(!manual_overdue(Some(VehicleKey::Manual(78))));
 }
 static AWAITED: Mutex<Vec<Awaited>>=Mutex::new(Vec::new());
+pub(crate) fn forget_requests() {
+    for w in AWAITED.lock().unwrap_or_else(|e|e.into_inner()).drain(..) {
+        if let Some(id) = w.direct { crate::direct_car::abandon(id); }
+    }
+}
+
+pub(crate) fn forget_session() {
+    let mut p = puppets();
+    for replica in p.by_player.values_mut() {
+        replica.vehicle = Slot::None;
+        replica.riding = None;
+    }
+    for replica in p.by_object.values_mut() {
+        replica.vehicle = Slot::None;
+        replica.riding = None;
+    }
+    drop(p);
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !r.2);
+    crate::direct_car::forget_session();
+}
+
 fn awaited()->std::sync::MutexGuard<'static,Vec<Awaited>> {
     let mut a=AWAITED.lock().unwrap_or_else(|e|e.into_inner());
     a.retain_mut(|w| {
@@ -534,12 +555,23 @@ fn consumed_direct_answer_has_one_model_decision() {
     assert_eq!(direct_handoff(car, true, 77, |_| panic!("already managed")), DirectHandoff::Protected);
 }
 
-fn direct_answer(m: &Mod, id: u32, model: u64, before: Option<Guid>, player: Option<Guid>) -> Option<Guid> {
-    let answer = crate::direct_car::take(id)?;
-    if let Some(g) = answer {
+fn direct_answer(m: &Mod, key: VehicleKey, id: u32, model: u64, before: Option<Guid>, player: Option<Guid>) -> Option<Guid> {
+    let strict = !crate::story::free(m);
+    let handoff = |g| {
         let protected = Some(g) == before || Some(g) == player || is_puppet(g)
             || crate::objects::is_object(g) || crate::is_ours(g);
-        match direct_handoff(g, protected, model, |car| world::model_of(m, car)) {
+        direct_handoff(g, protected, model, |car| world::model_of(m, car))
+    };
+    let answer = crate::direct_car::take(id, strict, |g| {
+        crate::story::active(m) && !retired(g)
+            && { let waits = awaited(); waits.iter().any(|w| w.key == key && w.model == model && w.direct == Some(id)) }
+            && world::existence(m,g) == Some(true)
+            && handoff(g) == DirectHandoff::Bind(g)
+            && crate::direct_car::pin(g,key,id,model)
+    })?;
+    if let Some(g) = answer {
+        let accepted = if strict { DirectHandoff::Bind(g) } else { handoff(g) };
+        match accepted {
             // Preserve the hold on a conflict. Never register damage proof for another slot.
             DirectHandoff::Protected => {
                 crate::direct_car::disposition(g, "refused reason=already_managed", false);
@@ -1343,7 +1375,7 @@ fn throw_queued(m: &Mod, p: &mut Puppet, ped: Guid) {
 
 /// Whether `g` is a puppet's ped or vehicle (an NPC clone's too).
 pub(crate) fn retired(g: Guid) -> bool {
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _, _)| *r == g)
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(r, _, _, _)| *r == g)
 }
 
 /// The cars of players' puppets here (not NPC clones'), for the registry audit.
@@ -1454,7 +1486,7 @@ pub(crate) fn purge_streamed_but(m: &Mod, car: Option<Guid>) {
 
 fn remove_object(m: &Mod, p: &mut Puppet) {
     if let Some(g) = p.ped.guid() { retire(m, g); }
-    if let Some(g) = p.vehicle.guid() {
+    if let Some(g) = p.vehicle.guid() && (crate::story::free(m) || story_car(m,g)) {
         p.lights.stop_horn_and_reset(m, g);
         retire_car(m, g);
     }
@@ -1474,14 +1506,14 @@ fn remove_player(m: &Mod, id: u32, p: &mut Puppet) {
             retire_ped(m, guid, true, PedExit::Player);
         }
     }
-    if let Some(g) = p.vehicle.guid() {
+    if let Some(g) = p.vehicle.guid() && (crate::story::free(m) || story_car(m,g)) {
         p.lights.stop_horn_and_reset(m, g);
         retire_car(m, g);
     }
 }
 
 /// Peds on their way out, and since when.
-static RETIRED: Mutex<Vec<(Guid, Option<Instant>, bool)>> = Mutex::new(Vec::new());
+static RETIRED: Mutex<Vec<(Guid, Option<Instant>, bool, Option<(u64,u64)>)>> = Mutex::new(Vec::new());
 const RETIRE_FOR: Duration = Duration::from_secs(2);
 /// A dead vehicle copy is made again at most this often per player.
 const COPY_RENEW_EVERY: Duration = Duration::from_secs(5);
@@ -1534,17 +1566,39 @@ fn retire_ped(m: &Mod, ped: Guid, interrupt_tasks: bool, exit: PedExit) {
         let _ = world::set_coords(m, ped, Vector3::new(at.x, at.y, at.z + 200.0));
     }
     m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(ped).bool(true));
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Some(Instant::now()), false));
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((ped, Some(Instant::now()), false, None));
 }
 
 /// Takes a car away the same way: hidden and frozen now, deleted a little
 /// later, a few at a time. Deleted at once among a burst of others the game's
 /// worker threads read a freed car and faulted (2026-12-09, in a city drive).
+pub(crate) fn story_car(m: &Mod, car: Guid) -> bool {
+    let Some((_,model)) = crate::direct_car::receipt(car) else { return false };
+    if world::existence(m,car) == Some(true) && world::model_of(m,car) == Some(model) {
+        return true;
+    }
+    crate::direct_car::disposition(car,"identity_lost",true);
+    false
+}
+
+fn car_event(m: &Mod, car: Guid, phase: &str) {
+    if crate::story::free(m) { return; }
+    if let Some((seq,model)) = crate::direct_car::receipt(car) {
+        let age = crate::scene::scene_age().map_or(-1.0, |d| d.as_secs_f32());
+        crate::stats::event(format!("ev=story_car phase={phase} model={model:016x} proof=direct request={seq} story=1 scene_secs={age:.2}"));
+    }
+}
+
 pub(crate) fn retire_car(m: &Mod, car: Guid) {
+    if !crate::story::free(m) && !story_car(m,car) { return; }
     crate::far_cars::forget(m, car);
     crate::drive::release(m, car, false);
     crate::vehicle_lights::forget_vehicle(car);
-    if retired(car) || !world::exists(m, car) { return; }
+    if retired(car) { return; }
+    if !world::exists(m, car) {
+        crate::direct_car::disposition(car,"retirement_missing",true);
+        return;
+    }
     let hidden = if car_is_clear(m, car) {
         hide_car(m, car);
         Some(Instant::now())
@@ -1552,7 +1606,8 @@ pub(crate) fn retire_car(m: &Mod, car: Guid) {
         // Keep tracking the exact handle, but do not touch the player's vehicle.
         None
     };
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((car, hidden, true));
+    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push((car, hidden, true, crate::direct_car::receipt(car)));
+    car_event(m, car, "retired");
     crate::direct_car::disposition(car,"retirement_queued",false);
 }
 
@@ -1568,6 +1623,7 @@ fn hide_car(m: &Mod, car: Guid) {
     m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(car).bool(true).bool(true));
     let _ = world::detach_for_retirement(m, car, true);
     retired_hidden(m, car, true);
+    car_event(m, car, "hidden");
 }
 
 /// None means that the player's seat could not be read, not that the vehicle is empty.
@@ -1620,6 +1676,19 @@ pub(crate) fn finish_unload(m: &Mod) {
     bury(m, true);
 }
 
+fn same_retirement(old: Option<(u64,u64)>, live: Option<(u64,u64)>) -> bool {
+    old.is_some() && old == live
+}
+
+#[test]
+fn later_receipt_never_authorizes_old_queue_entry() {
+    assert!(!same_retirement(None,None));
+    assert!(!same_retirement(None,Some((1,77))));
+    assert!(!same_retirement(Some((1,77)),Some((2,77))));
+    assert!(!same_retirement(Some((1,77)),Some((1,78))));
+    assert!(same_retirement(Some((1,77)),Some((1,77))));
+}
+
 fn bury(m: &Mod, unloading: bool) {
     let _freeze = crate::Freeze(m, "bury", Instant::now());
     let old = std::mem::take(&mut *RETIRED.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1629,14 +1698,19 @@ fn bury(m: &Mod, unloading: bool) {
     let mut retry = Vec::new();
     let mut deleted = 0;
     let mut inspected = 0;
-    for (g, mut hidden, car) in old {
+    for (g, mut hidden, car, proof) in old {
+        if car && !crate::story::free(m) && !same_retirement(proof,crate::direct_car::receipt(g)) { continue; }
         let clear = if car { occupied.map(|v| v != Some(g)) } else { Some(true) };
         let action = disposal(clear, hidden.map(|at| at.elapsed()), deleted, unloading);
+        if car && action != Disposal::Wait && !crate::story::free(m) && !story_car(m,g) {
+            crate::direct_car::disposition(g,"proof_lost",true);
+            continue;
+        }
         // Bound seat scans too. Retried entries go to the back, behind any
         // that didn't get a turn. Only actual delete calls cost a delete slot.
         if action == Disposal::Delete {
             if inspected >= 2 * BURY_MOST {
-                wait.push((g, hidden, car));
+                wait.push((g, hidden, car, proof));
                 continue;
             }
             inspected += 1;
@@ -1651,11 +1725,11 @@ fn bury(m: &Mod, unloading: bool) {
                 if let Some(gone) = world::try_delete(m, g, car) {
                     deleted += 1;
                     if gone {
-                        if car { crate::direct_car::disposition(g,"taken_away evidence=delete_ack",true); }
+                        if car { car_event(m,g,"deleted"); crate::direct_car::disposition(g,"taken_away evidence=delete_ack",true); }
                         continue;
                     }
                 }
-                retry.push((g, Some(Instant::now()), car)); // includes any newly detached occupant
+                retry.push((g, Some(Instant::now()), car, proof)); // includes any newly detached occupant
                 continue;
             }
             Disposal::Restore => {
@@ -1670,7 +1744,8 @@ fn bury(m: &Mod, unloading: bool) {
             Disposal::Hide => { hide_car(m, g); hidden = Some(Instant::now()); }
             Disposal::Wait => {}
         }
-        if !unloading { wait.push((g, hidden, car)); }
+        if !unloading { wait.push((g, hidden, car, proof)); }
+        else if car { crate::direct_car::disposition(g,"unloaded",true); }
     }
     wait.extend(retry);
     RETIRED.lock().unwrap_or_else(|e| e.into_inner()).extend(wait);
@@ -1975,6 +2050,37 @@ pub fn tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)]
             hosts.push(Host { player: view.id.unwrap_or(0), vehicle: car, model, shared: false });
         }
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        if !crate::story::free(m) {
+            hosts.retain(|h| story_car(m,h.vehicle));
+            if p.vehicle.guid().is_some_and(|g| !crate::direct_car::for_slot(g,VehicleKey::Player(*id)) || !story_car(m,g)) { p.vehicle = Slot::None; }
+            if p.riding.is_some_and(|g| !story_car(m,g)) { p.riding = None; }
+            if s.vehicle != 0 {
+                // A passenger needs an explicit host. Never substitute the local mission
+                // car. Poll a private driver ticket independently of the rider's body.
+                let has_host = s.seat_parent != 0 && hosts.iter().any(|h| h.shared
+                    && h.model == s.vehicle && Some(h.vehicle) == crate::objects::seat_vehicle(s.seat_parent));
+                if !has_host && s.seat_parent == 0 && s.seat == -1
+                    && s.flags & flags::DRIVER != 0 && s.flags & flags::IN_VEHICLE != 0 {
+                    drive_slot(m,&mut p.vehicle,Some(VehicleKey::Player(*id)),s.vehicle,
+                        v3(s.pos),s.heading,p.ped.guid(),false);
+                }
+                if !has_host && (s.seat_parent != 0 || s.seat != -1 || s.flags & flags::DRIVER == 0
+                    || !p.vehicle.guid().is_some_and(|g| story_car(m,g) && world::model_of(m,g)==Some(s.vehicle))) {
+                    let pending = if s.seat_parent == 0 && s.seat == -1 && s.flags & flags::DRIVER != 0 {
+                        std::mem::replace(&mut p.vehicle, Slot::None)
+                    } else { Slot::None };
+                    if !matches!(p.ped, Slot::None) || p.vehicle.guid().is_some() || p.pending_swap.is_some() {
+                        remove_player(m,*id,&mut p);
+                    }
+                    let mut waiting = Puppet::new();
+                    waiting.vehicle = pending;
+                    waiting.doing = "waiting for proven story vehicle";
+                    puppets().by_player.insert(*id, waiting);
+                    continue;
+                }
+                if !has_host { hosts.clear(); }
+            }
+        }
         let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Player(*id), history);
         p.air.ingest_history(history);
         p.owner_walking_now = now.saturating_duration_since(*received) < Duration::from_millis(500)
@@ -2405,6 +2511,20 @@ pub(crate) fn drive_slot(m: &Mod, slot: &mut Slot, key: Option<VehicleKey>, mode
 fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64,at:Vector3,heading:f32,driver:Option<Guid>,mut proof:Option<(&mut PlayerSpawnProof,Option<u32>)>,background:bool){
     let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
+    let story_vehicle = vehicle && !crate::story::free(m);
+    if story_vehicle {
+        if let Slot::Have { guid, .. } | Slot::VerifyVehicle { guid, .. } = *slot
+            && (!key.is_some_and(|k| crate::direct_car::for_slot(guid,k)) || !story_car(m,guid)) {
+                *slot = Slot::None;
+                return;
+            }
+        if !crate::story::active(m) {
+            if let Some(g) = slot.guid() { crate::direct_car::disposition(g,"unknown_mode",true); }
+            *slot = Slot::None;
+            return;
+        }
+        if matches!(*slot, Slot::None) && (crate::scene::hold_cars() || !crate::direct_car::available()) { return; }
+    }
     let admits = if vehicle { crate::crashfix::admits_drawable } else { crate::crashfix::admits_person };
     if !can_service(*slot, || admits(player_drawable(key, background))) { return; }
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
@@ -2429,6 +2549,10 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             match world::existence(m,guid){
                 Some(true) if had==model=>{},
                 Some(true)=>{if world::model_of(m,guid)==Some(had){retire_car(m,guid);}*slot=Slot::None;},
+                Some(false) | None if story_vehicle => {
+                    crate::direct_car::disposition(guid,"existence_lost",true);
+                    *slot=Slot::None;
+                }
                 Some(false)=>*slot=Slot::None,
                 None=>*slot=Slot::VerifyVehicle{guid,model:had,next:Instant::now()+Duration::from_millis(500)},
             }
@@ -2459,7 +2583,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             // for a car or a person on its spot (2026-12-11).
             // The budget first: it costs nothing, the searches below do.
             if vehicle && let Some(key) = key && !vehicle_turn_open(key, background) { gate(5); return; }
-            let overdue = vehicle && manual_overdue(key);
+            let overdue = vehicle && !story_vehicle && manual_overdue(key);
             if vehicle && !overdue && someone_at(m, at, 3.0, driver) { gate(1); return; }
             let site = if vehicle { world::closest_vehicle_read(m, at, 2.5, 0) } else { Some(None) };
             let read = site.map(|maybe| maybe.map(|car| game::coords(m, car)));
@@ -2541,7 +2665,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 // never found, held back every other car for up to 18 s and
                 // was then given up for good: a car its owner drove and one
                 // in seven others never saw (builds 167-183).
-                if vehicle && direct.is_none() && crate::direct_car::available() {
+                if vehicle && direct.is_none() && (story_vehicle || crate::direct_car::available()) {
                     gate(7);
                     let since = Instant::now();
                     *slot = if matches!(key, VehicleKey::Manual(_)) {
@@ -2616,7 +2740,10 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                 if asked_model!=model {hold_vehicle(key,asked_model);*slot=Slot::None;key.diag(m,5);return}
                 let direct=awaited().iter().find(|w|w.key==key && w.model==asked_model).and_then(|w|w.direct);
                 if let Some(id) = direct {
-                    direct_answer(m, id, asked_model, before, player)
+                    direct_answer(m, key, id, asked_model, before, player)
+                } else if story_vehicle {
+                    awaited().retain(|w| w.key != key || w.model != asked_model);
+                    None
                 } else {
                     match searched_car(m,key,asked_model,asked_at){
                         Choice::Unique(g)=>Some(g).filter(eligible),
@@ -2676,6 +2803,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     }
                     if vehicle {
                         m.call(larp_mod_api::natives::SET_ENTITY_AS_MISSION_ENTITY, &larp_mod_api::Args::new().guid(guid).bool(true).bool(true));
+                        car_event(m,guid,"adopted");
                         if let Some(key)=key{awaited().retain(|w| !(w.key==key && w.model==asked_model));key.diag(m,6);}
                     }
                     m.log("puppet: settled");
