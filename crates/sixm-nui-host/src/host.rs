@@ -287,6 +287,9 @@ fn harden(
     };
     guard().map_err(|e| e.to_string())
 }
+/// A page has no network: what is not answered in this process (its files and
+/// callbacks are) goes to a proxy that isn't there.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:1 --proxy-bypass-list=<-loopback>";
 fn make_page(
     parent: HWND,
     class: &[u16],
@@ -340,7 +343,7 @@ fn make_page(
         .join("browser-profile")
         .join(format!("r-{epoch}"));
     let mut context = WebContext::new(Some(context_dir));
-    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args(BROWSER_ARGS)
  .with_drag_drop_handler(|_|true).with_new_window_req_handler(|_|false).with_download_started_handler(|_,_|false)
  .with_navigation_handler(move|u|u==nav).with_custom_protocol("sixmnui".into(),move|_,req|asset(req,&domain,&files))
  .with_initialization_script_for_main_only(&bootstrap,true).with_ipc_handler(move|req|{

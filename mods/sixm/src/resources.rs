@@ -592,8 +592,41 @@ fn keep(m: &Mod, b: &Bundle) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if let Ok(text) = serde_json::to_string(b) {
-        let _ = std::fs::write(path, text);
+    // Whole or not at all, also with a second game open.
+    let new = path.with_extension(format!("{}.new", std::process::id()));
+    let Ok(text) = serde_json::to_string(b) else { return };
+    if std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, &path)).is_err() {
+        let _ = std::fs::remove_file(&new);
+    } else if let Some(dir) = path.parent() {
+        prune(dir, &path, CACHE_MOST);
+    }
+}
+
+/// About how much of a player's disk the servers' files are kept on.
+const CACHE_MOST: u64 = 512 << 20;
+
+/// Removes the oldest bundles in `dir` beyond `most` bytes, never `newest`.
+/// One that is needed again is fetched again.
+fn prune(dir: &std::path::Path, newest: &std::path::Path, most: u64) {
+    let Ok(all) = std::fs::read_dir(dir) else { return };
+    let mut kept: Vec<_> = all
+        .flatten()
+        .filter_map(|f| {
+            let (path, about) = (f.path(), f.metadata().ok()?);
+            // Only what `keep` names: 64 hex digits. Nothing else is ours.
+            let ours = path.extension().is_some_and(|e| e == "json")
+                && path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            (ours && about.is_file()).then(|| (path != newest, about.modified().ok(), about.len(), path))
+        })
+        .collect();
+    // The newest first, then by age.
+    kept.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut sum = 0u64;
+    for (older, _, len, path) in kept {
+        sum = sum.saturating_add(len);
+        if older && sum > most {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -2186,4 +2219,31 @@ fn waypoint_event_preserves_native_precision() {
         assert!((echo - original).abs() <= original.abs() * 1e-12);
         assert_eq!(echo as f32, coordinate);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_oldest_bundles_go_when_they_take_too_much() {
+    let dir = std::env::temp_dir().join(format!("sixm-prune-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("kept")).unwrap();
+    let start = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+    let put = |name: String, age: u64| {
+        let path = dir.join(name);
+        std::fs::write(&path, [0; 100]).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(start - std::time::Duration::from_secs(age)).unwrap();
+        path
+    };
+    let bundle = |c: &str, age| put(format!("{}.json", c.repeat(64)), age);
+    // The one just written counts as the newest, whatever the clock says.
+    let (written, new, mid, old) = (bundle("d", 900), bundle("a", 1), bundle("b", 2), bundle("c", 3));
+    let others = [put("notes.json".into(), 999), put(format!("{}.txt", "e".repeat(64)), 999), put("kept/radar.json".into(), 999)];
+    prune(&dir, &written, 400);
+    assert!([&written, &new, &mid, &old].iter().all(|p| p.exists()), "all of it fits");
+    prune(&dir, &written, 250);
+    assert!(written.exists() && new.exists() && !mid.exists() && !old.exists());
+    prune(&dir, &written, 0);
+    assert!(written.exists() && !new.exists());
+    assert!(others.iter().all(|p| p.exists()), "nothing else is touched");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

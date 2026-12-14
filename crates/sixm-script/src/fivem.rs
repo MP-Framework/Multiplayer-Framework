@@ -49,8 +49,8 @@ impl Manifest {
         let (source, _) = translate(source);
         let lines: Vec<(String, String)> = vm.guarded(|| {
             let (env, out) = (lua.create_table()?, lua.create_table()?);
-            lua.load(MANIFEST).set_name("=manifest").call::<()>((env.clone(), lua.globals(), out.clone()))?;
-            lua.load(source).set_name("@fxmanifest.lua").set_environment(env).exec()?;
+            crate::text(lua, MANIFEST).set_name("=manifest").call::<()>((env.clone(), lua.globals(), out.clone()))?;
+            crate::text(lua, &source).set_name("@fxmanifest.lua").set_environment(env).exec()?;
             out.sequence_values::<Table>().map(|t| t.and_then(|t| Ok((t.raw_get(1)?, t.raw_get(2)?)))).collect()
         })?;
         let mut meta: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -119,14 +119,14 @@ pub fn joaat(name: &str) -> i32 {
 
 /// What a script calls by a plain name, and the plain names it makes.
 #[derive(Default)]
-struct Names {
+pub(crate) struct Names {
     called: BTreeSet<String>,
     made: BTreeSet<String>,
 }
 
 /// CfxLua's source as Luau's: `` `name` `` is the name's hash, and `<const>`
 /// and `<close>` go. Lines stay where they are, for errors.
-fn translate(source: &str) -> (String, Names) {
+pub(crate) fn translate(source: &str) -> (String, Names) {
     let b = source.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
     let mut names = Names::default();
