@@ -104,6 +104,7 @@ pub enum OldBuilds {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)] pub database: crate::database::Settings,
     who: Option<Who>,
     open_port: Option<bool>,
     introduce: Option<bool>,
