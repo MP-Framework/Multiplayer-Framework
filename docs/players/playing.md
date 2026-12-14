@@ -132,14 +132,18 @@ controller button; each is off until you choose one. There are no gear
 changes yet.
 
 Force feedback is a trial and off until you test it. It only pulls the wheel
-to the centre, more with speed. Set a low limit in your wheel's own software
-first and keep its off switch in reach. Choose a strength and **Prepare
-direction test**, close settings, park, centre the wheel and release the
-pedals. Press **Ctrl+Shift+J** and take your hands off: once the wheel is still
-it gets a gentle pull to the left, and SixM measures which way it went. Then
-**Ctrl+Shift+Y** if you saw it go left, or **Ctrl+Shift+N** if right; centre it
-again and it tests the other way round. If your answer and the measurement
-don't match, force feedback stays off and the page says why. **Esc** stops it at any time. The test is needed after every start.
+to the centre, above about 45 km/h (28 mph) and more with speed. Set a low
+limit in your wheel's own software first and keep its off switch in reach.
+Choose a strength and **Prepare direction test**, close settings, park, centre
+the wheel and release the pedals. Press **Ctrl+Shift+J** and take your hands
+off. The wheel gets several gentle pulls to both sides and SixM measures them,
+which takes 10 to 30 seconds. When it stays still, press **Ctrl+Shift+Y** if it
+moved by itself, or **Ctrl+Shift+N** if you touched it. If a pull didn't move
+the wheel as expected, force feedback stays off and the page says why. **Esc**
+stops it at any time. The test is needed after every start.
+
+If the wheel swings far out at speed or stays at its end, force feedback
+switches off until you test it again. Steering keeps working.
 
 While wheel driving is on, SixM writes a test log on this PC: product codes,
 calibration, wheel and pedal values, button numbers, speed and direction. No
