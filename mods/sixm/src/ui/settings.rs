@@ -62,6 +62,7 @@ pub struct General<'a> {
 /// Someone on the server joined, for the Players list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
+    /// The server's number for them; 0 while not known yet (servers start at 1).
     pub id: u32,
     pub name: String,
     /// This player.
@@ -808,8 +809,14 @@ fn ping_colour(ms: u32) -> egui::Color32 {
     }
 }
 
-/// Everyone on the server: a dot lit while they talk, their ping, and a
-/// button to mute them (or hear them again).
+/// A player's ID as the list shows it: `#7`; none while not known yet.
+fn shown_id(id: u32) -> Option<String> {
+    (id != 0).then(|| format!("#{id}"))
+}
+
+/// Everyone on the server: their ID by their name (as `/tp` and `voice
+/// mute` take it), a dot lit while they talk, their ping, and a button to
+/// mute them (or hear them again).
 fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Action>) {
     let count = match list.len() {
         1 => "Only you are on this server.".to_owned(),
@@ -835,6 +842,9 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
             for p in list {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&p.name).size(15.0));
+                    if let Some(id) = shown_id(p.id) {
+                        ui.label(RichText::new(id).monospace().color(DIM));
+                    }
                     if p.me {
                         ui.label(RichText::new("(you)").color(DIM));
                     }
@@ -1265,6 +1275,12 @@ mod tests {
     }
 
     #[test]
+    fn a_players_id_shows_once_the_server_gave_it() {
+        assert_eq!(shown_id(7).as_deref(), Some("#7"));
+        assert_eq!(shown_id(0), None, "this player before the server says");
+    }
+
+    #[test]
     fn players_show_on_a_server_with_who_talks_their_ping_and_mute() {
         let mut page = Page::new();
         page.frame(vec![], None, 0.02);
@@ -1288,6 +1304,9 @@ mod tests {
             "40 ms",
             "120 ms",
             "Unmute",
+            "#1",
+            "#7",
+            "#9",
         ] {
             assert!(says(&out, text), "{text}");
         }
