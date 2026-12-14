@@ -25,8 +25,11 @@
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
 //!   "home", "end", "slash", "f1".."f12");
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
+//! - `commands()`: the running resources' own commands here (`{name, help,
+//!   usage, details, resource}`), for the chat's suggestions and help;
 //! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
-//!   again;
+//!   again; `teleport.player(who)`: go to a player, as `/tp who` does. A
+//!   resource that registers `tp` gets every `/tp`, the console's too;
 //! - `files.read(path)`: a file the resource sent;
 //! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
 //!   `server_notice(text)`, `resource_started(name)`.
@@ -241,6 +244,9 @@ struct Shared {
     game_notices: Vec<(String, &'static crate::game_notice::Kind, String, String, Option<f32>)>,
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
+    /// The running resources' own commands, with the resource each is from,
+    /// for `commands()`.
+    commands: Vec<(sixm_script::CommandInfo, String)>,
 }
 
 impl Shared {
@@ -530,10 +536,22 @@ struct Running {
     hash: String,
 }
 
+/// A player's slot in a group move, and the centre everybody's is around.
+type GroupSpot = (u8, [f32; 3]);
+
+/// Reads `5 1.5 -20 3.25` (`group_code` in larp-net).
+fn group_spot(code: &str) -> Option<GroupSpot> {
+    let mut words = code.split(' ');
+    let slot = words.next()?.parse::<u8>().ok().filter(|s| *s < 64)?;
+    let mut centre = [0f32; 3];
+    for n in &mut centre { *n = words.next()?.parse::<f32>().ok().filter(|n| n.is_finite())?; }
+    words.next().is_none().then_some((slot, centre))
+}
+
 #[derive(Default)]
 struct Runtime {
     intent: Option<(u32, String, std::time::Instant, larp_mod_api::Guid)>,
-    visit: Option<(u32,u32,[Option<(u32,u32)>;3])>,
+    visit: Option<(u32,u32,[Option<(u32,u32)>;3],Option<GroupSpot>)>,
     running: BTreeMap<String, Running>,
     /// Resources asked for: name -> the hash expected.
     wanted: BTreeMap<String, String>,
@@ -704,12 +722,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
             rt.wanted.clear();
         }
-        if let Some((id,stamp,anchors)) = rt.visit.take() && let Some(c) = client {
+        if let Some((id,stamp,anchors,slot)) = rt.visit.take() && let Some(c) = client {
             let v = c.view();
             let result = if v.id.is_some() && live_ped(m).is_some() && !crate::tp::pending()
                 && crate::net::sample_clock().wrapping_sub(stamp) < 2000
                 && v.history.get(&id).is_some_and(|h| h.iter().any(|(s,_)| anchors.contains(&Some((s.time,s.seq))))) {
-                crate::tp::visit(m,&v,id,String::new(),true).map(|_| "Admin visit starting.".to_string())
+                crate::tp::visit(m,&v,id,String::new(),true,slot).map(|_| "Admin travel starting.".to_string())
             } else { Err("Admin visit unavailable. Try again in Free Roam.".into()) };
             crate::ui::notify(m,&result.unwrap_or_else(|e| e),4000);
         }
@@ -863,6 +881,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             HOLDING.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
+}
+
+/// Whether a running resource has its own `/tp`, which the console's `tp`
+/// then goes through, so the server's rules for it hold there too.
+pub fn takes_tp() -> bool {
+    let mut takes = false;
+    with_rt(|rt| takes = rt.takes_tp());
+    takes
 }
 
 /// Runs a command line as a resource's `execute` would (`mod sixm execute`).
@@ -1114,7 +1140,15 @@ impl Runtime {
             serde_json::from_value::<(String,String,u32,u32,[Option<(u32,u32)>;3])>(Json::Array(args)) else { return };
         if matches!(op.as_str(),"goto" | "bring") && self.intent.take().is_some_and(|(target,expected,_,_)|
             target == id && expected == code && (op == "goto") == code.is_empty()) {
-            self.visit = Some((id,stamp,anchors));
+            self.visit = Some((id,stamp,anchors,None));
+        }
+        // A request, not an arrival. The visit checks readiness and safety.
+        if op == "summon" && code.is_empty() {
+            self.visit = Some((id, stamp, anchors,None));
+        }
+        // Separate operation: old clients ignore it rather than stack at one point.
+        if op == "summon_group" && let Some(spot) = group_spot(&code) {
+            self.visit = Some((id, stamp, anchors,Some(spot)));
         }
     }
 
@@ -1232,6 +1266,7 @@ impl Runtime {
     fn stop(&mut self, m: &Mod, name: &str) {
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
+        self.refresh_commands();
         if name == larp_net::server::VOICE_RESOURCE {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
             VOICE_WIDEBAND.store(false, std::sync::atomic::Ordering::Release);
@@ -1371,6 +1406,7 @@ impl Runtime {
                 let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
+                self.refresh_commands();
             }
             Err(e) => {
                 // A script can ask for input before a later load fails.
@@ -1508,6 +1544,25 @@ impl Runtime {
         }
     }
 
+    /// Keeps the running resources' commands for `commands()`.
+    fn refresh_commands(&self) {
+        let all = self
+            .running
+            .iter()
+            .flat_map(|(rname, r)| r.vm.commands().into_iter().map(|c| (c, rname.clone())))
+            .collect();
+        self.shared.borrow_mut().commands = all;
+    }
+
+    /// Whether a running resource has its own `/tp`: then it decides what
+    /// `/tp` does (the server's rules: to the waypoint, to a player, or an
+    /// admin moving others), and `teleport.player` does the rest.
+    fn takes_tp(&self) -> bool {
+        self.running
+            .values()
+            .any(|r| r.vm.command_info("tp").is_some())
+    }
+
     /// A command line: a client resource's command, else the server's.
     fn execute(&self, m: &Mod, line: &str) {
         let line = line.trim().trim_start_matches('/');
@@ -1519,7 +1574,7 @@ impl Runtime {
             crate::menu::open_rebinds(m,name.eq_ignore_ascii_case("rebinds"));
             return;
         }
-        if name.eq_ignore_ascii_case("tp") {
+        if name.eq_ignore_ascii_case("tp") && !self.takes_tp() {
             // Not now: the connection is locked while resources run.
             crate::tp::ask(&args.join(" "));
             return;
@@ -2066,6 +2121,13 @@ impl Runtime {
             None => Ok(Value::Nil),
         })?;
         let shared = self.shared.clone();
+        vm.function("", "commands", move |lua, ()| {
+            let list: Vec<Json> = shared.borrow().commands.iter().filter(|(c, _)| !c.restricted)
+                .map(|(c, resource)| serde_json::json!({"name": c.name, "help": c.help, "usage": c.usage, "details": c.details, "complete": c.complete, "resource": resource}))
+                .collect();
+            to_lua(lua, &Json::Array(list))
+        })?;
+        let shared = self.shared.clone();
         vm.function("", "players", move |lua, ()| {
             let s = shared.borrow();
             let mut list: Vec<Json> = Vec::new();
@@ -2129,6 +2191,15 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        // Going to a player, as `/tp <name or #id>` does: for a resource that
+        // has its own `/tp`.
+        vm.function("teleport", "player", move |_, who: String| {
+            if who.trim().is_empty() || who.len() > 200 {
+                return Err(mlua::Error::runtime("name a player"));
+            }
+            crate::tp::ask(&who);
+            Ok(())
+        })?;
         if b.name == "car-tools" {
             let shared = self.shared.clone();
             vm.function("", "car_tool", move |_, action: String| {
@@ -2175,13 +2246,29 @@ mod input_tests {
         }
         rt.intent = arm(); rt.check_intent(Some(ped));
         rt.movement(event());
-        let (id,stamp,anchors) = rt.visit.take().unwrap();
+        let (id,stamp,anchors,slot) = rt.visit.take().unwrap();
+        assert_eq!(slot, None);
         assert_eq!((id,stamp),(7,1));
         assert!(anchors.contains(&Some((0,9))) && !anchors.contains(&Some((0,8))));
         rt.movement(event()); assert!(rt.visit.is_none());
         rt.intent = Some((7,String::new(),std::time::Instant::now(),ped));
         let mut go = event(); go[0] = "goto".into(); go[1] = "".into();
-        rt.movement(go); assert_eq!(rt.visit.take(),Some((7,1,anchors)));
+        rt.movement(go); assert_eq!(rt.visit.take(),Some((7,1,anchors,None)));
+        // An admin's move needs no intent here; a visit or invitation still does.
+        let mut summon = event();
+        summon[0] = "summon".into();
+        summon[1] = "".into();
+        rt.movement(summon.clone());
+        assert_eq!(rt.visit.take(), Some((7, 1, anchors, None)));
+        let mut go = event();
+        go[0] = "goto".into();
+        go[1] = "".into();
+        rt.movement(go);
+        rt.movement(event());
+        assert!(rt.visit.is_none());
+        summon[1] = "42".into();
+        rt.movement(summon);
+        assert!(rt.visit.is_none());
     }
 
     #[test]
@@ -2582,4 +2669,12 @@ fn only_the_oldest_bundles_go_when_they_take_too_much() {
     assert!(written.exists() && !new.exists());
     assert!(others.iter().all(|p| p.exists()), "nothing else is touched");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_group_spot_is_a_slot_and_a_centre() {
+    assert_eq!(group_spot("5 1.5 -20 3.25"), Some((5, [1.5, -20.0, 3.25])));
+    for bad in ["", "5", "64 1 2 3", "-1 1 2 3", "5 1 2", "5 1 2 3 4", "5 1 NaN 3", "5 1 inf 3"] {
+        assert_eq!(group_spot(bad), None, "{bad}");
+    }
 }

@@ -29,7 +29,7 @@
 //! - `world.get()`, `world.set_time("21:30")`, `world.set_minute_ms(ms)`,
 //!   `world.set_weather(name, instant)`: the time and weather, for everyone;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
-//!   resource}`), for suggestions;
+//!   resource, usage, details}`), for suggestions and `/help <command>`;
 //! - `execute(line)`: runs a command as the console;
 //! - `emit(name, ...)` reaches every resource (after the running handler);
 //! - events `player_joined(player)`, `player_left(player)`,
@@ -240,9 +240,9 @@ struct Host {
     places: places::Sampler,
     running: BTreeMap<String, Running>,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
-    /// Every resource's commands, kept for `commands()` (name, help,
-    /// restricted, resource).
-    commands: std::rc::Rc<std::cell::RefCell<Vec<(String, String, bool, String)>>>,
+    /// Every resource's commands, kept for `commands()`, with the resource
+    /// each is from.
+    commands: std::rc::Rc<std::cell::RefCell<Vec<(sixm_script::CommandInfo, String)>>>,
 }
 
 /// A path in a manifest: relative, inside the resource.
@@ -739,7 +739,7 @@ impl Host {
         let mut all = Vec::new();
         for (rname, r) in &self.running {
             for c in r.vm.commands() {
-                all.push((c.name, c.help, c.restricted, rname.clone()));
+                all.push((c, rname.clone()));
             }
         }
         *self.commands.borrow_mut() = all;
@@ -766,12 +766,20 @@ impl Host {
         })?;
         if vm.name() == "moderation" {
             let (h, admins, session) = (self.handle.clone(), self.admins.clone(), self.session.clone());
-            let moves = std::cell::RefCell::new(larp_net::server::Moves::default());
+            let moves = std::rc::Rc::new(std::cell::RefCell::new(larp_net::server::Moves::default()));
+            let (step, step_handle, step_admins) = (moves.clone(), h.clone(), admins.clone());
+            vm.function("", "step_move_group", move |_, enabled: bool| {
+                let roles = step_admins.read().unwrap_or_else(|e| e.into_inner());
+                Ok(step.borrow_mut().step_group(&step_handle, &roles, enabled))
+            })?;
             vm.function("", "moderate", move |_, (src, action, id, reason, selected): (u32, String, u32, String, Option<String>)| {
                 let roles = admins.read().unwrap_or_else(|e| e.into_inner());
                 let Some(context) = session.get() else { return Ok("Run this command directly.".to_owned()) };
                 if (src == 0) != context.0.is_none() { return Ok("Admin access required.".to_owned()) }
-                if matches!(action.as_str(), "goto" | "bring" | "acceptbring") {
+                if action == "tp_group" {
+                    return Ok(moves.borrow_mut().start_group(&h, &roles, context, src, id));
+                }
+                if matches!(action.as_str(), "goto" | "bring" | "acceptbring" | "tp") {
                     return Ok(moves.borrow_mut().run(&h, &roles, context, src, &action, id, &reason));
                 }
                 Ok(h.moderate(src, context, &roles, &action, id, &reason, selected.as_deref()))
@@ -862,7 +870,10 @@ impl Host {
             let list: Vec<Json> = commands
                 .borrow()
                 .iter()
-                .map(|(name, help, restricted, resource)| serde_json::json!({"name": name, "help": help, "restricted": restricted, "resource": resource}))
+                .map(|(c, resource)| {
+                    serde_json::json!({"name": c.name, "help": c.help, "restricted": c.restricted, "resource": resource,
+                        "usage": c.usage, "details": c.details, "complete": c.complete})
+                })
                 .collect();
             sixm_script::to_lua(lua, &Json::Array(list))
         })?;

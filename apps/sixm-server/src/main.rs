@@ -1431,7 +1431,9 @@ fn bot(
         Err(e) => return eprintln!("{key}: {e}"),
     };
     let centre: Vec<f32> = at.split(',').filter_map(|v| v.trim().parse().ok()).collect();
-    let centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
+    let mut centre = [centre.first().copied().unwrap_or(0.0), centre.get(1).copied().unwrap_or(0.0), centre.get(2).copied().unwrap_or(0.0)];
+    // Said once it is in: Free Roam, as a game says, so an admin may move it.
+    let mut said_mode = false;
     println!("{} bot {name} ({}) connecting to {server}", stamp(), &identity.public_hex()[..8]);
     let client = match Client::connect_bot(server, name, identity) {
         Ok(c) => c,
@@ -1531,9 +1533,24 @@ fn bot(
                 None => client.emit("chat:message", vec![line.clone().into()]),
             }
         }
+        if v.id.is_some() && !said_mode {
+            said_mode = true;
+            client.emit("sixm:mode", vec![false.into()]);
+        }
         for e in client.events() {
             println!("{} {e}", stamp());
             match e {
+                // An admin's /tp: stand or walk beside the player it names.
+                Event::Script { name, args }
+                    if name == "moderation:move"
+                        && args.first().and_then(|a| a.as_str()) == Some("summon") =>
+                {
+                    let to = args.get(3).and_then(|a| a.as_u64()).map(|t| t as u32);
+                    if let Some((s, _)) = to.and_then(|t| v.states.get(&t)) {
+                        centre = [s.pos[0] + 2.0, s.pos[1], s.pos[2]];
+                        println!("{} moved by an admin to #{}", stamp(), to.unwrap_or(0));
+                    }
+                }
                 Event::Script { name, args } if name == "chat:add" && talk.line.is_some() => {
                     // The chat resource's line: {kind, author_id, to, text, ...}.
                     let m = args.first().cloned().unwrap_or_default();
