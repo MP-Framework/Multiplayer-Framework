@@ -24,15 +24,20 @@
 //! - **In Docker** (`SIXM_UPDATE_DIR` and `SIXM_RESTART=exit`, set by the
 //!   image): the image's own program can't be replaced, so the new one goes
 //!   into the data volume, `SIXM_UPDATE_DIR/sixm-server`, with its build and
-//!   signed SHA-256 in `build` beside it. The server exits with [`EXIT_CODE`]; the restart
+//!   original signed manifest in `build` beside it. The server exits with [`EXIT_CODE`]; the restart
 //!   policy starts the container again, and the entrypoint asks the image's
 //!   program which to run (`sixm-server pick-binary`, [`pick`]): the
 //!   downloaded one only when it is newer than the image's, still has its
 //!   signed hash, runs, and has not failed to start before.
 //!
+//! The signature guards against a bad download and a changed file, not against
+//! somebody writing into the server's folder at that very moment: they could
+//! change the program or its resources (code it runs) without any update.
+//!
 //! `SIXM_SERVER_UPDATE=off` restarts without looking for an update; a URL
 //! there is another release folder to look in (for tests).
 
+use larp_net::update::{RELEASE_KEY, ServerProof};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -228,11 +233,19 @@ impl Place {
 pub struct Staged {
     pub build: u32,
     pub place: Place,
-    /// Its SHA-256, which the release key signed.
-    pub sha256: String,
+    pub proof: ServerProof,
 }
 
 impl Staged {
+    fn verify(&self, have: u32) -> Result<(), String> {
+        let asset = asset_name().ok_or("unsupported server platform")?;
+        let build = self.proof.verify_file(RELEASE_KEY, have, asset, &self.place.staged)?;
+        if build != self.build {
+            return Err("unexpected staged build".into());
+        }
+        Ok(())
+    }
+
     /// A restart that was called off: the download goes.
     pub fn discard(self) {
         let _ = std::fs::remove_file(&self.place.staged);
@@ -318,18 +331,12 @@ pub fn prepare(have: u32) -> Prepared {
             place.staged.display()
         ));
     }
-    if let Err(e) = runs(&place.staged) {
-        let _ = std::fs::remove_file(&place.staged);
-        return Prepared::Same(format!(
-            "no update: build {} won't run here: {e}",
-            found.build
-        ));
+    let staged = Staged { build: found.build, place, proof: found.proof };
+    if let Err(e) = staged.verify(have).and_then(|()| runs(&staged.place.staged)) {
+        staged.discard();
+        return Prepared::Same(format!("no update: build {} won't run here: {e}", found.build));
     }
-    Prepared::Update(Staged {
-        build: found.build,
-        place,
-        sha256: found.sha256,
-    })
+    Prepared::Update(staged)
 }
 
 /// Puts `new` where `current` is, keeping `current` as `previous` (in place
@@ -356,11 +363,6 @@ pub fn swap(current: &Path, new: &Path, previous: &Path) -> std::io::Result<bool
     Ok(had)
 }
 
-/// The `build` file's text: the build and the signed SHA-256 of the program
-/// beside it.
-fn build_line(build: u32, sha256: &str) -> String {
-    format!("{build} {sha256}\n")
-}
 
 /// Installs a staged build, after the clean stop. `Err`: the old program is
 /// in place again, with its own build number.
@@ -370,7 +372,8 @@ pub fn install(staged: &Staged) -> Result<bool, String> {
     // place with the program, so the two always go together.
     let pending = p.build_file.as_ref().map(|f| (f, sibling(f, "new")));
     if let Some((_, next)) = &pending {
-        std::fs::write(next, build_line(staged.build, &staged.sha256))
+        let bytes = serde_json::to_vec(&staged.proof).map_err(|e| e.to_string())?;
+        std::fs::write(next, bytes)
             .map_err(|e| format!("couldn't write {}: {e}", next.display()))?;
     }
     let had = match swap(&p.current, &p.staged, &p.previous) {
@@ -445,7 +448,7 @@ pub fn relaunch(prepared: Prepared, log: impl Fn(String)) -> ! {
     let mut program = STARTED_AS.0.clone();
     match prepared {
         Prepared::Same(why) => log(format!("restarting on build {} ({why})", larp_net::BUILD)),
-        Prepared::Update(staged) => match install(&staged) {
+        Prepared::Update(staged) => match staged.verify(larp_net::BUILD).and_then(|()| install(&staged)) {
             Ok(had) => {
                 log(format!(
                     "restarting on build {} (signed; the previous program is kept as {})",
@@ -655,7 +658,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// when it is newer than `own` (this program's build), hasn't failed to
 /// start, and `check` finds it runs; else `this`. Gives the program and
 /// what to say about the choice ("" for nothing to say).
-pub fn pick(
+fn pick(
+    key: &str,
     this: &Path,
     own: u32,
     place: &Place,
@@ -665,40 +669,27 @@ pub fn pick(
     if !place.current.is_file() {
         return keep(String::new());
     }
-    let line = place
-        .build_file
-        .as_ref()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .unwrap_or_default();
-    let mut words = line.split_whitespace();
-    let (Some(build), Some(sha256)) = (
-        words.next().and_then(|b| b.parse::<u32>().ok()),
-        words.next(),
-    ) else {
-        return keep(format!(
-            "{} has no build number and signed hash: running the image's build {own}",
-            place.current.display()
-        ));
+    let proof = place.build_file.as_ref().and_then(|f| {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        std::fs::File::open(f).ok()?.take(65537).read_to_end(&mut bytes).ok()?;
+        if bytes.len() > 65536 { return None; }
+        serde_json::from_slice::<ServerProof>(&bytes).ok()
+    });
+    let (Some(proof), Some(asset)) = (proof, asset_name()) else {
+        return keep(format!("no signed server manifest: running the image's build {own}"));
     };
-    if build <= own {
-        return keep(format!(
-            "the image's build {own} is as new as the downloaded build {build}"
-        ));
-    }
+    let build = match proof.verify_file(key, own, asset, &place.current) {
+        Ok(build) => build,
+        Err(e) => return keep(format!("{e}: running the image's build {own}")),
+    };
     if place.failed.exists() {
         return keep(format!(
             "the downloaded build {build} failed to start: running the image's build {own}"
         ));
     }
     // Checked again on every start: the volume may have been changed since.
-    match std::fs::read(&place.current) {
-        Ok(bytes) if larp_net::update::sha256_hex(&bytes) == sha256.to_ascii_lowercase() => {}
-        _ => {
-            return keep(format!(
-                "the downloaded build {build} is not the program the release signed: running the image's build {own}"
-            ));
-        }
-    }
+
     match check(&place.current) {
         Ok(()) => (
             place.current.clone(),
@@ -722,7 +713,7 @@ pub fn pick_command(dir: Option<String>) {
             .map(PathBuf::from)
     });
     let (program, why) = match dir {
-        Some(d) => pick(&this, larp_net::BUILD, &Place::folder(&d), runs),
+        Some(d) => pick(RELEASE_KEY, &this, larp_net::BUILD, &Place::folder(&d), runs),
         None => (this, String::new()),
     };
     if !why.is_empty() {
@@ -734,6 +725,10 @@ pub fn pick_command(dir: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> ServerProof {
+        ServerProof { manifest: vec![1], signature: "fixture".into() }
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("sixm-restart-{name}-{}", std::process::id()));
@@ -798,7 +793,7 @@ mod tests {
         let staged = Staged {
             build: 9,
             place: place.clone(),
-            sha256: String::new(),
+            proof: fixture(),
         };
         assert!(install(&staged).unwrap());
         assert_eq!(std::fs::read_to_string(&place.current).unwrap(), "new");
@@ -821,7 +816,7 @@ mod tests {
             !install(&Staged {
                 build: 9,
                 place: place.clone(),
-                sha256: "ab".repeat(32)
+                proof: fixture()
             })
             .unwrap(),
             "nothing before it"
@@ -830,7 +825,7 @@ mod tests {
             std::fs::read_to_string(place.build_file.as_ref().unwrap())
                 .unwrap()
                 .trim(),
-            format!("9 {}", "ab".repeat(32))
+            serde_json::to_string(&fixture()).unwrap()
         );
         assert!(!place.failed.exists(), "a new download gets a new chance");
         let _ = std::fs::remove_dir_all(&d);
@@ -841,59 +836,36 @@ mod tests {
         let d = temp("pick");
         let image = Path::new("/usr/local/bin/sixm-server");
         let place = Place::folder(&d);
-        let fine = |_: &Path| Ok(());
-        // Nothing downloaded.
-        assert_eq!(
-            pick(image, 188, &place, fine),
-            (image.to_owned(), String::new())
-        );
+        let Some(asset) = asset_name() else { return };
+        let key = larp_net::Identity::generate().unwrap();
+        let public = key.public_hex();
+        let marker = place.build_file.as_ref().unwrap();
+        let never = |_: &Path| -> Result<(), String> { panic!("unexpected probe") };
         std::fs::write(&place.current, "program").unwrap();
-        let (p, why) = pick(image, 188, &place, fine);
-        assert_eq!(p, image, "no build number: not trusted");
-        assert!(why.contains("no build number"));
-        let signed = larp_net::update::sha256_hex(b"program");
-        std::fs::write(place.build_file.as_ref().unwrap(), "190\n").unwrap();
-        assert_eq!(
-            pick(image, 188, &place, fine).0,
-            image,
-            "no signed hash: not trusted"
-        );
-        std::fs::write(
-            place.build_file.as_ref().unwrap(),
-            build_line(190, &"0".repeat(64)),
-        )
-        .unwrap();
-        let (p, why) = pick(image, 188, &place, fine);
-        assert_eq!(p, image, "changed since it was installed");
-        assert!(why.contains("not the program the release signed"));
-        std::fs::write(place.build_file.as_ref().unwrap(), build_line(188, &signed)).unwrap();
-        assert_eq!(
-            pick(image, 188, &place, fine).0,
-            image,
-            "not newer than the image"
-        );
-        std::fs::write(place.build_file.as_ref().unwrap(), build_line(190, &signed)).unwrap();
-        assert_eq!(
-            pick(image, 188, &place, fine).0,
-            place.current,
-            "newer, signed and runs"
-        );
-        assert_eq!(
-            pick(image, 191, &place, fine).0,
-            image,
-            "a newer image wins"
-        );
-        let (p, why) = pick(image, 188, &place, |_: &Path| {
-            Err("exec format error".into())
-        });
-        assert_eq!(p, image);
-        assert!(why.contains("exec format error"));
-        std::fs::write(&place.failed, "190\n").unwrap();
-        assert_eq!(
-            pick(image, 188, &place, fine).0,
-            image,
-            "failed to start before"
-        );
+        let hash = larp_net::update::sha256_hex(b"program");
+        assert_eq!(pick(&public, image, 188, &place, never).0, image);
+        std::fs::write(marker, format!("190 {hash}")).unwrap();
+        assert_eq!(pick(&public, image, 188, &place, never).0, image);
+        let publish = |name: &str| {
+            let manifest = serde_json::to_vec(&serde_json::json!({
+                "build": 190, "sha256": "dll", "servers": {(name): hash}
+            })).unwrap();
+            let proof = ServerProof { signature: key.sign_hex(&manifest), manifest };
+            std::fs::write(marker, serde_json::to_vec(&proof).unwrap()).unwrap();
+        };
+        publish("other");
+        assert_eq!(pick(&public, image, 188, &place, never).0, image);
+        publish(asset);
+        let other = larp_net::Identity::generate().unwrap().public_hex();
+        assert_eq!(pick(&other, image, 188, &place, never).0, image);
+        assert_eq!(pick(&public, image, 190, &place, never).0, image);
+        std::fs::write(&place.current, "changed").unwrap();
+        assert_eq!(pick(&public, image, 188, &place, never).0, image);
+        std::fs::write(&place.current, "program").unwrap();
+        assert_eq!(pick(&public, image, 188, &place, |_| Ok(())).0, place.current);
+        assert_eq!(pick(&public, image, 188, &place, |_| Err("failed".into())).0, image);
+        std::fs::write(&place.failed, "190").unwrap();
+        assert_eq!(pick(&public, image, 188, &place, never).0, image);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -903,7 +875,7 @@ mod tests {
         let place = Place::folder(&d).for_request();
         let build_file = place.build_file.clone().unwrap();
         std::fs::write(&place.current, "188 program").unwrap();
-        std::fs::write(&build_file, build_line(188, "aa")).unwrap();
+        std::fs::write(&build_file, "188 aa").unwrap();
         std::fs::write(&place.staged, "190 program").unwrap();
         // The build file can't be replaced: a folder is in the way of the rename.
         std::fs::remove_file(&build_file).unwrap();
@@ -912,7 +884,7 @@ mod tests {
         let staged = Staged {
             build: 190,
             place: place.clone(),
-            sha256: "bb".into(),
+            proof: fixture(),
         };
         let e = install(&staged).unwrap_err();
         assert!(e.contains("couldn't write"), "{e}");
@@ -943,7 +915,7 @@ mod tests {
         Staged {
             build: 9,
             place: first.clone(),
-            sha256: String::new(),
+            proof: fixture(),
         }
         .discard();
         assert!(!first.staged.exists());

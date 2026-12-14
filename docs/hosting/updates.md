@@ -48,7 +48,7 @@ restart: it says so and stays stopped. To go back by hand, stop the server and r
 
 **Docker.** The image's own program can't be replaced, so a newer build is
 downloaded into the data volume, `server-update/` (`SIXM_UPDATE_DIR`), with
-its build number and signed SHA-256 in `server-update/build`. The server exits with code 75 and
+its original signed manifest in `server-update/build`. The server exits with code 75 and
 the container's restart policy starts it again: `compose.yml` has
 `restart: unless-stopped`; with `docker run`, give `--restart unless-stopped`
 or the container stays stopped. On every start the entrypoint runs the
@@ -62,6 +62,16 @@ use the image's build. A restart ends `docker attach`: attach again.
 resources aren't updated. In Docker, the entrypoint's `init` adds any new
 default resource folders; it doesn't change existing ones. Compare and copy
 changed bundled resources as in step 4 below.
+
+Only a program the SixM release key signed is started, and that is checked
+again right before. It can't guard against somebody changing the file at that
+very moment, so **whoever may write into the update folder can run programs as
+your server**. That is the folder of `sixm-server`, or the one in
+`SIXM_UPDATE_DIR` (in Docker `server-update/` in the data volume), also when
+you mount it from somewhere else. Give write access only to yourself and the
+account the server runs as, not to a backup, cache or file-share account. If
+you can't, set `SIXM_SERVER_UPDATE=off` and, in Docker, keep that folder empty
+and read-only.
 
 To restart without looking for an update, start the server with the
 environment variable `SIXM_SERVER_UPDATE=off`.
