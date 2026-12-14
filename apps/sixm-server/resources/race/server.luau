@@ -26,7 +26,9 @@ local COUNTDOWN = 5        -- seconds of count once the race starts
 local JOIN_WAIT = 60       -- seconds others get to join an opened race
 local REMIND_AT = 15       -- seconds before the start when the chat says it again
 local START_REACH = 10     -- metres from the start line where a race can be opened
-local CAR_REACH = 20       -- a racer's car comes once they are this close to their grid spot
+local CAR_REACH = 150      -- a racer's car comes once they are this close to their grid spot
+                           -- (the world there is loaded in their game), or say they are there
+local READY_WAIT = 20      -- seconds the start waits, past the lobby, for racers still getting in
 local GRID_BACK = 6       -- metres behind the start line the first row is
 local GRID_ROW = 8        -- metres between rows of the grid
 local GRID_SIDE = 2.5     -- metres either side of the middle each column is
@@ -544,13 +546,16 @@ local function replace_car(r, id)
     net.emit(id, "race:car", r.serial, car)
 end
 
--- A racer's car, on their grid spot, once they are near it.
+-- A racer's car, on their grid spot, once they are near enough that their
+-- game has the world there: at once from the organizer of a race close by,
+-- else when their game says it has put them there (`race:here`), sooner
+-- than their position says so (none is sent while a move lands).
 local function bring_car(r, id)
     local me = r.racers[id]
     if me.car or (me.carTried and now() - me.carTried < 1) then return end
     local p = player(id)
     local g = grid(r.points, me.slot)
-    if not g or not present(p, r.zone) or flat(p.pos, g) > CAR_REACH then return end
+    if not g or not present(p, r.zone) or (flat(p.pos, g) > CAR_REACH and not me.here) then return end
     me.carTried = now()
     me.car = spawn_car(id, r.def.car, {handoff = true, at = {g.x, g.y, g.z}, heading = g.heading})
     -- Their game puts them in it once it is there.
@@ -572,6 +577,30 @@ local function send_cars(r)
     for _, id in members() do net.emit(id, "race:cars", r.serial, cars) end
 end
 
+-- Whether a racer sits in the race's car: driving it, where the server says
+-- which car a player is in; else once it is made.
+local function ready(id)
+    local me = race.racers[id]
+    if not me or not me.car then return false end
+    local p = player(id)
+    if not p or p.car == nil then return true end
+    return p.car ~= false and p.car.object == me.car and p.car.driver == true
+end
+
+local function waiting_for(r)
+    local n = 0
+    for _, id in members() do
+        if not ready(id) then n += 1 end
+    end
+    return n
+end
+
+net.on("race:here", function(src, serial)
+    local r = race
+    if not r or r.serial ~= serial or not r.racers[src] then return end
+    r.racers[src].here = true
+end)
+
 local timer = 0
 set_interval(250, function()
     local r = race
@@ -592,9 +621,20 @@ set_interval(250, function()
             r.reminded = true
             shout(string.format("The %s race starts in %d seconds. /race join to take part.", r.name, REMIND_AT))
         end
-        if t >= r.closesAt then
-            begin_count(r)
-            send_starts(-1)
+        -- Closed: the count begins once every racer is in their car, or
+        -- READY_WAIT later for those still getting there.
+        if t >= r.closesAt or r.waitUntil then
+            local left = waiting_for(r)
+            if left > 0 and not r.waitUntil then
+                r.waitUntil = t + READY_WAIT
+                r.closesAt = r.waitUntil
+                announce(string.format("Waiting up to %d seconds for %s to get into their car%s.", READY_WAIT,
+                    if left == 1 then "1 racer" else left .. " racers", if left == 1 then "" else "s"))
+                send_standings()
+            elseif left == 0 or t >= r.closesAt then
+                begin_count(r)
+                send_starts(-1)
+            end
         end
     elseif r.state == "countdown" and t >= r.startAt then
         r.state = "running"

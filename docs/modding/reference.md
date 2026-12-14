@@ -219,6 +219,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
 | `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid (this racer's own spot) an array or false; `world` `{hour,minute,weather,traffic}`. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
+| `race:here` | `src, serial` | Server. The racer's game has landed them beside their grid spot: their car is made without waiting for their position. | `net.emit("race:here", serial)` |
 | `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |
 | `race:progress` | `serial, next, ok` | Client. The next point to reach; `ok` false when a claim was refused. | `net.on("race:progress", fn)` |
 | `race:back` | `serial, next` | Client, to a racer. The server sent them back (a teleport, or out of the race's car): reset now to the place before point `next`. | `net.on("race:back", fn)` |

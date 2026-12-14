@@ -110,9 +110,14 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    every 8 m back. A racer gets the lowest spot nobody in the race has and keeps it, so nobody's car
    moves when another leaves. One spot for all did not work: a game makes no shared car while another
    vehicle stands within 2.5 m of where it goes, so every car but the first waited as "occupied"
-   (seen at Gellhorn on build 190). Once the server has the racer within 20 m of it, it makes the
-   race's car there, facing up the track (`spawn_car` with `handoff` and `at`), held by the resource, and
-   tells the racer which object it is (`race:car`). Their game puts them in the driver's seat
+   (seen at Gellhorn on build 190). Once the server has the racer within 150 m of it (near enough
+   that their game has the world there: at once, from an organizer close to the start), or their game
+   says it has landed them beside it (`race:here`), it makes the race's car there. The latter is for
+   racers joining from further away: no position is sent while a move lands and settles, which kept
+   the car about 4 s behind the landing (10 s after pressing the organizer, seen on build 190). Their
+   game seats them only once its own move to the grid has landed. The car faces up the track
+   (`spawn_car` with `handoff` and `at`) and is held by the resource; the server tells the racer which
+   object it is (`race:car`). Their game puts them in the driver's seat
    (`race.seat`) and starts the engine; until GO, a racer who gets out is put back in it where it is.
    The car is held still until GO (`race.hold`), so nobody jumps the start. From joining until 10 s
    after GO the other racers' cars are ghosts to theirs (`race.ghost`): they pass through it. Only the
@@ -120,8 +125,11 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    the host makes only those ghosts (`race.ghost_only`); other cars about stay solid. After
    that each pair turns solid once the two cars are 6 m apart, so nobody is made solid inside another
    car.
-5. **Countdown.** 60 s after opening (or at `/race start` by whoever opened it, or an admin) the server
-   sets the start time on its clock and sends every racer the delay (`race:countdown`). A client starts
+5. **Countdown.** 60 s after opening (or at `/race start` by whoever opened it, or an admin), once
+   every racer sits in their car, the server sets the start time. A racer still getting there (their
+   car not made, or not in it where the server knows which car a player is in) holds the start up to
+   20 s more, which the chat says and the lobby's time shows; the count begins as soon as the last
+   one is in. Then it sets the start time on its clock and sends every racer the delay (`race:countdown`). A client starts
    its own count from when that arrives, less half its round trip, so everyone sees **GO** at about the
    same moment, give or take how much the round trip varies. The server ignores any claim before its own
    start time, so a client's clock cannot start early.
