@@ -22,7 +22,9 @@
 //! its answer, so the crash camera shows again if none comes back.
 
 use larp_mod_api::Mod;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
 /// The director's test of a context's flags: `mov al,[rdi+34h]; test al,1;
@@ -50,8 +52,16 @@ const KEEP: usize = 0x800;
 static PAGE: AtomicUsize = AtomicUsize::new(0);
 /// Frames kept off as of the last tick, to log each crash once.
 static SEEN: AtomicUsize = AtomicUsize::new(0);
-/// The last tick kept no frame off: a frame kept off now starts a crash.
-static QUIET: AtomicBool = AtomicBool::new(true);
+/// When a frame was last kept off.
+static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+/// The crash camera asks every other frame or so while a crash lasts; a
+/// frame kept off after this long without one starts another crash.
+const APART: Duration = Duration::from_secs(1);
+
+/// Whether a frame kept off now starts a crash, `since` the last one.
+fn starts_a_crash(since: Option<Duration>) -> bool {
+    since.is_none_or(|gap| gap >= APART)
+}
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -257,10 +267,14 @@ pub fn tick(m: &Mod) {
         ),
     );
     let now = kept_off(page);
-    let crashed = SEEN.swap(now, Ordering::Relaxed) != now;
-    if QUIET.swap(!crashed, Ordering::Relaxed) && crashed {
+    if SEEN.swap(now, Ordering::Relaxed) == now {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if starts_a_crash(last.map(|at| at.elapsed())) {
         m.log("crashcam: a crash; the crash camera was kept off");
     }
+    *last = Some(Instant::now());
 }
 
 /// `crashcam`: whether the hook is in, keeps the crash camera off now, and
@@ -290,6 +304,16 @@ mod tests {
         assert!(!keeps_off(false, false, false), "not joined");
         assert!(!keeps_off(true, true, false), "story mode");
         assert!(!keeps_off(true, false, true), "switching mode");
+    }
+
+    #[test]
+    fn a_crash_is_logged_once_however_often_the_camera_asks() {
+        assert!(starts_a_crash(None), "the first");
+        assert!(
+            !starts_a_crash(Some(Duration::from_millis(33))),
+            "the same crash"
+        );
+        assert!(starts_a_crash(Some(Duration::from_secs(5))), "another");
     }
 
     /// A context as the director sees it: its settings, then the rest, with
