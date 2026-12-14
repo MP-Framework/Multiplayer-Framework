@@ -2,7 +2,7 @@
 //! statement. The caller executes generated indexes in the same transaction.
 type ResultOf<T> = Result<T, String>;
 
-fn at(tokens: &[&str], position: usize, words: &[&str]) -> bool {
+pub(super) fn at(tokens: &[&str], position: usize, words: &[&str]) -> bool {
     tokens
         .get(position..position + words.len())
         .is_some_and(|part| {
@@ -13,7 +13,7 @@ fn at(tokens: &[&str], position: usize, words: &[&str]) -> bool {
 }
 
 fn lex(sql: &str) -> ResultOf<Vec<&str>> {
-    tokenize(sql,false)
+    tokenize(sql, false)
 }
 pub(super) fn tokenize(sql: &str, dump: bool) -> ResultOf<Vec<&str>> {
     let bytes = sql.as_bytes();
@@ -51,7 +51,12 @@ pub(super) fn tokenize(sql: &str, dump: bool) -> ResultOf<Vec<&str>> {
                 let current = *bytes.get(index).ok_or("close the quoted value")?;
                 index += 1;
                 if current == b'\\' && byte != 96 {
-                    return Err("bind backslash strings as values".into());
+                    match bytes.get(index) {
+                        Some(b'0') => return Err("NUL escape is not supported".into()),
+                        Some(b'\'' | b'"' | b'\\' | b'n' | b'r' | b't' | b'%' | b'_') => index += 1,
+                        _ => return Err("unsupported MySQL string escape; bind a value".into()),
+                    }
+                    continue;
                 }
                 if current == byte {
                     if bytes.get(index) != Some(&byte) {
@@ -115,6 +120,9 @@ pub(super) fn tokenize(sql: &str, dump: bool) -> ResultOf<Vec<&str>> {
         if !dump && tokens.last() == Some(&";") {
             return Err("one statement per call".into());
         }
+        if tokens.len() >= 1 << 20 {
+            return Err("split statement: over one million tokens".into());
+        }
         tokens.push(&sql[start..index]);
     }
     if !dump && tokens.last() == Some(&";") {
@@ -126,7 +134,7 @@ pub(super) fn tokenize(sql: &str, dump: bool) -> ResultOf<Vec<&str>> {
     Ok(tokens)
 }
 
-fn close(tokens: &[&str], start: usize) -> ResultOf<usize> {
+pub(super) fn close(tokens: &[&str], start: usize) -> ResultOf<usize> {
     if !at(tokens, start, &["("]) {
         return Err("expected parenthesized list".into());
     }
@@ -146,7 +154,7 @@ fn close(tokens: &[&str], start: usize) -> ResultOf<usize> {
     Err("unclosed list".into())
 }
 
-fn parts<'a>(tokens: &'a [&'a str]) -> ResultOf<Vec<&'a [&'a str]>> {
+pub(super) fn parts<'a>(tokens: &'a [&'a str]) -> ResultOf<Vec<&'a [&'a str]>> {
     let mut items = Vec::new();
     let mut start = 0;
     let mut position = 0;
@@ -168,7 +176,7 @@ fn parts<'a>(tokens: &'a [&'a str]) -> ResultOf<Vec<&'a [&'a str]>> {
     Ok(items)
 }
 
-fn identifier(token: &str) -> ResultOf<&str> {
+pub(super) fn identifier(token: &str) -> ResultOf<&str> {
     let name = token
         .strip_prefix(char::from(96))
         .and_then(|s| s.strip_suffix(char::from(96)))
@@ -768,6 +776,88 @@ pub(super) struct Extras {
 }
 
 pub(super) fn plan(sql: &str) -> ResultOf<(Vec<String>, Extras)> {
+    bounded_plan(sql, 65536)
+}
+
+pub(super) fn plan_import(sql: &str) -> ResultOf<(Vec<String>, Extras)> {
+    if sql.len() > 8 << 20 || sql.contains(char::from(0)) {
+        return Err("oversized import".into());
+    }
+    let t = lex(sql)?;
+    if at(&t, 0, &["INSERT"]) || at(&t, 0, &["REPLACE"]) {
+        // A dump supplies rows, not queries, arbitrary expressions or functions.
+        let ignore = at(&t, 0, &["INSERT", "IGNORE"]);
+        let mut i = 1 + usize::from(ignore);
+        if at(&t, i, &["INTO"]) {
+            i += 1
+        }
+        let table = i;
+        identifier(t.get(i).ok_or("expected table")?)?;
+        i += 1;
+        if at(&t, i, &["("]) {
+            let end = close(&t, i)?;
+            for key in t[i + 1..end].split(|tok| *tok == ",") {
+                if key.len() != 1 {
+                    return Err("expected column name".into());
+                }
+                identifier(key[0])?;
+            }
+            i = end + 1;
+        }
+        if !at(&t, i, &["VALUES"]) {
+            return Err("export literal VALUES only".into());
+        }
+        i += 1;
+        loop {
+            let end = close(&t, i)?;
+            for item in t[i + 1..end].split(|tok| *tok == ",") {
+                let number = |s: &str| s.parse::<f64>().is_ok_and(f64::is_finite);
+                match item {
+                    [x] if x.starts_with(['\'', '"'])
+                        || number(x)
+                        || matches!(x.to_ascii_uppercase().as_str(), "TRUE" | "FALSE" | "NULL") =>
+                    {
+                        ()
+                    }
+                    ["-" | "+", x] if number(x) => (),
+                    _ => return Err("expected a literal value".into()),
+                }
+            }
+            if end + 1 == t.len() {
+                break;
+            }
+            if !at(&t, end + 1, &[","]) {
+                return Err("unexpected text after VALUES".into());
+            }
+            i = end + 2;
+        }
+        // Extended rows can have hundreds of thousands of punctuation tokens.
+        // Emit directly into one buffer rather than allocating a String for each token.
+        let mut out = String::with_capacity(sql.len());
+        out.push_str(if ignore {
+            "INSERT OR IGNORE INTO"
+        } else if at(&t, 0, &["INSERT"]) {
+            "INSERT INTO"
+        } else {
+            "REPLACE INTO"
+        });
+        for token in &t[table..] {
+            out.push(' ');
+            out.push_str(literal(token)?.as_ref());
+        }
+        return Ok((vec![out], Extras::default()));
+    }
+    if t.len() > 131072 {
+        return Err("split oversized table definition".into());
+    }
+    drop(t);
+    bounded_plan(sql, 8 << 20)
+}
+
+fn bounded_plan(sql: &str, cap: usize) -> ResultOf<(Vec<String>, Extras)> {
+    if sql.len() > cap || sql.contains(char::from(0)) {
+        return Err("invalid or oversized SQL".into());
+    }
     let mut result = Extras::default();
     let statements = lower(sql, &mut result)?;
     result.add.resize(statements.len(), None);
@@ -782,25 +872,78 @@ fn extras(sql: &str) -> ResultOf<Extras> {
     plan(sql).map(|(_, extras)| extras)
 }
 
-fn lower(sql: &str, meta: &mut Extras) -> ResultOf<Vec<String>> {
-    if sql.len() > 65536 || sql.contains('\0') {
-        return Err("invalid or oversized SQL".into());
+// Tokenize before decoding: an escaped quote must never end its token.
+// Single-quote for SQLite, which does not decode backslash escapes.
+fn literal(token: &str) -> ResultOf<std::borrow::Cow<'_, str>> {
+    if !token.starts_with(['"', '\'']) || (token.starts_with('\'') && !token.contains('\\')) {
+        return Ok(std::borrow::Cow::Borrowed(token));
     }
-    // Default MySQL treats double quotes as string delimiters. SQLite would
-    // silently turn "owner" into a column when such a column exists.
-    let normalized: Vec<std::borrow::Cow<'_, str>> = lex(sql)?
-        .into_iter()
-        .map(|token| {
-            if token.starts_with('"') {
-                let body = token[1..token.len() - 1]
-                    .replace("\"\"", "\"")
-                    .replace(char::from(39), "''");
-                std::borrow::Cow::Owned(format!("'{body}'"))
-            } else {
-                std::borrow::Cow::Borrowed(token)
+    let delimiter = char::from(token.as_bytes()[0]);
+    let mut chars = token[1..token.len() - 1].chars();
+    let mut text = String::from("'");
+    while let Some(c) = chars.next() {
+        let value = if c == delimiter {
+            if chars.next() != Some(delimiter) {
+                return Err("unpaired string delimiter".into());
             }
-        })
-        .collect();
+            c
+        } else if c == '\\' {
+            match chars.next() {
+                Some(v @ ('\'' | '"' | '\\')) => v,
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                // Outside a LIKE pattern, MySQL keeps the slash itself.
+                Some(v @ ('%' | '_')) => {
+                    text.push('\\');
+                    v
+                }
+                _ => return Err("unsupported MySQL string escape".into()),
+            }
+        } else {
+            c
+        };
+        if value == '\'' {
+            text.push('\'');
+        }
+        text.push(value);
+    }
+    text.push('\'');
+    Ok(std::borrow::Cow::Owned(text))
+}
+
+fn lower(sql: &str, meta: &mut Extras) -> ResultOf<Vec<String>> {
+    let raw = lex(sql)?;
+    let mut normalized = Vec::with_capacity(raw.len());
+    for (i, &token) in raw.iter().enumerate() {
+        normalized.push(literal(token)?);
+        if token.eq_ignore_ascii_case("LIKE") && i + 1 < raw.len() {
+            let pattern = raw[i + 1];
+            if pattern.starts_with(['\'', '"'])
+                && pattern.contains('\\')
+                && at(&raw, i + 2, &["COLLATE"])
+            {
+                return Err("use explicit ESCAPE with a collated pattern".into());
+            }
+            if at(&raw, i + 1, &["("]) || at(&raw, i + 2, &["("]) {
+                let start = if raw[i + 1] == "(" { i + 1 } else { i + 2 };
+                let end = close(&raw, start)?;
+                if !at(&raw, end + 1, &["ESCAPE"])
+                    && raw[start + 1..end].iter().any(|s| s.contains('\\'))
+                {
+                    return Err("use explicit ESCAPE with a computed pattern".into());
+                }
+            }
+        }
+        if i > 0
+            && at(&raw, i - 1, &["LIKE"])
+            && token.starts_with(['\'', '"'])
+            && token.contains('\\')
+            && !at(&raw, i + 1, &["ESCAPE"])
+        {
+            normalized.push(std::borrow::Cow::Borrowed("ESCAPE '\\'"));
+        }
+    }
     let mut tokens: Vec<&str> = normalized.iter().map(|token| token.as_ref()).collect();
     let prefix = tokens
         .iter()
@@ -1090,6 +1233,35 @@ mod tests {
         ] {
             assert!(translate(sql).is_err(), "{sql}");
         }
+    }
+
+    #[test]
+    fn mysql_escapes_are_decoded_once() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let raw = r#"SELECT '{\"k\":\"a;b\"}', 'it\'s ''fine''\\\n\r\t\%\_', "it\'s \"fine\"""#;
+        let (a, b, c): (String, String, String) = db
+            .query_row(&translate(raw).unwrap()[0], [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(a, r#"{"k":"a;b"}"#);
+        assert_eq!(b, "it's 'fine'\\\n\r\t\\%\\_");
+        assert_eq!(c, "it's \"fine\"");
+        for (sql, result) in [
+            (r"SELECT 'a%b' LIKE 'a\%b'", true),
+            (r"SELECT 'axb' LIKE 'a\_b'", false),
+            (r"SELECT 'axb' NOT LIKE 'a\%b'", true),
+            (r"SELECT 'a_b' LIKE 'a\_b' ESCAPE '\\'", true),
+        ] {
+            assert_eq!(
+                db.query_row(&translate(sql).unwrap()[0], [], |r| r.get::<_, bool>(0))
+                    .unwrap(),
+                result
+            );
+        }
+        assert!(translate(r"SELECT '\0'").is_err());
+        assert!(translate(r"SELECT 'x' LIKE CONCAT('x','\_')").is_err());
+        assert!(translate(r"SELECT 'it\'s'; SELECT 2").is_err());
     }
 
     /// QBCore's players: citizenid is the key, id only counts.

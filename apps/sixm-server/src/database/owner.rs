@@ -7,7 +7,6 @@ use rusqlite::{
 };
 use std::{
     fs,
-    io::Read,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -198,40 +197,12 @@ fn save(db: &Connection, dir: &Path, name: &str, limit: u64, stop: &Arc<AtomicBo
     );
     Ok(())
 }
-fn dump(sql: &str, cfg: &Settings) -> DatabaseResult<Vec<Query>> {
-    let words = translate::tokenize(sql, true)?;
-    let mut queries = vec![];
-    for q in words.split(|w| *w == ";").filter(|part| !part.is_empty()) {
-        if !matches!(q[0].to_ascii_lowercase().as_str(), "create" | "insert" | "replace")
-            || q.iter().any(|s| s.starts_with(['?', ':', '@', '$']))
-        {
-            return Err("only literal CREATE, INSERT and REPLACE statements".into());
-        }
-        let start = q[0].as_ptr() as usize - sql.as_ptr() as usize;
-        let last = q.last().unwrap();
-        let end = last.as_ptr() as usize - sql.as_ptr() as usize + last.len();
-        let text = sql[start..end].to_owned();
-        if queries.len() >= cfg.statements || text.len() > cfg.sql {
-            return Err("dump statement limit".into());
-        }
-        queries.push(Query {
-            kind: "run".into(),
-            mysql: true,
-            sql: text,
-            params: Default::default(),
-        })
-    }
-    if queries.is_empty() {
-        return Err("empty dump".into());
-    }
-    Ok(queries)
-}
 // Previous publications already passed full validation. Never count partial files.
 fn looks_like_snapshot(path: &Path) -> bool {
     let mut header = [0u8; 16];
     standalone(path).is_ok()
         && path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() >= 512)
-        && fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok()
+        && fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header)).is_ok()
         && &header == b"SQLite format 3\0"
 }
 fn last(root: &Path, file: &str) -> DatabaseResult<Option<SystemTime>> {
@@ -292,6 +263,32 @@ pub(super) fn schedule(
     }
     Ok(files)
 }
+#[derive(Default)]
+pub(super) struct Imports(BTreeMap<String, std::thread::JoinHandle<DatabaseResult<()>>>);
+impl Imports {
+    pub(super) fn poll(&mut self, file: Option<&str>, bad: &mut std::collections::HashSet<String>, drain: bool) {
+        let ready: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(f, h)| drain || h.is_finished() || file == Some(f.as_str()))
+            .map(|(f, _)| f.clone())
+            .collect();
+        for f in ready {
+            let Some(h) = self.0.remove(&f) else { continue };
+            if let Err(e) = h
+                .join()
+                .unwrap_or_else(|_| Err("database commit uncertain: import worker stopped".into()))
+            {
+                if e.starts_with("database commit") || e.starts_with("database corrupt") {
+                    bad.insert(f.clone());
+                }
+                if e.starts_with("database commit") {
+                    eprintln!("db {f}: reconcile before reopening");
+                }
+            }
+        }
+    }
+}
 impl Job {
     pub(super) fn daily(stop: Arc<AtomicBool>, file: String) -> Self {
         Self {
@@ -310,6 +307,7 @@ impl Job {
         cfg: &Settings,
         pool: &mut BTreeMap<String, (Instant, Connection)>,
         bad: &mut std::collections::HashSet<String>,
+        imports: &mut Imports,
         gates: &maintenance::Gates,
     ) {
         let list = || -> DatabaseResult<Vec<String>> {
@@ -337,11 +335,54 @@ impl Job {
             if self.stop.load(Ordering::Acquire) {
                 break;
             }
+            // An exclusive successor cannot exist until the prior lease has retired.
+            imports.poll(self._exclusive.as_ref().map(|_| f.as_str()), bad, false);
+            if imports.0.contains_key(&f) {
+                eprintln!("db {f}: import still running; retry later");
+                continue;
+            }
             if bad.contains(&f) {
                 eprintln!("db {f} quarantined");
                 continue;
             }
             pool.remove(&f);
+            if self.verb == "import" {
+                // This lane has drained older writes. Retain the lease and permit in the new thread.
+                let (job, base, settings, key) = (self.clone(), root.to_owned(), cfg.clone(), f.clone());
+                let gates = gates.clone();
+                match std::thread::Builder::new().spawn(move || {
+                    let (completed, rx) = mpsc::channel::<()>();
+                    let label = key.clone();
+                    let started = Instant::now();
+                    let _progress = std::thread::Builder::new().spawn(move || {
+                        while matches!(
+                            rx.recv_timeout(Duration::from_secs(3)),
+                            Err(mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            eprintln!("db {label} import still running: {}s", started.elapsed().as_secs());
+                        }
+                    });
+                    // The job, and with it the lease, outlives what is done about a failure.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.one(&base, &settings, &key)
+                    }))
+                    .unwrap_or_else(|_| Err("database commit uncertain: import worker stopped".into()));
+                    drop(completed);
+                    if let Err(e) = &result {
+                        if e.starts_with("database commit") || e.starts_with("database corrupt") {
+                            maintenance::quarantine(&gates, &key);
+                        }
+                        eprintln!("db import {key}: {e}");
+                    }
+                    result
+                }) {
+                    Ok(h) => {
+                        imports.0.insert(f, h);
+                    }
+                    Err(_) => eprintln!("db {f}: cannot start import"),
+                }
+                return;
+            }
             if let Err(e) = self.one(root, cfg, &f) {
                 if e.starts_with("database commit") || e.starts_with("database corrupt") {
                     maintenance::quarantine(gates, &f);
@@ -361,7 +402,7 @@ impl Job {
             lease.wait_reader(stop)?;
         }
         no_link(root)?;
-        let mut t = Ticket {
+        let t = Ticket {
             _admission: None,
             _write: None,
             owner: "console".into(),
@@ -381,24 +422,17 @@ impl Job {
         if exists && !io(path.metadata())?.is_file() {
             return Err("not a regular file".into());
         }
-        if self.verb == "import" {
+        let mut source = if self.verb == "import" {
             let folder = root.join("import");
             no_link(&folder)?;
             let src = folder.join(&self.arg);
             no_link(&src)?;
-            let cap = cfg.bytes.min(1 << 20);
-            if !io(src.metadata())?.is_file() {
-                return Err("invalid dump".into());
-            }
-            let mut sql = String::new();
-            io(io(fs::File::open(src))?.take(cap as u64 + 1).read_to_string(&mut sql))?;
-            if sql.len() > cap {
-                return Err("dump too large".into());
-            }
-            t.queries = dump(&sql, cfg)?;
+            Some(dump::Source::parse(&src, stop)?)
         } else if !exists {
             return Err("database missing".into());
-        }
+        } else {
+            None
+        };
         let mut db = if self.verb == "daily" {
             for ext in ["db-journal", "db-wal", "db-shm"] {
                 no_link(&path.with_extension(ext))?;
@@ -507,14 +541,8 @@ impl Job {
                     backup(&db, &format!("before-{id}.db"))?
                 }
                 checkpoint(stop)?;
-                perform(&mut db, cfg, &t).map_err(|e| {
-                    if e.starts_with("database commit") || e.starts_with("database corrupt") {
-                        e
-                    } else {
-                        "import refused; check SQL subset, limits and constraints".into()
-                    }
-                })?;
-                println!("db {file} imported {} statements", t.queries.len())
+                let count = source.as_mut().ok_or("dump missing")?.apply(&mut db, cfg, stop)?;
+                println!("db {file} imported {count} statements")
             }
             _ => backup(&db, &format!("manual-{id}.db"))?,
         }

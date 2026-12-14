@@ -14,9 +14,7 @@ impl Drop for Admission {
 }
 fn reserve(counter: &AtomicUsize, limit: usize) -> bool {
     counter
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < limit).then_some(n + 1)
-        })
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < limit).then_some(n + 1))
         .is_ok()
 }
 struct WriteCount(Arc<AtomicUsize>);
@@ -123,12 +121,14 @@ impl Engine {
             std::thread::spawn(move || {
                 let mut quarantined = std::collections::HashSet::<String>::new();
                 let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
+                let mut imports = owner::Imports::default();
                 while let Ok(work) = rx.recv() {
                     match work {
                         Work::Owner(job) => {
-                            job.run(shard, &root, &config, &mut pool, &mut quarantined, &gates)
+                            job.run(shard, &root, &config, &mut pool, &mut quarantined, &mut imports, &gates)
                         }
                         Work::Request(ticket) => {
+                            imports.poll(Some(&ticket.file), &mut quarantined, false);
                             let result = if quarantined.contains(&ticket.file) {
                                 Err("database quarantined until restart".into())
                             } else if !ticket.transaction
@@ -145,10 +145,8 @@ impl Engine {
                                         db
                                     } else {
                                         if pool.len() >= 8
-                                            && let Some(old) = pool
-                                                .iter()
-                                                .min_by_key(|(_, v)| v.0)
-                                                .map(|(k, _)| k.clone())
+                                            && let Some(old) =
+                                                pool.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| k.clone())
                                         {
                                             pool.remove(&old);
                                         }
@@ -159,9 +157,7 @@ impl Engine {
                                         pool.insert(ticket.file.clone(), (Instant::now(), db));
                                     } else {
                                         let _ = db.progress_handler(0, None::<fn() -> bool>);
-                                        let _ = db.authorizer(
-                                            None::<fn(AuthContext<'_>) -> Authorization>,
-                                        );
+                                        let _ = db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
                                         if !db.is_autocommit() {
                                             let _ = db.execute_batch("ROLLBACK");
                                         }
@@ -171,8 +167,7 @@ impl Engine {
                                 })()
                             };
                             if result.as_ref().is_err_and(|e| {
-                                e.starts_with("database corrupt")
-                                    || e.starts_with("database commit")
+                                e.starts_with("database corrupt") || e.starts_with("database commit")
                             }) {
                                 eprintln!(
                                     "database {}: quarantined until restart. Nothing deleted. Preserve the file and journal; verify storage, then restart the server",
@@ -189,10 +184,12 @@ impl Engine {
                         }
                         #[cfg(test)]
                         Work::Block(ack, gate) => {
+                            imports.poll(None, &mut quarantined, true);
                             let _ = ack.send(());
                             let _ = gate.recv_timeout(Duration::from_secs(5));
                         }
                         Work::Fence(done) => {
+                            imports.poll(None, &mut quarantined, true);
                             pool.clear();
                             let _ = done.send(());
                             break;
