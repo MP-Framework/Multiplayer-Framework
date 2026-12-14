@@ -30,6 +30,10 @@
 //!   downloaded one only when it is newer than the image's, still has its
 //!   signed hash, runs, and has not failed to start before.
 //!
+//! The signature guards against a bad download and a changed file, not against
+//! somebody writing into the server's folder at that very moment: they could
+//! change the program or its resources (code it runs) without any update.
+//!
 //! `SIXM_SERVER_UPDATE=off` restarts without looking for an update; a URL
 //! there is another release folder to look in (for tests).
 
