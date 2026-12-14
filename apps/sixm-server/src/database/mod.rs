@@ -82,6 +82,13 @@ mod tests {
             q("select sum(id) from notes", "scalar"),
             Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(1))))
         ));
+        // Neither takes an ordinary column: SQLite asks for these without a database.
+        for sql in ["select count(*) from notes", "select id from notes", "select 1 from main.notes"] {
+            assert!(matches!(
+                q(sql, "scalar"),
+                Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(1))))
+            ), "{sql}");
+        }
     }
 }
 

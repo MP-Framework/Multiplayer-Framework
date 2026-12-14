@@ -1,6 +1,12 @@
 fn authorize(context: AuthContext<'_>) -> Authorization {
     let allowed = match context.action {
         Action::Select | Action::Recursive => true,
+        // A query that takes no ordinary column, like count(*) or only the rowid:
+        // SQLite asks with an empty column and leaves the database out unless the
+        // statement names it. Only main and temp exist, nothing can be attached.
+        Action::Read {
+            column_name: "", ..
+        } if context.database_name.is_none() => true,
         Action::CreateTable { .. }
         | Action::DropTable { .. }
         | Action::CreateIndex { .. }
