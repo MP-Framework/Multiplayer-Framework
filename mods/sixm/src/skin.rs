@@ -56,6 +56,13 @@ impl Skin {
     fn matches(&self, player: Guid, model: Option<u64>) -> bool {
         player != self.own && model == Some(self.model)
     }
+
+    /// Whether `now` is the character we left our own for. The very ped we
+    /// made is, even when its model cannot be read: our own must not stay
+    /// hidden for that.
+    fn may_leave(&self, now: Guid, model: impl FnOnce() -> Option<u64>) -> bool {
+        now == self.borrowed || self.matches(now, model())
+    }
 }
 
 /// The least time between two changes.
@@ -149,7 +156,7 @@ fn maintain(m: &Mod) {
     };
     let Some(g) = game::player_ped(m) else { return };
     if g == skin.own {
-        state().active = None;
+        came_home(m, skin);
     } else if living(m, g) && skin.matches(g, world::model_of(m, g)) {
         let (_, wanted) = source(Some(skin), g, |own| own_style(m, own));
         if wanted != skin.style {
@@ -188,17 +195,32 @@ fn move_into(m: &Mod, from: Guid, ped: Guid) -> bool {
     true
 }
 
+/// The game put us back into our own character by itself: it is shown and
+/// moves again, and the ped we played goes.
+fn came_home(m: &Mod, skin: Skin) {
+    state().active = None;
+    shown(m, skin.own, true);
+    if world::exists(m, skin.borrowed) {
+        shown(m, skin.borrowed, false);
+        world::delete(m, skin.borrowed, false);
+    }
+}
+
 /// Back into our own character; the ped we played goes.
 fn restore(m: &Mod) {
     let Some(skin) = state().active else { return };
     let own = skin.own;
     let Some(now) = game::player_ped(m) else { return };
-    if now == own || world::existence(m, own) == Some(false) {
+    if now == own {
+        came_home(m, skin);
+        return;
+    }
+    if world::existence(m, own) == Some(false) {
         state().active = None;
         return;
     }
     if !world::exists(m, own) { return; }
-    if !skin.matches(now, world::model_of(m, now)) { return; }
+    if !skin.may_leave(now, || world::model_of(m, now)) { return; }
     if move_into(m, now, own) {
         state().active = None;
         if skin.borrowed != now { return; }
@@ -323,6 +345,10 @@ mod tests {
         assert!(!skin.matches(own, Some(3)));
         assert!(!skin.matches(borrowed, None));
         assert!(!skin.matches(new, Some(5)));
+        // The way back: our own ped always, another only with its model.
+        assert!(skin.may_leave(borrowed, || None));
+        assert!(skin.may_leave(new, || Some(3)));
+        assert!(!skin.may_leave(new, || None) && !skin.may_leave(new, || Some(5)));
     }
 
     #[test]
