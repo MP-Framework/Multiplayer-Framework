@@ -526,7 +526,7 @@ mod tests {
     /// One new row can take the place of two, each by another unique column.
     #[test]
     fn rows_replaced_without_a_drop_are_counted() {
-        let mut plan = Plan::default();
+        let mut plan = dump_ddl::Plan::default();
         for sql in ["REPLACE INTO `Tags` (`id`, `label`) VALUES (1,'b(')", "replace tags VALUES (1,'b')"] {
             plan.observe(sql, 1).unwrap();
         }
