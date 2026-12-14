@@ -94,7 +94,7 @@ fn entries(dir: &Path) -> DatabaseResult<Vec<String>> {
         .map(|r| Ok(io(r)?.file_name().to_str().unwrap_or("").to_owned()))
         .collect()
 }
-fn check(db: &Connection, stop: &Arc<AtomicBool>) -> DatabaseResult<()> {
+fn check(db: &mut Connection, stop: &Arc<AtomicBool>) -> DatabaseResult<()> {
     checkpoint(stop)?;
     let signal = stop.clone();
     db.progress_handler(256, Some(move || signal.load(Ordering::Acquire)))
@@ -146,11 +146,11 @@ fn read_snapshot(path: &Path, limit: u64, stop: &Arc<AtomicBool>) -> DatabaseRes
     if !m.is_file() || m.len() < 512 || m.len() > limit {
         return Err("snapshot size".into());
     }
-    let src = Connection::open_with_flags(path, Flags::SQLITE_OPEN_READ_ONLY | Flags::SQLITE_OPEN_NOFOLLOW)
+    let mut src = Connection::open_with_flags(path, Flags::SQLITE_OPEN_READ_ONLY | Flags::SQLITE_OPEN_NOFOLLOW)
         .map_err(err)?;
     harden(&src)?;
     src.execute_batch("PRAGMA trusted_schema=OFF; BEGIN").map_err(err)?;
-    check(&src, stop)?;
+    check(&mut src, stop)?;
     Ok(src)
 }
 fn save(db: &Connection, dir: &Path, name: &str, limit: u64, stop: &Arc<AtomicBool>) -> DatabaseResult<()> {
@@ -476,7 +476,7 @@ impl Job {
                         "database commit: restore not confirmed; preimage retained".into()
                     }
                 })?;
-                check(&db, stop).map_err(|_| "database commit: restored file check failed; preimage retained")?;
+                check(&mut db, stop).map_err(|_| "database commit: restored file check failed; preimage retained")?;
                 println!("db {file} restored")
             }
             "import" => {
