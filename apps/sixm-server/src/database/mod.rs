@@ -23,6 +23,8 @@ type DatabaseResult<T> = Result<T, String>;
 mod translate;
 mod typed;
 mod owner;
+mod dump;
+mod dump_ddl;
 mod maintenance;
 use typed::Cell;
 use typed::Declared;
