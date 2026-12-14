@@ -217,7 +217,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
 | `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
-| `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid an array or false; `world` `{hour,minute,weather,traffic}`. Resent when the grid changes. | `net.on("race:track", fn)` |
+| `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid (this racer's own spot) an array or false; `world` `{hour,minute,weather,traffic}`. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |
 | `race:hit` | `src, serial, index` | Server. A racer's claim to reach point `index` (2 is the first checkpoint); checked against the server's position for them. | `net.emit("race:hit", serial, 2)` |
 | `race:progress` | `serial, next, ok` | Client. The next point to reach; `ok` false when a claim was refused. | `net.on("race:progress", fn)` |

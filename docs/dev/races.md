@@ -105,8 +105,12 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    parked cars, the airport's planes) within 300 m of the racer, up to eight a second. It keeps the last
    car the player sat in that is not shared (their own, left at the start): their own cars read the
    same population types as the game's, so the type alone does not tell them apart.
-4. **Grid and car.** There is one grid spot, 6 m behind the start line and facing the first checkpoint,
-   and every racer's car is made on it. Once the server has the racer within 20 m of it, it makes the
+4. **Grid and car.** Each racer has a grid spot of their own, facing the first checkpoint: two
+   columns 2.5 m either side of the line through the start, the first row 6 m behind it and one
+   every 8 m back. A racer gets the lowest spot nobody in the race has and keeps it, so nobody's car
+   moves when another leaves. One spot for all did not work: a game makes no shared car while another
+   vehicle stands within 2.5 m of where it goes, so every car but the first waited as "occupied"
+   (seen at Gellhorn on build 190). Once the server has the racer within 20 m of it, it makes the
    race's car there, facing up the track (`spawn_car` with `handoff` and `at`), held by the resource, and
    tells the racer which object it is (`race:car`). Their game puts them in the driver's seat
    (`race.seat`) and starts the engine; until GO, a racer who gets out is put back in it where it is.
@@ -262,7 +266,7 @@ the spawn message every build already reads.
 | With it | Not saying which shared car it is in | The car checks never start for that racer (they are never seen in their car); the jump check still runs. |
 | With it | With `race.hold` | Full races: one beam on the ground, every checkpoint on the map, seated on the grid and kept in the car, held until GO, ghosts at the start, no traffic. |
 | With it | With `race.seat` | Full races as above, but the car can jump the start, the racer can get out, the engine is theirs to start, the ghosts are never let go, beams float and the game's own vehicles stay. |
-| With it | With `race.world` and start marks | Races with the next two checkpoints as beams, cars made on the one grid spot without ghosts, and the racer gets in themselves. |
+| With it | With `race.world` and start marks | Races with the next two checkpoints as beams, cars made on their grid spots without ghosts, and the racer gets in themselves. |
 | With it | With four-mark `race.marks` only | Races with checkpoint markers but no start blips (the script falls back to the race's own four marks); the time, weather and traffic are the server's. A start is found with `/race list` and its place. |
 | With it | Older | The script runs; no map markers. It still races, with the distance in the panel. |
 | With it | Without `race.organizers` | No organizers: E at the start line opens the race. The extra fields in `race:starts` are ignored. |
