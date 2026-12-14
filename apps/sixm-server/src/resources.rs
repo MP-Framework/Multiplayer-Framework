@@ -161,12 +161,15 @@ impl Resources {
     /// Loads the resources in `dir` and starts their thread; the server
     /// tells it of players from now on.
     pub fn start(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, log: impl Fn(String) + Send + 'static) -> Resources {
+        Self::configured(crate::database::Engine::new(dir.join("../data"),Default::default()),server,dir,admins,log)
+    }
+    pub fn configured(db:crate::database::Engine,server:&larp_net::server::Server,dir:PathBuf, admins:Admins,log:impl Fn(String)+Send+'static)->Resources{
         let (tx, rx) = mpsc::channel();
         server.set_scripts(Arc::new(ToThread(tx.clone())));
         let handle = server.handle();
         std::thread::Builder::new()
             .name("sixm-resources".into())
-            .spawn(move || Host::new(handle, dir, admins, Box::new(log)).run(rx))
+            .spawn(move || Host::new(db, handle, dir, admins, Box::new(log)).run(rx))
             .expect("the resources' thread");
         Resources { tx }
     }
@@ -204,6 +207,7 @@ impl Drop for Cars {
 }
 
 struct Running {
+    db:crate::database::Session,
     lease: registry::Lease,
     _cars: Cars,
     vm: Vm,
@@ -212,6 +216,7 @@ struct Running {
 }
 
 struct Host {
+    db:crate::database::Engine,
     session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
     handle: Handle,
     dir: PathBuf,
@@ -322,8 +327,9 @@ fn good_name(name: &str) -> bool {
 }
 
 impl Host {
-    fn new(handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
+    fn new(db:crate::database::Engine, handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
         Host {
+            db,
             session: Default::default(),
             handle,
             dir,
@@ -379,6 +385,7 @@ impl Host {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
             for (name, r) in &self.running {
+                if let Err(e)=r.db.pump(&r.vm){(self.log)(format!("[{name}] database callback: {e}"));}
                 for e in r.vm.tick() {
                     (self.log)(format!("[{name}] error: {e}"));
                 }
@@ -396,7 +403,7 @@ impl Host {
                 self.fire_all("player_joined", &[player]);
             }
             In::Settle(done) => {
-                let _ = done.send(());
+                self.db.settle(done);
             }
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id), None, None);
@@ -570,6 +577,7 @@ impl Host {
         match self.running.remove(name) {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
+                r.db.stop();
                 r.lease.seal();
                 r.vm.fire("resource_stopping", &[]);
                 if r.has_client {
@@ -605,6 +613,7 @@ impl Host {
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
             if fx.is_none(){ areas::bind(&vm, lease.0.clone(), self.handle.clone())?; }
+            let db = self.db.bind(&vm)?;
             store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
@@ -641,13 +650,14 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { lease, vm, manifest, has_client, _cars: cars })
+            Ok(Running { db, lease, vm, manifest, has_client, _cars: cars })
         })();
         match loaded {
             Ok(r) => {
                 let again = self.running.contains_key(name);
                 let had_client = self.running.get(name).is_some_and(|o| o.has_client);
                 if let Some(old) = self.running.remove(name) {
+                    old.db.stop();
                     old.lease.seal();
                     old.vm.fire("resource_stopping", &[]);
                 }
@@ -661,6 +671,7 @@ impl Host {
                     r.manifest.server_scripts.len(),
                     r.manifest.client_scripts.len()
                 );
+                r.db.activate();
                 self.running.insert(name.to_owned(), r);
                 self.refresh_commands();
                 let r = &self.running[name];

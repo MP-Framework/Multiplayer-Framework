@@ -292,7 +292,7 @@ impl Vm {
     }
 
     /// Runs `f` with the time limit armed.
-    fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
+    pub fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
         // Nested calls (an event fired from a script) keep the outer limit.
         let outer = self.deadline.get();
         if outer.is_none() {

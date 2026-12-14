@@ -70,6 +70,7 @@ mod resources;
 mod scaffold;
 mod restart;
 mod store;
+mod database;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -815,7 +816,9 @@ fn serve(
         println!("{} world: {}", stamp(), show(&server.world()));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
-        let resources = resources::Resources::start(&server, resource_dir.clone(), admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let settings = config::read(&config_path, config_explicit).map(|c| c.unwrap_or_default().database).unwrap_or_else(|_|{let mut settings=database::Settings::default();settings.enabled=false;settings});
+        let engine = database::Engine::new(config_path.with_file_name("data"),settings);
+        let resources = resources::Resources::configured(engine,&server, resource_dir.clone(), admins.keys.clone(), |line| println!("{} {line}", stamp()));
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;
