@@ -57,12 +57,6 @@ use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
 
-#[cfg(test)]
-pub(crate) fn database_fixture(dir: &Path) -> Result<Vec<String>, String> {
-    let (manifest, fx) = fivem::load(dir, "fxmanifest.lua")?;
-    assert!(fx.notes.is_empty(), "{:?}", fx.notes);
-    Ok(manifest.server_scripts)
-}
 mod registry;
 mod places;
 mod areas;
@@ -942,3 +936,10 @@ fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn database_fixture(dir: &Path) -> Result<Vec<String>, String> {
+    let (manifest, fx) = fivem::load(dir, "fxmanifest.lua")?;
+    assert!(fx.notes.is_empty(), "{:?}", fx.notes);
+    Ok(manifest.server_scripts)
+}

@@ -195,7 +195,11 @@ fn expression(tokens: &[&str], mut upsert: bool) -> ResultOf<String> {
         if at(tokens, position + 1, &["("])
             && (matches!(
                 word.as_str(),
-                "NOW"
+                "CURDATE"
+                    | "CURRENT_DATE"
+                    | "LAST_INSERT_ID"
+                    | "JSON_UNQUOTE"
+                    | "NOW"
                     | "CURRENT_TIMESTAMP"
                     | "UNIX_TIMESTAMP"
                     | "DATE_ADD"
@@ -208,6 +212,22 @@ fn expression(tokens: &[&str], mut upsert: bool) -> ResultOf<String> {
             let end = close(tokens, position + 1)?;
             let body = &tokens[position + 2..end];
             let replacement = match word.as_str() {
+                "LAST_INSERT_ID" => return Err("use MySQL.insert for the inserted id".into()),
+                "CURDATE" | "CURRENT_DATE" if body.is_empty() => "CURRENT_DATE".into(),
+                "JSON_UNQUOTE" => {
+                    if parts(body)?.len() != 1 {
+                        return Err("JSON_UNQUOTE needs one value".into());
+                    }
+                    // json_extract already removes the JSON quotes on a text scalar.
+                    let arg = expression(body, upsert)?;
+                    if at(body, 0, &["JSON_EXTRACT", "("]) && close(body, 1)? + 1 == body.len() {
+                        format!("CAST(({arg}) AS TEXT)")
+                    } else {
+                        format!(
+                            "(SELECT CASE WHEN json_valid(v) THEN CASE WHEN json_type(v)='text' THEN json_extract(v,'$') ELSE CAST(v AS TEXT) END ELSE CAST(v AS TEXT) END FROM (SELECT ({arg}) AS v))"
+                        )
+                    }
+                }
                 "NOW" | "CURRENT_TIMESTAMP" if body.is_empty() => "CURRENT_TIMESTAMP".into(),
                 "UNIX_TIMESTAMP" => format!("unixepoch({})", expression(body, upsert)?),
                 "RAND" if body.is_empty() => {
@@ -262,7 +282,7 @@ fn expression(tokens: &[&str], mut upsert: bool) -> ResultOf<String> {
     Ok(output.join(" "))
 }
 
-fn column(tokens: &[&str]) -> ResultOf<String> {
+fn column(tokens: &[&str], meta: &mut Extras) -> ResultOf<String> {
     let name = tokens[0];
     let kind = tokens
         .get(1)
@@ -278,11 +298,14 @@ fn column(tokens: &[&str]) -> ResultOf<String> {
         &tokens[0..0]
     };
     let mut definition = match kind.as_str() {
+        "TINYINT" if options == ["1"] => "TINYINT(1)".into(),
+        "DATETIME" | "TIMESTAMP" => format!("{kind} TEXT"),
         "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "MEDIUMINT" | "TINYINT" => {
             "INTEGER".to_string()
         }
-        "VARCHAR" | "CHAR" | "TEXT" | "LONGTEXT" | "MEDIUMTEXT" | "TINYTEXT" | "DATETIME"
-        | "TIMESTAMP" | "DATE" | "JSON" => "TEXT COLLATE NOCASE".into(),
+        "VARCHAR" | "CHAR" | "TEXT" | "LONGTEXT" | "MEDIUMTEXT" | "TINYTEXT" | "DATE" | "JSON" => {
+            "TEXT COLLATE NOCASE".into()
+        }
         "ENUM" => {
             if !parts(options)?
                 .iter()
@@ -297,7 +320,7 @@ fn column(tokens: &[&str]) -> ResultOf<String> {
         }
         "DECIMAL" | "NUMERIC" => "NUMERIC".into(),
         "FLOAT" | "DOUBLE" | "REAL" => "REAL".into(),
-        "BOOL" | "BOOLEAN" => "INTEGER".into(),
+        "BOOL" | "BOOLEAN" => "BOOLEAN".into(),
         _ => return Err("use INTEGER, TEXT, REAL or NUMERIC".into()),
     };
     if kind != "ENUM"
@@ -313,7 +336,12 @@ fn column(tokens: &[&str]) -> ResultOf<String> {
     while position < tokens.len() {
         let word = tokens[position].to_ascii_uppercase();
         match word.as_str() {
-            "UNSIGNED" if matches!(definition.as_str(), "INTEGER" | "NUMERIC" | "REAL") => {
+            "UNSIGNED"
+                if matches!(
+                    definition.as_str(),
+                    "INTEGER" | "NUMERIC" | "REAL" | "TINYINT(1)" | "BOOLEAN"
+                ) =>
+            {
                 definition.push_str(&format!(" CHECK ({name} >= 0)"))
             }
             "AUTO_INCREMENT" => automatic = true,
@@ -338,19 +366,30 @@ fn column(tokens: &[&str]) -> ResultOf<String> {
                 let option = tokens
                     .get(position + 1)
                     .ok_or("missing collation")?
+                    .trim_matches(char::from(39))
                     .to_ascii_lowercase();
                 if option == "binary" || option.ends_with("_bin") {
                     definition = definition.replace("COLLATE NOCASE", "COLLATE BINARY");
                 } else if option != "nocase"
                     && !option.ends_with("_ci")
-                    && !matches!(option.as_str(), "utf8" | "utf8mb4")
+                    && !matches!(option.as_str(), "utf8" | "utf8mb4" | "latin1")
                 {
                     return Err("use a supported UTF-8 collation".into());
                 }
                 position += 1;
             }
             "ON" if at(tokens, position, &["ON", "UPDATE"]) => {
-                return Err("set updated time in UPDATE explicitly".into());
+                if !at(tokens, position + 2, &["CURRENT_TIMESTAMP"]) {
+                    return Err("set updated time in UPDATE explicitly".into());
+                }
+                position += 2;
+                if at(tokens, position + 1, &["("]) {
+                    if !at(tokens, position + 1, &["(", ")"]) {
+                        return Err("use CURRENT_TIMESTAMP without precision".into());
+                    }
+                    position += 2;
+                }
+                meta.notice = true;
             }
             "(" => {
                 let end = close(tokens, position)?;
@@ -383,7 +422,7 @@ fn index_name(table: &str, key: &str) -> ResultOf<String> {
     Ok(format!("mysql_{}_{}_{}", table.len(), table, key))
 }
 
-fn create(tokens: &[&str]) -> ResultOf<Vec<String>> {
+fn create(tokens: &[&str], meta: &mut Extras) -> ResultOf<Vec<String>> {
     let conditional = at(tokens, 2, &["IF", "NOT", "EXISTS"]);
     let position = if conditional { 5 } else { 2 };
     let table = *tokens.get(position).ok_or("missing table")?;
@@ -406,6 +445,17 @@ fn create(tokens: &[&str]) -> ResultOf<Vec<String>> {
     let mut remaining = 1usize << 20;
     let mut merged = false;
     for field in fields {
+        if at(field, 0, &["FULLTEXT"]) {
+            return Err("full text index isn't there, leave the line out".into());
+        }
+        let field = if at(field, 0, &["PRIMARY", "KEY"])
+            && field.len() >= 5
+            && at(field, field.len() - 2, &["USING", "BTREE"])
+        {
+            &field[..field.len() - 2]
+        } else {
+            field
+        };
         if at(field, 0, &["PRIMARY", "KEY"]) && !auto.is_empty() {
             if merged
                 || field.len() != 5
@@ -428,15 +478,10 @@ fn create(tokens: &[&str]) -> ResultOf<Vec<String>> {
             {
                 return Err("use a plain index".into());
             }
-            if field[start + 1..last].contains(&"(") {
-                return Err("remove prefix lengths from the index".into());
-            }
+            let columns = indexed(&field[start + 1..last], unique == 1)?;
             let guard = if conditional { "IF NOT EXISTS " } else { "" };
             let modifier = if unique == 1 { "UNIQUE " } else { "" };
-            let generated = format!(
-                "CREATE {modifier}INDEX {guard}{key} ON {table} {}",
-                field[start..=last].join(" ")
-            );
+            let generated = format!("CREATE {modifier}INDEX {guard}{key} ON {table} ({columns})");
             remaining = remaining
                 .checked_sub(generated.len())
                 .ok_or("split indexes into smaller calls")?;
@@ -456,7 +501,7 @@ fn create(tokens: &[&str]) -> ResultOf<Vec<String>> {
                 }
                 body.extend(["PRIMARY", "KEY"]);
             }
-            definitions.push(column(&body)?);
+            definitions.push(column(&body, meta)?);
         }
     }
     let mut cursor = end + 1;
@@ -479,11 +524,32 @@ fn create(tokens: &[&str]) -> ResultOf<Vec<String>> {
             .get(cursor)
             .ok_or("incomplete table option")?
             .to_ascii_lowercase();
+        let value = value
+            .strip_prefix(char::from(39))
+            .and_then(|inner| inner.strip_suffix(char::from(39)))
+            .unwrap_or(&value);
         match option.as_str() {
-            "ENGINE" if matches!(value.as_str(), "innodb" | "myisam") => (),
-            "CHARSET" | "CHARACTER" if matches!(value.as_str(), "utf8" | "utf8mb4") => (),
+            "ROW_FORMAT"
+                if matches!(
+                    value,
+                    "default" | "dynamic" | "compact" | "fixed" | "redundant" | "compressed"
+                ) =>
+            {
+                ()
+            }
+            "AUTO_INCREMENT" => {
+                let n = value
+                    .parse::<i64>()
+                    .map_err(|_| "invalid AUTO_INCREMENT start")?;
+                if n < 1 || auto.is_empty() || meta.seed.is_some() {
+                    return Err("give one positive start for an AUTO_INCREMENT column".into());
+                }
+                meta.seed = Some((identifier(table)?.to_owned(), n));
+            }
+            "ENGINE" if matches!(value, "innodb" | "myisam") => (),
+            "CHARSET" | "CHARACTER" if matches!(value, "utf8" | "utf8mb4" | "latin1") => (),
             "COLLATE" if value.ends_with("_ci") => (),
-            "COMMENT" if value.starts_with('\'') => (),
+            "COMMENT" if tokens[cursor].starts_with('\'') => (),
             _ => return Err("remove unsupported table options".into()),
         }
         cursor += 1;
@@ -504,7 +570,193 @@ pub(super) fn conditional_table(sql: &str) -> ResultOf<Option<&str>> {
     }
     Ok(None)
 }
-pub(super) fn translate(sql: &str) -> ResultOf<Vec<String>> {
+fn indexed(tokens: &[&str], unique: bool) -> ResultOf<String> {
+    let mut result = Vec::new();
+    for item in parts(tokens)? {
+        identifier(item[0])?;
+        let mut offset = 1;
+        if at(item, 1, &["("]) {
+            if unique {
+                return Err("remove prefix lengths from UNIQUE indexes".into());
+            }
+            if !at(item, 3, &[")"]) || item[2].parse::<u32>().unwrap_or(0) == 0 {
+                return Err("use a positive index prefix".into());
+            }
+            offset = 4;
+        }
+        let direction = &item[offset..];
+        if !direction.is_empty()
+            && !(direction.len() == 1
+                && (at(direction, 0, &["ASC"]) || at(direction, 0, &["DESC"])))
+        {
+            return Err("use plain indexed columns".into());
+        }
+        let mut name = item[0].to_string();
+        if let Some(order) = direction.first() {
+            name.push(' ');
+            name.push_str(order);
+        }
+        result.push(name);
+    }
+    Ok(result.join(", "))
+}
+
+fn alter(tokens: &[&str], meta: &mut Extras) -> ResultOf<Vec<String>> {
+    let table = *tokens.get(2).ok_or("missing ALTER table")?;
+    let name = identifier(table)?;
+    let changes = parts(&tokens[3..])?;
+    if changes.len() > 64 || name.len() > 255 {
+        return Err("split ALTER TABLE into smaller calls".into());
+    }
+    let mut output = Vec::new();
+    for change in &changes {
+        let mut guard = None;
+        let body = if at(change, 0, &["ADD"]) {
+            let mut start = 1 + usize::from(at(change, 1, &["COLUMN"]));
+            let conditional = at(change, start, &["IF", "NOT", "EXISTS"]);
+            if conditional {
+                start += 3;
+            }
+            let field = *change.get(start).ok_or("name the added column")?;
+            let field_name = identifier(field)?;
+            if conditional {
+                guard = Some((name.into(), field_name.into()));
+            }
+            format!("ADD COLUMN {}", column(&change[start..], meta)?)
+        } else if at(change, 0, &["DROP", "COLUMN"])
+            || at(change, 0, &["RENAME", "COLUMN"])
+            || (changes.len() == 1 && at(change, 0, &["RENAME", "TO"]))
+        {
+            change.join(" ")
+        } else if at(change, 0, &["DROP"]) && change.len() == 2 {
+            identifier(change[1])?;
+            format!("DROP COLUMN {}", change[1])
+        } else {
+            return Err("use ADD, DROP or RENAME COLUMN; rebuild for MODIFY or CHANGE".into());
+        };
+        meta.add.push(guard);
+        output.push(format!("ALTER TABLE {table} {body}"));
+    }
+    Ok(output)
+}
+
+// Find only top-level keywords; nested SELECTs may have their own clauses.
+fn find(tokens: &[&str], words: &[&str]) -> ResultOf<Option<usize>> {
+    let mut i = 0;
+    while i < tokens.len() {
+        if at(tokens, i, words) {
+            return Ok(Some(i));
+        }
+        if tokens[i] == "(" {
+            i = close(tokens, i)?;
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn insert_set(tokens: &[&str], table: usize) -> ResultOf<Vec<String>> {
+    identifier(tokens[table])?;
+    let end = find(tokens, &["ON", "DUPLICATE", "KEY", "UPDATE"])?.unwrap_or(tokens.len());
+    if end <= table + 2 {
+        return Err("use INSERT SET column=value".into());
+    }
+    let mut fields = Vec::new();
+    let mut values = Vec::new();
+    for pair in parts(&tokens[table + 2..end])? {
+        if pair.len() < 3 || pair[1] != "=" {
+            return Err("use INSERT SET column=value".into());
+        }
+        identifier(pair[0])?;
+        fields.push(pair[0]);
+        values.push(expression(&pair[2..], false)?);
+    }
+    Ok(vec![format!(
+        "{} ({}) VALUES ({}) {}",
+        expression(&tokens[..=table], false)?,
+        fields.join(", "),
+        values.join(", "),
+        expression(&tokens[end..], false)?
+    )])
+}
+
+fn limited(tokens: &[&str], meta: &mut Extras) -> ResultOf<Vec<String>> {
+    let Some(limit) = find(tokens, &["LIMIT"])? else {
+        return Ok(vec![expression(tokens, false)?]);
+    };
+    let update = at(tokens, 0, &["UPDATE"]);
+    let target = if update { 1 } else { 2 };
+    let start = target + 1;
+    if limit < start
+        || (update && !at(tokens, start, &["SET"]))
+        || (!update && !at(tokens, 1, &["FROM"]))
+    {
+        return Err("LIMIT needs one table without aliases or joins".into());
+    }
+    let table = tokens[target];
+    meta.rowid = Some(identifier(table)?.to_owned());
+    let body = &tokens[start..limit];
+    for keyword in [
+        "FROM",
+        "JOIN",
+        "RETURNING",
+        "UNION",
+        "INTERSECT",
+        "EXCEPT",
+        "LIMIT",
+    ] {
+        if find(body, &[keyword])?.is_some() {
+            return Err("LIMIT needs a single-table change".into());
+        }
+    }
+    let order = find(body, &["ORDER", "BY"])?.unwrap_or(body.len());
+    let split = find(body, &["WHERE"])?.unwrap_or(order);
+    if split > order || (!update && split != 0) || (update && split < 4) {
+        return Err("use a simple WHERE and ORDER BY before LIMIT".into());
+    }
+    // Preserve bind order: SET, WHERE, ORDER BY, LIMIT. A negative SQLite
+    // limit means all rows, so invalid bound values must raise an error.
+    let count = match &tokens[limit + 1..] {
+        [arg] if arg.parse::<i64>().is_ok() => arg.to_string(),
+        [arg] if *arg == "?" || arg.starts_with(['@', ':', '$']) => {
+            format!(
+                "(SELECT CASE WHEN typeof(n) IN ('integer','real') AND n>=0 AND n=CAST(n AS INTEGER) THEN CAST(n AS INTEGER) ELSE 'invalid limit' END FROM (SELECT {arg} AS n))"
+            )
+        }
+        _ => return Err("use LIMIT with one nonnegative integer".into()),
+    };
+    Ok(vec![format!(
+        "{} WHERE rowid IN (SELECT rowid FROM {table} {} LIMIT {count})",
+        expression(&tokens[..start + split], false)?,
+        expression(&body[split..], false)?
+    )])
+}
+
+#[derive(Default)]
+pub(super) struct Extras {
+    pub(super) add: Vec<Option<(String, String)>>,
+    pub(super) truncate: Option<String>,
+    pub(super) seed: Option<(String, i64)>,
+    pub(super) notice: bool,
+    pub(super) rowid: Option<String>,
+}
+
+pub(super) fn plan(sql: &str) -> ResultOf<(Vec<String>, Extras)> {
+    let mut result = Extras::default();
+    let statements = lower(sql, &mut result)?;
+    result.add.resize(statements.len(), None);
+    Ok((statements, result))
+}
+#[cfg(test)]
+fn translate(sql: &str) -> ResultOf<Vec<String>> {
+    plan(sql).map(|(sql, _)| sql)
+}
+#[cfg(test)]
+fn extras(sql: &str) -> ResultOf<Extras> {
+    plan(sql).map(|(_, extras)| extras)
+}
+
+fn lower(sql: &str, meta: &mut Extras) -> ResultOf<Vec<String>> {
     if sql.len() > 65536 || sql.contains('\0') {
         return Err("invalid or oversized SQL".into());
     }
@@ -533,23 +785,34 @@ pub(super) fn translate(sql: &str) -> ResultOf<Vec<String>> {
         .join(" ");
     let translated = (|| -> ResultOf<Vec<String>> {
         if at(&tokens, 0, &["CREATE", "TABLE"]) {
-            return create(&tokens);
+            return create(&tokens, meta);
         }
         if at(&tokens, 0, &["ALTER", "TABLE"]) {
-            if at(&tokens, 3, &["MODIFY"]) || at(&tokens, 3, &["CHANGE"]) {
-                return Err("rebuild the table explicitly".into());
+            return alter(&tokens, meta);
+        }
+        if at(&tokens, 0, &["TRUNCATE"]) {
+            let i = if at(&tokens, 1, &["TABLE"]) { 2 } else { 1 };
+            if tokens.len() != i + 1 {
+                return Err("use TRUNCATE TABLE name".into());
             }
-            if at(&tokens, 3, &["ADD"]) {
-                let start = 4 + usize::from(at(&tokens, 4, &["COLUMN"]));
-                if start >= tokens.len() {
-                    return Err("name the added column".into());
-                }
-                return Ok(vec![format!(
-                    "{} {}",
-                    tokens[..start].join(" "),
-                    column(&tokens[start..])?
-                )]);
+            meta.truncate = Some(identifier(tokens[i])?.to_owned());
+            return Ok(vec![format!("DELETE FROM {}", tokens[i])]);
+        }
+        if at(&tokens, 0, &["UPDATE"]) || at(&tokens, 0, &["DELETE"]) {
+            return limited(&tokens, meta);
+        }
+        if at(&tokens, 0, &["INSERT"]) {
+            let table = if at(&tokens, 1, &["IGNORE", "INTO"]) {
+                3
+            } else {
+                2
+            };
+            if at(&tokens, table - 1, &["INTO"]) && at(&tokens, table + 1, &["SET"]) {
+                return insert_set(&tokens, table);
             }
+        }
+        if at(&tokens, 0, &["CREATE", "FULLTEXT"]) {
+            return Err("full text index isn't there, leave the line out".into());
         }
         if at(&tokens, 0, &["CREATE", "INDEX"]) || at(&tokens, 0, &["CREATE", "UNIQUE", "INDEX"]) {
             if let Some(i) = tokens
@@ -568,11 +831,16 @@ pub(super) fn translate(sql: &str) -> ResultOf<Vec<String>> {
             if !at(&tokens, key + 1, &["ON"]) || tokens.len() <= key + 2 {
                 return Err("use CREATE INDEX name ON table (...)".into());
             }
+            let end = close(&tokens, key + 3)?;
+            if end + 1 != tokens.len() {
+                return Err("use a plain index".into());
+            }
+            let columns = indexed(&tokens[key + 4..end], at(&tokens, 1, &["UNIQUE"]))?;
             return Ok(vec![format!(
-                "{} {} {}",
+                "{} {} ON {} ({columns})",
                 tokens[..key].join(" "),
                 index_name(tokens[key + 2], tokens[key])?,
-                tokens[key + 1..].join(" ")
+                tokens[key + 2]
             )]);
         }
         if at(&tokens, 0, &["DROP", "INDEX"]) && tokens.len() == 5 && at(&tokens, 3, &["ON"]) {
@@ -634,7 +902,9 @@ mod tests {
     #[test]
     fn no_silent_rebuild() {
         assert!(translate("ALTER TABLE notes CHANGE x y INT").is_err());
-        assert!(translate("CREATE TABLE notes (label TEXT, KEY by_label (label(8)))").is_err());
+        assert!(
+            translate("CREATE TABLE notes (label TEXT, UNIQUE KEY by_label (label(8)))").is_err()
+        );
     }
 
     #[test]
@@ -679,6 +949,120 @@ mod tests {
                 .query_row(&statement[0], [], |row| row.get::<_, String>(0))
                 .unwrap();
             assert_eq!(result, wanted);
+        }
+    }
+
+    #[test]
+    fn exported_tables_and_mutations() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let users = r#"CREATE TABLE IF NOT EXISTS `users` (
+            `id` INT(11) UNSIGNED NOT NULL AUTO_INCREMENT,
+            `name` VARCHAR(255) NOT NULL,
+            `stored` TINYINT(1) UNSIGNED NOT NULL DEFAULT 0,
+            `active` BOOLEAN DEFAULT TRUE,
+            `prefs` LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT '{}' CHECK (json_valid(`prefs`)),
+            `stamp` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP(),
+            PRIMARY KEY (`id`) USING BTREE,
+            UNIQUE KEY `by_name` (`name`) USING BTREE,
+            KEY `by_prefix` (`name`(191), `active` DESC)
+        ) ENGINE=InnoDB DEFAULT CHARSET='utf8mb4' COLLATE='utf8mb4_general_ci' AUTO_INCREMENT=15 ROW_FORMAT=DYNAMIC"#;
+        let vehicles = r#"CREATE TABLE `vehicles` (
+            `plate` VARCHAR(24) CHARACTER SET latin1 NOT NULL,
+            `owner` VARCHAR(255) DEFAULT 'unknown',
+            `paint` JSON DEFAULT '{}' CHECK (JSON_VALID(`paint`)),
+            `stamp` DATETIME DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (`plate`) USING BTREE,
+            KEY `by_owner` (`owner`(191)) USING BTREE
+        ) ENGINE=InnoDB CHARSET='latin1' COLLATE='latin1_general_ci' ROW_FORMAT=COMPACT"#;
+        let info = extras(users).unwrap();
+        assert!(info.notice);
+        assert_eq!(info.seed, Some(("users".to_owned(), 15)));
+        for ddl in [users, vehicles] {
+            for sql in translate(ddl).unwrap() {
+                db.execute(&sql, [])
+                    .unwrap_or_else(|e| panic!("{sql}: {e}"));
+            }
+        }
+        for (table, field) in [("users", "name"), ("vehicles", "plate")] {
+            let insert =
+                translate(&format!("INSERT INTO {table} SET {field}=?, stamp=NOW()")).unwrap();
+            for key in ["a", "b"] {
+                db.execute(&insert[0], [key]).unwrap();
+            }
+            let update = translate(&format!(
+                "UPDATE {table} SET {field}=? WHERE {field}<>? ORDER BY {field} DESC LIMIT 1"
+            ))
+            .unwrap();
+            assert_eq!(db.execute(&update[0], ["c", "d"]).unwrap(), 1);
+            let upsert = translate(&format!(
+                "INSERT INTO {table} SET {field}=? ON DUPLICATE KEY UPDATE {field}=VALUES({field})"
+            ))
+            .unwrap();
+            db.execute(&upsert[0], ["C"]).unwrap();
+            let select = translate(&format!(
+                "SELECT {field} FROM {table} ORDER BY {field} DESC"
+            ))
+            .unwrap();
+            assert_eq!(
+                db.query_row(&select[0], [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "C"
+            );
+            let delete =
+                translate(&format!("DELETE FROM {table} WHERE {field}=? LIMIT ?")).unwrap();
+            assert!(db.execute(&delete[0], rusqlite::params!["a", -1]).is_err());
+            assert_eq!(
+                db.execute(&delete[0], rusqlite::params!["a", 1.0]).unwrap(),
+                1
+            );
+        }
+        let alter = "ALTER TABLE users ADD COLUMN IF NOT EXISTS `city` VARCHAR(32), ADD score INT";
+        assert_eq!(
+            extras(alter).unwrap().add,
+            vec![Some(("users".into(), "city".into())), None]
+        );
+        for sql in translate(alter).unwrap() {
+            db.execute(&sql, []).unwrap();
+        }
+        let clear = "TRUNCATE TABLE `users`";
+        assert_eq!(extras(clear).unwrap().truncate.as_deref(), Some("users"));
+        assert_eq!(db.execute(&translate(clear).unwrap()[0], []).unwrap(), 1);
+    }
+
+    #[test]
+    fn expression_and_limit_guards() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let sql=translate(r#"SELECT JSON_UNQUOTE(?), JSON_UNQUOTE(json_extract('{"x":"ok"}','$.x')), CURDATE()=CURRENT_DATE()"#).unwrap();
+        let row: (String, String, bool) = db
+            .query_row(&sql[0], ["\"hello\""], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(row, ("hello".into(), "ok".into(), true));
+        assert_eq!(
+            extras("DELETE FROM `t` LIMIT 1").unwrap().rowid.as_deref(),
+            Some("t")
+        );
+        assert!(
+            translate("SELECT LAST_INSERT_ID()")
+                .unwrap_err()
+                .contains("MySQL.insert")
+        );
+        assert!(
+            translate("CREATE TABLE t(x TEXT,FULLTEXT KEY xname (x))")
+                .unwrap_err()
+                .contains("full text index")
+        );
+        for sql in [
+            "UPDATE a JOIN b ON a.id=b.id SET a.x=3 LIMIT 1",
+            "UPDATE a SET x=3 FROM b LIMIT 1",
+            "DELETE FROM a JOIN b ON a.id=b.id LIMIT 1",
+            "DELETE FROM a AS b LIMIT 1",
+            "DELETE FROM a LIMIT -1",
+            "UPDATE a SET x=3 LIMIT 1 OFFSET 2",
+            "CREATE UNIQUE INDEX idx ON a(label(191))",
+        ] {
+            assert!(translate(sql).is_err(), "{sql}");
         }
     }
 }

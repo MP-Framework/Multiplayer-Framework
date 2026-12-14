@@ -49,9 +49,9 @@ struct Query {
 enum Answer {
     Committed,
     Count(i64),
-    Rows(Vec<Vec<(String, SqlValue)>>),
-    One(Option<Vec<(String, SqlValue)>>),
-    Scalar(SqlValue),
+    Rows(Vec<Vec<(String, Cell)>>),
+    One(Option<Vec<(String, Cell)>>),
+    Scalar(Cell),
 }
 struct Ticket {
     _admission: Option<Arc<Admission>>,
@@ -144,14 +144,15 @@ fn open(root: &Path, settings: &Settings, ticket: &Ticket) -> DatabaseResult<Con
     if !mode.eq_ignore_ascii_case("wal") {
         return Err("database WAL unavailable".into());
     }
-    let page: u64 = db
+    let page: i64 = db
         .query_row("PRAGMA page_size", [], |r| r.get(0))
         .map_err(err)?;
-    let max = settings.file_bytes / page;
-    let actual: u64 = db
+    // SQLite counts in signed numbers, and a page is never smaller than 512 bytes.
+    let max = (settings.file_bytes / page.max(512) as u64) as i64;
+    let actual: i64 = db
         .query_row(&format!("PRAGMA max_page_count={max}"), [], |r| r.get(0))
         .map_err(err)?;
-    if actual > max || actual == 0 {
+    if actual > max || actual <= 0 {
         return Err("database file limit".into());
     }
     use rusqlite::limits::Limit::*;
@@ -246,6 +247,73 @@ impl Expansion {
         Ok(())
     }
 }
+// SQLite does not allow binding an identifier. Use only names the translator
+// already recognized as plain identifiers, then quote again on this boundary.
+fn table_sql(name: &str) -> DatabaseResult<String> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return Err("use a simple table name".into());
+    }
+    Ok(format!("main.\"{name}\""))
+}
+fn has_column(db: &Connection, table: &str, field: &str) -> DatabaseResult<bool> {
+    let table = table_sql(table)?;
+    let statement = db
+        .prepare_with_flags(
+            &format!("SELECT * FROM {table} LIMIT 0"),
+            rusqlite::PrepFlags::SQLITE_PREPARE_NO_VTAB,
+        )
+        .map_err(err)?;
+    Ok(statement
+        .column_names()
+        .any(|column| column.eq_ignore_ascii_case(field)))
+}
+fn check_rowid(db: &Connection, name: &str) -> DatabaseResult<()> {
+    let real:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE)",[name],|r|r.get(0)).map_err(err)?;
+    if !real || has_column(db, name, "rowid")? {
+        return Err("LIMIT requires a table with an unshadowed rowid".into());
+    }
+    let table = table_sql(name)?;
+    // WITHOUT ROWID tables cannot prepare this projection.
+    let _projection = db
+        .prepare_with_flags(
+            &format!("SELECT rowid FROM {table} LIMIT 0"),
+            rusqlite::PrepFlags::SQLITE_PREPARE_NO_VTAB,
+        )
+        .map_err(|_| "LIMIT requires a rowid table")?;
+    Ok(())
+}
+fn set_sequence(db: &Connection, table: &str, next: Option<i64>) -> DatabaseResult<()> {
+    // SQLite stores exact table spelling in sqlite_sequence. The main table
+    // may be addressed with a different case in the TRUNCATE statement.
+    let present:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='sqlite_sequence')",[],|r|r.get(0)).map_err(err)?;
+    if !present {
+        return if next.is_none() {
+            Ok(())
+        } else {
+            Err("AUTO_INCREMENT needs an automatic primary key".into())
+        };
+    }
+    db.execute(
+        "DELETE FROM main.sqlite_sequence WHERE name=? COLLATE NOCASE",
+        [table],
+    )
+    .map_err(err)?;
+    if let Some(next) = next {
+        if next < 1 {
+            return Err("AUTO_INCREMENT must be positive".into());
+        }
+        let written=db.execute("INSERT INTO main.sqlite_sequence(name,seq) SELECT name,? FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE",rusqlite::params![next-1,table]).map_err(err)?;
+        if written != 1 {
+            return Err("missing automatic table".into());
+        }
+    }
+    Ok(())
+}
+
 fn run_query(
     db: &Connection,
     settings: &Settings,
@@ -259,40 +327,66 @@ fn run_query(
     }
     // Every generated index is part of the same worker transaction as its table.
     // Never pass a translated string to execute_batch or reuse the original binds on indexes.
-    let generated = translate::translate(&query.sql)?;
+    let (generated, extras) = translate::plan(&query.sql)?;
     for sql in &generated {
         budget.charge(sql)?;
     }
-    // IF NOT EXISTS must not retrofit indexes on a pre-existing table.
-    let existing = if generated.len() > 1
-        && let Some(name) = translate::conditional_table(&query.sql)?
-    {
+    if let Some(name) = &extras.rowid {
+        check_rowid(db, name)?;
+    }
+    // Keep indexes and the requested initial counter out of existing tables.
+    let existing = if let Some(name) = translate::conditional_table(&query.sql)? {
         db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table','view') AND name=? COLLATE NOCASE)",[name],|row|row.get::<_,bool>(0)).map_err(err)?
     } else {
         false
     };
-    let mut statements = generated.into_iter();
-    let sql = statements.next().ok_or("empty translation")?;
-    let first = Query {
-        sql,
-        params: query.params.clone(),
-        mysql: true,
-        kind: query.kind.clone(),
-    };
-    let answer = execute(db, settings, &first, expired)?;
-    if existing {
-        return Ok(answer);
+    if generated.is_empty() || (!extras.add.is_empty() && extras.add.len() != generated.len()) {
+        return Err("unexpected translated statements".into());
     }
-    for sql in statements {
-        let index = Query {
+    let mut result = None;
+    for (position, sql) in generated.into_iter().enumerate() {
+        if position != 0 && existing {
+            break;
+        }
+        if let Some(Some((table, column))) = extras.add.get(position)
+            && has_column(db, table, column)?
+        {
+            continue;
+        }
+        let first = position == 0;
+        let statement = Query {
             sql,
-            params: Default::default(),
-            mysql: false,
-            kind: "run".into(),
+            params: if first {
+                query.params.clone()
+            } else {
+                Default::default()
+            },
+            mysql: first,
+            kind: if first {
+                query.kind.clone()
+            } else {
+                "run".into()
+            },
         };
-        execute(db, settings, &index, false)?;
+        let answer = execute(db, settings, &statement, expired)?;
+        if result.is_none() {
+            result = Some(answer)
+        }
     }
-    Ok(answer)
+    if !existing {
+        if let Some((table, next)) = &extras.seed {
+            set_sequence(db, table, Some(*next))?;
+        }
+        if let Some(table) = &extras.truncate {
+            set_sequence(db, table, None)?;
+        }
+        if extras.notice && result.is_some() {
+            eprintln!(
+                "database: ON UPDATE CURRENT_TIMESTAMP does not update automatically; set the time in UPDATE explicitly"
+            );
+        }
+    }
+    Ok(result.unwrap_or(Answer::Count(0)))
 }
 fn execute(
     db: &Connection,
@@ -301,10 +395,27 @@ fn execute(
     expired: bool,
 ) -> DatabaseResult<Answer> {
     // 0.43 prepare_with_flags itself rejects nonempty statement tails.
-    drop(
-        db.prepare_with_flags(&query.sql, rusqlite::PrepFlags::SQLITE_PREPARE_NO_VTAB)
-            .map_err(err)?,
-    );
+    {
+        let validated = db
+            .prepare_with_flags(&query.sql, rusqlite::PrepFlags::SQLITE_PREPARE_NO_VTAB)
+            .map_err(err)?;
+        // Check even when the query returns no rows. Use the freshly prepared
+        // schema, not the metadata of an older cached SELECT.
+        if validated.readonly() && validated.column_count() > 0 {
+            if !(query.mysql && query.kind == "scalar")
+                && validated
+                    .column_names()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != validated.column_count()
+            {
+                return Err("use distinct column aliases".into());
+            }
+            if !query.mysql && query.kind == "scalar" && validated.column_count() != 1 {
+                return Err("scalar expects one column".into());
+            }
+        }
+    }
     // Validate before cache lookup: an earlier schema is not authority.
     let mut stmt = db.prepare_cached(&query.sql).map_err(err)?;
     // MySQL query, prepare and rawExecute can be either reads or writes.
@@ -337,8 +448,14 @@ fn execute(
         let changed = stmt.raw_execute().map_err(err)?;
         if flexible {
             return Ok(Answer::One(Some(vec![
-                ("affectedRows".into(), SqlValue::Integer(changed as i64)),
-                ("insertId".into(), SqlValue::Integer(db.last_insert_rowid())),
+                (
+                    "affectedRows".into(),
+                    Cell::Plain(SqlValue::Integer(changed as i64)),
+                ),
+                (
+                    "insertId".into(),
+                    Cell::Plain(SqlValue::Integer(db.last_insert_rowid())),
+                ),
             ])));
         }
         return Ok(Answer::Count(if query.kind == "insert" && changed == 1 {
@@ -350,25 +467,38 @@ fn execute(
     if !stmt.readonly() || stmt.column_count() == 0 {
         return Err("use db.run for writes".into());
     }
-    let names: Vec<_> = stmt.column_names().into_iter().map(String::from).collect();
-    if !(query.mysql && query.kind == "scalar")
-        && names
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != names.len()
-    {
-        return Err("use distinct column aliases".into());
-    }
-    if !query.mysql && query.kind == "scalar" && names.len() != 1 {
-        return Err("scalar expects one column".into());
-    }
+    let mut names = Vec::new();
+    let mut declared = Vec::new();
     let mut rows = stmt.raw_query();
     let mut out = vec![];
     let mut left = settings.bytes;
     while let Some(row) = rows.next().map_err(err)? {
         if out.len() >= settings.rows || (!out.is_empty() && query.kind != "all" && !flexible) {
             return Err("too many rows".into());
+        }
+        if names.is_empty() {
+            // The first step may have transparently re-prepared a cached query
+            // after a migration. Capture both names and types after that step.
+            for column in row.as_ref().columns() {
+                names.push(column.name().to_owned());
+                declared.push(if query.mysql {
+                    Declared::from_type(column.decl_type())
+                } else {
+                    Declared::Plain
+                });
+            }
+            if !(query.mysql && query.kind == "scalar")
+                && names
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != names.len()
+            {
+                return Err("use distinct column aliases".into());
+            }
+            if !query.mysql && query.kind == "scalar" && names.len() != 1 {
+                return Err("scalar expects one column".into());
+            }
         }
         let mut line = vec![];
         for (i, name) in names.iter().enumerate() {
@@ -381,7 +511,7 @@ fn execute(
             left = left
                 .checked_sub(len + name.len() + 8)
                 .ok_or("answer too large")?;
-            line.push((name.clone(), v));
+            line.push((name.clone(), declared[i].read(v)?));
             if query.mysql && query.kind == "scalar" {
                 break;
             }
@@ -395,7 +525,7 @@ fn execute(
         "scalar" => Answer::Scalar(
             out.pop()
                 .and_then(|mut r| r.pop())
-                .map_or(SqlValue::Null, |(_, v)| v),
+                .map_or(Cell::Plain(SqlValue::Null), |(_, v)| v),
         ),
         "prepare" if out.len() == 1 && names.len() == 1 => {
             Answer::Scalar(out.pop().unwrap().pop().unwrap().1)

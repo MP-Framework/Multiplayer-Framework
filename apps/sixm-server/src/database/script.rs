@@ -69,11 +69,17 @@ fn value(lua: &mlua::Lua, v: SqlValue) -> mlua::Result<Value> {
     })
 }
 fn render(lua: &mlua::Lua, a: Answer, mysql: bool) -> mlua::Result<Value> {
-    let row = |r: Vec<(String, SqlValue)>| -> mlua::Result<Value> {
+    let cell = |entry: Cell| match entry {
+        Cell::Flag(flag) => Ok(Value::Boolean(flag)),
+        Cell::Plain(SqlValue::Null) if mysql => Ok(Value::Nil),
+        Cell::Plain(raw) => value(lua, raw),
+    };
+    let row = |r: Vec<(String, Cell)>| -> mlua::Result<Value> {
         let table = lua.create_table()?;
         for (k, v) in r {
-            if !mysql || v != SqlValue::Null {
-                table.raw_set(k, value(lua, v)?)?
+            let field = cell(v)?;
+            if !matches!(field, Value::Nil) {
+                table.raw_set(k, field)?;
             }
         }
         Ok(Value::Table(table))
@@ -90,8 +96,7 @@ fn render(lua: &mlua::Lua, a: Answer, mysql: bool) -> mlua::Result<Value> {
         Answer::One(Some(r)) => row(r),
         Answer::One(None) => Ok(Value::Nil),
         Answer::Count(i) => value(lua, SqlValue::Integer(i)),
-        Answer::Scalar(SqlValue::Null) if mysql => Ok(Value::Nil),
-        Answer::Scalar(v) => value(lua, v),
+        Answer::Scalar(v) => cell(v),
     }
 }
 fn transaction(input: Value, settings: &Settings) -> DatabaseResult<Vec<Query>> {

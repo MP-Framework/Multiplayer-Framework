@@ -40,4 +40,19 @@ Only MySQL names translate SQL. Native db calls keep SQLite syntax. The translat
 
 Supported forms include integer widths, single-column AUTO_INCREMENT primary keys, text types, ENUM checks, DECIMAL, common UTF-8 table options, named KEY and UNIQUE KEY, INSERT IGNORE, REPLACE INTO, ON DUPLICATE KEY UPDATE with VALUES(column), common date functions, CONCAT, IF, IFNULL, RAND and LIMIT offset,count. Index names are scoped by table for MySQL calls. Drop them with DROP INDEX name ON table. Text defaults to ASCII NOCASE, not full Unicode folding. DECIMAL uses SQLite numeric affinity, not fixed-point arithmetic. Store money as integer minor units. Timestamps use UTC. Multi-unique upserts and INSERT IGNORE follow SQLite conflict rules, not all MySQL warnings or affected-row conventions.
 
-Remove prefix lengths from indexes. Set automatic update times explicitly. ALTER TABLE MODIFY and CHANGE require a deliberate rebuild and are not supported yet. ESX and QBCore still require non-database APIs.
+Ordinary index prefixes are widened to full-column indexes. Set automatic update times explicitly. ALTER TABLE MODIFY and CHANGE require a deliberate rebuild and are not supported yet. ESX and QBCore still require non-database APIs.
+
+### What MySQL has and SixM does not
+
+| MySQL feature | SixM behaviour |
+| --- | --- |
+| Native temporal values | DATETIME and TIMESTAMP use UTC text on disk. Direct columns through MySQL names give milliseconds since 1970, with fractional precision truncated to milliseconds. Invalid timestamps are errors. No timezone database. |
+| Automatic timestamp updates | ON UPDATE CURRENT_TIMESTAMP is accepted with a warning, not applied. Write SET changed = NOW() yourself. |
+| Native boolean results | Direct BOOLEAN and TINYINT(1) columns through MySQL names give false for integer zero and true for nonzero integers. Other types and computed expressions are not guessed. Older tables declared INTEGER need an explicit migration. Native db calls still read numbers and text. |
+| Character sets and storage engines | Quoted UTF-8 and latin1 options and common ROW_FORMAT settings are accepted as metadata only. Input must be UTF-8. NOCASE only folds ASCII. |
+| Prefix and full-text indexes | Ordinary prefixes use whole columns. Unique prefixes and FULLTEXT are refused. |
+| Multi-table or offset-limited changes | LIMIT on UPDATE or DELETE needs a single unaliased table with an unshadowed rowid. Use nonnegative integer limits and ORDER BY to choose rows. |
+| Session insert identity | Use MySQL.insert, not LAST_INSERT_ID(). TRUNCATE deletes rows and resets the automatic counter within the transaction. |
+| MySQL JSON types | JSON_UNQUOTE uses SQLite scalar semantics: JSON booleans and null extracted by SQLite are not MySQL JSON objects. |
+
+ADD COLUMN IF NOT EXISTS checks the current table inside the same transaction. Multiple ADD clauses succeed together or roll back. SQLite restrictions on adding columns, constraints and defaults still apply.

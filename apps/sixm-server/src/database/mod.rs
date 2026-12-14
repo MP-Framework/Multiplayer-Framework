@@ -21,6 +21,9 @@ use std::time::Duration;
 use std::time::Instant;
 type DatabaseResult<T> = Result<T, String>;
 mod translate;
+mod typed;
+use typed::Cell;
+use typed::Declared;
 include!("settings.rs");
 include!("sql.rs");
 include!("worker.rs");
@@ -70,12 +73,14 @@ mod tests {
         assert!(q("insert into notes values(1,'x'); delete from notes", "run").is_err());
         q("insert into notes values(1,'x')", "insert").unwrap();
         assert!(q("select * from notes union all select * from notes", "all").is_err());
+        assert!(q("SELECT 1,2 WHERE 0", "scalar").is_err());
+        assert!(q("SELECT 1 AS x,2 AS x WHERE 0", "all").is_err());
         assert!(q("pragma writable_schema=on", "run").is_err());
         assert!(q("select load_extension(NULL)", "scalar").is_err());
         assert!(q("begin", "run").is_err());
         assert!(matches!(
             q("select sum(id) from notes", "scalar"),
-            Ok(Answer::Scalar(SqlValue::Integer(1)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(1))))
         ));
     }
 }
@@ -212,7 +217,7 @@ mod regression {
         );
         for (owner, n) in [("a", 7), ("b", 7), ("c", 9)] {
             assert!(
-                matches!(read(&engine,owner,"SELECT sum(n) FROM t"),Ok(Answer::Scalar(SqlValue::Integer(i))) if i==n)
+                matches!(read(&engine,owner,"SELECT sum(n) FROM t"),Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(i)))) if i==n)
             );
         }
         flush(&engine);
@@ -337,7 +342,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
         let engine = Engine::new(tmp.0.clone(), Settings::default());
         assert!(matches!(
             read(&engine, "a", "SELECT n FROM t"),
-            Ok(Answer::Scalar(SqlValue::Integer(42)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(42))))
         ));
         flush(&engine);
     }
@@ -361,7 +366,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
         assert!(reason.contains("FOREIGN KEY constraint failed"), "{reason}");
         assert!(matches!(
             read(&engine, "child", "SELECT count(*) FROM children"),
-            Ok(Answer::Scalar(SqlValue::Integer(0)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(0))))
         ));
         submit(
             &engine,
@@ -450,7 +455,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
                 "schema",
                 "SELECT count(*) FROM sqlite_master WHERE name='broken'"
             ),
-            Ok(Answer::Scalar(SqlValue::Integer(0)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(0))))
         ));
         script
             .load(
@@ -464,7 +469,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
                 "schema",
                 "SELECT count(*) FROM sqlite_master WHERE tbl_name='fixed'"
             ),
-            Ok(Answer::Scalar(SqlValue::Integer(2)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(2))))
         ));
         flush(&engine);
     }
@@ -481,7 +486,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
         let other = submit(&engine, "b", &[("scalar", "SELECT 2")]);
         assert!(matches!(
             other.recv_timeout(Duration::from_secs(2)),
-            Ok(Ok(Answer::Scalar(SqlValue::Integer(2))))
+            Ok(Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(2)))))
         ));
         assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Empty)));
         release.send(()).unwrap();
@@ -534,6 +539,7 @@ on("resource_stopping",function() db.run("INSERT INTO saves VALUES(8)") end)"#,
             assert_eq!(total, 8);
         }
     }
+    include!("exports_test.rs");
     #[test]
     fn ported_resource() {
         let tmp = Scratch::new();
@@ -588,7 +594,7 @@ server_script "server.lua""#,
             if session.queue.borrow().is_empty()
                 && matches!(
                     read(&engine, "wallet", "SELECT cash FROM money"),
-                    Ok(Answer::Scalar(SqlValue::Integer(8)))
+                    Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(8))))
                 )
             {
                 break;
@@ -597,7 +603,7 @@ server_script "server.lua""#,
         }
         assert!(matches!(
             read(&engine, "wallet", "SELECT cash FROM money"),
-            Ok(Answer::Scalar(SqlValue::Integer(8)))
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(8))))
         ));
         flush(&engine);
     }
