@@ -297,15 +297,22 @@ fn v3(p: [f32; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
 }
 
+/// Why the player's own `/tp` to somebody is refused while a race holds this
+/// game's world. The race's moves (to the grid) don't come this way.
+fn refused(race: Option<crate::race::Lock>) -> Option<&'static str> {
+    race.map(|_| "You can't teleport during a race.")
+}
+
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
+    if let Some(why) = refused(crate::race::current_lock()) { return Err(why.into()); }
     let v = net::view().ok_or("not connected")?;
     let (id, notice) = target::resolve(who, &v)?;
     visit(m, &v, id, notice, false, None)
 }
 
 // Resource calls already hold NET. Only use their snapshot, not a name lookup.
-pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, group: Option<(u8, target::Anchors)>) -> Result<String, String> {
+pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, group: Option<(u8, [f32; 3])>) -> Result<String, String> {
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
@@ -320,14 +327,8 @@ pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, gro
     } else {
         target::BY_CAR
     };
-    let [x,y,z] = if let Some((slot, anchors)) = group {
-        let history = v.history.get(&id).ok_or("Group destination sample unavailable.")?;
-        let (at, seen) = target::known_anchor(anchors, |a| history.iter().find(|(p, _)| (p.time, p.seq) == a))
-            .ok_or("Group destination sample unavailable.")?;
-        if at.flags & (flags::DEAD | flags::IN_AIR | flags::JUMPING | flags::RAGDOLL) != 0 {
-            return Err("wait until they are on the ground".into());
-        }
-        target::anchored_slot(at.pos, seen.elapsed(), s.pos, received.elapsed(), slot)?
+    let [x,y,z] = if let Some((slot, centre)) = group {
+        target::group_slot(centre, s.pos, received.elapsed(), slot)?
     } else {
         target::destination(s.pos,received.elapsed(),clearance)?
     };
@@ -1080,5 +1081,12 @@ mod tests {
         assert!(!can_release(true, Some(4.)));
         assert!(!can_release(true, Some(f32::NAN)));
         assert!(can_release(close(Some(target), target), Some(1.)));
+    }
+
+    #[test]
+    fn a_racer_cannot_tp_to_somebody() {
+        assert_eq!(refused(None), None);
+        let race = crate::race::lock(12, 0, None, true).unwrap();
+        assert_eq!(refused(Some(race)), Some("You can't teleport during a race."));
     }
 }
