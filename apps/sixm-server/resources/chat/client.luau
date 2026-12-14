@@ -307,6 +307,7 @@ local function open_box(with: string, force_native: boolean?)
         force_native = true
     end
 	open = true
+	tab_base, tab_step = nil, 0
 	typing = with
 	recall = nil
 	scroll = 0
@@ -333,6 +334,7 @@ local function close_box()
     last_web = ""
     next_web = 0
 	open = false
+	tab_base, tab_step = nil, 0
 	typing = ""
 	recall = nil
 	scroll = 0

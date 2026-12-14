@@ -6,14 +6,16 @@ const toBottom=()=>{log.scrollTop=log.scrollHeight;};
 let lastEdit=null;
 // Tab: what was typed before the first Tab, and how many since. The chat's
 // script completes (commands, players, /help's), so the page only asks.
-let tabBase=null,tabStep=0;
+let tabBase=null,tabStep=0,tabRequest=0;
+function resetTab(){tabBase=null;tabStep=0;tabRequest++;}
 async function complete(){
+  if(!state?.open||pending||composing)return;
   if(tabBase===null){tabBase=line.value;tabStep=0;}else tabStep++;
-  const base=tabBase,step=tabStep;
+  const base=tabBase,step=tabStep,request=++tabRequest,session=state.session;
   try{
-    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'complete',text:base,step,session:state?.session})});
+    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'complete',text:base,step,session})});
     const p=await r.json();
-    if(!p?.ok||typeof p.text!=='string'||tabBase!==base||tabStep!==step)return;
+    if(!p?.ok||typeof p.text!=='string'||!state?.open||state.session!==session||request!==tabRequest)return;
     line.value=p.text;line.setSelectionRange(line.value.length,line.value.length);checkLength();
     const out=$('suggestions');out.replaceChildren();
     for(const m of (Array.isArray(p.matches)?p.matches:[]).slice(0,4)){
@@ -23,7 +25,7 @@ async function complete(){
   }catch(_){}
 }
 let composing=false, lastCompositionEnd=-Infinity;
-line.addEventListener('compositionstart',()=>{composing=true;});
+line.addEventListener('compositionstart',()=>{composing=true;resetTab();});
 // HTML maxlength counts UTF-16 units, but the chat resource counts code points.
 const limit=Number(line.dataset.codepoints);
 function checkLength(){
@@ -58,7 +60,7 @@ function present(next){
   const stateBeforeSession=state?.session;
   state=next;form.hidden=!next.open;frame.hidden=!next.open&&!next.lines.length;
   const reopened=next.open&&(!wasOpen||stateBeforeSession!==next.session);
-  if(wasOpen!==next.open||reopened){if(!next.open)window.SixMPad?.dismiss(false,false);epoch++;pending=false;$('chat-status').textContent='';}
+  if(wasOpen!==next.open||reopened){if(!next.open)window.SixMPad?.dismiss(false,false);epoch++;pending=false;resetTab();$('chat-status').textContent='';}
   log.replaceChildren();
   for(const msg of next.lines){if(!Array.isArray(msg))continue;
     const row=document.createElement('div');
@@ -84,6 +86,7 @@ function present(next){
 async function action(kind){
   if(!state?.open||(pending&&kind==='send'))return;
   if(kind==='send'&&(composing||!checkLength()))return;
+  resetTab();suggestions();
   const own=++epoch;pending=true;
   try{
     const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:kind,text:kind==='send'?line.value:'',session:state.session})});
@@ -98,7 +101,7 @@ window.addEventListener('message',({data:d})=>{
   const list=x=>Array.isArray(x)?x:[];
   present({...d,lines:list(d.lines),commands:list(d.commands),history:list(d.history)});
 });
-line.oninput=e=>{recall=null;tabBase=null;if(!composing&&!e.isComposing){checkLength();suggestions();}};
+line.oninput=e=>{recall=null;resetTab();if(!composing&&!e.isComposing){checkLength();suggestions();}};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
 $('send').onclick=()=>void action('send');
 $('close').onclick=()=>action('close');
@@ -123,7 +126,7 @@ window.addEventListener('keydown',e=>{
   e.preventDefault();
   if(e.key==='ArrowUp'){if(recall===null){draft=line.value;recall=sent.length-1;}else recall=Math.max(0,recall-1);}
   else if(recall!==null){recall++;if(recall>=sent.length)recall=null;}else return;
-  tabBase=null;line.value=recall===null?draft:sent[recall];checkLength();line.setSelectionRange(line.value.length,line.value.length);suggestions();
+  resetTab();line.value=recall===null?draft:sent[recall];checkLength();line.setSelectionRange(line.value.length,line.value.length);suggestions();
 });
 
 
