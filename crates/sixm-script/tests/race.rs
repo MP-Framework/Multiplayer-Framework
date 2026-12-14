@@ -1438,7 +1438,7 @@ fn the_games_menu_leaves_presses_to_a_panel_over_it_and_never_opens_the_wrong_ra
     let races = |names: &[&str]| {
         Json::Array(names.iter().enumerate().map(|(i, n)| json!({"name": n, "x": i as f64 * 20.0, "y": 50, "z": 0, "organizer": at.clone()})).collect())
     };
-    let opened = "local l = {} for _, e in emitted do if e[1] == 'race:open' then table.insert(l, e[2]) end end return l";
+    let opened = "local l = '' for _, e in emitted do if e[1] == 'race:open' then l = l .. e[2] end end return l";
     tell(&vm, "race:starts", &[races(&["b", "c"]), json!(false)]);
     vm.load("p", "busy = false input.overlay_busy = function() return busy end pos = {x=6, y=46, z=0}").unwrap();
     frame(&vm, 1.0);
@@ -1450,15 +1450,15 @@ fn the_games_menu_leaves_presses_to_a_panel_over_it_and_never_opens_the_wrong_ra
     vm.load("p", "keys = {}").unwrap();
     frame(&vm, 3.5);
     assert_eq!(vm.eval("return #lit").unwrap(), json!(0));
-    assert_eq!(vm.eval(opened).unwrap(), json!([]));
+    assert_eq!(vm.eval(opened).unwrap(), json!(""));
     // A race saved in front just as `b` is accepted: that press is dropped,
     // and `b` is still the one chosen.
     vm.load("p", "busy = false button = 'accept'").unwrap();
     tell(&vm, "race:starts", &[races(&["a", "b", "c"]), json!(false)]);
     frame(&vm, 4.0);
-    assert_eq!(vm.eval(opened).unwrap(), json!([]));
+    assert_eq!(vm.eval(opened).unwrap(), json!(""));
     assert_eq!(vm.eval("return menus[#menus].hl").unwrap(), json!(2));
     vm.load("p", "button = 'accept'").unwrap();
     frame(&vm, 5.0);
-    assert_eq!(vm.eval(opened).unwrap(), json!(["b"]));
+    assert_eq!(vm.eval(opened).unwrap(), json!("b"));
 }
