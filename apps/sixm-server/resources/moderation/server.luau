@@ -205,6 +205,6 @@ end, {restricted=true, help="Request to move other players",
 register_command("goto", function(s,a) movement(s,a,"goto") end, {restricted=true, help="Visit a player: /goto #id",
 	usage="/goto #id", details={"#id: the player to go to, from /players; they are told"}})
 register_command("bring", function(s,a) movement(s,a,"bring") end, {restricted=true, help="Invite a player: /bring #id",
-	usage="/bring #id", details={"#id: the player to invite over; they choose to come (/tp <who> @s moves them at once)"}})
+	usage="/bring #id", details={"#id: the player to invite over; they choose to come (/tp #id @s requests a move without consent)"}})
 register_command("acceptbring", function(s,a) movement(s,a,"acceptbring") end, {help="Accept an invitation: /acceptbring #id code",
 	usage="/acceptbring #id <code>", details={"#id and code: as the admin's invitation says"}})
