@@ -43,6 +43,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 pub mod game;
 pub mod menu;
@@ -558,13 +559,20 @@ impl Mod {
     }
 
     /// The mod's own folder for saved data.
+    ///
+    /// The host only knows whose folder is meant inside `larp_mod_main` and
+    /// its callbacks, and says nothing on another thread (a hook the title
+    /// runs, a worker): there it is the folder it said last.
     pub fn data_dir(&self) -> PathBuf {
+        static SAID: Mutex<Option<PathBuf>> = Mutex::new(None);
         let p = (self.api.data_dir)();
-        if p.is_null() {
-            return PathBuf::from(".");
-        }
         // SAFETY: by the ABI, a NUL-ended string that lives with the mod.
-        PathBuf::from(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+        let now = (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned());
+        let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+        match now {
+            Some(dir) if !dir.is_empty() => said.insert(dir.into()).clone(),
+            _ => said.clone().unwrap_or_else(|| ".".into()),
+        }
     }
 }
 
