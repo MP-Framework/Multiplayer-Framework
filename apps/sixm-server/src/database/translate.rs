@@ -468,14 +468,24 @@ fn create(tokens: &[&str], meta: &mut Extras) -> ResultOf<Vec<String>> {
             field
         };
         if at(field, 0, &["PRIMARY", "KEY"]) && !auto.is_empty() {
-            if merged
-                || field.len() != 5
-                || !at(field, 2, &["("])
-                || !identifier(field[3])?.eq_ignore_ascii_case(identifier(auto[0])?)
-            {
-                return Err("use one primary key on the auto column".into());
+            let last = close(field, 2)?;
+            if merged || last + 1 != field.len() {
+                return Err("use one plain primary key".into());
             }
             merged = true;
+            let counter = identifier(auto[0])?;
+            let columns = parts(&field[3..last])?;
+            if columns.len() != 1 || !identifier(columns[0][0])?.eq_ignore_ascii_case(counter) {
+                // A key of its own next to a counting column, like QBCore's players.
+                // Only SQLite's primary key can count, so the counter gets that place
+                // and the declared key stays what it means: unique and never empty.
+                definitions.push(format!("UNIQUE ({})", indexed(&field[3..last], true)?));
+                for item in columns {
+                    if !identifier(item[0])?.eq_ignore_ascii_case(counter) {
+                        definitions.push(format!("CHECK ({} IS NOT NULL)", item[0]));
+                    }
+                }
+            }
             continue;
         }
         let unique = usize::from(at(field, 0, &["UNIQUE"]));
@@ -1239,5 +1249,38 @@ mod tests {
         assert!(translate(r"SELECT '\0'").is_err());
         assert!(translate(r"SELECT 'x' LIKE CONCAT('x','\_')").is_err());
         assert!(translate(r"SELECT 'it\'s'; SELECT 2").is_err());
+    }
+
+    /// QBCore's players: citizenid is the key, id only counts.
+    #[test]
+    fn a_counter_beside_the_primary_key() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let sql = "CREATE TABLE IF NOT EXISTS `players` (
+            `id` INT(11) NOT NULL AUTO_INCREMENT,
+            `citizenid` VARCHAR(50) NOT NULL,
+            `money` DECIMAL(10,2) UNSIGNED NOT NULL DEFAULT 0.00,
+            PRIMARY KEY (`citizenid`),
+            KEY `id` (`id`)
+        ) ENGINE=InnoDB AUTO_INCREMENT=1";
+        for sql in translate(sql).unwrap() {
+            db.execute(&sql, []).unwrap();
+        }
+        let save = "INSERT INTO players (citizenid, money) VALUES (?, ?) ON DUPLICATE KEY UPDATE money = VALUES(money)";
+        let save = &translate(save).unwrap()[0];
+        for (who, money) in [("A", 5), ("B", 6), ("A", 7)] {
+            db.execute(save, rusqlite::params![who, money]).unwrap();
+        }
+        let rows: String = db
+            .query_row("SELECT group_concat(id || citizenid || money, ' ') FROM (SELECT * FROM players ORDER BY id)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, "1A7 2B6");
+        assert!(db.execute("INSERT INTO players (citizenid) VALUES (NULL)", []).is_err());
+        assert!(db.execute("INSERT INTO players (citizenid) VALUES ('A')", []).is_err());
+        // Two columns as the key, one of them the counter.
+        for sql in translate("CREATE TABLE logs (id INT AUTO_INCREMENT, day DATE, PRIMARY KEY (id, day))").unwrap() {
+            db.execute(&sql, []).unwrap();
+        }
+        db.execute("INSERT INTO logs (day) VALUES ('2026-01-01')", []).unwrap();
+        assert!(db.execute("INSERT INTO logs (day) VALUES (NULL)", []).is_err());
     }
 }
