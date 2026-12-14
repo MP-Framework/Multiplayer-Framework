@@ -370,7 +370,7 @@ impl Drive {
     fn update(&mut self, car: Option<Car>, start: Instant, window: usize, expected: u64) -> u8 {
         let now = ms(start);
         let sample = match self.reader.latest() {
-            reader::Reading::Fresh(frame) => self.controls.sample(&frame),
+            reader::Reading::Fresh(frame, _) => self.controls.sample(&frame),
             reader::Reading::Busy if car.is_some() && car == self.car && self.epoch == expected => {
                 return STATUS.load(SeqCst);
             }

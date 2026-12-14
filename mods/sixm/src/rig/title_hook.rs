@@ -58,6 +58,26 @@ static PAGE: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    fn RtlAddFunctionTable(table: usize, count: u32, base: usize) -> u8;
+}
+
+/// How Windows gets out of the hook's code, should anything called from it
+/// raise an exception: the code runs in the frame of the title's function,
+/// so this says what that one's start did (+7A4150 to +7A417E).
+#[rustfmt::skip]
+const FRAME: [u8; 40] = [
+    1, 0, 18, 0, // version 1, no start of its own, 18 slots
+    0, 0x68, 0x0B, 0, 0, 0x78, 0x0C, 0, // xmm6 at rsp+0B0h, xmm7 at +0C0h
+    0, 0x88, 0x0D, 0, 0, 0x98, 0x0E, 0, // xmm8 at +0D0h, xmm9 at +0E0h
+    0, 0x01, 0x1F, 0, // sub rsp, 0F8h
+    0, 0x30, 0, 0x50, 0, 0x70, 0, 0x60, // pushed: rbx, rbp, rdi, rsi,
+    0, 0xC0, 0, 0xD0, 0, 0xE0, 0, 0xF0, // r12, r13, r14, r15
+];
+
+/// Where the hook's entry for Windows (begin, end, `FRAME`) starts: after
+/// the code, at the next multiple of 4.
+fn entry_at(code: usize) -> usize {
+    code.next_multiple_of(4)
 }
 
 /// The hook's code. The stack is as the title left it, with the room a call
@@ -86,7 +106,20 @@ fn stub(page: usize, back: usize) -> Vec<u8> {
     s.extend_from_slice(&[0xB0, 0x01]); // mov al, 1: a good reading
     s[out - 1] = (s.len() - out) as u8; // out:
     s.extend_from_slice(&crate::crashfix::jump(back));
+    let end = s.len();
+    let entry = entry_at(end);
+    s.resize(entry, 0xCC);
+    for at in [0, end, entry + 12] {
+        s.extend_from_slice(&(at as u32).to_le_bytes());
+    }
+    s.extend_from_slice(&FRAME);
     s
+}
+
+/// Tells Windows about the hook's code at `code`, which stays for good.
+fn describe(code: usize, len: usize) -> bool {
+    // SAFETY: the entry inside the hook's own memory, made by `stub`.
+    unsafe { RtlAddFunctionTable(code + len - FRAME.len() - 12, 1, code) != 0 }
 }
 
 /// The page of the hook at `at`, if it is this one (after a reload it is the
@@ -123,10 +156,17 @@ fn hook(at: usize) -> Result<usize, String> {
     }
     let put = crate::crashfix::install("wheel input", at, &SITE, SITE.len(), &stub(page, back));
     // Only a hook that reads this page counts. If it can't be told, the page
-    // is kept: the hook may be in.
-    (ours(at, back) == Some(page))
-        .then_some(page)
-        .ok_or(format!("cannot verify the hook ({put})"))
+    // is kept: the hook may be in. It calls nothing of ours before `set`.
+    if ours(at, back) != Some(page) {
+        return Err(format!("cannot verify the hook ({put})"));
+    }
+    let mut to = [0; 8];
+    if !crate::pool::copy(at + 6, &mut to)
+        || !describe(usize::from_le_bytes(to), stub(page, back).len())
+    {
+        return Err("Windows does not take the hook's frame".into());
+    }
+    Ok(page)
 }
 
 /// Puts the hook in (once; again after a reload finds it). It does nothing
@@ -294,6 +334,54 @@ mod tests {
         give(page, None);
         assert_eq!(run(&reading), (true, stock), "after unloading: stock");
         assert!(drained(page, Duration::ZERO), "nobody left inside");
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn RtlLookupFunctionEntry(pc: usize, base: *mut usize, history: usize) -> usize;
+        fn RtlVirtualUnwind(
+            kind: u32,
+            base: usize,
+            pc: usize,
+            entry: usize,
+            context: *mut Context,
+            data: *mut usize,
+            frame: *mut usize,
+            pointers: usize,
+        ) -> usize;
+    }
+    /// Windows' CONTEXT (1232 bytes): `rbx` at 90h, `rsp` at 98h, `r15` at
+    /// 0F0h, `rip` at 0F8h.
+    #[repr(C, align(16))]
+    struct Context([usize; 154]);
+
+    /// From inside the hook's code Windows gets to the caller of the title's
+    /// function, with the registers it had.
+    #[test]
+    fn windows_finds_the_way_out_of_the_hook() {
+        // SAFETY: memory of our own that stays, as the hook's does.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40);
+            let code = stub(0x1000, 0x2000);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), at, code.len());
+            assert!(describe(at as usize, code.len()));
+            let pc = at as usize + SITE.len(); // where the getter returns to
+            let mut base = 0;
+            let entry = RtlLookupFunctionEntry(pc, &mut base, 0);
+            assert!(entry != 0 && base == at as usize);
+            let mut stack = [0usize; 64];
+            stack[0xF8 / 8] = 11; // rbx, pushed last
+            stack[0xF8 / 8 + 7] = 22; // r15, pushed first
+            stack[0xF8 / 8 + 8] = 0x1234; // where the function returns to
+            let mut c = Context([0; 154]);
+            c.0[0x98 / 8] = stack.as_ptr() as usize;
+            c.0[0xF8 / 8] = pc;
+            let (mut data, mut frame) = (0, 0);
+            RtlVirtualUnwind(0, base, pc, entry, &mut c, &mut data, &mut frame, 0);
+            assert_eq!(c.0[0xF8 / 8], 0x1234, "the caller");
+            assert_eq!((c.0[0x90 / 8], c.0[0xF0 / 8]), (11, 22), "its registers");
+            assert_eq!(c.0[0x98 / 8], stack.as_ptr() as usize + 0xF8 + 9 * 8);
+        }
     }
 
     #[test]
