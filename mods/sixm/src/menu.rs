@@ -47,12 +47,11 @@ fn fluxer_required(server: &Listed) -> bool {
     server.listing.tags.iter().any(|t| t == "fluxer-required")
 }
 
-/// A join the player asked for in F8: its Join buttons, History, Favourites,
-/// Enter, or a mode switch started there (a double click joins only servers
-/// that don't require Fluxer). A server that
-/// requires Fluxer gets the account, signing in first when signed out: F8
-/// says such a server and its players see the Fluxer name and profile. Joins F8 did not start
-/// (the console, rejoining the last server) still never send it.
+/// A join asked for where F8 says that the server and its players see the
+/// Fluxer name and profile: its "Join with Fluxer" buttons, and Enter once the
+/// notice was on screen. A server that requires Fluxer gets the account,
+/// signing in first when signed out. Every other join (the console, rejoining
+/// the last server, going on after a mode switch) never sends it.
 fn join_asked(m: &Mod, server: &Listed, signed_in: bool) {
     if !fluxer_required(server) {
         choose(m, server);
@@ -1262,7 +1261,7 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Join(key) => {
                 if let Some(server) = listed(&key) {
                     with(|s| s.chosen = Some(key.clone()));
-                    join_asked(m, server, fluxer.account.is_some());
+                    choose(m, server);
                 }
             }
             Action::Switch(key) => {
@@ -1506,11 +1505,13 @@ fn switch(m: &Mod, server: &Listed) {
     }
 }
 
-/// In the new world after a switch: goes on with the join.
+/// In the new world after a switch: goes on with the join. Asking to switch
+/// was not asking to share the Fluxer account: F8 shows the server and its
+/// notice, and the player presses its button.
 pub fn resume(m: &Mod, server: &Listed) {
     set_open(m, true);
     with(|s| s.chosen = Some(server.key.clone()));
-    join_asked(m, server, crate::fluxer::view().account.is_some());
+    choose(m, server);
 }
 
 fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {

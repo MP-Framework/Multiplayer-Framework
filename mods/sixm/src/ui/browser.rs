@@ -128,6 +128,8 @@ pub struct State {
     tab: Tab,
     filter: Filter,
     reset_enter_held: bool,
+    /// The server whose Fluxer notice is on screen.
+    notice: Option<Notice>,
     reset_click: bool,
     /// The key of the server picked in the list.
     picked: Option<String>,
@@ -704,7 +706,16 @@ impl State {
             if view.pad.switch && view.confirm == Some(server.key.as_str()) {
                 actions.push(Action::Switch(server.key.clone()));
             } else if enter || view.pad.accept {
-                actions.push(Action::Join(server.key.clone()));
+                if !needs_fluxer(&server.listing) {
+                    actions.push(Action::Join(server.key.clone()));
+                } else if !view.fluxer.waiting
+                    && !view.fluxer.finishing
+                    && self.notice.as_ref().is_some_and(|n| {
+                        n.read(&server.key, ui.input(|i| i.time), ui.ctx().cumulative_frame_nr())
+                    })
+                {
+                    actions.push(Action::FluxerJoin(server.key.clone()));
+                }
             }
         }
 
@@ -806,6 +817,8 @@ impl State {
         let fluxer_required = needs_fluxer(l);
         if fluxer_required {
             ui.colored_label(PINK, FLUXER_SHARED);
+            let (now, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
+            self.notice = Some(Notice::shown(self.notice.take(), &server.key, now, frame));
             // The server names its players after their Fluxer account.
             ui.label(
                 RichText::new(match view.fluxer.account {
@@ -923,11 +936,13 @@ impl State {
                         .find(|s| !visit.key.is_empty() && s.key == visit.key);
                     // It may require Fluxer only since the last visit.
                     let fluxer = listed.is_some_and(|s| needs_fluxer(&s.listing));
-                    if fluxer {
-                        ui.colored_label(PINK, FLUXER_SHARED);
-                    }
                     ui.horizontal(|ui| {
-                        let text = if fluxer { "Join with Fluxer" } else { "Join" };
+                        // In the button itself: a line beside it could scroll out.
+                        let text = if fluxer {
+                            "Join with Fluxer\nIt and its players see your Fluxer name and profile"
+                        } else {
+                            "Join"
+                        };
                         if ui
                             .add_enabled(view.joining.is_none(), egui::Button::new(text))
                             .clicked()
@@ -1027,6 +1042,20 @@ mod tests {
     }
 
     #[test]
+    fn enter_joins_with_fluxer_only_after_the_notice() {
+        let n = Notice::shown(None, "a", 10.0, 1);
+        assert!(!n.read("a", 10.1, 2), "only just shown");
+        let n = Notice::shown(Some(n), "a", 10.6, 2);
+        assert!(n.read("a", 10.7, 3));
+        assert!(!n.read("b", 10.7, 3), "another server's");
+        assert!(!n.read("a", 10.7, 5), "gone from the screen since");
+        // Another server, or back after a while: from the start.
+        assert!(!Notice::shown(Some(n), "b", 10.8, 3).read("b", 10.9, 4));
+        let back = Notice::shown(Some(Notice { key: "a".into(), since: 1.0, frame: 3 }), "a", 20.0, 9);
+        assert!(!back.read("a", 20.1, 10));
+    }
+
+    #[test]
     fn reset_needs_a_listed_key_on_this_tab() {
         let servers = [Listed {
             key: "listed".into(),
@@ -1078,6 +1107,31 @@ mod tests {
 }
 
 const FLUXER_SHARED: &str = "Fluxer required: this server and its players see your Fluxer name and profile.";
+
+/// How long the notice is on screen before Enter or the pad joins.
+const NOTICE: f64 = 0.5;
+
+/// Which server's Fluxer notice is drawn, since when, and in which frame last.
+struct Notice {
+    key: String,
+    since: f64,
+    frame: u64,
+}
+
+impl Notice {
+    /// After drawing it for `key`: the time goes on only if the frame before had it too.
+    fn shown(before: Option<Self>, key: &str, now: f64, frame: u64) -> Self {
+        match before {
+            Some(n) if n.key == key && n.frame + 1 >= frame => Self { frame, ..n },
+            _ => Self { key: key.to_owned(), since: now, frame },
+        }
+    }
+
+    /// Whether the player had it in front of them for `key` until now.
+    fn read(&self, key: &str, now: f64, frame: u64) -> bool {
+        self.key == key && self.frame + 1 >= frame && now - self.since >= NOTICE
+    }
+}
 
 /// Whether joining shares the player's Fluxer account: said beside every
 /// button that does.
