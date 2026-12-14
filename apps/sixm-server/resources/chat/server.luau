@@ -237,17 +237,45 @@ local function in_story(id: number, zone: number): boolean
 	return zone == STORY_ZONE or zone == SCENE_ZONE + id
 end
 
+-- A game that connects again while the server still holds its place says
+-- its mode, then whether a cutscene is on. Nothing is said about one that
+-- ended while it was away, so a held scene zone is kept only this long
+-- without word of the cutscene. A cutscene itself is never timed.
+local SCENE_WORD_MS = 10000
+local waits: { [number]: number } = {}
+
+local function stop_waiting(id: number)
+	if waits[id] then
+		clear_timer(waits[id])
+		waits[id] = nil
+	end
+end
+
+local function wait_for_scene(id: number)
+	local timer
+	timer = set_timeout(SCENE_WORD_MS, function()
+		if waits[id] ~= timer then
+			return
+		end
+		waits[id] = nil
+		local now = player(id)
+		if now and story[id] and now.zone == SCENE_ZONE + id then
+			set_zone(id, STORY_ZONE)
+		end
+	end)
+	waits[id] = timer
+end
+
 net.on("sixm:mode", function(src: number, on: any)
 	local me = player(src)
 	if not me then
 		return
 	end
 	story[src] = on == true
-	-- Only change chat's own zones. A game that connects again says its mode
-	-- and, on its next tick, whether a cutscene is on: one that ended while
-	-- it was away is never reported as over, so nobody waits for that.
+	stop_waiting(src)
+	-- Only change chat's own zones.
 	if story[src] and me.zone == SCENE_ZONE + src then
-		set_zone(src, STORY_ZONE)
+		wait_for_scene(src)
 	elseif story[src] and me.zone == 0 then
 		set_zone(src, STORY_ZONE)
 		system(src, "story mode: you are with the other story players (zone " .. STORY_ZONE .. ")")
@@ -262,6 +290,7 @@ net.on("sixm:scene", function(src: number, on: any)
 	if not me or not in_story(src, me.zone) then
 		return
 	end
+	stop_waiting(src)
 	if on == true and me.zone == STORY_ZONE then
 		set_zone(src, SCENE_ZONE + src)
 	elseif on ~= true and me.zone == SCENE_ZONE + src then
@@ -330,6 +359,8 @@ local function suggestions(): { { name: string, help: string } }
 end
 
 on("player_joined", function(p)
+	-- A lost connection taken over: its game has yet to say its mode.
+	stop_waiting(p.id)
 	net.emit(p.id, "chat:suggestions", suggestions())
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " joined" })
 end)
@@ -337,6 +368,7 @@ end)
 on("player_left", function(p)
 	allowance[p.id] = nil
 	story[p.id] = nil
+	stop_waiting(p.id)
 	last_whisper[p.id] = nil
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)
