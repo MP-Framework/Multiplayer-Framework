@@ -47,6 +47,10 @@ a preference to stop voice altogether; `voice on` restores it.
   player's vehicle and press **H** with a free passenger seat. If the
   climb-in stalls, press H again on the same vehicle after about half a
   second. The second press can put you straight into the seat.
+- On a server, a crash doesn't cut to the crash camera: the camera stays
+  behind your car, so a race goes on. Your own cinematic view (the
+  cinematic camera button) still works. Offline and in Story Mode the crash
+  camera shows as before.
 - **F3 → Characters** offers character models. Choose **Be yourself again** or
   `/ped reset` to go back. The stock menu changes the model, not individual
   garments. SixM reads the clothing you wear and sends changes to other
