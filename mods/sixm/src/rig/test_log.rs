@@ -488,7 +488,7 @@ pub(super) struct Log {
     heading: Option<(Instant, larp_mod_api::Guid, f32)>,
     zones: String,
     origin: u64,
-    motor: [u32; 4],
+    motor: [u32; 5],
     push: i32,
 }
 impl Drop for Log {
@@ -545,7 +545,7 @@ fn session(out: SendLog, p: &Profile, origin: u64) -> (Log, Edges) {
         heading: None,
         zones: String::new(),
         origin,
-        motor: [0; 4],
+        motor: [0; 5],
         push: 0,
     };
     (log, edges)
@@ -568,7 +568,7 @@ impl Log {
         }
     }
     /// Force feedback: each change of its mode or of how far the motor came.
-    pub(super) fn force(&mut self, (now, sent): ([u32; 4], i32)) {
+    pub(super) fn force(&mut self, (now, sent): ([u32; 5], i32)) {
         self.push = sent;
         if self.motor == now {
             return;
@@ -582,8 +582,8 @@ impl Log {
             _ => "restore",
         };
         let body = format!(
-            "mode={mode} step={} flags={:#x} error={:#x}",
-            now[1], now[2], now[3]
+            "mode={mode} step={} flags={:#x} error={:#x} why={}",
+            now[1], now[2], now[3], now[4]
         );
         if self.out.push(Instant::now(), "force", 0, body, None) {
             self.motor = now;
