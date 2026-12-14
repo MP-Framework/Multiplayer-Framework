@@ -62,6 +62,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `net.emit` | `target, name, ...` | Void. One player, or all for negative targets (use -1). No delivery receipt. | `net.emit(id, "demo:count", 2)` |
 | `notice` | `id, text` | Void. Server notice to one player. | `notice(id, "Saved")` |
 | `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
+| `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Returns whether there are more requests to process. | `step_move_group(moves == "admin")` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
 | `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details, complete}`. | `commands()` |

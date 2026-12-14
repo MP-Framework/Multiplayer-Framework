@@ -301,11 +301,11 @@ fn v3(p: [f32; 3]) -> Vector3 {
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
     let v = net::view().ok_or("not connected")?;
     let (id, notice) = target::resolve(who, &v)?;
-    visit(m, &v, id, notice, false)
+    visit(m, &v, id, notice, false, None)
 }
 
 // Resource calls already hold NET. Only use their snapshot, not a name lookup.
-pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool) -> Result<String, String> {
+pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, slot: Option<u8>) -> Result<String, String> {
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
@@ -320,9 +320,13 @@ pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool) -> 
     } else {
         target::BY_CAR
     };
-    let [x,y,z]=target::destination(s.pos,received.elapsed(),clearance)?;
+    let [x,y,z] = if let Some(slot) = slot {
+        target::group_destination(s.pos, received.elapsed(), slot)?
+    } else {
+        target::destination(s.pos,received.elapsed(),clearance)?
+    };
     let to=Vector3::new(x,y,z);
-    start(m, to, &format!("#{}", player.id), false, admin.then_some(v))?;
+    start(m, to, &format!("#{}", player.id), slot.is_some(), admin.then_some(v))?;
     Ok(format!("{notice}Teleporting to {} (#{})", player.name, player.id))
 }
 
@@ -665,7 +669,7 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     // it cannot restart the trip or accept another destination.
     let late = expired(h.started.elapsed(), h.probe);
     if late && h.probe {
-        crate::ui::notify(m, "No safe ground found at your marker. Taking you back.", 5000);
+        crate::ui::notify(m, "No safe ground found at the destination. Taking you back.", 5000);
     }
     if late || !valid(m, h)
         || entity::is_entity_frozen(m, h.body.guid) != Some(true) {

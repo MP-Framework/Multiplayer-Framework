@@ -33,7 +33,32 @@ impl Entry {
     fn matches(&self, pair: Pair, ttl: u64) -> bool { self.pair == pair && self.at.elapsed() < Duration::from_secs(ttl) }
 }
 #[derive(Default)]
-pub struct Moves { invites: BTreeMap<u32, Entry> }
+pub struct Moves { invites: BTreeMap<u32, Entry>, group: Option<Group> }
+
+// VM-owned: stopping/reloading moderation drops the queue and its timer.
+const GROUP_LIMIT: usize = 64;
+const GROUP_BATCH: usize = 2;
+const GROUP_INTERVAL: Duration = Duration::from_millis(500);
+#[derive(PartialEq, Eq)]
+struct Life { session: u64, since: Instant }
+fn life(p: &Peer) -> Option<Life> {
+    ready(p).then_some(Life { session: p.session, since: p.mobility.since? })
+}
+struct Group {
+    admin: u32,
+    admin_life: Life,
+    target: u32,
+    target_life: Life,
+    origin: [f32;3],
+    pending: std::collections::VecDeque<(u32, Life, usize)>,
+    next: Instant,
+    requested: usize,
+    skipped: usize,
+}
+fn group_text(requested: usize, skipped: usize, stopped: bool) -> String {
+    format!("{}Move requests sent: {requested}; not sent: {skipped}. Arrival is not confirmed.",
+        if stopped { "Group stopped. " } else { "" })
+}
 
 /// Whether `p` is in, alive in main Free Roam and sending where they are.
 fn ready(p: &Peer) -> bool {
@@ -63,6 +88,67 @@ fn dispatch(p: &Peer, other: &Peer, op: &str, code: &str) -> bool {
 }
 
 impl Moves {
+    pub fn start_group(&mut self, server: &Handle, roles: &HashSet<String>,
+        (session, queued): (Option<u64>, Instant), src: u32, target: u32) -> String {
+        if self.group.is_some() { return "A group move is already running.".into(); }
+        let h = hub(&server.hub);
+        let Some(a) = h.peers.get(&src).filter(|a|
+            session == Some(a.session) && crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()))
+        else { return "Admin access required.".into(); };
+        let Some(admin_life) = life(a).filter(|a| a.since <= queued && queued.elapsed() < Duration::from_secs(2))
+        else { return "Enter main Free Roam and try again.".into(); };
+        let Some((target_life, origin)) = h.peers.get(&target)
+            .and_then(|p| Some((life(p)?, p.raw_pose?.0)))
+        else { return "The destination must be alive in main Free Roam.".into(); };
+        let mut pending: std::collections::VecDeque<_> = h.peers.iter().filter_map(|(&id, p)| {
+            if id == src || id == target || crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref()) {
+                return None;
+            }
+            Some((id, life(p)?, 0))
+        }).collect();
+        if pending.is_empty() { return "Nobody else is ready in main Free Roam.".into(); }
+        if pending.len() > GROUP_LIMIT { return "Group is too large; use individual moves.".into(); }
+        pending.make_contiguous().sort_unstable_by_key(|p| p.0);
+        for (slot, entry) in pending.iter_mut().enumerate() { entry.2 = slot; }
+        self.group = Some(Group { admin: src, admin_life, target, target_life, origin, pending,
+            next: Instant::now() + GROUP_INTERVAL, requested: 0, skipped: 0 });
+        "Group move queued; arrival is not confirmed.".into()
+    }
+
+    pub fn step_group(&mut self, server: &Handle, roles: &HashSet<String>, enabled: bool) -> bool {
+        let Some(mut g) = self.group.take() else { return false; };
+        let h = hub(&server.hub);
+        let admin = h.peers.get(&g.admin).filter(|p| p.session == g.admin_life.session);
+        let destination = h.peers.get(&g.target).filter(|p|
+            life(p).as_ref() == Some(&g.target_life) && p.raw_pose.is_some_and(|(pos, _)| {
+                pos.iter().zip(g.origin).all(|(a,b)| (*a-b).abs() <= 2.0)
+            }));
+        if let (true, Some(_), Some(to)) = (enabled, admin.filter(|a|
+            life(a).as_ref() == Some(&g.admin_life) && crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref())), destination)
+        {
+            if Instant::now() >= g.next {
+                for _ in 0..GROUP_BATCH {
+                    let Some((id, expected, slot)) = g.pending.pop_front() else { break; };
+                    let sent = h.peers.get(&id).is_some_and(|p| life(p).as_ref() == Some(&expected)
+                        && !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())
+                        && dispatch(p, to, "summon_group", &slot.to_string()));
+                    if sent { g.requested += 1; } else { g.skipped += 1; }
+                }
+                g.next = Instant::now() + GROUP_INTERVAL;
+            }
+            if !g.pending.is_empty() {
+                self.group = Some(g);
+                return true;
+            }
+        }
+        if let Some(p) = admin {
+            let _ = p.tx.send(ServerMsg::Notice {
+                text: group_text(g.requested, g.skipped + g.pending.len(), !g.pending.is_empty()),
+            });
+        }
+        false
+    }
+
     pub fn run(&mut self, server: &Handle, roles: &HashSet<String>, (session,queued): (Option<u64>, Instant),
         src: u32, action: &str, other: u32, code: &str) -> String {
         self.invites.retain(|_,e| e.at.elapsed() < Duration::from_secs(30));
@@ -135,4 +221,9 @@ fn exact_life_and_connection() {
     assert_eq!(s.far,[Some((1000,29)),Some((0,9))]);
     s.sample(1,crate::proto::flags::DEAD);
     assert!(s.since.is_none() && s.far == [None;2]);
+}
+
+#[test]
+fn group_report_distinguishes_dispatch_from_arrival_and_cancellation() {
+    assert_eq!(group_text(2, 3, true), "Group stopped. Move requests sent: 2; not sent: 3. Arrival is not confirmed.");
 }

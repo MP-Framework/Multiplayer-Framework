@@ -131,9 +131,8 @@ end
 -- resource's /tp turns into /move): "admin", or "off" for nobody.
 local moves = "admin"
 
--- The players `word` names, for `src`: a name start, #id, or a selector
--- (@s you, @p the nearest, which can be you, @r anyone else, @a everyone
--- else). Nil and why when it names nobody.
+-- The players `word` names, for `src`: #id or a selector
+-- (@s you, @p the nearest, which can be you, @r anyone else). Nil and why when it names nobody.
 local function pick(src: number, word: string): ({ any }?, string?)
 	local here = {}
 	for _, p in players() do
@@ -143,13 +142,6 @@ local function pick(src: number, word: string): ({ any }?, string?)
 	local s = string.lower(word)
 	if s == "@s" then
 		return if me then { me } else nil, "You aren't in the game."
-	elseif s == "@a" then
-		-- Admins aren't moved by other admins.
-		local all = {}
-		for _, p in here do
-			if p.id ~= src and not is_admin(p.id) then table.insert(all, p) end
-		end
-		return if #all > 0 then all else nil, "Nobody else is here."
 	elseif s == "@r" then
 		local all = {}
 		for _, p in here do
@@ -175,15 +167,11 @@ local function pick(src: number, word: string): ({ any }?, string?)
 		local p = player(id)
 		return if p and p.zone == 0 then { p } else nil, "Nobody here has the number #" .. id .. "."
 	end
-	local found = {}
-	for _, p in here do
-		local name = string.lower(p.name)
-		if name == s then return { p } end
-		if string.sub(name, 1, #s) == s then table.insert(found, p) end
-	end
-	if #found == 1 then return found end
-	if #found == 0 then return nil, "Nobody here is called " .. word .. "." end
-	return nil, "More than one player's name starts with " .. word .. ". Use their #id."
+	return nil, "Use a player #id or selector, not a name."
+end
+
+local function step_group()
+	if step_move_group(moves == "admin") then set_timeout(500, step_group) end
 end
 
 register_command("move", function(src, args)
@@ -192,32 +180,27 @@ register_command("move", function(src, args)
 	if not is_admin(src) then return notice(src, "Only an admin can move other players.") end
 	if now() < (ready[src] or 0) then return notice(src, "Please wait a moment before trying again.") end
 	ready[src] = now() + 1
-	if #args ~= 2 then
-		return notice(src, "Use /tp <who> <to>, e.g. /tp An @s. For a name with a space in it, use their #id.")
-	end
-	local who, why = pick(src, args[1])
-	if not who then return notice(src, why or "Nobody to move.") end
-	local to, where = pick(src, args[2])
+	if #args ~= 2 then return notice(src, "Use /move <who> <to>, e.g. /move #5 @s.") end
+	local from, target = string.lower(args[1]), string.lower(args[2])
+	if from == "@s" then return notice(src, "You can't move yourself with /move. Use /tp to visit.") end
+	if target == "@a" then return notice(src, "Choose just one destination player.") end
+	local to, where = pick(src, target)
 	if not to then return notice(src, where or "Nowhere to go.") end
-	if #to ~= 1 then return notice(src, "Name one player to go to.") end
 	local dest = to[1]
-	local moved, left, last = 0, 0, ""
-	for _, p in who do
-		if p.id ~= dest.id then
-			local reply = moderate(src, "tp", p.id, tostring(dest.id))
-			if reply == "Moved." then moved += 1 else left += 1; last = reply end
-		end
+	if from == "@a" then
+		local reply = moderate(src, "tp_group", dest.id, "")
+		if reply == "Group move queued; arrival is not confirmed." then set_timeout(500, step_group) end
+		return notice(src, reply)
 	end
-	if moved + left == 0 then return notice(src, "They are already there.") end
-	local text = "Moved " .. moved .. (if moved == 1 then " player" else " players") .. " to " .. dest.name .. "."
-	if left > 0 then
-		text ..= " " .. left .. " couldn't be: " .. last .. " (admins aren't moved, and both must be alive in main Free Roam)"
-	end
-	notice(src, text)
-end, {restricted=true, help="as /tp <who> <to>: move players at once",
+	local who, why = pick(src, from)
+	if not who then return notice(src, why or "Nobody to move.") end
+	if who[1].id == src then return notice(src, "That selects you. Use /tp to visit.") end
+	if who[1].id == dest.id then return notice(src, "That's the same player.") end
+	notice(src, moderate(src, "tp", who[1].id, tostring(dest.id)))
+end, {restricted=true, help="Request to move other players",
 	usage="/move <who> <to>",
-	details={"who: a name start, #id, @s (you), @p (the nearest), @r (anyone) or @a (everyone)",
-		"to: one player, the same way, e.g. /tp @a @s brings everyone to you"}})
+	details={"who: #id, @p (nearest), @r (someone else) or @a (everyone else except admins)",
+		"to: #id, @s (you), @p or @r, e.g. /move @a @s"}})
 
 register_command("goto", function(s,a) movement(s,a,"goto") end, {restricted=true, help="Visit a player: /goto #id",
 	usage="/goto #id", details={"#id: the player to go to, from /players; they are told"}})

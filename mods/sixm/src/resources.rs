@@ -539,7 +539,7 @@ struct Running {
 #[derive(Default)]
 struct Runtime {
     intent: Option<(u32, String, std::time::Instant, larp_mod_api::Guid)>,
-    visit: Option<(u32,u32,[Option<(u32,u32)>;3])>,
+    visit: Option<(u32,u32,[Option<(u32,u32)>;3],Option<u8>)>,
     running: BTreeMap<String, Running>,
     /// Resources asked for: name -> the hash expected.
     wanted: BTreeMap<String, String>,
@@ -710,12 +710,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
             rt.wanted.clear();
         }
-        if let Some((id,stamp,anchors)) = rt.visit.take() && let Some(c) = client {
+        if let Some((id,stamp,anchors,slot)) = rt.visit.take() && let Some(c) = client {
             let v = c.view();
             let result = if v.id.is_some() && live_ped(m).is_some() && !crate::tp::pending()
                 && crate::net::sample_clock().wrapping_sub(stamp) < 2000
                 && v.history.get(&id).is_some_and(|h| h.iter().any(|(s,_)| anchors.contains(&Some((s.time,s.seq))))) {
-                crate::tp::visit(m,&v,id,String::new(),true).map(|_| "Admin visit starting.".to_string())
+                crate::tp::visit(m,&v,id,String::new(),true,slot).map(|_| "Admin travel starting.".to_string())
             } else { Err("Admin visit unavailable. Try again in Free Roam.".into()) };
             crate::ui::notify(m,&result.unwrap_or_else(|e| e),4000);
         }
@@ -1122,13 +1122,15 @@ impl Runtime {
             serde_json::from_value::<(String,String,u32,u32,[Option<(u32,u32)>;3])>(Json::Array(args)) else { return };
         if matches!(op.as_str(),"goto" | "bring") && self.intent.take().is_some_and(|(target,expected,_,_)|
             target == id && expected == code && (op == "goto") == code.is_empty()) {
-            self.visit = Some((id,stamp,anchors));
+            self.visit = Some((id,stamp,anchors,None));
         }
-        // An admin moved this player, at once: the server checked that it was
-        // an admin, that the server allows it and that both are in Free Roam.
-        // The visit itself checks the rest (alive, a seat, a known place).
+        // A request, not an arrival. The visit checks readiness and safety.
         if op == "summon" && code.is_empty() {
-            self.visit = Some((id, stamp, anchors));
+            self.visit = Some((id, stamp, anchors,None));
+        }
+        // Separate operation: old clients ignore it rather than stack at one point.
+        if op == "summon_group" && let Ok(slot @ 0..=63) = code.parse::<u8>() {
+            self.visit = Some((id, stamp, anchors,Some(slot)));
         }
     }
 
@@ -2226,19 +2228,20 @@ mod input_tests {
         }
         rt.intent = arm(); rt.check_intent(Some(ped));
         rt.movement(event());
-        let (id,stamp,anchors) = rt.visit.take().unwrap();
+        let (id,stamp,anchors,slot) = rt.visit.take().unwrap();
+        assert_eq!(slot, None);
         assert_eq!((id,stamp),(7,1));
         assert!(anchors.contains(&Some((0,9))) && !anchors.contains(&Some((0,8))));
         rt.movement(event()); assert!(rt.visit.is_none());
         rt.intent = Some((7,String::new(),std::time::Instant::now(),ped));
         let mut go = event(); go[0] = "goto".into(); go[1] = "".into();
-        rt.movement(go); assert_eq!(rt.visit.take(),Some((7,1,anchors)));
+        rt.movement(go); assert_eq!(rt.visit.take(),Some((7,1,anchors,None)));
         // An admin's move needs no intent here; a visit or invitation still does.
         let mut summon = event();
         summon[0] = "summon".into();
         summon[1] = "".into();
         rt.movement(summon.clone());
-        assert_eq!(rt.visit.take(), Some((7, 1, anchors)));
+        assert_eq!(rt.visit.take(), Some((7, 1, anchors, None)));
         let mut go = event();
         go[0] = "goto".into();
         go[1] = "".into();

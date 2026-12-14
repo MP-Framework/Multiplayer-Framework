@@ -106,10 +106,20 @@ fn movers(script: &str) -> Vm {
         function player(id) for _, p in people do if p.id == id then return p end end return nil end
         function is_admin(id) return id == 0 or id == 1 or id == 6 end
         function notice(_, text) table.insert(said, text) end
+        function set_timeout(ms, fn) assert(ms == 500); step = fn end
+        function step_move_group(enabled)
+            assert(enabled)
+            pulses = (pulses or 0) + 1
+            return pulses < 2
+        end
         function moderate(_, action, id, to)
+            if action == "tp_group" then
+                table.insert(moved, "group>" .. id)
+                return "Group move queued; arrival is not confirmed."
+            end
             assert(action == "tp")
             table.insert(moved, id .. ">" .. to)
-            return if id == 3 then "Request not sent." else "Moved."
+            return if id == 3 then "Request not sent." else "Move request sent. Arrival is not confirmed."
         end
     "#,
     )
@@ -136,61 +146,30 @@ fn moving(vm: &Vm, src: u32, line: &str) -> (String, String) {
 }
 
 #[test]
-fn admins_move_players_at_once_by_name_number_or_selector() {
+fn move_requires_an_explicit_source_and_destination() {
     let vm = movers(SCRIPT);
     assert!(vm.command_info("move").unwrap().restricted);
     let m = |src, line| moving(&vm, src, line);
-    assert_eq!(
-        m(2, "Andy @s"),
-        ("Only an admin can move other players.".into(), "".into())
-    );
-    assert_eq!(
-        m(1, "Andy @s"),
-        ("Moved 1 player to Boss.".into(), "2>1".into())
-    );
-    assert_eq!(m(1, "#4 andy").1, "4>2", "a number, and a name in any case");
-    // Everyone else, never an admin; one couldn't be moved.
-    let (said, moved) = m(1, "@a @s");
-    assert_eq!(moved, "2>1,3>1,4>1");
-    assert!(
-        said.starts_with("Moved 2 players to Boss. 1 couldn't be"),
-        "{said}"
-    );
-    assert_eq!(m(1, "@a Tide").1, "2>4,3>4", "not the one they go to");
-    // @p is the nearest to the admin: the admin.
-    assert_eq!(m(1, "Andy @p").1, "2>1");
-    assert_eq!(
-        m(1, "Andy @a"),
-        ("Name one player to go to.".into(), "".into())
-    );
-    assert!(
-        m(1, "And @s")
-            .0
-            .starts_with("More than one player's name starts with And")
-    );
-    assert_eq!(
-        m(1, "Racer @s").0,
-        "Nobody here is called Racer.",
-        "only the main world"
-    );
-    assert!(m(1, "@x @s").0.starts_with("Use @s"));
-    assert!(m(1, "Andy").0.starts_with("Use /tp <who> <to>"));
-    // Once a second, however many it moves.
+    assert_eq!(m(2, "#2 @s").0, "Only an admin can move other players.");
+    assert!(m(1, "Andy @s").1.is_empty());
+    assert!(m(1, "#4 Andy").1.is_empty());
+    assert_eq!(m(1, "#2 @s"), ("Move request sent. Arrival is not confirmed.".into(), "2>1".into()));
+    assert_eq!(m(1, "#3 @s").0, "Request not sent.");
+    assert_eq!(m(1, "#2 @p").1, "2>1");
+    assert!(m(1, "@p #2").0.contains("selects you"));
+    assert!(m(1, "@s #2").1.is_empty());
+    assert!(m(1, "#2 @a").1.is_empty());
+    assert!(m(1, "#5 @s").1.is_empty());
     vm.load("same time", "clock -= 2").unwrap();
-    assert_eq!(
-        m(1, "Andy @s"),
-        (
-            "Please wait a moment before trying again.".into(),
-            "".into()
-        )
-    );
-    // A server that turned it off.
+    assert_eq!(m(1, "#2 @s").0, "Please wait a moment before trying again.");
     let off = movers(&SCRIPT.replace(r#"local moves = "admin""#, r#"local moves = "off""#));
-    assert_eq!(
-        moving(&off, 1, "Andy @s"),
-        (
-            "This server has turned off moving other players.".into(),
-            "".into()
-        )
-    );
+    assert_eq!(moving(&off, 1, "#2 @s").0, "This server has turned off moving other players.");
+}
+
+#[test]
+fn group_command_queues_one_operation_and_advances_on_timer() {
+    let vm = movers(SCRIPT);
+    assert_eq!(moving(&vm, 1, "@a @s"),
+        ("Group move queued; arrival is not confirmed.".into(), "group>1".into()));
+    vm.load("advance", "local first = step; step = nil; first(); assert(step); local last = step; step = nil; last(); assert(step == nil)").unwrap();
 }

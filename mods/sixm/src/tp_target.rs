@@ -75,6 +75,20 @@ pub(super) fn destination(pos: [f32; 3], age: Duration, clearance: f32) -> Resul
     Ok(offset)
 }
 
+/// Four rings of 16 slots, 32-80 m from the locally seen target.
+pub(super) fn group_destination(pos: [f32; 3], age: Duration, slot: u8) -> Result<[f32; 3], String> {
+    if slot >= 64 { return Err("Invalid group landing slot.".into()); }
+    let [x, y, z] = destination(pos, age, 0.0)?;
+    let radius = 32.0 + f32::from(slot / 16) * 16.0;
+    let angle = f32::from(slot % 16) * std::f32::consts::TAU / 16.0;
+    let (dy, dx) = angle.sin_cos();
+    let offset = [x + radius * dx, y + radius * dy, z];
+    if !offset.iter().all(|n| n.is_finite() && n.abs() < 100_000.0) {
+        return Err("No usable group landing slot.".into());
+    }
+    Ok(offset)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{destination, BY_AIRCRAFT, ON_FOOT, Duration};
@@ -159,4 +173,20 @@ mod tests {
             [2., 0., 0.5]
         );
     }
+}
+
+#[test]
+fn group_slots_fit_cars_and_reject_unusable_targets() {
+    use std::time::Duration;
+    let at = |slot| group_destination([0.; 3], Duration::ZERO, slot).unwrap();
+    for i in 0..64 {
+        for j in i+1..64 {
+            let [x,y,_] = at(i);
+            let [a,b,_] = at(j);
+            assert!((x-a).hypot(y-b) > 12.0);
+        }
+    }
+    assert!(group_destination([0.; 3], Duration::ZERO, 64).is_err());
+    assert!(group_destination([0.; 3], Duration::from_secs(4), 0).is_err());
+    assert!(group_destination([99_999., 0., 0.], Duration::ZERO, 0).is_err());
 }
