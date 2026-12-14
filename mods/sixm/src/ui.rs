@@ -377,7 +377,12 @@ pub fn end_tick(m: &Mod) {
             u.drew = false;
             u.plates_alone = true;
         }
-        crate::nameplates::perf::drawn(began.elapsed(), quick);
+        let how = if quick {
+            crate::nameplates::perf::Drawn::Quick
+        } else {
+            crate::nameplates::perf::Drawn::Egui
+        };
+        crate::nameplates::perf::drawn(began.elapsed(), how);
         return;
     }
     if (others || plates) && usable(m) {

@@ -405,6 +405,10 @@ pub(crate) fn pick(view: &View) {
     let (list, at) = &mut *picked;
     list.clear();
     *at = Some(began);
+    // Hidden, nobody is picked: names then cost nothing.
+    if !shown() {
+        return;
+    }
     if view.id.is_some() {
         list.extend(
             crate::puppets::plate_guids()
@@ -440,8 +444,12 @@ struct Seen {
 }
 
 /// Looked at again a frame, at most: each look is three calls into the game.
-/// With [`MAX_CANDIDATES`] players near, each is looked at every fourth frame.
+/// With [`MAX_CANDIDATES`] players near, each is looked at every fourth frame;
+/// with players coming all the time, still every eighth (see [`due`]).
 const LOOKS: usize = 2;
+/// Seen longer ago than this, a player gets no plate until looked at again:
+/// after a pause, or the map, or many players coming at once.
+const STALE: Duration = Duration::from_millis(500);
 /// Nearer than this, the plate goes over the head bone; farther, over the
 /// ped's middle (a call fewer, and the difference cannot be seen).
 const HEAD_NEAR: f32 = 30.0;
@@ -451,15 +459,37 @@ const MAX_FALLBACK: usize = 2;
 static SEEN: Mutex<BTreeMap<u32, Seen>> = Mutex::new(BTreeMap::new());
 
 /// Which of `nearby` (nearest first) to look at again this frame, at most
-/// `n`: those not seen yet first, nearest first, then those seen longest ago.
-fn due(nearby: &[(u32, Guid)], seen: &BTreeMap<u32, Seen>, n: usize) -> Vec<usize> {
-    let mut order: Vec<(Option<Instant>, usize)> = nearby
-        .iter()
-        .enumerate()
-        .map(|(i, (id, guid))| (seen.get(id).filter(|s| s.guid == *guid).map(|s| s.at), i))
-        .collect();
-    order.sort_by_key(|&(at, i)| (at, i));
-    order.into_iter().take(n).map(|(_, i)| i).collect()
+/// `n`: those not seen yet first, nearest first, then those seen longest
+/// ago. But one seen half of [`STALE`] ago or more goes before them all, so
+/// players coming all the time cannot keep an old answer from being looked at.
+fn due(nearby: &[(u32, Guid)], seen: &BTreeMap<u32, Seen>, n: usize, now: Instant) -> Vec<usize> {
+    let mut known: Vec<(Instant, usize)> = Vec::new();
+    let mut new: Vec<usize> = Vec::new();
+    for (i, (id, guid)) in nearby.iter().enumerate() {
+        match seen.get(id).filter(|s| s.guid == *guid) {
+            Some(s) => known.push((s.at, i)),
+            None => new.push(i),
+        }
+    }
+    known.sort_by_key(|&(at, i)| (at, i));
+    let (old, known): (Vec<_>, Vec<_>) = known
+        .into_iter()
+        .partition(|&(at, _)| now.saturating_duration_since(at) >= STALE / 2);
+    let mut old = old.into_iter().map(|(_, i)| i);
+    let known = known.into_iter().map(|(_, i)| i);
+    let first = old.next();
+    first
+        .into_iter()
+        .chain(new)
+        .chain(old)
+        .chain(known)
+        .take(n)
+        .collect()
+}
+
+/// Whether `seen` still says a plate shows for `guid` at `now`.
+fn still_shown(seen: Option<&Seen>, guid: Guid, now: Instant) -> bool {
+    seen.is_some_and(|s| s.guid == guid && s.shown && now.saturating_duration_since(s.at) <= STALE)
 }
 
 pub(crate) fn draw(m: &Mod) {
@@ -508,7 +538,7 @@ pub(crate) fn draw(m: &Mod) {
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     seen.retain(|id, _| nearby.iter().any(|n| n.1 == *id));
     let ids: Vec<_> = nearby.iter().map(|n| (n.1, n.2)).collect();
-    for i in due(&ids, &seen, LOOKS) {
+    for i in due(&ids, &seen, LOOKS, now) {
         let (id, guid) = ids[i];
         let on = |native| m.call(native, &Args::new().guid(guid)).map(|r| r.bool());
         calls += 1;
@@ -533,7 +563,7 @@ pub(crate) fn draw(m: &Mod) {
             break;
         }
         let (_, opacity) = style(distance, range);
-        if opacity <= 0.03 || !seen.get(&id).is_some_and(|s| s.guid == guid && s.shown) {
+        if opacity <= 0.03 || !still_shown(seen.get(&id), guid, now) {
             continue;
         }
         calls += 1;
@@ -579,7 +609,7 @@ pub(crate) fn draw(m: &Mod) {
     }
     let began = Instant::now();
     fallback(m, &tags, range);
-    perf::drawn(began.elapsed(), false);
+    perf::drawn(began.elapsed(), perf::Drawn::Rects);
 }
 
 /// The nearest plates in the game's own rectangles, where egui does not draw.
@@ -646,10 +676,24 @@ pub(crate) mod perf {
         pub pick: Duration,
         pub look: Duration,
         pub draw: Duration,
+        /// Drawing with the game's rectangles, where egui does not draw.
+        pub rects: Duration,
         pub calls: u64,
         pub frames: u64,
         pub quick: u64,
         pub full: u64,
+        pub rect_frames: u64,
+    }
+
+    /// How the plates were drawn.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Drawn {
+        /// Their pictures handed to the painter, without a frame of egui's.
+        Quick,
+        /// In a frame of egui's (a picture was to be made).
+        Egui,
+        /// With the game's rectangles (egui does not draw).
+        Rects,
     }
 
     struct Windows {
@@ -663,10 +707,12 @@ pub(crate) mod perf {
             pick: Duration::ZERO,
             look: Duration::ZERO,
             draw: Duration::ZERO,
+            rects: Duration::ZERO,
             calls: 0,
             frames: 0,
             quick: 0,
             full: 0,
+            rect_frames: 0,
         },
         since: None,
         last: None,
@@ -695,11 +741,21 @@ pub(crate) mod perf {
             t.calls += calls;
         })
     }
-    /// The plates drawn: `quick`, without a frame of egui's.
-    pub fn drawn(took: Duration, quick: bool) {
-        with(|t| {
-            t.draw += took;
-            if quick { t.quick += 1 } else { t.full += 1 }
+    /// The plates drawn, and how.
+    pub fn drawn(took: Duration, how: Drawn) {
+        with(|t| match how {
+            Drawn::Quick | Drawn::Egui => {
+                t.draw += took;
+                if how == Drawn::Quick {
+                    t.quick += 1;
+                } else {
+                    t.full += 1;
+                }
+            }
+            Drawn::Rects => {
+                t.rects += took;
+                t.rect_frames += 1;
+            }
         })
     }
 
@@ -716,7 +772,7 @@ pub(crate) mod perf {
         let frames = t.frames as f64;
         let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames;
         format!(
-            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} quick, {} with egui)",
+            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} quick, {} with egui), the game's rectangles {:.3} ms ({} frames)",
             over.as_secs_f32(),
             frames / over.as_secs_f64().max(0.001),
             ms(t.pick),
@@ -725,6 +781,8 @@ pub(crate) mod perf {
             ms(t.draw),
             t.quick,
             t.full,
+            ms(t.rects),
+            t.rect_frames,
         )
     }
 
@@ -804,7 +862,7 @@ mod tests {
         let mut last = BTreeMap::new();
         for frame in 0..40u32 {
             let now = start + Duration::from_millis(u64::from(frame) * 16);
-            let due = due(&nearby, &seen, LOOKS);
+            let due = due(&nearby, &seen, LOOKS, now);
             assert!(due.len() <= LOOKS);
             if frame == 0 {
                 assert_eq!(due, [0, 1], "the nearest first, when nobody was seen yet");
@@ -832,7 +890,104 @@ mod tests {
         // Another replica for the same player is looked at at once.
         let mut moved = nearby.clone();
         moved[5].1 = guid(99);
-        assert_eq!(due(&moved, &seen, LOOKS)[0], 5);
+        assert_eq!(due(&moved, &seen, LOOKS, start)[0], 5);
+    }
+
+    #[test]
+    fn players_coming_all_the_time_cannot_keep_an_old_answer() {
+        let guid = |n: u32| Guid {
+            low: u64::from(n),
+            high: 0,
+        };
+        let start = Instant::now();
+        let mut seen: BTreeMap<u32, Seen> = BTreeMap::new();
+        let stay: Vec<(u32, Guid)> = (1..=6).map(|id| (id, guid(id))).collect();
+        let mut next = 100;
+        for frame in 0..300u64 {
+            let now = start + Duration::from_millis(frame * 33);
+            // Six stay near; the two farther places are new players every
+            // frame, as many as are looked at a frame.
+            let mut nearby = stay.clone();
+            for _ in 0..LOOKS {
+                nearby.push((next, guid(next)));
+                next += 1;
+            }
+            seen.retain(|id, _| nearby.iter().any(|n| n.0 == *id));
+            for i in due(&nearby, &seen, LOOKS, now) {
+                let (id, guid) = nearby[i];
+                seen.insert(
+                    id,
+                    Seen {
+                        guid,
+                        shown: true,
+                        at: now,
+                    },
+                );
+            }
+            if frame >= 3 {
+                for &(id, guid) in &stay {
+                    assert!(
+                        still_shown(seen.get(&id), guid, now),
+                        "#{id} not looked at for {} ms at frame {frame}",
+                        now.duration_since(seen[&id].at).as_millis()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn after_a_pause_nobody_shows_until_looked_at_again() {
+        let guid = Guid { low: 7, high: 0 };
+        let at = Instant::now();
+        let seen = Seen {
+            guid,
+            shown: true,
+            at,
+        };
+        assert!(still_shown(
+            Some(&seen),
+            guid,
+            at + Duration::from_millis(100)
+        ));
+        assert!(still_shown(Some(&seen), guid, at + STALE));
+        // Paused, or the map open: the answer is old on the way back.
+        assert!(!still_shown(Some(&seen), guid, at + Duration::from_secs(3)));
+        // Another replica, or never seen, or seen hidden.
+        assert!(!still_shown(Some(&seen), Guid { low: 8, high: 0 }, at));
+        assert!(!still_shown(None, guid, at));
+        assert!(!still_shown(
+            Some(&Seen {
+                shown: false,
+                ..seen
+            }),
+            guid,
+            at
+        ));
+        // The oldest is looked at first on the way back.
+        let mut all = BTreeMap::new();
+        all.insert(
+            1,
+            Seen {
+                at: at + Duration::from_millis(50),
+                ..seen
+            },
+        );
+        all.insert(2, Seen { at, ..seen });
+        all.insert(
+            3,
+            Seen {
+                at: at + Duration::from_millis(20),
+                ..seen
+            },
+        );
+        let nearby = [(1, guid), (2, guid), (3, guid)];
+        assert_eq!(
+            due(&nearby, &all, LOOKS, at + Duration::from_secs(3)),
+            [1, 2]
+        );
+        // Hidden names are not picked: they cost nothing.
+        assert!(perf::said(&perf::Totals::default(), STALE, false, 120).contains("nothing"));
     }
 
     #[test]
@@ -845,6 +1000,7 @@ mod tests {
             frames: 300,
             quick: 297,
             full: 3,
+            ..Default::default()
         };
         let said = perf::said(&t, Duration::from_secs(5), true, 120);
         assert!(said.contains("60 fps"), "{said}");
@@ -854,6 +1010,20 @@ mod tests {
         );
         assert!(
             said.contains("drawing 0.200 ms (297 quick, 3 with egui)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("the game's rectangles 0.000 ms (0 frames)"),
+            "{said}"
+        );
+        let rects = perf::Totals {
+            rects: Duration::from_millis(90),
+            rect_frames: 300,
+            ..t
+        };
+        let said = perf::said(&rects, Duration::from_secs(5), true, 120);
+        assert!(
+            said.contains("drawing 0.200 ms") && said.contains("rectangles 0.300 ms (300 frames)"),
             "{said}"
         );
         assert!(perf::said(&t, Duration::from_secs(5), false, 120).contains("hidden"));
