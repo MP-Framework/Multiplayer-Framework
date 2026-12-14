@@ -14,6 +14,8 @@ use crate::identity::verify;
 
 /// Where the latest release's files are.
 pub const FROM: &str = "https://github.com/traidy2222/sixm/releases/latest/download";
+/// The release key's public half: what signs `update.json`.
+pub const RELEASE_KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 /// The largest files read.
 const MOST_DLL: u64 = 64 << 20;
 const MOST_TEXT: u64 = 4096;
@@ -202,6 +204,107 @@ pub fn check(
         validator,
     })
 }
+/// The largest server program read.
+const MOST_SERVER: u64 = 128 << 20;
+
+/// The server programs a signed manifest may also name, beside the mod's
+/// DLL: `"servers": {"<release file>": "<sha256>"}`. Older readers skip the
+/// field, and older manifests have none.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ServerHashes {
+    #[serde(default)]
+    pub servers: std::collections::BTreeMap<String, String>,
+}
+
+/// A newer server program from the latest release.
+#[derive(Debug)]
+pub struct ServerBinary {
+    pub build: u32,
+    pub bytes: Vec<u8>,
+    /// Its SHA-256, as the signed manifest gives it: kept beside it to check
+    /// it again before it runs.
+    pub sha256: String,
+    pub proof: ServerProof,
+}
+
+/// Keep the original signed bytes: a checksum in the same writable folder
+/// as the program would not authenticate anything on the next start.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerProof {
+    pub manifest: Vec<u8>,
+    pub signature: String,
+}
+
+impl ServerProof {
+    fn expected(&self, key: &str, have: u32, asset: &str) -> Result<(u32, String), String> {
+        let signed = newer(&self.manifest, &self.signature, key, have)?.ok_or("not a newer signed build")?;
+        let hashes: ServerHashes = serde_json::from_slice(&self.manifest).map_err(|e| e.to_string())?;
+        let hash = hashes.servers.get(asset)
+            .filter(|h| h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("build {} has no {asset} signed hash", signed.build))?;
+        Ok((signed.build, hash.to_ascii_lowercase()))
+    }
+
+    pub fn verify_file(&self, key: &str, have: u32, asset: &str, path: &std::path::Path) -> Result<u32, String> {
+        use std::io::Read;
+        let (build, want) = self.expected(key, have, asset)?;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).and_then(|f| f.take(MOST_SERVER + 1).read_to_end(&mut bytes))
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MOST_SERVER || sha256_hex(&bytes) != want {
+            return Err(format!("{asset} does not match its signed hash"));
+        }
+        Ok(build)
+    }
+}
+
+/// The release file `asset` (a server program), if the latest release is a
+/// build newer than `have` that the release key signed. Its bytes must match
+/// the hash the signed manifest gives it: a release that signs only the mod
+/// has no server update (an unsigned checksum list would let whoever can
+/// change the release files run their program on every server). Every file
+/// comes from one tagged release, as the mod's update does.
+pub fn server_binary(from: &str, key: &str, have: u32, asset: &str) -> Result<Option<ServerBinary>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .http_status_as_error(false)
+        .save_redirect_history(from == FROM)
+        .build()
+        .into();
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut res = agent.get(manifest_url(from, epoch)).header("Cache-Control", "no-cache").call().map_err(|e| format!("update.json: {e}"))?;
+    if res.status().as_u16() != 200 {
+        return Err(http_error("update.json", &res).message);
+    }
+    let tagged = if from == FROM { res.get_redirect_history().and_then(|h| h.iter().find_map(tagged_release)) } else { None };
+    let asset_from = tagged.as_deref().unwrap_or(from);
+    let manifest = res.body_mut().with_config().limit(MOST_TEXT).read_to_vec().map_err(|e| e.to_string())?;
+    let hint: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("update manifest: {e}"))?;
+    if hint.build <= have {
+        return Ok(None);
+    }
+    let get = |name: &str, most: u64| -> Result<Vec<u8>, String> {
+        let mut res = agent.get(format!("{asset_from}/{name}")).call().map_err(|e| format!("{name}: {e}"))?;
+        if res.status().as_u16() != 200 {
+            return Err(http_error(name, &res).message);
+        }
+        res.body_mut().with_config().limit(most).read_to_vec().map_err(|e| format!("{name}: {e}"))
+    };
+    let sig = String::from_utf8(get("update.sig", MOST_TEXT)?).map_err(|_| "invalid signature encoding".to_owned())?;
+    let signed = newer(&manifest, &sig, key, have)?.ok_or("not a newer signed build")?;
+    let hashes: ServerHashes = serde_json::from_slice(&manifest).unwrap_or_default();
+    let want = hashes
+        .servers
+        .get(asset)
+        .map(|h| h.to_ascii_lowercase())
+        .ok_or_else(|| format!("build {} has no signed {asset} for this system", signed.build))?;
+    let bytes = get(asset, MOST_SERVER)?;
+    if sha256_hex(&bytes) != want {
+        return Err(format!("the downloaded {asset} is not the one the release lists"));
+    }
+    Ok(Some(ServerBinary { build: signed.build, bytes, sha256: want, proof: ServerProof { manifest, signature: sig } }))
+}
+
 pub fn fetch(from: &str, key: &str, have: u32) -> Result<Option<(u32, Vec<u8>)>, String> {
     check(from, key, have, None)
         .map(|r| r.asset)
@@ -258,6 +361,44 @@ mod tests {
             ("update.sig", signature),
             ("sixm.dll", served_dll.to_vec()),
         ])
+    }
+
+    /// A release with the mod signed and, if `signed`, a server program's
+    /// hash (of `listed`) in the signed manifest. Its checksum list always
+    /// names the program: it must not be enough.
+    fn server_release(key: &Identity, build: u32, program: &[u8], signed: bool, listed: &[u8]) -> String {
+        let mut manifest = serde_json::json!({"build": build, "sha256": sha256_hex(b"dll")});
+        if signed {
+            manifest["servers"] = serde_json::json!({"sixm-server.exe": sha256_hex(listed)});
+        }
+        let manifest = serde_json::to_vec(&manifest).unwrap();
+        let sums = format!("{} *sixm.dll\n{} *sixm-server.exe\n", sha256_hex(b"dll"), sha256_hex(listed));
+        serve(vec![
+            ("update.sig", key.sign_hex(&manifest).into_bytes()),
+            ("update.json", manifest),
+            ("SHA256SUMS.txt", sums.into_bytes()),
+            ("sixm-server.exe", program.to_vec()),
+        ])
+    }
+
+    #[test]
+    fn a_server_takes_only_a_newer_build_whose_hash_is_signed() {
+        let key = Identity::generate().unwrap();
+        let public = key.public_hex();
+        let at = server_release(&key, 9, b"server", true, b"server");
+        let got = server_binary(&at, &public, 8, "sixm-server.exe").unwrap().unwrap();
+        assert_eq!((got.build, got.bytes.as_slice()), (9, &b"server"[..]));
+        assert_eq!(got.sha256, sha256_hex(b"server"));
+        assert!(server_binary(&at, &public, 9, "sixm-server.exe").unwrap().is_none(), "not newer");
+        let swapped = server_release(&key, 9, b"swapped", true, b"server");
+        assert!(server_binary(&swapped, &public, 8, "sixm-server.exe").unwrap_err().contains("not the one"));
+        // Listed only in the unsigned checksum list: no update.
+        let unsigned = server_release(&key, 9, b"server", false, b"server");
+        assert!(server_binary(&unsigned, &public, 8, "sixm-server.exe").unwrap_err().contains("no signed sixm-server.exe"));
+        assert!(server_binary(&at, &public, 8, "sixm-server-linux-x86_64").unwrap_err().contains("no signed sixm-server-linux-x86_64"));
+        let other = Identity::generate().unwrap();
+        let forged = server_release(&other, 9, b"server", true, b"server");
+        assert!(server_binary(&forged, &public, 8, "sixm-server.exe").unwrap_err().contains("not signed"));
     }
 
     #[test]

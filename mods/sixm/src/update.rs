@@ -20,7 +20,7 @@ mod policy;
 /// This build. Raised for every release: only a higher one replaces it.
 pub const BUILD: u32 = 188;
 /// The release key's public half.
-const KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
+const KEY: &str = larp_net::update::RELEASE_KEY;
 
 type Found = Result<Checked, Failure>;
 struct State {

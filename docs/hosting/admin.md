@@ -20,6 +20,8 @@ client change from an ordinary pickup, nor revoke it.
 Type these in the **server window**, without a slash. Use lower case and a
 space before arguments. A player made admin gets restricted script commands,
 not access to the server window. Use Ctrl+C to shut down; `stop` is for a resource.
+`restart` on its own restarts the whole server, with an update if there is one;
+`restart <name>` restarts one resource.
 
 ## Visibility and people
 
@@ -66,6 +68,28 @@ changes. Use the host console commands below; the chat admin role does
 not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
 survive a reconnect. Never use a local menu receipt as that check.
+
+## Restart and update
+
+| Server command | Arguments | Result |
+| --- | --- | --- |
+| `restart` | none (in 30 seconds), `now`, seconds such as `90`, minutes such as `5m` (an hour at most), or `cancel` | Tell everyone, then stop cleanly and start again, on the latest release when it is a newer build. While the countdown runs, `restart now` skips the rest and `restart cancel` calls it off. |
+
+Only the server window takes it: chat admins and **F3 → Admin** can't restart
+the server, as they can't reach any other command here. Players get a private
+message when the countdown starts and again at 10, 5 and 2 minutes and 60, 30, 10, 5, 3 and 1 seconds left;
+their game reconnects by itself once the server is back. The server list
+shows a `restarting` tag during the countdown and is told the server is gone
+when it stops, as with Ctrl+C.
+
+The update is looked for while the countdown runs. Nothing is replaced unless
+the release key signed the newer build number and the program's hash, and
+the downloaded program matches that hash and runs. Otherwise the server
+restarts on the build it has, and says why. [Updating a server](updates.md#restart-from-the-console)
+covers where the new program goes, Docker, and going back by hand.
+
+A folder in `resources/` named `now`, `cancel` or a number keeps
+`restart <that name>` for the resource.
 
 ## Kick, ban and announce
 
@@ -147,7 +171,7 @@ use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
-| `restart` | resource name | Load again, or start if stopped. |
+| `restart` | resource name | Load again, or start if stopped. Without a name it restarts the server (above). |
 | `ensure` | resource name | Same as restart, including reloading a running resource. |
 | `stop` | resource name | Stop that resource and notify clients if it had client content. |
 
