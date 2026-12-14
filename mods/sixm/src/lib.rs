@@ -325,6 +325,7 @@ fn main(m: Mod) {
             ticker.log(&note);
         }
         story::tick(&ticker);
+        protect_story(&ticker);
         if modeswitch::tick(&ticker) {
             protection::tick(&ticker);
             #[cfg(windows)]
@@ -406,6 +407,7 @@ fn main(m: Mod) {
         let all: Vec<Spawned> = state().spawned.drain(..).collect();
         let player = game::player_ped(&unloader);
         for s in all {
+            if s.kind == Kind::Vehicle && !story::free(&unloader) { continue; }
             // Fail closed before reading more fields on a missing or protected handle.
             if !player.is_some_and(|ped| ped != s.guid) || world::existence(&unloader, s.guid) != Some(true) {
                 continue;
@@ -426,6 +428,26 @@ fn main(m: Mod) {
 }
 
 /// Asks for the spawns whose models have loaded, and finds those made.
+fn protect_story(m: &Mod) {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let mode = if story::free(m) { 1 } else if story::active(m) { 2 } else { 3 };
+    let changed = LAST.swap(mode,std::sync::atomic::Ordering::Relaxed) != mode;
+    if mode == 1 { return; }
+    {
+        let mut local = state();
+        local.spawned.retain(|s| s.kind != Kind::Vehicle);
+        local.pending.retain(|s| s.kind != Kind::Vehicle);
+        local.made.retain(|s| s.kind != Kind::Vehicle);
+    }
+    if changed {
+        scene::reset();
+        far_cars::forget_session();
+        ride::forget_session();
+        objects::forget_session();
+        puppets::forget_session();
+    }
+}
+
 fn tick(m: &Mod) {
     limp_guard::flush(m);
     live_pause::tick(m);
@@ -470,6 +492,9 @@ fn tick(m: &Mod) {
 
 /// Asks the title for `p`'s spawn in front of the player.
 fn ask(m: &Mod, p: Pending) -> Result<(), String> {
+    if p.kind == Kind::Vehicle && !story::free(m) {
+        return Err("local vehicle creation has no ownership receipt in story".into());
+    }
     let player = game::player_ped(m).ok_or("no player")?;
     let (at, heading) = world::ahead_of(m, player, p.ahead).ok_or("no player position")?;
     let (heading, before) = match p.kind {
@@ -491,6 +516,7 @@ fn ask(m: &Mod, p: Pending) -> Result<(), String> {
 /// to its spot that is not the player, not one of ours and not what was
 /// there before.
 fn found(m: &Mod, d: &Made) -> Option<Guid> {
+    if d.kind == Kind::Vehicle && !story::free(m) { return None; }
     let g = match d.kind {
         Kind::Ped => world::closest_ped(m, d.at, FIND_RADIUS)?,
         Kind::Vehicle => world::closest_vehicle(m, d.at, FIND_RADIUS, d.model)?,
@@ -555,6 +581,7 @@ fn queue(m: &Mod, kind: Kind, model: u64, ahead: f32, walk_to: Option<Vector3>) 
 }
 
 pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
+    protect_story(m);
     let mut w = line.split_whitespace();
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
@@ -881,6 +908,10 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             let targets: Vec<Spawned> = if which == "all" { state().spawned.clone() } else { vec![find(which)?] };
             let mut said = Vec::new();
             for s in targets {
+                if s.kind == Kind::Vehicle && !story::free(m) {
+                    said.push(format!("#{} unverified vehicle, untouched",s.id));
+                    continue;
+                }
                 let gone = world::delete(m, s.guid, s.kind == Kind::Vehicle);
                 // A vehicle goes at the next frame (the title defers it):
                 // `list` drops it once it no longer exists.
