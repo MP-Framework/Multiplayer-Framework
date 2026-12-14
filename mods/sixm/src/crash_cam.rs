@@ -67,6 +67,7 @@ fn starts_a_crash(since: Option<Duration>) -> bool {
 unsafe extern "system" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
+    #[cfg(test)]
     fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
 }
 
@@ -122,7 +123,7 @@ fn stub(page: usize, back: Back) -> Vec<u8> {
     let asked = jump_from(&mut s, 0x74); // je as_it_was
     s.extend_from_slice(&[0xF6, 0x86, 0xF6, 0x03, 0x00, 0x00, 0x04]); // test byte [rsi+3F6h], 4
     let own_view = jump_from(&mut s, 0x75); // jne as_it_was
-    s.extend_from_slice(&[0x80, 0x67, 0x34, 0xF6]); // and byte [rdi+34h], ~9
+    s.extend_from_slice(&[0xF0, 0x80, 0x67, 0x34, 0xF6]); // lock and byte [rdi+34h], ~9
     s.extend_from_slice(&[0xF0, 0xFF, 0x01]); // lock inc dword [rcx+KEPT_OFF]
     for at in [off, none, other, asked, own_view] {
         land(&mut s, at); // as_it_was:
@@ -199,11 +200,9 @@ fn hook(at: usize, back: Back) -> Result<(usize, bool), String> {
     // Only a hook that reads this page counts as in.
     match ours(at, back) {
         Some(read) if read == page => Ok((page, true)),
-        _ => {
-            // SAFETY: the page is ours, and no code reads it.
-            unsafe { VirtualFree(page as *mut u8, 0, 0x8000) };
-            Err(put)
-        }
+        // The page stays: not finding the hook again is no proof that the
+        // title doesn't run it. Its byte is 0, so it changes nothing then.
+        _ => Err(put),
     }
 }
 
