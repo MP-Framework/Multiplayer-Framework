@@ -31,6 +31,7 @@ local NEAR_GRID = 120      -- metres from the grid spot where a racer is put in 
 local MOVE_AGAIN = 2       -- seconds before a move to the grid that did not start is asked again
 local MOVE_TRIES = 6
 local SEAT_CHECK = 6       -- seconds after the car came before a racer not in it is moved to it
+local NEAR_WAIT = 3        -- seconds a racer near the grid waits for the car before being moved to it
 local engine = type(race) == "table" and type(race.marks) == "function"
 local locks = type(race) == "table" and type(race.world) == "function"
 -- A host with `race.seat` draws only the next checkpoint as a beam, so every
@@ -844,7 +845,7 @@ net.on("race:track", function(serial, list, radius, grid, name, settings)
         current.placed = true
         local pos = mine()
         if pos and flat(pos, current.grid) <= NEAR_GRID and math.abs(pos.z - current.grid.z) <= 40 then
-            current.near = true
+            current.near, current.nearAt = true, now()
             net.emit("race:here", serial)
         else
             move_to_grid(current)
@@ -982,6 +983,12 @@ on("tick", function()
                 say("tip", "You could not be moved to the grid. Type /race leave, get out of any car, then /race join again.", nil, 8000)
             end
         end
+    end
+    -- Near the grid with no car yet: a server from before 2026-12-14 makes
+    -- one only within 30 m of the racer, so they are moved to it.
+    if r.near and not r.car and r.nearAt and t - r.nearAt >= NEAR_WAIT and r.state ~= "running" then
+        r.near = nil
+        move_to_grid(r)
     end
     -- Near the grid and put in the car where they were: if they are still
     -- not in it a while after it came, moved to it after all.

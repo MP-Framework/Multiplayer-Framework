@@ -1610,3 +1610,18 @@ fn a_move_to_the_grid_that_does_not_start_is_asked_again() {
         json!("You could not be moved to the grid. Type /race leave, get out of any car, then /race join again.")
     );
 }
+
+#[test]
+fn a_racer_near_the_grid_with_no_car_is_moved_to_it() {
+    let vm = client(true);
+    // A server from before places a car only within 30 m: none comes.
+    vm.load("p", "pos = {x=0, y=-106, z=2}").unwrap();
+    join_track(&vm);
+    frame(&vm, 2.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(0));
+    frame(&vm, 3.0);
+    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3, -6, 0]]));
+    // It comes once they are there: in it at once.
+    tell(&vm, "race:car", &[json!(1), json!(102)]);
+    assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
+}
