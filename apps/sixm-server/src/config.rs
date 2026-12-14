@@ -78,8 +78,10 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
 
 const ADMINS_HEADER: &str = "\
 # The players who may run restricted commands (such as /say): a player's key
-# a line, with what follows a # ignored. `admin add <player>` and
-# `admin remove <player>`, typed into the running server, change this file.
+# a line, with what follows a # ignored. On a server that requires Fluxer, a
+# line can also be a Fluxer account, fluxer:<id>, which counts from any PC.
+# `admin add <player>` and `admin remove <player>`, typed into the running
+# server, change this file.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, clap::ValueEnum)]
@@ -510,6 +512,11 @@ mod tests {
         add_admin(&admins, "cd34", "bob").unwrap();
         assert_eq!(read_admins(&admins), HashSet::from(["ab12".to_owned(), "cd34".to_owned()]));
         remove_admin(&admins, "ab12").unwrap();
+        assert_eq!(read_admins(&admins), HashSet::from(["cd34".to_owned()]));
+        // A Fluxer account is a line of its own, kept and taken out the same way.
+        add_admin(&admins, "fluxer:42", "Fluxer account").unwrap();
+        assert!(read_admins(&admins).contains("fluxer:42"));
+        remove_admin(&admins, "fluxer:42").unwrap();
         assert_eq!(read_admins(&admins), HashSet::from(["cd34".to_owned()]));
         assert!(std::fs::read_to_string(&admins).unwrap().starts_with("# The players"), "the header stays");
         let _ = std::fs::remove_dir_all(&dir);

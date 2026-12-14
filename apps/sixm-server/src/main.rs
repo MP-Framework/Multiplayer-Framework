@@ -35,9 +35,10 @@
 //!
 //! Settings come from `server.toml` in the working folder (`--config`
 //! another), each as the flag of the same name; a flag given wins
-//! ([`config`]). `admins.txt` beside it holds the admins' keys; the console's
-//! `admin add <player>` / `admin remove <player>` / `admin` change and list
-//! them while the server runs.
+//! ([`config`]). `admins.txt` beside it holds the admins' keys, and on a
+//! server that requires Fluxer also Fluxer accounts (`fluxer:<id>`); the
+//! console's `admin add <player>` / `admin remove <player>` / `admin` change
+//! and list them while the server runs.
 //!
 //! Who can join: `--who home|friends|everyone` ([`reach`]), asked at the first
 //! start; `who` and `invite` in the console.
@@ -449,38 +450,72 @@ fn find_player(server: &larp_net::server::Server, who: &str) -> Option<larp_net:
     players.iter().find(|p| Some(p.id) == id).or_else(|| players.iter().find(|p| p.name.eq_ignore_ascii_case(who))).cloned()
 }
 
-/// `admin`, `admin add <player>`, `admin remove <player|key>`.
+/// `admin`, `admin add <player|fluxer:id>`, `admin remove <player|key|fluxer:id>`.
+/// On a server that requires Fluxer, a player signed in with Fluxer is added
+/// by their account (`fluxer:<id>`): it makes them an admin from any PC.
 fn admin_command(server: &larp_net::server::Server, admins: &Admins, rest: &str) -> String {
+    use larp_net::server::{fluxer_admin, is_admin};
     let (what, who) = rest.split_once(' ').map_or((rest, ""), |(a, b)| (a, b.trim()));
     let mut keys = admins.keys.write().unwrap_or_else(|e| e.into_inner());
+    let account = |p: &larp_net::PlayerInfo| server.handle().fluxer(p.id);
     match what {
         "" | "list" => {
-            let online: Vec<String> = server.players().into_iter().filter(|p| keys.contains(&p.key)).map(|p| format!("#{} {}", p.id, p.name)).collect();
-            format!("{} admins ({}); in now: {}", keys.len(), admins.file.display(), if online.is_empty() { "none".into() } else { online.join(", ") })
+            let online: Vec<String> = server.players().into_iter().filter(|p| is_admin(&keys, &p.key, account(p).as_ref())).map(|p| format!("#{} {}", p.id, p.name)).collect();
+            let by_fluxer = keys.iter().filter(|k| k.starts_with("fluxer:")).count();
+            format!("{} admins, {by_fluxer} of them Fluxer accounts ({}); in now: {}", keys.len(), admins.file.display(), if online.is_empty() { "none".into() } else { online.join(", ") })
+        }
+        "add" if who.to_lowercase().starts_with("fluxer:") => {
+            let entry = fluxer_admin(&who["fluxer:".len()..]);
+            if entry == "fluxer:" || !entry["fluxer:".len()..].chars().all(|c| c.is_ascii_digit()) {
+                return "a Fluxer account is fluxer:<id>, the id in digits".into();
+            }
+            if keys.contains(&entry) {
+                return format!("{entry} is an admin already");
+            }
+            match config::add_admin(&admins.file, &entry, "Fluxer account") {
+                Ok(()) => {
+                    keys.insert(entry.clone());
+                    format!("{entry} is an admin wherever they sign in, on this server while it requires Fluxer (saved in {})", admins.file.display())
+                }
+                Err(e) => format!("not saved: {e}"),
+            }
         }
         "add" => match find_player(server, who) {
             None => format!("no player `{who}` in (`players` lists them)"),
-            Some(p) if keys.contains(&p.key) => format!("{} is an admin already", p.name),
-            Some(p) => match config::add_admin(&admins.file, &p.key, &p.name) {
-                Ok(()) => {
-                    keys.insert(p.key.clone());
-                    server.handle().notice(p.id, "you are an admin of this server now");
-                    format!("{} is an admin (saved in {})", p.name, admins.file.display())
+            Some(p) if is_admin(&keys, &p.key, account(&p).as_ref()) => format!("{} is an admin already", p.name),
+            Some(p) => {
+                // Signed in with Fluxer here: the account, not this PC's key.
+                let (entry, note, by) = match account(&p) {
+                    Some(a) => (fluxer_admin(&a.id), format!("{} (Fluxer {})", p.name, a.username), " by their Fluxer account"),
+                    None => (p.key.clone(), p.name.clone(), ""),
+                };
+                match config::add_admin(&admins.file, &entry, &note) {
+                    Ok(()) => {
+                        keys.insert(entry);
+                        server.handle().notice(p.id, "you are an admin of this server now");
+                        format!("{} is an admin{by} (saved in {})", p.name, admins.file.display())
+                    }
+                    Err(e) => format!("not saved: {e}"),
                 }
-                Err(e) => format!("not saved: {e}"),
-            },
+            }
         },
         "remove" => {
-            let key = find_player(server, who).map(|p| p.key).unwrap_or_else(|| who.to_lowercase());
-            if !keys.remove(&key) {
+            // A player in: their key and their Fluxer account, whichever is listed.
+            let entries = match find_player(server, who) {
+                Some(p) => [Some(p.key.clone()), account(&p).map(|a| fluxer_admin(&a.id))].into_iter().flatten().collect(),
+                None if who.to_lowercase().starts_with("fluxer:") => vec![fluxer_admin(&who["fluxer:".len()..])],
+                None => vec![who.to_lowercase()],
+            };
+            let removed: Vec<String> = entries.into_iter().filter(|e| keys.remove(e)).collect();
+            if removed.is_empty() {
                 return format!("`{who}` is no admin");
             }
-            match config::remove_admin(&admins.file, &key) {
+            match removed.iter().try_for_each(|e| config::remove_admin(&admins.file, e)) {
                 Ok(()) => format!("`{who}` is no admin now"),
                 Err(e) => format!("removed until the server stops, but not from the file: {e}"),
             }
         }
-        _ => "admin | admin add <#id|name> | admin remove <#id|name|key>".into(),
+        _ => "admin | admin add <#id|name|fluxer:id> | admin remove <#id|name|key|fluxer:id>".into(),
     }
 }
 
