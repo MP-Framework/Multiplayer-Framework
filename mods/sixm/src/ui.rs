@@ -395,8 +395,8 @@ pub fn end_tick(m: &Mod) {
     }
 }
 
-/// Hands the painter the plates alone, made of their pictures: false while
-/// one is still to be made.
+/// Hands the painter the plates alone, a square each with its picture on
+/// it: false where it cannot draw yet.
 fn plates_alone() -> bool {
     let mut held = ui();
     let Some(u) = held.as_mut() else { return false };
@@ -409,12 +409,10 @@ fn plates_alone() -> bool {
         egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
     );
     let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
-    let Some(primitives) = u.pictures.quick(list, screen, points) else {
-        return false;
-    };
+    let (primitives, textures) = u.pictures.squares(list, screen, points);
     sixm_egui::submit(sixm_egui::Frame {
         primitives,
-        textures: egui::TexturesDelta::default(),
+        textures,
         pixels_per_point: points,
     });
     u.shown = true;
@@ -922,11 +920,6 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     #[cfg(windows)]
     let badge = crate::voice::badge();
     let output = context.run_ui(raw, |ui| {
-        // Not with a page open: the names would lie over its text.
-        if !screen {
-            let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
-            plates::paint(ui, list, &mut u.pictures);
-        }
         for (i, surface) in [larp_mod_api::Surface::Menu, larp_mod_api::Surface::Hud]
             .into_iter()
             .enumerate()
@@ -970,7 +963,6 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     if !screen {
         u.plates_new = false;
     }
-    u.pictures.after(&output.textures_delta);
     // What was copied or cut goes to Windows' clipboard.
     for command in &output.platform_output.commands {
         if let egui::OutputCommand::CopyText(text) = command
@@ -989,10 +981,23 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         }
     }
     drop(clipboard);
-    let primitives = context.tessellate(output.shapes, output.pixels_per_point);
+    let mut primitives = context.tessellate(output.shapes, output.pixels_per_point);
+    let mut textures = output.textures_delta;
+    // The names under everything else; not with a page open, where they
+    // would lie over its text.
+    if !screen {
+        let list = if u.plates_fresh() { &u.plates[..] } else { &[] };
+        let whole = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
+        );
+        let (names, theirs) = u.pictures.squares(list, whole, points);
+        primitives.splice(0..0, names);
+        textures.append(theirs);
+    }
     sixm_egui::submit(sixm_egui::Frame {
         primitives,
-        textures: output.textures_delta,
+        textures,
         pixels_per_point: output.pixels_per_point,
     });
     #[cfg(windows)]

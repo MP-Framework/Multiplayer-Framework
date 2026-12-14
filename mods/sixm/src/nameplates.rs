@@ -690,16 +690,41 @@ pub(crate) mod perf {
     pub enum Drawn {
         /// Their pictures handed to the painter, without a frame of egui's.
         Quick,
-        /// In a frame of egui's (a picture was to be made).
+        /// With a frame of egui's (for the menus, or the painter was not ready).
         Egui,
         /// With the game's rectangles (egui does not draw).
         Rects,
+    }
+
+    /// What the painter and the name pictures had done when a window began.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Overlay {
+        pub painter: sixm_egui::Stats,
+        pub pictures: u64,
+    }
+
+    impl Overlay {
+        fn now() -> Self {
+            Self {
+                painter: sixm_egui::stats(),
+                pictures: crate::ui::plates::made(),
+            }
+        }
+        fn since(self, before: Overlay) -> Overlay {
+            Overlay {
+                painter: self.painter.since(before.painter),
+                pictures: self.pictures.saturating_sub(before.pictures),
+            }
+        }
     }
 
     struct Windows {
         now: Totals,
         since: Option<Instant>,
         last: Option<(Totals, Duration)>,
+        /// The overlay when this window began, and over the last one.
+        overlay: Option<Overlay>,
+        last_overlay: Option<Overlay>,
     }
 
     static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
@@ -716,15 +741,21 @@ pub(crate) mod perf {
         },
         since: None,
         last: None,
+        overlay: None,
+        last_overlay: None,
     });
 
     fn with(f: impl FnOnce(&mut Totals)) {
         let mut w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let since = *w.since.get_or_insert(now);
+        let began = *w.overlay.get_or_insert_with(Overlay::now);
         if now.duration_since(since) >= WINDOW {
             w.last = Some((std::mem::take(&mut w.now), now.duration_since(since)));
             w.since = Some(now);
+            let overlay = Overlay::now();
+            w.last_overlay = Some(overlay.since(began));
+            w.overlay = Some(overlay);
         }
         f(&mut w.now);
     }
@@ -772,7 +803,7 @@ pub(crate) mod perf {
         let frames = t.frames as f64;
         let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames;
         format!(
-            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} quick, {} with egui), the game's rectangles {:.3} ms ({} frames)",
+            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} alone, {} with the menus' egui), the game's rectangles {:.3} ms ({} frames)",
             over.as_secs_f32(),
             frames / over.as_secs_f64().max(0.001),
             ms(t.pick),
@@ -786,13 +817,36 @@ pub(crate) mod perf {
         )
     }
 
+    /// What the overlay did over a window: every interface it drew, the
+    /// names' and the menus'.
+    pub(super) fn overlay_said(o: &Overlay) -> String {
+        let p = &o.painter;
+        let each = if p.frames == 0 {
+            0.0
+        } else {
+            p.nanos as f64 / 1e6 / p.frames as f64
+        };
+        format!(
+            "overlay: {} frames drawn, {each:.3} ms each in the game's present; {} textures sent ({:.2} MB); {} name pictures made",
+            p.frames,
+            p.sent,
+            p.sent_bytes as f64 / 1e6,
+            o.pictures,
+        )
+    }
+
     pub fn report(shown: bool, range: u32) -> String {
         let w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-        match (w.last, w.since) {
+        let names = match (w.last, w.since) {
             (Some((t, over)), _) => said(&t, over, shown, range),
             (None, Some(since)) => said(&w.now, since.elapsed(), shown, range),
             (None, None) => said(&Totals::default(), WINDOW, shown, range),
-        }
+        };
+        let overlay = w
+            .last_overlay
+            .or_else(|| w.overlay.map(|began| Overlay::now().since(began)))
+            .unwrap_or_else(|| Overlay::now().since(Overlay::default()));
+        format!("{names}\n{}", overlay_said(&overlay))
     }
 }
 
@@ -1009,7 +1063,7 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("drawing 0.200 ms (297 quick, 3 with egui)"),
+            said.contains("drawing 0.200 ms (297 alone, 3 with the menus' egui)"),
             "{said}"
         );
         assert!(
@@ -1027,6 +1081,21 @@ mod tests {
             "{said}"
         );
         assert!(perf::said(&t, Duration::from_secs(5), false, 120).contains("hidden"));
+        let overlay = perf::Overlay {
+            painter: sixm_egui::Stats {
+                frames: 300,
+                nanos: 30_000_000,
+                sent: 2,
+                sent_bytes: 64_000,
+            },
+            pictures: 2,
+        };
+        let said = perf::overlay_said(&overlay);
+        assert!(
+            said.contains("300 frames drawn, 0.100 ms each")
+                && said.contains("2 textures sent (0.06 MB); 2 name pictures made"),
+            "{said}"
+        );
         assert!(
             perf::said(&perf::Totals::default(), Duration::from_secs(5), true, 120)
                 .contains("no names")
