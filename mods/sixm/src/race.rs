@@ -995,7 +995,10 @@ impl RaceCar {
             return;
         }
         self.engine = None;
-        if crate::world::is_dead(m, me) || self.seat_tried.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
+        // Not while a move is under way: once it has landed (its car comes
+        // as it settles).
+        if crate::world::is_dead(m, me) || crate::tp::seat_waits()
+            || self.seat_tried.is_some_and(|t| now.saturating_duration_since(t) < RECHECK) {
             return;
         }
         self.seat_tried = Some(now);

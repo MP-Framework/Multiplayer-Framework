@@ -104,7 +104,10 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    they stand. A move would hold the car back until it has settled (6 s after landing), because a game
    makes no shared thing, not even its own race car, while a teleport is under way: 10 to 12 s from E
    to the seat on build 190, about 2 s without it. Should they still not be in the car 6 s after it came,
-   they are moved to it after all. Further away the client moves 3 m beside the grid spot. A move that
+   they are moved to it after all. Further away the client moves 3 m beside the grid spot. From this
+   build a game makes a car of its own that a script asked for within 30 m while the move settles
+   (once the ground has carried it), and `race.seat` waits for the move to land, so the script seats at
+   once and the car is there about 2 s after landing instead of 6 s or more. A move that
    does not start (one asked while the game has not confirmed the seat of a car the racer is in is
    refused, and the script is not told) is asked again every 2 s, up to six times, and then the racer
    is told to leave and join again; on build 190 they had to do that by hand. The client also

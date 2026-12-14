@@ -274,6 +274,13 @@ fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a script's seat in a car waits: a move is under way and has not
+/// yet landed and been carried by the ground.
+pub(crate) fn seat_waits() -> bool {
+    (*held()).is_some_and(|h| !(h.stage == Stage::Settling && h.carried))
+        || EXIT.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+}
+
 pub fn busy() -> bool {
     held().is_some() || EXIT.lock().unwrap_or_else(PoisonError::into_inner).is_some()
 }
@@ -483,8 +490,17 @@ pub fn watch(m: &Mod, view: &View) {
 pub fn underway(m: &Mod, client: &Client) {
     let Some(h) = *held() else { return };
     if h.stage != Stage::Settling { return; }
-    let Some(seat) = h.route.grant() else { return };
     let mut view = client.view();
+    // Once the ground has carried us: a car of our own that a script asked
+    // for here (a race's car on its grid spot) is made now, not once the
+    // others' things are, 6 s on.
+    let travelling = h.route.grant().map(|s| s.id);
+    if h.carried && let Some(me) = view.id && let Some(at) = game::coords(m, h.me) {
+        for id in objects::own_requested(&view.objects, me, at) {
+            if Some(id) != travelling { objects::tick_own(m, client, &view, id); }
+        }
+    }
+    let Some(seat) = h.route.grant() else { return };
     if game::player_ped(m) != Some(h.me) || Seat::read(m, &view, h.me) != Some(seat) { return; }
     objects::tick_one(m, client, &view, seat.id);
     if seat.seat >= 0 {

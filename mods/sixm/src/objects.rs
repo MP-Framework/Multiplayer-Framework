@@ -615,6 +615,44 @@ fn an_empty_slot_stays_away_until_fresh_motion_or_a_grant() {
 
 /// The same for one car alone: the one we travel in (`crate::tp`), while
 /// nothing else is made or moved.
+/// How near a car of our own that a script asked for (spawned for us, not
+/// shared by us) must be to be made while a teleport settles.
+pub(crate) const OWN_NEAR: f32 = 30.0;
+
+/// Our own cars a script asked the server for, near `at`: a race's car on
+/// its grid spot, made while the move there settles rather than 6 s later.
+pub(crate) fn own_requested<'a>(objects: impl IntoIterator<Item = (&'a u32, &'a larp_net::NetObject)>,
+    me: u32, at: Vector3) -> Vec<u32>
+{
+    objects.into_iter()
+        .filter(|(_, n)| manual(n) && n.owner == me && n.street.is_none()
+            && Vector3::new(n.pos[0], n.pos[1], n.pos[2]).distance(at) <= OWN_NEAR)
+        .map(|(id, _)| *id).collect()
+}
+
+/// Makes (or goes on with) that one car, as an ordinary tick would.
+pub(crate) fn tick_own(m: &Mod, client: &Client, view: &View, id: u32) {
+    run(m, client, view, Some(id));
+}
+
+#[test]
+fn only_our_own_asked_for_cars_near_us_are_made_mid_teleport() {
+    use larp_net::{NetObject, ObjectKind};
+    let car = |id, owner, tag, x| NetObject { id, kind: ObjectKind::Vehicle, tag, owner, model: 1,
+        pos: [x, 0.0, 0.0], heading: 0.0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+    let mut ped = car(5, 1, 0, 0.0);
+    ped.kind = ObjectKind::Ped;
+    let objects = BTreeMap::from([
+        (1, car(1, 1, 0, 3.0)),
+        (2, car(2, 2, 0, 3.0)),
+        (3, car(3, 1, 7, 3.0)),
+        (4, car(4, 1, 0, 80.0)),
+        (5, ped),
+    ]);
+    assert_eq!(own_requested(&objects, 1, Vector3::new(0.0, 0.0, 0.0)), vec![1],
+        "not another's, not one we shared, not one far off, not a person");
+}
+
 pub(crate) fn tick_one(m: &Mod, client: &Client, view: &View, id: u32) {
     if seat_vehicle(id).is_some_and(|g| world::exists(m, g)) {
         run(m, client, view, Some(id));

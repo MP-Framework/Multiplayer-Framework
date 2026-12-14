@@ -501,8 +501,9 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(9), json!(555)]);
-    // Seated once the move to the grid has landed, and the server told so.
-    assert_eq!(vm.eval("return #seats").unwrap(), json!(0));
+    // Put in it at once (the game waits for the move to land), and the
+    // server told once the move to the grid has landed.
+    assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
     vm.load("p", "pos = {x=-3, y=-6, z=0}").unwrap();
     frame(&vm, 0.5);
     assert_eq!(vm.eval("return {seats, emitted}").unwrap(), json!([[102], [["race:here", 1]]]));
