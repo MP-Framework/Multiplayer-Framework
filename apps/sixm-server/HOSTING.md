@@ -131,7 +131,12 @@ it checks the pass's signature against the list's key, built into sixm.
   isn't used, and character names (`first_join`) aren't claimed.
 - `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
   signed by another key (64 hex digits), for a list of your own that signs
-  passes. The SixM list's are always taken.
+  passes. The SixM list's are always taken. Whoever holds such a key can say
+  that a player is any Fluxer account, also one of your admins: only add a
+  key you trust that far.
+
+A pass is checked when a player joins. One that expires while they play
+doesn't put them out.
 
 On required servers, resources see a signed-in player's account as `player.fluxer`
 (`{ id, username, name }`; `id` is text). The other players there get only

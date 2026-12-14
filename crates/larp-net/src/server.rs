@@ -1197,6 +1197,14 @@ impl Handle {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
     }
 
+    /// Player `id`'s key and checked Fluxer account, both of the one
+    /// connection: `session`'s if given, and only while it is the one in.
+    pub fn who(&self, id: u32, session: Option<u64>) -> Option<(String, Option<crate::fluxer::Account>)> {
+        hub(&self.hub).peers.get(&id)
+            .filter(|p| session.is_none_or(|s| p.session == s && p.conn.close_reason().is_none()))
+            .map(|p| (p.info.key.clone(), p.fluxer.clone()))
+    }
+
     /// Player `id`'s Fluxer account, where they signed in with one.
     pub fn fluxer(&self, id: u32) -> Option<crate::fluxer::Account> {
         hub(&self.hub).peers.get(&id).and_then(|p| p.fluxer.clone())
@@ -1900,8 +1908,11 @@ fn signed_in(options: Option<&FluxerOptions>, key: &str, pass: Option<crate::flu
     let Some(options) = options else { return Ok(None) };
     let pass = pass.ok_or_else(|| crate::fluxer::REQUIRED.to_owned())?;
     pass.check(key, &crate::fluxer::trusted(&options.trust), crate::fluxer::now())
+        .ok()
+        // The id may name an admin and a profile page: digits, or no account.
+        .filter(|data| crate::fluxer::valid_id(&data.account.id))
         .map(|data| Some(data.account))
-        .map_err(|_| crate::fluxer::REQUIRED.to_owned())
+        .ok_or_else(|| crate::fluxer::REQUIRED.to_owned())
 }
 
 /// Why a player signed in with Fluxer can't join a server that requires it

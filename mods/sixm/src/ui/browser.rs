@@ -766,7 +766,7 @@ impl State {
                         }
                         if star {
                             self.star(dir, &server.key);
-                        } else if row.double_clicked() && !self.reset_click {
+                        } else if row.double_clicked() && !self.reset_click && !needs_fluxer(&server.listing) {
                             actions.push(Action::Join(server.key.clone()));
                         } else if row.clicked() {
                             // The second click on Clear may land on a restored row.
@@ -803,12 +803,9 @@ impl State {
                 ui.label(RichText::new(tag).small().color(DIM));
             }
         });
-        let fluxer_required = l.tags.iter().any(|t| t == "fluxer-required");
+        let fluxer_required = needs_fluxer(l);
         if fluxer_required {
-            ui.colored_label(
-                PINK,
-                "Fluxer required: this server and its players see your Fluxer name and profile.",
-            );
+            ui.colored_label(PINK, FLUXER_SHARED);
             // The server names its players after their Fluxer account.
             ui.label(
                 RichText::new(match view.fluxer.account {
@@ -919,17 +916,24 @@ impl State {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for visit in &self.history {
+                    // A server still listed is joined as the list has it now.
+                    let listed = view
+                        .servers
+                        .iter()
+                        .find(|s| !visit.key.is_empty() && s.key == visit.key);
+                    // It may require Fluxer only since the last visit.
+                    let fluxer = listed.is_some_and(|s| needs_fluxer(&s.listing));
+                    if fluxer {
+                        ui.colored_label(PINK, FLUXER_SHARED);
+                    }
                     ui.horizontal(|ui| {
+                        let text = if fluxer { "Join with Fluxer" } else { "Join" };
                         if ui
-                            .add_enabled(view.joining.is_none(), egui::Button::new("Join"))
+                            .add_enabled(view.joining.is_none(), egui::Button::new(text))
                             .clicked()
                         {
-                            // A server still listed is joined as the list has it now.
-                            match view
-                                .servers
-                                .iter()
-                                .find(|s| !visit.key.is_empty() && s.key == visit.key)
-                            {
+                            match listed {
+                                Some(listed) if fluxer => actions.push(Action::FluxerJoin(listed.key.clone())),
                                 Some(listed) => actions.push(Action::Join(listed.key.clone())),
                                 None => actions.push(Action::Direct {
                                     name: visit.name.clone(),
@@ -1071,6 +1075,14 @@ mod tests {
         assert_eq!(ago(2 * 3600), "2 h ago");
         assert_eq!(ago(3 * 86_400), "3 days ago");
     }
+}
+
+const FLUXER_SHARED: &str = "Fluxer required: this server and its players see your Fluxer name and profile.";
+
+/// Whether joining shares the player's Fluxer account: said beside every
+/// button that does.
+fn needs_fluxer(l: &larp_net::list::Listing) -> bool {
+    l.tags.iter().any(|t| t == "fluxer-required")
 }
 
 /// The top bar's Fluxer part (drawn right to left).

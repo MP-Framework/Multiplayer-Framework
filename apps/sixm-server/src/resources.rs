@@ -520,7 +520,9 @@ impl Host {
     }
 
     fn is_admin(&self, id: u32) -> bool {
-        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key, self.handle.fluxer(id).as_ref()))
+        // The connection that typed the command, not one that took its place.
+        let session = self.session.get().and_then(|(s, _)| s);
+        id == 0 || self.handle.who(id, session).is_some_and(|(key, account)| admin_key(&self.admins, &key, account.as_ref()))
     }
 
     /// A console line: the resources' own commands, else a resource's.
@@ -753,7 +755,7 @@ impl Host {
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
-        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key, h.fluxer(id).as_ref()))))?;
+        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.who(id, None).is_some_and(|(key, account)| admin_key(&admins, &key, account.as_ref()))))?;
         let h = self.handle.clone();
         vm.function("world", "get", move |lua, ()| {
             let w = h.world();

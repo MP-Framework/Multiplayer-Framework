@@ -48,7 +48,8 @@ fn fluxer_required(server: &Listed) -> bool {
 }
 
 /// A join the player asked for in F8: its Join buttons, History, Favourites,
-/// a double click or Enter, or a mode switch started there. A server that
+/// Enter, or a mode switch started there (a double click joins only servers
+/// that don't require Fluxer). A server that
 /// requires Fluxer gets the account, signing in first when signed out: F8
 /// says such a server and its players see the Fluxer name and profile. Joins F8 did not start
 /// (the console, rejoining the last server) still never send it.
