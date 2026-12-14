@@ -112,7 +112,7 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    once and the car is there about 2 s after landing instead of 6 s or more. A move that
    does not start (one asked while the game has not confirmed the seat of a car the racer is in is
    refused, and the script is not told) is asked again every 2 s, up to six times, and then the racer
-   is told to leave and join again; on build 190 they had to do that by hand. The client also
+   is told to leave and join again; on build 190 they had to do that by hand. A move ends on arrival, settled or not, and at GO: seated during the settle, a racer may drive off before it ends, and a move asked again then would put them back at the start. The client also
    holds the race's time (clock stopped), weather and no traffic through `race.world`, for that game only.
    No traffic means the game makes none, and the host takes away the game's own vehicles (traffic,
    parked cars, the airport's planes) within 300 m of the racer, up to eight a second. It keeps the last

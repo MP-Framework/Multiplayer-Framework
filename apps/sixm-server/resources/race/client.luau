@@ -966,25 +966,29 @@ on("tick", function()
     end
     offer(nil)
     local t = now()
+    -- A move to the grid ends on arrival, settled or not (seated, the racer
+    -- may drive off before it settles), and at GO: one asked again later
+    -- would put them back at the start mid-race.
+    if r.moveTo and r.state == "running" then r.moveTo, r.seatLater = nil, nil end
     if r.moveTo then
         local pos = mine()
         local there = pos and flat(pos, r.moveTo) <= 8 and math.abs(pos.z - r.moveTo.z) <= 5
-        local busy = type(teleport.busy) == "function" and teleport.busy()
-        if there and not r.here then
-            -- Landed: the server makes the car now, not when our position
-            -- next reaches it.
-            r.here = true
-            net.emit("race:here", r.serial)
-            if not r.car then say("toast", "Your car is on its way.", nil, 4000) end
-        end
-        if there and not busy then
-            -- The move is done: into the car again, if it was moved to it.
+        if there then
             r.moveTo = nil
+            if not r.here then
+                -- Landed: the server makes the car now, not when our
+                -- position next reaches it.
+                r.here = true
+                net.emit("race:here", r.serial)
+                if not r.car then say("toast", "Your car is on its way.", nil, 4000) end
+            end
+            -- Into the car again, if moved to it (the game waits for the
+            -- move to land).
             if r.seatLater then
                 r.seatLater = nil
                 seat(r.car)
             end
-        elseif not there and not busy and t - r.movedAt >= MOVE_AGAIN then
+        elseif not (type(teleport.busy) == "function" and teleport.busy()) and t - r.movedAt >= MOVE_AGAIN then
             if r.moves < MOVE_TRIES then
                 move_to_grid(r)
             else

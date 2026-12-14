@@ -1652,3 +1652,38 @@ fn the_client_moves_to_the_grid_when_the_server_says_so() {
     tell(&vm, "race:move", &[json!(1)]);
     assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3, -6, 0]]));
 }
+
+#[test]
+fn a_racer_who_arrived_while_the_move_settles_is_not_moved_back_after_go() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=500, y=500, z=0}").unwrap();
+    join_track(&vm);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+    tell(&vm, "race:car", &[json!(1), json!(102)]);
+    // There, still settling: the move is done.
+    vm.load("p", "teleport.busy = function() return true end pos = {x=-3, y=-6, z=0}").unwrap();
+    frame(&vm, 1.0);
+    // GO, and away up the track while it still settles.
+    tell(&vm, "race:countdown", &[json!(1), json!(0)]);
+    frame(&vm, 2.0);
+    vm.load("p", "pos = {x=0, y=80, z=0}").unwrap();
+    frame(&vm, 3.0);
+    // Settled: no second move.
+    vm.load("p", "teleport.busy = function() return false end").unwrap();
+    frame(&vm, 6.0);
+    frame(&vm, 9.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+}
+
+#[test]
+fn a_move_still_asked_for_at_go_is_dropped() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=500, y=500, z=0}").unwrap();
+    join_track(&vm);
+    // Never arrived; GO comes: no more moves to the start.
+    tell(&vm, "race:countdown", &[json!(1), json!(0)]);
+    frame(&vm, 1.0);
+    frame(&vm, 4.0);
+    frame(&vm, 7.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+}
