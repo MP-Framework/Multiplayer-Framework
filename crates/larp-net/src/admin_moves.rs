@@ -55,6 +55,24 @@ struct Group {
     requested: usize,
     skipped: usize,
 }
+impl Group {
+    // False means discard this queue, including on cancellation between batches.
+    fn advance(&mut self, now: Instant, enabled: bool, admin: Option<Life>, target: Option<Life>,
+               mut send: impl FnMut(u32, Life, usize) -> bool) -> bool {
+        if !enabled || admin.as_ref() != Some(&self.admin_life) || target.as_ref() != Some(&self.target_life) {
+            return false;
+        }
+        if now >= self.next {
+            for _ in 0..GROUP_BATCH {
+                let Some((id, expected, slot)) = self.pending.pop_front() else { break; };
+                if send(id, expected, slot) { self.requested += 1; } else { self.skipped += 1; }
+            }
+            self.next = now + GROUP_INTERVAL;
+        }
+        !self.pending.is_empty()
+    }
+}
+
 fn group_text(requested: usize, skipped: usize, stopped: bool) -> String {
     format!("{}Move requests sent: {requested}; not sent: {skipped}. Arrival is not confirmed.",
         if stopped { "Group stopped. " } else { "" })
@@ -120,26 +138,19 @@ impl Moves {
         let h = hub(&server.hub);
         let admin = h.peers.get(&g.admin).filter(|p| p.session == g.admin_life.session);
         let destination = h.peers.get(&g.target).filter(|p|
-            life(p).as_ref() == Some(&g.target_life) && p.raw_pose.is_some_and(|(pos, _)| {
+            p.raw_pose.is_some_and(|(pos, _)| {
                 pos.iter().zip(g.origin).all(|(a,b)| (*a-b).abs() <= 2.0)
             }));
-        if let (true, Some(_), Some(to)) = (enabled, admin.filter(|a|
-            life(a).as_ref() == Some(&g.admin_life) && crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref())), destination)
+        let authorised = admin.filter(|a| crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()));
+        if g.advance(Instant::now(), enabled, authorised.and_then(life), destination.and_then(life),
+            |id, expected, slot| {
+                h.peers.get(&id).is_some_and(|p| life(p).as_ref() == Some(&expected)
+                    && !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())
+                    && destination.is_some_and(|to| dispatch(p, to, "summon_group", &slot.to_string())))
+            })
         {
-            if Instant::now() >= g.next {
-                for _ in 0..GROUP_BATCH {
-                    let Some((id, expected, slot)) = g.pending.pop_front() else { break; };
-                    let sent = h.peers.get(&id).is_some_and(|p| life(p).as_ref() == Some(&expected)
-                        && !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())
-                        && dispatch(p, to, "summon_group", &slot.to_string()));
-                    if sent { g.requested += 1; } else { g.skipped += 1; }
-                }
-                g.next = Instant::now() + GROUP_INTERVAL;
-            }
-            if !g.pending.is_empty() {
-                self.group = Some(g);
-                return true;
-            }
+            self.group = Some(g);
+            return true;
         }
         if let Some(p) = admin {
             let _ = p.tx.send(ServerMsg::Notice {
@@ -223,4 +234,33 @@ fn exact_life_and_connection() {
 #[test]
 fn group_report_distinguishes_dispatch_from_arrival_and_cancellation() {
     assert_eq!(group_text(2, 3, true), "Group stopped. Move requests sent: 2; not sent: 3. Arrival is not confirmed.");
+}
+
+#[test]
+fn group_limits_each_batch_and_checks_cancellation_even_before_the_next_tick() {
+    let now = Instant::now();
+    let life = |session| Life { session, since: now };
+    let mut g = Group {
+        admin: 1, admin_life: life(1), target: 2, target_life: life(2), origin: [0.; 3],
+        pending: (0..5).map(|i| (3 + i, life(3 + u64::from(i)), i as usize)).collect(),
+        next: now, requested: 0, skipped: 0,
+    };
+    let mut slots = Vec::new();
+    assert!(g.advance(now, true, Some(life(1)), Some(life(2)), |_, _, slot| {
+        slots.push(slot);
+        slot == 0
+    }));
+    assert_eq!(slots, [0, 1]);
+    assert_eq!((g.requested, g.skipped, g.pending.len()), (1, 1, 3));
+    let early = now + Duration::from_millis(499);
+    let never = |_, _, _| -> bool { panic!("unexpected dispatch") };
+    assert!(g.advance(early, true, Some(life(1)), Some(life(2)), never));
+    assert!(!g.advance(early, false, Some(life(1)), Some(life(2)), never));
+    assert!(!g.advance(early, true, None, Some(life(2)), never));
+    assert!(!g.advance(early, true, Some(life(1)), None, never));
+    assert!(!g.advance(early, true, Some(life(1)), Some(life(99)), never));
+    let respawn = Life { session: 2, since: early };
+    assert!(!g.advance(early, true, Some(life(1)), Some(respawn), never));
+    assert!(g.advance(now + GROUP_INTERVAL, true, Some(life(1)), Some(life(2)), |_, _, _| true));
+    assert_eq!(g.pending.len(), 1);
 }
