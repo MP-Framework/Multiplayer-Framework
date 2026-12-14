@@ -175,16 +175,29 @@ fn open(root: &Path, settings: &Settings, ticket: &Ticket) -> DatabaseResult<Con
     db.set_prepared_statement_cache_capacity(16);
     Ok(db)
 }
+thread_local! {
+    /// The first row the running statement put in, for the id of a save with
+    /// several rows. A worker has its connections on its own thread.
+    static FIRST_NEW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
 fn perform(db: &mut Connection, settings: &Settings, ticket: &Ticket) -> DatabaseResult<Answer> {
+    db.update_hook(Some(|what: rusqlite::hooks::Action, _: &str, _: &str, id: i64| {
+        if what == rusqlite::hooks::Action::SQLITE_INSERT && FIRST_NEW.get().is_none() {
+            FIRST_NEW.set(Some(id));
+        }
+    }))
+    .map_err(err)?;
     db.execute_batch("BEGIN").map_err(err)?;
     db.authorizer(Some(authorize)).map_err(err)?;
     let mut result = Answer::Count(0);
     let mut budget = Expansion::new(settings);
+    // One time limit for the whole request: every other file on this worker
+    // waits for it, and so does a server that stops.
+    let start = Instant::now();
+    let run = Duration::from_millis(settings.run_ms);
+    db.progress_handler(500, Some(move || start.elapsed() >= run))
+        .map_err(err)?;
     for query in &ticket.queries {
-        let start = Instant::now();
-        let run = Duration::from_millis(settings.run_ms);
-        db.progress_handler(500, Some(move || start.elapsed() >= run))
-            .map_err(err)?;
         let expired =
             !ticket.transaction && ticket.at.elapsed() > Duration::from_millis(settings.wait_ms);
         result = run_query(db, settings, query, expired, &mut budget).map_err(|why| {
@@ -469,7 +482,13 @@ fn execute(
     }
     let flexible = matches!(query.kind.as_str(), "query" | "prepare" | "rawExecute");
     if matches!(query.kind.as_str(), "run" | "insert") || (flexible && stmt.column_count() == 0) {
+        FIRST_NEW.set(None);
         let changed = stmt.raw_execute().map_err(err)?;
+        // As MySQL answers: the first new row's id, 0 when there was none.
+        let new_id = match FIRST_NEW.take() {
+            Some(_) if changed == 1 => db.last_insert_rowid(),
+            first => first.unwrap_or(0),
+        };
         if flexible {
             return Ok(Answer::One(Some(vec![
                 (
@@ -478,12 +497,12 @@ fn execute(
                 ),
                 (
                     "insertId".into(),
-                    Cell::Plain(SqlValue::Integer(db.last_insert_rowid())),
+                    Cell::Plain(SqlValue::Integer(new_id)),
                 ),
             ])));
         }
-        return Ok(Answer::Count(if query.kind == "insert" && changed == 1 {
-            db.last_insert_rowid()
+        return Ok(Answer::Count(if query.kind == "insert" {
+            new_id
         } else {
             changed as i64
         }));

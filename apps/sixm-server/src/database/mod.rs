@@ -277,6 +277,51 @@ mod regression {
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
     }
+    /// The id of a save with several rows is the first new one's, as in
+    /// MySQL: never a count, which could be another row's id.
+    #[test]
+    fn several_rows_answer_the_first_new_id() {
+        let tmp = Scratch::new();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        let last = |commands: &[(&str, &str)]| {
+            submit(&engine, "ids", commands).recv_timeout(Duration::from_secs(5)).unwrap().unwrap()
+        };
+        last(&[
+            ("run", "CREATE TABLE t(id INTEGER PRIMARY KEY, n INTEGER UNIQUE)"),
+            ("run", "INSERT INTO t VALUES(40, 1)"),
+        ]);
+        for (sql, id) in [
+            ("INSERT INTO t(n) VALUES(2),(3),(4)", 41),
+            ("INSERT INTO t(n) VALUES(5)", 44),
+            ("INSERT OR IGNORE INTO t(n) VALUES(5),(1)", 0),
+            ("INSERT INTO t(n) VALUES(5) ON CONFLICT(n) DO UPDATE SET n=n", 0),
+        ] {
+            let answer = last(&[("insert", sql)]);
+            assert!(matches!(answer, Answer::Count(n) if n == id), "{sql}");
+        }
+    }
+    /// Many statements that are each quick enough still share one limit.
+    #[test]
+    fn a_long_transaction_ends_at_the_time_limit() {
+        let tmp = Scratch::new();
+        let config = Settings { run_ms: 300, ..Default::default() };
+        let engine = Engine::new(tmp.0.clone(), config);
+        submit(&engine, "slow", &[("run", "CREATE TABLE t(n INTEGER)")])
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let work = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<200000) SELECT count(*) FROM c";
+        let mut commands = vec![("scalar", work); 60];
+        commands.insert(0, ("run", "INSERT INTO t VALUES(1)"));
+        let at = Instant::now();
+        let answer = submit(&engine, "slow", &commands).recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(answer.is_err());
+        assert!(at.elapsed() < Duration::from_secs(5));
+        assert!(matches!(
+            read(&engine, "slow", "SELECT count(*) FROM t"),
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(0))))
+        ));
+    }
     #[test]
     fn separate_files_shared_group_and_aborted_third() {
         let tmp = Scratch::new();
