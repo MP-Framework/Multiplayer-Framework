@@ -163,7 +163,10 @@ register_command("tp", tp, {help="go to your waypoint, or to a player: /tp [name
         "admins: use #id or selectors for BOTH values, e.g. /tp #2 @s",
         "admins: @a only first (group), @s only second (you); @p may be you",
     }})
-register_command("tpwp", function() ui.notify("/tpwp is gone: place a waypoint on the map and type /tp.") end)
+register_command("tpwp", function()
+    if type(teleport.player) ~= "function" then return request("travel", 0) end
+    ui.notify("/tpwp is gone: place a waypoint on the map and type /tp.")
+end)
 register_command("meet", function(_,args)
     if #args == 0 then return request("share",0) end
     if #args == 1 then

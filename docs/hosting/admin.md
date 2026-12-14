@@ -237,15 +237,17 @@ Each kind of teleport can be on for everyone, for admins only, or off:
 | `player` | the same | `"all"` (default), `"admin"`, `"off"` | `/tp <name or #id>`, `/tp @p`, `/tp @r` |
 | `moves` | top of `resources/moderation/server.luau` | `"admin"` (default), `"off"` | admins moving other players: `/tp <who> <to>` and `@a` |
 
-To turn every teleport off, set `travel`, `player` and `moves` to `"off"`,
-then `restart waypoint` and `restart moderation`. A player on an older SixM
-isn't limited by `player`; it holds once they update.
+Set all four to `"off"`, then `restart waypoint` and `restart moderation`
+to disable these commands. The server checks travel, sharing and forced
+moves. `player` is a client command setting, not a server admission check;
+older clients may ignore it. None of these switches controls admin visits
+(`/goto`) or invitations via `/bring`.
 
-An admin's `/tp <who> <to>` moves players **at once, without asking them**,
-unlike `/bring`. `who` and `to` are each a name start, `#id` or a selector:
-`@s` (you), `@p` (the nearest player, which can be you), `@r` (anyone) or `@a`
-(everyone; for admins only, and it leaves out other admins). `to` names one
-player, so `/tp @a @s` brings everyone to you. Admins aren't moved by other
+Admin moves need two explicit values, each a `#id`, `@p` (nearest, possibly
+you) or `@r` (random other player). Only the first may be `@a` (group);
+only the second may be `@s` (you). For example, `/tp @a @s` requests moves
+to you without asking for consent. A name, even two words, is a visit,
+as is `/tp player #5`. Admins aren't moved by other
 admins, and both players must be alive in main free roam. A player on an older
 SixM isn't moved. The admin commands, `/time` and `/weather` included, show up
 in an admin's chat suggestions, Tab and `/help`.

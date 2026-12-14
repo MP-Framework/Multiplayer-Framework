@@ -259,3 +259,11 @@ fn departure_never_turns_a_visit_into_a_move() {
         assert!(tp(&vm, "@s #2").2.is_empty());
     }
 }
+
+#[test]
+fn legacy_tpwp_still_requests_travel() {
+    let vm = tp_client(None);
+    vm.load("legacy", "teleport.player = nil; marker = 5").unwrap();
+    vm.command("tpwp", 0, &[], "tpwp").unwrap().unwrap();
+    assert_eq!(vm.eval("return asked[2]").unwrap(), json!("travel"));
+}

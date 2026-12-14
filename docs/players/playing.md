@@ -6,7 +6,7 @@
 
 Press **T** to chat. Enter sends; Esc cancels. **/** starts a command.
 Up and Down recall sent lines; Page Up and Page Down scroll; Tab completes
-a command or a player's name, and `/help <command>` explains one. Plain chat
+a command or inserts a player's `#id`, and `/help <command>` explains one. Plain chat
 goes to everyone. Use `/near hello` for people within 40 m in the same
 zone or `/w #12 hello` for player 12. Whispers still pass through the server.
 
@@ -20,6 +20,10 @@ follow the same player to a new number only while they are visible in
 this connection. If alone in Story Mode, check the roster hint. To switch,
 select a Free Roam server and confirm the mode change.
 `/blips status` checks nearby player markers.
+
+A name with spaces or `/tp player #12` still means a visit. An admin
+move needs two explicit IDs or selectors, such as `/tp #12 @s` or
+`/tp @a @s` (`@a` only first, `@s` only second). Use Tab to choose by name.
 
 On a server in free roam, the pause menu and the map don't stop the game:
 traffic, people and other players keep moving behind them, and you can
