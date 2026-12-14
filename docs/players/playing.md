@@ -123,7 +123,13 @@ Under **More**, adjust the steering range, dead zone and curve, check every
 axis, or bind buttons and keys. Release, press and release a pedal before
 checking its bar. Inversion follows the two stops. Shared gas and brake
 use one resting position and opposite ends. Use **Save changes** after
-manual edits. No driving, gear changes, shortcut actions or forces yet.
+manual edits.
+
+To drive, tick **Drive with the wheel (early version)**, close settings, get
+into a car on a server, press gas and brake once and release both. Keyboard
+and controller keep working. Under **More**, a wheel button can be given a
+controller button; each is off until you choose one. There are no gear
+changes or force feedback yet.
 
 **Copy report** puts product codes, control counts, driver ranges and the
 guide's observed movement on the clipboard. **Save report** writes the same
