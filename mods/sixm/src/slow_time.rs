@@ -13,7 +13,9 @@
 //! (title+0x6DD88F4), each to 0.1 while open and back to 1.0.
 //!
 //! The down menu's code (title+0x2259160) sets the third speed two ways:
-//! - as it opens, it writes 0.1 straight in (title+0x22592D5);
+//! - as it opens, it writes 0.1 straight in (title+0x22592D5), and works
+//!   out the slowest speed with a 0.1 of its own (title+0x5FC7020), not
+//!   with the one it wrote;
 //! - its easing (title+0x1F68ED0) moves it from where it was (+4 in its
 //!   caller's object) towards 0.1 or 1.0 (the pair at title+0x615A1E0)
 //!   and stores it (title+0x1F68F75).
@@ -33,7 +35,9 @@
 //!
 //! All five stores are hooked. While online, each stores 1.0 where it
 //! would have slowed time, and the slowest speed is worked out from that,
-//! as before; a script can still ask for time to run faster. The other two
+//! as before. Only the menu's opening skips that step, as the title itself
+//! does when it doesn't slow time there: its own 0.1 would win. A script
+//! can still ask for time to run faster. The other two
 //! speeds, and these offline, are left alone.
 //!
 //! sixm can be replaced while the game runs (`update now`, a reload). The
@@ -55,6 +59,10 @@ const OPENS_EXPECT: [u8; 17] = [
     0xC7, 0x05, 0x19, 0xF6, 0xB7, 0x04, 0xCD, 0xCC, 0xCC, 0x3D, 0x83, 0x3D, 0xCA, 0xE5, 0x91, 0x08,
     0x00,
 ];
+/// Where the title goes on when the menu opens without slowing time (the
+/// `jnz` right before [`OPENS_AT`] goes here too): past the 0.1 and past
+/// working out the slowest speed, which would use 0.1 whatever is stored.
+const OPENS_SKIP: usize = 0x225_94AC;
 /// The flag that `cmp` reads: whether the slowest or the fastest speed wins.
 const FASTEST_WINS: usize = 0xAB7_78B0;
 /// The easing's last steps: `vmovss xmm2,[rsi+4]; vsubss xmm1,xmm1,xmm2;
@@ -159,31 +167,31 @@ fn unless_kept(s: &mut Vec<u8>) -> usize {
 }
 
 /// The hook as the menu opens. If the byte at `page + KEEP` is set, it
-/// writes 1.0 to `speed` and counts it, else 0.1 as the title does; then it
-/// makes the title's compare of the dword at `flag` with 0 and goes on at
-/// `back`. Every register is kept.
-fn opens(page: usize, speed: usize, flag: usize, back: usize) -> Vec<u8> {
+/// writes 1.0 to `speed`, counts it and goes on at `skip`. Else it writes
+/// 0.1 as the title does, makes the title's compare of the dword at `flag`
+/// with 0 and goes on at `back`. Every register is kept.
+fn opens(page: usize, speed: usize, flag: usize, back: usize, skip: usize) -> Vec<u8> {
     let mut s = Vec::new();
     head(&mut s, page);
     let slow = unless_kept(&mut s);
     s.extend_from_slice(&[0xF0, 0xFF, 0x01]); // lock inc dword [rcx+KEPT_OFF]
-    s.push(0xB9); // mov ecx, 1.0
-    s.extend_from_slice(&FULL.to_le_bytes());
-    let store = jump_from(&mut s, 0xEB); // jmp store
+    store(&mut s, speed, FULL);
+    s.extend_from_slice(&crate::crashfix::jump(skip));
     land(&mut s, slow); // slow:
-    s.push(0xB9); // mov ecx, 0.1
-    s.extend_from_slice(&SLOW.to_le_bytes());
-    land(&mut s, store); // store:
-    s.push(0x50); // push rax
-    s.extend_from_slice(&[0x48, 0xB8]); // mov rax, speed
-    s.extend_from_slice(&(speed as u64).to_le_bytes());
-    s.extend_from_slice(&[0x89, 0x08]); // mov [rax], ecx
-    s.push(0x58); // pop rax
-    s.push(0x59); // pop rcx
-    s.push(0x9D); // popfq
+    store(&mut s, speed, SLOW);
     compare(&mut s, flag);
     s.extend_from_slice(&crate::crashfix::jump(back));
     s
+}
+
+/// `mov dword [speed], value` by way of `rcx`, then what `head` pushed back.
+fn store(s: &mut Vec<u8>, speed: usize, value: u32) {
+    s.extend_from_slice(&[0x48, 0xB9]); // mov rcx, speed
+    s.extend_from_slice(&(speed as u64).to_le_bytes());
+    s.extend_from_slice(&[0xC7, 0x01]); // mov dword [rcx], value
+    s.extend_from_slice(&value.to_le_bytes());
+    s.push(0x59); // pop rcx
+    s.push(0x9D); // popfq
 }
 
 /// The title's `cmp dword [flag], 0`, keeping `rax`.
@@ -311,7 +319,10 @@ fn sites(base: usize) -> [Site; 5] {
             name: "as the menu opens",
             at: opens_at,
             expect: &OPENS_EXPECT,
-            code: Box::new(move |page| opens(page, speed, flag, opens_at + OPENS_EXPECT.len())),
+            code: Box::new(move |page| {
+                let back = opens_at + OPENS_EXPECT.len();
+                opens(page, speed, flag, back, base + OPENS_SKIP)
+            }),
         },
         Site {
             name: "the menu's easing",
@@ -566,6 +577,9 @@ mod tests {
             assert!(!code.is_null());
             let base = code as usize;
             *code.add(0x800) = 0xC3; // ret
+            // Where the opening menu skips to: vmovaps xmm0, xmm1; ret
+            let skip = [0xC5u8, 0xF8, 0x28, 0xC1, 0xC3];
+            std::ptr::copy_nonoverlapping(skip.as_ptr(), code.add(0x800 + SKIP), skip.len());
             let hook = hook(base + 0x800);
             assert!(hook.len() < 0x700);
             std::ptr::copy_nonoverlapping(hook.as_ptr(), code.add(0x100), hook.len());
@@ -608,21 +622,31 @@ mod tests {
         }
     }
 
+    /// From where `run` has a hook go back to, to where one skips to.
+    const SKIP: usize = 0x10;
+
     fn page() -> Vec<u8> {
         let mut page = vec![0u8; 4096];
         page[ONE..ONE + 4].copy_from_slice(&1.0f32.to_le_bytes());
         page
     }
 
-    /// The menu opening: what it wrote, and the zero flag after, for the
-    /// title's flag `fastest`.
-    fn open(page: &mut [u8], fastest: u32) -> (f32, bool) {
+    /// The menu opening: what it wrote, the zero flag after, for the title's
+    /// flag `fastest`, and whether it skipped working out the slowest speed.
+    fn open(page: &mut [u8], fastest: u32) -> (f32, bool, bool) {
         let mut speed = 0.5f32;
         let p = page.as_mut_ptr() as usize;
         let s = &mut speed as *mut f32 as usize;
         let f = &fastest as *const u32 as usize;
-        let (zero, _) = run(|back| opens(p, s, f, back), 0.0, 0.0, 0, fastest != 0);
-        (speed, zero)
+        // xmm0 is 0.0 unless it skipped, which makes it xmm1's 1.0.
+        let (zero, xmm0) = run(
+            |back| opens(p, s, f, back, back + SKIP),
+            0.0,
+            1.0,
+            0,
+            fastest != 0,
+        );
+        (speed, zero, xmm0 == 1.0)
     }
 
     /// The easing from `from` towards `to`, `along` of the way: what it
@@ -708,13 +732,15 @@ mod tests {
     fn opening_the_menu_keeps_time_at_full_speed_only_when_asked() {
         let mut page = page();
         // Offline: 0.1, as the title writes it, and the title's compare.
-        assert_eq!(open(&mut page, 0), (0.1, true));
-        assert_eq!(open(&mut page, 1), (0.1, false));
+        assert_eq!(open(&mut page, 0), (0.1, true, false));
+        assert_eq!(open(&mut page, 1), (0.1, false, false));
         assert_eq!(page[KEPT_OFF], 0);
         page[KEEP] = 1;
-        // Online: 1.0, counted, and the same compare.
-        assert_eq!(open(&mut page, 0), (1.0, true));
-        assert_eq!(open(&mut page, 7), (1.0, false));
+        // Online: 1.0, counted, and past the title's own 0.1.
+        let (speed, _, skipped) = open(&mut page, 0);
+        assert_eq!((speed, skipped), (1.0, true));
+        let (speed, _, skipped) = open(&mut page, 7);
+        assert_eq!((speed, skipped), (1.0, true));
         assert_eq!(page[KEPT_OFF], 2);
     }
 
