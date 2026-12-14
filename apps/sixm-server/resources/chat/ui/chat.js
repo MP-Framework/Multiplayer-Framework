@@ -18,7 +18,8 @@ async function complete(){
     if(!p?.ok||typeof p.text!=='string'||!state?.open||state.session!==session||request!==tabRequest)return;
     line.value=p.text;line.setSelectionRange(line.value.length,line.value.length);checkLength();
     const out=$('suggestions');out.replaceChildren();
-    for(const m of (Array.isArray(p.matches)?p.matches:[]).slice(0,4)){
+    const matches=Array.isArray(p.matches)?p.matches:[],first=matches.length?step%matches.length:0;
+    for(const m of matches.slice(first,first+4)){
       if(typeof m!=='string')continue;
       const li=document.createElement('li');li.textContent=m;out.append(li);
     }

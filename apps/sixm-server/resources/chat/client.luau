@@ -136,7 +136,11 @@ local function complete(text: string, step: number): (string, { string })
 	local tokens: { [string]: string } = {}
 	local function pick(prefix: string, after: string): (string, { string })
 		if #matches == 0 then return text, matches end
-		table.sort(matches, function(a, b) return string.lower(a) < string.lower(b) end)
+		table.sort(matches, function(a, b)
+			-- A literal player name like "@a" comes before the group selector.
+			if (tokens[a] == nil) ~= (tokens[b] == nil) then return tokens[a] ~= nil end
+			return string.lower(a) < string.lower(b)
+		end)
 		local label = matches[step % #matches + 1]
 		return prefix .. (tokens[label] or label) .. after, matches
 	end
@@ -587,7 +591,8 @@ local function draw()
 			end
 		elseif typing:sub(1, 1) == "/" then
 			local _, matches = complete(tab_base or typing, 0)
-			for i = 1, math.min(4, #matches) do
+			local first = if tab_base and #matches > 0 then (tab_step % #matches) + 1 else 1
+			for i = first, math.min(first + 3, #matches) do
 				table.insert(out, { band = "plain", spans = { { 2, matches[i], "value" } } })
 			end
 		end
