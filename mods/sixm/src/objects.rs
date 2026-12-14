@@ -699,20 +699,30 @@ fn only_the_owner_at_the_wheel_makes_a_parked_car_a_driven_one() {
 /// Whether a car's copy here is of one that is elsewhere by now: nobody has
 /// told us of the car for a while, and the states its driver sends everyone
 /// now and then have it past where others' things are shown.
-fn gone_far(unheard: Option<Duration>, driver_off: Option<f32>) -> bool {
-    unheard.is_none_or(|t| t >= Duration::from_secs(2)) && driver_off.is_some_and(|d| d > puppets::SHOWN)
+///
+/// `past` is how far that is: [`puppets::SHOWN`] for a copy not made yet,
+/// [`puppets::SHOWN_KEEP`] for one that is here.
+fn gone_far(unheard: Option<Duration>, driver_off: Option<f32>, past: f32) -> bool {
+    unheard.is_none_or(|t| t >= Duration::from_secs(2)) && driver_off.is_some_and(|d| d > past)
 }
 
 #[test]
 fn a_copy_goes_only_when_its_driver_is_known_to_be_far() {
     let (old, new) = (Some(Duration::from_secs(3)), Some(Duration::from_millis(60)));
-    assert!(gone_far(old, Some(600.0)));
-    assert!(gone_far(None, Some(600.0)));
-    assert!(!gone_far(new, Some(600.0)));
-    assert!(!gone_far(old, Some(300.0)));
+    let (shown, kept) = (puppets::SHOWN, puppets::SHOWN_KEEP);
+    assert!(gone_far(old, Some(600.0), shown));
+    assert!(gone_far(None, Some(600.0), shown));
+    assert!(!gone_far(new, Some(600.0), shown));
+    assert!(!gone_far(old, Some(300.0), shown));
+    // Not made past 450 m, and one that is here kept a little past that:
+    // not made and taken away by turns as its driver crosses the one line.
+    assert!(gone_far(old, Some(shown + 1.0), shown));
+    assert!(!gone_far(old, Some(shown + 1.0), kept));
+    assert!(!gone_far(old, Some(kept), kept));
+    assert!(gone_far(old, Some(kept + 1.0), kept));
     // Nobody drives it, or the driver was not heard: it stays.
-    assert!(!gone_far(old, None));
-    assert!(!gone_far(old, Some(f32::NAN)));
+    assert!(!gone_far(old, None, shown));
+    assert!(!gone_far(old, Some(f32::NAN), shown));
 }
 
 fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
@@ -889,10 +899,9 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                 .map(|(s, _)| here.distance(Vector3::new(s.pos[0], s.pos[1], s.pos[2]))));
             // Do not admit a new spawn at the last-known departure. A
             // creation already in flight keeps its ticket until resolved.
-            let far = gone_far(unheard, driver_off);
             if l.away || matches!(l.slot, Slot::None) {
-                l.away = suppress_spawn(l.away, far, unheard);
-            } else if far
+                l.away = suppress_spawn(l.away, gone_far(unheard, driver_off, puppets::SHOWN), unheard);
+            } else if gone_far(unheard, driver_off, puppets::SHOWN_KEEP)
                 && let Some(g) = l.slot.guid()
                 && puppets::car_is_clear(m, g)
             {

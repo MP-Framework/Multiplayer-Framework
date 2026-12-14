@@ -422,6 +422,67 @@ What the checks cannot do: every position comes from the racer's own game, so a 
 (moving in steps under the speed limit, or claiming a car it is not in) is not caught. They catch the
 usual cheats: a menu's teleport, a swapped or spawned car, and a checkpoint reached out of the car.
 
+## Cars far off standing still (2026-12-14, the evening after)
+
+With the changes above on the public server and in the client, a race of ten was a bit better and not
+good. What follows is from that client's flight recorder (`%LOCALAPPDATA%\larp\logs\sixm-flight.txt`,
+copied every 45 s while the game ran: about 70 s out of the last 100 s of a 3:22 race, cars at 40 to 80 m/s) and its
+log. It is one game's view, the leader's, so most cars were behind it and far off.
+
+What the first changes did, as read there:
+
+- A race's world is quiet. In the 10 s before the move into it this game counted 854 shared objects
+  come and 701 go; in the race it was 1 and 0, or 3 and 0, each 10 s.
+- A race's cars come each time to 150 m (55 to 63 ms between states) and every other beyond (about
+  112 ms).
+
+What was still wrong:
+
+1. **A copy far off stood still and was put in place every two or three seconds.** One sample a player
+   every 250 ms, the owner faster than 5 m/s:
+
+   | from us   | samples | off, median | off, worst tenth | copy standing |
+   |-----------|---------|-------------|------------------|---------------|
+   | 0-30 m    | 17      | 2.4 m       | 20.6 m           | 0%            |
+   | 30-60 m   | 41      | 2.5 m       | 6.8 m            | 0%            |
+   | 60-100 m  | 9       | 3.6 m       | 5.2 m            | 0%            |
+   | 100-150 m | 64      | 1.9 m       | 4.2 m            | 0%            |
+   | past 150 m| 645     | 18.2 m      | 102.6 m          | 59%           |
+
+   The 5 s vehicle traces say the same: a car 149 to 217 m off with its ground asked for
+   (`load_collision=1`) was 0.7 to 2.1 m out at the median, and the same cars 230 to 440 m off were 37
+   to 88 m out, 100 to 200 m at the worst twentieth. In those 70 s there were 21 `frozen_far` and 9
+   `desync` placements. The game does not move a car where it has no ground loaded, and asking for the
+   ground (far_cars.rs) carries only so far at these speeds. Watched on foot after an earlier race, a
+   copy also stood for 1.4 to 2.1 s after each placement, 85 and 130 m off, with its velocity written
+   every tick: a car that was put somewhere is held for a while too.
+
+   The 20 m in the nearest row is one car that came past from 230 to 360 m behind: it arrived still out
+   of place.
+
+2. **A racer some 450 m off was taken away and made again**, a new ped and a new car each time: one
+   three times in two seconds. Shown and taken away had the one distance.
+
+Changed in the client:
+
+- **A copy the game does not move is carried** (`carry_next` in puppets.rs). A car a player drives and
+  we only watch, 60 m or more from us, that stands a quarter of a second while its owner drives, is put
+  on its owner's place, rotation and velocity every tick, so it moves as its owner does. It is let go
+  when the game's velocity for it reads as moving again (asked once a second by a tick without a
+  placement), within 30 m of us, or when its owner stops; one that stands again within a second and a
+  half of being let go is carried 3 s whatever its velocity reads. Never onto another car or someone.
+  `ev=vehicle_carry` and `ev=vehicle_carry_end` (with how long, and what the velocity read) say when.
+- **One that is shown is kept to 520 m** (`SHOWN_KEEP`), and made as before within 450 m.
+
+Checked: the rule by its tests, and a run of ticks where the game moves nothing (the copy is never more
+than two ticks' travel behind). Not checked: anything in the game. Whether the game takes a carried car
+back by itself once it has ground again, or holds it as it does after one placement, is not known: the
+two events above are there to tell. If it holds it, a car is carried all the way to 30 m from us and may
+stand there a moment when let go.
+
+Not looked at: a car within 150 m is 2 to 2.5 m out at the median at these speeds (about 40 ms of
+travel), which is the playback itself and no worse than before.
+
 ## Next
 
 1. In the game: two clients, driving rather than teleporting, to see the count line up and the standings
