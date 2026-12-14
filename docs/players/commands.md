@@ -177,7 +177,8 @@ server, in free roam. The server keeps the time and decides who finished where.
 
 **Running a race.** Each race's start is on the map ("Race: airport"). Go there and the panel says
 "Press E to start it". Pressing E opens the race and tells everyone in chat; they have 60 seconds to type
-`/race join` (or press E at the start). Then a five-second count begins by itself; whoever opened it can
+`/race join` (or press E at the start). Then a five-second count begins by itself, once everyone is in
+their car (it waits up to 20 seconds more for anyone still getting there); whoever opened it can
 `/race start` to skip the wait.
 
 When you join:

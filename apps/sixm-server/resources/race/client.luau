@@ -827,6 +827,7 @@ net.on("race:track", function(serial, list, radius, grid, name, settings)
         local dx, dy = 0, 1
         if a and b and flat(a, b) > 0.001 then dx, dy = (b.x - a.x) / flat(a, b), (b.y - a.y) / flat(a, b) end
         teleport.to(current.grid.x - dy * STAND_ASIDE, current.grid.y + dx * STAND_ASIDE, current.grid.z)
+        current.movedAt = now()
     end
     -- A ghost race: the cars pass through each other the whole way.
     current.ghostAll = type(settings) == "table" and settings.ghost == true
@@ -838,7 +839,9 @@ net.on("race:car", function(serial, car)
     local r = current
     if not r or r.serial ~= serial or type(car) ~= "number" or r.car == car then return end
     r.car, r.awaitingCar = car, nil
-    seat(car)
+    -- Seated once the move to the grid has landed: putting the player in
+    -- the car during it would move them a second way at once.
+    if r.movedAt then r.seatLater = true else seat(car) end
     -- Still until GO: no jumping the start.
     if r.state ~= "running" then hold(true) end
 end)
@@ -931,6 +934,17 @@ on("tick", function()
     end
     offer(nil)
     local t = now()
+    -- The move to the grid has landed: the server is told (it makes the car
+    -- before our position, which is sent again only once settled, says so),
+    -- and the player is put in the car if it came meanwhile.
+    if r.movedAt and t - r.movedAt >= 0.3 and not (type(teleport.busy) == "function" and teleport.busy()) then
+        r.movedAt = nil
+        net.emit("race:here", r.serial)
+        if r.seatLater then
+            r.seatLater = nil
+            seat(r.car)
+        end
+    end
     if r.state == "countdown" and r.goAt then
         local left = math.ceil(r.goAt - t)
         if left <= 0 then

@@ -216,26 +216,30 @@ fn a_race_opened_at_its_start_runs_in_its_own_world() {
     let track = vm.eval("local t = sent_named('race:track') return {t[1][1], t[1][6], t[1][7], t[1][8]}").unwrap();
     assert_eq!(
         track,
-        json!([2, [0, -6, 0], "airport", {"hour": 21, "minute": 30, "weather": "rain", "traffic": false, "ghost": false}])
+        json!([2, [-2.5, -6, 0], "airport", {"hour": 21, "minute": 30, "weather": "rain", "traffic": false, "ghost": false}])
     );
     assert_eq!(vm.eval("local s = sent_named('race:starts') return s[#s][4]").unwrap(), json!("airport"));
-    // P3 is in another part of the world and joins by command: the same grid spot.
+    // P3 is in another part of the world and joins by command: the spot beside P2's.
     run(&vm, 3, "join");
     assert_eq!(vm.eval("return zones[2]").unwrap(), json!([3, ZONE + 1]));
-    // A car each, once at the grid spot, facing up the track, and each
-    // racer told which is theirs.
-    vm.load("m", "at(2, -3, -6); at(3, 50, 50)").unwrap();
+    assert_eq!(vm.eval("local t = sent_named('race:track') return t[#t][6]").unwrap(), json!([2.5, -6, 0]));
+    // A car each, facing up the track, once near enough that their game has
+    // the world there (150 m), and each racer told which is theirs. P3,
+    // 700 m off, waits.
+    vm.load("m", "at(2, -3, -6); at(3, 500, 500)").unwrap();
     tick(&vm, 1.0);
     assert_eq!(
         vm.eval("return cars").unwrap(),
-        json!([[2, "abc123", true, [0, -6, 0], 0]])
+        json!([[2, "abc123", true, [-2.5, -6, 0], 0]])
     );
     assert_eq!(vm.eval("return sent_named('race:car')").unwrap(), json!([[2, "race:car", 1, 102]]));
-    vm.load("m", "at(3, 3, -6)").unwrap();
+    // P3's game says it has put them at the grid, before their position does.
+    let errors = vm.fire_net("race:here", Some(3), &[json!(1)]);
+    assert!(errors.is_empty(), "{errors:?}");
     tick(&vm, 1.25);
     tick(&vm, 2.5);
-    // Both made on the one spot (they are ghosts to each other at the start).
-    assert_eq!(vm.eval("return {#cars, cars[2][4]}").unwrap(), json!([2, [0, -6, 0]]));
+    // Each on a spot of its own: a game makes no shared car where another stands.
+    assert_eq!(vm.eval("return {#cars, cars[2][4]}").unwrap(), json!([2, [2.5, -6, 0]]));
     assert_eq!(vm.eval("local c = sent_named('race:car') return c[#c]").unwrap(), json!([3, "race:car", 1, 103]));
     // Every racer is told the race's cars, the only ones made ghosts.
     assert_eq!(vm.eval("local c = sent_named('race:cars') return {c[#c - 1], c[#c]}").unwrap(), json!([[2, "race:cars", 1, [102, 103]], [3, "race:cars", 1, [102, 103]]]));
@@ -495,7 +499,12 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     tell(&vm, "race:car", &[json!(9), json!(555)]);
-    assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
+    // Seated once the move to the grid has landed, and the server told so.
+    assert_eq!(vm.eval("return #seats").unwrap(), json!(0));
+    frame(&vm, 0.5);
+    assert_eq!(vm.eval("return {seats, emitted}").unwrap(), json!([[102], [["race:here", 1]]]));
+    // (The rest of this test counts from the clock at 0.)
+    vm.load("p", "emitted = {} clock = 0").unwrap();
     // Only the race's cars are ghosts to it, as the server says which they are.
     vm.load("p", "only = {} race.ghost_only = function(c) table.insert(only, c or false) return true end").unwrap();
     tell(&vm, "race:cars", &[json!(1), json!([102, 103])]);
@@ -615,7 +624,10 @@ fn a_racer_who_gets_out_goes_back_to_their_last_checkpoint() {
     vm.load("p", "done, wrecked = 2, 1").unwrap();
     frame(&vm, 2.5);
     frame(&vm, 2.6);
-    assert_eq!(vm.eval("return emitted").unwrap(), json!([["race:wrecked", 1]]));
+    assert_eq!(
+        vm.eval("local out = {} for _, e in emitted do if e[1] == 'race:wrecked' then table.insert(out, e) end end return out").unwrap(),
+        json!([["race:wrecked", 1]])
+    );
     // The server sends us back: at once, to the point it names.
     tell(&vm, "race:back", &[json!(1), json!(2)]);
     assert_eq!(
@@ -1461,4 +1473,71 @@ fn the_games_menu_leaves_presses_to_a_panel_over_it_and_never_opens_the_wrong_ra
     vm.load("p", "button = 'accept'").unwrap();
     frame(&vm, 5.0);
     assert_eq!(vm.eval(opened).unwrap(), json!("b"));
+}
+
+#[test]
+fn every_racer_has_a_grid_spot_of_their_own_and_keeps_it() {
+    let vm = server();
+    vm.load(
+        "p",
+        "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}
+        for i = 2, 6 do people[i] = {name = 'P' .. i, key = 'k' .. i, zone = 0, pos = {x = 0, y = 0, z = 0}} end",
+    )
+    .unwrap();
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    for id in 3..=6 {
+        run(&vm, id, "join");
+    }
+    let spot = |id: u32| vm.eval(&format!("local s for _, t in sent_named('race:track') do if t[1] == {id} then s = t[6] end end return s")).unwrap();
+    // Two columns, a row every 8 m back from the first, 6 m behind the line.
+    assert_eq!(
+        [spot(2), spot(3), spot(4), spot(5), spot(6)],
+        [json!([-2.5, -6, 0]), json!([2.5, -6, 0]), json!([-2.5, -14, 0]), json!([2.5, -14, 0]), json!([-2.5, -22, 0])]
+    );
+    // One leaves: the others keep their spots, and the next to join takes the free one.
+    run(&vm, 3, "leave");
+    vm.load("p", "people[7] = {name = 'P7', key = 'k7', zone = 0, pos = {x = 0, y = 0, z = 0}}").unwrap();
+    run(&vm, 7, "join");
+    assert_eq!([spot(4), spot(7)], [json!([-2.5, -14, 0]), json!([2.5, -6, 0])]);
+}
+
+#[test]
+fn the_start_waits_for_racers_still_getting_into_their_cars() {
+    let vm = server();
+    vm.load("p", "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}").unwrap();
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    // P3 joins from 700 m away: no car for them yet.
+    vm.load("m", "at(3, 500, 500)").unwrap();
+    run(&vm, 3, "join");
+    tick(&vm, 1.0);
+    assert_eq!(vm.eval("return #cars").unwrap(), json!(1));
+    // The lobby closes: the start waits for P3, and says so.
+    tick(&vm, 60.0);
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(0));
+    assert_eq!(last_said(&vm, 2), "Waiting up to 20 seconds for 1 racer to get into their car.");
+    let closes = vm.eval("local s = sent_named('race:standings') return s[#s][6]").unwrap();
+    assert_eq!(closes, json!(20));
+    // P3 gets there: their car comes, and the count begins at once.
+    let errors = vm.fire_net("race:here", Some(3), &[json!(1)]);
+    assert!(errors.is_empty(), "{errors:?}");
+    tick(&vm, 64.0);
+    tick(&vm, 64.25);
+    assert_eq!(vm.eval("return {#cars, #sent_named('race:countdown')}").unwrap(), json!([2, 2]));
+}
+
+#[test]
+fn the_start_waits_no_longer_than_twenty_seconds() {
+    let vm = server();
+    vm.load("p", "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}").unwrap();
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    vm.load("m", "at(3, 500, 500)").unwrap();
+    run(&vm, 3, "join");
+    tick(&vm, 60.0);
+    tick(&vm, 79.0);
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(0));
+    tick(&vm, 80.0);
+    assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(2));
 }
