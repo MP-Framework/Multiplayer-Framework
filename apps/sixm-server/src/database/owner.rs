@@ -202,7 +202,7 @@ fn looks_like_snapshot(path: &Path) -> bool {
     let mut header = [0u8; 16];
     standalone(path).is_ok()
         && path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() >= 512)
-        && fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_ok()
+        && fs::File::open(path).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut header)).is_ok()
         && &header == b"SQLite format 3\0"
 }
 fn last(root: &Path, file: &str) -> DatabaseResult<Option<SystemTime>> {
