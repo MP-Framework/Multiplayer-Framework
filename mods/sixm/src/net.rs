@@ -966,12 +966,15 @@ pub fn tick(m: &Mod) {
     if CLEAR_ON_TICK.swap(false, Ordering::AcqRel) { clear_replicas(m); }
     autojoin_tick(m);
     let mut n = net();
+    if n.client.is_none() { npcs::retry_restore(m); }
     let mut dropped = None;
     let mut progress = n.progress;
     let mut story_notice = n.story_notice;
     if let Some(client) = n.client.as_ref() {
         let events = client.events();
         let view_now = client.view();
+        // Even a teleport or a missing body can skip the later NPC tick.
+        if view_now.id.is_none() || !crate::story::free(m) { npcs::stock_tick(m); }
         crate::scene::tick(m, client);
         for line in crate::stats::take() {
             client.emit("sixm:stats", vec![line.into()]);

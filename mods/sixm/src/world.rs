@@ -1262,11 +1262,14 @@ pub(crate) fn ambient_parked_density(m: &Mod, value: f32) {
 /// parked together) and people, 0..1. Unlike the `*_THIS_FRAME` multipliers,
 /// which the game puts back to 1 every frame (a call landing before that reset
 /// is lost, and the game spawned cars sixm then had to delete), these stay
-/// until set again. Set on change only, and always put back to 1 when sixm
-/// stops following another player's world.
-pub(crate) fn ambient_caps(m: &Mod, traffic: f32, people: f32) {
-    m.call(n::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, &Args::new().float(traffic));
-    m.call(n::_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER, &Args::new().float(people));
+/// until set again. Return to the host ceiling when no longer
+/// following another player's world. Restore 1 on leave or in story.
+pub(crate) fn ambient_caps(m: &Mod, traffic: Option<f32>, people: Option<f32>) -> [Option<bool>; 2] {
+    // Success means dispatched, not a readback. Try both even if one fails.
+    [
+        traffic.map(|v| m.call(n::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP, &Args::new().float(v)).is_some()),
+        people.map(|v| m.call(n::_SET_MAX_AMBIENT_PED_DENSITY_MULTIPLIER, &Args::new().float(v)).is_some()),
+    ]
 }
 
 #[path = "ped_task_gate.rs"]

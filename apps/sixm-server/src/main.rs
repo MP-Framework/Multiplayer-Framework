@@ -116,6 +116,12 @@ struct Args {
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
+    /// Free roam traffic cap, from 0 to 1.
+    #[arg(long, default_value = "0.6")]
+    traffic: larp_net::proto::Density,
+    /// Free roam pedestrian cap, from 0 to 1.
+    #[arg(long, default_value = "1")]
+    people: larp_net::proto::Density,
     /// Players near each other each keep their own people instead of sharing one set.
     #[arg(long)]
     own_peds: bool,
@@ -371,7 +377,8 @@ fn main() {
             }
         },
         None => {
-            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, ..World::default() };
+            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient,
+                traffic: Some(args.traffic), people: Some(args.people), ..World::default() };
             if let Err(e) = set_time(&mut world, &args.time) {
                 return stop(format!("--time: {e}"));
             }
@@ -509,7 +516,9 @@ fn set_time(world: &mut World, t: &str) -> Result<(), String> {
 fn show(w: &World) -> String {
     let weather = if w.weather == 0 { "each game's own".to_owned() } else { format!("{:08x}", w.weather) };
     let clock = if w.ms_per_minute == 0 { "stopped".to_owned() } else { format!("{} ms a minute", w.ms_per_minute) };
-    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}", w.hour, w.minute, if w.ambient { "on" } else { "off" })
+    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}, traffic {}, people {}",
+        w.hour, w.minute, if w.ambient { "on" } else { "off" },
+        w.traffic.map_or(1.0, |v| v.value()), w.people.map_or(1.0, |v| v.value()))
 }
 
 /// The admins, and the file they are kept in.
@@ -636,6 +645,12 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             }
             Err(e) => e,
         },
+        "traffic" | "people" => match rest.parse::<larp_net::proto::Density>() {
+            Ok(value) => show(&server.set_world(|w| {
+                if cmd == "traffic" { w.traffic = Some(value); } else { w.people = Some(value); }
+            })),
+            Err(e) => format!("{cmd}: {e}"),
+        },
         "ambient" => match rest {
             "on" | "off" => show(&server.set_world(|w| w.ambient = rest == "on")),
             _ => "ambient on|off".into(),
@@ -658,7 +673,7 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
             Ok(id) if server.remove_object(id) => format!("object {id} removed"),
             _ => format!("no object `{rest}`"),
         },
-        "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | players | objects | remove <id> | \
+        "help" => "check | rules [reload] | who [home|private|everyone] | invite | world | time HH:MM | weather [instant] <name|hex|none> | weather cycle | ambient on|off | traffic <0..1> | people <0..1> | players | objects | remove <id> | \
 admin [add|remove <player>] | resources | start <name> | stop <name> | restart <name> | refresh | <a resource's command>"
             .into(),
         _ => return None,

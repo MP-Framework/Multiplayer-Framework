@@ -824,9 +824,15 @@ impl Host {
             sixm_script::to_lua(lua, &serde_json::json!({
                 "hour": w.hour, "minute": w.minute, "minute_ms": w.ms_per_minute,
                 "weather": weather, "cycle": crate::weather::cycling(),
+                "traffic": w.traffic.map_or(1.0, |v| v.value()),
+                "people": w.people.map_or(1.0, |v| v.value()),
             }))
         })?;
-        // The three setters answer true, or false and why.
+        // The setters answer true, or false and why.
+        let h = self.handle.clone();
+        vm.function("world", "set_traffic", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.traffic = Some(v))))?;
+        let h = self.handle.clone();
+        vm.function("world", "set_people", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.people = Some(v))))?;
         let h = self.handle.clone();
         vm.function("world", "set_time", move |_, time: String| {
             // Tried on a copy first: a refused time is not sent to everyone.
@@ -880,6 +886,19 @@ impl Host {
         vm.set("SERVER", true)?;
         Ok(())
     }
+}
+
+/// `world.set_traffic` and `world.set_people`: true, or false and why.
+fn set_density(
+    handle: &Handle,
+    value: f64,
+    set: fn(&mut larp_net::World, larp_net::proto::Density),
+) -> (bool, Option<&'static str>) {
+    let Ok(value) = larp_net::proto::Density::try_from(value) else {
+        return (false, Some("give a number from 0 to 1"));
+    };
+    handle.set_world(|w| set(w, value));
+    (true, None)
 }
 
 /// What a resource keeps between runs: `store.get(key)` and

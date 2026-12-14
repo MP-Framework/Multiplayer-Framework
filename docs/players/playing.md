@@ -24,6 +24,9 @@ On a server in free roam, the pause menu and the map don't stop the game:
 traffic, people and other players keep moving behind them, and you can
 still be hit. Offline and in Story Mode they pause as before.
 
+Free Roam hosts can limit new traffic and pedestrians. Cars already there
+leave naturally. Story Mode uses the game's normal amounts.
+
 These controls assume the server runs the corresponding supplied resources.
 A host can choose a different chat, for example, or no spawn menu at all.
 

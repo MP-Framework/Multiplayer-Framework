@@ -77,6 +77,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `world.get` | none | `{hour, minute, minute_ms, weather, cycle}`. `weather` is a name, `none`, or a `0x` hash set in the server window. `cycle`: it changes by itself. | `world.get().weather` |
 | `world.set_time` | `"HH:MM"` | `true`, or `false` and why. For every player on the server, in every zone. Each change is sent to everyone, so change it when something happens, not every tick. | `world.set_time("21:30")` |
 | `world.set_minute_ms` | `ms` | `true`, or `false` and why. Real milliseconds a game minute: a whole number from 100 to 3600000, 0 stops the clock. | `world.set_minute_ms(0)` |
+| `world.set_traffic` | `number` | How much traffic free roam has, from 0 (no new cars) to 1 (the game's normal amount). Returns true, or false and why. `world.get()` has it as `traffic`. | `world.set_traffic(0.5)` |
+| `world.set_people` | `number` | The same for people on foot. `world.get()` has it as `people`. | `world.set_people(0.8)` |
 | `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
 

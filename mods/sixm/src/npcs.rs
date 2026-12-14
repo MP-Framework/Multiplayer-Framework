@@ -181,30 +181,113 @@ fn no_observer(at: Vector3, positions: impl Iterator<Item = ([f32; 3], Duration)
     !positions.into_iter().any(|(p, age)| age <= OBSERVER_GRACE && (p[0] - at.x).hypot(p[1] - at.y) < SEEN)
 }
 
-/// The ambient caps last written: (people held, traffic held). `None` after a
-/// load, so the first tick writes the state whatever an earlier copy of the
-/// mod left.
-static HELD: Mutex<Option<(bool, bool)>> = Mutex::new(None);
-
-/// Keeps the game from making its own people or traffic where another
-/// player's world is shown instead ([`world::ambient_caps`]), and gives them
-/// back the moment it is not. The per-frame densities stay as well: they
-/// cover the frame the cap changes in.
-fn hold_population(m: &Mod, people: bool, traffic: bool) {
-    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    if *held == Some((people, traffic)) { return; }
-    *held = Some((people, traffic));
-    world::ambient_caps(m, if traffic { 0.0 } else { 1.0 }, if people { 0.0 } else { 1.0 });
-    m.log(&format!("npcs: the game's own people {}, traffic {}",
-        if people { "held" } else { "on" }, if traffic { "held" } else { "on" }));
+// Effective (traffic, people), not just the two hold flags: hosts can
+// change either ceiling while we stay on the same population source.
+type Caps = (f32, f32);
+const STOCK: Caps = (1.0, 1.0);
+#[derive(Clone, Copy)]
+struct Lane {
+    sent: Option<f32>,
+    failed: Option<(f32, Instant)>,
 }
 
-/// Gives the game its own population back (disconnected or unloading).
-pub fn release_population(m: &Mod) {
+impl Lane {
+    const NEW: Self = Self { sent: None, failed: None };
+
+    fn due(&self, target: f32, now: Instant, force: bool) -> bool {
+        self.sent != Some(target) && (force || self.failed.is_none_or(|(value, at)|
+            value != target || now.saturating_duration_since(at) >= Duration::from_millis(250)))
+    }
+
+    fn record(&mut self, target: f32, now: Instant, dispatched: bool) {
+        self.sent = dispatched.then_some(target);
+        self.failed = (!dispatched).then_some((target, now));
+    }
+}
+
+static HELD: Mutex<[Lane; 2]> = Mutex::new([Lane::NEW; 2]);
+
+fn population_caps(free: bool, world: Option<larp_net::World>, traffic: bool, people: bool) -> Caps {
+    if !free { return STOCK; }
+    let w = world.unwrap_or_default();
+    if !w.ambient { return (0.0, 0.0); }
+    (
+        if traffic { 0.0 } else { w.traffic.map_or(1.0, |d| d.value() as f32) },
+        if people { 0.0 } else { w.people.map_or(1.0, |d| d.value() as f32) },
+    )
+}
+
+fn hold_population(m: &Mod, next: Caps, force: bool) {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-    if held.is_some_and(|h| h == (false, false)) { return; }
-    *held = Some((false, false));
-    world::ambient_caps(m, 1.0, 1.0);
+    let now = Instant::now();
+    let targets = [next.0, next.1];
+    let request = [0, 1].map(|i| held[i].due(targets[i], now, force).then_some(targets[i]));
+    if request == [None, None] { return; }
+    let result = world::ambient_caps(m, request[0], request[1]);
+    for (lane, value) in result.into_iter().enumerate() {
+        if let Some(ok) = value {
+            held[lane].record(targets[lane], Instant::now(), ok);
+        }
+    }
+}
+
+/// Disconnect and unload get one immediate attempt, even during backoff.
+pub fn release_population(m: &Mod) {
+    hold_population(m, STOCK, true);
+}
+
+pub fn stock_tick(m: &Mod) {
+    hold_population(m, STOCK, false);
+}
+
+pub fn retry_restore(m: &Mod) {
+    let pending = HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l.failed.is_some());
+    if pending { stock_tick(m); }
+}
+
+#[test]
+fn density_precedence_and_lifetime() {
+    for free in [false, true] {
+        for ambient in [false, true] {
+            for traffic in [false, true] {
+                for people in [false, true] {
+                    for (t, p) in [(0.0, 1.0), (0.6, 0.4), (1.0, 0.0)] {
+                        let w = larp_net::World { ambient,
+                            traffic: Some(larp_net::proto::Density::try_from(t).unwrap()),
+                            people: Some(larp_net::proto::Density::try_from(p).unwrap()),
+                            ..Default::default() };
+                        let want = if !free { STOCK } else {
+                            (if ambient && !traffic { t as f32 } else { 0.0 },
+                             if ambient && !people { p as f32 } else { 0.0 })
+                        };
+                        assert_eq!(population_caps(free, Some(w), traffic, people), want);
+                    }
+                }
+            }
+        }
+    }
+    let legacy = population_caps(true, Some(Default::default()), false, false);
+    assert_eq!(legacy, STOCK);
+    let now = Instant::now();
+    let mut traffic = Lane::NEW;
+    let mut people = Lane::NEW;
+    traffic.record(0.0, now, true);
+    people.record(0.8, now, true);
+    assert!(traffic.due(0.5, now, false));
+    traffic.record(0.5, now, true);
+    assert!(!traffic.due(0.5, now, false));
+    traffic.record(0.0, now, false);
+    assert!(!traffic.due(0.0, now + Duration::from_millis(249), false));
+    assert!(traffic.due(0.0, now + Duration::from_millis(250), false));
+    assert!(!people.due(0.8, now + Duration::from_millis(250), false));
+    assert!(traffic.due(1.0, now, false));
+    traffic.record(1.0, now, false);
+    assert!(!traffic.due(1.0, now, false));
+    assert!(traffic.due(1.0, now, true));
+    assert!(traffic.due(1.0, now + Duration::from_millis(250), false));
+    traffic.record(1.0, now, true);
+    assert!(!traffic.due(1.0, now, false));
+    assert!(traffic.due(0.5, now, false));
 }
 
 /// Forgets every share (disconnected). The people stay: they are the game's.
@@ -561,7 +644,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
-    hold_population(m, lanes[FOOT], lanes[MOVING] || lanes[PARKED]);
+    hold_population(m, population_caps(true, view.world_now().map(crate::race::locked),
+        lanes[MOVING] || lanes[PARKED], lanes[FOOT]), false);
 
     // Our objects: shares answered, NPCs handed to us, and what went.
     let ours: Vec<(u32, u32)> = view.objects.values().filter(|o| o.kind == ObjectKind::Ped && o.owner == me).map(|o| (o.id, o.tag)).collect();
