@@ -345,8 +345,9 @@ fn unhooked(real: usize) -> usize {
 /// being taken out, when this present is already inside another of ours,
 /// and when the slot now holds `original` itself: that hook was laid over
 /// us after we were laid over it, so it calls us and we must not call it.
-/// Inside another of ours, the real method is entered past any code written
-/// over it: a hook there that calls ours would make a ring of its own.
+/// Inside another of ours, and once taken out, the real method is entered
+/// past any code written over it: a hook there that calls ours would make a
+/// ring of its own.
 fn next(
     original: &AtomicUsize,
     real: &AtomicUsize,
@@ -362,9 +363,9 @@ fn next(
     }
     // SAFETY: a slot of a vtable in a library that stays loaded.
     let now = unsafe { (slot as *const usize).read_volatile() };
-    if !outermost {
+    if !outermost || OFF.load(Ordering::Acquire) {
         unhooked(real)
-    } else if OFF.load(Ordering::Acquire) || (now != hook && now == original) {
+    } else if now != hook && now == original {
         real
     } else {
         original
@@ -537,9 +538,18 @@ pub fn uninstall() {
         return;
     }
     OFF.store(true, Ordering::Release);
-    if !restore() {
-        // Someone hooked over us and still calls our functions: keep this
-        // module in the process, where they now only pass through.
+    // The slots are left as they are, holding our functions, which now only
+    // pass calls through, and this module stays in the process for them.
+    // Writing the slots again is what the Steam overlay watches for: it then
+    // writes its hook into whatever the slot holds. Put back, the slot held
+    // the system's present, whose code had Steam's hook already, and Steam
+    // laid its hook over its own and called itself until the stack ran out
+    // (a hot reload under the overlay; VODKA, 2026-12-14). The next build's
+    // hooks go over ours, a function Steam has not seen, as at the start.
+    // (A stub of our own in each slot, kept across builds, made the game
+    // hang at its start under the overlay instead.)
+    PATCHES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    {
         let mut module = std::ptr::null_mut();
         // SAFETY: an address inside this module.
         unsafe {
