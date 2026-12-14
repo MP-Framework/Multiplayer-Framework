@@ -218,8 +218,11 @@ admin remove #1
 ```
 
 `admin add` saves the player's key in `admins.txt`, so they stay an admin
-across restarts and name changes. The console itself can always run
-everything.
+across restarts and name changes. On a server that requires Fluxer, it saves
+a signed-in player's Fluxer account (`fluxer:<id>`) instead, so they are an
+admin from any PC they sign in on; see
+[Admins by Fluxer account](../../docs/hosting/admin.md#admins-by-fluxer-account).
+The console itself can always run everything.
 
 ## 6. The console
 
