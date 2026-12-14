@@ -39,34 +39,6 @@ fn shortcuts_pressed(ctrl: bool, down: [bool; 4], held: &mut [bool; 4]) -> [bool
     pressed
 }
 
-/// Cutting takes two frames: the text is copied first, and goes from its box
-/// only once it is on the clipboard. Another program may have that open.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Cut {
-    #[default]
-    No,
-    /// Copied in this frame.
-    Copying,
-    /// It is on the clipboard: taken out in the next frame.
-    Taking,
-}
-
-impl Cut {
-    /// The event of this frame, and what the frame is for.
-    fn next(self, pressed: bool) -> (Option<egui::Event>, Cut) {
-        match (self, pressed) {
-            (Cut::Taking, _) => (Some(egui::Event::Cut), Cut::Taking),
-            (_, true) => (Some(egui::Event::Copy), Cut::Copying),
-            _ => (None, Cut::No),
-        }
-    }
-
-    /// After the frame: `put` is whether a text went to the clipboard.
-    fn after(self, put: bool) -> Cut {
-        if self == Cut::Copying && put { Cut::Taking } else { Cut::No }
-    }
-}
-
 struct Ui {
     context: egui::Context,
     /// Typed since the last frame built (see [`typed`]).
@@ -75,8 +47,6 @@ struct Ui {
     held: [bool; 2],
     /// The [`SHORTCUTS`] keys as last seen.
     shortcuts_held: [bool; 4],
-    /// Where Ctrl and X are: see [`Cut`].
-    cut: Cut,
     said_error: bool,
     browser: browser::State,
     settings: settings::State,
@@ -131,7 +101,6 @@ pub fn start(m: &Mod) {
                 typed: String::new(),
                 held: [false; 2],
                 shortcuts_held: [false; 4],
-                cut: Cut::default(),
                 said_error: false,
                 browser: browser::State::load(&dir),
                 settings: settings::State::default(),
@@ -385,12 +354,25 @@ fn either_down(m: &Mod, virtual_key: u32) -> bool {
 fn held(virtual_key: u32, down: impl Fn(u32) -> bool) -> bool {
     const RIGHT_ALT: u32 = 0xA5;
     let left = 0xA0 + (virtual_key - SHIFT) * 2;
-    !(virtual_key == CONTROL && down(RIGHT_ALT)) && [virtual_key, left, left + 1].into_iter().any(down)
+    !(virtual_key == CONTROL && down(RIGHT_ALT))
+        && [virtual_key, left, left + 1].into_iter().any(down)
 }
 
 /// What the player did since the last frame, as egui takes it.
 /// `screen`: a menu or the console has the keys (see [`frame`]).
-fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32, screen: bool) -> egui::RawInput {
+///
+/// With Ctrl and X the clipboard comes back too, held already: text is cut
+/// only when there is a place for it, in the same frame, so what goes from
+/// its box is what is put there. Another program may have the clipboard:
+/// then nothing is cut.
+fn input(
+    m: &Mod,
+    u: &mut Ui,
+    size: (u32, u32),
+    window: usize,
+    points: f32,
+    screen: bool,
+) -> (egui::RawInput, Option<mouse::Clipboard>) {
     let mut events = Vec::new();
     // The keys as Windows has them too, where the game's runner does not
     // pass the mod a key (Ctrl and a letter, while text is typed). Not while
@@ -406,10 +388,6 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32, scre
     events.push(egui::Event::ModifiersChanged(modifiers));
     let down = SHORTCUTS.map(|k| m.key_down(k) || (in_front && mouse::down(k)));
     let [copy, cut, paste, all] = shortcuts_pressed(ctrl && in_front, down, &mut u.shortcuts_held);
-    // Before what was typed: the text to go is still the one that was copied.
-    let (event, step) = u.cut.next(cut);
-    events.extend(event.filter(|_| in_front));
-    u.cut = if in_front { step } else { Cut::No };
     for ch in std::mem::take(&mut u.typed).chars() {
         let named = match ch {
             '\r' | '\n' => Some(egui::Key::Enter),
@@ -452,7 +430,21 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32, scre
     if copy {
         events.push(egui::Event::Copy);
     }
-    if paste && let Some(text) = mouse::clipboard() {
+    // These two only with a text box to take from or to put into.
+    let editing = u.context.text_edit_focused();
+    let mut clipboard = None;
+    if cut && editing {
+        clipboard = mouse::Clipboard::open(window);
+        if clipboard.is_some() {
+            events.push(egui::Event::Cut);
+        } else {
+            m.log("the clipboard could not be used: nothing was cut");
+        }
+    }
+    if paste
+        && editing
+        && let Some(text) = mouse::clipboard()
+    {
         events.push(egui::Event::Paste(text));
     }
     if all {
@@ -500,7 +492,7 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32, scre
     } else {
         events.push(egui::Event::PointerGone);
     }
-    egui::RawInput {
+    let raw = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
@@ -512,7 +504,8 @@ fn input(m: &Mod, u: &mut Ui, size: (u32, u32), window: usize, points: f32, scre
         // sizes the glyphs need room.
         max_texture_side: Some(8192),
         ..Default::default()
-    }
+    };
+    (raw, clipboard)
 }
 
 /// Pixels per point: the interface is laid out for a 1920 by 1080 screen
@@ -551,7 +544,9 @@ pub fn command(m: &Mod, what: Option<&str>, value: Option<&str>) -> Result<Strin
 /// and tabs as spaces, nothing else that can't be seen.
 fn one_line(wide: &[u16]) -> String {
     let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
-    let text = String::from_utf16_lossy(&wide[..end]);
+    let text = String::from_utf16_lossy(&wide[..end])
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     lines
         .join(" ")
@@ -564,30 +559,73 @@ fn one_line(wide: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cut, one_line, points_per_pixel, shortcuts_pressed};
-    use sixm_egui::egui::Event;
+    use super::{one_line, points_per_pixel, shortcuts_pressed};
 
+    /// What our input relies on: one Cut gives the very text it takes, also
+    /// when the selection changes in the same frame, and nothing else goes.
     #[test]
-    fn cut_takes_the_text_only_once_it_is_on_the_clipboard() {
-        // Copied first; another program has the clipboard: the text stays.
-        let (event, step) = Cut::No.next(true);
-        assert_eq!((event, step), (Some(Event::Copy), Cut::Copying));
-        assert_eq!(step.after(false), Cut::No);
-        // It went there: taken out in the next frame, and that is it.
-        let (event, step) = step.after(true).next(false);
-        assert_eq!((event, step), (Some(Event::Cut), Cut::Taking));
-        assert_eq!(step.after(true), Cut::No);
-        assert_eq!(Cut::No.next(false), (None, Cut::No));
-        // Copying alone never cuts.
-        assert_eq!(Cut::No.after(true), Cut::No);
+    fn what_is_cut_is_what_is_copied() {
+        use sixm_egui::egui::{self, Event, Key, Modifiers, OutputCommand};
+        let ctx = egui::Context::default();
+        let mut text = "one two".to_owned();
+        let run = |events: Vec<Event>, text: &mut String| {
+            let raw = egui::RawInput {
+                events,
+                focused: true,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(raw, |ui| {
+                ui.text_edit_singleline(text).request_focus();
+            });
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    OutputCommand::CopyText(t) if !t.is_empty() => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let press = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        run(Vec::new(), &mut text);
+        assert!(ctx.text_edit_focused(), "a text box has the keys");
+        // The last letter selected, cut, and all selected at once.
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let copied = run(
+            vec![
+                press(Key::End, Modifiers::NONE),
+                press(Key::ArrowLeft, Modifiers::SHIFT),
+                Event::Cut,
+                press(Key::A, ctrl),
+            ],
+            &mut text,
+        );
+        assert_eq!((copied, text.as_str()), (vec!["o".to_owned()], "one tw"));
+        run(Vec::new(), &mut text);
+        assert_eq!(text, "one tw", "nothing more goes in the next frame");
     }
 
     #[test]
     fn pasted_lines_become_one() {
         let wide = |s: &str| s.encode_utf16().collect::<Vec<_>>();
-        assert_eq!(one_line(&wide("connect\r\nhere\tnow\n")), "connect here now");
+        assert_eq!(
+            one_line(&wide("connect\r\nhere\tnow\n")),
+            "connect here now"
+        );
         assert_eq!(one_line(&wide("to the end\0not this")), "to the end");
-        assert_eq!(one_line(&wide("a\u{7}b\rc")), "abc");
+        assert_eq!(one_line(&wide("a\u{7}b\rc")), "ab c");
         assert_eq!(one_line(&[]), "");
     }
 
@@ -637,7 +675,11 @@ mod tests {
     fn either_ctrl_is_ctrl_but_altgr_is_not() {
         use super::{CONTROL, SHIFT, held};
         let with = |keys: &'static [u32]| move |k| keys.contains(&k);
-        assert!(held(CONTROL, with(&[0xA2])) && held(CONTROL, with(&[0xA3])) && held(CONTROL, with(&[0x11])));
+        assert!(
+            held(CONTROL, with(&[0xA2]))
+                && held(CONTROL, with(&[0xA3]))
+                && held(CONTROL, with(&[0x11]))
+        );
         assert!(held(SHIFT, with(&[0xA1])) && !held(SHIFT, with(&[0xA2])));
         assert!(!held(CONTROL, with(&[0xA2, 0xA5])), "AltGr");
     }
@@ -755,7 +797,7 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     }
     let points = points_per_pixel(size, u.browser.size());
     mouse::start(status.window);
-    let raw = input(m, u, size, status.window, points, screen);
+    let (raw, mut clipboard) = input(m, u, size, status.window, points, screen);
     let context = u.context.clone();
     context.set_pixels_per_point(points);
     let dir = m.data_dir();
@@ -787,20 +829,19 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
     u.drew = true;
     u.shown = true;
     // What was copied or cut goes to Windows' clipboard.
-    let mut put = false;
     for command in &output.platform_output.commands {
         if let egui::OutputCommand::CopyText(text) = command
             && !text.is_empty()
-            // It is there already.
-            && u.cut != Cut::Taking
         {
-            put = mouse::set_clipboard(status.window, text);
-            if !put {
-                m.log("the clipboard is in use by another program: nothing was copied");
+            let held = clipboard
+                .take()
+                .or_else(|| mouse::Clipboard::open(status.window));
+            if !held.is_some_and(|c| c.put(text)) {
+                m.log("the clipboard could not be used: nothing was copied");
             }
         }
     }
-    u.cut = u.cut.after(put);
+    drop(clipboard);
     let primitives = context.tessellate(output.shapes, output.pixels_per_point);
     sixm_egui::submit(sixm_egui::Frame {
         primitives,
@@ -954,44 +995,56 @@ mod mouse {
         window != 0 && unsafe { GetForegroundWindow() } == window as HWND
     }
 
-    /// Puts `text` (its first million characters) on the clipboard, for our
-    /// `window`: without one Windows has no owner for it and may refuse the
-    /// text after the old one is gone. Whether it went.
-    pub fn set_clipboard(window: usize, text: &str) -> bool {
-        use windows_sys::Win32::Foundation::GlobalFree;
-        use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
-        use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
-        const CF_UNICODETEXT: u32 = 13;
-        if window == 0 {
-            return false;
+    /// The clipboard, open for our window: nobody else can use it until this
+    /// is dropped. Without a window Windows has no owner for the text and
+    /// may refuse it after the old one is gone.
+    pub struct Clipboard(());
+
+    impl Clipboard {
+        pub fn open(window: usize) -> Option<Clipboard> {
+            // SAFETY: a plain call; closed when dropped, on the same thread.
+            (window != 0 && unsafe { OpenClipboard(window as HWND) } != 0).then_some(Clipboard(()))
         }
-        let mut wide: Vec<u16> = Vec::new();
-        for c in text.chars().take(1_000_000) {
-            wide.extend_from_slice(c.encode_utf16(&mut [0; 2]));
-        }
-        wide.push(0);
-        // SAFETY: memory of `wide`'s size, filled before the clipboard is
-        // touched; opened and closed here. Windows owns the memory once it is
-        // on the clipboard, else it is freed.
-        unsafe {
-            let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
-            if memory.is_null() {
-                return false;
+
+        /// Puts `text` (its first million characters) on it. Whether it went.
+        pub fn put(self, text: &str) -> bool {
+            use windows_sys::Win32::Foundation::GlobalFree;
+            use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
+            use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc};
+            const CF_UNICODETEXT: u32 = 13;
+            let mut wide: Vec<u16> = Vec::new();
+            for c in text.chars().take(1_000_000) {
+                wide.extend_from_slice(c.encode_utf16(&mut [0; 2]));
             }
-            let at = GlobalLock(memory) as *mut u16;
-            let mut put = false;
-            if !at.is_null() {
-                std::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
-                GlobalUnlock(memory);
-                if OpenClipboard(window as HWND) != 0 {
-                    put = EmptyClipboard() != 0 && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
-                    CloseClipboard();
+            wide.push(0);
+            // SAFETY: memory of `wide`'s size, filled before the old text
+            // goes. Windows owns it once it is on the clipboard, else it is
+            // freed.
+            unsafe {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+                if memory.is_null() {
+                    return false;
                 }
+                let at = GlobalLock(memory) as *mut u16;
+                let mut put = false;
+                if !at.is_null() {
+                    std::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
+                    GlobalUnlock(memory);
+                    put = EmptyClipboard() != 0
+                        && !SetClipboardData(CF_UNICODETEXT, memory).is_null();
+                }
+                if !put {
+                    GlobalFree(memory);
+                }
+                put
             }
-            if !put {
-                GlobalFree(memory);
-            }
-            put
+        }
+    }
+
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            // SAFETY: opened by `open`.
+            unsafe { CloseClipboard() };
         }
     }
 
@@ -1050,7 +1103,13 @@ mod mouse {
     pub fn clipboard() -> Option<String> {
         None
     }
-    pub fn set_clipboard(_: usize, _: &str) -> bool {
-        false
+    pub struct Clipboard(());
+    impl Clipboard {
+        pub fn open(_: usize) -> Option<Clipboard> {
+            None
+        }
+        pub fn put(self, _: &str) -> bool {
+            false
+        }
     }
 }
