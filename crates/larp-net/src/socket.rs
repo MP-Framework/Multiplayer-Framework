@@ -47,6 +47,12 @@ impl Shared {
     /// behind one (see the field).
     pub fn new(socket: std::net::UdpSocket, router: bool) -> io::Result<Arc<Shared>> {
         let raw = socket.try_clone()?;
+        // Windows makes the copy one that programs we start inherit, whatever
+        // the standard library asks for: a server that started itself again
+        // (`restart`) then held its old port through the new one, which had
+        // to move to another where nobody looks for it.
+        #[cfg(windows)]
+        socket2::SockRef::from(&raw).set_no_inherit(true)?;
         let quic = quinn::TokioRuntime.wrap_udp_socket(socket)?;
         Ok(Arc::new(Shared { quic, raw, heard: broadcast::channel(64).0, router: router.then(Mutex::default) }))
     }
@@ -232,6 +238,27 @@ mod tests {
         for cut in 0..d.len() {
             assert!(answer(&d[..cut]).is_none());
         }
+    }
+
+    /// What `restart` needs: the port is free once we let go of it, though a
+    /// program we started still runs.
+    #[tokio::test]
+    async fn a_program_we_start_does_not_keep_the_port() {
+        let s = Shared::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), false).unwrap();
+        let at = s.local_addr().unwrap();
+        // Waits for input that doesn't come.
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "cat" })
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(s);
+        let again = std::net::UdpSocket::bind(at);
+        let running = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(running, "it has to run while the port is tried");
+        assert!(again.is_ok(), "{again:?}");
     }
 
     #[tokio::test]
