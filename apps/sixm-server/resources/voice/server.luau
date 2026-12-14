@@ -13,4 +13,4 @@ register_command("voicerange", function(src, args)
         notice(src, string.format("Voice range: %s (%g m). Hold your talk key to speak.", label, metres))
     end
 end, {help = "proximity voice distance: /voicerange whisper | normal | shout", usage = "/voicerange <whisper | normal | shout>",
-    details = {"whisper, normal, shout: how far your voice carries"}})
+    details = {"whisper, normal, shout: how far your voice carries"}, complete = {{"whisper", "normal", "shout"}}})

@@ -31,7 +31,7 @@ local sent: { string } = {}
 local recall: number? = nil -- where Up/Down are in `sent`
 local draft = "" -- the line being typed before Up
 local scroll = 0 -- rows scrolled back from the newest
-type Command = { name: string, help: string, usage: string?, details: { string }? }
+type Command = { name: string, help: string, usage: string?, details: { string }?, complete: { { string } }? }
 local suggestions: { Command } = {}
 -- Tab's completion: what was typed before the first Tab, and how many since.
 local tab_base: string? = nil
@@ -154,9 +154,32 @@ local function complete(text: string, step: number): (string, { string })
 		end
 		return pick("/help ", "")
 	end
-	-- A player: /tp's last value (it can name two), the others' first.
+	-- A value the command lists words for (as /weather's names).
 	local name, rest = text:match("^/(%S+)%s+(.*)$")
-	if not name or not NAMED[string.lower(name)] then return text, matches end
+	if not name then return text, matches end
+	do
+		local head, last = rest:match("^(.*%s)(%S*)$")
+		head, last = head or "", last or rest
+		local at = 1
+		for _ in head:gmatch("%S+") do at += 1 end
+		local words: { string }? = nil
+		for _, c in known() do
+			if c.name == string.lower(name) and type(c.complete) == "table" and type(c.complete[at]) == "table" then
+				words = c.complete[at]
+			end
+		end
+		if words and #words > 0 then
+			local start = string.lower(last)
+			for _, w in words do
+				if type(w) == "string" and string.lower(w):sub(1, #start) == start then table.insert(matches, w) end
+			end
+			if #matches > 0 or not NAMED[string.lower(name)] then
+				return pick(text:sub(1, #text - #last), " ")
+			end
+		end
+	end
+	-- A player: /tp's last value (it can name two), the others' first.
+	if not NAMED[string.lower(name)] then return text, matches end
 	local before, part = "", rest
 	if string.lower(name) == "tp" or string.lower(name) == "move" then
 		local head, last = rest:match("^(.*%s)(%S*)$")

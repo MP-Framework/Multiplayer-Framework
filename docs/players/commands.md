@@ -7,8 +7,8 @@ use `mod sixm players`. Square brackets below mean optional; replace words
 like `id` with a value. See [playing](playing.md) for the keys.
 
 In the chat, **Tab** completes the command you're typing, a player's name
-after `/tp` or `/w`, and the command after `/help`; press it again for the
-next match. `/help tp` says how a command is typed and what each of its
+after `/tp` or `/w`, a command's own values (`/weather r` gives `/weather
+rain`), and the command after `/help`; press it again for the next match. `/help tp` says how a command is typed and what each of its
 values means.
 
 ## Chat

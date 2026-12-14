@@ -358,7 +358,7 @@ local function suggestions(id: number): { any }
 	local out = {}
 	for _, c in commands() do
 		if not c.restricted or admin then
-			table.insert(out, { name = c.name, help = c.help, usage = c.usage, details = c.details })
+			table.insert(out, { name = c.name, help = c.help, usage = c.usage, details = c.details, complete = c.complete })
 		end
 	end
 	return out

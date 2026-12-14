@@ -183,7 +183,8 @@ register_command("meet", function(_,args)
     ui.notify("/meet invites everyone to your map marker, /meet #2 one player. /meet go accepts, /meet off ends it.")
 end, {help="meet friends at your map marker: /meet [#id, go or off]", usage="/meet [#id | go | off]",
     details={"nothing: invite everyone here to your waypoint", "#id: invite one player, e.g. /meet #2",
-        "go: accept an invitation and go there", "off: take your invitations back, or decline one"}})
+        "go: accept an invitation and go there", "off: take your invitations back, or decline one"},
+    complete = {{"go", "off"}}})
 on("resource_stopping", function() pending, invite = nil, nil end)
 
 on("resource_started", publish)

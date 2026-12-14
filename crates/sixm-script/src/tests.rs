@@ -116,7 +116,8 @@ fn commands_run_with_their_arguments() {
             help: "kicks".into(),
             restricted: true,
             usage: String::new(),
-            details: vec![]
+            details: vec![],
+            complete: vec![]
         })
     );
     assert_eq!(vm.commands().len(), 2);
@@ -164,6 +165,41 @@ fn a_command_says_how_it_is_typed_and_what_its_values_mean() {
             long.details[0].chars().count()
         ),
         (120, 12, 160)
+    );
+}
+
+#[test]
+fn a_command_lists_the_words_tab_offers_for_its_values() {
+    let (vm, _) = vm();
+    vm.load(
+        "t",
+        "register_command('weather', function() end, {complete = {{'rain', 'sunny'}, {'now'}}})
+         register_command('blips', function() end, {complete = {'on', 'off'}})
+         register_command('odd', function() end, {complete = {{'two words', '', 5, 'ok'}, 'not a list', {'fine'}}})
+         register_command('bad', function() end, {complete = 'rain'})",
+    )
+    .unwrap();
+    let words = |name: &str| vm.command_info(name).unwrap().complete;
+    assert_eq!(words("weather"), [vec!["rain", "sunny"], vec!["now"]]);
+    assert_eq!(
+        words("blips"),
+        [vec!["on", "off"]],
+        "one list: the first value's"
+    );
+    // Only single words; a list that isn't one stands for no words there.
+    assert_eq!(
+        words("odd"),
+        [vec!["ok".to_owned()], vec![], vec!["fine".to_owned()]]
+    );
+    assert!(words("bad").is_empty());
+    vm.load(
+        "long",
+        "register_command('long', function() end, {complete = {table.create(200, 'w'), {string.rep('x', 40), 'y'}}})",
+    )
+    .unwrap();
+    assert_eq!(
+        words("long").iter().map(Vec::len).collect::<Vec<_>>(),
+        [128, 1]
     );
 }
 

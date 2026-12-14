@@ -864,7 +864,7 @@ impl Host {
                 .iter()
                 .map(|(c, resource)| {
                     serde_json::json!({"name": c.name, "help": c.help, "restricted": c.restricted, "resource": resource,
-                        "usage": c.usage, "details": c.details})
+                        "usage": c.usage, "details": c.details, "complete": c.complete})
                 })
                 .collect();
             sixm_script::to_lua(lua, &Json::Array(list))

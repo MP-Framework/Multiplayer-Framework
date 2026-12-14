@@ -70,12 +70,68 @@ pub struct CommandInfo {
     pub usage: String,
     /// What each of its values means, a line each, for `/help <command>`.
     pub details: Vec<String>,
+    /// The words Tab offers for each of its values in turn (the first
+    /// list for the first value), as weather names for `/weather`.
+    pub complete: Vec<Vec<String>>,
 }
 
 /// The longest `usage` and detail line kept, and the most detail lines.
 const USAGE_MAX: usize = 120;
 const DETAIL_MAX: usize = 160;
 const DETAILS_MAX: usize = 12;
+/// The most values `complete` lists words for, words for each, and letters
+/// in a word.
+const COMPLETE_ARGS: usize = 8;
+const COMPLETE_WORDS: usize = 128;
+const WORD_MAX: usize = 32;
+
+/// `complete`'s words: a list of lists, one for each value, or one list of
+/// words for the first. A word is one word, kept as it is; anything else
+/// is left out.
+fn complete_words(list: &Table) -> Vec<Vec<String>> {
+    let word = |v: &mlua::Value| match v {
+        mlua::Value::String(s) => s.to_str().ok().map(|s| s.to_string()).filter(|w| {
+            !w.is_empty() && w.chars().count() <= WORD_MAX && !w.contains(char::is_whitespace)
+        }),
+        _ => None,
+    };
+    let words = |t: &Table| -> Vec<String> {
+        t.clone()
+            .sequence_values::<mlua::Value>()
+            .flatten()
+            .filter_map(|v| word(&v))
+            .take(COMPLETE_WORDS)
+            .collect()
+    };
+    let first: Vec<mlua::Value> = list
+        .clone()
+        .sequence_values::<mlua::Value>()
+        .flatten()
+        .collect();
+    if matches!(first.first(), Some(mlua::Value::String(_))) {
+        return vec![words(list)];
+    }
+    first
+        .iter()
+        .take(COMPLETE_ARGS)
+        .map(|v| {
+            if let mlua::Value::Table(t) = v {
+                words(t)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// [`complete_words`] as the table a script reads back.
+fn complete_table(lua: &Lua, lists: &[Vec<String>]) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    for words in lists {
+        out.raw_push(lua.create_sequence_from(words.iter().cloned())?)?;
+    }
+    Ok(out)
+}
 
 /// `s` cut to at most `max` characters.
 fn clip(s: &str, max: usize) -> String {
@@ -272,6 +328,8 @@ impl Vm {
                     }
                 }
                 c.raw_set("details", details)?;
+                let complete = opts.as_ref().and_then(|o| o.raw_get::<Option<Table>>("complete").ok().flatten());
+                c.raw_set("complete", complete_table(lua, &complete.as_ref().map(complete_words).unwrap_or_default())?)?;
                 commands.raw_set(name, c)
             })?,
         )?;
@@ -502,6 +560,15 @@ impl Vm {
                 restricted: c.raw_get("restricted").unwrap_or(false),
                 usage: c.raw_get("usage").unwrap_or_default(),
                 details,
+                complete: c
+                    .raw_get::<Table>("complete")
+                    .map(|t| {
+                        t.sequence_values::<Table>()
+                            .flatten()
+                            .map(|w| w.sequence_values::<String>().flatten().collect())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));

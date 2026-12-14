@@ -2103,7 +2103,7 @@ impl Runtime {
         let shared = self.shared.clone();
         vm.function("", "commands", move |lua, ()| {
             let list: Vec<Json> = shared.borrow().commands.iter().filter(|(c, _)| !c.restricted)
-                .map(|(c, resource)| serde_json::json!({"name": c.name, "help": c.help, "usage": c.usage, "details": c.details, "resource": resource}))
+                .map(|(c, resource)| serde_json::json!({"name": c.name, "help": c.help, "usage": c.usage, "details": c.details, "complete": c.complete, "resource": resource}))
                 .collect();
             to_lua(lua, &Json::Array(list))
         })?;

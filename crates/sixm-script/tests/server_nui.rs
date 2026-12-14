@@ -546,7 +546,8 @@ fn tab_completes_commands_players_and_help() {
     .unwrap();
     h.vm.load("client.luau", CHAT).unwrap();
     // The server's, an admin's: /move is listed for admins only.
-    let listed = json!([{"name":"time","help":"the time","usage":"/time [hh:mm]","details":["hh:mm: set it"]},
+    let listed = json!([{"name":"time","help":"the time","usage":"/time [hh:mm]","details":["hh:mm: set it"],"complete":[["freeze","run"]]},
+        {"name":"weather","help":"the weather","complete":[["rain","sunny","Thunder"],["now"]]},
         {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"}]);
     assert!(
         h.vm.fire_net("chat:suggestions", None, &[listed])
@@ -587,6 +588,26 @@ fn tab_completes_commands_players_and_help() {
     assert_eq!(tab("/help /me", 0).0, "/help meet");
     assert_eq!(tab("hello", 0).0, "hello");
     assert_eq!(tab("/zzz", 0).0, "/zzz");
+    // A command's own words, for each of its values in turn.
+    assert_eq!(tab("/weather r", 0).0, "/weather rain ");
+    assert_eq!(
+        tab("/weather ", 0),
+        ("/weather rain ".into(), json!(["rain", "sunny", "Thunder"]))
+    );
+    assert_eq!(
+        tab("/weather ", 2).0,
+        "/weather Thunder ",
+        "as the command spells it"
+    );
+    assert_eq!(tab("/weather th", 0).0, "/weather Thunder ", "any case");
+    assert_eq!(tab("/weather rain n", 0).0, "/weather rain now ");
+    assert_eq!(
+        tab("/weather rain now ", 0).0,
+        "/weather rain now ",
+        "no words for a third"
+    );
+    assert_eq!(tab("/weather x", 0).0, "/weather x");
+    assert_eq!(tab("/time f", 0).0, "/time freeze ");
     assert_eq!(
         h.nui("server-chat", json!({"action":"complete","text":"/t"}))["ok"],
         false,

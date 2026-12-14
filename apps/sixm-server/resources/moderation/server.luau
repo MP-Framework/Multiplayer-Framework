@@ -81,7 +81,7 @@ register_command("kick", function(src, args)
 	end
 	target(src, args, "kick")
 end, {restricted=true, help="Remove a player: /kick #id [reason]", usage="/kick #id [reason]",
-	details={"#id: the player's number, from /players", "reason: up to 160 characters, shown to them", "/kick list: who was kicked lately"}})
+	details={"#id: the player's number, from /players", "reason: up to 160 characters, shown to them", "/kick list: who was kicked lately"}, complete={{"list"}}})
 
 register_command("ban", function(src, args)
 	target(src, args, "ban")
@@ -105,7 +105,7 @@ end, {restricted=true, help="Manage invitations: /whitelist [on|off|add|remove|r
 	usage="/whitelist [on | off | add <who> [name] | remove <number> | refused | <after number>]",
 	details={"nothing: the invitations; a number shows those after it", "on: only invited players may join (everyone in now is invited)",
 		"off: anyone may join", "add: invite #id, a key, or r<number> from refused, with a name", "remove: take back invitation <number>",
-		"refused: who was turned away lately"}})
+		"refused: who was turned away lately"}, complete={{"on", "off", "add", "remove", "refused"}}})
 
 register_command("bans", function(src, args) number(src, args, "bans") end,
 	{restricted=true, help="Show bans: /bans [after number]", usage="/bans [number]", details={"number: show the bans after it"}})
