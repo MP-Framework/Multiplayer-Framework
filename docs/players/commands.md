@@ -38,7 +38,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/goto` | `#id` | **Admin:** visit a non-admin in main Free Roam. |
 | `/bring` | `#id` | **Admin:** invite a non-admin over. Use only on trusted hosts: scripts can accept for you. |
 | `/acceptbring` | `#id code` | Accept the exact invitation in chat. Travel on foot or as a solo driver. |
-| `/zone` | `[number]` | Show or change zone (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
+| `/zone` | `[#id] [number]` | **Admin:** show your zone or move yourself or a player by number (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
 | `/tp` | `#id` or `name` | Teleport near a visible player. |
 | `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |

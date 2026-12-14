@@ -750,3 +750,112 @@ fn the_clock_runs_on_through_many_changes() {
     let real = from.elapsed().as_millis() as u32 * 60 / 5000;
     assert!(ran.abs_diff(real) <= 2, "{ran} game seconds, {real} expected");
 }
+
+#[test]
+fn reconnect_and_chat_restart_keep_scenes_private_and_allow_exit() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(start(ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() }, |_| {})).unwrap();
+    let resources = Resources::start(&server, shipped(), Admins::default(), |_| {});
+    let addr = server.addr.to_string();
+    let key = Identity::generate().unwrap();
+    let join = || {
+        let c = Client::connect(&addr, "scene", Identity::from_pkcs8(key.pkcs8()).unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c
+    };
+    let a = join();
+    let id = a.view().id.unwrap();
+    let zone = |n| until("expected zone", || server.zone(id) == Some(n));
+    let scene = |c: &Client| {
+        c.emit("sixm:mode", vec![json!(true)]);
+        zone(1);
+        c.emit("sixm:scene", vec![json!(true)]);
+        zone(1000 + id);
+    };
+    scene(&a);
+    let b = Client::connect(&addr, "second", Identity::generate().unwrap()).unwrap();
+    until("second joined", || b.view().id.is_some());
+    let other = b.view().id.unwrap();
+    assert_ne!(id, other);
+    assert_eq!(server.zone(other), Some(0));
+    b.emit("sixm:mode", vec![json!(true)]);
+    b.emit("sixm:scene", vec![json!(true)]);
+    until("two separate scenes", || server.zone(other) == Some(1000 + other));
+    a.close_for_now();
+    let mut a = join();
+    zone(1000 + id);
+    a.emit("sixm:mode", vec![json!(true)]);
+    a.command("players");
+    until("mode processed", || said(&a.events()).iter().any(|m| m.2.contains(" in: ")));
+    zone(1000 + id);
+    a.emit("sixm:scene", vec![json!(true)]);
+    a.emit("sixm:mode", vec![json!(false)]);
+    zone(0);
+    for story in [false, true] {
+        scene(&a);
+        a.close();
+        until("really left", || server.zone(id).is_none());
+        a = join();
+        assert_eq!(a.view().id, Some(id));
+        zone(0);
+        if story {
+            scene(&a);
+            assert!(resources.console("restart chat").contains("restarted"));
+            a.emit("sixm:scene", vec![json!(false)]);
+            zone(1);
+        } else {
+            a.emit("sixm:mode", vec![json!(false)]);
+            zone(0);
+        }
+    }
+    assert_eq!(server.zone(other), Some(1000 + other));
+}
+
+#[test]
+fn only_admins_move_players_and_respect_the_targets_mode() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(start(ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() }, |_| {})).unwrap();
+    let boss = Identity::generate().unwrap();
+    let admins = Admins::default();
+    admins.write().unwrap().insert(boss.public_hex());
+    let resources = Resources::start(&server, shipped(), admins, |_| {});
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "admin", boss).unwrap();
+    let b = Client::connect(&addr, "player", Identity::generate().unwrap()).unwrap();
+    until("suggestions without zone", || b.events().iter().any(|e| matches!(e,
+        Event::Script { name, args } if name == "chat:suggestions"
+            && args[0].as_array().unwrap().iter().all(|s| s["name"] != "zone"))));
+    let id = b.view().id.unwrap();
+    b.command("zone 5");
+    until("admin only", || b.events().iter().any(|e| matches!(e, Event::Notice(t) if t.contains("admin"))));
+    let command = |args: &str, reply: &str| {
+        a.command(&format!("zone {args}"));
+        until(reply, || said(&a.events()).iter().any(|m| m.2.contains(reply)));
+    };
+    command("7", "you are in zone 7");
+    command("#bad 0", "player number");
+    command("#99999 0", "no player");
+    command(&format!("#{id} 1000"), "0 to 999");
+    command(&format!("#{id} 1e2"), "0 to 999");
+    command(&format!("#{id} 1"), "is for story mode");
+    assert_eq!(server.zone(id), Some(0));
+    command(&format!("#{id} 8"), "is in zone 8");
+    command(&format!("#{id} 0"), "is in zone 0");
+    b.emit("sixm:mode", vec![json!(true)]);
+    b.emit("sixm:scene", vec![json!(true)]);
+    until("private scene", || server.zone(id) == Some(1000 + id));
+    assert!(resources.console("restart chat").contains("restarted"));
+    command(&format!("#{id} 0"), "story mode stays");
+    command(&format!("#{id} 1"), "is in zone 1");
+    assert_eq!(server.zone(id), Some(1));
+    assert_eq!(server.zone(a.view().id.unwrap()), Some(7));
+    let grid = 0x5243_0001;
+    assert!(server.handle().set_zone(id, grid));
+    b.emit("sixm:mode", vec![json!(true)]);
+    b.command("players");
+    until("still on the grid", || said(&b.events()).iter().any(|m| m.2.contains(" in: ")));
+    assert_eq!(server.zone(id), Some(grid));
+    assert!(resources.console("restart chat").contains("restarted"));
+    command(&format!("#{id} 0"), "mode unknown");
+    assert_eq!(server.zone(id), Some(grid));
+}
