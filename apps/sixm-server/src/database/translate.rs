@@ -414,6 +414,11 @@ fn column(tokens: &[&str], meta: &mut Extras) -> ResultOf<String> {
     if automatic && !(primary && definition.starts_with("INTEGER")) {
         return Err("use a single INTEGER PRIMARY KEY for AUTO_INCREMENT".into());
     }
+    if !automatic && definition.starts_with("INTEGER") {
+        // Spelled INTEGER, a key with no value would get a number of its own,
+        // and the row would be somebody else's. Only a counter may do that.
+        definition.replace_range(.."INTEGER".len(), "INT");
+    }
     let key = if automatic {
         " PRIMARY KEY AUTOINCREMENT"
     } else if primary {
@@ -1309,5 +1314,27 @@ mod tests {
             db.execute(&save, ["x"]).unwrap();
             assert!(db.execute(&save, [None::<String>]).is_err(), "{table}");
         }
+        for (table, sql) in [
+            ("d", "CREATE TABLE d (who BIGINT UNSIGNED PRIMARY KEY, n INT)"),
+            ("e", "CREATE TABLE e (who INT(11) NOT NULL, n INT, PRIMARY KEY (`who`))"),
+            ("f", "CREATE TABLE f (who INTEGER, n INT, CONSTRAINT k PRIMARY KEY (who))"),
+        ] {
+            for sql in translate(sql).unwrap() {
+                db.execute(&sql, []).unwrap();
+            }
+            let save = format!("INSERT INTO {table} (who, n) VALUES (?, 1)");
+            db.execute(&save, [7]).unwrap();
+            assert!(db.execute(&save, [None::<i64>]).is_err(), "{table}");
+            assert!(db.execute(&save, [7]).is_err(), "{table}");
+            assert!(db.execute(&format!("INSERT INTO {table} (n) VALUES (2)"), []).is_err(), "{table}");
+            let all = format!("SELECT group_concat(who) FROM {table}");
+            assert_eq!(db.query_row(&all, [], |r| r.get::<_, String>(0)).unwrap(), "7");
+        }
+        // A counter still counts.
+        for sql in translate("CREATE TABLE g (id INT AUTO_INCREMENT, n INT, PRIMARY KEY (id))").unwrap() {
+            db.execute(&sql, []).unwrap();
+        }
+        db.execute("INSERT INTO g (id, n) VALUES (NULL, 1)", []).unwrap();
+        assert_eq!(db.query_row("SELECT id FROM g", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
     }
 }
