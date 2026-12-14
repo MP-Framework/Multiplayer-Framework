@@ -172,6 +172,11 @@ soak of about 3 minutes had no other snaps and no native faults:
     and leaves it to swing for 1.2 s before steering it again.
   - The game's AI does no melee damage while connected (`SET_AI_MELEE_WEAPON_DAMAGE_MODIFIER(0)`), so a
     replayed swing never hurts anyone by itself: the damage comes as the `Hit` from the swinger's game.
+  - The player must stay damageable by the puppets' group: named in
+    `SET_ENTITY_CAN_BE_DAMAGED_BY_RELATIONSHIP_GROUP(player, false, group)`, a group's peds took shoves without
+    stumbling and punches never followed. In free roam the player is proof against blows instead
+    (`SET_ENTITY_PROOFS`, bit 16), which leaves relayed hits alone; in the story the group is named only while
+    a swing is replayed.
   - In `CRIMINAL` the game's AI starts fights of its own with the player (it took 40 health off in a test).
     Such a fight is ended with `CLEAR_PED_TASKS`, at most every 0.5 s and not during a replayed swing.
     Clearing it with `CLEAR_PED_TASKS_IMMEDIATELY` every tick crashed the game mid-melee (title+0x8119FD,

@@ -22,6 +22,7 @@ use larp_mod_api::{Guid, Mod, Vector3, game};
 mod anim;
 mod browse;
 mod combat;
+mod protection;
 mod crash;
 mod crash_place;
 mod crash_cam;
@@ -325,6 +326,7 @@ fn main(m: Mod) {
         }
         story::tick(&ticker);
         if modeswitch::tick(&ticker) {
+            protection::tick(&ticker);
             #[cfg(windows)]
             rig::drive::revoke();
             low_fps::end(&ticker, frame);
@@ -339,6 +341,7 @@ fn main(m: Mod) {
         timed(&ticker, "tp", || tp::tick(&ticker));
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
+        protection::tick(&ticker);
         timed(&ticker, "ride", || ride::tick(&ticker));
         timed(&ticker, "browse", || browse::tick(&ticker));
         // Nothing to join, and no reload of ours, half way through a switch.
@@ -386,6 +389,7 @@ fn main(m: Mod) {
         held::stop(&unloader);
         tp::stop(&unloader);
         // The mod going must not leave our own character hidden.
+        protection::drain(&unloader);
         skin::stop(&unloader);
         resources::stop_all(&unloader);
         directory::hide();
@@ -594,6 +598,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),
         "voice" => Err("This server isn't running the voice resource.".into()),
         "tp" => tp::go(m, &w.collect::<Vec<_>>().join(" ")),
+        "fight" => combat::option(w.next(), w.next()),
         "puppets" => match w.next() {
             Some("on") => {
                 puppets::set_on(m, true);

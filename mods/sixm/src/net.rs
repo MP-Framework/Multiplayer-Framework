@@ -962,6 +962,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
 /// Logs the client's events, sends the player's state 20 times a second
 /// (and records it, if recording) and steers the puppets.
 pub fn tick(m: &Mod) {
+    combat::fall::begin_frame();
     if CLEAR_ON_TICK.swap(false, Ordering::AcqRel) { clear_replicas(m); }
     autojoin_tick(m);
     let mut n = net();
@@ -1079,7 +1080,10 @@ pub fn tick(m: &Mod) {
                     crate::vehicle_looks::note_newcomer_joined();
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
                 }
-                Event::Left(_) => console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim),
+                Event::Left(id) => {
+                    puppets::forget_swings(*id);
+                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim);
+                }
                 Event::Disconnected(why) => {
                     crate::menu::join_dropped(drop_text(why));
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
@@ -1178,7 +1182,8 @@ pub fn tick(m: &Mod) {
         // In again (or in for a while): the next drop starts from the first wait.
         n.retry = None;
     }
-    if connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p)) {
+    let firing = connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p));
+    if firing {
         SHOT.store(true, Ordering::Relaxed);
         let n = SHOTS.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 10 || n % 50 == 0 {
@@ -1277,7 +1282,11 @@ pub fn tick(m: &Mod) {
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.
-    let mut hits = crate::timed(m, "net/puppets", || puppets::tick(m, &view, local, &shared));
+    // Observe death, loss and respawn before draining any prior contact.
+    let body = view.id.and_then(|_| crate::timed(m, "net/combat", || combat::tick(m, client, &view)));
+    let mut aimed = None;
+    let action = combat::action(m, client, body, &mut aimed);
+    let mut hits = crate::timed(m, "net/puppets", || puppets::fighting_tick(m, &view, local, &shared, action, firing, body.zip(aimed)));
     puppets::unseen::flush(client);
     crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
     crate::recorder::sample(m, &view);
@@ -1286,8 +1295,9 @@ pub fn tick(m: &Mod) {
         if !crate::story::active(m) {
             hits.extend(crate::timed(m, "net/npc_clones", || puppets::tick_npcs(m, &view)));
         }
-        combat::hits_given(client, &hits);
-        crate::timed(m, "net/combat", || combat::tick(m, client, &view));
+        if combat::still_alive(m, body) {
+            combat::hits_given(m, client, &hits);
+        }
         crate::timed(m, "net/objects", || objects::tick(m, client, &view));
         crate::timed(m, "net/radio", || crate::radio::tick(m, client, &view));
         crate::timed(m, "net/doubles", || crate::parked::sweep_doubles(m));
@@ -1297,6 +1307,7 @@ pub fn tick(m: &Mod) {
         if let Some(me) = game::player_ped(m) {
             crate::low_fps::span("poses", || crate::pose::tick(m, me, client, &view));
         }
+        combat::fall::finish(m, &view);
     }
 }
 
