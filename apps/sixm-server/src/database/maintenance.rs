@@ -155,6 +155,18 @@ fn rename_new(_: &Path, _: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A file whose last import is uncertain is not copied over the good
+    /// daily ones, and a copy that is running stops.
+    #[test]
+    fn a_locked_file_gets_no_daily_copy() {
+        let (gates, closing) = (Gates::default(), AtomicBool::new(false));
+        let (copy, stop) = Automatic::take(&gates, "a.db", &closing).unwrap();
+        quarantine(&gates, "a.db");
+        assert!(stop.load(Ordering::Acquire));
+        drop(copy);
+        assert!(Automatic::take(&gates, "a.db", &closing).is_none());
+        assert!(Automatic::take(&gates, "b.db", &closing).is_some());
+    }
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn fallback_never_clobbers() {

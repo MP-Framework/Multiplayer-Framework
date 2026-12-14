@@ -340,13 +340,27 @@ fn run_query(
     expired: bool,
     budget: &mut Expansion,
 ) -> DatabaseResult<Answer> {
+    run_planned(db, settings, query, expired, budget, None)
+}
+fn run_planned(
+    db: &Connection,
+    settings: &Settings,
+    query: &Query,
+    expired: bool,
+    budget: &mut Expansion,
+    dump: Option<&dump_ddl::Plan>,
+) -> DatabaseResult<Answer> {
     if !query.mysql {
         budget.charge(&query.sql)?;
         return execute(db, settings, query, expired);
     }
     // Every generated index is part of the same worker transaction as its table.
     // Never pass a translated string to execute_batch or reuse the original binds on indexes.
-    let (generated, extras) = translate::plan(&query.sql)?;
+    let (generated, extras) = if dump.is_some() {
+        translate::plan_import(&query.sql)?
+    } else {
+        translate::plan(&query.sql)?
+    };
     for sql in &generated {
         budget.charge(sql)?;
     }
@@ -355,7 +369,11 @@ fn run_query(
     }
     // Keep indexes and the requested initial counter out of existing tables.
     let existing = if let Some(name) = translate::conditional_table(&query.sql)? {
-        db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table','view') AND name=? COLLATE NOCASE)",[name],|row|row.get::<_,bool>(0)).map_err(err)?
+        let found = db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table','view') AND name=? COLLATE NOCASE)",[name],|row|row.get::<_,bool>(0)).map_err(err)?;
+        if found && dump.is_some_and(|plan| plan.folded(name)) {
+            return Err("cannot fold ALTER into an existing table".into());
+        }
+        found
     } else {
         false
     };
@@ -380,7 +398,7 @@ fn run_query(
             } else {
                 Default::default()
             },
-            mysql: first,
+            mysql: first && dump.is_none(), // no implicit NULL parameters in import files
             kind: if first {
                 query.kind.clone()
             } else {
