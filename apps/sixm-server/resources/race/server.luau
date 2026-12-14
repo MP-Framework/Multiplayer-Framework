@@ -26,8 +26,12 @@ local COUNTDOWN = 5        -- seconds of count once the race starts
 local JOIN_WAIT = 60       -- seconds others get to join an opened race
 local REMIND_AT = 15       -- seconds before the start when the chat says it again
 local START_REACH = 10     -- metres from the start line where a race can be opened
-local CAR_REACH = 20       -- a racer's car comes once they are this close to their grid spot
-local GRID_BACK = 6       -- metres behind the start line the grid spot is
+local CAR_REACH = 150      -- a racer's car comes once they are this close to their grid spot
+                           -- (the world there is loaded in their game), or say they are there
+local READY_WAIT = 20      -- seconds the start waits, past the lobby, for racers still getting in
+local GRID_BACK = 6       -- metres behind the start line the first row is
+local GRID_ROW = 8        -- metres between rows of the grid
+local GRID_SIDE = 2.5     -- metres either side of the middle each column is
 local FINISH_GRACE = 120   -- seconds the others get once the winner is in
 local RUN_LIMIT = 1800     -- a running race ends after this many seconds
 local ZONE_BASE = 0x52430000 -- racers' own copy of the world: this plus the race's serial
@@ -257,13 +261,12 @@ local function announce(text)
     for _, id in members() do notice(id, text) end
 end
 
--- Where racer `slot` (1-based, in join order) lines up: two columns behind
--- the start line, facing the first checkpoint. Heading in degrees, the
--- game's way (0 faces +y, 90 faces -x).
--- The one grid spot, behind the start line and facing up the track. Every
--- racer's car is made on it: the cars are ghosts to each other at the start
--- (the client's `race.ghost`), so they start side by side in one place.
-local function grid(points)
+-- Where racer `slot` (1-based; nil is 1) lines up: two columns behind the
+-- start line, facing the first checkpoint, each car on a spot of its own.
+-- A game makes no shared car where another vehicle stands, so cars made on
+-- one spot all wait but the first. Heading in degrees, the game's way (0
+-- faces +y, 90 faces -x).
+local function grid(points, slot)
     local a, b = points[1], points[2]
     if not a then return nil end
     local dx, dy = 0, 1
@@ -272,15 +275,33 @@ local function grid(points)
         if len > 0.001 then dx, dy = (b.x - a.x) / len, (b.y - a.y) / len end
     end
     local heading = math.deg(math.atan2(-dx, dy)) % 360
-    return {x = a.x - dx * GRID_BACK, y = a.y - dy * GRID_BACK, z = a.z, heading = heading}
+    local i = math.max(1, math.floor(slot or 1)) - 1
+    local back = GRID_BACK + GRID_ROW * (i // 2)
+    -- Odd slots on the left of the way the track goes, even on the right.
+    local side = if i % 2 == 0 then -GRID_SIDE else GRID_SIDE
+    local rx, ry = dy, -dx
+    return {x = a.x - dx * back + rx * side, y = a.y - dy * back + ry * side, z = a.z, heading = heading}
+end
+
+-- The lowest grid slot no racer in the race has: a racer keeps theirs, so a
+-- car made never has to move.
+local function free_slot(r)
+    local taken = {}
+    for _, me in r.racers do
+        if me.slot then taken[me.slot] = true end
+    end
+    local slot = 1
+    while taken[slot] do slot += 1 end
+    return slot
 end
 
 -- Where a racer goes back to: the last checkpoint they passed, facing the
 -- next; before the first, the grid. Points 2.. are the checkpoints.
-local function back_point(r, next)
-    if next <= 2 then return grid(r.points) end
+local function back_point(r, me)
+    local next = me.next
+    if next <= 2 then return grid(r.points, me.slot) end
     local a, b = r.points[next - 1], r.points[next]
-    if not a then return grid(r.points) end
+    if not a then return grid(r.points, me.slot) end
     local dx, dy = 0, 1
     if b and flat(a, b) > 0.001 then dx, dy = (b.x - a.x) / flat(a, b), (b.y - a.y) / flat(a, b) end
     return {x = a.x, y = a.y, z = a.z, heading = math.deg(math.atan2(-dx, dy)) % 360}
@@ -289,7 +310,7 @@ end
 -- Whether `pos` is somewhere a racer may be put back to: the grid or a
 -- checkpoint already passed. Going back is never a gain.
 local function passed_place(r, me, pos)
-    local g = grid(r.points)
+    local g = grid(r.points, me.slot)
     if g and flat(pos, g) <= BACK_REACH then return true end
     for i = 2, me.next - 1 do
         if r.points[i] and flat(pos, r.points[i]) <= BACK_REACH then return true end
@@ -311,15 +332,11 @@ local function send_track(id)
     local r = race
     local pts = {}
     for i, p in r.points do pts[i] = {p.x, p.y, p.z} end
-    local g = r.racers[id] and grid(r.points)
+    local g = r.racers[id] and grid(r.points, r.racers[id].slot)
     net.emit(id, "race:track", r.serial, pts, RADIUS, if g then {g.x, g.y, g.z} else false, r.name,
         {hour = r.def.hour, minute = r.def.minute, weather = r.def.weather, traffic = false, ghost = r.def.ghost == true})
     local me = r.racers[id]
     if me and me.car then net.emit(id, "race:car", r.serial, me.car) end
-end
-
-local function send_tracks()
-    for _, id in members() do send_track(id) end
 end
 
 -- Finished racers by place, then whoever has passed the most checkpoints,
@@ -405,7 +422,6 @@ local function remove_racer(id, why)
     if index then table.remove(r.order, index) end
     if player(id) then net.emit(id, "race:end", r.serial, why) end
     send_home(id)
-    if r.state == "lobby" or r.state == "countdown" then send_tracks() end -- the grid closes up
     if #members() == 0 then return finish_race("Everyone left.") end
     if r.state == "running" then
         local open = false
@@ -424,7 +440,7 @@ local function add_racer(id)
     if home == 1000 + id then home = 1
     elseif home > ZONE_BASE and home <= ZONE_BASE + serial then home = 0 end
     homes[id] = {zone = home, key = p.key, race = r.zone}
-    r.racers[id] = {id = id, name = p.name, next = 2, done = false}
+    r.racers[id] = {id = id, name = p.name, next = 2, done = false, slot = free_slot(r)}
     table.insert(r.order, id)
     set_zone(id, r.zone)
     send_track(id)
@@ -521,7 +537,7 @@ end
 local function replace_car(r, id)
     local me = r.racers[id]
     local p = player(id)
-    local at = back_point(r, me.next)
+    local at = back_point(r, me)
     if not at or not present(p, r.zone) or flat(p.pos, at) > CAR_REACH then return end
     local car = spawn_car(id, r.def.car, {handoff = true, at = {at.x, at.y, at.z}, heading = at.heading})
     if not car then return end
@@ -530,13 +546,16 @@ local function replace_car(r, id)
     net.emit(id, "race:car", r.serial, car)
 end
 
--- A racer's car, on their grid spot, once they are near it.
+-- A racer's car, on their grid spot, once they are near enough that their
+-- game has the world there: at once from the organizer of a race close by,
+-- else when their game says it has put them there (`race:here`), sooner
+-- than their position says so (none is sent while a move lands).
 local function bring_car(r, id)
     local me = r.racers[id]
     if me.car or (me.carTried and now() - me.carTried < 1) then return end
     local p = player(id)
-    local g = grid(r.points)
-    if not g or not present(p, r.zone) or flat(p.pos, g) > CAR_REACH then return end
+    local g = grid(r.points, me.slot)
+    if not g or not present(p, r.zone) or (flat(p.pos, g) > CAR_REACH and not me.here) then return end
     me.carTried = now()
     me.car = spawn_car(id, r.def.car, {handoff = true, at = {g.x, g.y, g.z}, heading = g.heading})
     -- Their game puts them in it once it is there.
@@ -558,6 +577,30 @@ local function send_cars(r)
     for _, id in members() do net.emit(id, "race:cars", r.serial, cars) end
 end
 
+-- Whether a racer sits in the race's car: driving it, where the server says
+-- which car a player is in; else once it is made.
+local function ready(id)
+    local me = race.racers[id]
+    if not me or not me.car then return false end
+    local p = player(id)
+    if not p or p.car == nil then return true end
+    return p.car ~= false and p.car.object == me.car and p.car.driver == true
+end
+
+local function waiting_for(r)
+    local n = 0
+    for _, id in members() do
+        if not ready(id) then n += 1 end
+    end
+    return n
+end
+
+net.on("race:here", function(src, serial)
+    local r = race
+    if not r or r.serial ~= serial or not r.racers[src] then return end
+    r.racers[src].here = true
+end)
+
 local timer = 0
 set_interval(250, function()
     local r = race
@@ -578,9 +621,20 @@ set_interval(250, function()
             r.reminded = true
             shout(string.format("The %s race starts in %d seconds. /race join to take part.", r.name, REMIND_AT))
         end
-        if t >= r.closesAt then
-            begin_count(r)
-            send_starts(-1)
+        -- Closed: the count begins once every racer is in their car, or
+        -- READY_WAIT later for those still getting there.
+        if t >= r.closesAt or r.waitUntil then
+            local left = waiting_for(r)
+            if left > 0 and not r.waitUntil then
+                r.waitUntil = t + READY_WAIT
+                r.closesAt = r.waitUntil
+                announce(string.format("Waiting up to %d seconds for %s to get into their car%s.", READY_WAIT,
+                    if left == 1 then "1 racer" else left .. " racers", if left == 1 then "" else "s"))
+                send_standings()
+            elseif left == 0 or t >= r.closesAt then
+                begin_count(r)
+                send_starts(-1)
+            end
         end
     elseif r.state == "countdown" and t >= r.startAt then
         r.state = "running"
