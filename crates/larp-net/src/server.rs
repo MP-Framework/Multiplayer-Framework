@@ -1061,7 +1061,7 @@ impl Handle {
         let mut h = hub(&self.hub);
         let (session, queued) = context;
         let live = |p: &&Peer| p.admitted_at <= queued && p.announced && p.conn.close_reason().is_none();
-        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && !p.info.is_guest() && admins.contains(&p.info.key));
+        let actor = h.peers.get(&src).filter(live).filter(|p| Some(p.session) == session && !p.info.is_guest() && is_admin(admins, &p.info.key, p.fluxer.as_ref()));
         if src != 0 && actor.is_none() { return "Admin access required.".into() }
         if action == "whitelist" {
             let tx = actor.map(|p| p.tx.clone());
@@ -1099,7 +1099,7 @@ impl Handle {
         let serial = session.unwrap_or_default();
         if action == "list" {
             if let Some(actor) = actor {
-                let rows: Vec<_> = h.peers.values().filter(live).filter(|p| !admins.contains(&p.info.key)).take(99)
+                let rows: Vec<_> = h.peers.values().filter(live).filter(|p| !is_admin(admins, &p.info.key, p.fluxer.as_ref())).take(99)
                     .map(|p| serde_json::json!({"id":p.info.id,"name":p.info.name.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(40).collect::<String>(),
                         "ticket":ticket(serial, p.session)})).collect();
                 let _ = actor.tx.send(ServerMsg::Event { name: "moderation:list".into(), args: vec![serde_json::json!(rows)] });
@@ -1107,7 +1107,7 @@ impl Handle {
             return String::new()
         }
         let Some(target) = h.peers.get(&id).filter(live) else { return "That player has left.".into() };
-        if !allowed(src == 0, actor.is_some(), admins.contains(&target.info.key), selected, &ticket(serial, target.session))
+        if !allowed(src == 0, actor.is_some(), is_admin(admins, &target.info.key, target.fluxer.as_ref()), selected, &ticket(serial, target.session))
             || (action == "confirm" && selected.is_none()) || !matches!(action, "kick" | "confirm" | "ban") {
             return "An admin can only be removed from the server window. For anyone else, refresh the list and try again.".into()
         }
@@ -1873,7 +1873,24 @@ fn guest_admission_never_reuses_a_player() {
     assert_eq!(guest_key(&[1; 32], false, true).unwrap_err(), STILL_OPEN);
     let key = guest_key(&[1; 32], false, false).unwrap();
     assert_ne!(key, guest_key(&[2; 32], false, false).unwrap());
-    assert!(PlayerInfo { key, name: String::new(), id: 1 }.is_guest());
+    // Never an admin, whatever the list or an account says.
+    let account = crate::fluxer::Account { id: "42".into(), username: "sam".into(), global_name: None, avatar: None };
+    let admins = [key.clone(), fluxer_admin("42")].into();
+    assert!(!is_admin(&admins, &key, Some(&account)) && is_admin(&admins, "ab", Some(&account)));
+    assert!(PlayerInfo { key, name: String::new(), id: 1, fluxer: None }.is_guest());
+}
+
+/// The admins list's entry for Fluxer account `id`: `fluxer:<id>`.
+pub fn fluxer_admin(id: &str) -> String {
+    format!("fluxer:{}", id.trim().to_lowercase())
+}
+
+/// Whether a player is one of `admins`: by their key, or by their Fluxer
+/// account (`fluxer:<id>`). A player has an account here only on a server
+/// that requires Fluxer, where their pass was checked, so only there does
+/// an account count. A guest, who proved no key, is never one.
+pub fn is_admin(admins: &std::collections::HashSet<String>, key: &str, fluxer: Option<&crate::fluxer::Account>) -> bool {
+    !key.starts_with("guest:") && (admins.contains(key) || fluxer.is_some_and(|a| admins.contains(&fluxer_admin(&a.id))))
 }
 
 /// Only required hosts use passes, after the client proves its key.
@@ -1994,7 +2011,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         let claimed_key = key;
         let key = if proven {
             let Hub { bans, whitelist, .. } = &mut *h;
-            whitelist.admit(bans, &claimed_key, &name, admins.contains(&claimed_key))?;
+            whitelist.admit(bans, &claimed_key, &name, is_admin(&admins, &claimed_key, account.as_ref()))?;
             claimed_key.clone()
         } else {
             h.bans.check(&claimed_key)?;
@@ -2052,6 +2069,8 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             }
         }
         let announced = h.peers.get(&id).is_some_and(|p| p.announced);
+        // Passed on to the other players, for a link to the profile.
+        let fluxer_id = account.as_ref().map(|a| a.id.clone()).filter(|id| crate::fluxer::valid_id(id));
         h.retire_things(id);
         let stale = h.peers.insert(id, Peer {
             mobility: Default::default(),
@@ -2062,7 +2081,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
             things_ready: Some(false),
             things: things.map(|_| Default::default()),
             announced,
-            info: PlayerInfo { id, name: name.clone(), key: key.clone() },
+            info: PlayerInfo { id, name: name.clone(), key: key.clone(), fluxer: fluxer_id.clone() },
             conn: conn.clone(),
             tx,
             pos: None,
@@ -2122,11 +2141,12 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         log(format!("{from}: {name} came back as #{id}; the old connection closed"));
         old.conn.close(2u32.into(), b"the same player connected again");
     }
-    let me = PlayerInfo { id, name, key };
+    let fluxer_id = account.as_ref().map(|a| a.id.clone()).filter(|id| crate::fluxer::valid_id(id));
+    let me = PlayerInfo { id, name, key, fluxer: fluxer_id };
     let reported = build.map_or_else(|| "old".to_owned(), |n| n.to_string());
     log(format!("{from}: #{id} {} ({}) in; {} players build={reported}", me.name, me.short_key(), count));
     if let Some(account) = &account {
-        if !account.id.is_empty() && account.id.len() <= 32 && account.id.bytes().all(|b| b.is_ascii_digit()) {
+        if crate::fluxer::valid_id(&account.id) {
             log(format!("Fluxer account accepted: {}", account.id));
         }
     }
@@ -2688,7 +2708,7 @@ fn build_policy_covers_missing_old_equal_newer_and_off() {
 fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     use crate::proto::{MAX_MESSAGE, VehicleLooks, checked_body};
     let envelope = |objects| ServerMsg::Welcome {
-        id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64) }],
+        id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64), fluxer: Some("1".repeat(20)) }],
         world: World::default(), objects, things: None, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
@@ -2730,6 +2750,19 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
 #[cfg(test)]
 mod fluxer_name_tests {
     use super::*;
+
+    #[test]
+    fn an_admin_is_listed_by_key_or_by_a_checked_fluxer_account() {
+        let account = |id: &str| crate::fluxer::Account { id: id.into(), username: "sam".into(), global_name: None, avatar: None };
+        let admins: std::collections::HashSet<String> = ["abc".to_owned(), fluxer_admin(" 42 ")].into();
+        assert_eq!(fluxer_admin(" 42 "), "fluxer:42");
+        assert!(is_admin(&admins, "abc", None));
+        assert!(is_admin(&admins, "abc", Some(&account("7"))));
+        assert!(is_admin(&admins, "other", Some(&account("42"))));
+        assert!(!is_admin(&admins, "other", Some(&account("43"))));
+        // No checked account (an open server): only the key counts.
+        assert!(!is_admin(&admins, "other", None));
+    }
 
     #[test]
     fn the_display_name_is_used_then_the_username() {

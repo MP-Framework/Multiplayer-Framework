@@ -40,7 +40,8 @@
 //! script took) runs the resource command `name` with the player as the
 //! source; a `restricted` one only for the console and admins
 //! (`admins.txt`, `--admin <key>` or the console's `admin add`: a player's
-//! public key).
+//! public key, or on a server that requires Fluxer their account,
+//! `fluxer:<id>`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -145,9 +146,10 @@ impl Scripts for ToThread {
 /// console (which adds and removes them while the server runs).
 pub type Admins = Arc<RwLock<HashSet<String>>>;
 
-/// Whether `key` is an admin's.
-pub fn admin_key(admins: &Admins, key: &str) -> bool {
-    !key.starts_with("guest:") && admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
+/// Whether the player with `key` (and Fluxer account `fluxer`, where this
+/// server requires Fluxer) is an admin.
+pub fn admin_key(admins: &Admins, key: &str, fluxer: Option<&larp_net::fluxer::Account>) -> bool {
+    larp_net::server::is_admin(&admins.read().unwrap_or_else(|e| e.into_inner()), key, fluxer)
 }
 
 /// The resources' thread, for the console.
@@ -518,7 +520,7 @@ impl Host {
     }
 
     fn is_admin(&self, id: u32) -> bool {
-        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key))
+        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key, self.handle.fluxer(id).as_ref()))
     }
 
     /// A console line: the resources' own commands, else a resource's.
@@ -751,7 +753,7 @@ impl Host {
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
-        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
+        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key, h.fluxer(id).as_ref()))))?;
         let h = self.handle.clone();
         vm.function("world", "get", move |lua, ()| {
             let w = h.world();

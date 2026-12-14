@@ -50,7 +50,7 @@ fn fluxer_required(server: &Listed) -> bool {
 /// A join the player asked for in F8: its Join buttons, History, Favourites,
 /// a double click or Enter, or a mode switch started there. A server that
 /// requires Fluxer gets the account, signing in first when signed out: F8
-/// says such a server sees the Fluxer name and ID. Joins F8 did not start
+/// says such a server and its players see the Fluxer name and profile. Joins F8 did not start
 /// (the console, rejoining the last server) still never send it.
 fn join_asked(m: &Mod, server: &Listed, signed_in: bool) {
     if !fluxer_required(server) {
@@ -990,6 +990,7 @@ fn server_players(m: &Mod) -> Option<Vec<crate::ui::settings::Player>> {
                 ping: v.server_rtt.map(ms),
                 talking: false,
                 muted: false,
+                fluxer: None,
             }];
             let mut others: Vec<Player> = v
                 .players
@@ -1001,6 +1002,8 @@ fn server_players(m: &Mod) -> Option<Vec<crate::ui::settings::Player>> {
                     ping: v.ping_of(p.id).map(ms),
                     talking: false,
                     muted: muted.contains(&p.id),
+                    // Only ever a fluxer.com profile, whatever the server sent.
+                    fluxer: p.fluxer.as_deref().and_then(larp_net::fluxer::profile_url),
                 })
                 .collect();
             others.sort_by_key(|p| (p.name.to_lowercase(), p.id));
@@ -1119,6 +1122,9 @@ fn settings_tick(m: &Mod) {
                     }
                 }
             }
+            Action::FluxerProfile(page) => crate::fluxer::open_browser(&page)
+                .map(|()| "Opened their Fluxer profile in your browser.".to_owned())
+                .map_err(|e| format!("Could not open the browser: {e}")),
             Action::Mute { id, mute } => {
                 crate::voice::set_muted(id, mute);
                 let who = players
@@ -1313,7 +1319,7 @@ fn begin_listed(m: &Mod, server: &Listed, share: bool) {
     if required && !share {
         return with(|s| {
             s.setup = None;
-            s.note = Some(("This server sees your Fluxer name and ID. Use its Fluxer join button in F8.".into(), Tone::Warn));
+            s.note = Some(("This server and its players see your Fluxer name and profile. Use its Fluxer join button in F8.".into(), Tone::Warn));
         });
     }
     // A listed server is always checked against its fingerprint; an address

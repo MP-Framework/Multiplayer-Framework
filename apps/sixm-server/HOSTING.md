@@ -134,7 +134,9 @@ it checks the pass's signature against the list's key, built into sixm.
   passes. The SixM list's are always taken.
 
 On required servers, resources see a signed-in player's account as `player.fluxer`
-(`{ id, username, name }`; `id` is text). Other players don't see it.
+(`{ id, username, name }`; `id` is text). The other players there get only
+the account's `id`: in F8's Players list, a player's name opens their Fluxer
+profile (`https://fluxer.com/users/<id>`), to find them on Fluxer.
 
 ## 3. How players get in, and when they can't
 
@@ -218,8 +220,11 @@ admin remove #1
 ```
 
 `admin add` saves the player's key in `admins.txt`, so they stay an admin
-across restarts and name changes. The console itself can always run
-everything.
+across restarts and name changes. On a server that requires Fluxer, it saves
+a signed-in player's Fluxer account (`fluxer:<id>`) instead, so they are an
+admin from any PC they sign in on; see
+[Admins by Fluxer account](../../docs/hosting/admin.md#admins-by-fluxer-account).
+The console itself can always run everything.
 
 ## 6. The console
 

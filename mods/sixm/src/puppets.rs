@@ -4731,7 +4731,7 @@ fn peer_summary_tracks_one_frozen_pair_among_advancing_peers() {
     let mut bodies = BTreeMap::new();
     for id in 1..=6 {
         if id != 6 { // Left, but its history and puppet still exist.
-            view.players.insert(id, larp_net::PlayerInfo { id, name: String::new(), key: String::new() });
+            view.players.insert(id, larp_net::PlayerInfo { id, name: String::new(), key: String::new(), fluxer: None });
         }
         if id != 5 {
             view.history.entry(id).or_default().push_back((PlayerState::default(), start));

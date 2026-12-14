@@ -101,6 +101,23 @@ pub struct PlayerInfo {
     pub name: String,
     /// A verified hex public key, or a temporary guest: identifier.
     pub key: String,
+    /// Their Fluxer account ID, on a server that requires Fluxer and so
+    /// checked their pass: for a link to their Fluxer profile. Absent
+    /// elsewhere, and from servers that don't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluxer: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn a_player_without_a_fluxer_account_reads_and_writes_as_before() {
+    let old = r#"{"id":3,"name":"Sam","key":"ab"}"#;
+    let p: PlayerInfo = serde_json::from_str(old).unwrap();
+    assert_eq!(p.fluxer, None);
+    assert_eq!(serde_json::to_string(&p).unwrap(), old, "nothing new is sent without one");
+    let with = PlayerInfo { fluxer: Some("42".into()), ..p };
+    let sent = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<PlayerInfo>(&sent).unwrap(), with);
 }
 
 // Missing means legacy. Explicit null is not a signature.

@@ -267,7 +267,7 @@ pub fn view() -> View {
 }
 
 /// Opens `url` in the player's browser.
-fn open_browser(url: &str) -> std::io::Result<()> {
+pub(crate) fn open_browser(url: &str) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         // No shell between: the URL's `&`s stay as they are.

@@ -265,6 +265,40 @@ mod tests {
         assert!(named(&wait_for(&riley, |v| named(v, "Sam the Great")), "Sam the Great"));
         let seen = wait_for(&sam, |v| named(v, "riley"));
         assert!(named(&seen, "riley") && !named(&seen, "Custom Name"));
+        // Each sees the other's account, for a link to their profile.
+        assert!(seen.players.values().all(|p| p.fluxer.as_deref() == Some("42")), "{:?}", seen.players);
+        fluxer::offer(None);
+    }
+
+    #[test]
+    fn a_fluxer_account_is_an_admin_only_where_fluxer_is_required() {
+        let _offer = fluxer::TEST_OFFER.lock().unwrap_or_else(|e| e.into_inner());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let issuer = Identity::generate().unwrap();
+        let admins: std::collections::HashSet<String> = [server::fluxer_admin("42")].into();
+        // Joins `required` or open server with a pass for account `id`; says
+        // whether the server counts them as one of `admins`.
+        let admin_after_joining = |required: bool, id: &str| {
+            let options = server::ServerOptions {
+                bind: "127.0.0.1:0".parse().unwrap(),
+                fluxer: required.then(|| server::FluxerOptions { trust: vec![issuer.public_hex()], required: true }),
+                ..Default::default()
+            };
+            let server = rt.block_on(server::start(options, |_| {})).unwrap();
+            let player = Identity::generate().unwrap();
+            let key = player.public_hex();
+            let account = fluxer::Account { id: id.into(), username: "sam".into(), global_name: None, avatar: None };
+            fluxer::offer(Some(fluxer::Pass::issue(&issuer, account, &key, fluxer::now())));
+            let c = Client::connect_listed(&server.addr.to_string(), "Sam", player, Some(&server.fingerprint), None, true).unwrap();
+            let me = wait_for(&c, |v| v.id.is_some()).id.expect("joined");
+            // What other players are told about them: the account only where checked.
+            let told = server.players().into_iter().find(|p| p.id == me).and_then(|p| p.fluxer);
+            assert_eq!(told.is_some(), required, "{told:?}");
+            server::is_admin(&admins, &key, server.handle().fluxer(me).as_ref())
+        };
+        assert!(admin_after_joining(true, "42"), "the listed account, signed in where Fluxer is required");
+        assert!(!admin_after_joining(true, "43"), "another account");
+        assert!(!admin_after_joining(false, "42"), "an open server never checks the account, so it can't count");
         fluxer::offer(None);
     }
 

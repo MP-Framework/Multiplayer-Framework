@@ -308,6 +308,7 @@ mod tests {
                         id,
                         name: String::new(),
                         key: String::new(),
+                        fluxer: None,
                     },
                 );
             }

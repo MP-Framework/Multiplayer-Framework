@@ -30,6 +30,19 @@ pub const CLIENT_ID: &str = "1581318667008737280";
 /// The public half of the server list's pass key: every server takes passes
 /// it signed.
 pub const ISSUER: &str = "98e4cfd583c96b5de152ed33a48c44050c50c15b7bdaeab7d1fc16def7917012";
+/// Whether `id` looks like a Fluxer account ID: digits, at most 32. Only such
+/// an ID is logged, passed on to other players or made into a link.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The web page of Fluxer account `id`: its profile in Fluxer's web app
+/// (`endpoints.webapp` in `https://fluxer.com/.well-known/fluxer`, at its
+/// `/users/:userId` route). None for anything but a valid ID.
+pub fn profile_url(id: &str) -> Option<String> {
+    valid_id(id).then(|| format!("https://fluxer.com/users/{id}"))
+}
+
 /// Fluxer's public API (`endpoints.api_public` in
 /// `https://fluxer.com/.well-known/fluxer`).
 pub const API: &str = "https://fluxer.com/api";
@@ -541,6 +554,14 @@ mod tests {
         assert_eq!(base64url(b"f"), "Zg");
         assert_eq!(base64url(b"fo"), "Zm8");
         assert_eq!(base64url(b"foo"), "Zm9v");
+    }
+
+    #[test]
+    fn only_a_valid_id_makes_a_profile_link() {
+        assert_eq!(profile_url("1580248110569881601").as_deref(), Some("https://fluxer.com/users/1580248110569881601"));
+        for bad in ["", "12a", "../me", "1 2", "https://x", &"1".repeat(33)] {
+            assert_eq!(profile_url(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

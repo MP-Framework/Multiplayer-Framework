@@ -32,7 +32,7 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
 | `introducing` | none | Show how many servers have signed in for introductions, or say the feature is off. |
 | `players` | none | Count, IDs, names and shortened public keys. |
-| `admin` | none or `list`; `add <player>`; `remove <player or full public key>` | Show admin count, file and online admins; grant to an online player; or revoke, including offline by key. |
+| `admin` | none or `list`; `add <player or fluxer:id>`; `remove <player, full public key or fluxer:id>` | Show admin count, file and online admins; grant to an online player or a Fluxer account; or revoke, including offline by key or account. |
 | `admins` | same as `admin` | Alias for all three operations. |
 
 Use `players` first. Match by numeric ID (with or without #), then by exact
@@ -44,6 +44,19 @@ key per line, ignoring text from # onwards. The console updates the file.
 If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
+
+### Admins by Fluxer account
+
+A public key belongs to one PC: an admin on another PC isn't one, and anyone
+using an admin's PC is. On a server that requires Fluxer (`fluxer.required`),
+an admin can be a Fluxer account instead, which counts on whichever PC they
+sign in. There, `admin add <player>` for a player signed in with Fluxer saves
+their account as `fluxer:<id>` rather than their key. `admin add fluxer:<id>`
+adds an account by its ID, for someone not in the server, and
+`admin remove <player>` removes the player's key and account, whichever is
+listed. A `fluxer:<id>` line counts only while the server requires Fluxer,
+because only then does the server check the account. With Fluxer not
+required, such lines are kept but give nobody admin.
 
 ## What the F3 menu shows
 

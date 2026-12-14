@@ -35,7 +35,7 @@ pub struct Moves { invites: BTreeMap<u32, Entry> }
 
 fn pair(h: &Hub, roles: &HashSet<String>, admin: u32, id: u32) -> Option<Pair> {
     let (a,b) = (h.peers.get(&admin)?, h.peers.get(&id)?);
-    if admin == id || !roles.contains(&a.info.key) || roles.contains(&b.info.key) { return None }
+    if admin == id || !crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()) || crate::server::is_admin(roles, &b.info.key, b.fluxer.as_ref()) { return None }
     for p in [a,b] {
         if !p.announced || p.conn.close_reason().is_some() || p.zone != 0 || !p.mobility.free
             || p.raw_pose?.1.elapsed() >= Duration::from_secs(2) { return None }
