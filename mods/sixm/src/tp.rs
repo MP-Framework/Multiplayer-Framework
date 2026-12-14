@@ -297,8 +297,15 @@ fn v3(p: [f32; 3]) -> Vector3 {
     Vector3::new(p[0], p[1], p[2])
 }
 
+/// Why the player's own `/tp` to somebody is refused while a race holds this
+/// game's world. The race's moves (to the grid) don't come this way.
+fn refused(race: Option<crate::race::Lock>) -> Option<&'static str> {
+    race.map(|_| "You can't teleport during a race.")
+}
+
 /// Goes to the player named by `who`: an id (`2`, `#2`) or the start of a name.
 pub fn go(m: &Mod, who: &str) -> Result<String, String> {
+    if let Some(why) = refused(crate::race::current_lock()) { return Err(why.into()); }
     let v = net::view().ok_or("not connected")?;
     let (id, notice) = target::resolve(who, &v)?;
     visit(m, &v, id, notice, false, None)
@@ -1080,5 +1087,12 @@ mod tests {
         assert!(!can_release(true, Some(4.)));
         assert!(!can_release(true, Some(f32::NAN)));
         assert!(can_release(close(Some(target), target), Some(1.)));
+    }
+
+    #[test]
+    fn a_racer_cannot_tp_to_somebody() {
+        assert_eq!(refused(None), None);
+        let race = crate::race::lock(12, 0, None, true).unwrap();
+        assert_eq!(refused(Some(race)), Some("You can't teleport during a race."));
     }
 }
