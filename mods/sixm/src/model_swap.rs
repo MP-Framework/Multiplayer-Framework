@@ -1753,6 +1753,6 @@ mod tests {
         crate::puppets::RETIRED
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|(g, _, _)| ![peaceful, combat, departing, recovering, unknown].contains(g));
+            .retain(|(g, ..)| ![peaceful, combat, departing, recovering, unknown].contains(g));
     }
 }
