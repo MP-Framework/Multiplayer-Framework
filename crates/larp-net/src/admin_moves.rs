@@ -39,6 +39,9 @@ pub struct Moves { invites: BTreeMap<u32, Entry>, group: Option<Group> }
 const GROUP_LIMIT: usize = 64;
 const GROUP_BATCH: usize = 2;
 const GROUP_INTERVAL: Duration = Duration::from_millis(500);
+/// Before the first batch: long enough that everyone in the zone was sent the
+/// target's place twice since the group began (once in `FAR_EVERY`, 1 s).
+const GROUP_SETTLE: Duration = Duration::from_millis(2500);
 #[derive(PartialEq, Eq)]
 struct Life { session: u64, since: Instant }
 fn life(p: &Peer) -> Option<Life> {
@@ -50,6 +53,10 @@ struct Group {
     target: u32,
     target_life: Life,
     origin: [f32;3],
+    /// The target's latest state when the group began. Only newer ones are
+    /// named: they are all within the drift allowed around `origin`, so no two
+    /// players lay out their slots around places far apart.
+    origin_seq: u32,
     pending: std::collections::VecDeque<(u32, Life, usize)>,
     next: Instant,
     requested: usize,
@@ -98,10 +105,19 @@ fn pair(h: &Hub, roles: &HashSet<String>, admin: u32, id: u32) -> Option<Pair> {
     Some(Pair { admin, sessions: [a.session,b.session], since: [a.mobility.since?,b.mobility.since?] })
 }
 
-fn dispatch(p: &Peer, other: &Peer, op: &str, code: &str) -> bool {
+/// The states of `p` to name: the latest, and the last two everyone was sent.
+fn anchors(p: &Peer) -> [Option<(u32,u32)>;3] {
+    [p.last_state_seq.map(|n| (p.mobility.time,n)),p.mobility.far[0],p.mobility.far[1]]
+}
+
+/// Those of `anchors` newer than state `seq`.
+fn since(anchors: [Option<(u32,u32)>;3], seq: u32) -> [Option<(u32,u32)>;3] {
+    anchors.map(|a| a.filter(|(_,n)| n.wrapping_sub(seq).cast_signed() > 0))
+}
+
+fn dispatch(p: &Peer, other: &Peer, op: &str, code: &str, anchors: [Option<(u32,u32)>;3]) -> bool {
     p.tx.send(ServerMsg::Event { name: "moderation:move".into(), args: vec![
-        op.into(), code.into(), p.mobility.time.into(), other.info.id.into(),
-        serde_json::json!([other.last_state_seq.map(|n| (other.mobility.time,n)),other.mobility.far[0],other.mobility.far[1]]),
+        op.into(), code.into(), p.mobility.time.into(), other.info.id.into(), serde_json::json!(anchors),
     ] }).is_ok()
 }
 
@@ -115,8 +131,8 @@ impl Moves {
         else { return "Admin access required.".into(); };
         let Some(admin_life) = life(a).filter(|a| a.since <= queued && queued.elapsed() < Duration::from_secs(2))
         else { return "Enter main Free Roam and try again.".into(); };
-        let Some((target_life, origin)) = h.peers.get(&target)
-            .and_then(|p| Some((life(p)?, p.raw_pose?.0)))
+        let Some((target_life, origin, origin_seq)) = h.peers.get(&target)
+            .and_then(|p| Some((life(p)?, p.raw_pose?.0, p.last_state_seq?)))
         else { return "The destination must be alive in main Free Roam.".into(); };
         let mut pending: std::collections::VecDeque<_> = h.peers.iter().filter_map(|(&id, p)| {
             if id == src || id == target || crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref()) {
@@ -128,8 +144,8 @@ impl Moves {
         if pending.len() > GROUP_LIMIT { return "Group is too large; use individual moves.".into(); }
         pending.make_contiguous().sort_unstable_by_key(|p| p.0);
         for (slot, entry) in pending.iter_mut().enumerate() { entry.2 = slot; }
-        self.group = Some(Group { admin: src, admin_life, target, target_life, origin, pending,
-            next: Instant::now() + GROUP_INTERVAL, requested: 0, skipped: 0 });
+        self.group = Some(Group { admin: src, admin_life, target, target_life, origin, origin_seq, pending,
+            next: Instant::now() + GROUP_SETTLE, requested: 0, skipped: 0 });
         "Group move queued; arrival is not confirmed.".into()
     }
 
@@ -142,11 +158,12 @@ impl Moves {
                 pos.iter().zip(g.origin).all(|(a,b)| (*a-b).abs() <= 2.0)
             }));
         let authorised = admin.filter(|a| crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()));
+        let g_seq = g.origin_seq;
         if g.advance(Instant::now(), enabled, authorised.and_then(life), destination.and_then(life),
             |id, expected, slot| {
                 h.peers.get(&id).is_some_and(|p| life(p).as_ref() == Some(&expected)
                     && !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())
-                    && destination.is_some_and(|to| dispatch(p, to, "summon_group", &slot.to_string())))
+                    && destination.is_some_and(|to| dispatch(p, to, "summon_group", &slot.to_string(), since(anchors(to), g_seq))))
             })
         {
             self.group = Some(g);
@@ -184,11 +201,11 @@ impl Moves {
                     return "No matching invitation. Ask for a new one.".into()
                 }
                 self.invites.remove(&id);
-                dispatch(b,a,"bring",code)
+                dispatch(b,a,"bring",code,anchors(a))
             }
             "goto" => {
                 let _ = b.tx.send(ServerMsg::Notice { text: "An admin requested to visit you.".into() });
-                dispatch(a,b,"goto","")
+                dispatch(a,b,"goto","",anchors(b))
             }
             // Moved at once, to `code`'s player (the admin, or anyone ready).
             "tp" => {
@@ -201,7 +218,7 @@ impl Moves {
                 else {
                     return "The player to go to must be alive in main Free Roam.".into();
                 };
-                dispatch(b, to, "summon", "")
+                dispatch(b, to, "summon", "", anchors(to))
             }
             _ => false,
         };
@@ -241,7 +258,7 @@ fn group_limits_each_batch_and_checks_cancellation_even_before_the_next_tick() {
     let now = Instant::now();
     let life = |session| Life { session, since: now };
     let mut g = Group {
-        admin: 1, admin_life: life(1), target: 2, target_life: life(2), origin: [0.; 3],
+        admin: 1, admin_life: life(1), target: 2, target_life: life(2), origin: [0.; 3], origin_seq: 0,
         pending: (0..5).map(|i| (3 + i, life(3 + u64::from(i)), i as usize)).collect(),
         next: now, requested: 0, skipped: 0,
     };
@@ -263,4 +280,16 @@ fn group_limits_each_batch_and_checks_cancellation_even_before_the_next_tick() {
     assert!(!g.advance(early, true, Some(life(1)), Some(respawn), never));
     assert!(g.advance(now + GROUP_INTERVAL, true, Some(life(1)), Some(life(2)), |_, _, _| true));
     assert_eq!(g.pending.len(), 1);
+}
+
+#[test]
+fn a_group_is_told_only_places_from_after_it_began() {
+    // The target drove until state 100, when the group began.
+    let (latest, sent, before) = (Some((5200, 104)), Some((5000, 100)), Some((4000, 80)));
+    assert_eq!(since([latest, sent, before], 100), [latest, None, None]);
+    assert_eq!(since([latest, sent, None], 99), [latest, sent, None]);
+    // Numbers that began again at 0.
+    assert_eq!(since([Some((9, 2)), Some((8, u32::MAX)), None], u32::MAX), [Some((9, 2)), None, None]);
+    // By the first batch everyone was sent two places from after it.
+    assert!(GROUP_SETTLE >= 2 * crate::server::FAR_EVERY + Duration::from_millis(250));
 }
