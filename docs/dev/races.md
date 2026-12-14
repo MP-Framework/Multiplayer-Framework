@@ -412,7 +412,7 @@ where this showed, nor the copy put back on its owner's place.
 Also seen in that log: a racer's game sent its flight recorder (450 lines, for a `seat_stuck`) 19 s into
 the race, all at once, and the server answered "you are sending too much: wait a moment": it takes 60
 messages at once and 20 a second, so it kept about 60 of the lines, and anything else that game sent in
-that moment (a checkpoint claim) went the same way. A report's lines now go ten a second.
+that moment (a checkpoint claim) went the same way. A report's lines now go ten a second. They stay with the connection the report was asked on: what is left when the game leaves that server, or joins another, is dropped and none of it goes to the new one. `report` says when one is not taken (one still going, or one started in the last 30 s) instead of "sending".
 
 What the checks cannot do: every position comes from the racer's own game, so a client changed to lie
 (moving in steps under the speed limit, or claiming a car it is not in) is not caught. They catch the
