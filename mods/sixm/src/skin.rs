@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use larp_mod_api::{Args, Guid, Mod, Vector3, game, natives as n};
 
+use larp_mod_api::script::{entity, ped};
+
 use crate::{npcs, objects, puppets, world};
 
 /// `CHANGE_PLAYER_PED(player, ped, p2, p3, p4)`; checked live.
@@ -35,19 +37,31 @@ struct Pending {
 struct State {
     asked: Option<Ask>,
     pending: Option<Pending>,
-    /// Our own character, hidden while we play another.
-    own: Option<Guid>,
-    /// The model we play as, while not our own.
-    model: u64,
+    active: Option<Skin>,
     /// When the last change was done: a run of quick ones froze the game for 20 s
     /// and then crashed it (2026-12-09, four changes in 14 s).
     last: Option<Instant>,
 }
 
+#[derive(Clone, Copy)]
+struct Skin {
+    own: Guid,
+    borrowed: Guid,
+    model: u64,
+    style: Option<i32>,
+    checked: Instant,
+}
+
+impl Skin {
+    fn matches(&self, player: Guid, model: Option<u64>) -> bool {
+        player != self.own && model == Some(self.model)
+    }
+}
+
 /// The least time between two changes.
 const BETWEEN: Duration = Duration::from_secs(8);
 
-static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, own: None, model: 0, last: None });
+static STATE: Mutex<State> = Mutex::new(State { asked: None, pending: None, active: None, last: None });
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -64,13 +78,88 @@ pub fn back() {
 
 /// The model we play as; `None` as ourselves.
 pub fn current() -> Option<u64> {
-    let s = state();
-    s.own.map(|_| s.model)
+    state().active.map(|s| s.model)
 }
 
 /// Our hidden character is not one of the crowd, nor a puppet's.
 pub fn is_own(g: Guid) -> bool {
-    state().own == Some(g)
+    state().active.is_some_and(|s| s.own == g)
+}
+
+fn living(m: &Mod, g: Guid) -> bool {
+    world::exists(m, g) && entity::is_entity_a_ped(m, g) == Some(true)
+        && ped::is_ped_dead_or_dying(m, g, 1) == Some(false)
+}
+
+// Style is a hash, not a positive rank. Keep the sign bit.
+fn style(m: &Mod, g: Guid) -> Option<i32> {
+    ped::get_ped_brawling_style(m, g).filter(|&v| v != 0)
+}
+
+// A failed source read is not a failed swap. Only retry against the
+// original GUID, never a borrowed ped (even on human -> animal -> human).
+fn source(previous: Option<Skin>, player: Guid, read: impl FnOnce(Guid) -> Option<i32>) -> (Guid, Option<i32>) {
+    let own = previous.map_or(player, |s| s.own);
+    let wanted = previous.and_then(|s| s.style).or_else(|| read(own).filter(|&v| v != 0));
+    (own, wanted)
+}
+
+// Retire exactly the displaced skin, independently of any style result.
+// A same-model replacement from elsewhere is not ours to delete.
+fn retire(previous: Option<Skin>, player: Guid, hide: impl FnOnce(Guid), delete: impl FnOnce(Guid)) {
+    if previous.is_none() {
+        hide(player);
+    } else if previous.is_some_and(|s| s.borrowed == player) {
+        hide(player);
+        delete(player);
+    }
+}
+
+fn own_style(m: &Mod, g: Guid) -> Option<i32> {
+    if living(m, g) && ped::is_ped_human(m, g) == Some(true) { style(m, g) } else { None }
+}
+
+// None: no event (animal, or ordinary successful maintenance).
+fn verify(human: Option<bool>, wanted: Option<i32>, initial: bool,
+    mut read: impl FnMut() -> Option<i32>, write: impl FnOnce(i32) -> bool) -> Option<bool>
+{
+    if human == Some(false) { return None; }
+    let (Some(true), Some(wanted)) = (human, wanted) else { return initial.then_some(false) };
+    let Some(current) = read() else { return initial.then_some(false) };
+    if current == wanted { return initial.then_some(true); }
+    Some(write(wanted) && read() == Some(wanted))
+}
+
+fn apply_style(m: &Mod, g: Guid, wanted: Option<i32>, initial: bool) {
+    let human = if game::player_ped(m) == Some(g) && living(m, g) { ped::is_ped_human(m, g) } else { None };
+    if let Some(ok) = verify(human, wanted, initial, || style(m, g), |v| ped::set_ped_brawling_style(m, g, v).is_some()) {
+        crate::stats::event(if ok { "ev=skin_style ok" } else { "ev=skin_style failed" }.into());
+    }
+}
+
+// Respawn can reset the style without changing the handle. A replacement
+// with the same model can receive style but is never ours to delete.
+fn maintain(m: &Mod) {
+    let skin = {
+        let mut s = state();
+        let Some(active) = &mut s.active else { return };
+        if active.checked.elapsed() < Duration::from_secs(1) { return; }
+        active.checked = Instant::now();
+        *active
+    };
+    let Some(g) = game::player_ped(m) else { return };
+    if g == skin.own {
+        state().active = None;
+    } else if living(m, g) && skin.matches(g, world::model_of(m, g)) {
+        let (_, wanted) = source(Some(skin), g, |own| own_style(m, own));
+        if wanted != skin.style {
+            let mut s = state();
+            if let Some(active) = &mut s.active && active.checked == skin.checked {
+                active.style = wanted;
+            }
+        }
+        apply_style(m, g, wanted, false);
+    }
 }
 
 fn shown(m: &Mod, ped: Guid, on: bool) {
@@ -101,14 +190,18 @@ fn move_into(m: &Mod, from: Guid, ped: Guid) -> bool {
 
 /// Back into our own character; the ped we played goes.
 fn restore(m: &Mod) {
-    let Some(own) = state().own else { return };
+    let Some(skin) = state().active else { return };
+    let own = skin.own;
     let Some(now) = game::player_ped(m) else { return };
-    if now == own || !world::exists(m, own) {
-        state().own = None;
+    if now == own || world::existence(m, own) == Some(false) {
+        state().active = None;
         return;
     }
+    if !world::exists(m, own) { return; }
+    if !skin.matches(now, world::model_of(m, now)) { return; }
     if move_into(m, now, own) {
-        state().own = None;
+        state().active = None;
+        if skin.borrowed != now { return; }
         shown(m, now, false);
         world::delete(m, now, false);
     } else {
@@ -119,12 +212,14 @@ fn restore(m: &Mod) {
 
 /// Back to ourselves at once (the mod is going).
 pub fn stop(m: &Mod) {
+    state().asked = None;
     state().pending = None;
     restore(m);
 }
 
 /// Moves an asked change on.
 pub fn tick(m: &Mod) {
+    maintain(m);
     let asked = state().asked.take();
     match asked {
         Some(Ask::Back) => {
@@ -168,14 +263,18 @@ pub fn tick(m: &Mod) {
         }
         Some((at, before)) => {
             let new = world::closest_ped(m, at, FIND_RADIUS).filter(|&g| {
-                Some(g) != before && g != player && !puppets::is_puppet(g) && !objects::is_object(g) && !npcs::is_shared(g) && world::model_of(m, g) == Some(p.model)
+                Some(g) != before && g != player && !is_own(g)
+                    && !puppets::is_puppet(g) && !objects::is_object(g) && !npcs::is_shared(g)
+                    && world::model_of(m, g) == Some(p.model)
             });
             if let Some(ped) = new {
+                let previous = state().active.filter(|s| s.own != player);
+                let (own, wanted) = source(previous, player, |g| own_style(m, g));
                 m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(ped).bool(true).bool(true));
                 let health = world::health(m, player);
                 let most = m.call(n::GET_PED_MAX_HEALTH, &Args::new().guid(player)).map(|r| r.int()).filter(|&h| h > 0);
                 if !move_into(m, player, ped) {
-                    world::delete(m, ped, false);
+                    if game::player_ped(m) == Some(player) { world::delete(m, ped, false); }
                     crate::ui::notify(&m, "the game did not switch", 4000);
                     return;
                 }
@@ -187,21 +286,83 @@ pub fn tick(m: &Mod) {
                 if let Some(h) = health {
                     world::set_health(m, ped, h);
                 }
-                state().model = p.model;
-                state().last = Some(Instant::now());
-                crate::stats::event("ev=skin_changed".into());
-                let first = state().own.is_none();
-                if first {
-                    state().own = Some(player);
-                    shown(m, player, false);
-                } else {
-                    shown(m, player, false);
-                    world::delete(m, player, false);
+                {
+                    let mut s = state();
+                    let checked = Instant::now();
+                    s.active = Some(Skin {
+                        own,
+                        borrowed: ped, model: p.model, style: wanted, checked,
+                    });
+                    s.last = Some(checked);
                 }
+                retire(previous, player, |g| shown(m, g, false), |g| { world::delete(m, g, false); });
+                crate::stats::event("ev=skin_changed".into());
+                // Finish the swap even on native failure. A second rapid
+                // CHANGE_PLAYER_PED is unsafe; maintain retries in place.
+                apply_style(m, ped, wanted, true);
                 m.log(&format!("skin: now {:x} ({ped})", p.model));
                 return;
             }
         }
     }
     state().pending = Some(p);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_model_respawn_can_receive_style_but_is_not_our_borrowed_ped() {
+        let own = Guid { low: 1, high: 0 };
+        let borrowed = Guid { low: 2, high: 0 };
+        let new = Guid { low: 2, high: 1 };
+        let skin = Skin { own, borrowed, model: 3, style: Some(4), checked: Instant::now() };
+        assert!(skin.matches(new, Some(3)));
+        assert_ne!(skin.borrowed, new);
+        assert!(!skin.matches(own, Some(3)));
+        assert!(!skin.matches(borrowed, None));
+        assert!(!skin.matches(new, Some(5)));
+    }
+
+    #[test]
+    fn missing_style_keeps_the_swap_and_retries_only_the_original() {
+        let own = Guid { low: 1, high: 0 };
+        let borrowed = Guid { low: 2, high: 0 };
+        let (original, style) = source(None, own, |_| Some(0));
+        assert_eq!((original, style), (own, None));
+        let mut skin = Skin { own, borrowed, model: 3, style, checked: Instant::now() };
+        assert_eq!(verify(Some(true), style, true, || panic!(), |_| panic!()), Some(false));
+        let wanted = 0x802c604du32 as i32;
+        skin.style = source(Some(skin), borrowed, |g| { assert_eq!(g, own); Some(wanted) }).1;
+        assert_eq!(source(Some(skin), borrowed, |_| panic!()), (own, Some(wanted)));
+    }
+
+    #[test]
+    fn exactly_one_retirement_with_or_without_style() {
+        let own = Guid { low: 1, high: 0 };
+        let borrowed = Guid { low: 2, high: 0 };
+        let fresh = Guid { low: 2, high: 1 };
+        for style in [None, Some(9)] {
+            let skin = Skin { own, borrowed, model: 3, style, checked: Instant::now() };
+            let mut hidden = Vec::new();
+            let mut deleted = Vec::new();
+            retire(None, own, |g| hidden.push(g), |_| panic!());
+            retire(Some(skin), borrowed, |g| hidden.push(g), |g| deleted.push(g));
+            retire(Some(skin), fresh, |_| panic!(), |_| panic!());
+            assert_eq!(hidden, [own, borrowed]);
+            assert_eq!(deleted, [borrowed]);
+        }
+    }
+
+    #[test]
+    fn verify_once_and_never_write_to_animals_or_unknown_types() {
+        let mut reads = [Some(9), Some(4)].into_iter();
+        assert_eq!(verify(Some(true), Some(4), true, || reads.next().unwrap(), |v| v == 4), Some(true));
+        assert_eq!(verify(Some(true), Some(4), false, || Some(4), |_| panic!()), None);
+        assert_eq!(verify(Some(true), Some(4), true, || Some(9), |_| true), Some(false));
+        assert_eq!(verify(Some(true), Some(4), true, || None, |_| panic!()), Some(false));
+        assert_eq!(verify(None, Some(4), true, || panic!(), |_| panic!()), Some(false));
+        assert_eq!(verify(Some(false), Some(4), true, || panic!(), |_| panic!()), None);
+    }
 }
