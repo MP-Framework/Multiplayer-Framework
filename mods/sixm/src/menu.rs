@@ -1015,6 +1015,7 @@ fn settings_tick(m: &Mod) {
             build: crate::update::BUILD,
             update_note: &update_note,
             nameplates: crate::nameplates::shown(),
+            nameplate_range: crate::nameplates::range(),
             story: story::active(m),
             switching: crate::modeswitch::busy(),
         },
@@ -1040,6 +1041,7 @@ fn settings_tick(m: &Mod) {
             Action::Updates(on) => crate::update::set_enabled(m, on),
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+            Action::NameplateRange(metres) => crate::nameplates::set_range(m, metres),
             // The mode chosen here is the one the game starts in, too.
             Action::Mode { story: wants } => {
                 if let Err(e) = story::prefer(m, wants) {

@@ -53,6 +53,8 @@ pub struct General<'a> {
     pub update_note: &'a str,
     /// Other players' names are drawn over their heads.
     pub nameplates: bool,
+    /// How far away, in metres.
+    pub nameplate_range: u32,
     /// The game is in story mode; a switch is under way.
     pub story: bool,
     pub switching: bool,
@@ -148,6 +150,8 @@ pub enum Action {
     CheckUpdates,
     /// Other players' names shown, or not.
     Nameplates(bool),
+    /// How far away other players' names show, in metres.
+    NameplateRange(u32),
     /// Switch to story mode (`true`) or online: the last save loads.
     Mode { story: bool },
     /// Stop hearing player `id` (`mute`), or hear them again.
@@ -170,6 +174,8 @@ pub struct State {
     mode_armed: bool,
     /// Voice levels while a slider is being dragged: saved once let go.
     voice: Option<Preferences>,
+    /// The name range while its slider is being dragged: saved once let go.
+    nameplate_range: Option<u32>,
     /// The category shown.
     category: Category,
     /// Shown since it was last closed.
@@ -229,6 +235,7 @@ impl State {
         self.confirm_reset = false;
         self.mode_asked = None;
         self.voice = None;
+        self.nameplate_range = None;
         self.opened = false;
     }
 
@@ -295,7 +302,32 @@ impl State {
         {
             actions.push(Action::Nameplates(names));
         }
-        hint(ui, "The names over other players' heads.");
+        let mut range = self.nameplate_range.unwrap_or(g.nameplate_range);
+        let (moved, done) = ui
+            .horizontal(|ui| {
+                ui.add_sized([110.0, 18.0], egui::Label::new("Name distance"));
+                let slider = egui::Slider::new(&mut range, crate::nameplates::RANGES)
+                    .step_by(f64::from(crate::nameplates::RANGE_STEP))
+                    .suffix(" m");
+                let r = ui.add_enabled(g.nameplates, slider);
+                (r.changed(), r.drag_stopped() || r.changed() && !r.dragged())
+            })
+            .inner;
+        if done {
+            self.nameplate_range = None;
+            if range != g.nameplate_range {
+                actions.push(Action::NameplateRange(range));
+            }
+        } else if moved {
+            self.nameplate_range = Some(range);
+        }
+        hint(
+            ui,
+            &format!(
+                "The names over other players' heads, and how far away they show (default {} m).",
+                crate::nameplates::DEFAULT_RANGE
+            ),
+        );
 
         group(ui, "Online", false);
         if let Some(mut on) = g.discord && ui.checkbox(&mut on, "Show SixM on Discord").changed() {
@@ -898,7 +930,7 @@ mod tests {
             let pads = crate::keys::pad_choices();
             let on = Preferences { enabled: true, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true };
-            let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, story: self.story, switching: false };
+            let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, nameplate_range: crate::nameplates::DEFAULT_RANGE, story: self.story, switching: false };
             let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", keys_first: self.keys_first, voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref() };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
@@ -1147,6 +1179,28 @@ mod tests {
         page.frame(vec![], None, 0.02);
         assert!(page.step_to("Yes, switch"));
         assert_eq!(page.accept(true), [Action::Mode { story: true }]);
+    }
+
+    #[test]
+    fn the_name_distance_slider_moves_a_step_at_a_time() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        assert!(page.step_to("Show other players' names"));
+        // On to the slider (egui moves it the frame after), then right.
+        page.step = 1;
+        page.frame(vec![], None, 0.02);
+        page.frame(vec![], None, 0.02);
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let mut actions = page.frame(vec![key(true)], None, 0.02).0;
+        actions.extend(page.frame(vec![key(false)], None, 0.02).0);
+        let next = crate::nameplates::DEFAULT_RANGE + crate::nameplates::RANGE_STEP;
+        assert_eq!(actions, [Action::NameplateRange(next)]);
     }
 
     #[test]
