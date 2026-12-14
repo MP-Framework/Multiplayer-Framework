@@ -869,6 +869,15 @@ net.on("race:car", function(serial, car)
     if r.state ~= "running" then hold(true) end
 end)
 
+-- The server could not make the car this far off (a server program from
+-- before): moved to the grid now.
+net.on("race:move", function(serial)
+    local r = current
+    if not r or r.serial ~= serial or r.car or r.moveTo or r.state == "running" then return end
+    r.near = nil
+    move_to_grid(r)
+end)
+
 net.on("race:cars", function(serial, cars)
     local r = current
     if not r or r.serial ~= serial or type(cars) ~= "table" then return end

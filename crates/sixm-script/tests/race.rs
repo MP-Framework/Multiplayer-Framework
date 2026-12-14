@@ -1625,3 +1625,30 @@ fn a_racer_near_the_grid_with_no_car_is_moved_to_it() {
     tell(&vm, "race:car", &[json!(1), json!(102)]);
     assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
 }
+
+#[test]
+fn a_server_program_that_will_not_place_the_car_so_far_has_the_racer_moved() {
+    let vm = server();
+    vm.load("p", "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}").unwrap();
+    // As a server program from before: no car more than 30 m from the player.
+    vm.load("p", "function spawn_car() return nil end").unwrap();
+    vm.load("m", "at(2, 3, 2)").unwrap();
+    open(&vm, 2, "airport");
+    // At the organizer, 100 m from the grid.
+    vm.load("m", "at(2, 0, -106)").unwrap();
+    tick(&vm, 1.0);
+    tick(&vm, 2.5);
+    // Told once to move to the grid.
+    assert_eq!(vm.eval("return sent_named('race:move')").unwrap(), json!([[2, "race:move", 1]]));
+}
+
+#[test]
+fn the_client_moves_to_the_grid_when_the_server_says_so() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=0, y=-106, z=2}").unwrap();
+    join_track(&vm);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(0));
+    tell(&vm, "race:move", &[json!(1)]);
+    tell(&vm, "race:move", &[json!(1)]);
+    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3, -6, 0]]));
+}

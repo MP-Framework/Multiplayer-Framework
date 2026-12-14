@@ -29,6 +29,7 @@ local START_REACH = 10     -- metres from the start line where a race can be ope
 local CAR_REACH = 150      -- a racer's car comes once they are this close to their grid spot
                            -- (the world there is loaded in their game), or say they are there
 local READY_WAIT = 20      -- seconds the start waits, past the lobby, for racers still getting in
+local NEAR_PLACE = 25      -- metres within which every server program places a script's car
 local GRID_BACK = 6       -- metres behind the start line the first row is
 local GRID_ROW = 8        -- metres between rows of the grid
 local GRID_SIDE = 2.5     -- metres either side of the middle each column is
@@ -559,7 +560,14 @@ local function bring_car(r, id)
     me.carTried = now()
     me.car = spawn_car(id, r.def.car, {handoff = true, at = {g.x, g.y, g.z}, heading = g.heading})
     -- Their game puts them in it once it is there.
-    if me.car then net.emit(id, "race:car", r.serial, me.car) end
+    if me.car then
+        net.emit(id, "race:car", r.serial, me.car)
+    elseif not me.toldMove and flat(p.pos, g) > NEAR_PLACE then
+        -- A server program from before places a script's car only within
+        -- 30 m of the player: their game moves them to the grid at once.
+        me.toldMove = true
+        net.emit(id, "race:move", r.serial)
+    end
 end
 
 -- The race's cars (shared object ids) to every racer when they change: the

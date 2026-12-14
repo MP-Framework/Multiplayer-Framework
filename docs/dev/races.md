@@ -101,8 +101,9 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    in the race, and their cars and traffic, go from the racer's game. The racer gets the track, their
    grid spot and the race's world (`race:track`). Within 120 m of the grid spot (as from the organizer)
    the client stays where it is and says so at once (`race:here`): the racer is put in the car where
-   they stand (the server places a script's car up to 150 m from the player; before 2026-12-14, 30 m,
-   so a client still near with no car 3 s on is moved to the grid). A move would hold the car back until it has settled (6 s after landing), because a game
+   they stand (the server places a script's car up to 150 m from the player; before 2026-12-14, 30 m:
+   there the race's script finds no car made and says so, `race:move`, and the client moves to the
+   grid at once; a client still near with no car 3 s on is moved there too). A move would hold the car back until it has settled (6 s after landing), because a game
    makes no shared thing, not even its own race car, while a teleport is under way: 10 to 12 s from E
    to the seat on build 190, about 2 s without it. Should they still not be in the car 6 s after it came,
    they are moved to it after all. Further away the client moves 3 m beside the grid spot. From this
