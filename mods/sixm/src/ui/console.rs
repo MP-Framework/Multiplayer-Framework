@@ -3,7 +3,8 @@
 //! at the bottom that suggests commands as they are typed.
 //!
 //! **Enter** runs the line, **Up/Down** go through what was run, **Tab**
-//! takes the suggestion, the wheel and **Page Up/Down** scroll.
+//! takes the suggestion, the wheel and **Page Up/Down** scroll. Text in
+//! the box and in the lines (dragged over) copies with **Ctrl+C**.
 
 use sixm_egui::egui::{self, Color32, RichText};
 
@@ -233,7 +234,14 @@ impl State {
                             .frame(egui::Frame::NONE)
                             .char_limit(MAX_INPUT)
                             .hint_text("Type a command: help lists them")
-                            .desired_width(f32::INFINITY),
+                            .desired_width(f32::INFINITY)
+                            // Tab completes here: it does not move to another box.
+                            .event_filter(egui::EventFilter {
+                                tab: true,
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                escape: false,
+                            }),
                     );
                     if edit.changed() {
                         self.recall = None;
@@ -246,10 +254,10 @@ impl State {
                             actions.push(Action::Run(line));
                         }
                     }
-                    if !ui
-                        .ctx()
-                        .memory(|m| m.focused().is_some_and(|f| f != input_id))
-                    {
+                    // Only while no box has it: asked again, the box would
+                    // lose its hold on Up, Down and Tab, and Up would move
+                    // to the filter.
+                    if ui.ctx().memory(|m| m.focused().is_none()) {
                         edit.request_focus();
                     }
                 });
@@ -314,6 +322,60 @@ mod tests {
             all.iter().find(|(n, _)| n == "ui").unwrap().1,
             "size [percent]"
         );
+    }
+
+    /// One frame of the console with `keys` pressed (and let go).
+    fn frame(ctx: &egui::Context, state: &mut State, view: &View, keys: &[egui::Key]) {
+        let mut events = Vec::new();
+        for &key in keys {
+            for pressed in [true, false] {
+                events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| state.show(ui, view, &mut Vec::new()));
+        // Nothing is drawn here.
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn up_goes_back_through_what_was_run_and_stays_in_the_command_line() {
+        let ran = ["first".to_owned(), "second".to_owned(), "third".to_owned()];
+        let view = View {
+            lines: &[],
+            ran: &ran,
+            commands: &[],
+            close_key: "F9",
+        };
+        let ctx = egui::Context::default();
+        let mut state = State::default();
+        // The command line takes the keys once it has them.
+        for _ in 0..3 {
+            frame(&ctx, &mut state, &view, &[]);
+        }
+        frame(&ctx, &mut state, &view, &[egui::Key::ArrowUp]);
+        assert_eq!(state.input, "third");
+        frame(&ctx, &mut state, &view, &[egui::Key::ArrowUp]);
+        assert_eq!(state.input, "second", "Up did not move to the filter");
+        frame(&ctx, &mut state, &view, &[egui::Key::ArrowUp]);
+        assert_eq!(state.input, "first");
+        frame(&ctx, &mut state, &view, &[egui::Key::ArrowDown]);
+        assert_eq!(state.input, "second");
+        assert!(state.filter.is_empty());
     }
 
     #[test]
