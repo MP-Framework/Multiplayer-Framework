@@ -190,9 +190,6 @@ impl Moves {
                 else {
                     return "The player to go to must be alive in main Free Roam.".into();
                 };
-                let _ = b.tx.send(ServerMsg::Notice {
-                    text: format!("An admin moved you to {}.", to.info.name),
-                });
                 dispatch(b, to, "summon", "")
             }
             _ => false,
@@ -200,7 +197,7 @@ impl Moves {
         drop(h);
         (server.log)(format!("#{src} {action} #{other}: queued={sent}"));
         match (sent, action) {
-            (true, "tp") => "Moved.".into(),
+            (true, "tp") => "Move request sent. Arrival is not confirmed.".into(),
             (true, _) => "Request sent.".into(),
             _ => "Request not sent.".into(),
         }

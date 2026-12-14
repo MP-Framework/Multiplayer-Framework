@@ -386,7 +386,11 @@ fn whole_evening() {
             && args.get(3).and_then(serde_json::Value::as_f64) == Some(f64::from(p.ids[0])))
         })
     });
-    p.check("moved");
+    until(deadline, "dispatch is reported without claiming arrival", || {
+        p.client(0).events().iter().any(|e| matches!(e, Event::Notice(text)
+            if text == "Move request sent. Arrival is not confirmed."))
+    });
+    p.check("move requested");
 
     // A fresh server process must preserve policy, not transient cars or seats.
     drop(h);
