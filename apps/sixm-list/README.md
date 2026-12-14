@@ -14,7 +14,9 @@ use. Plain files, no dependencies: `public/index.html` (the browser), `routes/he
   its name, description, tags, players, max players, port, protocol and certificate fingerprint,
   signed (Ed25519) with the server's own key (`sixm-server.key`). Only that key can change its
   listing. A server is dropped 3 minutes after its last heartbeat, or at once when it stops
-  (`gone`).
+  (`gone`). A server sends up to 256 names. When the roster is shortened, `player_count`
+  gives the total, bounded by the names shown and `max_players`. Without that field,
+  clients count the names as before.
 - A server is listed at the address its heartbeats come from, unless it gives
   `--public host[:port]` (a tunnel's address, such as playit.gg's).
 - `GET /api/servers` returns the list (cached 5 s at the edge). The page reads it every 15 s.
