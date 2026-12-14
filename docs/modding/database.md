@@ -6,6 +6,7 @@ Optional server.toml defaults:
 ```toml
 [database]
 enabled=true
+daily_backup=true
 rows=1000
 bytes=1048576
 sql=16384
@@ -56,3 +57,14 @@ Ordinary index prefixes are widened to full-column indexes. Set automatic update
 | MySQL JSON types | JSON_UNQUOTE uses SQLite scalar semantics: JSON booleans and null extracted by SQLite are not MySQL JSON objects. |
 
 ADD COLUMN IF NOT EXISTS checks the current table inside the same transaction. Multiple ADD clauses succeed together or roll back. SQLite restrictions on adding columns, constraints and defaults still apply.
+
+## Local owner console only
+
+These commands come from server stdin, not chat, resource commands or execute(). Jobs queue on the same worker as the resource. Queued is not success: check the server log. A long job can delay scripts sharing that worker. Restore and import require every affected resource to be stopped. Type each stop command shown on refusal. Wait for success before restarting: a new start is refused until maintenance finishes, including for every member of a shared group. Earlier accepted saves finish first.
+
+- `db list`: logical size including committed WAL pages, file and table names and age of the latest published backup (file modification time, not a new integrity check). Use the resource name without .db, or group.economy for a group. A member name always addresses its configured group.
+- `db backup [name]`: online SQLite backup of one database or all, each independently. Find the printed filename under data/backups/FILE.db/. `db export <name>` writes an equivalent standalone SQLite file under data/export/FILE.db/, not a MySQL text dump.
+- `db restore <name> <snapshot.db>`: only a verified snapshot for this existing file in its own backup folder. A successful restore replaces its contents. Restore and import retain a checked before- snapshot of existing data first. No cross-file restore, no automatic retry after failure. Inspect before- snapshots if interrupted.
+- `db import <resource> notes.sql`: put a small UTF-8 MySQL schema/data file in data/import. Use only lowercase simple filenames. Literal CREATE, INSERT and REPLACE only, no bind markers, backslash escapes, session commands, version comments or transaction wrappers. Use doubled quotes. Standard script translation, authorization and limits apply, including 64 expanded statements by default, 16 KiB per input statement and at most 1 MiB total. Import is one transaction. A refused import into a new file may leave an empty database.
+
+Daily online snapshots run once per UTC day per file (checked each minute; with continuous traffic, a file with no daily backup or one at least 26 hours old gets a turn between requests, at most one file per turn. A file can delay that worker. Shutdown asks copies to stop every 64 pages and checks via SQLite progress callbacks; a single SQLite integrity opcode or OS disk operation can still delay shutdown). Keep seven verified day- snapshots (damaged files are retained for inspection); manual, exported and before- files are never rotated. Set daily_backup=false under [database] to disable automatic backups. Budget disk space for snapshots. Keep all directories private and local on a filesystem supporting hard links or a non-replacing rename (Windows and Linux fallback for FAT and exFAT). The backup folder is trusted, not signed: never move a foreign file into it. Do not edit backups or place unrelated files there. Partial files after an interrupted backup are not restore candidates. Only copy files yourself while the server is stopped.
