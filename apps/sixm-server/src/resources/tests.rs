@@ -62,6 +62,11 @@ fn the_chat_resource_routes_lines() {
     let sugg = sugg.expect("suggestions at join");
     let names: Vec<&str> = sugg.as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
     assert!(names.contains(&"me") && names.contains(&"w") && !names.contains(&"say"), "the restricted /say is not suggested: {names:?}");
+    // /help <command> has something to say for every one of them.
+    let bare: Vec<&str> = sugg.as_array().unwrap().iter()
+        .filter(|s| s["usage"].as_str().is_none_or(str::is_empty) || s["details"].as_array().is_none_or(Vec::is_empty))
+        .filter_map(|s| s["name"].as_str()).collect();
+    assert!(bare.is_empty(), "every command says how it is typed and what its values mean: {bare:?}");
 
     let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
     let c = Client::connect(&addr, "carol", Identity::generate().unwrap()).unwrap();
@@ -826,6 +831,11 @@ fn only_admins_move_players_and_respect_the_targets_mode() {
     until("suggestions without zone", || b.events().iter().any(|e| matches!(e,
         Event::Script { name, args } if name == "chat:suggestions"
             && args[0].as_array().unwrap().iter().all(|s| s["name"] != "zone"))));
+    // An admin's include the admins' own, with how to type them.
+    until("an admin's suggestions with zone and time", || a.events().iter().any(|e| matches!(e,
+        Event::Script { name, args } if name == "chat:suggestions"
+            && args[0].as_array().unwrap().iter().any(|s| s["name"] == "zone")
+            && args[0].as_array().unwrap().iter().any(|s| s["name"] == "time" && s["usage"].as_str().is_some_and(|u| u.starts_with("/time"))))));
     let id = b.view().id.unwrap();
     b.command("zone 5");
     until("admin only", || b.events().iter().any(|e| matches!(e, Event::Notice(t) if t.contains("admin"))));

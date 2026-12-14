@@ -5,4 +5,5 @@ on("resource_started", function()
 end)
 register_command("voice", function()
     if voice ~= nil and voice.settings ~= nil then voice.settings() end
-end, {help = "open SixM voice settings; your talk key is N unless you change it"})
+end, {help = "open SixM voice settings; your talk key is N unless you change it", usage = "/voice",
+    details = {"no values: opens the voice settings; /voicerange sets how far you carry"}})

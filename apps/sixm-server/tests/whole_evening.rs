@@ -346,6 +346,32 @@ fn whole_evening() {
         p.check("menu and resource lifecycle");
     }
 
+    // An admin moves a player at once (/tp <who> <to> is /move on the
+    // server). Both must be in Free Roam; a player who isn't an admin can't.
+    for i in 0..3 {
+        p.client(i).emit("sixm:mode", vec![false.into()]);
+    }
+    h.console(&format!("admin add #{}", p.ids[0]));
+    h.output("fixture0 is an admin");
+    p.check("free roam");
+    p.client(2).command(&format!("move #{} @s", p.ids[1]));
+    until(deadline, "only an admin moves others", || {
+        p.client(2)
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Notice(t) if t.to_lowercase().contains("only an admin")))
+    });
+    p.check("refused");
+    p.client(0).command(&format!("move #{} @s", p.ids[1]));
+    until(deadline, "moved at once", || {
+        p.client(1).events().iter().any(|e| {
+            matches!(e, Event::Script { name, args } if name == "moderation:move"
+            && args.first().and_then(|a| a.as_str()) == Some("summon")
+            && args.get(3).and_then(serde_json::Value::as_f64) == Some(f64::from(p.ids[0])))
+        })
+    });
+    p.check("moved");
+
     // A fresh server process must preserve policy, not transient cars or seats.
     drop(h);
     for i in 0..4 {

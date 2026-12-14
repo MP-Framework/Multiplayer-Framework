@@ -5,7 +5,8 @@
 ## Find each other
 
 Press **T** to chat. Enter sends; Esc cancels. **/** starts a command.
-Up and Down recall sent lines; Page Up and Page Down scroll. Plain chat
+Up and Down recall sent lines; Page Up and Page Down scroll; Tab completes
+a command or a player's name, and `/help <command>` explains one. Plain chat
 goes to everyone. Use `/near hello` for people within 40 m in the same
 zone or `/w #12 hello` for player 12. Whispers still pass through the server.
 

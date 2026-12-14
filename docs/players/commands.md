@@ -6,6 +6,11 @@ shows your client's view. In a runner console that routes mod commands,
 use `mod sixm players`. Square brackets below mean optional; replace words
 like `id` with a value. See [playing](playing.md) for the keys.
 
+In the chat, **Tab** completes the command you're typing, a player's name
+after `/tp` or `/w`, and the command after `/help`; press it again for the
+next match. `/help tp` says how a command is typed and what each of its
+values means.
+
 ## Chat
 
 Anyone can use these with the corresponding [stock resources](../../apps/sixm-server/resources)
@@ -15,7 +20,7 @@ scripts; running client scripts get the next chance, then the server.
 
 | Chat command | Arguments | Effect |
 |---|---|---|
-| `/help` | none | Show chat controls and help. |
+| `/help` | `[command]` | Show chat controls and every command you can use; with a command, how to type it and what its values mean. Admins see the admin commands too. |
 | `/clear` | none | Clear local chat lines, not the server log. |
 | `/me` | `action` | Send an action to everyone. |
 | `/l` | `text` | Speak within 40 m in your zone. |
@@ -39,8 +44,10 @@ scripts; running client scripts get the next chance, then the server.
 | `/bring` | `#id` | **Admin:** invite a non-admin over. Use only on trusted hosts: scripts can accept for you. |
 | `/acceptbring` | `#id code` | Accept the exact invitation in chat. Travel on foot or as a solo driver. |
 | `/zone` | `[#id] [number]` | **Admin:** show your zone or move yourself or a player by number (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
-| `/tp` | `#id` or `name` | Teleport near a visible player. |
-| `/tpwp` | none | Travel to your marker on the pause map. See [map marker and meeting friends](#map-marker-and-meeting-friends). |
+| `/tp` | nothing, `#id`, `name`, `@p` or `@r` | Nothing: go to your waypoint on the pause map (see [map marker and meeting friends](#map-marker-and-meeting-friends)). Otherwise teleport near a visible player: `@p` is the nearest, `@r` anyone. A server can turn either off. |
+| `/tp` | `who to` | **Admin:** move players at once, without asking them. Each is a name start, `#id`, `@s` (you), `@p` (the nearest, which can be you), `@r` (anyone) or `@a` (everyone, admins only). `to` is one player: `/tp Andy Tide`, `/tp @a @s`. Admins aren't moved; both must be alive in main free roam. |
+| `/move` | `who to` | **Admin:** the same as `/tp who to`, which runs it. |
+| `/tpwp` | none | Gone: says to place a waypoint and type `/tp`. |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
 | `/race` | `[join, leave, list or status]`; admins also `new, edit, cp, undo, car, time, weather, save, delete, start, end` | Join a car race, or define one. See [races](#races). |
@@ -229,7 +236,8 @@ Tracks saved by the first version of races are races too, with the defaults.
 
 Set a marker on the pause map first (**A** on a controller), in free roam.
 
-- `/tpwp` takes you there. If you drive, your car comes along, as with `/tp`.
+- `/tp` on its own takes you there. If you drive, your car comes along, as
+  with `/tp <name>`. (`/tpwp` is gone; it tells you to use `/tp`.)
 - `/meet` invites everyone in free roam to your marker, `/meet #2` only player 2.
 - Invited? `/meet go` takes you there, `/meet off` declines. An invitation ends
   after five minutes. Nobody is moved without accepting.

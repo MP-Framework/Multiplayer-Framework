@@ -1,4 +1,6 @@
-//! VM-owned invitations. Always take roles before the admission lock.
+//! VM-owned invitations, and admins moving players (`tp`, at once: the
+//! server's owner can turn that off). Always take roles before the admission
+//! lock.
 use super::{BTreeMap, Duration, Handle, Hub, Instant, Peer, ServerMsg, hub};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,12 +35,22 @@ impl Entry {
 #[derive(Default)]
 pub struct Moves { invites: BTreeMap<u32, Entry> }
 
+/// Whether `p` is in, alive in main Free Roam and sending where they are.
+fn ready(p: &Peer) -> bool {
+    p.announced
+        && p.conn.close_reason().is_none()
+        && p.zone == 0
+        && p.mobility.free
+        && p.mobility.since.is_some()
+        && p.raw_pose
+            .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(2))
+}
+
 fn pair(h: &Hub, roles: &HashSet<String>, admin: u32, id: u32) -> Option<Pair> {
     let (a,b) = (h.peers.get(&admin)?, h.peers.get(&id)?);
     if admin == id || !crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()) || crate::server::is_admin(roles, &b.info.key, b.fluxer.as_ref()) { return None }
     for p in [a,b] {
-        if !p.announced || p.conn.close_reason().is_some() || p.zone != 0 || !p.mobility.free
-            || p.raw_pose?.1.elapsed() >= Duration::from_secs(2) { return None }
+        if !ready(p) { return None }
     }
     Some(Pair { admin, sessions: [a.session,b.session], since: [a.mobility.since?,b.mobility.since?] })
 }
@@ -81,11 +93,31 @@ impl Moves {
                 let _ = b.tx.send(ServerMsg::Notice { text: "An admin requested to visit you.".into() });
                 dispatch(a,b,"goto","")
             }
+            // Moved at once, to `code`'s player (the admin, or anyone ready).
+            "tp" => {
+                let Some(to) = code
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|to| *to != id)
+                    .and_then(|to| h.peers.get(&to))
+                    .filter(|p| ready(p))
+                else {
+                    return "The player to go to must be alive in main Free Roam.".into();
+                };
+                let _ = b.tx.send(ServerMsg::Notice {
+                    text: format!("An admin moved you to {}.", to.info.name),
+                });
+                dispatch(b, to, "summon", "")
+            }
             _ => false,
         };
         drop(h);
         (server.log)(format!("#{src} {action} #{other}: queued={sent}"));
-        if sent { "Request sent.".into() } else { "Request not sent.".into() }
+        match (sent, action) {
+            (true, "tp") => "Moved.".into(),
+            (true, _) => "Request sent.".into(),
+            _ => "Request not sent.".into(),
+        }
     }
 }
 

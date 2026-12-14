@@ -39,7 +39,7 @@ Use at most 512 distinct browser assets including the entry. Paths up to 240 byt
 | `on` | `name, fn` | Void. Adds local handler `fn(...)`, not a network listener. | `on("ready", print)` |
 | `emit` | `name, ...` | Void. Client calls this VM's listeners immediately; server queues JSON arguments for all resources, including itself. | `emit("ready", 1)` |
 | `net.on` | `name, fn` | Void. Server callback `fn(sender, ...)`, client `fn(...)`. Only registered events dispatch. | `net.on("demo:count", print)` |
-| `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only). | `register_command("count", fn, {help="Show count"})` |
+| `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only), `usage` (how it is typed, up to 120 characters) and `details` (a list of up to 12 lines, one for each value), both for the chat's `/help <command>`. | `register_command("count", fn, {help="Show count", usage="/count [n]", details={"n: how many"}})` |
 | `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. | `set_timeout(500, fn)` |
 | `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. | `set_interval(1000, fn)` |
 | `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. | `clear_timer(timerId)` |
@@ -64,7 +64,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
-| `commands` | none | List of resource command records `{name, help, restricted, resource}`. | `commands()` |
+| `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
 | `store.set` | `key, value` | Void. Rewrites `store.json`; nil removes. Serialized map over 4 MiB or write error raises; memory may already have changed. | `store.set("count", 2)` |
@@ -91,7 +91,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known. | `player(id)` |
 | `roster_session` | none | Table: `mode` (story/free at VM setup), optional `latency` (round trip ms, capped at 99999). | `roster_session()` |
 | `net.emit` | `name, ...` | Void. Queues an event to server listeners; sender supplied automatically. | `net.emit("demo:count", 2)` |
-| `execute` | `line` | Void. Queues `settings`, `rebinds` or `tp` locally, then for other names tries client commands before server. Not a general F9 console. | `execute("settings")` |
+| `execute` | `line` | Void. Queues `settings` or `rebinds` locally, and `tp` too unless a running resource registers its own `tp` (which then gets every `/tp`, the F9 console's too); other names try client commands before the server. Not a general F9 console. | `execute("settings")` |
+| `commands` | none | The running resources' own commands in this game, `{name, help, usage, details, resource}`, restricted ones left out. | `commands()` |
 | `files.read` | `path` | Exact bundle text key to string or nil; not decoded browser assets. | `files.read("data.json")` |
 | `weapon_step` | `key?` | Weapons resource only. Verified server selection or nil to poll. Returns waiting or a final status. | `weapon_step(nil)` |
 | `skin.set` | `hex` | Void. Request a ped by 64-bit hex string; optional `0x`. Invalid hex raises. | `skin.set(pedHex)` |
@@ -100,6 +101,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `waypoint` | none | Three numbers x, y, z or nil if unavailable. Read only; map z is not ground. | `local x,y,z = waypoint()` |
 | `teleport.to` | `x, y, z, ground?` | Void. Request a move. Optional true ignores map height and requires a ground reading from above before landing. Finite numbers with magnitude below 100000 each, otherwise error. | `teleport.to(pos.x, pos.y, pos.z)` |
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
+| `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
@@ -195,7 +197,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name. Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
-| `chat:suggestions` | `list` | Client. Array of `{name,help}` for unrestricted commands, refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
+| `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |

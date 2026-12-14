@@ -4,6 +4,24 @@ const tones={dim:'#d0bacc',warn:'#ffbd90',text:'#fff1e6',accent:'#ffae96',good:'
 let state=null,recall=null,draft='',pending=false,epoch=0;
 const toBottom=()=>{log.scrollTop=log.scrollHeight;};
 let lastEdit=null;
+// Tab: what was typed before the first Tab, and how many since. The chat's
+// script completes (commands, players, /help's), so the page only asks.
+let tabBase=null,tabStep=0;
+async function complete(){
+  if(tabBase===null){tabBase=line.value;tabStep=0;}else tabStep++;
+  const base=tabBase,step=tabStep;
+  try{
+    const r=await fetch('/server-chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'complete',text:base,step,session:state?.session})});
+    const p=await r.json();
+    if(!p?.ok||typeof p.text!=='string'||tabBase!==base||tabStep!==step)return;
+    line.value=p.text;line.setSelectionRange(line.value.length,line.value.length);checkLength();
+    const out=$('suggestions');out.replaceChildren();
+    for(const m of (Array.isArray(p.matches)?p.matches:[]).slice(0,4)){
+      if(typeof m!=='string')continue;
+      const li=document.createElement('li');li.textContent=m;out.append(li);
+    }
+  }catch(_){}
+}
 let composing=false, lastCompositionEnd=-Infinity;
 line.addEventListener('compositionstart',()=>{composing=true;});
 // HTML maxlength counts UTF-16 units, but the chat resource counts code points.
@@ -80,7 +98,7 @@ window.addEventListener('message',({data:d})=>{
   const list=x=>Array.isArray(x)?x:[];
   present({...d,lines:list(d.lines),commands:list(d.commands),history:list(d.history)});
 });
-line.oninput=e=>{recall=null;if(!composing&&!e.isComposing){checkLength();suggestions();}};
+line.oninput=e=>{recall=null;tabBase=null;if(!composing&&!e.isComposing){checkLength();suggestions();}};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
 $('send').onclick=()=>void action('send');
 $('close').onclick=()=>action('close');
@@ -93,6 +111,7 @@ window.addEventListener('keydown',e=>{
     if(!e.repeat)sendOnEnter();
     return;
   }
+  if(e.key==='Tab'&&e.target===line&&!e.shiftKey){e.preventDefault();void complete();return;}
   if(e.repeat)return;
   if(e.key==='Escape'){e.preventDefault();void action('close');return;}
   // The spawn menu's key, when it is one that types nothing (F3): SixM
@@ -104,7 +123,7 @@ window.addEventListener('keydown',e=>{
   e.preventDefault();
   if(e.key==='ArrowUp'){if(recall===null){draft=line.value;recall=sent.length-1;}else recall=Math.max(0,recall-1);}
   else if(recall!==null){recall++;if(recall>=sent.length)recall=null;}else return;
-  line.value=recall===null?draft:sent[recall];checkLength();line.setSelectionRange(line.value.length,line.value.length);suggestions();
+  tabBase=null;line.value=recall===null?draft:sent[recall];checkLength();line.setSelectionRange(line.value.length,line.value.length);suggestions();
 });
 
 

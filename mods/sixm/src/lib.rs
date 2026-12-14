@@ -635,7 +635,16 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "players" => Ok(net::players()),
         "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),
         "voice" => Err("This server isn't running the voice resource.".into()),
-        "tp" => tp::go(m, &w.collect::<Vec<_>>().join(" ")),
+        "tp" => {
+            let who = w.collect::<Vec<_>>().join(" ");
+            // The server's own /tp, with its rules, when it has one.
+            if resources::takes_tp() {
+                resources::execute_line(&format!("tp {who}"));
+                Ok("Sent to the server's /tp.".into())
+            } else {
+                tp::go(m, &who)
+            }
+        }
         "fight" => combat::option(w.next(), w.next()),
         "puppets" => match w.next() {
             Some("on") => {

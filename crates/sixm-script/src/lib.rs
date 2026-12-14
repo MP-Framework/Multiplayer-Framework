@@ -66,6 +66,20 @@ pub struct CommandInfo {
     pub help: String,
     /// Only the server's console and its admins may run it (on the server).
     pub restricted: bool,
+    /// How it is typed, as `/tp [name or #id]`, for `/help <command>`.
+    pub usage: String,
+    /// What each of its values means, a line each, for `/help <command>`.
+    pub details: Vec<String>,
+}
+
+/// The longest `usage` and detail line kept, and the most detail lines.
+const USAGE_MAX: usize = 120;
+const DETAIL_MAX: usize = 160;
+const DETAILS_MAX: usize = 12;
+
+/// `s` cut to at most `max` characters.
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
 }
 
 /// `source` as a chunk of source text. Every script is loaded through here.
@@ -248,6 +262,16 @@ impl Vm {
                 c.raw_set("fn", f)?;
                 c.raw_set("help", opts.as_ref().and_then(|o| o.raw_get::<Option<String>>("help").ok().flatten()).unwrap_or_default())?;
                 c.raw_set("restricted", opts.as_ref().and_then(|o| o.raw_get::<Option<bool>>("restricted").ok().flatten()).unwrap_or(false))?;
+                // Help text only: a wrong type is left out, not an error.
+                let usage = opts.as_ref().and_then(|o| o.raw_get::<Option<String>>("usage").ok().flatten()).unwrap_or_default();
+                c.raw_set("usage", clip(&usage, USAGE_MAX))?;
+                let details = lua.create_table()?;
+                if let Some(list) = opts.as_ref().and_then(|o| o.raw_get::<Option<Table>>("details").ok().flatten()) {
+                    for line in list.sequence_values::<String>().flatten().take(DETAILS_MAX) {
+                        details.raw_push(clip(&line, DETAIL_MAX))?;
+                    }
+                }
+                c.raw_set("details", details)?;
                 commands.raw_set(name, c)
             })?,
         )?;
@@ -471,7 +495,14 @@ impl Vm {
     pub fn commands(&self) -> Vec<CommandInfo> {
         let mut out = Vec::new();
         for (name, c) in self.commands.clone().pairs::<String, Table>().flatten() {
-            out.push(CommandInfo { name, help: c.raw_get("help").unwrap_or_default(), restricted: c.raw_get("restricted").unwrap_or(false) });
+            let details = c.raw_get::<Table>("details").map(|t| t.sequence_values::<String>().flatten().collect()).unwrap_or_default();
+            out.push(CommandInfo {
+                name,
+                help: c.raw_get("help").unwrap_or_default(),
+                restricted: c.raw_get("restricted").unwrap_or(false),
+                usage: c.raw_get("usage").unwrap_or_default(),
+                details,
+            });
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out

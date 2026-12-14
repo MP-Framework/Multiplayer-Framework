@@ -1,6 +1,10 @@
--- Who may travel to a marker (their own or an invitation), and who may invite:
--- "all", "admin" or "off".
-local access = {travel="all", share="all"}
+-- Who may use each kind of /tp: "all", "admin" or "off".
+--   travel: /tp on its own, to your marker; and accepting an invitation
+--   share:  /meet, inviting others to your marker
+--   player: /tp <name or #id>, /tp @p (the nearest player), /tp @r (anyone)
+-- Admins moving other players (/tp <who> <to>, @a) is `moves` in the
+-- moderation resource.
+local access = {travel="all", share="all", player="all"}
 local invites, cooldown, shareAfter = {}, {}, {}
 local serial = 0
 
@@ -31,6 +35,18 @@ end
 on("player_left", function(p)
     cooldown[p.id], shareAfter[p.id] = nil, nil
     clear(p.id)
+end)
+
+-- What each player may do, for their game to say so before asking. The
+-- server checks travel and share again; going to a player is done by
+-- their game, so this is what holds it.
+local function rights(id)
+    net.emit(id, "waypoint:access", {travel=allowed(id, access.travel), share=allowed(id, access.share),
+        player=allowed(id, access.player), admin=is_admin(id)})
+end
+on("player_joined", function(p) rights(p.id) end)
+on("resource_started", function()
+    for _, p in players() do rights(p.id) end
 end)
 
 local function current(id, a)

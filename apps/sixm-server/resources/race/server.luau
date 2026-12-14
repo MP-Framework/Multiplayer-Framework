@@ -955,7 +955,12 @@ register_command("race", function(src, args)
         return tell(src, "From the console: race status, race end, race list or race delete <name>.")
     end
     f(src, args)
-end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp, undo, car, time, weather, ghost, organizer, save, delete, start, end"})
+end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp, undo, car, time, weather, ghost, organizer, save, delete, start, end",
+    usage = "/race <join | leave | list | status | start | end>",
+    details = {"join, leave: the race open at the start you are at", "list: the races; status (or nothing): the race on now",
+        "start, end: for whoever opened the race, or an admin",
+        "admins: new <name>, edit <name>, cp (a checkpoint here), undo, car <model>, time <hh:mm>, weather <name>, save, delete <name>",
+        "admins: ghost on|off (cars pass through each other), organizer [start] (where its organizer stands)"}})
 
 -- Players already here when races (re)start see the starts too.
 send_starts(-1)

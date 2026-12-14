@@ -25,8 +25,11 @@
 //!   "backspace", "up", "down", "left", "right", "pageup", "pagedown",
 //!   "home", "end", "slash", "f1".."f12");
 //! - `me()` (`{id, name}`), `players()`, `player(id)` (`{id, name, pos}`);
+//! - `commands()`: the running resources' own commands here (`{name, help,
+//!   usage, details, resource}`), for the chat's suggestions and help;
 //! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
-//!   again;
+//!   again; `teleport.player(who)`: go to a player, as `/tp who` does. A
+//!   resource that registers `tp` gets every `/tp`, the console's too;
 //! - `files.read(path)`: a file the resource sent;
 //! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
 //!   `server_notice(text)`, `resource_started(name)`.
@@ -241,6 +244,9 @@ struct Shared {
     game_notices: Vec<(String, &'static crate::game_notice::Kind, String, String, Option<f32>)>,
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
+    /// The running resources' own commands, with the resource each is from,
+    /// for `commands()`.
+    commands: Vec<(sixm_script::CommandInfo, String)>,
 }
 
 impl Shared {
@@ -865,6 +871,14 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
     });
 }
 
+/// Whether a running resource has its own `/tp`, which the console's `tp`
+/// then goes through, so the server's rules for it hold there too.
+pub fn takes_tp() -> bool {
+    let mut takes = false;
+    with_rt(|rt| takes = rt.takes_tp());
+    takes
+}
+
 /// Runs a command line as a resource's `execute` would (`mod sixm execute`).
 pub fn execute_line(line: &str) {
     with_rt(|rt| rt.shared.borrow_mut().out.push(Out::Execute(line.to_owned())));
@@ -1110,6 +1124,12 @@ impl Runtime {
             target == id && expected == code && (op == "goto") == code.is_empty()) {
             self.visit = Some((id,stamp,anchors));
         }
+        // An admin moved this player, at once: the server checked that it was
+        // an admin, that the server allows it and that both are in Free Roam.
+        // The visit itself checks the rest (alive, a seat, a known place).
+        if op == "summon" && code.is_empty() {
+            self.visit = Some((id, stamp, anchors));
+        }
     }
 
     fn change_server(&mut self) {
@@ -1226,6 +1246,7 @@ impl Runtime {
     fn stop(&mut self, m: &Mod, name: &str) {
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
+        self.refresh_commands();
         if name == larp_net::server::VOICE_RESOURCE {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
             VOICE_WIDEBAND.store(false, std::sync::atomic::Ordering::Release);
@@ -1365,6 +1386,7 @@ impl Runtime {
                 let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
+                self.refresh_commands();
             }
             Err(e) => {
                 // A script can ask for input before a later load fails.
@@ -1502,6 +1524,25 @@ impl Runtime {
         }
     }
 
+    /// Keeps the running resources' commands for `commands()`.
+    fn refresh_commands(&self) {
+        let all = self
+            .running
+            .iter()
+            .flat_map(|(rname, r)| r.vm.commands().into_iter().map(|c| (c, rname.clone())))
+            .collect();
+        self.shared.borrow_mut().commands = all;
+    }
+
+    /// Whether a running resource has its own `/tp`: then it decides what
+    /// `/tp` does (the server's rules: to the waypoint, to a player, or an
+    /// admin moving others), and `teleport.player` does the rest.
+    fn takes_tp(&self) -> bool {
+        self.running
+            .values()
+            .any(|r| r.vm.command_info("tp").is_some())
+    }
+
     /// A command line: a client resource's command, else the server's.
     fn execute(&self, m: &Mod, line: &str) {
         let line = line.trim().trim_start_matches('/');
@@ -1513,7 +1554,7 @@ impl Runtime {
             crate::menu::open_rebinds(m,name.eq_ignore_ascii_case("rebinds"));
             return;
         }
-        if name.eq_ignore_ascii_case("tp") {
+        if name.eq_ignore_ascii_case("tp") && !self.takes_tp() {
             // Not now: the connection is locked while resources run.
             crate::tp::ask(&args.join(" "));
             return;
@@ -2060,6 +2101,13 @@ impl Runtime {
             None => Ok(Value::Nil),
         })?;
         let shared = self.shared.clone();
+        vm.function("", "commands", move |lua, ()| {
+            let list: Vec<Json> = shared.borrow().commands.iter().filter(|(c, _)| !c.restricted)
+                .map(|(c, resource)| serde_json::json!({"name": c.name, "help": c.help, "usage": c.usage, "details": c.details, "resource": resource}))
+                .collect();
+            to_lua(lua, &Json::Array(list))
+        })?;
+        let shared = self.shared.clone();
         vm.function("", "players", move |lua, ()| {
             let s = shared.borrow();
             let mut list: Vec<Json> = Vec::new();
@@ -2123,6 +2171,15 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        // Going to a player, as `/tp <name or #id>` does: for a resource that
+        // has its own `/tp`.
+        vm.function("teleport", "player", move |_, who: String| {
+            if who.trim().is_empty() || who.len() > 200 {
+                return Err(mlua::Error::runtime("name a player"));
+            }
+            crate::tp::ask(&who);
+            Ok(())
+        })?;
         if b.name == "car-tools" {
             let shared = self.shared.clone();
             vm.function("", "car_tool", move |_, action: String| {
@@ -2176,6 +2233,21 @@ mod input_tests {
         rt.intent = Some((7,String::new(),std::time::Instant::now(),ped));
         let mut go = event(); go[0] = "goto".into(); go[1] = "".into();
         rt.movement(go); assert_eq!(rt.visit.take(),Some((7,1,anchors)));
+        // An admin's move needs no intent here; a visit or invitation still does.
+        let mut summon = event();
+        summon[0] = "summon".into();
+        summon[1] = "".into();
+        rt.movement(summon.clone());
+        assert_eq!(rt.visit.take(), Some((7, 1, anchors)));
+        let mut go = event();
+        go[0] = "goto".into();
+        go[1] = "".into();
+        rt.movement(go);
+        rt.movement(event());
+        assert!(rt.visit.is_none());
+        summon[1] = "42".into();
+        rt.movement(summon);
+        assert!(rt.visit.is_none());
     }
 
     #[test]

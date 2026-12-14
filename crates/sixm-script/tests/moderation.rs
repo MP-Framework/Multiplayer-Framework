@@ -84,3 +84,113 @@ fn moderation_checks_source_and_input() {
     }
     assert_eq!(calls.get(),2);
 }
+
+/// The moderation script with `fixture` first: six players (1 and 6 are
+/// admins; 5 is in another zone), what they're told and who is moved.
+fn movers(script: &str) -> Vm {
+    let vm = Vm::new("moderation", Limits::SERVER, |_| {}).unwrap();
+    vm.load(
+        "fixture",
+        r#"
+        clock, said, moved = 0, {}, {}
+        people = {
+            {id=1, name="Boss", zone=0, pos={x=0,y=0,z=0}},
+            {id=2, name="Andy", zone=0, pos={x=50,y=0,z=0}},
+            {id=3, name="Andrea", zone=0, pos={x=5,y=0,z=0}},
+            {id=4, name="Tide", zone=0, pos={x=900,y=0,z=0}},
+            {id=5, name="Racer", zone=3, pos={x=1,y=0,z=0}},
+            {id=6, name="Other Admin", zone=0, pos={x=2,y=0,z=0}},
+        }
+        function now() return clock end
+        function players() return people end
+        function player(id) for _, p in people do if p.id == id then return p end end return nil end
+        function is_admin(id) return id == 0 or id == 1 or id == 6 end
+        function notice(_, text) table.insert(said, text) end
+        function moderate(_, action, id, to)
+            assert(action == "tp")
+            table.insert(moved, id .. ">" .. to)
+            return if id == 3 then "Request not sent." else "Moved."
+        end
+    "#,
+    )
+    .unwrap();
+    vm.load("server.luau", script).unwrap();
+    vm
+}
+
+/// `/move` (what `/tp <who> <to>` runs) from `src`: what they were told, and
+/// who was moved where.
+fn moving(vm: &Vm, src: u32, line: &str) -> (String, String) {
+    vm.load("later", "clock += 2; said, moved = {}, {}")
+        .unwrap();
+    let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    vm.command("move", src, &args, &format!("move {line}"))
+        .unwrap()
+        .unwrap();
+    let said = vm.eval("return said[#said] or ''").unwrap();
+    let moved = vm.eval("return table.concat(moved, ',')").unwrap();
+    (
+        said.as_str().unwrap().to_owned(),
+        moved.as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn admins_move_players_at_once_by_name_number_or_selector() {
+    let vm = movers(SCRIPT);
+    assert!(vm.command_info("move").unwrap().restricted);
+    let m = |src, line| moving(&vm, src, line);
+    assert_eq!(
+        m(2, "Andy @s"),
+        ("Only an admin can move other players.".into(), "".into())
+    );
+    assert_eq!(
+        m(1, "Andy @s"),
+        ("Moved 1 player to Boss.".into(), "2>1".into())
+    );
+    assert_eq!(m(1, "#4 andy").1, "4>2", "a number, and a name in any case");
+    // Everyone else, never an admin; one couldn't be moved.
+    let (said, moved) = m(1, "@a @s");
+    assert_eq!(moved, "2>1,3>1,4>1");
+    assert!(
+        said.starts_with("Moved 2 players to Boss. 1 couldn't be"),
+        "{said}"
+    );
+    assert_eq!(m(1, "@a Tide").1, "2>4,3>4", "not the one they go to");
+    // @p is the nearest to the admin: the admin.
+    assert_eq!(m(1, "Andy @p").1, "2>1");
+    assert_eq!(
+        m(1, "Andy @a"),
+        ("Name one player to go to.".into(), "".into())
+    );
+    assert!(
+        m(1, "And @s")
+            .0
+            .starts_with("More than one player's name starts with And")
+    );
+    assert_eq!(
+        m(1, "Racer @s").0,
+        "Nobody here is called Racer.",
+        "only the main world"
+    );
+    assert!(m(1, "@x @s").0.starts_with("Use @s"));
+    assert!(m(1, "Andy").0.starts_with("Use /tp <who> <to>"));
+    // Once a second, however many it moves.
+    vm.load("same time", "clock -= 2").unwrap();
+    assert_eq!(
+        m(1, "Andy @s"),
+        (
+            "Please wait a moment before trying again.".into(),
+            "".into()
+        )
+    );
+    // A server that turned it off.
+    let off = movers(&SCRIPT.replace(r#"local moves = "admin""#, r#"local moves = "off""#));
+    assert_eq!(
+        moving(&off, 1, "Andy @s"),
+        (
+            "This server has turned off moving other players.".into(),
+            "".into()
+        )
+    );
+}
