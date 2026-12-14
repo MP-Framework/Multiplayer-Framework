@@ -2174,10 +2174,10 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// shared objects' vehicles here (owner, vehicle, model). Gives back the
 /// impacts the player gave puppets, for their players.
 pub fn tick(m: &Mod, view: &View, model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
-    fighting_tick(m, view, model, shared, None, false, None)
+    fighting_tick(m, view, model, shared, None, false, None).0
 }
 
-pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)], action: Option<u64>, firing: bool, aim: Option<(Guid, Guid)>) -> Vec<Impact> {
+pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)], action: Option<u64>, firing: bool, aim: Option<(Guid, Guid)>) -> (Vec<Impact>, Vec<(Guid, u32)>) {
     crate::far_cars::reconcile(m, view);
     report_work(m,Instant::now());
     if view.id.is_some() { awaited().retain(|w| {
@@ -2186,6 +2186,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         keep
     }); }
     let mut hits = Vec::new();
+    let mut throws = Vec::new();
     // Close old windows even while the model or pose is unavailable.
     let finish_contacts = |hits: &mut Vec<Impact>| {
         let now = Instant::now();
@@ -2204,7 +2205,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
     if !puppets().on || !world::screen_faded_in(m) {
         unseen::sample(view, None, Instant::now());
         finish_contacts(&mut hits);
-        return hits;
+        return (hits, throws);
     }
     let now = Instant::now();
     // Players gone: their puppets go.
@@ -2341,6 +2342,12 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             if let Some(i) = p.impact.take()
                 && c.record(now, action, hp, Some(i), p.eligible_fall, &mut hits)
             {
+                // Contact starts now; do not wait for the damage/fall sum.
+                if let Some(actor) = local_frame
+                    && c.own_blow(action, i, *id)
+                {
+                    throws.push((actor, *id));
+                }
                 p.struck_at = Some(now);
                 p.melee_reaction = true;
             }
@@ -2355,7 +2362,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
     finish_contacts(&mut hits);
     unseen::sample(view, here.filter(|_| !crate::tp::busy()), Instant::now());
     crate::timed(m, "outfit queue", || crate::outfit::step_queue(m));
-    hits
+    (hits, throws)
 }
 
 /// Snapshot only real player replicas, never shared NPCs/objects. No native
