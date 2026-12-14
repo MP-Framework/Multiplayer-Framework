@@ -183,6 +183,9 @@ const LOOK: usize = 24;
 /// live code (`live`) has otherwise: their bytes, and for each one read
 /// relative to where it runs, where its displacement is, what it reads and
 /// where that instruction ends. `None` where nothing was written over them.
+/// The rest of `code` must be as `live` has it: where the loaded method is
+/// not the file's (the file replaced while the game runs), the stone would
+/// run one version's instructions and jump into the middle of the other's.
 #[allow(clippy::type_complexity)]
 fn stolen(code: &[u8], live: &[u8], ip: u64) -> Result<Option<(Vec<u8>, Vec<(usize, u64, usize)>)>, String> {
     use iced_x86::{Decoder, DecoderOptions, FlowControl};
@@ -218,6 +221,10 @@ fn stolen(code: &[u8], live: &[u8], ip: u64) -> Result<Option<(Vec<u8>, Vec<(usi
         }
         let from = (ins.ip() - ip) as usize;
         bytes.extend_from_slice(&code[from..from + ins.len()]);
+    }
+    let (taken, end) = (bytes.len(), code.len().min(live.len()));
+    if taken > end || live[taken..end] != code[taken..end] {
+        return Err("its code past the hook is not its library file's".into());
     }
     Ok(Some((bytes, fixes)))
 }
@@ -284,10 +291,10 @@ unsafe fn stepping_stone(real: usize) -> Result<Option<usize>, String> {
         let (module, file) = library_file(real).ok_or("its library's file was not read")?;
         let (at, _, _) =
             locate(&file, real - module, 64).ok_or("its code is not in its library's file")?;
-        if readable(real, LOOK) < LOOK {
+        if readable(real, 64) < 64 {
             return Err("its code cannot be read".into());
         }
-        let live = std::slice::from_raw_parts(real as *const u8, LOOK);
+        let live = std::slice::from_raw_parts(real as *const u8, 64);
         let Some((mut bytes, fixes)) = stolen(&file[at..at + 64], live, real as u64)? else {
             return Ok(None);
         };
@@ -875,6 +882,18 @@ mod stone_tests {
             assert_eq!(through.unwrap(), HRESULT(0));
             assert_eq!(unhooked(real), real, "the code is as it was again");
         }
+    }
+
+    /// The loaded method and its library's file are not the same version:
+    /// past the hook their code differs too.
+    #[test]
+    fn code_unlike_the_file_past_the_hook_is_not_moved() {
+        let mut live = prologue();
+        live[..5].copy_from_slice(&[0xE9, 0x11, 0x22, 0x33, 0x44]);
+        live[30] = 0x90;
+        assert!(stolen(&prologue(), &live, 0x1000).is_err());
+        // Read only as far as the hook goes, nothing past it to compare.
+        assert!(stolen(&prologue(), &live[..5], 0x1000).is_ok());
     }
 
     #[test]
