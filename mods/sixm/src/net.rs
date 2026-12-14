@@ -980,8 +980,9 @@ pub fn tick(m: &Mod) {
             client.emit("sixm:stats", vec![line.into()]);
         }
         if let Some(why) = crate::recorder::due() {
-            send_flight(m, client, why, crate::recorder::current(), "auto");
+            send_flight(m, why, crate::recorder::current(), "auto");
         }
+        send_flight_lines(client, view_now.id.is_some());
         for e in events {
             #[cfg(windows)]
             if matches!(e, Event::Connected { .. } | Event::Disconnected(_) | Event::Refused(_)) { crate::rig::drive::session_end(); }
@@ -1059,7 +1060,7 @@ pub fn tick(m: &Mod) {
                 // The server asks for a report (a player's /bug): theirs to send,
                 // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
-                send_flight(m, client, &format!("bug{id}"), crate::recorder::current(), "bug");
+                send_flight(m, &format!("bug{id}"), crate::recorder::current(), "bug");
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -1390,11 +1391,55 @@ pub fn ping(which: &str) -> Result<String, String> {
     Ok(format!("pinged {ids:?}; `mod sixm players` shows the round trips"))
 }
 
+/// How far apart a report's lines go: ten a second. A server takes 60
+/// messages at once from a game and 20 a second after that. A report's 450
+/// lines sent at once left it the first 60 or so, and the player "you are
+/// sending too much: wait a moment" (2026-12-14: 19 s into a race, an
+/// automatic one).
+const FLIGHT_LINE_EVERY: Duration = Duration::from_millis(100);
+
+/// A report's lines still to go (each with its id, why and number), and
+/// when the last went.
+static FLIGHT: Mutex<(std::collections::VecDeque<[String; 4]>, Option<Instant>)> = Mutex::new((std::collections::VecDeque::new(), None));
+
+/// How many of a report's lines go at `now`, the last having gone at
+/// `last`, and when these count as gone: one each [`FLIGHT_LINE_EVERY`],
+/// at most three at once after a slow frame, none made up for a stall.
+fn flight_lines_due(last: Option<Instant>, now: Instant) -> (usize, Instant) {
+    let Some(last) = last else { return (1, now) };
+    let turns = (now.saturating_duration_since(last).as_millis() / FLIGHT_LINE_EVERY.as_millis()) as u32;
+    if turns > 3 { (3, now) } else { (turns as usize, last + FLIGHT_LINE_EVERY * turns) }
+}
+
+/// Sends the lines of a report that are due. One that was going when the
+/// server was left is dropped.
+fn send_flight_lines(client: &larp_net::Client, joined: bool) {
+    let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    if !joined {
+        f.0.clear();
+    }
+    if f.0.is_empty() {
+        f.1 = None;
+        return;
+    }
+    let (due, at) = flight_lines_due(f.1, Instant::now());
+    f.1 = Some(at);
+    for _ in 0..due {
+        let Some([id, why, n, line]) = f.0.pop_front() else { break };
+        client.emit("sixm:flight", vec![id.into(), why.into(), n.into(), line.into()]);
+    }
+}
+
 /// Sends the flight recorder's `lines` as one report (`sixm:flight`): its id,
-/// why, and each line numbered. A game sends at most one every 30 seconds.
-pub fn send_flight(m: &Mod, client: &larp_net::Client, why: &str, lines: Vec<String>, kind: &str) {
+/// why, and each line numbered, ten lines a second. A game sends at most
+/// one every 30 seconds, and none while one is still going.
+pub fn send_flight(m: &Mod, why: &str, lines: Vec<String>, kind: &str) {
     static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     if lines.is_empty() {
+        return;
+    }
+    let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+    if !f.0.is_empty() {
         return;
     }
     {
@@ -1406,23 +1451,43 @@ pub fn send_flight(m: &Mod, client: &larp_net::Client, why: &str, lines: Vec<Str
     }
     let id = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
     let why: String = why.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
-    for (i, l) in lines.iter().enumerate() {
-        client.emit("sixm:flight", vec![id.clone().into(), format!("{kind}_{why}").into(), i.to_string().into(), l.clone().into()]);
+    f.0.extend(lines.iter().enumerate().map(|(i, l)| [id.clone(), format!("{kind}_{why}"), i.to_string(), l.clone()]));
+    m.log(&format!("recorder: sending {} lines over {} s ({kind} {why}); `mod sixm reports off` stops the automatic ones",
+        lines.len(), lines.len() as u64 * FLIGHT_LINE_EVERY.as_millis() as u64 / 1000));
+}
+
+#[test]
+fn a_reports_lines_go_ten_a_second() {
+    let start = Instant::now();
+    assert_eq!(flight_lines_due(None, start), (1, start));
+    assert_eq!(flight_lines_due(Some(start), start + Duration::from_millis(16)), (0, start));
+    assert_eq!(flight_lines_due(Some(start), start + Duration::from_millis(116)), (1, start + FLIGHT_LINE_EVERY));
+    assert_eq!(flight_lines_due(Some(start), start + Duration::from_millis(250)), (2, start + FLIGHT_LINE_EVERY * 2));
+    // A stall is not made up for.
+    let late = start + Duration::from_secs(5);
+    assert_eq!(flight_lines_due(Some(start), late), (3, late));
+    // 450 lines at 60 frames a second: 45 s, never more than the server's 20 a second.
+    let (mut last, mut now, mut sent) = (None, start, 0);
+    while sent < 450 {
+        let (due, at) = flight_lines_due(last, now);
+        assert!(due <= 1);
+        (last, sent) = (Some(at), sent + due);
+        now += Duration::from_micros(16_667);
     }
-    m.log(&format!("recorder: sent {} lines ({kind} {why}); `mod sixm reports off` stops the automatic ones", lines.len()));
+    assert!((44..=46).contains(&(now - start).as_secs()), "{:?}", now - start);
 }
 
 /// `mod sixm report`: sends the flight recorder to the server now.
 pub fn report_now(m: &Mod) -> Result<String, String> {
     let n = net();
-    let Some(client) = n.client.as_ref().filter(|c| c.view().id.is_some()) else { return Err("not connected to a server".into()) };
+    if !n.client.as_ref().is_some_and(|c| c.view().id.is_some()) { return Err("not connected to a server".into()) }
     let lines = crate::recorder::current();
     if lines.is_empty() {
         return Err("nothing recorded yet".into());
     }
     let count = lines.len();
-    send_flight(m, client, "manual", lines, "report");
-    Ok(format!("sent the last {count} lines of what this game saw to the server (game-world numbers only; a game sends one every 30 s)"))
+    send_flight(m, "manual", lines, "report");
+    Ok(format!("sending the last {count} lines of what this game saw to the server, ten a second (game-world numbers only; a game sends one report every 30 s, and none while one is going)"))
 }
 
 #[test]
