@@ -104,6 +104,38 @@ for the console. In the console, type a command such as `players` and
 press Enter. Up/Down recall commands and Page Up/Down scroll. Esc closes.
 **Ctrl+Shift+F8** opens the recovery console regardless of your binding.
 
+## Set up a wheel and pedals
+
+Open **F8 > Settings > Wheel setup** in the native interface. Choose
+**Try simulated devices** to practise, or **Set up my wheel** to read
+connected controllers. The wheel and pedals can use different USB ports.
+Keep the game window in front. The settings load automatically, but the
+preview starts only when you ask. Closing the page stops it.
+
+Centre the wheel and release all pedals. Choose **Start guide**. Hold
+each position and select **Next**: left, right, centre, gas, brake, clutch.
+Release the previous pedal first. If two bars move together, choose the one
+that follows your pedal. A sleeping, unused controller will not reset you. Skip the clutch if you do not have one.
+Enter the rotation shown by your wheel software. **Finish and save** keeps
+these settings on this PC. Practice edits are discarded when you leave.
+
+Under **More**, adjust the steering range, dead zone and curve, check every
+axis, or bind buttons and keys. Release, press and release a pedal before
+checking its bar. Inversion follows the two stops. Shared gas and brake
+use one resting position and opposite ends. Use **Save changes** after
+manual edits. No driving, gear changes, shortcut actions or forces yet.
+
+**Copy report** puts product codes, control counts, driver ranges and the
+guide's observed movement on the clipboard. **Save report** writes the same
+information to `wheel-report.json` locally. Zero product codes mean unknown.
+Nothing is uploaded. Never share `wheel-local-v1.json`: it contains local
+device IDs and keys.
+
+If bars are missing, check USB connections and return to the game window.
+A failed device is skipped. Axes without a usable range are listed but
+cannot be bound. Other controls keep their original numbers. A frozen driver can look like a held pedal.
+After reconnecting, release, press and release again to check the pedal.
+
 ## Change a binding
 
 1. Use `/rebinds` in chat or `rebinds` in the console. In the graphical

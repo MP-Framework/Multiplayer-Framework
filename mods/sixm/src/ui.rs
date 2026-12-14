@@ -107,7 +107,7 @@ pub fn start(m: &Mod) {
                 put_back: None,
                 said_error: false,
                 browser: browser::State::load(&dir),
-                settings: settings::State::default(),
+                settings: settings::State::load(&dir),
                 console: console::State::default(),
                 panels: [None, None],
                 drew: false,
@@ -131,7 +131,10 @@ pub fn stop() {
     }
     mouse::stop();
     sixm_egui::uninstall();
-    *ui() = None;
+    let old = ui().take();
+    if let Some(mut previous) = old {
+        previous.settings.unload();
+    }
 }
 
 /// Whether the interface can be drawn: the frames are hooked, one has been

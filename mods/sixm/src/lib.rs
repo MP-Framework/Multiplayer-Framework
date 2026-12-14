@@ -115,6 +115,7 @@ mod scene;
 #[cfg(windows)]
 mod call_gate;
 mod sdl_pad;
+mod rig;
 mod skin;
 mod story;
 #[path = "../../larp-freemode/src/markers.rs"]
