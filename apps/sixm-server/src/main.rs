@@ -71,6 +71,7 @@ mod resources;
 mod scaffold;
 mod restart;
 mod store;
+mod database;
 mod weather;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -819,7 +820,23 @@ fn serve(
         println!("{} world: {}", stamp(), show(&server.world()));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;
-        let resources = resources::Resources::start(&server, resource_dir.clone(), admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let settings = config::read(&config_path, config_explicit)
+            .map(|config| config.unwrap_or_default().database)
+            .unwrap_or_else(|_| {
+                eprintln!("database disabled: cannot read server.toml");
+                let mut settings = database::Settings::default();
+                settings.enabled = false;
+                settings
+            });
+        let engine = database::Engine::new(config_path.with_file_name("data"), settings);
+        let outstanding = engine.pending_writes.clone();
+        let resources = resources::Resources::configured(
+            engine,
+            &server,
+            resource_dir.clone(),
+            admins.keys.clone(),
+            |line| println!("{} {line}", stamp()),
+        );
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;
@@ -1063,7 +1080,18 @@ fn serve(
         let router = tokio::task::spawn_blocking(move || reach.close());
         let left = server.goodbye().await;
         // Those who did leave in time are handled in any case.
-        if !(resources.settle(std::time::Duration::from_secs(1)) && left) {
+        let drained = resources.settle(std::time::Duration::from_secs(10));
+        if !drained {
+            if let Some(restart::Prepared::Update(update)) = restart_next.take() {
+                update.discard();
+            }
+            println!(
+                "{} database drain unconfirmed: {} unconfirmed write-capable requests, automatic restart cancelled",
+                stamp(),
+                outstanding.load(std::sync::atomic::Ordering::Acquire)
+            );
+        }
+        if !(drained && left) {
             println!("{} the resources didn't hear of every player leaving in time", stamp());
         }
         if !store::flush(std::time::Duration::from_secs(2)) {

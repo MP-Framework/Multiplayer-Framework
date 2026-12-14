@@ -292,7 +292,28 @@ impl Vm {
     }
 
     /// Runs `f` with the time limit armed.
-    fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
+    /// Capture only the unused portion of this turn. A continuation may shorten,
+    /// but never extend, the deadline of its callback.
+    pub fn database_budget(&self) -> Result<(), String> {
+        let deadline = self.deadline.clone();
+        let no_turn = || mlua::Error::runtime("outside VM turn");
+        let budget = self
+            .lua
+            .create_function(move |lua, (): ()| {
+                let left = deadline.get().ok_or_else(no_turn)?.saturating_duration_since(Instant::now());
+                let deadline = deadline.clone();
+                lua.create_function(move |_, (): ()| {
+                    let outer = deadline.get().ok_or_else(no_turn)?;
+                    deadline.set(Some(outer.min(Instant::now() + left)));
+                    Ok(())
+                })
+            })
+            .map_err(err)?;
+        // Not for scripts: database.luau takes it and removes it before any of them runs.
+        self.api("db").raw_set("_budget", budget).map_err(err)
+    }
+
+    pub fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
         // Nested calls (an event fired from a script) keep the outer limit.
         let outer = self.deadline.get();
         if outer.is_none() {

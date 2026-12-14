@@ -1,0 +1,58 @@
+# Server resource database
+
+No extra service. A started resource with a lowercase ASCII name (letters, numbers, _ or -) gets data/db/name.db beside the configuration on its first call. Keep the data directory private on a local disk, with no links. Stop the server before opening a live file elsewhere. SQLite uses WAL and synchronous FULL. Keep the file, -wal and -shm together after interruptions. For a backup, stop cleanly before copying the database directory. A corrupt file or uncertain commit is quarantined: preserve the files, check storage, reconcile the row and restart the server. An error never triggers automatic file deletion. Stop and investigate before retrying an uncertain commit.
+
+Optional server.toml defaults:
+```toml
+[database]
+enabled=true
+rows=1000
+bytes=1048576
+sql=16384
+values=250
+statements=64
+run_ms=2000
+wait_ms=5000
+open=64
+file_bytes=1073741824
+[database.groups]
+# economy=["bank","shops"]  # shared group.economy.db; no data migrated
+```
+Requests during initial load are staged in order until activation. Failed startup discards them. Submit final saves directly in resource_stopping: accepted writes continue after stop, but callbacks and scheduled threads do not. Shutdown waits up to ten seconds for all four queues and cancels an automatic restart on timeout. Keep saves small. Each file always uses the same worker; files on one worker share FIFO order. Each worker keeps eight recent connections. The global limit is 128 jobs and each resource can queue up to 64. Callback dispatch has a shared two-millisecond soft budget, checked between callbacks. SQL errors show the first 80 characters: bind sensitive values, do not paste them into SQL. json_extract works; virtual tables such as json_each are disabled. All calls receive (result,error); nil on error, db.NULL for SQL NULL. Large signed integers over the exact Luau range come back as decimal strings; bind decimal strings to INTEGER columns. No blobs. Choose distinct column names. db.one and db.scalar expect at most one row. db.insert is for plain rowid inserts only.
+```lua
+db.run("CREATE TABLE IF NOT EXISTS wallets(id TEXT PRIMARY KEY, cash INTEGER)", function(_,err) print(err) end)
+db.run("INSERT INTO wallets VALUES(?,?) ON CONFLICT(id) DO UPDATE SET cash=excluded.cash", {"demo",30}, print)
+db.scalar("SELECT SUM(cash) FROM wallets", print)
+db.all("SELECT plate FROM garage WHERE owner=@p", {p="demo"}, print)
+db.insert("INSERT INTO shop_log(body) VALUES(?)", {"sale"}, print)
+```
+Create garage and shop_log tables before the last two examples. Bind player input rather than constructing SQL. The script is responsible for checking player identity and zone again at callback time. No bank ledger or KVP changes.
+
+Transactions accept a dense array of SQL strings or {query=...,values={...}} tables, and call back with true or false and an optional error. A failed statement rolls the whole list back when the private connection closes. No manually supplied transaction control. run_ms is the time for the whole list, not for each statement.
+Use db.thread(function() local v,e=db.scalar.await("SELECT 1"); print(v,e) end) in native server resources, or use CreateThread with FiveM scripts. Await resumes with the remaining budget. Recheck the original player before sending responses.
+
+FiveM: MySQL.ready schedules a server thread. MySQL.query.await("SELECT * FROM garage WHERE owner=?", {id}) returns rows. MySQL.Async.fetchAll(sql,args,callback) and exports.oxmysql:query(sql,args,callback) use the same resource file. Optional MySQL.lua library lines require no install. MySQL.single and scalar use the first row; scalar uses the first column. Missing binds are NULL and NULL fields become nil. MySQL.execute and exports.oxmysql:execute alias query. Raw selects return rows. Prepare unwraps a single row and then its single column. Multiple parameter sets are sequential, not atomic; use transaction for all-or-nothing. Database time is not CPU time, and the script keeps its remaining budget on resume.
+Copy examples/notes into the server resources directory. Use /note add hello, restart, then /note list. Notes require a player key. Do not store secrets: server operators have access.
+
+## Porting MySQL statements
+
+Only MySQL names translate SQL. Native db calls keep SQLite syntax. The translator runs on the file worker and all generated indexes share the original transaction and authorizer. Use one statement per call or a transaction list; pass data as bindings. Backtick identifiers and string literals are preserved. Double apostrophes inside strings, or bind values rather than relying on backslash escapes.
+
+Supported forms include integer widths, single-column AUTO_INCREMENT primary keys, text types, ENUM checks, DECIMAL, common UTF-8 table options, named KEY and UNIQUE KEY, INSERT IGNORE, REPLACE INTO, ON DUPLICATE KEY UPDATE with VALUES(column), common date functions, CONCAT, IF, IFNULL, RAND and LIMIT offset,count. Index names are scoped by table for MySQL calls. Drop them with DROP INDEX name ON table. Text defaults to ASCII NOCASE, not full Unicode folding. DECIMAL uses SQLite numeric affinity, not fixed-point arithmetic. Store money as integer minor units. Timestamps use UTC. Multi-unique upserts and INSERT IGNORE follow SQLite conflict rules, not all MySQL warnings or affected-row conventions.
+
+Ordinary index prefixes are widened to full-column indexes. Set automatic update times explicitly. ALTER TABLE MODIFY and CHANGE require a deliberate rebuild and are not supported yet. ESX and QBCore still require non-database APIs.
+
+### What MySQL has and SixM does not
+
+| MySQL feature | SixM behaviour |
+| --- | --- |
+| Native temporal values | DATETIME and TIMESTAMP use UTC text on disk. Direct columns through MySQL names give milliseconds since 1970, with fractional precision truncated to milliseconds. Invalid timestamps are errors. No timezone database. |
+| Automatic timestamp updates | ON UPDATE CURRENT_TIMESTAMP is accepted with a warning, not applied. Write SET changed = NOW() yourself. |
+| Native boolean results | Direct BOOLEAN and TINYINT(1) columns through MySQL names give false for integer zero and true for nonzero integers. Other types and computed expressions are not guessed. Older tables declared INTEGER need an explicit migration. Native db calls still read numbers and text. |
+| Character sets and storage engines | Quoted UTF-8 and latin1 options and common ROW_FORMAT settings are accepted as metadata only. Input must be UTF-8. NOCASE only folds ASCII. |
+| Prefix and full-text indexes | Ordinary prefixes use whole columns. Unique prefixes and FULLTEXT are refused. |
+| Multi-table or offset-limited changes | LIMIT on UPDATE or DELETE needs a single unaliased table with an unshadowed rowid. Use nonnegative integer limits and ORDER BY to choose rows. |
+| Session insert identity | Use MySQL.insert, not LAST_INSERT_ID(). Several rows in one insert give the first new id, no new row gives 0. TRUNCATE deletes rows and resets the automatic counter within the transaction. |
+| MySQL JSON types | JSON_UNQUOTE uses SQLite scalar semantics: JSON booleans and null extracted by SQLite are not MySQL JSON objects. |
+
+ADD COLUMN IF NOT EXISTS checks the current table inside the same transaction. Multiple ADD clauses succeed together or roll back. SQLite restrictions on adding columns, constraints and defaults still apply.

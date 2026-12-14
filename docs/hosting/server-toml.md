@@ -90,3 +90,6 @@ refused, and the player can choose another.
 In the server window, `rules` shows what is on, and `rules reload` reads both
 again without a restart. With a mistake in them, the old ones stay. Players who
 are already here are not affected.
+
+### Resource database
+Optional [database] settings and limits: [database guide](../modding/database.md).
