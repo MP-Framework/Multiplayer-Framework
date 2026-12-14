@@ -149,7 +149,7 @@ static COMBAT: Mutex<Combat> = Mutex::new(Combat {
     damage_taken: 0,
     deaths: 0,
     kills: 0,
-    swing_edge: SwingEdge { active: false, pending: None },
+    swing_edge: SwingEdge { active: false, pending: None, received: None, held: false },
     swings_thrown: 0,
     serial: 0,
     body: None,
@@ -186,6 +186,7 @@ pub fn reset() {
 /// Disconnected: the game's AI does melee damage again, and the police
 /// come as before.
 pub fn disconnected(m: &Mod) {
+    combat().swing_edge = SwingEdge::default();
     if combat().weather.release() { world::set_weather(m, 0); }
     world::ai_melee_damage(m, None);
     crate::protection::drain(m);
@@ -232,11 +233,13 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             // The game's own path: its damage event, with the attacker's
             // puppet as the source, plays the reaction a hit gets here.
             let baseline = fall::before(m, player, from, source, impact);
-            world::apply_damage(m, player, damage, impact.bone, source, impact.weapon);
+            let dispatched = world::apply_damage(m, player, damage, impact.bone, source, impact.weapon);
             if impact.ragdoll {
                 fall::after(m, baseline);
             }
             let mut c = combat();
+            // Void native: successful dispatch, not proof of health loss.
+            c.swing_edge.received_hit(player, Instant::now(), impact.kind, damage, dispatched);
             c.last_hit = Some((from, weapon, Instant::now()));
             c.hits_taken += 1;
             c.damage_taken += damage;
@@ -421,13 +424,36 @@ pub fn tick(m: &Mod, client: &Client, view: &View) -> Option<Guid> {
 struct SwingEdge {
     active: bool,
     pending: Option<Instant>,
+    received: Option<(Guid, Instant)>,
+    held: bool,
 }
 
 impl SwingEdge {
+    fn received_hit(&mut self, player: Guid, now: Instant, kind: larp_net::ImpactKind, loss: i32, dispatched: bool) {
+        if dispatched && loss > 0 && kind == larp_net::ImpactKind::Melee {
+            self.received = Some((player, now));
+        }
+    }
+
+    fn changed_body(&mut self, player: Guid) {
+        // Events are drained before action() learns of a skin change.
+        let received = self.received.filter(|(body, _)| *body == player);
+        *self = Self { received, ..Self::default() };
+    }
+
+    fn confirm(&mut self, active_action: Option<u64>, serial: u64) -> bool {
+        self.active && active_action == Some(serial) && std::mem::take(&mut self.held)
+    }
+
     fn sample(&mut self, now: Instant, active: bool, target: Option<u32>) -> Option<Option<u32>> {
         if active && !self.active {
-            self.pending = Some(now);
+            // Classify at the edge only. Crossing the deadline is not
+            // evidence of an attack; a held edge cannot flush a miss.
+            self.held = self.received.is_some_and(|(_, at)|
+                now.saturating_duration_since(at) < Duration::from_millis(1200));
+            self.pending = (!self.held).then_some(now);
         }
+        if !active { self.held = false; }
         self.active = active;
         let since = self.pending?;
         // The action flag can rise before the engine resolves its target.
@@ -510,7 +536,7 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
     if !continuity(c.body, observed) {
         fall::reset(Some(player));
         c.body = Some(player);
-        c.swing_edge = SwingEdge::default();
+        c.swing_edge.changed_body(player);
         drop(c);
         puppets::local_changed();
         c = combat();
@@ -529,12 +555,90 @@ pub fn action(m: &Mod, client: &Client, observed: Option<Guid>, aimed: &mut Opti
     let target = if resolve { (*aimed).and_then(puppets::player_of) } else { None };
     let mut c = combat();
     if c.dead.is_some() || c.body != observed || c.serial != serial { return None; }
+    // A temporary swap in the event loop can already have ended by this tick.
+    if c.swing_edge.received.is_some_and(|(body, _)| body != player) {
+        c.swing_edge.received = None;
+    }
     let Some(target) = c.swing_edge.sample(Instant::now(), active, target) else { return action };
     c.swings_thrown += 1;
     drop(c);
     client.melee(target);
     trace(m, "throw", if target.is_some() { "peer" } else { "none" }, 0, -1);
     action
+}
+
+/// Called only on the first attributed loss, before the delayed Impact.
+pub fn confirm_throw(m: &Mod, client: &Client, player: Guid, action: Option<u64>, peer: u32) {
+    let mut c = combat();
+    let serial = c.serial;
+    if c.body != Some(player) || c.dead.is_some() || !c.swing_edge.confirm(action, serial) { return; }
+    c.swings_thrown += 1;
+    drop(c);
+    client.melee(Some(peer));
+    trace(m, "throw", "peer", 0, -1);
+}
+
+#[test]
+fn stumbles_never_flush_even_at_end_or_timeout() {
+    let now = Instant::now();
+    for ms in [145, 177, 268, 360, 364, 615, 661, 918, 998, 1089, 1199] {
+        let mut e = SwingEdge::default();
+        e.received_hit(Guid::NONE, now, larp_net::ImpactKind::Melee, 6, true);
+        assert_eq!(e.sample(now + Duration::from_millis(ms), true, Some(3)), None);
+        assert_eq!(e.sample(now + Duration::from_secs(2), true, Some(3)), None);
+        assert_eq!(e.sample(now + Duration::from_secs(3), false, None), None);
+        assert!(!e.confirm(Some(1), 1));
+    }
+}
+
+#[test]
+fn real_edge_miss_shove_and_combo_still_send_once() {
+    let now = Instant::now();
+    for ms in [1200, 3017] {
+        let mut e = SwingEdge::default();
+        e.received_hit(Guid::NONE, now, larp_net::ImpactKind::Melee, 6, true);
+        let edge = now + Duration::from_millis(ms);
+        assert_eq!(e.sample(edge, true, Some(3)), Some(Some(3))); // even a shove
+        for delay in [460, 640, 820] {
+            assert_eq!(e.sample(edge + Duration::from_millis(delay), true, Some(3)), None);
+            assert!(!e.confirm(Some(1), 1));
+        }
+        assert_eq!(e.sample(edge + Duration::from_secs(1), false, None), None);
+        assert_eq!(e.sample(edge + Duration::from_secs(2), true, None), None);
+        assert_eq!(e.sample(edge + Duration::from_secs(3), false, None), Some(None)); // miss
+    }
+}
+
+#[test]
+fn counter_releases_at_contact_only_for_same_action() {
+    let now = Instant::now();
+    let mut e = SwingEdge::default();
+    e.received_hit(Guid::NONE, now, larp_net::ImpactKind::Melee, 6, true);
+    assert_eq!(e.sample(now, true, Some(3)), None);
+    assert!(!e.confirm(Some(6), 7));
+    assert!(e.confirm(Some(7), 7));
+    assert!(!e.confirm(Some(7), 7)); // second blow in the same combo
+    assert_eq!(e.sample(now, false, None), None);
+    e.received_hit(Guid::NONE, now, larp_net::ImpactKind::Melee, 6, true);
+    assert_eq!(e.sample(now, true, Some(3)), None);
+    e.changed_body(Guid { low: 1, high: 2 });
+    assert!(!e.confirm(Some(7), 7));
+    assert_eq!(e.sample(now, true, Some(3)), Some(Some(3)));
+}
+
+#[test]
+fn only_dispatched_positive_melee_on_this_body_holds_the_edge() {
+    use larp_net::ImpactKind::*;
+    let now = Instant::now();
+    for (kind, amount, ok) in [(Vehicle, 4, true), (Bullet, 4, true), (Melee, 0, true), (Melee, 4, false)] {
+        let mut e = SwingEdge::default();
+        e.received_hit(Guid::NONE, now, kind, amount, ok);
+        assert_eq!(e.sample(now, true, Some(3)), Some(Some(3)));
+    }
+    let mut e = SwingEdge::default();
+    e.received_hit(Guid::NONE, now, Melee, 4, true);
+    e.changed_body(Guid::NONE);
+    assert_eq!(e.sample(now, true, Some(3)), None);
 }
 
 /// Getter keys are canonical, not the script hashes. Equal endpoints are a

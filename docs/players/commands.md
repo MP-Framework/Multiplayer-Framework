@@ -89,7 +89,7 @@ apply, including permissions on commands sent through `execute`.
 | `rebinds` | none | Open bindings. |
 | `bind` | `[action key]` | List bindings or save a keyboard change. See [action IDs](playing.md). |
 | `ui` | `size [percent]` | Check or change the egui scale (50–250%). |
-| `voice` | `[status/on/off/diag]` or `mute id`, `unmute id` | Needs voice resource. Check devices, enable/disable, run a 30-second server diagnostic or mute/unmute a player locally. |
+| `voice` | `[status/on/off/diag]`, `hotmic [on/off]`, or `mute id`, `unmute id` | Needs voice resource. Check devices, enable/disable, run a 30-second server diagnostic or mute/unmute a player locally. `hotmic` lets you talk without holding a key (without `on` or `off` it switches over): off by default and saved. Nearby players hear you when you speak, also while a menu is open; it pauses while the game isn't in front. The HOT MIC mark on screen changes to SENDING while your voice goes out. |
 | `console` | `[open/close]` | Show status and recent lines, open or close F9. |
 | `execute` | `command arguments…` | Run a slash command, e.g. `execute players`. |
 | `update` | `[check/now]` | Show build and status, check for updates or explicitly request installation. |

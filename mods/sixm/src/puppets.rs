@@ -667,6 +667,8 @@ impl Slot {
 
 #[derive(Default,Debug)]
 struct PlayerSpawnProof {
+    // First observation during this request, not a creation time or ownership proof.
+    observed: std::collections::HashMap<Guid, Duration>,
     mark: Option<receipt::Request>,
     received: Option<Guid>,
     before: std::collections::HashSet<Guid>,
@@ -796,7 +798,15 @@ impl PlayerSpawnProof {
         if self.ambiguous || self.next_probe.is_some_and(|t|now<t) {return None;}
         self.next_probe=Some(now+Duration::from_millis(160));
         let local=game::player_ped(m)?;
-        let all=crate::pool::ped_snapshot()?;
+        let diagnostic = ped_admission::sample_due(now);
+        let Some(all) = crate::pool::ped_snapshot() else {
+            if diagnostic { ped_admission::record(Default::default()); }
+            return None;
+        };
+        let mut sample = ped_admission::Sample::default();
+        sample.pool = true;
+        let mut others = Vec::new();
+        let observed = &mut self.observed;
         self.received = None;
         if late || self.mark.as_ref().is_some_and(|r| r.expired(now)) { self.mark = None; }
         let marked = self.mark.is_some();
@@ -808,6 +818,17 @@ impl PlayerSpawnProof {
             let live=world::model_of(m,g).filter(|v| *v!=0);
             let other = live.is_some_and(|v|v!=model);
             let pos = if other { None } else { game::coords(m,g) };
+            if !excluded {
+                if observed.len() < 600 { observed.entry(g).or_insert(age); }
+                if diagnostic {
+                    let seen = observed.get(&g).map(|&start| age.saturating_sub(start));
+                    if other && others.len() < 16 {
+                        others.push((g, seen));
+                    } else {
+                        sample.see(pos.map(|p| at.distance(p)), live.map(|v| v == model), seen);
+                    }
+                }
+            }
             let site=pos.and_then(|v| ped_spawn_distance(at, v));
             let evidence=vehicle_binding::candidate(g,model,live,site.map(|(d,_)|d),FIND_RADIUS);
             let result = if excluded || other { Ok(None) }
@@ -829,6 +850,14 @@ impl PlayerSpawnProof {
         if marked { eligible.for_each(drop); } else { drop(eligible); }
         let hit = scan.unique().filter(|&g| is_script_spawn(m,g) == Some(true));
         let found = self.finish_probe(hit, choice, complete, age, ped_admission::stalled);
+        if diagnostic && found.is_none() {
+            sample.partial = !marked && self.ambiguous;
+            // Only once near a stall, after deciding the claim. Never feed this back.
+            for (g, seen) in others {
+                sample.see(game::coords(m, g).map(|p| at.distance(p)), Some(false), seen);
+            }
+            ped_admission::record(sample);
+        }
         if self.ambiguous { m.log(&format!("player_spawn model={model:016x} result=ambiguous")); }
         found
     }
@@ -2249,10 +2278,10 @@ fn v3(p: [f32; 3]) -> Vector3 {
 /// shared objects' vehicles here (owner, vehicle, model). Gives back the
 /// impacts the player gave puppets, for their players.
 pub fn tick(m: &Mod, view: &View, model: u64, shared: &[(u32, Guid, u64)]) -> Vec<Impact> {
-    fighting_tick(m, view, model, shared, None, false, None)
+    fighting_tick(m, view, model, shared, None, false, None).0
 }
 
-pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)], action: Option<u64>, firing: bool, aim: Option<(Guid, Guid)>) -> Vec<Impact> {
+pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Guid, u64)], action: Option<u64>, firing: bool, aim: Option<(Guid, Guid)>) -> (Vec<Impact>, Vec<(Guid, u32)>) {
     crate::far_cars::reconcile(m, view);
     report_work(m,Instant::now());
     if view.id.is_some() { awaited().retain(|w| {
@@ -2261,6 +2290,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         keep
     }); }
     let mut hits = Vec::new();
+    let mut throws = Vec::new();
     // Close old windows even while the model or pose is unavailable.
     let finish_contacts = |hits: &mut Vec<Impact>| {
         let now = Instant::now();
@@ -2279,7 +2309,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
     if !puppets().on || !world::screen_faded_in(m) {
         unseen::sample(view, None, Instant::now());
         finish_contacts(&mut hits);
-        return hits;
+        return (hits, throws);
     }
     let now = Instant::now();
     // Players gone: their puppets go.
@@ -2447,6 +2477,12 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             if let Some(i) = p.impact.take()
                 && c.record(now, action, hp, Some(i), p.eligible_fall, &mut hits)
             {
+                // Contact starts now; do not wait for the damage/fall sum.
+                if let Some(actor) = local_frame
+                    && c.own_blow(action, i, *id)
+                {
+                    throws.push((actor, *id));
+                }
                 p.struck_at = Some(now);
                 p.melee_reaction = true;
             }
@@ -2461,7 +2497,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
     finish_contacts(&mut hits);
     unseen::sample(view, here.filter(|_| !crate::tp::busy()), Instant::now());
     crate::timed(m, "outfit queue", || crate::outfit::step_queue(m));
-    hits
+    (hits, throws)
 }
 
 /// Snapshot only real player replicas, never shared NPCs/objects. No native
@@ -2991,6 +3027,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
             if let Some((state,_))=proof.as_mut(){
                 if pending_ped_at(model,at) || !ped_admission::admit() { return; }
                 let Some(full)=crate::pool::ped_snapshot() else { crate::stats::event(format!("ev=player_spawn phase=baseline_unavailable model={model:016x}")); *slot=Slot::Failed{since:Instant::now()};return };
+                state.observed.clear();
                 state.before=full.into_iter().collect();
                 state.observations=None;
                 state.legacy=false;

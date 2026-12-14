@@ -787,9 +787,7 @@ fn reconnect_and_chat_restart_keep_scenes_private_and_allow_exit() {
     a.emit("sixm:mode", vec![json!(true)]);
     a.command("players");
     until("mode processed", || said(&a.events()).iter().any(|m| m.2.contains(" in: ")));
-    // A cutscene that ended while they were away is never reported as over.
-    zone(1);
-    // One that still runs is reported again: alone with it.
+    zone(1000 + id);
     a.emit("sixm:scene", vec![json!(true)]);
     zone(1000 + id);
     a.emit("sixm:mode", vec![json!(false)]);
@@ -861,4 +859,95 @@ fn only_admins_move_players_and_respect_the_targets_mode() {
     assert!(resources.console("restart chat").contains("restarted"));
     command(&format!("#{id} 0"), "mode unknown");
     assert_eq!(server.zone(id), Some(grid));
+}
+
+/// Two story players lose their connection in a cutscene and come back while
+/// their places are held. One's cutscene still runs: they are never among the
+/// others, not for a moment. The other's ended meanwhile, which their game
+/// never says: they are back with the others by themselves. And the wait for
+/// that word undoes nothing that happens to other players during it.
+#[test]
+fn a_lost_connection_neither_exposes_a_running_scene_nor_keeps_an_ended_one() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = lines.clone();
+    let server = rt
+        .block_on(start(ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() }, move |l| {
+            log.lock().unwrap().push(l.to_string())
+        }))
+        .unwrap();
+    let resources = Resources::start(&server, shipped(), Admins::default(), |_| {});
+    let addr = server.addr.to_string();
+    let join = |key: &Identity| {
+        let c = Client::connect(&addr, "scene", Identity::from_pkcs8(key.pkcs8()).unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c
+    };
+    let into_scene = |key: &Identity| {
+        let c = join(key);
+        let id = c.view().id.unwrap();
+        c.emit("sixm:mode", vec![json!(true)]);
+        c.emit("sixm:scene", vec![json!(true)]);
+        until("alone", || server.zone(id) == Some(1000 + id));
+        (c, id)
+    };
+    let (running, ended) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+    let (a, on) = into_scene(&running);
+    let (b, over) = into_scene(&ended);
+    // Five more who come back in the same way, each to something else.
+    let keys: Vec<Identity> = (0..5).map(|_| Identity::generate().unwrap()).collect();
+    let more: Vec<(Client, u32)> = keys.iter().map(into_scene).collect();
+    let ids: Vec<u32> = more.iter().map(|m| m.1).collect();
+    a.close_for_now();
+    b.close_for_now();
+    more.into_iter().for_each(|(c, _)| c.close_for_now());
+    let seen = lines.lock().unwrap().len();
+    let (a, b) = (join(&running), join(&ended));
+    let mut more: Vec<Client> = keys.iter().map(join).collect();
+    a.emit("sixm:mode", vec![json!(true)]);
+    b.emit("sixm:mode", vec![json!(true)]);
+    for c in &more {
+        c.emit("sixm:mode", vec![json!(true)]);
+        c.command("players");
+    }
+    for c in &more {
+        until("waiting", || said(&c.events()).iter().any(|m| m.2.contains(" in: ")));
+    }
+    let grid = 0x5243_0001;
+    // 0 goes to free roam, 1 is put on a race's grid, 2 is moved by an admin.
+    more[0].emit("sixm:mode", vec![json!(false)]);
+    until("free roam at once", || server.zone(ids[0]) == Some(0));
+    assert!(server.handle().set_zone(ids[1], grid));
+    resources.console(&format!("zone #{} 1", ids[2]));
+    until("moved by an admin", || server.zone(ids[2]) == Some(1));
+    // 3 leaves for good and is in a new cutscene; 4 is lost and back again.
+    more.remove(3).close();
+    until("left", || server.zone(ids[3]).is_none());
+    let (again, same) = into_scene(&keys[3]);
+    assert_eq!(same, ids[3]);
+    more.remove(3).close_for_now();
+    let back = join(&keys[4]);
+    back.emit("sixm:mode", vec![json!(true)]);
+    back.emit("sixm:scene", vec![json!(true)]);
+    // The game sees its cutscene a little later.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(server.zone(on), Some(1000 + on));
+    a.emit("sixm:scene", vec![json!(true)]);
+    let end = Instant::now() + Duration::from_secs(20);
+    while server.zone(over) != Some(1) {
+        assert!(Instant::now() < end, "still alone after a cutscene that is over");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // Well past the wait: a cutscene that runs is never cut short.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(server.zone(on), Some(1000 + on));
+    let want = [0, grid, 1, 1000 + ids[3], 1000 + ids[4]];
+    assert_eq!(ids.iter().map(|&i| server.zone(i).unwrap()).collect::<Vec<_>>(), want);
+    for id in [on, ids[4]] {
+        let moved = format!("#{id} is in zone");
+        assert!(!lines.lock().unwrap()[seen..].iter().any(|l| l.contains(&moved)), "moved during a cutscene");
+    }
+    drop((again, back, more));
+    a.emit("sixm:scene", vec![json!(false)]);
+    until("the cutscene is over", || server.zone(on) == Some(1));
 }
