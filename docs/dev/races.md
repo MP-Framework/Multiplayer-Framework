@@ -138,6 +138,11 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    (`spawn_car` with `handoff` and `at`) and is held by the resource; the server tells the racer which
    object it is (`race:car`). Their game puts them in the driver's seat
    (`race.seat`) and starts the engine; until GO, a racer who gets out is put back in it where it is.
+   A game makes at most 100 cars for scripts, and each copy of another game's car is one. When a
+   game is that full and refuses a player's car (a racer's own, another racer's), it takes away the
+   farthest copies of other games' street and parked cars that nobody drives, four a second, and
+   makes those again no sooner than 30 s later. A busy server once left a racer with no car at all
+   (2026-12-14). Players' cars and the game's own shares stay.
    The car is held still until GO (`race.hold`), so nobody jumps the start. Before it is held, the
    host sets it down on the ground found under it, from 4 m above to 12 m below: every grid spot has
    the start line's height, so on a bumpy track (a dirt bike course) a row behind could hang in the

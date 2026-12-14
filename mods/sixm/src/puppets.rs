@@ -322,6 +322,19 @@ fn plain_local_car(m: &Mod, car: Guid) -> bool {
 
 /// A car a player asked for or sits in: [`VehicleKey::Manual`] or
 /// [`VehicleKey::Player`].
+/// When the title last refused a car a player spawned (theirs, a race's):
+/// copies of other games' street and parked cars make room for it
+/// (`objects::make_room`).
+static ROOM_WANTED: Mutex<Option<Instant>> = Mutex::new(None);
+const ROOM_WANTED_FOR: Duration = Duration::from_secs(4);
+
+fn want_room() { *ROOM_WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now()); }
+
+/// Whether a player's car was refused for want of room just now.
+pub(crate) fn room_wanted() -> bool {
+    ROOM_WANTED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < ROOM_WANTED_FOR)
+}
+
 fn priority(key: VehicleKey) -> bool {
     matches!(key, VehicleKey::Manual(_) | VehicleKey::Player(_))
 }
@@ -3083,6 +3096,8 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     gate(7);
                     let since = Instant::now();
                     *slot = if matches!(key, VehicleKey::Manual(_)) {
+                        // A player's car: a street car's copy gives way to it.
+                        if crate::direct_car::full() { want_room(); }
                         Slot::NotQueued { since }
                     } else { Slot::Failed { since } };
                     return;
