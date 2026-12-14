@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { request as httpRequest } from "node:http";
 
-import { POST } from "../api/heartbeat.js";
-import { GET } from "../api/servers.js";
+import { POST } from "../routes/heartbeat.js";
+import { GET } from "../routes/servers.js";
 import { createDevServer } from "../dev.js";
 import {
   DEFAULT_LIST_BURST,

@@ -40,15 +40,16 @@ export async function POST(request) {
   const now = Math.floor(store.now() / 1000);
   if (!Number.isInteger(p.time) || Math.abs(now - p.time) > CLOCK_SLACK) return json(400, { error: "the time is off (check the server's clock)" });
 
-  const before = await store.get(p.key);
-  // A heartbeat seen before (or older) is not taken again.
-  if (before && p.time <= before.time) return json(409, { error: "an old heartbeat" });
-
   if (p.gone === true) {
     const rem = await store.remove(p.key, { beatTime: p.time });
     if (rem && !rem.ok && rem.reason === "old") return json(409, { error: "an old heartbeat" });
+    if (rem && !rem.ok) return json(503, { error: "server list is at capacity" });
     return json(200, { ok: true, gone: true });
   }
+
+  const before = await store.get(p.key);
+  // A heartbeat seen before (or older) is not taken again.
+  if (before && p.time <= before.time) return json(409, { error: "an old heartbeat" });
   if (before && now - before.seen < limits.beatMinInterval) {
     const retryAfter = Math.max(1, limits.beatMinInterval - (now - before.seen));
     return json(429, { error: `at most one heartbeat every ${limits.beatMinInterval} s` }, { "Retry-After": String(retryAfter) });

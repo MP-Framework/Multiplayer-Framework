@@ -5,15 +5,15 @@ listings). `sixm-server --list` and the game use it by default. Redeploy with `v
 --prod` from this folder. `.env.local` here holds the project's tokens: never commit or show it.
 
 A website where sixm servers list themselves and players find and join them, plus the API both
-use. Plain files, no dependencies: `public/index.html` (the browser), `api/heartbeat.js` and
-`api/servers.js` (Vercel functions, Web `Request`/`Response`), `lib/` (checks and storage).
+use. Plain files, no dependencies: `public/index.html` (the browser), `routes/heartbeat.js` and
+`routes/servers.js` (Vercel functions, Web `Request`/`Response`), `lib/` (checks and storage).
 
 ## How it works
 
 - A server started with `sixm-server --list <site> --name "..."` sends a heartbeat every 30 s:
   its name, description, tags, players, max players, port, protocol and certificate fingerprint,
   signed (Ed25519) with the server's own key (`sixm-server.key`). Only that key can change its
-  listing. A server is dropped 2 minutes after its last heartbeat, or at once when it stops
+  listing. A server is dropped 3 minutes after its last heartbeat, or at once when it stops
   (`gone`).
 - A server is listed at the address its heartbeats come from, unless it gives
   `--public host[:port]` (a tunnel's address, such as playit.gg's).
@@ -63,6 +63,19 @@ npm test               # the API's tests
 ```
 
 In the game: `mod sixm site http://127.0.0.1:3000`, `mod sixm servers`, `mod sixm join 1`.
+
+
+The listings are answered from the function's memory (`api/[name].js` serves both `/api/servers` and
+`/api/heartbeat`, so that they share it). Rate limits are per instance. Active listing and per-address
+caps are enforced locally and again at the shared copy. Run the same limits on every instance.
+A request triggers a copy at most once a minute, except that a goodbye copies immediately.
+Each copy uses one EVAL with HGETALL and batched changes (internal commands also count).
+Goodbyes stay for ten minutes. The hash holds at most MAX_SERVERS plus the larger of 2000 or
+MAX_SERVERS records, including goodbyes; at capacity, new keys wait for expiry.
+
+This is best effort while the database refuses requests: each instance uses its own memory and
+waits 15 minutes before trying again. Different instances may show different lists. An instance
+stopping before a copy can lose a heartbeat; the next normally comes in 30 seconds.
 
 ## Deploy to Vercel
 

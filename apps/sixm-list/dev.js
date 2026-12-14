@@ -9,8 +9,8 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as fluxer from "./api/fluxer.js";
-import * as heartbeat from "./api/heartbeat.js";
-import * as servers from "./api/servers.js";
+import * as heartbeat from "./routes/heartbeat.js";
+import * as servers from "./routes/servers.js";
 import { readLimits } from "./lib/limits.js";
 import { kind } from "./lib/store.js";
 

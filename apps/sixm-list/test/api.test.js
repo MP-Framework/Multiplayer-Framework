@@ -4,8 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 
-import { POST } from "../api/heartbeat.js";
-import { GET } from "../api/servers.js";
+import { POST } from "../routes/heartbeat.js";
+import { GET } from "../routes/servers.js";
 
 function server() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

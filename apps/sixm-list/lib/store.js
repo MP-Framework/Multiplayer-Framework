@@ -1,10 +1,12 @@
 // Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), master/src, by TideOPL, GPL-3.0-or-later.
 // Where listings and rate-limit buckets live: Upstash Redis over its REST API
 // when the deployment has it (Vercel's Upstash integration sets the variables),
-// else memory (for `node dev.js`; on Vercel memory isn't shared between
-// requests, so a real deployment needs the database).
+// else memory (for `node dev.js`). A real deployment answers from memory too
+// and only copies its listings to and from the database now and then
+// (`createSyncedStore`): the free database allows 500,000 commands a month,
+// and one or more for every request used them up within days.
 
-import { DEFAULT_MAX_SERVERS, DEFAULT_MAX_SERVERS_PER_IP, TOKEN_UNITS, refillUnitsPerMs } from "./limits.js";
+import { readLimits, DEFAULT_MAX_SERVERS, DEFAULT_MAX_SERVERS_PER_IP, TOKEN_UNITS, refillUnitsPerMs } from "./limits.js";
 
 const URL_ = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
 const TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
@@ -389,6 +391,23 @@ export function createMemoryStore({ now = () => Date.now() } = {}) {
       return { ok: true };
     },
 
+    clearRecords() { servers.clear(); },
+    size() { purgeExpired(now()); return servers.size; },
+
+    /** The whole record of `key`, as `merge` takes it. */
+    record(key) {
+      const m = servers.get(key);
+      return m && m.until > now() ? { ...m } : null;
+    },
+
+    /** Takes another instance's record unless ours is as new. */
+    merge(key, m) {
+      if (typeof m?.value?.time !== "number" || m.value.key !== key || !(m.until > now())) return;
+      const ours = servers.get(key);
+      if (ours && ours.value.time >= m.value.time) return;
+      servers.set(key, { value: m.value, owner: String(m.owner || ""), until: m.until });
+    },
+
     async all() {
       const nowMs = now();
       const out = [];
@@ -570,7 +589,199 @@ export function createUpstashStore({ url, token, fetchImpl = fetch, now = () => 
   };
 }
 
-const defaultStore = URL_ && TOKEN ? createUpstashStore({ url: URL_, token: TOKEN }) : createMemoryStore();
+/** How often an instance copies its listings to the database and reads the others'. */
+export const SYNC_EVERY_MS = 60_000;
+/** After the database failed (its monthly allowance used up, say), how long it is left alone. */
+export const SYNC_PAUSE_MS = 15 * 60_000;
+/** A goodbye is copied at once, but not more often than this. */
+export const GOODBYE_EVERY_MS = 10_000;
+/** Goodbyes kept for servers nobody here has seen: anybody can sign one. */
+export const UNSEEN_GOODBYES = 200;
+/** How long a request waits for the database at most. */
+const SYNC_WAIT_MS = 2_000;
+
+// EVAL compares, expires and admits against one snapshot. Keep raw JSON: a
+// cjson round trip would turn the listing's empty player array into an object.
+const COPY = `
+local now, cap, per, limit = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
+local old, rows, owners, live, dead = {}, {}, {}, 0, 0
+local budget = limit - cap
+local function accept(k, raw)
+  local ok, m = pcall(cjson.decode, raw)
+  if not ok or type(m) ~= 'table' or type(m.value) ~= 'table' or m.value.key ~= k
+    or type(m.value.time) ~= 'number' or type(m['until']) ~= 'number' or m['until'] <= now
+    or type(m.owner) ~= 'string' then return end
+  local prev = rows[k]
+  if prev and prev.value.time >= m.value.time then return end
+  -- Reserve every live slot. A departure replacing a live row always wins.
+  if m.gone and not prev and dead >= budget then return end
+  local active = prev and not prev.gone
+  local owner = m.owner
+  if not m.gone then
+    if not active and live >= cap then return end
+    if owner ~= '' and (not active or owner ~= prev.owner) and (owners[owner] or 0) >= per then return end
+  end
+  if active then
+    live = live - 1
+    owners[prev.owner] = owners[prev.owner] - 1
+  end
+  if not m.gone then
+    live = live + 1
+    owners[owner] = (owners[owner] or 0) + 1
+  end
+  if prev and prev.gone then dead = dead - 1 end
+  if m.gone then dead = dead + 1 end
+  m.raw = raw
+  rows[k] = m
+end
+local flat = redis.call('HGETALL', KEYS[1])
+for i = 1, #flat, 2 do
+  old[flat[i]] = flat[i+1]
+  accept(flat[i], flat[i+1])
+end
+for i = 5, #ARGV, 2 do accept(ARGV[i], ARGV[i+1]) end
+-- Only replacements at capacity can overflow. Compare all versions before
+-- retiring the earliest-expiring markers, so an old write cannot win this pass.
+if dead > budget then
+  local keys = {}
+  for k, m in pairs(rows) do if m.gone then table.insert(keys, k) end end
+  table.sort(keys, function(a, b)
+    local x, y = rows[a]['until'], rows[b]['until']
+    if x == y then return a < b end
+    return x < y
+  end)
+  for i = 1, dead - budget do rows[keys[i]] = nil end
+end
+local set, del, result = {}, {}, {}
+for k, m in pairs(rows) do
+  table.insert(result, k)
+  table.insert(result, m.raw)
+  if m.raw ~= old[k] then
+    table.insert(set, k)
+    table.insert(set, m.raw)
+  end
+end
+for k in pairs(old) do if not rows[k] then table.insert(del, k) end end
+-- Chunk only oversized migrations/configurations beyond Lua's unpack stack.
+for i = 1, #del, 4000 do redis.call('HDEL', KEYS[1], unpack(del, i, math.min(i+3999, #del))) end
+for i = 1, #set, 4000 do redis.call('HSET', KEYS[1], unpack(set, i, math.min(i+3999, #set))) end
+return result
+`;
+
+export function createSyncedStore({ url, token, fetchImpl = fetch, now = () => Date.now(),
+  prefix = DEFAULT_PREFIX, limits = readLimits() }) {
+  const { maxServers, maxServersPerIp } = limits;
+  // Reserve room for ten minutes of departures without charging them as live.
+  const limit = maxServers + Math.max(maxServers, 2000);
+  const memory = createMemoryStore({ now });
+  const changed = new Map();
+  const gone = new Map();
+  // A shared snapshot must not spend this instance's pending allowance.
+  const unseen = new Set();
+  let next = 0;
+  let pause = 0;
+  let nextGoodbye = 0;
+
+  // Serialize operations on this instance, including snapshot installation.
+  // A mutation arriving during a copy must not be erased by its reply.
+  let tail = Promise.resolve();
+  function queue(action) {
+    const result = tail.then(async () => {
+      const ms = now();
+      for (const map of [gone, changed]) {
+        for (const [k, m] of map) if (m.until <= ms) map.delete(k);
+      }
+      for (const k of unseen) if (!changed.has(k)) unseen.delete(k);
+      return action();
+    });
+    tail = result.catch(() => {});
+    return result;
+  }
+
+  async function sync(force = false) {
+    const ms = now();
+    if (ms < pause || (!force && ms < next)) return;
+    try {
+      const cmd = ["EVAL", COPY, "1", prefix + "synced", ...[ms, maxServers, maxServersPerIp, limit].map(String)];
+      // Apply departures first so replacements can use the freed slots.
+      for (const removed of [true, false]) {
+        for (const [k, m] of changed) if (!!m.gone === removed) cmd.push(k, JSON.stringify(m));
+      }
+      const r = await fetchImpl(url.replace(/\/+$/, ""), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(cmd),
+        signal: AbortSignal.timeout(SYNC_WAIT_MS),
+      });
+      if (!r.ok) throw new Error(`database: ${r.status}`);
+      const { result, error } = await r.json();
+      if (error || !Array.isArray(result) || result.length % 2 || result.length > limit * 2) {
+        throw new Error("database copy refused");
+      }
+      const rows = [];
+      for (let i = 0; i < result.length; i += 2) rows.push([result[i], JSON.parse(result[i+1])]);
+      // This snapshot includes our writes and excludes entries refused by caps.
+      memory.clearRecords();
+      gone.clear();
+      changed.clear();
+      unseen.clear();
+      for (const [k, m] of rows) {
+        if (m.gone) gone.set(k, m);
+        else memory.merge(k, m);
+      }
+      next = now() + SYNC_EVERY_MS;
+    } catch (e) {
+      pause = now() + SYNC_PAUSE_MS;
+      console.error(`the list goes on from memory: ${e?.message || e}`);
+    }
+  }
+
+  return {
+    kind: "synced",
+    now,
+    get: (key) => queue(async () => { await sync(); return memory.get(key); }),
+    all: () => queue(async () => { await sync(); return memory.all(); }),
+    put: (key, value, seconds, opts = {}) => queue(async () => {
+      if (gone.get(key)?.value.time >= value.time) return { ok: false, reason: "old" };
+      const done = await memory.put(key, value, seconds, { maxServers, maxServersPerIp, ...opts, beatTime: value.time });
+      if (done.ok) {
+        gone.delete(key);
+        unseen.delete(key);
+        const m = memory.record(key);
+        if (m) changed.set(key, m);
+      }
+      return done;
+    }),
+    remove: (key, opts = {}) => queue(async () => {
+      const time = opts.beatTime;
+      if (!Number.isInteger(time) || gone.get(key)?.value.time >= time) return { ok: false, reason: "old" };
+      const seen = memory.record(key) !== null;
+      // Only a live snapshot row or a locally accepted beat gets the fast path.
+      // Bound local churn during outages separately from the shared markers.
+      if (!gone.has(key) && ((!seen && unseen.size >= UNSEEN_GOODBYES) ||
+          gone.size >= 2 * (limit - maxServers) + UNSEEN_GOODBYES)) {
+        return { ok: false, reason: "global" };
+      }
+      const done = await memory.remove(key, opts);
+      if (done.ok) {
+        const m = { gone: true, value: { key, time }, owner: "", until: now() + 600_000 };
+        if (!seen && !gone.has(key)) unseen.add(key);
+        gone.set(key, m);
+        changed.set(key, m);
+        const ms = now();
+        const atOnce = seen && ms >= nextGoodbye;
+        if (atOnce) nextGoodbye = ms + GOODBYE_EVERY_MS;
+        await sync(atOnce);
+        if (memory.record(key)?.value.time >= time || gone.get(key)?.value.time > time) return { ok: false, reason: "old" };
+        if (!gone.has(key)) return { ok: false, reason: "global" };
+      }
+      return done;
+    }),
+    takeToken: (...args) => memory.takeToken(...args),
+  };
+}
+
+const defaultStore = URL_ && TOKEN ? createSyncedStore({ url: URL_, token: TOKEN }) : createMemoryStore();
 let active = defaultStore;
 
 export let kind = active.kind;
