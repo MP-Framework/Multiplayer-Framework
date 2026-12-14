@@ -62,7 +62,16 @@ fn no_link(p:&Path)->R<()> {
         _=>Err("database metadata unavailable".into()),
     }
 }
-fn err(e:rusqlite::Error)->String {format!("database: {e}")}
+fn err(e:rusqlite::Error)->String {
+    match e.sqlite_extended_error_code().map(|n|n&255){
+        Some(11|26)=>"database corrupt: preserve file and journal for owner".into(),
+        Some(13)=>"database disk or quota full".into(),
+        Some(23)=>"database action not permitted".into(),
+        Some(19)=>"database constraint failed".into(),
+        Some(9)=>"database interrupted".into(),
+        _=>"database error: check statement, bindings and file".into()
+    }
+}
 fn harden(db:&Connection)->R<()> {
     // SAFETY: owned handle on this worker, no prepared statements or concurrent calls.
     let mut enabled:i32=1;
@@ -101,7 +110,9 @@ fn perform(root:&Path,c:&Settings,t:&Ticket)->R<Answer>{
     }
     db.progress_handler(0,None::<fn()->bool>).map_err(err)?;
     db.authorizer(None::<fn(AuthContext<'_>)->Authorization>).map_err(err)?;
-    if !t.alive.load(Ordering::Acquire){return Err("resource stopped".into())}
+        // Linearization point: stop swaps false; a successful RMW wins permission
+    // to complete just this commit. The single worker orders subsequent requests.
+    if t.alive.compare_exchange(true,true,Ordering::AcqRel,Ordering::Acquire).is_err(){return Err("resource stopped".into())}
     db.execute_batch("COMMIT").map_err(|_|"database commit outcome unknown; reconcile before retry")?;
     Ok(if t.transaction{Answer::Committed}else{result})
 }
@@ -190,7 +201,7 @@ fn render(lua:&mlua::Lua,a:Answer)->mlua::Result<Value>{
     }
 }
 enum Work { Request(Ticket), Fence(mpsc::Sender<()>) }
-pub struct Engine { tx:mpsc::SyncSender<Work>, settings:Arc<Settings> }
+pub struct Engine { closing:Arc<AtomicBool>, tx:mpsc::SyncSender<Work>, settings:Arc<Settings> }
 fn transaction(input:Value,c:&Settings)->R<Vec<Query>>{
     let Value::Table(list)=input else{return Err("expected a transaction list".into())};
     let n=list.raw_len();
@@ -238,22 +249,30 @@ impl Session {
 impl Drop for Session {fn drop(&mut self){self.stop()}}
 impl Engine {
     pub fn new(root:PathBuf,settings:Settings)->Self{
+        let mut quarantined=std::collections::HashSet::<String>::new();
         let (tx,rx)=mpsc::sync_channel(128);
         let settings=Arc::new(settings);
         let c=settings.clone();
         std::thread::spawn(move||while let Ok(work)=rx.recv(){
             match work {
                 Work::Request(t)=>{
-                    let result=perform(&root,&c,&t);
-                    if let Err(e)=&result {eprintln!("database {}: {}",t.file,e.chars().take(200).collect::<String>());}
+                    let result=if quarantined.contains(&t.file){Err("database quarantined until restart".into())}else{perform(&root,&c,&t)};
+                    if result.as_ref().is_err_and(|e|e.starts_with("database corrupt")||e.starts_with("database commit")){
+                        eprintln!("database {}: stopped, preserve file and journal before recovery",t.file);
+                        quarantined.insert(t.file.clone());
+                    }
                     let _=t.reply.send(result);
                 }
                 Work::Fence(done)=>{let _=done.send(());}
             }
         });
-        Self{tx,settings}
+        Self{tx,settings,closing:Arc::new(AtomicBool::new(false))}
     }
-    pub fn settle(&self,done:mpsc::Sender<()>){let _=self.tx.try_send(Work::Fence(done));}
+    pub fn settle(&self,done:mpsc::Sender<()>){
+        self.closing.store(true,Ordering::Release);
+        let tx=self.tx.clone();
+        std::thread::spawn(move||{let _=tx.send(Work::Fence(done));});
+    }
     pub fn bind(&self,vm:&Vm)->R<Session>{
         let session=Session{live:Arc::new(AtomicBool::new(false)),queue:Default::default()};
         vm.api("db").raw_set("NULL",Value::NULL).map_err(|e|e.to_string())?;
@@ -261,6 +280,7 @@ impl Engine {
             let batch=kind=="transaction";
             let (tx,alive,queue,c)=(self.tx.clone(),session.live.clone(),session.queue.clone(),self.settings.clone());
             let file=c.file(vm.name());
+            let closing=self.closing.clone();
             vm.function("db",kind,move|_,(input,args,cb):(Value,Value,Option<Function>)|{
                 let (args,cb)=match (args,cb){
                     (Value::Function(f),None)=>(None,f),
@@ -270,7 +290,7 @@ impl Engine {
                     _=>return Err(mlua::Error::runtime("database callback required")),
                 };
                 let submit=||->R<_>{
-                    if !alive.load(Ordering::Acquire){return Err("database requires a started resource".into())}
+                    if closing.load(Ordering::Acquire)||!alive.load(Ordering::Acquire){return Err("database requires a started resource".into())}
                     if queue.borrow().len()>=c.open{return Err("database busy".into())}
                     let (reply,rx)=mpsc::channel();
                     let queries=if batch {transaction(input,&c)?}else{
@@ -303,6 +323,14 @@ mod tests {
         assert_ne!(c.file("a"),c.file("b"));
         c.groups.insert("group".into(),vec!["a".into(),"b".into()]);
         assert_eq!(c.file("a"),c.file("b")); assert_ne!(c.file("a"),c.file("group"));
+    }
+    #[test]
+    fn closed_engine_seals_new_calls(){
+        let db=Engine::new(PathBuf::new(),Settings::default());
+        let (tx,rx)=mpsc::channel();
+        db.settle(tx);
+        assert!(db.closing.load(Ordering::Acquire));
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
     }
     #[test]
     fn ordinary_sql_is_bounded(){

@@ -1062,7 +1062,12 @@ fn serve(
         let router = tokio::task::spawn_blocking(move || reach.close());
         let left = server.goodbye().await;
         // Those who did leave in time are handled in any case.
-        if !(resources.settle(std::time::Duration::from_secs(1)) && left) {
+        let drained=resources.settle(std::time::Duration::from_secs(10));
+        if !drained {
+            if let Some(restart::Prepared::Update(s))=restart_next.take(){s.discard();}
+            println!("{} database drain unconfirmed: automatic restart cancelled", stamp());
+        }
+        if !(drained && left) {
             println!("{} the resources didn't hear of every player leaving in time", stamp());
         }
         if !store::flush(std::time::Duration::from_secs(2)) {
