@@ -205,7 +205,7 @@ impl Source {
     }
     pub(super) fn apply(
         &mut self,
-        db: &Connection,
+        db: &mut Connection,
         cfg: &Settings,
         stop: &Arc<AtomicBool>,
     ) -> DatabaseResult<usize> {
@@ -313,17 +313,17 @@ mod tests {
         text.push_str(r#"INSERT INTO t VALUES ('it\'s;ok'); UNLOCK TABLES; COMMIT;"#);
         fs::write(&path, text).unwrap();
         let mut src = Source::parse(&path, &stop).unwrap();
-        let db = Connection::open(&dbfile).unwrap();
-        assert_eq!(src.apply(&db, &cfg, &stop).unwrap(), 73);
+        let mut db = Connection::open(&dbfile).unwrap();
+        assert_eq!(src.apply(&mut db, &cfg, &stop).unwrap(), 73);
         drop(db);
         drop(src);
         fs::write(&path, "INSERT INTO t VALUES ('extra');").unwrap();
         let mut changed = Source::parse(&path, &stop).unwrap();
         fs::write(&path, "INSERT INTO t VALUES ('other');").unwrap();
-        let db = Connection::open(&dbfile).unwrap();
+        let mut db = Connection::open(&dbfile).unwrap();
         assert!(
             changed
-                .apply(&db, &cfg, &stop)
+                .apply(&mut db, &cfg, &stop)
                 .unwrap_err()
                 .contains("changed")
         );
@@ -331,8 +331,8 @@ mod tests {
         drop(changed);
         fs::write(&path, "DROP TABLE IF EXISTS t;\nINSERT INTO t VALUES (1);").unwrap();
         let mut fail = Source::parse(&path, &stop).unwrap();
-        let db = Connection::open(&dbfile).unwrap();
-        assert!(fail.apply(&db, &cfg, &stop).unwrap_err().contains("line 2"));
+        let mut db = Connection::open(&dbfile).unwrap();
+        assert!(fail.apply(&mut db, &cfg, &stop).unwrap_err().contains("line 2"));
         drop(db);
         drop(fail);
         let db = Connection::open(&dbfile).unwrap();
@@ -386,8 +386,8 @@ mod tests {
         ] {
             let (path, file) = (dir.join(format!("{name}.sql")), dir.join(format!("{name}.db")));
             fs::write(&path, text).unwrap();
-            let db = Connection::open(&file).unwrap();
-            match Source::parse(&path, &stop).and_then(|mut s| s.apply(&db, &cfg, &stop)) {
+            let mut db = Connection::open(&file).unwrap();
+            match Source::parse(&path, &stop).and_then(|mut s| s.apply(&mut db, &cfg, &stop)) {
                 Err(why) => wrong.push(format!("{name}: {why}")),
                 Ok(_) => {
                     for (sql, want) in asks {

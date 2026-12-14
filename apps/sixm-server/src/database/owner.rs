@@ -510,7 +510,7 @@ impl Job {
                     backup(&db, &format!("before-{id}.db"))?
                 }
                 checkpoint(stop)?;
-                let count = source.as_mut().ok_or("dump missing")?.apply(&db, cfg, stop)?;
+                let count = source.as_mut().ok_or("dump missing")?.apply(&mut db, cfg, stop)?;
                 println!("db {file} imported {count} statements")
             }
             _ => backup(&db, &format!("manual-{id}.db"))?,
