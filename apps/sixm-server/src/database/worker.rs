@@ -33,6 +33,7 @@ enum Work {
     Block(mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 pub struct Engine {
+    gates: maintenance::Gates,
     pub pending_writes: Arc<AtomicUsize>,
     admitted: Arc<AtomicUsize>,
     quotas: std::sync::Mutex<BTreeMap<String, std::sync::Weak<AtomicUsize>>>,
@@ -58,41 +59,48 @@ impl Engine {
                 let mut quarantined = std::collections::HashSet::<String>::new();
                 let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
                 let mut next = Instant::now() + Duration::from_secs(60);
+                let mut overdue = Vec::new();
                 loop {
-                    let work = match rx.recv_timeout(next.saturating_duration_since(Instant::now()))
+                    let interval = next.saturating_duration_since(Instant::now());
+                    let work = match rx.recv_timeout(interval) {
+                        Ok(item) => Some(item),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(_) => break,
+                    };
+                    if !stopping.load(Ordering::Acquire)
+                        && config.enabled
+                        && config.daily_backup
+                        && !root.as_os_str().is_empty()
                     {
-                        Ok(item) => item,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            next = Instant::now() + Duration::from_secs(3600);
-                            if stopping.load(Ordering::Acquire)
-                                || !config.enabled
-                                || !config.daily_backup
-                                || root.as_os_str().is_empty()
-                            {
-                                continue;
+                        if Instant::now() >= next {
+                            next = Instant::now() + Duration::from_secs(60);
+                            if overdue.is_empty() {
+                                match owner::schedule(&root, shard, work.is_none(), &stopping) {
+                                    Ok(files) => overdue = files,
+                                    Err(e) => eprintln!("db automatic backup: {e}"),
+                                }
                             }
-                            // At each file boundary yield to the oldest queued request, including shutdown.
-                            let mut waiting = None;
-                            owner::Job::daily().run(
+                        }
+                        if let Some(file) = overdue.pop() {
+                            owner::Job::daily(stopping.clone(), file).run(
                                 shard,
                                 &root,
                                 &config,
                                 &mut pool,
                                 &mut quarantined,
-                                || {
-                                    waiting = rx.try_recv().ok();
-                                    waiting.is_some() || stopping.load(Ordering::Acquire)
-                                },
                             );
-                            let Some(item) = waiting else { continue };
-                            next = Instant::now() + Duration::from_secs(60);
-                            item
+                            if !overdue.is_empty() {
+                                next = Instant::now();
+                            }
                         }
-                        Err(_) => break,
-                    };
+                    } else {
+                        // Settings can disable the timer; never poll an expired deadline in a loop.
+                        next = Instant::now() + Duration::from_secs(60);
+                    }
+                    let Some(work) = work else { continue };
                     match work {
                         Work::Owner(job) => {
-                            job.run(shard, &root, &config, &mut pool, &mut quarantined, || false)
+                            job.run(shard, &root, &config, &mut pool, &mut quarantined)
                         }
                         Work::Request(ticket) => {
                             let result = if quarantined.contains(&ticket.file) {
@@ -169,6 +177,7 @@ impl Engine {
         Self {
             pending_writes: Default::default(),
             admitted: Default::default(),
+            gates: Default::default(),
             quotas: Default::default(),
             tx,
             settings,

@@ -23,6 +23,7 @@ type DatabaseResult<T> = Result<T, String>;
 mod translate;
 mod typed;
 mod owner;
+mod maintenance;
 use typed::Cell;
 use typed::Declared;
 include!("settings.rs");
@@ -149,7 +150,12 @@ mod regression {
     fn owner_fifo_backup_restore_and_atomic_import() {
         let tmp = Scratch::new();
         let engine = Engine::new(tmp.0.clone(), Settings::default());
-        let owner = engine.owner_console();
+        let command = engine.owner_console();
+        let owner = |line:&str| {
+            let reply=command(line);
+            if reply.contains("queued"){barrier(&engine,"x.db");}
+            reply
+        };
         for invalid in ["db backup ../x", "db restore x ../a.db", "db import x ../a.sql", "db import x con.sql"] {
             assert!(!owner(invalid).contains("queued"));
         }
@@ -186,9 +192,45 @@ mod regression {
         for n in 1..=9 { fs::copy(dir.join(&saved), dir.join(format!("day-{n}.db"))).unwrap(); }
         flush(&engine);
         fs::write(dir.join("day-10.db"),vec![9u8;1024]).unwrap();
-        owner::Job::daily().one(&tmp.0,&Settings::default(),"x.db").unwrap();
+        owner::Job::daily(Default::default(),"x.db".into()).one(&tmp.0,&Settings::default(),"x.db").unwrap();
         assert!(dir.join(saved).is_file());
         assert!(!dir.join("day-3.db").exists() && dir.join("day-4.db").is_file());
+    }
+    fn pause(engine:&Engine,file:&str)->mpsc::Sender<()>{
+        let (ack,rx)=mpsc::channel();
+        let (go,wait)=mpsc::channel();
+        engine.tx[owner::shard(file)].send(Work::Block(ack,wait)).unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        go
+    }
+    fn barrier(engine:&Engine,file:&str){drop(pause(engine,file))}
+    #[test]
+    fn exclusive_owner_blocks_group_restart_and_queues_after_final_save(){
+        let tmp=Scratch::new();
+        let mut cfg=Settings::default();
+        cfg.groups.insert("shared".into(),vec!["bank".into(),"shop".into()]);
+        let db=Engine::new(tmp.0.clone(),cfg);
+        let cmd=db.owner_console();
+        let bank=db.bind(&vm("bank")).unwrap();
+        let old=db.bind(&vm("shop")).unwrap();
+        let reload=db.bind(&vm("shop")).unwrap();
+        let msg=cmd("db import bank a.sql");
+        assert!(msg.contains("stop bank")&&msg.contains("stop shop"));
+        bank.stop();
+        old.stop();
+        assert!(cmd("db restore group.shared day-1.db").contains("stop shop"));
+        let hold=pause(&db,"group.shared.db");
+        let save=submit(&db,"shop",&[("run","CREATE TABLE t(x INTEGER)")]);
+        reload.stop();
+        fs::create_dir(tmp.0.join("import")).unwrap();
+        fs::write(tmp.0.join("import/a.sql"),"INSERT INTO t VALUES (42)").unwrap();
+        assert!(cmd("db import bank a.sql").contains("queued"));
+        assert!(db.bind(&vm("shop")).is_err());
+        drop(hold);
+        barrier(&db,"group.shared.db");
+        assert!(save.recv().unwrap().is_ok());
+        assert!(matches!(read(&db,"bank","SELECT x FROM t"),Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(42))))));
+        flush(&db);
     }
     fn flush(engine: &Engine) {
         let (send, recv) = mpsc::channel();

@@ -1,5 +1,6 @@
 //! Only stdin constructs a job. The same FIFO owns maintenance and script traffic.
 use super::*;
+use maintenance::{Lease, Temporary, checkpoint, publish};
 use rusqlite::{
     OpenFlags as Flags,
     backup::{Backup, StepResult},
@@ -12,6 +13,8 @@ use std::{
 
 #[derive(Clone)]
 pub(super) struct Job {
+    stop: Arc<AtomicBool>,
+    _exclusive: Option<Arc<Lease>>,
     verb: String,
     file: Option<String>,
     arg: String,
@@ -29,6 +32,7 @@ fn valid(file: &str) -> bool {
 impl Engine {
     pub fn owner_console(&self) -> impl Fn(&str) -> String + use<> {
         let tx = self.tx.clone();
+        let gates = self.gates.clone();
         let config = self.settings.clone();
         let closing = self.closing.clone();
         let outstanding = Arc::new(AtomicUsize::new(0));
@@ -52,10 +56,19 @@ impl Engine {
                 },
                 None => None,
             };
+            let exclusive = match (w[1], file.as_deref()) {
+                ("restore" | "import", Some(f)) => match Lease::take(&gates, f, "") {
+                    Ok(lease) => Some(Arc::new(lease)),
+                    Err(e) => return e,
+                },
+                _ => None,
+            };
             if !reserve(&outstanding, 4) {
                 return "database maintenance busy".into();
             }
             let job = Job {
+                stop: closing.clone(),
+                _exclusive: exclusive,
                 verb: w[1].into(),
                 file,
                 arg: arg.into(),
@@ -81,28 +94,40 @@ fn entries(dir: &Path) -> DatabaseResult<Vec<String>> {
         .map(|r| Ok(io(r)?.file_name().to_str().unwrap_or("").to_owned()))
         .collect()
 }
-fn check(db: &Connection) -> DatabaseResult<()> {
+fn check(db: &Connection, stop: &Arc<AtomicBool>) -> DatabaseResult<()> {
+    checkpoint(stop)?;
+    let signal = stop.clone();
+    db.progress_handler(256, Some(move || signal.load(Ordering::Acquire)))
+        .map_err(err)?;
     if db
         .query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))
         .map_err(err)?
         != "ok"
-        || db
-            .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
-            .optional()
-            .map_err(err)?
-            .is_some()
+    {
+        return Err("integrity check failed".into());
+    }
+    checkpoint(stop)?;
+    if db
+        .query_row("PRAGMA foreign_key_check", [], |_| Ok(()))
+        .optional()
+        .map_err(err)?
+        .is_some()
     {
         return Err("integrity check failed".into());
     }
     Ok(())
 }
 use rusqlite::OptionalExtension;
-fn transfer(from: &Connection, to: &mut Connection) -> DatabaseResult<()> {
-    let b = Backup::new(from, to).map_err(|e|format!("backup refused: {}",err(e)))?;
-    if !matches!(b.step(-1).map_err(err)?, StepResult::Done) {
-        return Err("backup busy".into());
+fn transfer(from: &Connection, to: &mut Connection, stop: &AtomicBool) -> DatabaseResult<()> {
+    let b = Backup::new(from, to).map_err(|e| format!("backup refused: {}", err(e)))?;
+    loop {
+        checkpoint(stop)?;
+        match b.step(64).map_err(err)? {
+            StepResult::Done => return Ok(()),
+            StepResult::More => continue,
+            _ => return Err("backup busy".into()),
+        }
     }
-    Ok(())
 }
 fn standalone(p: &Path) -> DatabaseResult<()> {
     no_link(p)?;
@@ -115,7 +140,7 @@ fn standalone(p: &Path) -> DatabaseResult<()> {
     }
     Ok(())
 }
-fn read_snapshot(path: &Path, limit: u64) -> DatabaseResult<Connection> {
+fn read_snapshot(path: &Path, limit: u64, stop: &Arc<AtomicBool>) -> DatabaseResult<Connection> {
     standalone(path)?;
     let m = io(path.metadata())?;
     if !m.is_file() || m.len() < 512 || m.len() > limit {
@@ -125,10 +150,10 @@ fn read_snapshot(path: &Path, limit: u64) -> DatabaseResult<Connection> {
         .map_err(err)?;
     harden(&src)?;
     src.execute_batch("PRAGMA trusted_schema=OFF; BEGIN").map_err(err)?;
-    check(&src)?;
+    check(&src, stop)?;
     Ok(src)
 }
-fn save(db: &Connection, dir: &Path, name: &str, limit: u64) -> DatabaseResult<()> {
+fn save(db: &Connection, dir: &Path, name: &str, limit: u64, stop: &Arc<AtomicBool>) -> DatabaseResult<()> {
     let final_path = dir.join(name);
     let tmp = dir.join(format!(
         "partial-{}-{name}",
@@ -140,15 +165,19 @@ fn save(db: &Connection, dir: &Path, name: &str, limit: u64) -> DatabaseResult<(
     standalone(&tmp)?;
     standalone(&final_path)?;
     io(fs::File::create_new(&tmp))?;
+    let mut cleanup = Temporary(Some(tmp.clone()));
     let mut dst = Connection::open_with_flags(&tmp, Flags::SQLITE_OPEN_READ_WRITE | Flags::SQLITE_OPEN_NOFOLLOW)
         .map_err(err)?;
     dst.execute_batch("PRAGMA synchronous=FULL").map_err(err)?;
-    transfer(db, &mut dst).map_err(|e|format!("backup copy failed: {e}"))?;
+    transfer(db, &mut dst, stop).map_err(|e| format!("backup copy failed: {e}"))?;
     dst.execute_batch("PRAGMA journal_mode=DELETE").map_err(err)?;
     dst.close().map_err(|(_, e)| err(e))?;
-    drop(read_snapshot(&tmp, limit).map_err(|e|format!("new snapshot check: {e}"))?);
-    io(fs::hard_link(&tmp, &final_path))?;
-    io(fs::remove_file(&tmp))?;
+    drop(read_snapshot(&tmp, limit, stop).map_err(|e| format!("new snapshot check: {e}"))?);
+    checkpoint(stop)?;
+    if io(publish(&tmp, &final_path))? {
+        cleanup.0 = None;
+    }
+    drop(cleanup);
     #[cfg(unix)]
     io(io(fs::File::open(dir))?.sync_all())?;
     println!(
@@ -186,11 +215,73 @@ fn dump(sql: &str, cfg: &Settings) -> DatabaseResult<Vec<Query>> {
     }
     Ok(queries)
 }
+fn last(root: &Path, file: &str, daily_only: bool) -> DatabaseResult<Option<SystemTime>> {
+    let parent = root.join("backups");
+    let dir = parent.join(file);
+    no_link(&parent)?;
+    no_link(&dir)?;
+    if !io(dir.try_exists())? {
+        return Ok(None);
+    }
+    let mut newest = None;
+    for name in entries(&dir)? {
+        if let Some((kind, num)) = name.strip_suffix(".db").and_then(|s| s.split_once('-'))
+            && (kind == "day" || (!daily_only && matches!(kind, "manual" | "before")))
+            && num.parse::<u128>().is_ok()
+        {
+            let p = dir.join(name);
+            no_link(&p)?;
+            let m = io(p.metadata())?;
+            if m.is_file() {
+                newest = newest.max(Some(io(m.modified())?));
+            }
+        }
+    }
+    Ok(newest)
+}
+fn due(idle: bool, now: SystemTime, previous: Option<SystemTime>) -> bool {
+    idle || previous.is_none_or(|t| now.duration_since(t).is_ok_and(|age| age.as_secs() >= 26 * 3600))
+}
+pub(super) fn schedule(
+    root: &Path,
+    shard_id: usize,
+    idle: bool,
+    stop: &AtomicBool,
+) -> DatabaseResult<Vec<String>> {
+    no_link(root)?;
+    let dir = root.join("db");
+    no_link(&dir)?;
+    if !io(dir.try_exists())? {
+        return Ok(vec![]);
+    }
+    let now = SystemTime::now();
+    let day = now.duration_since(UNIX_EPOCH).map_err(|_| "clock")?.as_secs() / 86400;
+    let mut files = vec![];
+    for file in entries(&dir)? {
+        checkpoint(stop)?;
+        if !valid(&file) || shard(&file) != shard_id {
+            continue;
+        }
+        match last(root, &file, true) {
+            Ok(prior)
+                if due(idle, now, prior)
+                    && !root.join("backups").join(&file).join(format!("day-{day}.db")).exists() =>
+            {
+                files.push(file)
+            }
+            Err(e) => eprintln!("db {file}: {e}"),
+            _ => (),
+        }
+    }
+    Ok(files)
+}
 impl Job {
-    pub(super) fn daily() -> Self {
+    pub(super) fn daily(stop: Arc<AtomicBool>, file: String) -> Self {
         Self {
+            stop,
+            _exclusive: None,
             verb: "daily".into(),
-            file: None,
+            file: Some(file),
             arg: String::new(),
             _permit: None,
         }
@@ -202,7 +293,6 @@ impl Job {
         cfg: &Settings,
         pool: &mut BTreeMap<String, (Instant, Connection)>,
         bad: &mut std::collections::HashSet<String>,
-        mut yield_now: impl FnMut() -> bool,
     ) {
         let list = || -> DatabaseResult<Vec<String>> {
             no_link(root)?;
@@ -226,16 +316,29 @@ impl Job {
             }
         };
         for f in names {
-            if yield_now(){break}
+            if self.stop.load(Ordering::Acquire) {
+                break;
+            }
             if bad.contains(&f) {
                 eprintln!("db {f} quarantined");
                 continue;
             }
-            if self.verb=="daily" {
-                let Ok(now)=SystemTime::now().duration_since(UNIX_EPOCH) else {continue};
-                let folder=root.join("backups");
-                if no_link(&folder).is_err()||no_link(&folder.join(&f)).is_err(){eprintln!("db backup folder refused");continue}
-                if folder.join(&f).join(format!("day-{}.db",now.as_secs()/86400)).exists(){continue}
+            if self.verb == "daily" {
+                let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
+                    continue;
+                };
+                let folder = root.join("backups");
+                if no_link(&folder).is_err() || no_link(&folder.join(&f)).is_err() {
+                    eprintln!("db backup folder refused");
+                    continue;
+                }
+                if folder
+                    .join(&f)
+                    .join(format!("day-{}.db", now.as_secs() / 86400))
+                    .exists()
+                {
+                    continue;
+                }
             }
             pool.remove(&f);
             if let Err(e) = self.one(root, cfg, &f) {
@@ -250,6 +353,8 @@ impl Job {
         }
     }
     pub(super) fn one(&self, root: &Path, cfg: &Settings, file: &str) -> DatabaseResult<()> {
+        let stop = &self.stop;
+        checkpoint(stop)?;
         let mut t = Ticket {
             _admission: None,
             _write: None,
@@ -300,7 +405,10 @@ impl Job {
             let mut stmt = db
                 .prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
                 .map_err(err)?;
-            println!("db {file} {size} bytes");
+            let last = last(root, file, false)?.map_or("never".into(), |time| {
+                format!("{} seconds ago", time.elapsed().unwrap_or_default().as_secs())
+            });
+            println!("db {file} {size} bytes; last backup: {last}");
             for name in stmt.query_map([], |r| r.get::<_, String>(0)).map_err(err)? {
                 println!("  {:?}", name.map_err(err)?)
             }
@@ -311,7 +419,7 @@ impl Job {
         no_link(&base)?;
         no_link(&dir)?;
         io(fs::create_dir_all(&dir))?;
-        let backup = |source: &Connection, name: &str| save(source, &dir, name, cfg.file_bytes);
+        let backup = |source: &Connection, name: &str| save(source, &dir, name, cfg.file_bytes, stop);
         let id = now.as_nanos();
         match self.verb.as_str() {
             "daily" => {
@@ -331,36 +439,51 @@ impl Job {
                 days.sort_unstable();
                 let mut verified = 0;
                 for old in days.iter().rev() {
+                    checkpoint(stop)?;
                     let stale = dir.join(format!("day-{old}.db"));
-                    if read_snapshot(&stale,cfg.file_bytes).is_err(){
-                        eprintln!("db {file}: keeping unverified daily snapshot {old} for inspection");continue
+                    if read_snapshot(&stale, cfg.file_bytes, stop).is_err() {
+                        eprintln!("db {file}: keeping unverified daily snapshot {old} for inspection");
+                        continue;
                     }
-                    verified+=1;
-                    if verified<=7{continue}
+                    verified += 1;
+                    if verified <= 7 {
+                        continue;
+                    }
                     standalone(&stale)?;
+                    checkpoint(stop)?;
                     io(fs::remove_file(stale))?;
                 }
             }
             "restore" => {
                 if !["day-", "before-", "manual-"].iter().any(|p| {
-                    self.arg.strip_prefix(*p).and_then(|s|s.strip_suffix(".db"))
-                        .and_then(|s|s.parse::<u128>().ok()).is_some_and(|n|self.arg==format!("{p}{n}.db")&&(*p!="day-"||n<=u64::MAX as u128))
+                    self.arg
+                        .strip_prefix(*p)
+                        .and_then(|s| s.strip_suffix(".db"))
+                        .and_then(|s| s.parse::<u128>().ok())
+                        .is_some_and(|n| {
+                            self.arg == format!("{p}{n}.db") && (*p != "day-" || n <= u64::MAX as u128)
+                        })
                 }) {
                     return Err("not a published backup".into());
                 }
-                let src = read_snapshot(&dir.join(&self.arg), cfg.file_bytes).map_err(|e|format!("invalid snapshot: {e}"))?;
+                let src = read_snapshot(&dir.join(&self.arg), cfg.file_bytes, stop)
+                    .map_err(|e| format!("invalid snapshot: {e}"))?;
                 backup(&db, &format!("before-{id}.db"))?;
-                transfer(&src, &mut db).map_err(|e| {
-                    if e=="backup busy"||e.starts_with("backup refused:"){e}
-                    else {"database commit: restore not confirmed; preimage retained".into()}
+                transfer(&src, &mut db, stop).map_err(|e| {
+                    if e == "maintenance cancelled" || e == "backup busy" || e.starts_with("backup refused:") {
+                        e
+                    } else {
+                        "database commit: restore not confirmed; preimage retained".into()
+                    }
                 })?;
-                check(&db).map_err(|_| "database commit: restored file check failed; preimage retained")?;
+                check(&db, stop).map_err(|_| "database commit: restored file check failed; preimage retained")?;
                 println!("db {file} restored")
             }
             "import" => {
                 if exists {
                     backup(&db, &format!("before-{id}.db"))?
                 }
+                checkpoint(stop)?;
                 perform(&mut db, cfg, &t).map_err(|e| {
                     if e.starts_with("database commit") || e.starts_with("database corrupt") {
                         e
@@ -373,5 +496,36 @@ impl Job {
             _ => backup(&db, &format!("manual-{id}.db"))?,
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn deadline_and_cancel() {
+        let now = UNIX_EPOCH + Duration::from_secs(93600);
+        assert!(due(false, now, None));
+        assert!(!due(false, now, Some(UNIX_EPOCH + Duration::from_secs(1))));
+        assert!(due(false, now, Some(UNIX_EPOCH)));
+        let dir = std::env::temp_dir().join(format!("sixm-cancel-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("day-3.db"), "prior").unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        let stop = Arc::new(AtomicBool::new(true));
+        assert!(save(&db, &dir, "day-4.db", 1 << 20, &stop).is_err());
+        assert_eq!(entries(&dir).unwrap(), vec!["day-3.db"]);
+        // No idle window: a file without any prior backup must still be admitted.
+        let root = dir.join("root");
+        fs::create_dir_all(root.join("db")).unwrap();
+        fs::write(root.join("db/x.db"), "fixture").unwrap();
+        assert!(schedule(&root, shard("x.db"), false, &stop).is_err());
+        stop.store(false, Ordering::Release);
+        assert_eq!(schedule(&root, shard("x.db"), false, &stop).unwrap(), vec!["x.db"]);
+        fs::remove_file(root.join("db/x.db")).unwrap();
+        fs::remove_dir(root.join("db")).unwrap();
+        fs::remove_dir(root).unwrap();
+        assert_eq!(fs::read(dir.join("day-3.db")).unwrap(), b"prior");
+        fs::remove_file(dir.join("day-3.db")).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
