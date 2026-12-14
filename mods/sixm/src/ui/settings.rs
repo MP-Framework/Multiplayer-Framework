@@ -87,6 +87,7 @@ pub enum Category {
     Players,
     Voice,
     Keybinds,
+    Wheel,
 }
 
 /// The categories listed: Players only on a server.
@@ -96,6 +97,7 @@ fn categories(on_server: bool) -> Vec<Category> {
         Category::Players,
         Category::Voice,
         Category::Keybinds,
+        Category::Wheel,
     ]
     .into_iter()
     .filter(|&c| on_server || c != Category::Players)
@@ -109,6 +111,7 @@ impl Category {
             Category::Players => "Players",
             Category::Voice => "Voice chat",
             Category::Keybinds => "Keybinds",
+            Category::Wheel => "Wheel setup",
         }
     }
 
@@ -119,6 +122,7 @@ impl Category {
                 "Everyone on this server: who is talking, their ping, and muting them."
             }
             Category::Voice => "Talking to players near you on servers that run voice chat.",
+            Category::Wheel => "Preview controllers and calibrate separate pedals.",
             Category::Keybinds => "The keys and controller buttons for SixM's shortcuts and menus.",
         }
     }
@@ -175,6 +179,7 @@ pub enum Action {
 
 #[derive(Default)]
 pub struct State {
+    wheel: crate::rig::setup::Setup,
     /// The action waiting for a key, and when the wait began.
     waiting: Option<(&'static str, f64)>,
     /// The last key pressed for it cannot be used: it waits for another.
@@ -286,7 +291,16 @@ impl State {
         self.waiting.map(|(id, _)| id)
     }
 
+    pub(super) fn load(dir: &Path) -> Self {
+        Self { wheel: crate::rig::setup::Setup::load_settings(dir), ..Self::default() }
+    }
+
+    pub(super) fn unload(&mut self) {
+        self.wheel.unload();
+    }
+
     pub fn cancel(&mut self) {
+        self.wheel.close();
         self.waiting = None;
         self.refused = false;
         self.confirm_reset = false;
@@ -305,6 +319,7 @@ impl State {
     /// Shows `to`; a key choice or reset asked for elsewhere is left.
     fn turn_to(&mut self, to: Category) {
         if to != self.category {
+            self.wheel.close();
             self.category = to;
             self.waiting = None;
             self.refused = false;
@@ -681,6 +696,7 @@ impl State {
                                         .map(|r| r.key.as_str());
                                     self.voice(ui, &view.voice, talk, actions);
                                 }
+                                Category::Wheel => self.wheel.show(ui, dir),
                                 Category::Keybinds => self.keybinds(ui, view, now, actions),
                             });
                     });
@@ -1151,7 +1167,9 @@ mod tests {
         for (turn, to) in [
             (1, Category::Voice),
             (1, Category::Keybinds),
+            (1, Category::Wheel),
             (1, Category::General),
+            (-1, Category::Wheel),
             (-1, Category::Keybinds),
         ] {
             page.tab = turn;

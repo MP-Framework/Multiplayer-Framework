@@ -115,6 +115,7 @@ mod scene;
 #[cfg(windows)]
 mod call_gate;
 mod sdl_pad;
+mod rig;
 mod skin;
 mod story;
 #[path = "../../larp-freemode/src/markers.rs"]
@@ -272,6 +273,8 @@ fn main(m: Mod) {
         m.log(&format!("ended {ended} log watcher(s) an older sixm left running"));
     }
     limp_guard::init_trace();
+    #[cfg(windows)]
+    m.on_unload(rig::drive::unload);
     pad_source::start();
     m.on_unload(pad_source::stop);
     microphones::start(&m);
@@ -318,6 +321,8 @@ fn main(m: Mod) {
         }
         story::tick(&ticker);
         if modeswitch::tick(&ticker) {
+            #[cfg(windows)]
+            rig::drive::revoke();
             return;
         }
         puppets::collect_retired(&ticker);
@@ -349,6 +354,8 @@ fn main(m: Mod) {
         timed(&ticker, "console", || console::tick(&ticker));
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
+        #[cfg(windows)]
+        rig::drive::tick(&ticker);
     });
     update::start(&m);
     m.on_unload(update::stop);
