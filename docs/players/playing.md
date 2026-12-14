@@ -135,9 +135,11 @@ Force feedback is a trial and off until you test it. It only pulls the wheel
 to the centre, more with speed. Set a low limit in your wheel's own software
 first and keep its off switch in reach. Choose a strength and **Prepare
 direction test**, close settings, park, centre the wheel and release the
-pedals. **Ctrl+Shift+J** pulls gently left for a second. Then **Ctrl+Shift+Y**
-if it went left, or **Ctrl+Shift+N** if right, which tests again the other way
-round. **Esc** stops it at any time. The test is needed after every start.
+pedals. Press **Ctrl+Shift+J** and take your hands off: once the wheel is still
+it gets a gentle pull to the left, and SixM measures which way it went. Then
+**Ctrl+Shift+Y** if you saw it go left, or **Ctrl+Shift+N** if right; centre it
+again and it tests the other way round. If your answer and the measurement
+don't match, force feedback stays off and the page says why. **Esc** stops it at any time. The test is needed after every start.
 
 While wheel driving is on, SixM writes a test log on this PC: product codes,
 calibration, wheel and pedal values, button numbers, speed and direction. No

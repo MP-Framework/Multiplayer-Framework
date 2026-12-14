@@ -190,6 +190,10 @@ impl Setup {
     }
 
     fn task(&mut self, f: impl FnOnce() -> Reply + Send + 'static) {
+        // Only those still at work count.
+        for job in self.files.extract_if(.., |job| job.is_finished()) {
+            let _ = job.join();
+        }
         if self.files.len() >= 256 {
             self.note = "File task limit reached for this session.".into();
             return;

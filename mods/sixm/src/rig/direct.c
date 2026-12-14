@@ -282,6 +282,7 @@ static void step(LONG n) { InterlockedExchange(&motor_step, n); }
 // Separate worker and device object. Never change the input cooperative level.
 // Reject implicit springs, unknown centring, existing effects and ambiguous axes.
 typedef struct {
+    HANDLE only; // one SixM at a time, from before the spring to after it
     Context *ctx;
     IDirectInputDevice8W *device;
     IDirectInputEffect *effect;
@@ -340,6 +341,10 @@ int sixm_motor_close(Motor *m) {
     if (m->restore && !spring_set(m->device, m->prior)) fault = 2;
     if (m->device) IDirectInputDevice8_Release(m->device);
     if (m->ctx) sixm_di_finish(m->ctx);
+    if (m->only) {
+        ReleaseMutex(m->only);
+        CloseHandle(m->only);
+    }
     free(m);
     return fault;
 }
@@ -371,6 +376,17 @@ Motor *sixm_motor_open(HWND window, const BYTE *id, DWORD slot, const DWORD *sig
     GUID guid;
     memcpy(&guid, id, sizeof(guid));
     m->window = window;
+    // The spring is a setting of our device object and goes in before Acquire,
+    // as in Microsoft's force feedback sample. Two games at once must not mix
+    // theirs up, so the whole of it belongs to one. Closed on this thread too.
+    HANDLE only = CreateMutexW(NULL, FALSE, L"Local\\SixM.WheelForce");
+    DWORD turn = only ? WaitForSingleObject(only, 0) : WAIT_FAILED;
+    if (turn != WAIT_OBJECT_0 && turn != WAIT_ABANDONED) {
+        if (only) CloseHandle(only);
+        free(m);
+        return NULL;
+    }
+    m->only = only;
     m->ctx = sixm_di_start();
     if (!m->ctx || !good(IDirectInput8_CreateDevice(m->ctx->api, &guid, &m->device, NULL))) goto fail;
     step(2); // a wheel with a motor, for us alone
