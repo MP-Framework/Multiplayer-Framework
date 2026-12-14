@@ -26,6 +26,9 @@ const SENT: u32 = 1;
 const HANDBRAKE: u32 = 1 << 9;
 /// The front wheels' most (radians) standing still.
 const LOCK: f32 = 0.6;
+/// What the wheels really turn at the component's 1.0 (radians, read from a
+/// car on 2026-12-14).
+const FULL_LOCK: f32 = 0.758;
 /// A stick this near the middle is let go.
 const DEAD: f32 = 0.12;
 
@@ -112,6 +115,22 @@ pub fn read(m: &Mod) -> f32 {
 /// the game turns them less the faster the car goes.
 pub fn angle(steer: f32, speed: f32) -> f32 {
     -steer * LOCK / (1.0 + speed.abs() / 20.0)
+}
+
+/// The component's steering (1.0: all the way left) for `angle`. One from a
+/// stick ([`angle`]) is a share of [`LOCK`], a guessed one is what the wheels
+/// really have.
+fn lock_fraction(angle: f32, from_stick: bool) -> f32 {
+    (angle / if from_stick { LOCK } else { FULL_LOCK }).clamp(-1.0, 1.0)
+}
+
+/// The same for a copy: its owner's own value where there is one, which the
+/// game has already made less for the speed.
+fn component_steering(s: &PlayerState, angle: f32) -> f32 {
+    match s.driver_inputs {
+        Some(d) if d.steer.is_finite() => d.steer,
+        _ => lock_fraction(angle, unpack(s).is_some()),
+    }
 }
 
 /// Most game-thread ticks a failed legacy handbrake release is retried.
@@ -288,14 +307,16 @@ fn dispatch_controls_with(
 /// Writes nothing, and releases what SixM holds, unless [`may_force`].
 pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading_dead_band: f32, fresh_owner: bool, local_driver: Option<bool>) {
     let road_model = !crate::flight::flies(m, s.vehicle) && !crate::flight::floats(m, s.vehicle);
+    let force = may_force(fresh_owner, local_driver);
     let Some(angle) = dispatch_controls_with(
         road_model,
-        may_force(fresh_owner, local_driver),
+        force,
         may_leave_parked(local_driver),
         s,
         guessed,
         |inputs| crate::carinput::apply(m, veh, inputs),
-        |leave_parked| crate::carinput::release(veh, leave_parked, false),
+        // Wheels that are about to be set again are not straightened first.
+        |leave_parked| if force { crate::carinput::release_inputs(veh, leave_parked, false) } else { crate::carinput::release(veh, leave_parked, false) },
         |requested| apply_brake(m, veh, requested),
     ) else {
         return;
@@ -309,7 +330,9 @@ pub fn apply_controls(m: &Mod, veh: Guid, s: &PlayerState, guessed: f32, heading
     } else {
         angle
     };
-    crate::world::steer(m, veh, angle);
+    if !(road_model && crate::carinput::steer(veh, component_steering(s, angle))) {
+        crate::world::steer(m, veh, angle);
+    }
 }
 
 /// Stops driving `car` as a remote copy: releases any legacy native handbrake
@@ -330,6 +353,19 @@ pub fn release(m: &Mod, car: Guid, leave_parked: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steering_for_the_component_is_a_share_of_full_lock() {
+        assert_eq!(lock_fraction(angle(-1.0, 0.0), true), 1.0);
+        assert_eq!(lock_fraction(angle(1.0, 0.0), true), -1.0);
+        assert!((lock_fraction(angle(-1.0, 20.0), true) - 0.5).abs() < 1e-6);
+        assert!((lock_fraction(0.379, false) - 0.5).abs() < 1e-6);
+        assert_eq!(lock_fraction(-2.0, false), -1.0);
+        let mut s = PlayerState { speed: 20.0, ..PlayerState::default() };
+        assert!((component_steering(&s, 0.379) - 0.5).abs() < 1e-6);
+        s.driver_inputs = Some(DriverInputs { steer: 0.3, ..DriverInputs::default() });
+        assert_eq!(component_steering(&s, 0.1), 0.3);
+    }
 
     #[test]
     fn unknown_is_not_a_command_and_failed_edges_retry() {

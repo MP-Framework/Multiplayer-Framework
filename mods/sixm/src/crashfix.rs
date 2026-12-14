@@ -235,6 +235,25 @@ fn guard_part(at: usize, head: &[u8]) -> Vec<u8> {
     stub
 }
 
+/// Whether `at` holds nothing but our own jump to a copy of `stub`, which
+/// runs the replaced instructions itself: for whoever checks a function's
+/// first bytes before calling it. Compared with what is there and not with
+/// what this run put there, as the guard may be an earlier load's.
+fn leads_to(at: usize, stub: &[u8]) -> bool {
+    let mut head = [0; 14];
+    if !crate::pool::copy(at, &mut head) || head[..6] != jump(0)[..6] { return false; }
+    let to = usize::from_le_bytes([head[6], head[7], head[8], head[9], head[10], head[11], head[12], head[13]]);
+    let mut there = vec![0; stub.len()];
+    crate::pool::copy(to, &mut there) && there == stub
+}
+
+/// Whether the lookup of a vehicle's control (`guards::CONTROL_AT`) is the
+/// title's own, behind the guard [`apply`] puts in front of it.
+pub(crate) fn control_guarded(base: usize) -> bool {
+    let at = base + guards::CONTROL_AT;
+    leads_to(at, &guards::nothing(&guards::CONTROL_BYTES, at + guards::CONTROL_BYTES.len()))
+}
+
 /// Puts a jump to `stub` over the `len` bytes at `at`, which start `expect`.
 fn patch(m: &Mod, what: &str, at: usize, expect: &[u8], len: usize, stub: &[u8]) {
     m.log(&format!("crashfix: {what}: {}", install(at, expect, len, stub)));
@@ -283,6 +302,17 @@ fn install(at: usize, expect: &[u8], len: usize, stub: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn our_own_guard_is_told_from_another_jump() {
+        let stub = guards::nothing(&guards::CONTROL_BYTES, 0x1234_5678);
+        let other = guards::nothing(&guards::CONTROL_BYTES, 0x1234_5679);
+        let guarded = |to: &[u8]| jump(to.as_ptr() as usize);
+        assert!(leads_to(guarded(&stub).as_ptr() as usize, &stub));
+        assert!(!leads_to(guarded(&other).as_ptr() as usize, &stub));
+        assert!(!leads_to(jump(8).as_ptr() as usize, &stub));
+        assert!(!leads_to(stub.as_ptr() as usize, &stub));
+    }
 
     /// The guards in the title's own code, run: `SIXM_TITLE_IMAGE=<the image
     /// larp keeps> cargo test -p sixm title_image -- --ignored`.
