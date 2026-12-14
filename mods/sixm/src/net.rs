@@ -836,7 +836,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
         }
     }
     if let Some(newest) = l.seen.back().copied() {
-        view.players.insert(99, larp_net::PlayerInfo { id: 99, name: "loop".into(), key: "00000000".into() });
+        view.players.insert(99, larp_net::PlayerInfo { id: 99, name: "loop".into(), key: "00000000".into(), fluxer: None });
         view.states.insert(99, newest);
         view.history.insert(99, l.seen.clone());
         view.player_rtt.insert(99, l.rtt);

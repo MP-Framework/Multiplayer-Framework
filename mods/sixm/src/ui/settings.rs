@@ -70,6 +70,9 @@ pub struct Player {
     /// Heard talking a moment ago.
     pub talking: bool,
     pub muted: bool,
+    /// Their Fluxer profile's page, where the server passed their account on
+    /// (one that requires Fluxer): their name opens it.
+    pub fluxer: Option<String>,
 }
 
 /// The settings' categories, in the order listed.
@@ -152,6 +155,8 @@ pub enum Action {
     Mode { story: bool },
     /// Stop hearing player `id` (`mute`), or hear them again.
     Mute { id: u32, mute: bool },
+    /// Open a player's Fluxer profile (this page) in the browser.
+    FluxerProfile(String),
     /// Back to the server browser.
     Back,
 }
@@ -770,6 +775,9 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
             "This server has no voice chat: nobody can be heard or muted.",
         );
     }
+    if list.iter().any(|p| !p.me && p.fluxer.is_some()) {
+        hint(ui, "Click a name to open their Fluxer profile.");
+    }
     ui.add_space(6.0);
     egui::Grid::new("players")
         .num_columns(4)
@@ -782,7 +790,19 @@ fn players(ui: &mut egui::Ui, list: &[Player], voice: bool, actions: &mut Vec<Ac
             ui.end_row();
             for p in list {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&p.name).size(15.0));
+                    match p.fluxer.as_ref().filter(|_| !p.me) {
+                        Some(page) => {
+                            let name = ui
+                                .link(RichText::new(&p.name).size(15.0))
+                                .on_hover_text("Open their Fluxer profile");
+                            if name.clicked() {
+                                actions.push(Action::FluxerProfile(page.clone()));
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new(&p.name).size(15.0));
+                        }
+                    }
                     if p.me {
                         ui.label(RichText::new("(you)").color(DIM));
                     }
@@ -1173,6 +1193,7 @@ mod tests {
             ping,
             talking,
             muted,
+            fluxer: None,
         };
         vec![
             player(1, "Player", true, Some(40), false, false),
@@ -1218,6 +1239,9 @@ mod tests {
         );
         assert_eq!(page.click("Mute"), [Action::Mute { id: 7, mute: true }]);
         assert_eq!(page.click("Unmute"), [Action::Mute { id: 9, mute: false }]);
+        // No Fluxer accounts passed on: names are only names.
+        assert!(!says(&out, "Click a name to open their Fluxer profile."));
+        assert_eq!(page.click("Ann"), []);
         // A controller mutes too.
         assert!(page.step_to("Mute"));
         assert_eq!(page.accept(true), [Action::Mute { id: 7, mute: true }]);
@@ -1232,5 +1256,24 @@ mod tests {
         page.players = None;
         page.frame(vec![], None, 0.02);
         assert_eq!(page.state.category(), Category::General);
+    }
+
+    #[test]
+    fn on_a_fluxer_server_a_name_opens_that_players_fluxer_profile() {
+        let mut page = Page::new();
+        page.frame(vec![], None, 0.02);
+        let mut players = on_a_server();
+        let profile = "https://fluxer.com/users/42".to_owned();
+        players[1].fluxer = Some(profile.clone());
+        // One's own name is no link, even with an account.
+        players[0].fluxer = Some("https://fluxer.com/users/1".to_owned());
+        page.players = Some(players);
+        page.click("Players");
+        let (_, out) = page.frame(vec![], None, 0.02);
+        assert!(out.shapes.iter().any(|s| find_text(&s.shape, "Click a name to open their Fluxer profile.").is_some()));
+        assert_eq!(page.click("Ann"), [Action::FluxerProfile(profile)]);
+        assert_eq!(page.click("Player"), []);
+        // Bo has none passed on.
+        assert_eq!(page.click("Bo"), []);
     }
 }

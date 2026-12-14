@@ -98,13 +98,13 @@ impl std::fmt::Display for Event {
 fn departure_history_is_bounded_and_per_connection() {
     let mut v = View::default();
     for id in 1..=257 {
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: id.to_string() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: id.to_string(), fluxer: None });
         v.remember_departure(id);
     }
     assert_eq!(v.departed.len(), 256);
     assert_eq!(v.departed[0].0.id, 2);
     let snapshot = v.clone();
-    v.players.insert(2, PlayerInfo { id: 2, name: "New".into(), key: "new".into() });
+    v.players.insert(2, PlayerInfo { id: 2, name: "New".into(), key: "new".into(), fluxer: None });
     v.remember_departure(2);
     assert_eq!(v.departed.len(), 256);
     assert_eq!(v.departed[255].0.key, "new");
@@ -1103,7 +1103,7 @@ mod order_tests {
         v.heard_motion(id, high, false);
         v.heard_motion(id, high, true);
         assert!(v.poses.is_empty() && v.history.is_empty() && v.object_history.is_empty());
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new(), fluxer: None });
         v.heard_motion(id, high, false);
         v.heard_pose(id, 80, &[1]);
         assert_eq!(v.history[&id].len(), 1);
@@ -1220,7 +1220,7 @@ mod order_tests {
 
         let mut v = View::default();
         let id = 9;
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new(), fluxer: None });
         let radio = VehicleRadio { flags: RADIO_ENABLED, station_hash: 0x1111, ..Default::default() };
 
         // Before any state or while on foot: player radio is ignored.

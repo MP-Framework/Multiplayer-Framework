@@ -134,7 +134,9 @@ it checks the pass's signature against the list's key, built into sixm.
   passes. The SixM list's are always taken.
 
 On required servers, resources see a signed-in player's account as `player.fluxer`
-(`{ id, username, name }`; `id` is text). Other players don't see it.
+(`{ id, username, name }`; `id` is text). The other players there get only
+the account's `id`: in F8's Players list, a player's name opens their Fluxer
+profile (`https://fluxer.com/users/<id>`), to find them on Fluxer.
 
 ## 3. How players get in, and when they can't
 
