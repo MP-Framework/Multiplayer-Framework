@@ -805,7 +805,10 @@ impl State {
         });
         let fluxer_required = l.tags.iter().any(|t| t == "fluxer-required");
         if fluxer_required {
-            ui.colored_label(PINK, "Fluxer required: this server sees your Fluxer name and ID.");
+            ui.colored_label(
+                PINK,
+                "Fluxer required: this server and its players see your Fluxer name and profile.",
+            );
             // The server names its players after their Fluxer account.
             ui.label(
                 RichText::new(match view.fluxer.account {

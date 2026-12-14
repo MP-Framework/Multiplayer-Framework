@@ -264,6 +264,8 @@ mod tests {
         assert!(named(&wait_for(&riley, |v| named(v, "Sam the Great")), "Sam the Great"));
         let seen = wait_for(&sam, |v| named(v, "riley"));
         assert!(named(&seen, "riley") && !named(&seen, "Custom Name"));
+        // Each sees the other's account, for a link to their profile.
+        assert!(seen.players.values().all(|p| p.fluxer.as_deref() == Some("42")), "{:?}", seen.players);
         fluxer::offer(None);
     }
 
@@ -288,6 +290,9 @@ mod tests {
             fluxer::offer(Some(fluxer::Pass::issue(&issuer, account, &key, fluxer::now())));
             let c = Client::connect_listed(&server.addr.to_string(), "Sam", player, Some(&server.fingerprint), None, true).unwrap();
             let me = wait_for(&c, |v| v.id.is_some()).id.expect("joined");
+            // What other players are told about them: the account only where checked.
+            let told = server.players().into_iter().find(|p| p.id == me).and_then(|p| p.fluxer);
+            assert_eq!(told.is_some(), required, "{told:?}");
             server::is_admin(&admins, &key, server.handle().fluxer(me).as_ref())
         };
         assert!(admin_after_joining(true, "42"), "the listed account, signed in where Fluxer is required");
