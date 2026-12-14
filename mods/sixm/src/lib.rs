@@ -330,7 +330,7 @@ fn main(m: Mod) {
             protection::tick(&ticker);
             #[cfg(windows)]
             rig::drive::revoke();
-            low_fps::end(&ticker, frame);
+            low_fps::end(frame);
             return;
         }
         low_fps::part(frame, "retired", || puppets::collect_retired(&ticker));
@@ -365,7 +365,7 @@ fn main(m: Mod) {
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
-        low_fps::end(&ticker, frame);
+        low_fps::end(frame);
     });
     update::start(&m);
     m.on_unload(update::stop);
