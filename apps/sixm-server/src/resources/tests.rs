@@ -471,6 +471,34 @@ fn a_fivem_resource_runs_on_the_server() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// What a script stores when a player leaves is on the disk before a server
+/// that stops has ended.
+#[test]
+fn a_stopping_server_keeps_what_player_left_stores() {
+    let root = std::env::temp_dir().join(format!("sixm-goodbye-{}", std::process::id()));
+    let dir = root.join("keeper");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = "on(\"player_left\", function(p)\n\
+        local till = os.clock() + 0.05\n\
+        while os.clock() < till do end\n\
+        store.set(\"last\", p.name)\nend)\n";
+    std::fs::write(dir.join("server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let mut server = rt.block_on(start(options, |_| {})).unwrap();
+    let r = Resources::start(&server, root.clone(), Admins::default(), |l| eprintln!("{l}"));
+    let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    wait(&a, 500);
+    assert!(a.joined());
+    assert!(rt.block_on(server.goodbye()) && r.settle(Duration::from_secs(2)));
+    assert!(crate::store::flush(Duration::from_secs(2)));
+    let kept = std::fs::read_to_string(dir.join("store.json")).unwrap();
+    assert!(kept.contains("alice"), "{kept}");
+    a.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// `examples/fivem_port`, as the porting guide has it: the script as FiveM
 /// has it, ported with the bridge, and written anew.
 #[test]
