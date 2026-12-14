@@ -63,6 +63,12 @@ resources aren't updated. In Docker, the entrypoint's `init` adds any new
 default resource folders; it doesn't change existing ones. Compare and copy
 changed bundled resources as in step 4 below.
 
+Only a program the SixM release key signed is started, and that is checked
+again before it runs. Nothing can protect the server from somebody who may
+write into its own folder (in Docker: the data volume), though: they could
+replace the program or your scripts themselves. Give only the account the
+server runs as, and yourself, write access to it.
+
 To restart without looking for an update, start the server with the
 environment variable `SIXM_SERVER_UPDATE=off`.
 
