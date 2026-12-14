@@ -787,8 +787,11 @@ fn reconnect_and_chat_restart_keep_scenes_private_and_allow_exit() {
     a.emit("sixm:mode", vec![json!(true)]);
     a.command("players");
     until("mode processed", || said(&a.events()).iter().any(|m| m.2.contains(" in: ")));
-    zone(1000 + id);
+    // A cutscene that ended while they were away is never reported as over.
+    zone(1);
+    // One that still runs is reported again: alone with it.
     a.emit("sixm:scene", vec![json!(true)]);
+    zone(1000 + id);
     a.emit("sixm:mode", vec![json!(false)]);
     zone(0);
     for story in [false, true] {

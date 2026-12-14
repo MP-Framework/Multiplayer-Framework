@@ -640,6 +640,29 @@ fn an_older_host_gets_the_race_marks_without_starts() {
 }
 
 #[test]
+fn a_race_does_not_restore_a_finished_scene_or_override_a_fresh_join() {
+    let vm = server();
+    define(&vm);
+    vm.load("scene", "people[2].zone = 1002").unwrap();
+    open(&vm, 2, "airport");
+    run(&vm, 2, "leave");
+    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(1));
+    open(&vm, 2, "airport");
+    assert!(vm.fire_net("sixm:mode", Some(2), &[json!(false)]).is_empty());
+    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(ZONE + 2));
+    run(&vm, 2, "leave");
+    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(0));
+    vm.load("home", "people[2].zone = 7").unwrap();
+    open(&vm, 2, "airport");
+    vm.load("drop", "away = people[2]; people[2] = nil").unwrap();
+    let p = json!({"id":2, "key":"k2"});
+    assert!(vm.fire("player_left", std::slice::from_ref(&p)).is_empty());
+    vm.load("back", "people[2] = away; people[2].zone = 0").unwrap();
+    assert!(vm.fire("player_joined", &[p]).is_empty());
+    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(0));
+}
+
+#[test]
 fn an_older_client_races_without_map_marks() {
     let vm = client(false);
     tell(
@@ -669,27 +692,4 @@ fn an_older_client_races_without_map_marks() {
         vm.eval("return emitted").unwrap(),
         json!([["race:hit", 1, 2]])
     );
-}
-
-#[test]
-fn a_race_does_not_restore_a_finished_scene_or_override_a_fresh_join() {
-    let vm = server();
-    define(&vm);
-    vm.load("scene", "people[2].zone = 1002").unwrap();
-    open(&vm, 2, "airport");
-    run(&vm, 2, "leave");
-    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(1));
-    open(&vm, 2, "airport");
-    assert!(vm.fire_net("sixm:mode", Some(2), &[json!(false)]).is_empty());
-    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(ZONE + 2));
-    run(&vm, 2, "leave");
-    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(0));
-    vm.load("home", "people[2].zone = 7").unwrap();
-    open(&vm, 2, "airport");
-    vm.load("drop", "away = people[2]; people[2] = nil").unwrap();
-    let p = json!({"id":2, "key":"k2"});
-    assert!(vm.fire("player_left", std::slice::from_ref(&p)).is_empty());
-    vm.load("back", "people[2] = away; people[2].zone = 0").unwrap();
-    assert!(vm.fire("player_joined", &[p]).is_empty());
-    assert_eq!(vm.eval("return people[2].zone").unwrap(), json!(0));
 }

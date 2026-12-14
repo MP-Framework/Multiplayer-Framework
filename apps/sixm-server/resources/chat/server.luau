@@ -243,9 +243,12 @@ net.on("sixm:mode", function(src: number, on: any)
 		return
 	end
 	story[src] = on == true
-	-- Only change chat's own zones. In particular, a held connection
-	-- resends mode before reporting an ongoing cutscene again.
-	if story[src] and me.zone == 0 then
+	-- Only change chat's own zones. A game that connects again says its mode
+	-- and, on its next tick, whether a cutscene is on: one that ended while
+	-- it was away is never reported as over, so nobody waits for that.
+	if story[src] and me.zone == SCENE_ZONE + src then
+		set_zone(src, STORY_ZONE)
+	elseif story[src] and me.zone == 0 then
 		set_zone(src, STORY_ZONE)
 		system(src, "story mode: you are with the other story players (zone " .. STORY_ZONE .. ")")
 	elseif not story[src] and (me.zone == STORY_ZONE or me.zone == SCENE_ZONE + src) then
