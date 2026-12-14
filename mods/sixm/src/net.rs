@@ -1170,6 +1170,7 @@ pub fn tick(m: &Mod) {
         }
     }
     let connected = n.client.as_ref().is_some_and(Client::joined);
+    crate::low_fps::joined(connected);
     if connected {
         n.progress.cancel();
     } else if !matches!(n.progress, JoinProgress::Quiet)
@@ -1304,7 +1305,7 @@ pub fn tick(m: &Mod) {
         // Bodies: each pose names its rig and goes only on a puppet of the
         // same one; the others keep the engine's own animation.
         if let Some(me) = game::player_ped(m) {
-            crate::pose::tick(m, me, client, &view);
+            crate::low_fps::span("poses", || crate::pose::tick(m, me, client, &view));
         }
         combat::fall::finish(m, &view);
     }
