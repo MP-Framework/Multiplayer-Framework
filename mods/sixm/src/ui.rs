@@ -377,12 +377,10 @@ pub fn end_tick(m: &Mod) {
             u.drew = false;
             u.plates_alone = true;
         }
-        let how = if quick {
-            crate::nameplates::perf::Drawn::Quick
-        } else {
-            crate::nameplates::perf::Drawn::Egui
-        };
-        crate::nameplates::perf::drawn(began.elapsed(), how);
+        // Drawn by frame() instead, it timed them itself.
+        if quick {
+            crate::nameplates::perf::drawn(began.elapsed(), crate::nameplates::perf::Drawn::Quick);
+        }
         return;
     }
     if (others || plates) && usable(m) {
@@ -991,9 +989,15 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
             egui::Pos2::ZERO,
             egui::vec2(size.0 as f32 / points, size.1 as f32 / points),
         );
+        let began = std::time::Instant::now();
         let (names, theirs) = u.pictures.squares(list, whole, points);
         primitives.splice(0..0, names);
         textures.append(theirs);
+        if !list.is_empty() {
+            // Drawn with the menus' egui (or where the plates alone could not
+            // be): only the plates' part of the frame.
+            crate::nameplates::perf::drawn(began.elapsed(), crate::nameplates::perf::Drawn::Egui);
+        }
     }
     sixm_egui::submit(sixm_egui::Frame {
         primitives,

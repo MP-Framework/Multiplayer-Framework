@@ -601,7 +601,9 @@ pub(crate) fn draw(m: &Mod) {
     // Another player is the same kind of character as ours, with our most
     // health (as their copies here are given).
     calls += 1;
-    let most = crate::world::max_health(m, me).filter(|h| *h > 0).unwrap_or(200) as f32;
+    let most = crate::world::max_health(m, me)
+        .filter(|h| *h > 0)
+        .unwrap_or(200) as f32;
     perf::looked(began.elapsed(), calls);
     // Drawn with egui in the browser's look where it draws.
     let plates = tags
@@ -769,6 +771,9 @@ pub(crate) mod perf {
         /// The overlay when this window began, and over the last one.
         overlay: Option<Overlay>,
         last_overlay: Option<Overlay>,
+        /// When names were last sampled: a window and more ago, the last
+        /// window's numbers are old and not shown.
+        seen: Option<Instant>,
     }
 
     static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
@@ -787,11 +792,13 @@ pub(crate) mod perf {
         last: None,
         overlay: None,
         last_overlay: None,
+        seen: None,
     });
 
     fn with(f: impl FnOnce(&mut Totals)) {
         let mut w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        w.seen = Some(now);
         let since = *w.since.get_or_insert(now);
         let began = *w.overlay.get_or_insert_with(Overlay::now);
         if now.duration_since(since) >= WINDOW {
@@ -879,18 +886,72 @@ pub(crate) mod perf {
         )
     }
 
+    /// The names' numbers to show at `now`: the last whole window, or the one
+    /// under way if none is whole yet; nothing, over the time since, once
+    /// names were last sampled a window and more ago.
+    fn shown_window(w: &Windows, now: Instant) -> (Totals, Duration) {
+        match w.seen.map(|at| now.saturating_duration_since(at)) {
+            Some(quiet) if quiet >= WINDOW => (Totals::default(), quiet),
+            _ => match (w.last, w.since) {
+                (Some(last), _) => last,
+                (None, Some(since)) => (w.now, now.saturating_duration_since(since)),
+                (None, None) => (Totals::default(), WINDOW),
+            },
+        }
+    }
+
     pub fn report(shown: bool, range: u32) -> String {
         let w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-        let names = match (w.last, w.since) {
-            (Some((t, over)), _) => said(&t, over, shown, range),
-            (None, Some(since)) => said(&w.now, since.elapsed(), shown, range),
-            (None, None) => said(&Totals::default(), WINDOW, shown, range),
-        };
+        let now = Instant::now();
+        let (totals, over) = shown_window(&w, now);
+        let names = said(&totals, over, shown, range);
+        // The overlay keeps drawing when names stop: once their windows are
+        // old, it is shown from when the last one began.
+        let quiet = w
+            .seen
+            .is_some_and(|at| now.saturating_duration_since(at) >= WINDOW);
         let overlay = w
             .last_overlay
+            .filter(|_| !quiet)
             .or_else(|| w.overlay.map(|began| Overlay::now().since(began)))
             .unwrap_or_else(|| Overlay::now().since(Overlay::default()));
         format!("{names}\n{}", overlay_said(&overlay))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_old_window_is_not_shown_once_names_stop() {
+            let start = Instant::now();
+            let busy = Totals {
+                frames: 300,
+                ..Totals::default()
+            };
+            let mut w = Windows {
+                now: Totals {
+                    frames: 12,
+                    ..Totals::default()
+                },
+                since: Some(start + WINDOW),
+                last: Some((busy, WINDOW)),
+                overlay: None,
+                last_overlay: None,
+                seen: Some(start + WINDOW + Duration::from_secs(1)),
+            };
+            // Names still coming: the last whole window.
+            let soon = start + WINDOW + Duration::from_secs(2);
+            assert_eq!(shown_window(&w, soon), (busy, WINDOW));
+            // A window and more since names were last sampled: nothing.
+            let later = start + 3 * WINDOW;
+            let (t, over) = shown_window(&w, later);
+            assert_eq!(t.frames, 0);
+            assert_eq!(over, later - (start + WINDOW + Duration::from_secs(1)));
+            // No whole window yet: the one under way.
+            w.last = None;
+            assert_eq!(shown_window(&w, soon), (w.now, Duration::from_secs(2)));
+        }
     }
 }
 
