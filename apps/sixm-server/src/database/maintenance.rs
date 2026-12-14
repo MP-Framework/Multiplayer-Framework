@@ -2,12 +2,66 @@
 //! the file before queueing and release only after worker cleanup. No disk under lock.
 use super::*;
 use std::sync::Mutex;
-pub(super) type Gates = Arc<Mutex<BTreeMap<String, Vec<String>>>>;
+pub(super) type Gates = Arc<Mutex<State>>;
+#[derive(Default)]
+pub(super) struct State {
+    users: BTreeMap<String, Vec<String>>,
+    automatic: Option<(String, Arc<AtomicBool>)>,
+    bad: std::collections::HashSet<String>,
+}
+pub(super) fn quarantine(gates: &Gates, file: &str) {
+    if let Ok(mut state) = gates.lock() {
+        state.bad.insert(file.to_owned());
+        state.cancel(Some(file));
+    }
+}
+impl State {
+    pub(super) fn cancel(&self, only: Option<&str>) {
+        if let Some((file, stop)) = &self.automatic
+            && only.is_none_or(|f| f == file.as_str())
+        {
+            stop.store(true, Ordering::Release);
+        }
+    }
+}
+pub(super) struct Automatic(Gates);
+impl Automatic {
+    pub(super) fn take(gates: &Gates, file: &str, closing: &AtomicBool) -> Option<(Self, Arc<AtomicBool>)> {
+        let mut state = gates.lock().ok()?;
+        if closing.load(Ordering::Acquire) || state.automatic.is_some() || state.bad.contains(file)
+            || state.users.get(file).is_some_and(|users| users.iter().any(String::is_empty))
+        {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        state.automatic = Some((file.to_owned(), stop.clone()));
+        Some((Self(gates.clone()), stop))
+    }
+}
+impl Drop for Automatic {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.lock() {
+            state.automatic = None;
+        }
+    }
+}
 pub(super) struct Lease(Gates, String, String);
 impl Lease {
+    // Exclusive token already prevents any replacement reader. Never wait under the mutex.
+    pub(super) fn wait_reader(&self, closing: &AtomicBool) -> DatabaseResult<()> {
+        loop {
+            checkpoint(closing)?;
+            let state = self.0.lock().map_err(|_| "database gate unavailable")?;
+            if !state.automatic.as_ref().is_some_and(|(file, _)| file == &self.1) {
+                return Ok(());
+            }
+            drop(state);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
     pub(super) fn take(gates: &Gates, file: &str, name: &str) -> DatabaseResult<Self> {
         let mut all = gates.lock().map_err(|_| "database gate unavailable")?;
-        let users = all.entry(file.to_owned()).or_default();
+        let users = all.users.entry(file.to_owned()).or_default();
         if users.iter().any(String::is_empty) {
             return Err(format!("{file} is under maintenance; retry when finished"));
         }
@@ -22,18 +76,21 @@ impl Lease {
             ));
         }
         users.push(name.to_owned());
+        if name.is_empty() {
+            all.cancel(Some(file));
+        }
         Ok(Self(gates.clone(), file.to_owned(), name.to_owned()))
     }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
         if let Ok(mut all) = self.0.lock()
-            && let Some(v) = all.get_mut(&self.1)
+            && let Some(v) = all.users.get_mut(&self.1)
             && let Some(i) = v.iter().position(|n| n == &self.2)
         {
             v.swap_remove(i);
             if v.is_empty() {
-                all.remove(&self.1);
+                all.users.remove(&self.1);
             }
         }
     }
