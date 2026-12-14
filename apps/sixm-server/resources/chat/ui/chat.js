@@ -82,7 +82,7 @@ function present(next){
     if(!composing)checkLength();
   }
   if(!wasOpen||wasAtBottom)toBottom();else log.scrollTop=oldScroll;
-  suggestions();
+  if(tabBase===null)suggestions();
 }
 async function action(kind){
   if(!state?.open||(pending&&kind==='send'))return;
