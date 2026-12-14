@@ -26,7 +26,10 @@ export async function GET(request) {
       }
     }
   }
-  const servers = (await store.all())
+  const probe = request && (request.headers.has("x-sixm-seed") ||
+    new URL(request.url, "http://list").searchParams.has("seed"));
+  const { servers: rows, cacheable } = await store.display(probe);
+  const servers = rows
     .map(({ time, owner, ...s }) => s)
     .sort((a, b) => occupancy(b) - occupancy(a) || a.name.localeCompare(b.name));
   return new Response(JSON.stringify({ servers, store: store.kind }), {
@@ -34,7 +37,7 @@ export async function GET(request) {
       "Content-Type": "application/json",
       "Access-Control-Allow-Origin": "*",
       // Browsers and Vercel's edge keep it 5 s: the list is not hammered.
-      "Cache-Control": "public, max-age=5, s-maxage=5",
+      "Cache-Control": cacheable ? "public, max-age=5, s-maxage=5" : "no-store",
     },
   });
 }

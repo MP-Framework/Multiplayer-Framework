@@ -91,6 +91,13 @@ fn ui() -> std::sync::MutexGuard<'static, Option<Ui>> {
     UI.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The runner reads its settings toggle after its pad sweep. The caller
+/// checks the game window is in front before asking for this one key.
+#[cfg(windows)]
+pub(crate) fn runner_toggle_down() -> bool {
+    mouse::down(0x79) // F10
+}
+
 /// Hooks the game's frames, unless `no-egui.txt` says not to.
 pub fn start(m: &Mod) {
     let dir = m.data_dir();

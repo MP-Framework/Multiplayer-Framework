@@ -942,6 +942,12 @@ pub fn stop_all(m: &Mod) {
     });
 }
 
+/// Sixm unloading: every resource stopped, and nothing left for a next tick.
+pub fn unload(m: &Mod) {
+    stop_all(m);
+    with_rt(|rt| rt.race_organizers.unload(m));
+}
+
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
     with_rt(|rt| format!("{} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.race_organizers.report(), rt.race_car.report()))
