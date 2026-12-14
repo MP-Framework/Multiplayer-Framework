@@ -45,8 +45,8 @@ local WEATHERS = {"sunny", "clear", "clouds", "overcast", "fog", "drizzle", "rai
 local race = nil           -- the race being run, if any (one at a time)
 local serial = 0
 local drafts = {}          -- admin id -> the race they are defining
-local homes = {}           -- racer id -> {zone, key}: where they go back to
-local lost = {}            -- player key -> zone, for racers who left mid-race
+local homes = {}           -- racer id -> {zone, key, race}: where they go back to
+local lost = {}            -- player key -> home, only if still in that race zone
 
 local function tell(id, text)
     if id == 0 then print(text) else notice(id, text) end
@@ -285,11 +285,13 @@ local function send_home(id)
     local home = homes[id]
     homes[id] = nil
     if not home then return end
-    if player(id) then
+    local p = player(id)
+    if not p then
+        lost[home.key] = home
+    elseif p.key == home.key then
         remove_held_car(id)
-        set_zone(id, home.zone)
-    else
-        lost[home.key] = home.zone
+        -- A script or an admin may have already moved the player elsewhere.
+        if p.zone == home.race then set_zone(id, home.zone) end
     end
 end
 
@@ -336,7 +338,11 @@ end
 local function add_racer(id)
     local r = race
     local p = player(id)
-    homes[id] = {zone = p.zone, key = p.key}
+    -- A scene can finish during the race, and a previous grid is never a home.
+    local home = p.zone
+    if home == 1000 + id then home = 1
+    elseif home > ZONE_BASE and home <= ZONE_BASE + serial then home = 0 end
+    homes[id] = {zone = home, key = p.key, race = r.zone}
     r.racers[id] = {id = id, name = p.name, next = 2, done = false}
     table.insert(r.order, id)
     set_zone(id, r.zone)
@@ -497,12 +503,21 @@ set_interval(250, function()
     if timer % 4 == 0 then send_standings() end
 end)
 
+-- A held racer may change mode without leaving the grid.
+net.on("sixm:mode", function(src, on)
+    local home = homes[src]
+    if not home then return end
+    if on == true then home.zone = 1
+    elseif home.zone == 1 then home.zone = 0 end
+end)
+
 on("player_joined", function(p)
-    -- Back from a race they dropped out of: the shared world again.
-    local zone = lost[p.key]
-    if zone then
-        lost[p.key] = nil
-        set_zone(p.id, zone)
+    -- A fresh join starts at zero. Never replay a stale home over that.
+    local home = lost[p.key]
+    lost[p.key] = nil
+    local current = player(p.id)
+    if home and current and current.key == p.key and current.zone == home.race then
+        set_zone(p.id, home.zone)
     end
     send_starts(p.id)
 end)

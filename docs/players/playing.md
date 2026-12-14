@@ -11,7 +11,7 @@ zone or `/w #12 hello` for player 12. Whispers still pass through the server.
 
 Press **Backtick** to toggle the player list or use `/roster`. Find your
 friend's number. If `/players` shows them but the roster doesn't, compare
-`/zone` and game mode. When you're both visible, try `/tp #12`. This puts
+the zones in `/players` and game mode. When you're both visible, try `/tp #12`. This puts
 you **near** them, not in their car. Wait for a fresh position and for
 them to be alive and on the ground. Use the number if names are ambiguous.
 A name prefix must match just one visible peer. A recent old number can
