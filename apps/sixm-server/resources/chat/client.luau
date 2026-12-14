@@ -101,7 +101,7 @@ end)
 -- sixm's own /tp, for a server whose resources don't have one.
 local OWN: { Command } = {
 	{ name = "tp", help = "go to a player: /tp <name or #id>", usage = "/tp <name or #id>",
-		details = { "name: the start of a player's name, e.g. /tp An; Tab completes it", "#id: a player's number, from /players" } },
+		details = { "name: the start of a player's name, e.g. /tp An; Tab inserts #id", "#id: a player's number, from /players" } },
 }
 
 -- Every command that can be typed here: this game's resources' own, the
@@ -126,17 +126,19 @@ local function known(): { Command }
 	return out
 end
 
--- The commands whose first value is a player: their completion is a name.
+-- The commands whose first value is a player: show names but insert IDs.
 local NAMED = { tp = true, w = true, whisper = true, msg = true, move = true }
 
 -- What Tab gives for `text` (as typed before the first Tab) after `step`
 -- more Tabs, and every match. Unchanged when nothing matches.
 local function complete(text: string, step: number): (string, { string })
 	local matches = {}
+	local tokens: { [string]: string } = {}
 	local function pick(prefix: string, after: string): (string, { string })
 		if #matches == 0 then return text, matches end
 		table.sort(matches, function(a, b) return string.lower(a) < string.lower(b) end)
-		return prefix .. matches[step % #matches + 1] .. after, matches
+		local label = matches[step % #matches + 1]
+		return prefix .. (tokens[label] or label) .. after, matches
 	end
 	-- A command's name.
 	local word = text:match("^/(%S*)$")
@@ -178,35 +180,46 @@ local function complete(text: string, step: number): (string, { string })
 			end
 		end
 	end
-	-- A player: /tp's last value (it can name two), the others' first.
-	if not NAMED[string.lower(name)] then return text, matches end
+	-- A completed player is always one token, even for names like "Al Bo",
+	-- "#5" or "@a". Never revisit a whisper once its message has started.
+	local cmd = name:lower()
+	if not NAMED[cmd] then return text, matches end
+	local travel = cmd == "tp" or cmd == "move"
+	local admin = false
+	if travel then
+		for _, c in known() do
+			if c.name == "move" then admin = true end
+		end
+	end
 	local before, part = "", rest
-	if string.lower(name) == "tp" or string.lower(name) == "move" then
-		local head, last = rest:match("^(.*%s)(%S*)$")
-		if head then before, part = head, last end
+	if travel then
+		local first, tail = rest:match("^(%S+)%s+(.*)$")
+		if first and (first:match("^#%d+$") or first:lower():match("^@[pras]$")) then
+			if not admin or first:lower() == "@s" then return text, matches end
+			before, part = first .. " ", tail
+		end
 	elseif rest:find("%s") then
 		return text, matches
 	end
 	local prefix = text:sub(1, #text - #rest) .. before
 	local start = string.lower(part)
-	if start:sub(1, 1) == "@" then
-		if string.lower(name) ~= "tp" and string.lower(name) ~= "move" then return text, matches end
-		-- @a is for admins: the server lists its /move only for them.
-		local admin = false
-		for _, c in known() do
-			if c.name == "move" then admin = true end
+	if travel and start:sub(1, 1) == "@" then
+		local selectors = { "@p", "@r" }
+		if before ~= "" then table.insert(selectors, "@s")
+		elseif admin then table.insert(selectors, "@a") end
+		for _, s in selectors do
+			if s:sub(1, #start) == start then table.insert(matches, s) end
 		end
-		for _, s in { "@p", "@r", "@s", if admin then "@a" else nil } do
-			if s and s:sub(1, #start) == start then table.insert(matches, s) end
-		end
-		return pick(prefix, " ")
 	end
 	local mine = me()
 	if type(players) == "function" then
 		for _, p in players() do
-			if type(p) == "table" and type(p.name) == "string" and (not mine or p.id ~= mine.id)
-				and string.lower(p.name):sub(1, #start) == start then
-				table.insert(matches, p.name)
+			if type(p) == "table" and type(p.name) == "string" and type(p.id) == "number"
+				and (not mine or p.id ~= mine.id) and string.lower(p.name):sub(1, #start) == start then
+				local token = "#" .. p.id
+				local label = p.name .. " (" .. token .. ")"
+				tokens[label] = token
+				table.insert(matches, label)
 			end
 		end
 	end

@@ -107,7 +107,13 @@ end)
 
 -- A player by "#id", id, name or the start of a name.
 local function find(who: string): (number?, string?)
-	local id = tonumber((who:gsub("^#", "")))
+	if who:match("^#%d+$") then
+		local id = tonumber(who:sub(2))
+		if id and player(id) then return id end
+		-- Never fall through to a display name if a selected player left.
+		return nil, "they are not here"
+	end
+	local id = tonumber(who)
 	if id and player(id) then
 		return id
 	end
@@ -197,7 +203,7 @@ local function whisper_command(src, args, raw)
 	end
 	whisper(src, to, text)
 end
-local WHISPER = { "who: the start of a player's name or their #id; Tab completes the name", "text: what only they see" }
+local WHISPER = { "who: the start of a player's name or their #id; Tab inserts #id", "text: what only they see" }
 register_command("w", whisper_command, { help = "to one player: /w <name or #id> <text>", usage = "/w <who> <text>", details = WHISPER })
 register_command("whisper", whisper_command, { help = "as /w", usage = "/whisper <who> <text>", details = WHISPER })
 register_command("msg", whisper_command, { help = "as /w", usage = "/msg <who> <text>", details = WHISPER })

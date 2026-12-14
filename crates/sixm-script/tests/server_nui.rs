@@ -568,22 +568,22 @@ fn tab_completes_commands_players_and_help() {
     assert_eq!(tab("/me", 0).0, "/meet ", "this game's own commands too");
     assert_eq!(
         tab("/tp an", 0),
-        ("/tp Andrea ".into(), json!(["Andrea", "Andy"]))
+        ("/tp #3 ".into(), json!(["Andrea (#3)", "Andy (#2)"]))
     );
-    assert_eq!(tab("/tp an", 1).0, "/tp Andy ");
+    assert_eq!(tab("/tp an", 1).0, "/tp #2 ");
     assert_eq!(tab("/tp m", 0).0, "/tp m", "never yourself");
     assert_eq!(
-        tab("/tp Andy ti", 0).0,
-        "/tp Andy Tide ",
+        tab("/tp #2 ti", 0).0,
+        "/tp #2 #4 ",
         "/tp's second player"
     );
-    assert_eq!(tab("/w an", 0).0, "/w Andrea ");
+    assert_eq!(tab("/w an", 0).0, "/w #3 ");
     assert_eq!(
         tab("/w andy hi", 0).0,
         "/w andy hi",
         "a message isn't a name"
     );
-    assert_eq!(tab("/tp @", 0).1, json!(["@a", "@p", "@r", "@s"]));
+    assert_eq!(tab("/tp @", 0).1, json!(["@a", "@p", "@r"]));
     assert_eq!(tab("/help ti", 0).0, "/help time");
     assert_eq!(tab("/help /me", 0).0, "/help meet");
     assert_eq!(tab("hello", 0).0, "hello");
@@ -679,4 +679,54 @@ fn tab_completes_commands_players_and_help() {
         ["tp"],
         "sixm's own /tp when the server has none"
     );
+}
+
+#[test]
+fn completed_whispers_reach_only_the_selected_player_and_sender() {
+    let roster = r##"
+        people = {{id=1,name="Me"}, {id=2,name="Al"}, {id=3,name="Al Bo"},
+                  {id=4,name="#3"}, {id=5,name="@a"}, {id=6,name="2"}}
+        function me() return people[1] end
+        function players() return people end
+        function player(id) return people[id] end
+    "##;
+    let h = Harness::new(true);
+    h.vm.load("fixture", roster).unwrap();
+    h.vm.load("client", CHAT).unwrap();
+    assert!(h.vm.fire_net("chat:suggestions", None, &[json!([{"name":"move","help":"move"}])]).is_empty());
+    h.tick("t");
+    let tab = |line: &str, step: usize| {
+        h.nui("server-chat", json!({"action":"complete","text":line,"step":step}))
+            ["text"].as_str().unwrap().to_owned()
+    };
+    let server = Vm::new("chat", Limits::SERVER, |_| {}).unwrap();
+    server.load("roster", roster).unwrap();
+    server.load("capture", r#"
+        function set_interval() end
+        function now() return 0 end
+        function net.emit(id, event, m)
+            if event == "chat:add" then table.insert(sent, {id, m.kind, m.text}) end
+        end
+    "#).unwrap();
+    server.load("server", include_str!("../../../apps/sixm-server/resources/chat/server.luau")).unwrap();
+    for cmd in ["w", "whisper", "msg"] {
+        let line = format!("{}hello  there", tab(&format!("/{cmd} Al"), 1));
+        let raw = &line[1..];
+        let args: Vec<String> = raw.split_whitespace().skip(1).map(str::to_owned).collect();
+        server.load("reset", "sent = {}").unwrap();
+        server.command(cmd, 1, &args, raw).unwrap().unwrap();
+        assert_eq!(server.eval("return sent").unwrap(),
+            json!([[3,"whisper","hello  there"], [1,"whisper","hello  there"]]));
+    }
+    for cmd in ["w", "tp", "move"] {
+        for (name, id) in [("#3", 4), ("@a", 5), ("2", 6)] {
+            assert_eq!(tab(&format!("/{cmd} {name}"), 0), format!("/{cmd} #{id} "));
+            if cmd != "w" {
+                assert_eq!(tab(&format!("/{cmd} #2 {name}"), 0), format!("/{cmd} #2 #{id} "));
+            }
+        }
+    }
+    server.load("leave", "people[3] = nil; sent = {}").unwrap();
+    server.command("w", 1, &[], "w #3 secret").unwrap().unwrap();
+    assert_eq!(server.eval("return #sent == 1 and sent[1][1] == 1").unwrap(), json!(true));
 }
