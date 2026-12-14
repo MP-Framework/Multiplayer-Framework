@@ -285,10 +285,10 @@ fn whole_evening() {
     p.seats[2] = 1;
     p.check("driver and two riders");
 
-    p.client(5).command("zone 7");
+    h.console(&format!("zone #{} 7", p.ids[5]));
     p.away = Some(5);
     p.check("isolated zone");
-    p.client(5).command("zone 0");
+    h.console(&format!("zone #{} 0", p.ids[5]));
     p.away = None;
     p.check("zone restored");
 

@@ -226,7 +226,45 @@ end, { help = "who is in" })
 -- Story players and free roam are kept apart: a game says which it is when
 -- it connects, story players go to STORY_ZONE and only they are in it.
 local STORY_ZONE = 1
+local SCENE_ZONE = 1000
 local story: { [number]: boolean } = {}
+
+-- After a chat restart the server still knows each player's zone.
+local function in_story(id: number, zone: number): boolean
+	if story[id] ~= nil then
+		return story[id]
+	end
+	return zone == STORY_ZONE or zone == SCENE_ZONE + id
+end
+
+-- A game that connects again while the server still holds its place says
+-- its mode, then whether a cutscene is on. Nothing is said about one that
+-- ended while it was away, so a held scene zone is kept only this long
+-- without word of the cutscene. A cutscene itself is never timed.
+local SCENE_WORD_MS = 10000
+local waits: { [number]: number } = {}
+
+local function stop_waiting(id: number)
+	if waits[id] then
+		clear_timer(waits[id])
+		waits[id] = nil
+	end
+end
+
+local function wait_for_scene(id: number)
+	local timer
+	timer = set_timeout(SCENE_WORD_MS, function()
+		if waits[id] ~= timer then
+			return
+		end
+		waits[id] = nil
+		local now = player(id)
+		if now and story[id] and now.zone == SCENE_ZONE + id then
+			set_zone(id, STORY_ZONE)
+		end
+	end)
+	waits[id] = timer
+end
 
 net.on("sixm:mode", function(src: number, on: any)
 	local me = player(src)
@@ -234,23 +272,25 @@ net.on("sixm:mode", function(src: number, on: any)
 		return
 	end
 	story[src] = on == true
-	if story[src] and me.zone ~= STORY_ZONE then
+	stop_waiting(src)
+	-- Only change chat's own zones.
+	if story[src] and me.zone == SCENE_ZONE + src then
+		wait_for_scene(src)
+	elseif story[src] and me.zone == 0 then
 		set_zone(src, STORY_ZONE)
 		system(src, "story mode: you are with the other story players (zone " .. STORY_ZONE .. ")")
-	elseif not story[src] and me.zone == STORY_ZONE then
+	elseif not story[src] and (me.zone == STORY_ZONE or me.zone == SCENE_ZONE + src) then
 		set_zone(src, 0)
 		system(src, "you are back in free roam")
 	end
 end)
 
--- A story player watching a cutscene is alone, in a zone of their own.
-local SCENE_ZONE = 1000
-
 net.on("sixm:scene", function(src: number, on: any)
 	local me = player(src)
-	if not me or not story[src] then
+	if not me or not in_story(src, me.zone) then
 		return
 	end
+	stop_waiting(src)
 	if on == true and me.zone == STORY_ZONE then
 		set_zone(src, SCENE_ZONE + src)
 	elseif on ~= true and me.zone == SCENE_ZONE + src then
@@ -259,32 +299,53 @@ net.on("sixm:scene", function(src: number, on: any)
 end)
 
 register_command("zone", function(src, args)
-	if src == 0 then
-		return print("/zone is for players")
+	local function reply(text: string)
+		if src == 0 then print(text) else system(src, text) end
 	end
-	local me = player(src)
+	local target, value = src, args[1]
+	if value and (value:sub(1, 1) == "#" or args[2]) then
+		local digits = value:match("^#(%d+)$")
+		local id = digits and tonumber(digits)
+		if not id or id < 1 or id > 4294967295 then
+			return reply("use a player number: /zone #id <number>")
+		end
+		target, value = id, args[2]
+	end
+	if target == 0 or args[3] or (args[1] and not value) then
+		return reply("usage: /zone #id <number>")
+	end
+	local me = player(target)
 	if not me then
-		return
+		return reply("no player #" .. target)
 	end
-	if not args[1] then
-		return system(src, "you are in zone " .. me.zone .. ": /zone <number> to change, /zone 0 for the main one")
+	if not value then
+		return reply("you are in zone " .. me.zone .. ": /zone [#id] <number>")
 	end
-	local n = tonumber(args[1])
+	local n = value:match("^%d+$") and tonumber(value)
 	if not n or n % 1 ~= 0 or n < 0 or n > 999 then
-		return system(src, "zones are 0 to 999")
+		return reply("zones are 0 to 999")
 	end
-	if story[src] and n ~= STORY_ZONE then
-		return system(src, "story mode stays in zone " .. STORY_ZONE .. ": `story off` in F9 and restart for free roam")
+	-- After a restart, a race or other private resource zone conceals
+	-- the player's mode. Don't guess free roam and split them from story.
+	if story[target] == nil and me.zone >= SCENE_ZONE and me.zone ~= SCENE_ZONE + target then
+		return reply("mode unknown: leave the race or private zone first")
 	end
-	if not story[src] and n == STORY_ZONE then
-		return system(src, "zone " .. STORY_ZONE .. " is for story mode: `story on` in F9 and restart")
+	local is_story = in_story(target, me.zone)
+	if is_story and n ~= STORY_ZONE then
+		return reply("story mode stays in zone " .. STORY_ZONE .. ": `story off` in F9 and restart for free roam")
+	end
+	if not is_story and n == STORY_ZONE then
+		return reply("zone " .. STORY_ZONE .. " is for story mode: `story on` in F9 and restart")
 	end
 	if not allowed(src) then
-		return system(src, "wait a moment before changing zone again")
+		return reply("wait a moment before changing zone again")
 	end
-	set_zone(src, n)
-	system(src, "you are in zone " .. n)
-end, { help = "a separate copy of the world: /zone <0-999>" })
+	if not set_zone(target, n) then
+		return reply("could not move #" .. target)
+	end
+	if target ~= src then reply("#" .. target .. " is in zone " .. n) end
+	system(target, "you are in zone " .. n)
+end, { help = "a separate copy of the world: /zone [#id] <0-999>", restricted = true })
 
 -- The commands players may type, for the chat box's suggestions.
 local function suggestions(): { { name: string, help: string } }
@@ -298,6 +359,8 @@ local function suggestions(): { { name: string, help: string } }
 end
 
 on("player_joined", function(p)
+	-- A lost connection taken over: its game has yet to say its mode.
+	stop_waiting(p.id)
 	net.emit(p.id, "chat:suggestions", suggestions())
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " joined" })
 end)
@@ -305,6 +368,7 @@ end)
 on("player_left", function(p)
 	allowance[p.id] = nil
 	story[p.id] = nil
+	stop_waiting(p.id)
 	last_whisper[p.id] = nil
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)
