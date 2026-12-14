@@ -231,7 +231,7 @@ fn came_home(m: &Mod, skin: Skin) {
 }
 
 /// Back into our own character; the ped we played goes.
-fn restore(m: &Mod) {
+fn restore(m: &Mod, unloading: bool) {
     let Some(skin) = state().active else { return };
     let own = skin.own;
     let Some(now) = game::player_ped(m) else { return };
@@ -246,6 +246,10 @@ fn restore(m: &Mod) {
     }
     if !world::exists(m, own) { return; }
     if !skin.may_leave(now, || world::model_of(m, now)) { return; }
+    if !crate::protection::drain(m) && !unloading {
+        state().asked = Some(Ask::Back);
+        return;
+    }
     if move_into(m, now, own) {
         state().active = None;
         if skin.borrowed != now { return; }
@@ -267,7 +271,7 @@ pub fn stop(m: &Mod) {
         came_home(m, skin);
         return;
     }
-    restore(m);
+    restore(m, true);
 }
 
 /// Moves an asked change on.
@@ -277,7 +281,7 @@ pub fn tick(m: &Mod) {
     match asked {
         Some(Ask::Back) => {
             state().pending = None;
-            restore(m);
+            restore(m, false);
         }
         Some(Ask::Become(model)) => {
             if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
@@ -321,6 +325,10 @@ pub fn tick(m: &Mod) {
                     && world::model_of(m, g) == Some(p.model)
             });
             if let Some(ped) = new {
+                if !crate::protection::drain(m) {
+                    state().pending = Some(p);
+                    return;
+                }
                 // Home again a moment ago and not yet tidied up: the old
                 // borrowed ped must not stay behind.
                 let home = state().active.filter(|s| s.own == player);
