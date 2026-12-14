@@ -1687,3 +1687,18 @@ fn a_move_still_asked_for_at_go_is_dropped() {
     frame(&vm, 7.0);
     assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
 }
+
+#[test]
+fn a_retry_due_on_the_tick_of_go_is_not_made() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=500, y=500, z=0}").unwrap();
+    join_track(&vm);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+    // The move never started; GO falls at 2 s, the very tick the retry is
+    // due (and before this tick has made the count running).
+    vm.load("p", "roster_session = function() return {mode='free', latency=0} end").unwrap();
+    tell(&vm, "race:countdown", &[json!(1), json!(2000)]);
+    frame(&vm, 2.0);
+    frame(&vm, 5.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+}

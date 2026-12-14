@@ -873,7 +873,8 @@ end)
 -- before): moved to the grid now.
 net.on("race:move", function(serial)
     local r = current
-    if not r or r.serial ~= serial or r.car or r.moveTo or r.state == "running" then return end
+    if not r or r.serial ~= serial or r.car or r.moveTo or r.state == "running"
+        or (r.goAt and now() >= r.goAt) then return end
     r.near = nil
     move_to_grid(r)
 end)
@@ -968,8 +969,10 @@ on("tick", function()
     local t = now()
     -- A move to the grid ends on arrival, settled or not (seated, the racer
     -- may drive off before it settles), and at GO: one asked again later
-    -- would put them back at the start mid-race.
-    if r.moveTo and r.state == "running" then r.moveTo, r.seatLater = nil, nil end
+    -- would put them back at the start mid-race. GO counts from its moment,
+    -- before this tick switches the count to running further down.
+    local going = r.state == "running" or (r.state == "countdown" and r.goAt ~= nil and t >= r.goAt)
+    if r.moveTo and going then r.moveTo, r.seatLater = nil, nil end
     if r.moveTo then
         local pos = mine()
         local there = pos and flat(pos, r.moveTo) <= 8 and math.abs(pos.z - r.moveTo.z) <= 5
@@ -999,7 +1002,7 @@ on("tick", function()
     end
     -- Near the grid with no car yet: a server from before 2026-12-14 makes
     -- one only within 30 m of the racer, so they are moved to it.
-    if r.near and not r.car and r.nearAt and t - r.nearAt >= NEAR_WAIT and r.state ~= "running" then
+    if r.near and not r.car and r.nearAt and t - r.nearAt >= NEAR_WAIT and not going then
         r.near = nil
         move_to_grid(r)
     end
@@ -1008,7 +1011,7 @@ on("tick", function()
     if r.near and r.car and r.carAt and t - r.carAt >= SEAT_CHECK then
         r.near = nil
         local pos = mine()
-        if pos and r.grid and flat(pos, r.grid) > 10 and r.state ~= "running" then
+        if pos and r.grid and flat(pos, r.grid) > 10 and not going then
             r.seatLater = true
             move_to_grid(r)
         end
