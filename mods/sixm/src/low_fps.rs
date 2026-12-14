@@ -12,6 +12,7 @@ thread_local! {
 #[derive(Default)]
 struct State {
     active: bool,
+    remaining: u16,
     joined: bool,
     shown: usize,
     charged: Duration,
@@ -36,6 +37,7 @@ pub fn begin() -> Option<Instant> {
     let start = Instant::now();
     STATE.with_borrow_mut(|s| {
         s.active = true;
+        s.remaining = 2048;
         s.joined = false;
         s.shown = 0;
         s.charged = Duration::ZERO;
@@ -135,4 +137,36 @@ pub fn part<R>(frame: Option<Instant>, name: &'static str, f: impl FnOnce() -> R
     let result = f();
     charge(name, before, start.elapsed());
     result
+}
+
+
+/// Fine grained parts share the existing event, cooldown and five-part limit.
+/// Work after exhaustion remains in its parent's exclusive time.
+fn reserve(s: &mut State) -> Option<Duration> {
+    if !s.active || s.remaining == 0 { return None; }
+    s.remaining -= 1;
+    Some(s.charged)
+}
+
+pub fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    let Some(before) = STATE.with_borrow_mut(reserve) else { return f() };
+    let start = Instant::now();
+    let result = f();
+    charge(name, before, start.elapsed());
+    result
+}
+
+#[test]
+fn fine_spans_are_capped_without_skipping_work() {
+    STATE.with_borrow_mut(|s| *s = State { active: true, remaining: 2, ..State::default() });
+    let mut calls = 0;
+    for label in ["first", "second", "excess"] {
+        span(label, || calls += 1);
+    }
+    assert_eq!(calls, 3);
+    STATE.with_borrow_mut(|s| {
+        assert_eq!(s.window.parts.len(), 2);
+        assert_eq!(s.remaining, 0);
+        *s = State::default();
+    });
 }

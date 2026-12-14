@@ -845,7 +845,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
             && at.elapsed().as_secs() < 3 && (st.pos[0] - h.x).hypot(st.pos[1] - h.y) < AUDIENCE_M));
         if watched && s.last.is_none_or(|at| at.elapsed().as_millis() >= EVERY_MS)
             && let Some(model) = crate::world::model_of(m, me)
-            && let Some((print, locals, _, reach)) = sample(me)
+            && let Some((print, locals, _, reach)) = crate::low_fps::span("pose_sample", || sample(me))
         {
             let motion = s.rigs.entry(print).or_default();
             motion.observe(locals, &reach);
@@ -894,7 +894,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let rig = (model, shared, print);
         let compatible = same_rig(m, ped, model, shared, print);
         if let Some(allowed) = player_clips(npc, compatible, &clips) {
-            crate::anim::drive(m, id, ped, allowed, *at);
+            crate::low_fps::span("anim_drive", || crate::anim::drive(m, id, ped, allowed, *at));
         }
         if !compatible { continue }
         let before = old.get(&skeleton).filter(|b| b.player == id && b.npc == npc && b.rig == rig && now.saturating_duration_since(b.at).as_millis() <= STALE_MS);
