@@ -145,6 +145,8 @@ pub fn blocked() -> bool {
 
 /// Keeps the game from the input (true) or gives it back (false).
 pub fn set_blocked(on: bool) {
+    #[cfg(windows)]
+    if on && !blocked() { crate::rig::drive::revoke(); }
     if BLOCKED.swap(on, Ordering::AcqRel) == on {
         return;
     }

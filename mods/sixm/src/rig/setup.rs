@@ -1,4 +1,4 @@
-//! Preview only. No worker before a click, no waits for device or file I/O.
+//! Preview and saved driving preference. No device or file waits while editing.
 use super::*;
 use sixm_egui::egui::{self, Ui};
 use std::{fs, path::Path, thread::JoinHandle};
@@ -20,6 +20,8 @@ pub(crate) struct Setup {
     active: bool,
     demo: Option<(Frame, Profile)>,
     profile: Profile,
+    #[cfg(windows)]
+    pending_drive: bool,
     action: usize,
     preview: Preview,
     capture: Option<Frame>,
@@ -31,6 +33,10 @@ impl Setup {
         let mut state = Self::default();
         if let Ok((_, Some(p))) = load(dir) {
             state.profile = p;
+            #[cfg(windows)]
+            if state.profile.drive {
+                drive::configure(&state.profile);
+            }
         }
         state
     }
@@ -164,6 +170,12 @@ pub(super) fn simulated() -> Frame {
 impl Setup {
     pub(crate) fn close(&mut self) {
         #[cfg(windows)]
+        if std::mem::take(&mut self.pending_drive) {
+            // Closed before registration was acknowledged. Cancel the request;
+            // the in-memory and saved profile still have driving off.
+            drive::configure(&self.profile);
+        }
+        #[cfg(windows)]
         if let Some(w) = &self.worker {
             w.stop();
         }
@@ -212,7 +224,7 @@ impl Setup {
             }
         }
         ui.label("Keep the game window in front while setting up.");
-        ui.label("Setup only. Driving, shortcuts, gears and force feedback are off.");
+        ui.label("Shortcuts, gears and force feedback are off.");
 
         let reply = self.io.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(v) => Some(v),
@@ -225,6 +237,8 @@ impl Setup {
                 Ok((note, profile)) => {
                     if let Some(p) = profile {
                         self.profile = p;
+                        #[cfg(windows)]
+                        drive::configure(&self.profile);
                         self.preview = Preview::default();
                         self.capture = None;
                     }
@@ -240,6 +254,51 @@ impl Setup {
                 self.close();
                 self.note =
                     "Couldn't read the controllers. Check connections and try again.".into();
+            }
+        }
+        #[cfg(windows)]
+        if !self.active && self.demo.is_none() {
+            if self.pending_drive {
+                let Some(ok) = drive::request_result() else {
+                    ui.label("Checking wheel driving support…");
+                    return;
+                };
+                self.pending_drive = false;
+                if ok {
+                    self.profile.drive = true;
+                    self.save_settings(dir);
+                } else {
+                    self.note = drive::status().into();
+                    drive::configure(&self.profile);
+                }
+            }
+            let mut requested = self.profile.drive;
+            if ui
+                .add_enabled(
+                    self.io.is_none(),
+                    egui::Checkbox::new(&mut requested, "Drive with the wheel (early version)"),
+                )
+                .changed()
+            {
+                if requested {
+                    // No persisted opt-in until the tick accepts this specific request.
+                    let mut proposal = self.profile.clone();
+                    proposal.drive = true;
+                    self.pending_drive = true;
+                    drive::configure(&proposal);
+                    return;
+                }
+                self.profile.drive = false;
+                drive::configure(&self.profile);
+                self.save_settings(dir);
+            }
+            if self.profile.drive {
+                ui.label(drive::status());
+                ui.small("Switch driving off to edit calibration. Close setup to drive.");
+                if !self.note.is_empty() {
+                    ui.label(&self.note);
+                }
+                return;
             }
         }
         if !self.active && self.demo.is_none() {

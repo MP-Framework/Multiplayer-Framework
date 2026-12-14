@@ -1,9 +1,13 @@
-//! Read-only setup measurements. Nothing here publishes gameplay inputs.
+//! Wheel setup and opt-in Basic driving.
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 mod direct;
+#[cfg(windows)]
+pub(crate) mod drive;
+#[cfg(any(windows,test))]
+mod title_policy;
 mod guide;
 mod polling;
 #[cfg(windows)]
@@ -209,6 +213,8 @@ const ACTIONS: [&str; 18] = [
 ];
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 struct Profile {
+    #[serde(default)]
+    drive: bool,
     bindings: [Option<Binding>; ACTIONS.len()],
     // Intent only; no keyboard polling or change to existing shortcuts.
     keys: [Option<u32>; ACTIONS.len()],

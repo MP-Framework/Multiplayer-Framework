@@ -316,6 +316,19 @@ pub fn tick(m: &Mod) {
     }
 }
 
+/// Reuse the existing verified pause monitor only, never install anything here.
+#[cfg(windows)]
+pub(crate) fn clock_running() -> bool {
+    if NOTES.load(Ordering::Acquire) == 0 { return false; }
+    let Some(base) = base() else { return false; };
+    // SAFETY: same two resident data fields as the status command below;
+    // start verified the existing monitor before publishing NOTES.
+    unsafe {
+        std::ptr::read_volatile((base + HELD) as *const u8) & 2 == 0
+            && std::ptr::read_volatile((base + PAUSED) as *const [u8; 2]) == [0, 0]
+    }
+}
+
 /// `pause`: the flags and tokens now; `pause trace`: the last calls.
 pub fn command(m: &Mod, what: Option<&str>) -> Result<String, String> {
     let base = base().ok_or("pause: another build of the title")?;

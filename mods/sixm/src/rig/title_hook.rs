@@ -30,9 +30,11 @@ pub struct Pad {
 }
 const _: () = assert!(size_of::<Pad>() == 28);
 
-/// After a good reading: the receiver's address and the copy to change.
+/// After a good reading: the receiver's address, the copy to change, and
+/// whether an earlier device gave this receiver a good one in this pass (the
+/// title's own mark, `r13b`: cleared before the devices, set at +7A4273).
 /// Runs in the title's input update: no waiting, no natives, no panic.
-pub type Merge = extern "system" fn(receiver: usize, pad: *mut Pad);
+pub type Merge = extern "system" fn(receiver: usize, pad: *mut Pad, again: bool);
 
 const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
 const SITE_AT: usize = 0x7A_4249;
@@ -75,6 +77,7 @@ fn stub(page: usize, back: usize) -> Vec<u8> {
     let none = s.len();
     s.extend_from_slice(&[0x48, 0x89, 0xF1]); // mov rcx, rsi: the receiver
     s.extend_from_slice(&[0x48, 0x8D, 0x54, 0x24, 0x30]); // lea rdx, [rsp+30h]: the copy
+    s.extend_from_slice(&[0x45, 0x0F, 0xB6, 0xC5]); // movzx r8d, r13b: again
     s.extend_from_slice(&[0x41, 0xFF, 0xD2]); // call r10
     s[none - 1] = (s.len() - none) as u8; // none:
     s.extend_from_slice(&[0x49, 0xBB]); // mov r11, page
@@ -187,23 +190,25 @@ mod tests {
     use super::*;
 
     /// A stand-in for the title's function: the reading in `rcx`, the
-    /// receiver in `rdx`; the copy ends up at `r8`, the getter's answer in `al`.
-    const BEFORE: [u8; 17] = [
-        0x41, 0x54, 0x56, 0x57, // push r12; push rsi; push rdi
-        0x48, 0x83, 0xEC, 0x60, // sub rsp, 60h
+    /// receiver in `rdx`, the mark in `r9`; the copy ends up at `r8`, the
+    /// getter's answer in `al`.
+    const BEFORE: [u8; 22] = [
+        0x41, 0x55, 0x41, 0x54, 0x56, 0x57, // push r13; push r12; push rsi; push rdi
+        0x48, 0x83, 0xEC, 0x68, // sub rsp, 68h
+        0x4D, 0x89, 0xCD, // mov r13, r9
         0x49, 0x89, 0xCC, // mov r12, rcx
         0x48, 0x89, 0xD6, // mov rsi, rdx
         0x4C, 0x89, 0xC7, // mov rdi, r8
     ];
-    const REST: [u8; 26] = [
+    const REST: [u8; 28] = [
         0x0F, 0x10, 0x44, 0x24, 0x30, // movups xmm0, [rsp+30h]
         0x0F, 0x11, 0x07, // movups [rdi], xmm0
         0x0F, 0x10, 0x44, 0x24, 0x3C, // movups xmm0, [rsp+3Ch]
         0x0F, 0x11, 0x47, 0x0C, // movups [rdi+0Ch], xmm0
-        0x48, 0x83, 0xC4, 0x60, // add rsp, 60h
-        0x5F, 0x5E, 0x41, 0x5C, 0xC3, // pop rdi; pop rsi; pop r12; ret
+        0x48, 0x83, 0xC4, 0x68, // add rsp, 68h
+        0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0xC3, // pop rdi; pop rsi; pop r12; pop r13; ret
     ];
-    type Update = extern "system" fn(*const Reading, usize, *mut Pad) -> bool;
+    type Update = extern "system" fn(*const Reading, usize, *mut Pad, usize) -> bool;
 
     #[repr(C)]
     struct Reading {
@@ -222,8 +227,8 @@ mod tests {
     }
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
-    extern "system" fn gas(receiver: usize, pad: *mut Pad) {
-        SEEN.store(receiver, Ordering::SeqCst);
+    extern "system" fn gas(receiver: usize, pad: *mut Pad, again: bool) {
+        SEEN.store(receiver + again as usize, Ordering::SeqCst);
         // SAFETY: the copy on the stand-in's stack.
         unsafe { (*pad).right_trigger = 1.0 };
     }
@@ -266,11 +271,12 @@ mod tests {
             pad: stock,
             good: true,
         };
-        let run = |r: &Reading| {
+        let run_as = |r: &Reading, again: usize| {
             let mut out = Pad::default();
-            let good = update(r, 0x1234, &mut out);
+            let good = update(r, 0x1234, &mut out, again);
             (good, out)
         };
+        let run = |r: &Reading| run_as(r, 0);
         assert_eq!(run(&reading), (true, stock), "nothing asked: stock");
         give(page, Some(gas));
         let wheel = Pad {
@@ -279,6 +285,8 @@ mod tests {
         };
         assert_eq!(run(&reading), (true, wheel));
         assert_eq!(SEEN.swap(0, Ordering::SeqCst), 0x1234, "the receiver");
+        run_as(&reading, 1);
+        assert_eq!(SEEN.swap(0, Ordering::SeqCst), 0x1235, "not the first");
         reading.good = false;
         assert!(!run(&reading).0, "no reading stays no reading");
         assert_eq!(SEEN.load(Ordering::SeqCst), 0, "and is never changed");

@@ -1,6 +1,6 @@
 //! Input-only DirectInput worker. No driver calls or waiting on the UI thread.
 use super::*;
-use polling::{Backend, Lease, Pace, Poller, Timing};
+use polling::{Lease, Pace, Poller, Timing};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},

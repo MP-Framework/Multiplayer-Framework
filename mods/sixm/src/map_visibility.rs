@@ -64,6 +64,15 @@ pub(crate) fn open() -> bool {
     }
     m.hidden
 }
+/// Unlike chat visibility, control ownership requires positive evidence
+/// on this tick. Do not assume a missing registry or transitional page is safe.
+#[cfg(windows)]
+pub(crate) fn driving_clear() -> bool {
+    let Some(apps) = sample() else { return false; };
+    let Ok(mut m) = MONITOR.try_lock() else { return false; };
+    m.observe(Instant::now(), apps);
+    !m.hidden && apps.iter().all(|a| matches!(a, App::Phase(0 | 1)))
+}
 pub(crate) fn report() -> String {
     let m = MONITOR.lock().unwrap_or_else(|p| p.into_inner());
     format!("map or pause menu open {} (map {:?}, pause {:?}, opened {} times)", m.hidden, m.apps[0], m.apps[1], m.edges)
