@@ -1,0 +1,16 @@
+name: live database
+on:
+  push:
+    branches: [test/database-live, test/190-ci]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p sixm-server
+      - run: python tools/live-db/run.py target/release/sixm-server.exe live-run
