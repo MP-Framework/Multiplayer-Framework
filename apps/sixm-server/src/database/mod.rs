@@ -20,6 +20,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 type DatabaseResult<T> = Result<T, String>;
+mod translate;
 include!("settings.rs");
 include!("sql.rs");
 include!("worker.rs");
@@ -58,6 +59,7 @@ mod tests {
                     ..Default::default()
                 },
                 &query(kind, s.into(), None, &Settings::default()).unwrap(),
+                false,
             )
         };
         q(
@@ -340,6 +342,199 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
         flush(&engine);
     }
     #[test]
+    fn failed_commit_keeps_the_file_available() {
+        let dir = Scratch::new();
+        let engine = Engine::new(dir.0.clone(), Settings::default());
+        submit(&engine,"child",&[
+            ("run","CREATE TABLE parent(id INTEGER PRIMARY KEY)"),
+            ("run","CREATE TABLE children(parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"),
+        ]).recv().unwrap().unwrap();
+        let reason = submit(
+            &engine,
+            "child",
+            &[("run", "INSERT INTO children VALUES(77)")],
+        )
+        .recv()
+        .unwrap()
+        .err()
+        .unwrap();
+        assert!(reason.contains("FOREIGN KEY constraint failed"), "{reason}");
+        assert!(matches!(
+            read(&engine, "child", "SELECT count(*) FROM children"),
+            Ok(Answer::Scalar(SqlValue::Integer(0)))
+        ));
+        submit(
+            &engine,
+            "child",
+            &[
+                ("run", "INSERT INTO children VALUES(77)"),
+                ("run", "INSERT INTO parent VALUES(77)"),
+            ],
+        )
+        .recv()
+        .unwrap()
+        .unwrap();
+        flush(&engine);
+    }
+    #[test]
+    fn mysql_reads_expire_but_writes_survive_the_same_wait() {
+        let db = Connection::open_in_memory().unwrap();
+        let settings = Settings::default();
+        for kind in ["query", "prepare", "rawExecute"] {
+            let mysql = |sql: &str| Query {
+                mysql: true,
+                kind: kind.into(),
+                sql: sql.into(),
+                params: Default::default(),
+            };
+            assert!(
+                run_query(
+                    &db,
+                    &settings,
+                    &mysql("SELECT 1"),
+                    true,
+                    &mut Expansion::new(&settings)
+                )
+                .err()
+                .unwrap()
+                .contains("expired")
+            );
+            run_query(
+                &db,
+                &settings,
+                &mysql("CREATE TABLE IF NOT EXISTS notes (id INT PRIMARY KEY)"),
+                true,
+                &mut Expansion::new(&settings),
+            )
+            .unwrap();
+        }
+    }
+    #[test]
+    fn repeated_table_creation_never_changes_existing_schema_and_expansion_is_shared() {
+        let db = Connection::open_in_memory().unwrap();
+        let settings = Settings {
+            statements: 3,
+            ..Default::default()
+        };
+        let mut budget = Expansion::new(&settings);
+        db.execute("CREATE TABLE t(name TEXT)", []).unwrap();
+        let q = Query {
+            mysql: true,
+            kind: "query".into(),
+            params: Default::default(),
+            sql: "CREATE TABLE IF NOT EXISTS T(name VARCHAR(50),UNIQUE KEY by_name(name))".into(),
+        };
+        run_query(&db, &settings, &q, false, &mut budget).unwrap();
+        db.execute("INSERT INTO t VALUES('same'),('same')", [])
+            .unwrap();
+        assert!(run_query(&db, &settings, &q, false, &mut budget).is_err());
+        let mut tiny = Expansion { count: 2, bytes: 8 };
+        assert!(run_query(&db, &settings, &q, false, &mut tiny).is_err());
+    }
+    #[test]
+    fn mysql_index_failure_rolls_back_table() {
+        let tmp = Scratch::new();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        let script = vm("schema");
+        let session = engine.bind(&script).unwrap();
+        session.activate();
+        script
+            .load(
+                "invalid-index",
+                r#"db.mysql_query("CREATE TABLE broken(id INT, KEY by_missing(missing))")"#,
+            )
+            .unwrap();
+        assert!(matches!(
+            read(
+                &engine,
+                "schema",
+                "SELECT count(*) FROM sqlite_master WHERE name='broken'"
+            ),
+            Ok(Answer::Scalar(SqlValue::Integer(0)))
+        ));
+        script
+            .load(
+                "valid-index",
+                r#"db.mysql_query("CREATE TABLE fixed(id INT, KEY by_id(id))")"#,
+            )
+            .unwrap();
+        assert!(matches!(
+            read(
+                &engine,
+                "schema",
+                "SELECT count(*) FROM sqlite_master WHERE tbl_name='fixed'"
+            ),
+            Ok(Answer::Scalar(SqlValue::Integer(2)))
+        ));
+        flush(&engine);
+    }
+    #[test]
+    fn a_busy_lane_does_not_serialize_other_files() {
+        let tmp = Scratch::new();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        let lane = engine.bind(&vm("a")).unwrap();
+        let (ack, waiting) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        assert!(lane.lane.send(Work::Block(ack, gate)).is_ok());
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let first = submit(&engine, "a", &[("scalar", "SELECT 1")]);
+        let other = submit(&engine, "b", &[("scalar", "SELECT 2")]);
+        assert!(matches!(
+            other.recv_timeout(Duration::from_secs(2)),
+            Ok(Ok(Answer::Scalar(SqlValue::Integer(2))))
+        ));
+        assert!(matches!(first.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        release.send(()).unwrap();
+        assert!(first.recv_timeout(Duration::from_secs(2)).unwrap().is_ok());
+        flush(&engine);
+    }
+    #[test]
+    fn whole_server_stop_saves_resource_rows() {
+        use crate::resources::Resources;
+        use larp_net::server::ServerOptions;
+        let tmp = Scratch::new();
+        let folder = tmp.0.join("resources");
+        for owner in ["a", "b"] {
+            let dir = folder.join(owner);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("resource.toml"),
+                r#"server_scripts = ["server.luau"]"#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join("server.luau"),
+                r#"db.run("CREATE TABLE saves(value INTEGER)")
+on("resource_stopping",function() db.run("INSERT INTO saves VALUES(8)") end)"#,
+            )
+            .unwrap();
+        }
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let options = ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            ..Default::default()
+        };
+        let mut server = runtime
+            .block_on(larp_net::server::start(options, |_| {}))
+            .unwrap();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        let resources =
+            Resources::configured(engine, &server, folder, Default::default(), |line| {
+                eprintln!("{line}")
+            });
+        let _ = resources.console("resources");
+        assert!(runtime.block_on(server.goodbye()));
+        assert!(resources.settle(Duration::from_secs(10)));
+        for owner in ["a", "b"] {
+            let db = Connection::open(tmp.0.join(format!("db/{owner}.db"))).unwrap();
+            let total: i64 = db
+                .query_row("SELECT sum(value) FROM saves", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(total, 8);
+        }
+    }
+    #[test]
     fn ported_resource() {
         let tmp = Scratch::new();
         let engine = Engine::new(tmp.0.clone(), Settings::default());
@@ -349,7 +544,7 @@ on("resource_stopping",function() db.run("INSERT INTO t VALUES(8)") end)"#,
         vm.enable_fivem(&Default::default()).unwrap();
         vm.load("mysql", include_str!("../mysql.luau")).unwrap();
         let fixture = r#"
-db.run("CREATE TABLE money(id INTEGER PRIMARY KEY, note TEXT, extra TEXT, cash INTEGER)")
+MySQL.query("CREATE TABLE money(id INT PRIMARY KEY AUTO_INCREMENT, note VARCHAR(128), extra TEXT, cash BIGINT, KEY by_note(note)) ENGINE=InnoDB")
 MySQL.ready(function()
     local text = "O'Neil: ä 🎮"
     assert(MySQL.insert.await("INSERT INTO money VALUES(?,?,?,?)", {1,text,nil,"9007199254740993"}) == 1)

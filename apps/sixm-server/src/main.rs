@@ -826,7 +826,13 @@ fn serve(
             });
         let engine = database::Engine::new(config_path.with_file_name("data"), settings);
         let outstanding = engine.pending_writes.clone();
-        let resources = resources::Resources::configured(engine,&server, resource_dir.clone(), admins.keys.clone(), |line| println!("{} {line}", stamp()));
+        let resources = resources::Resources::configured(
+            engine,
+            &server,
+            resource_dir.clone(),
+            admins.keys.clone(),
+            |line| println!("{} {line}", stamp()),
+        );
         let port = server.addr.port();
         if to.listing.port == 0 {
             to.listing.port = port;

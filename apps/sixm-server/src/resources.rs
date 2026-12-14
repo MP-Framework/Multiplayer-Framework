@@ -168,9 +168,21 @@ impl Resources {
     /// Loads the resources in `dir` and starts their thread; the server
     /// tells it of players from now on.
     pub fn start(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, log: impl Fn(String) + Send + 'static) -> Resources {
-        Self::configured(crate::database::Engine::new(dir.join("../data"),Default::default()),server,dir,admins,log)
+        Self::configured(
+            crate::database::Engine::new(dir.join("../data"), Default::default()),
+            server,
+            dir,
+            admins,
+            log,
+        )
     }
-    pub fn configured(db:crate::database::Engine,server:&larp_net::server::Server,dir:PathBuf, admins:Admins,log:impl Fn(String)+Send+'static)->Resources{
+    pub fn configured(
+        db: crate::database::Engine,
+        server: &larp_net::server::Server,
+        dir: PathBuf,
+        admins: Admins,
+        log: impl Fn(String) + Send + 'static,
+    ) -> Resources {
         let (tx, rx) = mpsc::channel();
         server.set_scripts(Arc::new(ToThread(tx.clone())));
         let handle = server.handle();
@@ -214,7 +226,7 @@ impl Drop for Cars {
 }
 
 struct Running {
-    db:crate::database::Session,
+    db: crate::database::Session,
     lease: registry::Lease,
     _cars: Cars,
     vm: Vm,
@@ -223,7 +235,7 @@ struct Running {
 }
 
 struct Host {
-    db:crate::database::Engine,
+    db: crate::database::Engine,
     session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
     handle: Handle,
     dir: PathBuf,
@@ -334,7 +346,13 @@ fn good_name(name: &str) -> bool {
 }
 
 impl Host {
-    fn new(db:crate::database::Engine, handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
+    fn new(
+        db: crate::database::Engine,
+        handle: Handle,
+        dir: PathBuf,
+        admins: Admins,
+        log: Box<dyn Fn(String) + Send>,
+    ) -> Host {
         Host {
             db,
             session: Default::default(),
@@ -405,7 +423,9 @@ impl Host {
                 if let Err(error) = resource.db.pump_until(&resource.vm, until) {
                     (self.log)(format!("[{name}] database callback: {error}"));
                 }
-                if Instant::now() >= until { break; }
+                if Instant::now() >= until {
+                    break;
+                }
             }
             for (name, r) in &self.running {
                 for e in r.vm.tick() {
@@ -655,7 +675,7 @@ impl Host {
                 fivem::files_api(&vm, &dir)?;
                 vm.fivem_kvp(dir.join("kvp.json"))?;
                 vm.enable_fivem(&fx.said.info("server"))?;
-                vm.load("mysql",include_str!("mysql.luau"))?;
+                vm.load("mysql", include_str!("mysql.luau"))?;
                 let mut sources = Vec::new();
                 for path in &manifest.server_scripts {
                     let source = read(&dir, path)?;
@@ -679,7 +699,14 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { db, lease, vm, manifest, has_client, _cars: cars })
+            Ok(Running {
+                db,
+                lease,
+                vm,
+                manifest,
+                has_client,
+                _cars: cars,
+            })
         })();
         match loaded {
             Ok(r) => {

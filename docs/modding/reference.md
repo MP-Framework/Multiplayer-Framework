@@ -162,7 +162,7 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `resource_started` | `name` | Both, only the starting VM after loading. Also on restart. | `on("resource_started", print)` |
-| `resource_stopping` | none | Both, own VM before removal. Clean up here. | `on("resource_stopping", fn)` |
+| `resource_stopping` | none | Both, own VM before removal, including normal whole-server shutdown. Send final saves directly from this handler; do not wait for answers or start a thread. | `on("resource_stopping", fn)` |
 | `player_joined` | `p` | Server player without position; client `{id,name}` entering view. | `on("player_joined", function(p) print(p.id) end)` |
 | `player_left` | `p` | Similar departure record, not a final position. Client visibility changes need not be disconnects. | `on("player_left", function(p) print(p.id) end)` |
 | `tick` | none | Client frames, not a fixed rate. Use timers on the server. | `on("tick", fn)` |

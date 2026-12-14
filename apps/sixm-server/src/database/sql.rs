@@ -172,12 +172,15 @@ fn perform(db: &mut Connection, settings: &Settings, ticket: &Ticket) -> Databas
     db.execute_batch("BEGIN").map_err(err)?;
     db.authorizer(Some(authorize)).map_err(err)?;
     let mut result = Answer::Count(0);
+    let mut budget = Expansion::new(settings);
     for query in &ticket.queries {
         let start = Instant::now();
         let run = Duration::from_millis(settings.run_ms);
         db.progress_handler(500, Some(move || start.elapsed() >= run))
             .map_err(err)?;
-        result = execute(db, settings, query).map_err(|why| {
+        let expired =
+            !ticket.transaction && ticket.at.elapsed() > Duration::from_millis(settings.wait_ms);
+        result = run_query(db, settings, query, expired, &mut budget).map_err(|why| {
             format!(
                 "{} [{}]",
                 why,
@@ -197,15 +200,106 @@ fn perform(db: &mut Connection, settings: &Settings, ticket: &Ticket) -> Databas
     db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .map_err(err)?;
 
-    db.execute_batch("COMMIT")
-        .map_err(|_| "database commit outcome unknown; reconcile before retry")?;
+    if let Err(failure) = db.execute_batch("COMMIT") {
+        // A deferred constraint can fail COMMIT without ending the transaction.
+        // SQLite still gives us the choice of rolling it back in this case.
+        if db.is_autocommit() {
+            return Err("database commit outcome unknown; reconcile before retry".into());
+        }
+        let reason = err(failure);
+        let _ = db.execute_batch("ROLLBACK"); // The worker also closes this connection.
+        let prefix = ticket.queries.last().map_or_else(String::new, |last| {
+            last.sql
+                .chars()
+                .take(80)
+                .filter(|ch| !ch.is_control())
+                .collect()
+        });
+        return Err(format!("{reason} [{prefix}]"));
+    }
     Ok(if ticket.transaction {
         Answer::Committed
     } else {
         result
     })
 }
-fn execute(db: &Connection, settings: &Settings, query: &Query) -> DatabaseResult<Answer> {
+struct Expansion {
+    count: usize,
+    bytes: usize,
+}
+impl Expansion {
+    fn new(settings: &Settings) -> Self {
+        Self {
+            count: settings.statements,
+            bytes: settings.bytes,
+        }
+    }
+    fn charge(&mut self, sql: &str) -> DatabaseResult<()> {
+        self.count = self
+            .count
+            .checked_sub(1)
+            .ok_or("too many translated statements")?;
+        self.bytes = self
+            .bytes
+            .checked_sub(sql.len())
+            .ok_or("translated SQL too large")?;
+        Ok(())
+    }
+}
+fn run_query(
+    db: &Connection,
+    settings: &Settings,
+    query: &Query,
+    expired: bool,
+    budget: &mut Expansion,
+) -> DatabaseResult<Answer> {
+    if !query.mysql {
+        budget.charge(&query.sql)?;
+        return execute(db, settings, query, expired);
+    }
+    // Every generated index is part of the same worker transaction as its table.
+    // Never pass a translated string to execute_batch or reuse the original binds on indexes.
+    let generated = translate::translate(&query.sql)?;
+    for sql in &generated {
+        budget.charge(sql)?;
+    }
+    // IF NOT EXISTS must not retrofit indexes on a pre-existing table.
+    let existing = if generated.len() > 1
+        && let Some(name) = translate::conditional_table(&query.sql)?
+    {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type IN ('table','view') AND name=? COLLATE NOCASE)",[name],|row|row.get::<_,bool>(0)).map_err(err)?
+    } else {
+        false
+    };
+    let mut statements = generated.into_iter();
+    let sql = statements.next().ok_or("empty translation")?;
+    let first = Query {
+        sql,
+        params: query.params.clone(),
+        mysql: true,
+        kind: query.kind.clone(),
+    };
+    let answer = execute(db, settings, &first, expired)?;
+    if existing {
+        return Ok(answer);
+    }
+    for sql in statements {
+        let index = Query {
+            sql,
+            params: Default::default(),
+            mysql: false,
+            kind: "run".into(),
+        };
+        execute(db, settings, &index, false)?;
+    }
+    Ok(answer)
+}
+fn execute(
+    db: &Connection,
+    settings: &Settings,
+    query: &Query,
+    expired: bool,
+) -> DatabaseResult<Answer> {
     // 0.43 prepare_with_flags itself rejects nonempty statement tails.
     drop(
         db.prepare_with_flags(&query.sql, rusqlite::PrepFlags::SQLITE_PREPARE_NO_VTAB)
@@ -213,6 +307,10 @@ fn execute(db: &Connection, settings: &Settings, query: &Query) -> DatabaseResul
     );
     // Validate before cache lookup: an earlier schema is not authority.
     let mut stmt = db.prepare_cached(&query.sql).map_err(err)?;
+    // MySQL query, prepare and rawExecute can be either reads or writes.
+    if expired && stmt.readonly() {
+        return Err("read queue expired".into());
+    }
     // SAFETY: this connection belongs to this worker, reset before every operation.
     unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(db.handle(), 0) };
     let n = stmt.parameter_count();

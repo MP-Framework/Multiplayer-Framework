@@ -28,6 +28,8 @@ impl Drop for WriteCount {
 enum Work {
     Request(Ticket),
     Fence(mpsc::Sender<()>),
+    #[cfg(test)]
+    Block(mpsc::Sender<()>, mpsc::Receiver<()>),
 }
 pub struct Engine {
     pub pending_writes: Arc<AtomicUsize>,
@@ -111,6 +113,11 @@ impl Engine {
                             }
                             let _ = ticket.reply.send(result);
                             count.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        #[cfg(test)]
+                        Work::Block(ack, gate) => {
+                            let _ = ack.send(());
+                            let _ = gate.recv_timeout(Duration::from_secs(5));
                         }
                         Work::Fence(done) => {
                             pool.clear();

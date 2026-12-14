@@ -33,3 +33,11 @@ Use db.thread(function() local v,e=db.scalar.await("SELECT 1"); print(v,e) end) 
 
 FiveM: MySQL.ready schedules a server thread. MySQL.query.await("SELECT * FROM garage WHERE owner=?", {id}) returns rows. MySQL.Async.fetchAll(sql,args,callback) and exports.oxmysql:query(sql,args,callback) use the same resource file. Optional MySQL.lua library lines require no install. MySQL.single and scalar use the first row; scalar uses the first column. Missing binds are NULL and NULL fields become nil. MySQL.execute and exports.oxmysql:execute alias query. Raw selects return rows. Prepare unwraps a single row and then its single column. Multiple parameter sets are sequential, not atomic; use transaction for all-or-nothing. Database time is not CPU time, and the script keeps its remaining budget on resume.
 Copy examples/notes into the server resources directory. Use /note add hello, restart, then /note list. Notes require a player key. Do not store secrets: server operators have access.
+
+## Porting MySQL statements
+
+Only MySQL names translate SQL. Native db calls keep SQLite syntax. The translator runs on the file worker and all generated indexes share the original transaction and authorizer. Use one statement per call or a transaction list; pass data as bindings. Backtick identifiers and string literals are preserved. Double apostrophes inside strings, or bind values rather than relying on backslash escapes.
+
+Supported forms include integer widths, single-column AUTO_INCREMENT primary keys, text types, ENUM checks, DECIMAL, common UTF-8 table options, named KEY and UNIQUE KEY, INSERT IGNORE, REPLACE INTO, ON DUPLICATE KEY UPDATE with VALUES(column), common date functions, CONCAT, IF, IFNULL, RAND and LIMIT offset,count. Index names are scoped by table for MySQL calls. Drop them with DROP INDEX name ON table. Text defaults to ASCII NOCASE, not full Unicode folding. DECIMAL uses SQLite numeric affinity, not fixed-point arithmetic. Store money as integer minor units. Timestamps use UTC. Multi-unique upserts and INSERT IGNORE follow SQLite conflict rules, not all MySQL warnings or affected-row conventions.
+
+Remove prefix lengths from indexes. Set automatic update times explicitly. ALTER TABLE MODIFY and CHANGE require a deliberate rebuild and are not supported yet. ESX and QBCore still require non-database APIs.
