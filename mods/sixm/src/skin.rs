@@ -165,7 +165,11 @@ fn maintain(m: &Mod) {
         active.checked = Instant::now();
         *active
     };
-    let Some(g) = game::player_ped(m) else { return };
+    let Some(g) = game::player_ped(m) else {
+        // Nobody to ask about (a loading screen): not two checks in a row.
+        if let Some(active) = &mut state().active { active.settled(false, false); }
+        return;
+    };
     let calm = g == skin.own && in_play(m, g);
     if state().active.as_mut().is_some_and(|s| s.settled(g == skin.own, calm)) {
         came_home(m, skin);
@@ -210,7 +214,7 @@ fn move_into(m: &Mod, from: Guid, ped: Guid) -> bool {
 /// Alive, the picture there and the game's own camera on: no death, loading
 /// screen or scene that still has its own plans for the character.
 fn in_play(m: &Mod, player: Guid) -> bool {
-    !world::is_dead(m, player)
+    ped::is_ped_dead_or_dying(m, player, 1) == Some(false)
         && world::screen_faded_in(m)
         && m.call(n::IS_GAMEPLAY_CAM_RENDERING, &Args::new()).is_some_and(|r| r.bool())
 }
@@ -391,6 +395,8 @@ mod tests {
         // Dead or loading between.
         assert!(!s.settled(true, true) && !s.settled(true, false) && !s.settled(true, true));
         assert!(s.settled(true, true));
+        // No player at all for a check, as on a loading screen.
+        assert!(!s.settled(false, false) && !s.settled(true, true) && s.settled(true, true));
     }
 
     #[test]
