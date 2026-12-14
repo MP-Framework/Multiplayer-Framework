@@ -196,7 +196,37 @@ mod regression {
         fs::write(dir.join("day-10.db"),vec![9u8;1024]).unwrap();
         owner::Job::daily(Default::default(),"x.db".into()).one(&tmp.0,&Settings::default(),"x.db").unwrap();
         assert!(dir.join(saved).is_file());
-        assert!(!dir.join("day-3.db").exists() && dir.join("day-4.db").is_file());
+        assert!(!dir.join("day-3.db").exists());
+        for day in 4..=9 { assert!(dir.join(format!("day-{day}.db")).is_file()); }
+        assert_eq!(fs::read(dir.join("day-10.db")).unwrap(), vec![9u8; 1024]);
+    }
+    #[test]
+    fn daily_reader_does_not_block_either_file_in_the_lane() {
+        let tmp = Scratch::new();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        assert_eq!(owner::shard("a.db"), owner::shard("e.db"));
+        for name in ["a", "e"] {
+            submit(&engine, name, &[("run","CREATE TABLE t(x INTEGER)")]).recv().unwrap().unwrap();
+        }
+        let (ack, started) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        engine.daily.as_ref().unwrap().send(Daily::Pause("a.db".into(), ack, wait, done)).unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        for name in ["a", "e"] {
+            let save = submit(&engine, name, &[("run","INSERT INTO t VALUES (42)")]);
+            let read = submit(&engine, name, &[("scalar","SELECT x FROM t")]);
+            save.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+            assert!(matches!(read.recv_timeout(Duration::from_secs(1)).unwrap(),
+                Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(42))))));
+        }
+        resume.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        let path = fs::read_dir(tmp.0.join("backups/a.db")).unwrap().next().unwrap().unwrap().path();
+        let snapshot = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let n: i64 = snapshot.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 0);
+        flush(&engine);
     }
     fn pause(engine:&Engine,file:&str)->mpsc::Sender<()>{
         let (ack,rx)=mpsc::channel();
