@@ -692,6 +692,12 @@ pub(crate) fn games_own(population: Option<i32>) -> bool {
     population.is_some_and(|t| (1..7).contains(&t))
 }
 
+/// Whether the game's own vehicles around the player are cleared: in a race
+/// as it says, elsewhere in free roam on a server with `ambient = false`.
+fn sweeps(race_traffic: Option<bool>, ambient: Option<bool>, free_roam: bool) -> bool {
+    race_traffic.map_or(free_roam && ambient == Some(false), |on| !on)
+}
+
 /// Whether a shared car may be made a ghost: one of the race's, or any
 /// where the script has not said which are.
 pub(crate) fn may_ghost(only: Option<&std::collections::HashSet<u32>>, id: u32) -> bool {
@@ -843,7 +849,11 @@ impl RaceCar {
                 self.kept = Some(v);
             }
         }
-        if lock.is_some_and(|l| !l.traffic) {
+        // Cars parked before the server's `ambient = false` came through stay:
+        // turning the game's amounts down only stops new ones.
+        let ambient = view.and_then(|v| v.world_now()).map(|w| w.ambient);
+        let free_roam = !crate::story::active(m) && crate::world::screen_faded_in(m);
+        if sweeps(lock.map(|l| l.traffic), ambient, free_roam) {
             self.sweep_traffic(m);
         }
         if self.car.is_none() && self.ghosted.is_empty() && !self.ghost && self.held.is_none() {
@@ -914,7 +924,8 @@ impl RaceCar {
     }
 
     /// Clears the game's own vehicles (traffic, planes, parked cars) around
-    /// the player: a race's world has none. Taken away the way sixm retires
+    /// the player: a race's world has none, nor has a server's with
+    /// `ambient = false`. The last car the player drove stays. Taken away the way sixm retires
     /// its copies (hidden and frozen now, deleted a few at a time).
     fn sweep_traffic(&mut self, m: &Mod) {
         let now = Instant::now();
@@ -950,7 +961,7 @@ impl RaceCar {
         }
         if !cleared.is_empty() {
             self.swept = self.swept.saturating_add(cleared.len() as u32);
-            m.log(&format!("race: cleared {} of the game's vehicles (model/population: {})", cleared.len(), cleared.join(" ")));
+            m.log(&format!("traffic: cleared {} of the game's vehicles (model/population: {})", cleared.len(), cleared.join(" ")));
         }
     }
 
@@ -1198,6 +1209,16 @@ mod tests {
         assert!(!resets(true, false, false, false));
         // The last reset has not landed yet.
         assert!(!resets(true, true, true, true));
+    }
+
+    #[test]
+    fn cars_are_cleared_in_a_race_without_traffic_or_with_ambient_off() {
+        assert!(sweeps(Some(false), Some(true), true), "a race without traffic");
+        assert!(!sweeps(Some(true), Some(false), true), "a race that wants traffic");
+        assert!(sweeps(None, Some(false), true), "ambient = false");
+        assert!(!sweeps(None, Some(false), false), "never in the story or while loading");
+        assert!(!sweeps(None, Some(true), true));
+        assert!(!sweeps(None, None, true), "not on a server");
     }
 
     #[test]
