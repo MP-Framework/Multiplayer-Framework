@@ -29,7 +29,7 @@ db.insert("INSERT INTO shop_log(body) VALUES(?)", {"sale"}, print)
 ```
 Create garage and shop_log tables before the last two examples. Bind player input rather than constructing SQL. The script is responsible for checking player identity and zone again at callback time. No bank ledger or KVP changes.
 
-Transactions accept a dense array of SQL strings or {query=...,values={...}} tables, and call back with true or false and an optional error. A failed statement rolls the whole list back when the private connection closes. No manually supplied transaction control.
+Transactions accept a dense array of SQL strings or {query=...,values={...}} tables, and call back with true or false and an optional error. A failed statement rolls the whole list back when the private connection closes. No manually supplied transaction control. run_ms is the time for the whole list, not for each statement.
 Use db.thread(function() local v,e=db.scalar.await("SELECT 1"); print(v,e) end) in native server resources, or use CreateThread with FiveM scripts. Await resumes with the remaining budget. Recheck the original player before sending responses.
 
 FiveM: MySQL.ready schedules a server thread. MySQL.query.await("SELECT * FROM garage WHERE owner=?", {id}) returns rows. MySQL.Async.fetchAll(sql,args,callback) and exports.oxmysql:query(sql,args,callback) use the same resource file. Optional MySQL.lua library lines require no install. MySQL.single and scalar use the first row; scalar uses the first column. Missing binds are NULL and NULL fields become nil. MySQL.execute and exports.oxmysql:execute alias query. Raw selects return rows. Prepare unwraps a single row and then its single column. Multiple parameter sets are sequential, not atomic; use transaction for all-or-nothing. Database time is not CPU time, and the script keeps its remaining budget on resume.
@@ -53,7 +53,7 @@ Ordinary index prefixes are widened to full-column indexes. Set automatic update
 | Character sets and storage engines | Quoted UTF-8 and latin1 options and common ROW_FORMAT settings are accepted as metadata only. Input must be UTF-8. NOCASE only folds ASCII. |
 | Prefix and full-text indexes | Ordinary prefixes use whole columns. Unique prefixes and FULLTEXT are refused. |
 | Multi-table or offset-limited changes | LIMIT on UPDATE or DELETE needs a single unaliased table with an unshadowed rowid. Use nonnegative integer limits and ORDER BY to choose rows. |
-| Session insert identity | Use MySQL.insert, not LAST_INSERT_ID(). TRUNCATE deletes rows and resets the automatic counter within the transaction. |
+| Session insert identity | Use MySQL.insert, not LAST_INSERT_ID(). Several rows in one insert give the first new id, no new row gives 0. TRUNCATE deletes rows and resets the automatic counter within the transaction. |
 | MySQL JSON types | JSON_UNQUOTE uses SQLite scalar semantics: JSON booleans and null extracted by SQLite are not MySQL JSON objects. |
 
 ADD COLUMN IF NOT EXISTS checks the current table inside the same transaction. Multiple ADD clauses succeed together or roll back. SQLite restrictions on adding columns, constraints and defaults still apply.
