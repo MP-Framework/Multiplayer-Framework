@@ -131,6 +131,11 @@ and controller keep working. Under **More**, a wheel button can be given a
 controller button; each is off until you choose one. There are no gear
 changes or force feedback yet.
 
+While wheel driving is on, SixM writes a test log on this PC: product codes,
+calibration, wheel and pedal values, button numbers, speed and direction. No
+names, keys, addresses or places. **Show test log** opens its folder. Nothing
+is sent. Switch driving off to untick **Record a test log**.
+
 **Copy report** puts product codes, control counts, driver ranges and the
 guide's observed movement on the clipboard. **Save report** writes the same
 information to `wheel-report.json` locally. Zero product codes mean unknown.

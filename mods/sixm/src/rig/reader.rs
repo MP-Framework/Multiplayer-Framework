@@ -62,6 +62,9 @@ pub(super) struct Reader {
 }
 impl Reader {
     pub(super) fn start(pace: Pace) -> Option<Self> {
+        Self::recording(pace, None)
+    }
+    pub(super) fn recording(pace: Pace, mut log: Option<test_log::Edges>) -> Option<Self> {
         let shared = Arc::new(Shared {
             origin: Instant::now(),
             beat: AtomicU64::new(0),
@@ -96,7 +99,11 @@ impl Reader {
                     let interval = previous
                         .replace(start)
                         .map_or(Duration::ZERO, |old| start.duration_since(old));
+                    if let Some(log) = &mut log {
+                        log.observe(frame.as_ref(), |id| source.facts(id));
+                    }
                     timing.record(start.elapsed(), interval, pace);
+                    if let Some(log) = &mut log { log.timing(timing); }
                     *s.slot.lock().unwrap_or_else(|e| e.into_inner()) =
                         (frame, timing, source.window);
                     thread::sleep(pace.period().saturating_sub(start.elapsed()));

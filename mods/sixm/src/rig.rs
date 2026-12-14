@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 mod direct;
 #[cfg(windows)]
+mod test_log;
+#[cfg(windows)]
 pub(crate) mod drive;
 #[cfg(any(windows,test))]
 mod title_policy;
@@ -228,8 +230,10 @@ const ACTIONS: [&str; 18] = [
     "Look back",
     "Setup page",
 ];
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct Profile {
+    #[serde(default = "record_default")]
+    record: bool,
     #[serde(default)]
     drive: bool,
     bindings: [Option<Binding>; ACTIONS.len()],
@@ -246,6 +250,14 @@ struct Binding {
     index: usize,
     button: bool,
     curve: Curve,
+}
+
+fn record_default() -> bool { true }
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self { record: true, drive: false, bindings: Default::default(), pad: Default::default(), keys: Default::default() }
+    }
 }
 
 impl Binding {

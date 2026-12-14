@@ -252,6 +252,7 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
     let Some(recent) = RECENT.get() else {
         return;
     };
+    let token = test_log::token();
     let now = ms(Instant::now());
     OBSERVED.fetch_max(now, SeqCst);
     let epoch = EPOCH.load(SeqCst);
@@ -279,7 +280,9 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
     let _ = CACHE.try_with(|cell| {
         let mut cache = cell.get();
         let at = ms(Instant::now());
-        let value = input.read(!again, &mut cache, receiver, at, Some(stock(pad)), z);
+        let before = stock(pad);
+        let value = input.read(!again, &mut cache, receiver, at, Some(before), z);
+        let mut age = None;
         cell.set(cache);
         if let Some(mut channels) = value
             && ENABLED.load(SeqCst)
@@ -299,6 +302,10 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
                 .digital(epoch, ms(Instant::now()))
                 .map_or(0, |(_, bits)| bits);
             copy(pad, channels);
+            age = cache.and_then(|s| at.checked_sub(s.oldest));
+        }
+        if token != 0 {
+            test_log::observe(token, at, before, stock(pad), z, age, recent.multiple(at), again);
         }
     });
 }
@@ -307,11 +314,15 @@ extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
 // serialized by STATE. No callback takes STATE or the settings lock.
 static SETTINGS: Mutex<Option<Profile>> = Mutex::new(None);
 static STATE: Mutex<Runtime> = Mutex::new(Runtime {
+    writer: None,
+    log: None,
     stopping: false,
     drive: None,
     retired: Vec::new(),
 });
 struct Runtime {
+    writer: Option<test_log::Writer>,
+    log: Option<test_log::Log>,
     stopping: bool,
     drive: Option<Drive>,
     retired: Vec<reader::Reader>,
@@ -364,6 +375,10 @@ pub(super) fn configure(p: &Profile) {
 }
 
 impl Runtime {
+    fn report(&mut self, value: u8) {
+        STATUS.store(value, SeqCst);
+        if let Some(log) = &mut self.log { log.status(status()); }
+    }
     fn detach(&mut self) {
         ENABLED.store(false, SeqCst);
         EPOCH.fetch_add(1, SeqCst);
@@ -376,29 +391,47 @@ impl Runtime {
     }
     fn apply(&mut self, p: &Profile) -> u8 {
         self.detach();
+        if let Some(mut previous) = self.log.take() {
+            previous.status("Wheel driving is off.");
+        }
         if !p.drive {
             return OFF;
         }
+        ORIGIN.get_or_init(Instant::now);
+        let mut edges = None;
+        if let Some((log, observer)) = test_log::begin(&mut self.writer, p, ms(Instant::now())) {
+            self.log = Some(log);
+            edges = Some(observer);
+        }
+        let hook = |why: Result<&'static str, &str>| {
+            if let Some(log) = &self.log { log.hook(why); }
+        };
         let Some(controls) = Controls::new(p) else {
+            hook(Ok("not attempted: calibration"));
             return PROFILE;
         };
         if self.retired.len() >= 32 {
+            hook(Ok("not attempted: reader limit"));
             return VERSION;
         }
-        ORIGIN.get_or_init(Instant::now);
         VALUES.get_or_init(Slot::default);
         RECENT.get_or_init(Recent::default);
-        if title_hook::start().is_err() {
+        if let Err(reason) = title_hook::start() {
+            hook(Err(&reason));
             return VERSION;
         }
-        let Some(reader) = reader::Reader::start(polling::Pace::Driving) else {
+        let Some(reader) = reader::Reader::recording(polling::Pace::Driving, edges) else {
+            hook(Ok("installed: reader failed"));
             return DEVICE;
         };
         if !title_hook::set(Some(merge)) {
+            hook(Ok("installed: registration failed"));
             reader.stop();
             self.retired.push(reader);
             return VERSION;
         }
+        hook(Ok("installed and registered"));
+        if let Some(log) = &self.log { log.activate(); }
         self.drive = Some(Drive {
             reader,
             controls,
@@ -538,21 +571,27 @@ pub(crate) fn tick(m: &Mod) {
         if REQUEST.swap(false, SeqCst)
             && let Some(p) = command.as_ref()
         {
-            STATUS.store(state.apply(p), SeqCst);
+            let result = state.apply(p);
+            state.report(result);
         }
         return;
     }
     if let Some(d) = state.drive.as_mut() {
         if d.reader.finished() {
             state.detach();
-            STATUS.store(DEVICE, SeqCst);
+            state.report(DEVICE);
+            state.log.take();
             return;
         }
         if epoch != EPOCH.load(SeqCst) {
             d.pause(ms(at), true);
             return;
         }
-        STATUS.store(d.update(car, at, window, epoch), SeqCst);
+        let result = d.update(car, at, window, epoch);
+        state.report(result);
+        if let Some(log) = &mut state.log {
+            log.tick(m, car.map(|c| (c.vehicle, c.model)), result == MOVING, at);
+        }
     }
 }
 
@@ -570,11 +609,14 @@ pub(crate) fn unload() {
     state.stopping = true;
     state.detach();
     let drained = drain(title_hook::stop);
+    if let Some(mut log) = state.log.take() { log.status("Wheel driving is off."); }
+    let writer = state.writer.take();
     let workers = std::mem::take(&mut state.retired);
     drop(state);
     for r in workers {
         r.join();
     }
+    if let Some(writer) = writer { writer.join(); }
     if !drained {
         // stop consumes the token. Retrying cannot prove anything. Keep this
         // DLL resident even if the platform refuses to pin it.

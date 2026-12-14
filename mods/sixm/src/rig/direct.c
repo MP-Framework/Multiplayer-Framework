@@ -220,6 +220,42 @@ IDirectInputDevice8W *sixm_di_open(Context *ctx, HWND window,
     return dev;
 }
 
+// Only the driving reader, once per observed connection while logging.
+typedef struct {
+    HRESULT caps_hr, center_hr;
+    DWORD flags, type, period, resolution, driver, firmware, center;
+    HRESULT object_hr[64];
+    DWORD actuator[64];
+} Facts;
+C_ASSERT(sizeof(Facts) == 548);
+
+void sixm_di_facts(IDirectInputDevice8W *dev, DWORD axes, Facts *out) {
+    DIDEVCAPS caps = {0};
+    caps.dwSize = sizeof(caps);
+    out->caps_hr = IDirectInputDevice8_GetCapabilities(dev, &caps);
+    if (SUCCEEDED(out->caps_hr)) {
+        out->flags = caps.dwFlags;
+        out->type = caps.dwDevType;
+        out->period = caps.dwFFSamplePeriod;
+        out->resolution = caps.dwFFMinTimeResolution;
+        out->driver = caps.dwFFDriverVersion;
+        out->firmware = caps.dwFirmwareRevision;
+    }
+    DIPROPDWORD center = {0};
+    center.diph.dwSize = sizeof(center);
+    center.diph.dwHeaderSize = sizeof(center.diph);
+    center.diph.dwHow = DIPH_DEVICE;
+    out->center_hr = IDirectInputDevice8_GetProperty(dev, DIPROP_AUTOCENTER, &center.diph);
+    if (SUCCEEDED(out->center_hr)) out->center = center.dwData;
+    for (DWORD n = 0; n < axes && n < 64; ++n) {
+        DIDEVICEOBJECTINSTANCEW object = {0};
+        object.dwSize = sizeof(object);
+        out->object_hr[n] = IDirectInputDevice8_GetObjectInfo(dev, &object, n * 4, DIPH_BYOFFSET);
+        if (SUCCEEDED(out->object_hr[n]))
+            out->actuator[n] = (object.dwFlags & DIDOI_FFACTUATOR) != 0;
+    }
+}
+
 int sixm_di_read(IDirectInputDevice8W *dev, Reading *out) {
     if (FAILED(IDirectInputDevice8_Poll(dev))) return 0;
     return SUCCEEDED(IDirectInputDevice8_GetDeviceState(dev, sizeof(*out), out));

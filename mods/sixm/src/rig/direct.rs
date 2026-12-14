@@ -43,6 +43,7 @@ unsafe extern "C" {
     fn sixm_di_scan(ctx: Handle, out: *mut Entry, capacity: u32) -> i32;
     fn sixm_di_open(ctx: Handle, window: Handle, item: *const Entry, layout: *mut Layout)
     -> Handle;
+    fn sixm_di_facts(controller: Handle, axes: u32, facts: *mut Facts);
     fn sixm_di_read(controller: Handle, out: *mut Reading) -> i32;
     fn sixm_di_close(controller: Handle);
 }
@@ -331,6 +332,27 @@ impl Direct {
         Some(())
     }
 }
+#[repr(C)]
+pub(super) struct Facts {
+    pub caps_hr: i32, pub center_hr: i32,
+    pub flags: u32, pub kind: u32, pub period: u32, pub resolution: u32,
+    pub driver: u32, pub firmware: u32, pub center: u32,
+    pub object_hr: [i32;64], pub actuator: [u32;64],
+}
+const _: () = assert!(size_of::<Facts>() == 548 && align_of::<Facts>() == 4);
+
+impl Direct {
+    pub(super) fn facts(&self, id: &Id) -> Option<Facts> {
+        let d = self.live.iter().find(|d| d.id == *id)?;
+        // SAFETY: integer-only zeroable repr(C), owned live handle on reader thread.
+        unsafe {
+            let mut facts: Facts = std::mem::zeroed();
+            sixm_di_facts(d.handle, d.layout.axes, &mut facts);
+            Some(facts)
+        }
+    }
+}
+
 impl Backend for Direct {
     type Token = u64;
     fn read(&mut self) -> Option<Vec<Result<(u64, Device), String>>> {

@@ -30,6 +30,8 @@ pub(crate) struct Setup {
 
 impl Setup {
     pub(crate) fn load_settings(dir: &Path) -> Self {
+        #[cfg(windows)]
+        test_log::directory(dir);
         let mut state = Self::default();
         if let Ok((_, Some(p))) = load(dir) {
             state.profile = p;
@@ -292,6 +294,27 @@ impl Setup {
                 drive::configure(&self.profile);
                 self.save_settings(dir);
             }
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!self.profile.drive && self.io.is_none(),
+                    egui::Checkbox::new(&mut self.profile.record, "Record a test log (stays on this PC)"))
+                    .on_disabled_hover_text("Switch driving off to change recording.").changed() {
+                    self.save_settings(dir);
+                }
+                if ui.add_enabled(self.io.is_none(), egui::Button::new("Show test log")).clicked() {
+                    let path = test_log::path(dir);
+                    self.task(move || {
+                        if !path.is_file() { return Err("Drive first, then the log is here."); }
+                        // Explorer wants the quotes round the path only.
+                        use std::os::windows::process::CommandExt;
+                        let mut select = std::ffi::OsString::from("/select,\"");
+                        select.push(path);
+                        select.push("\"");
+                        std::process::Command::new("explorer.exe").raw_arg(select).spawn()
+                            .map_err(|_| "Cannot show the test log.")?;
+                        Ok(("Test log selected.", None))
+                    });
+                }
+            });
             if self.profile.drive {
                 ui.label(drive::status());
                 ui.small("Switch driving off to edit calibration. Close setup to drive.");
