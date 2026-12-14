@@ -34,6 +34,23 @@ pub struct Plate {
     /// 1 near, smaller farther away; and how opaque, from 1 to 0.
     pub scale: f32,
     pub opacity: f32,
+    /// Health from 0 to 1, where known: a bar of it under the card.
+    pub health: Option<f32>,
+    /// Armour from 0 to 1, where known: a bar of it under the health while
+    /// any is worn, none without.
+    pub armour: Option<f32>,
+    pub voice: Voice,
+}
+
+/// What a plate shows of a player's voice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Voice {
+    #[default]
+    Quiet,
+    /// Talking: the card's edge goes pink, with a wave beside the name.
+    Talking,
+    /// Muted by this player: a struck-through microphone beside the name.
+    Muted,
 }
 
 /// The name's size, in points, at scale 1.
@@ -55,6 +72,19 @@ const ROOM: usize = 2;
 const SHADOW: f32 = 2.0;
 /// The pictures' texture numbers start here, apart from any other's.
 const FIRST_TEXTURE: u64 = 0x5158_0000;
+/// A small white texture of the plates' own, for the bars' plain colours.
+const WHITE: TextureId = TextureId::User(FIRST_TEXTURE - 1);
+/// The voice icon's size, in points at scale 1.
+const ICON: f32 = 14.0;
+/// The bars' colours: health as it falls, and armour.
+const HEALTHY: Color32 = Color32::from_rgb(236, 236, 242);
+const HURT: Color32 = Color32::from_rgb(255, 179, 71);
+const CRITICAL: Color32 = Color32::from_rgb(255, 106, 77);
+const ARMOUR: Color32 = Color32::from_rgb(127, 184, 255);
+/// The bars' empty part.
+const TRACK: Color32 = Color32::from_rgba_premultiplied(8, 8, 11, 178);
+/// The bars come in this many segments.
+const SEGMENTS: usize = 5;
 
 /// Pictures made since the mod was loaded, by every [`Pictures`].
 static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -82,6 +112,7 @@ struct Look {
     id: u32,
     /// The picture's size, in tenths.
     class: u8,
+    voice: Voice,
 }
 
 impl Look {
@@ -90,6 +121,7 @@ impl Look {
             name: p.name.clone(),
             id: p.id,
             class: class(p.scale),
+            voice: p.voice,
         }
     }
     fn scale(&self) -> f32 {
@@ -101,17 +133,99 @@ impl Look {
 }
 
 /// A card's size, and its badge's width, from the name's and the badge
-/// number's widths at scale `s`.
-fn measure(s: f32, name: f32, number: f32) -> (egui::Vec2, f32) {
+/// number's widths at scale `s`, with room for a voice icon after the name
+/// where `icon`.
+fn measure(s: f32, name: f32, number: f32, icon: bool) -> (egui::Vec2, f32) {
     let pad = 8.0 * s;
     let badge = number + 2.0 * 6.0 * s;
+    let icon = if icon { 6.0 * s + ICON * s } else { 0.0 };
     (
         vec2(
-            4.0 * s + pad + name + pad + badge + 4.0 * s,
+            4.0 * s + pad + name + icon + pad + badge + 4.0 * s,
             NAME * s + 2.0 * 6.0 * s,
         ),
         badge,
     )
+}
+
+/// The colour of a health bar at `health` (0 to 1).
+fn health_colour(health: f32) -> Color32 {
+    if health <= 0.25 {
+        CRITICAL
+    } else if health <= 0.5 {
+        HURT
+    } else {
+        HEALTHY
+    }
+}
+
+/// The bars under a plate's card in whole pixels at `pixels_per_point`:
+/// the gap before each, and each one's height, share full and colour.
+fn bars(p: &Plate, pixels_per_point: f32) -> (f32, Vec<(f32, f32, Color32)>) {
+    let s = step(p.scale);
+    let px = |points: f32, least: f32| (points * s * pixels_per_point).round().max(least);
+    let mut rows = Vec::new();
+    if let Some(health) = p.health {
+        let health = health.clamp(0.0, 1.0);
+        rows.push((px(4.0, 3.0), health, health_colour(health)));
+    }
+    if let Some(armour) = p.armour.filter(|a| *a > 0.0) {
+        rows.push((px(3.0, 2.0), armour.min(1.0), ARMOUR));
+    }
+    (px(2.5, 2.0), rows)
+}
+
+/// How tall the bars under a plate's card are, in points.
+fn bars_height(p: &Plate, pixels_per_point: f32) -> f32 {
+    let (gap, rows) = bars(p, pixels_per_point);
+    rows.iter().map(|(h, _, _)| gap + h).sum::<f32>() / pixels_per_point
+}
+
+/// The bars under `card` (in points), drawn in [`WHITE`]'s plain colours,
+/// each in segments, faded by `opacity`.
+fn bar_mesh(p: &Plate, card: Rect, pixels_per_point: f32, opacity: f32) -> Option<Mesh> {
+    let (gap, rows) = bars(p, pixels_per_point);
+    if rows.is_empty() {
+        return None;
+    }
+    let ppp = pixels_per_point;
+    let left = (card.left() * ppp).round();
+    let width = (card.width() * ppp).round();
+    let n = SEGMENTS as f32;
+    let each = (width - (n - 1.0) * gap) / n;
+    let mut mesh = Mesh::with_texture(WHITE);
+    let mut top = (card.bottom() * ppp).round();
+    // Anywhere in the white texture is white: its middle.
+    let white = Rect::from_min_max(egui::pos2(0.5, 0.5), egui::pos2(0.5, 0.5));
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Rect::from_min_max(
+            egui::pos2(x0 / ppp, y0 / ppp),
+            egui::pos2(x1 / ppp, y1 / ppp),
+        )
+    };
+    for (height, full, colour) in rows {
+        top += gap;
+        for i in 0..SEGMENTS {
+            let from = i as f32 * (each + gap);
+            let (x0, x1) = ((left + from).round(), (left + from + each).round());
+            mesh.add_rect_with_uv(
+                rect(x0, top, x1, top + height),
+                white,
+                TRACK.gamma_multiply(opacity),
+            );
+            let part = (full * n - i as f32).clamp(0.0, 1.0);
+            if part > 0.0 {
+                let x = (x0 + part * (x1 - x0)).round().max(x0 + 1.0);
+                mesh.add_rect_with_uv(
+                    rect(x0, top, x, top + height),
+                    white,
+                    colour.gamma_multiply(opacity),
+                );
+            }
+        }
+        top += height;
+    }
+    Some(mesh)
 }
 
 /// Where each card goes on `screen`, nearest first as given, at the size
@@ -164,6 +278,7 @@ fn layout(
 fn shapes(
     look: &Look,
     size: egui::Vec2,
+    name_width: f32,
     badge_width: f32,
     mut text: impl FnMut(String, f32, Color32) -> Arc<Galley>,
 ) -> Vec<Shape> {
@@ -185,7 +300,10 @@ fn shapes(
         RectShape::stroke(
             card,
             6.0 * s,
-            Stroke::new(1.0, Color32::from_white_alpha(28)),
+            match look.voice {
+                Voice::Talking => Stroke::new(1.0, PINK),
+                _ => Stroke::new(1.0, Color32::from_white_alpha(28)),
+            },
             egui::StrokeKind::Inside,
         )
         .into(),
@@ -216,6 +334,58 @@ fn shapes(
         NAME * s,
         Color32::from_gray(240),
     ));
+    // The voice icon after the name, drawn on a 24-unit square.
+    let icon = Rect::from_min_size(
+        egui::pos2(text_left + name_width + 6.0 * s, middle - ICON * s / 2.0),
+        vec2(ICON * s, ICON * s),
+    );
+    let at = |x: f32, y: f32| icon.min + vec2(x, y) * (icon.width() / 24.0);
+    let pen = |colour| Stroke::new(2.4 * ICON * s / 24.0, colour);
+    match look.voice {
+        Voice::Quiet => {}
+        Voice::Talking => {
+            for (x, top) in [
+                (4.0, 10.0),
+                (8.0, 7.0),
+                (12.0, 4.0),
+                (16.0, 7.0),
+                (20.0, 10.0),
+            ] {
+                out.push(Shape::line_segment(
+                    [at(x, top), at(x, 24.0 - top)],
+                    pen(PINK),
+                ));
+            }
+        }
+        Voice::Muted => {
+            let grey = Color32::from_rgb(196, 196, 207);
+            let capsule = Rect::from_min_max(at(9.0, 3.0), at(15.0, 14.0));
+            out.push(
+                RectShape::stroke(
+                    capsule,
+                    capsule.width() / 2.0,
+                    pen(grey),
+                    egui::StrokeKind::Middle,
+                )
+                .into(),
+            );
+            let cup = (0..=8)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 8.0;
+                    at(12.0 + 7.0 * a.cos(), 11.0 + 7.0 * a.sin())
+                })
+                .collect();
+            out.push(Shape::line(cup, pen(grey)));
+            out.push(Shape::line_segment(
+                [at(12.0, 18.0), at(12.0, 21.0)],
+                pen(grey),
+            ));
+            out.push(Shape::line_segment(
+                [at(3.0, 3.0), at(21.0, 21.0)],
+                pen(grey),
+            ));
+        }
+    }
     let badge = Rect::from_min_max(
         egui::pos2(card.right() - 4.0 * s - badge_width, card.top() + 4.0 * s),
         egui::pos2(card.right() - 4.0 * s, card.bottom() - 4.0 * s),
@@ -388,6 +558,8 @@ pub struct Pictures {
     next: u64,
     /// Pictures made and let go since the painter was last handed them.
     textures: TexturesDelta,
+    /// [`WHITE`] was handed to the painter.
+    white: bool,
 }
 
 impl Default for Pictures {
@@ -398,6 +570,7 @@ impl Default for Pictures {
             pixels_per_point: 0.0,
             next: FIRST_TEXTURE,
             textures: TexturesDelta::default(),
+            white: false,
         }
     }
 }
@@ -417,6 +590,16 @@ impl Pictures {
             self.pixels_per_point = pixels_per_point;
         }
         self.make(plates);
+        if !self.white
+            && plates
+                .iter()
+                .any(|p| p.health.is_some() || p.armour.is_some())
+        {
+            self.white = true;
+            let white = ColorImage::filled([4, 4], Color32::WHITE);
+            self.textures
+                .push(WHITE, ImageDelta::full(white, egui::TextureOptions::LINEAR));
+        }
         let now = Instant::now();
         // How much smaller than its picture a plate is drawn.
         let shrink = |p: &Plate, look: &Look| step(p.scale) / look.scale();
@@ -424,7 +607,8 @@ impl Pictures {
         let kept = &self.kept;
         let mut cards = looks.iter().map(|l| kept.get(l).map(|p| p.card));
         let places = layout(screen, plates, pixels_per_point, |p| {
-            cards.next().flatten().unwrap_or_default() * shrink(p, &Look::of(p))
+            let card = cards.next().flatten().unwrap_or_default() * shrink(p, &Look::of(p));
+            card + vec2(0.0, bars_height(p, pixels_per_point))
         });
         let room = ROOM as f32 / pixels_per_point;
         let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
@@ -434,8 +618,9 @@ impl Pictures {
                 continue;
             };
             picture.used = now;
-            let Some(card) = place else { continue };
+            let Some(place) = place else { continue };
             let k = shrink(p, look);
+            let card = Rect::from_min_size(place.min, picture.card * k);
             let [w, h] = picture.pixels;
             let square = Rect::from_min_size(
                 card.min - vec2(room, room) * k,
@@ -448,6 +633,12 @@ impl Pictures {
                 clip_rect: screen,
                 primitive: Primitive::Mesh(mesh),
             });
+            if let Some(bars) = bar_mesh(p, card, pixels_per_point, opacity) {
+                out.push(ClippedPrimitive {
+                    clip_rect: screen,
+                    primitive: Primitive::Mesh(bars),
+                });
+            }
         }
         self.let_go(|p| now.duration_since(p.used) >= UNUSED);
         while self.kept.len() > MOST {
@@ -501,8 +692,8 @@ impl Pictures {
                 let width = |galley: Arc<Galley>| galley.size().x;
                 let name = width(layout(look.name.clone(), NAME * s, Color32::WHITE));
                 let number = width(layout(look.badge(), BADGE * s, Color32::WHITE));
-                let (card, badge) = measure(s, name, number);
-                let shapes = shapes(look, card, badge, layout)
+                let (card, badge) = measure(s, name, number, look.voice != Voice::Quiet);
+                let shapes = shapes(look, card, name, badge, layout)
                     .into_iter()
                     .map(|shape| ClippedShape {
                         clip_rect: Rect::EVERYTHING,
@@ -564,6 +755,9 @@ mod tests {
             id,
             scale,
             opacity: 1.0,
+            health: None,
+            armour: None,
+            voice: Voice::Quiet,
         }
     }
 
@@ -578,6 +772,7 @@ mod tests {
             s,
             width(&p.name, NAME * s),
             width(&format!("{:02}", p.id), BADGE * s),
+            false,
         )
         .0
     }
@@ -897,5 +1092,164 @@ mod tests {
         let (_, textures) = drawn(&mut pictures, &[plate(0.5, 0.5, "P39", 39, 1.0)], 1.5);
         assert_eq!(textures.free.len(), kept);
         assert_eq!(textures.set.len(), 1);
+    }
+
+    fn with(health: Option<f32>, armour: Option<f32>, voice: Voice) -> Plate {
+        Plate {
+            health,
+            armour,
+            voice,
+            ..plate(0.5, 0.5, "Ann", 7, 1.0)
+        }
+    }
+
+    /// The bars' rectangles of each colour, in pixels at 1 pixel a point.
+    fn painted(m: &Mesh, colour: Color32) -> Vec<Rect> {
+        m.vertices
+            .chunks(4)
+            .filter(|v| v[0].color == colour)
+            .map(|v| Rect::from_min_max(v[0].pos, v[3].pos))
+            .collect()
+    }
+
+    #[test]
+    fn health_and_armour_are_bars_of_segments_under_the_card() {
+        let mut pictures = Pictures::default();
+        let (squares, textures) = drawn(
+            &mut pictures,
+            &[with(Some(0.3), Some(0.5), Voice::Quiet)],
+            1.0,
+        );
+        assert_eq!(squares.len(), 2, "the card, then its bars");
+        assert!(
+            textures.set.contains_key(&WHITE),
+            "the bars' white sent once"
+        );
+        let card = mesh(&squares[0]);
+        let bars = mesh(&squares[1]);
+        assert_eq!(bars.texture_id, WHITE);
+        let card_bottom = card.vertices[3].pos.y - ROOM as f32 - SHADOW;
+        // Every segment's track is there, under the card, both rows.
+        let tracks = painted(bars, TRACK);
+        assert_eq!(tracks.len(), 2 * SEGMENTS);
+        assert!(
+            tracks.iter().all(|r| r.top() >= card_bottom.floor()),
+            "{tracks:?}"
+        );
+        // 30%: one whole segment and half of the next, amber.
+        let health = painted(bars, HURT);
+        assert_eq!(health.len(), 2);
+        let full = tracks[0].width();
+        assert_eq!(health[0].width(), full);
+        assert!((health[1].width() - full / 2.0).abs() <= 1.0);
+        // Armour half worn: two and a half segments, blue, below the health.
+        let armour = painted(bars, ARMOUR);
+        assert_eq!(armour.len(), 3);
+        assert!(armour[0].top() > health[0].bottom());
+        // Next frame: nothing new for the painter, though health changed.
+        let (_, textures) = drawn(
+            &mut pictures,
+            &[with(Some(0.9), Some(0.5), Voice::Quiet)],
+            1.0,
+        );
+        assert!(textures.is_empty(), "health is no new picture");
+    }
+
+    #[test]
+    fn armour_shows_only_while_worn() {
+        let mut pictures = Pictures::default();
+        for armour in [None, Some(0.0)] {
+            let (squares, _) = drawn(&mut pictures, &[with(Some(1.0), armour, Voice::Quiet)], 1.0);
+            let bars = mesh(&squares[1]);
+            assert_eq!(
+                painted(bars, TRACK).len(),
+                SEGMENTS,
+                "health alone: {armour:?}"
+            );
+            assert!(painted(bars, ARMOUR).is_empty());
+            assert_eq!(painted(bars, HEALTHY).len(), SEGMENTS);
+        }
+        // Neither known: no bars at all.
+        let (squares, _) = drawn(&mut pictures, &[with(None, None, Voice::Quiet)], 1.0);
+        assert_eq!(squares.len(), 1);
+    }
+
+    #[test]
+    fn health_turns_amber_then_red_as_it_falls() {
+        assert_eq!(health_colour(1.0), HEALTHY);
+        assert_eq!(health_colour(0.51), HEALTHY);
+        assert_eq!(health_colour(0.5), HURT);
+        assert_eq!(health_colour(0.26), HURT);
+        assert_eq!(health_colour(0.25), CRITICAL);
+        assert_eq!(health_colour(0.0), CRITICAL);
+        // At 0 nothing is filled.
+        let p = with(Some(0.0), None, Voice::Quiet);
+        let card = Rect::from_min_size(egui::pos2(100.0, 100.0), vec2(80.0, 27.0));
+        let bars = bar_mesh(&p, card, 1.0, 1.0).unwrap();
+        assert!(painted(&bars, CRITICAL).is_empty());
+    }
+
+    #[test]
+    fn the_bars_keep_the_card_above_the_head() {
+        let ann = with(Some(1.0), Some(1.0), Voice::Quiet);
+        let bare = with(None, None, Voice::Quiet);
+        let tall = layout(SCREEN, std::slice::from_ref(&ann), 1.0, |p| {
+            size(p) + vec2(0.0, bars_height(p, 1.0))
+        })[0]
+            .unwrap();
+        let short = layout(SCREEN, std::slice::from_ref(&bare), 1.0, size)[0].unwrap();
+        assert_eq!(
+            tall.bottom(),
+            short.bottom(),
+            "the bars end where the card did"
+        );
+        assert!(tall.top() < short.top());
+        // A gap of 3, health 4, a gap of 3 and armour 3.
+        assert_eq!(bars_height(&ann, 1.0), 13.0);
+    }
+
+    #[test]
+    fn talking_and_muted_have_pictures_of_their_own() {
+        let mut pictures = Pictures::default();
+        let (quiet, t) = drawn(&mut pictures, &[with(None, None, Voice::Quiet)], 1.0);
+        let quiet_id = mesh(&quiet[0]).texture_id;
+        let quiet_image = t.set[&quiet_id].clone();
+        let (talking, t) = drawn(&mut pictures, &[with(None, None, Voice::Talking)], 1.0);
+        let talking_id = mesh(&talking[0]).texture_id;
+        assert_ne!(talking_id, quiet_id);
+        let talking_image = t.set[&talking_id].clone();
+        let (muted, t) = drawn(&mut pictures, &[with(None, None, Voice::Muted)], 1.0);
+        let muted_image = t.set[&mesh(&muted[0]).texture_id].clone();
+        // Room for the icon.
+        assert!(talking_image.resolution()[0] > quiet_image.resolution()[0]);
+        assert_eq!(talking_image.resolution(), muted_image.resolution());
+        // Talking: the top edge is pink, and the wave too.
+        let [w, h] = talking_image.resolution();
+        let pinkish = |c: Color32| c.r() > 120 && c.r() > c.g() + 50;
+        let top = (w / 3..w * 2 / 3)
+            .filter(|&x| pinkish(texel(&talking_image, x, ROOM)))
+            .count();
+        assert!(top > w / 6, "pink edge: {top}");
+        let quiet_top = (w / 3..w * 2 / 3)
+            .filter(|&x| pinkish(texel(&quiet_image, x, ROOM)))
+            .count();
+        assert_eq!(quiet_top, 0);
+        // Muted: a grey icon, nothing pink but the bar and badge.
+        let greys = |image: &ColorImage| {
+            let [w, h] = image.resolution();
+            (0..w)
+                .flat_map(|x| (0..h).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    let c = texel(image, x, y);
+                    c.r() > 120 && (c.r() as i32 - c.b() as i32).abs() < 25
+                })
+                .count()
+        };
+        assert!(greys(&muted_image) > greys(&quiet_image) + 10);
+        let _ = h;
+        // Back to quiet: the first picture again.
+        let (again, t) = drawn(&mut pictures, &[with(None, None, Voice::Quiet)], 1.0);
+        assert_eq!(mesh(&again[0]).texture_id, quiet_id);
+        assert!(t.is_empty());
     }
 }

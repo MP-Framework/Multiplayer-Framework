@@ -389,6 +389,8 @@ struct Candidate {
     at: Vector3,
     /// When their state last came.
     heard: Instant,
+    /// Their health as they last sent it: 0 when dead.
+    health: i16,
 }
 
 /// The players picked by [`pick`], and when.
@@ -426,6 +428,11 @@ pub(crate) fn pick(view: &View) {
                         name: peer.name.clone(),
                         at: Vector3::new(x, y, z),
                         heard: *heard,
+                        health: if state.flags & larp_net::proto::flags::DEAD != 0 {
+                            0
+                        } else {
+                            state.health
+                        },
                     })
                 }),
         );
@@ -588,12 +595,17 @@ pub(crate) fn draw(m: &Mod) {
         }
     }
     drop(seen);
+    // Another player is the same kind of character as ours, with our most
+    // health (as their copies here are given).
+    calls += 1;
+    let most = crate::world::max_health(m, me).filter(|h| *h > 0).unwrap_or(200) as f32;
     perf::looked(began.elapsed(), calls);
     // Drawn with egui in the browser's look where it draws.
     let plates = tags
         .iter()
         .map(|&(distance, id, x, y, name)| {
             let (scale, opacity) = style(distance, range);
+            let health = picked.0.iter().find(|c| c.id == id).map(|c| health_share(c.health, most));
             crate::ui::plates::Plate {
                 x,
                 y,
@@ -601,6 +613,10 @@ pub(crate) fn draw(m: &Mod) {
                 id,
                 scale,
                 opacity,
+                health,
+                // The game has no way to read armour yet: none is drawn.
+                armour: None,
+                voice: voice_of(id),
             }
         })
         .collect();
@@ -610,6 +626,23 @@ pub(crate) fn draw(m: &Mod) {
     let began = Instant::now();
     fallback(m, &tags, range);
     perf::drawn(began.elapsed(), perf::Drawn::Rects);
+}
+
+/// `health` as a share of `most`, from 0 to 1.
+fn health_share(health: i16, most: f32) -> f32 {
+    (f32::from(health) / most.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// What player `id`'s plate shows of their voice.
+fn voice_of(id: u32) -> crate::ui::plates::Voice {
+    use crate::ui::plates::Voice;
+    if crate::voice::muted(id) {
+        Voice::Muted
+    } else if crate::voice::talking(Some(id)) {
+        Voice::Talking
+    } else {
+        Voice::Quiet
+    }
 }
 
 /// The nearest plates in the game's own rectangles, where egui does not draw.
@@ -853,6 +886,16 @@ pub(crate) mod perf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn health_is_a_share_of_the_most() {
+        assert_eq!(health_share(200, 200.0), 1.0);
+        assert_eq!(health_share(100, 200.0), 0.5);
+        assert_eq!(health_share(0, 200.0), 0.0);
+        assert_eq!(health_share(-3, 200.0), 0.0);
+        assert_eq!(health_share(456, 200.0), 1.0, "never past full");
+        assert_eq!(health_share(5, 0.0), 1.0);
+    }
+
     #[test]
     fn hiding_names_is_kept_in_a_file() {
         let dir = std::env::temp_dir().join(format!("sixm-nameplates-{}", std::process::id()));
