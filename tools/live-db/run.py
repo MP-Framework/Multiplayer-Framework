@@ -47,7 +47,9 @@ print("== first start, then killed while saving")
 s = Server()
 check("the script finishes its checks", s.wait(r"RESULT", 90), s.lines[-30:])
 check("it goes on saving", s.wait(r"CONFIRMED (\d+)", 60), s.lines[-10:])
-check("an endless query is stopped", s.wait(r"endless query stopped", 30), "")
+theirs = lambda: [l for l in s.lines if "dbother" in l]
+for what in ("other table hidden", "attach refused", "vacuum into refused", "pragma refused", "extension refused", "two statements refused", "endless query stopped", "giant text refused"):
+    check(what, s.wait("PASS " + what, 15), theirs())
 time.sleep(4)
 s.p.kill(); s.p.wait(); time.sleep(0.5)
 last = max([int(m.group(1)) for l in s.lines if (m := re.search(r"CONFIRMED (\d+)", l))] or [0])
