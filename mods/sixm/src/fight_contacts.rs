@@ -62,6 +62,14 @@ fn drain(slot: &mut Option<Sum>, hits: &mut Vec<Impact>) -> bool {
 }
 
 impl Contacts {
+    // Only after record() accepted the start of a new contact. A positive
+    // puppet loss is attributed to our body in local_source/struck. Do not
+    // promote proximity-only fallback, a fall hint or a replaced puppet.
+    pub(super) fn own_blow(&self, action: Option<u64>, hit: Impact, peer: u32) -> bool {
+        self.seen && action.is_some() && hit.kind == ImpactKind::Melee && hit.damage > 0
+            && matches!(hit.target, EntityRef::Player(id) if id == peer)
+    }
+
     pub(super) fn missing(&mut self) {
         self.interrupted |= self.last.is_some();
         self.wait_fall = false;
@@ -168,6 +176,57 @@ mod tests {
     fn hit(kind: ImpactKind, damage: i32) -> Impact {
         Impact::hit(2, kind, damage, 0, [0.; 3])
     }
+    // Exercise both continuous and separate local tasks. A received hit may start a
+    // reaction but is not attributed damage on the other player's copy.
+    fn emitted(frames: &[(Option<u64>, Option<Impact>)]) -> Vec<usize> {
+        let mut c = Contacts::default();
+        let mut out = Vec::new();
+        let mut throws = Vec::new();
+        let t = Instant::now();
+        for (frame, (action, sample)) in frames.iter().copied().enumerate() {
+            let now = t + Duration::from_millis(16 * frame as u64);
+            c.seen = true;
+            if let Some(i) = sample
+                && c.record(now, action, 200, Some(i), false, &mut out)
+                && c.own_blow(action, i, 2)
+            {
+                assert!(out.is_empty()); // no wait for the damage/fall sum
+                throws.push(frame);
+            }
+            c.finish_frame(now, action, 200, &mut out);
+        }
+        throws
+    }
+    #[test]
+    fn received_only_never_throws() {
+        assert!(emitted(&[(Some(7), None), (Some(7), None)]).is_empty());
+    }
+    #[test]
+    fn received_then_counter_throws_on_contact() {
+        assert_eq!(emitted(&[(Some(7), None), (Some(7), Some(hit(ImpactKind::Melee, 13)))]), [1]);
+    }
+    #[test]
+    fn own_punch_then_received_does_not_echo() {
+        assert_eq!(emitted(&[(Some(7), Some(hit(ImpactKind::Melee, 13))), (Some(8), None)]), [0]);
+    }
+    #[test]
+    fn consecutive_received_hits_never_throw() {
+        assert!(emitted(&[(Some(7), None), (None, None), (Some(8), None), (Some(8), None)]).is_empty());
+    }
+    #[test]
+    fn throw_requires_one_positive_matching_melee_start() {
+        let i = hit(ImpactKind::Melee, 13);
+        assert_eq!(emitted(&[(Some(7), Some(i)), (Some(7), Some(i))]), [0]);
+        let mut c = Contacts::default();
+        assert!(!c.own_blow(Some(1), i, 2));
+        c.seen = true;
+        assert!(!c.own_blow(None, i, 2));
+        assert!(!c.own_blow(Some(1), i, 3));
+        assert!(!c.own_blow(Some(1), hit(ImpactKind::Melee, 0), 2));
+        assert!(!c.own_blow(Some(1), hit(ImpactKind::Bullet, 13), 2));
+        assert!(!c.own_blow(Some(1), hit(ImpactKind::Vehicle, 13), 2));
+    }
+
     #[test]
     fn contact_one_per_action_miss_distinct_actions_and_lethal() {
         let mut c = Contacts::default();

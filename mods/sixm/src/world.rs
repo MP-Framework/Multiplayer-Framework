@@ -1155,9 +1155,9 @@ pub fn max_health(m: &Mod, entity: Guid) -> Option<i32> {
 /// weapon, negative for the game's default 0x4C9EF866; `source` as the
 /// inflictor) and queues it, which is what a ped reacts to. Weapon 0 is not
 /// "none": it makes an event with weapon 0.
-pub fn apply_damage(m: &Mod, ped: Guid, amount: i32, bone: i32, source: Option<Guid>, weapon: u64) {
+pub fn apply_damage(m: &Mod, ped: Guid, amount: i32, bone: i32, source: Option<Guid>, weapon: u64) -> bool {
     let weapon = if weapon == 0 { -1 } else { weapon as u32 as i32 };
-    m.call(n::APPLY_DAMAGE_TO_PED, &Args::new().guid(ped).int(amount).int(bone).guid(source.unwrap_or(Guid::NONE)).bool(false).int(weapon));
+    m.call(n::APPLY_DAMAGE_TO_PED, &Args::new().guid(ped).int(amount).int(bone).guid(source.unwrap_or(Guid::NONE)).bool(false).int(weapon)).is_some()
 }
 
 pub fn is_dead(m: &Mod, ped: Guid) -> bool {
