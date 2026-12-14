@@ -67,6 +67,7 @@ impl Expand<'_> {
         for raw in patterns {
             let p = raw.replace('\\', "/");
             let p = p.trim_start_matches("./").trim_start_matches('/');
+            if matches!(p,"@oxmysql/lib/MySQL.lua"|"@mysql-async/lib/MySQL.lua"){continue}
             if p.starts_with('@') {
                 self.notes.push(format!("{raw}: another resource's file, not loaded"));
                 continue;

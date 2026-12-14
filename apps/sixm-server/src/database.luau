@@ -16,7 +16,7 @@ local function park()
     end, nil
 end
 db._scheduler = function(f) park=f end
-for _, name in {"all","one","scalar","run","insert","transaction"} do
+for _, name in {"all","one","scalar","run","insert","transaction","mysql_run","mysql_insert","mysql_scalar","mysql_one","mysql_query","mysql_prepare","mysql_rawExecute","mysql_transaction"} do
     local call = db[name]
     local function await(sql,params)
         local wake,token = park()

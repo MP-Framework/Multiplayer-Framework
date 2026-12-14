@@ -125,8 +125,10 @@ fn execute(db:&Connection,c:&Settings,q:&Query)->R<Answer>{
         let key=stmt.parameter_name(i).map_or_else(||i.to_string(),|s|s.trim_start_matches(['@',':']).to_owned());
         stmt.raw_bind_parameter(i,q.params.get(&key).ok_or("missing database parameter")?).map_err(err)?;
     }
-    if matches!(q.kind.as_str(),"run"|"insert"){
+    let flexible=matches!(q.kind.as_str(),"query"|"prepare"|"rawExecute");
+    if matches!(q.kind.as_str(),"run"|"insert") || (flexible && stmt.column_count()==0){
         let changed=stmt.raw_execute().map_err(err)?;
+        if flexible {return Ok(Answer::One(Some(vec![("affectedRows".into(),V::Integer(changed as i64)),("insertId".into(),V::Integer(db.last_insert_rowid()))])))}
         return Ok(Answer::Count(if q.kind=="insert" && changed==1 {db.last_insert_rowid()}else{changed as i64}))
     }
     if !stmt.readonly()||stmt.column_count()==0{return Err("use db.run for writes".into())}
@@ -134,7 +136,7 @@ fn execute(db:&Connection,c:&Settings,q:&Query)->R<Answer>{
     if q.kind=="scalar" && names.len()!=1{return Err("scalar expects one column".into())}
     let mut rows=stmt.raw_query(); let mut out=vec![]; let mut left=c.bytes;
     while let Some(row)=rows.next().map_err(err)? {
-        if out.len()>=c.rows || (!out.is_empty() && q.kind!="all"){return Err("too many rows".into())}
+        if out.len()>=c.rows || (!out.is_empty() && q.kind!="all" && !flexible){return Err("too many rows".into())}
         let mut line=vec![];
         for (i,name) in names.iter().enumerate() {
             let v:V=row.get(i).map_err(err)?;
@@ -146,6 +148,8 @@ fn execute(db:&Connection,c:&Settings,q:&Query)->R<Answer>{
     }
     Ok(match q.kind.as_str() {
         "scalar"=>Answer::Scalar(out.pop().and_then(|mut r|r.pop()).map_or(V::Null,|(_,v)|v)),
+        "prepare" if out.len()==1 && names.len()==1=>Answer::Scalar(out.pop().unwrap().pop().unwrap().1),
+        "prepare" if out.len()<=1=>Answer::One(out.pop()),
         "one"=>Answer::One(out.pop()), _=>Answer::Rows(out)
     })
 }
@@ -276,12 +280,13 @@ impl Engine {
     pub fn bind(&self,vm:&Vm)->R<Session>{
         let session=Session{live:Arc::new(AtomicBool::new(false)),queue:Default::default()};
         vm.api("db").raw_set("NULL",Value::NULL).map_err(|e|e.to_string())?;
-        for kind in ["run","insert","scalar","one","all","transaction"]{
+        for key in ["run","insert","scalar","one","all","transaction","mysql_run","mysql_insert","mysql_scalar","mysql_one","mysql_query","mysql_prepare","mysql_rawExecute","mysql_transaction"]{
+            let kind=key.strip_prefix("mysql_").unwrap_or(key);
             let batch=kind=="transaction";
             let (tx,alive,queue,c)=(self.tx.clone(),session.live.clone(),session.queue.clone(),self.settings.clone());
             let file=c.file(vm.name());
             let closing=self.closing.clone();
-            vm.function("db",kind,move|_,(input,args,cb):(Value,Value,Option<Function>)|{
+            vm.function("db",key,move|_,(input,args,cb):(Value,Value,Option<Function>)|{
                 let (args,cb)=match (args,cb){
                     (Value::Function(f),None)=>(None,f),
                     (Value::Table(t),Some(f))=>(Some(t),f),
@@ -352,6 +357,14 @@ mod tests {
 #[cfg(test)]
 mod transaction_tests {
     use super::*;
+    #[test]
+    fn mysql_names_installed(){
+        let vm=Vm::new("garage",sixm_script::Limits::SERVER, |_|{}).unwrap();
+        let db=Engine::new(PathBuf::new(),Settings::default());
+        let _s=db.bind(&vm).unwrap();
+        vm.load("mysql",include_str!("mysql.luau")).unwrap();
+        vm.load("probe","assert(MySQL.Async.fetchAll and MySQL.Sync.insert and MySQL.query.await); local calls=0; MySQL.transaction(false,function(ok) assert(ok==false); calls+=1 end); assert(calls==1)").unwrap();
+    }
     #[test]
     fn invalid_batch_rejected_before_execution(){
         let lua=mlua::Lua::new();

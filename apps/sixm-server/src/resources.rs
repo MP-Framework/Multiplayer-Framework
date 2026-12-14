@@ -627,6 +627,7 @@ impl Host {
                 fivem::files_api(&vm, &dir)?;
                 vm.fivem_kvp(dir.join("kvp.json"))?;
                 vm.enable_fivem(&fx.said.info("server"))?;
+                vm.load("mysql",include_str!("mysql.luau"))?;
                 let mut sources = Vec::new();
                 for path in &manifest.server_scripts {
                     let source = read(&dir, path)?;

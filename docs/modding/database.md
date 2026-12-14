@@ -30,3 +30,5 @@ Create garage and shop_log tables before the last two examples. Bind player inpu
 
 Transactions accept a dense array of SQL strings or {query=...,values={...}} tables, and call back with true or false and an optional error. A failed statement rolls the whole list back when the private connection closes. No manually supplied transaction control.
 Use db.thread(function() local v,e=db.scalar.await("SELECT 1"); print(v,e) end) in native server resources, or use CreateThread with FiveM scripts. Await resumes with the remaining budget. Recheck the original player before sending responses.
+
+FiveM: MySQL.ready schedules a server thread. MySQL.query.await("SELECT * FROM garage WHERE owner=?", {id}) returns rows. MySQL.Async.fetchAll(sql,args,callback) and exports.oxmysql:query(sql,args,callback) use the same resource file. Optional MySQL.lua library lines require no install. Raw selects return rows. Prepare unwraps a single row and then its single column. Multiple parameter sets are sequential, not atomic; use transaction for all-or-nothing. Database time is not CPU time, and the script keeps its remaining budget on resume.
