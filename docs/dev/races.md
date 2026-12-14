@@ -138,7 +138,11 @@ States: **lobby** (racers joining), **countdown**, **running**, then it closes w
    (`spawn_car` with `handoff` and `at`) and is held by the resource; the server tells the racer which
    object it is (`race:car`). Their game puts them in the driver's seat
    (`race.seat`) and starts the engine; until GO, a racer who gets out is put back in it where it is.
-   The car is held still until GO (`race.hold`), so nobody jumps the start. From joining until 10 s
+   The car is held still until GO (`race.hold`), so nobody jumps the start. Before it is held, the
+   host sets it down on the ground found under it, from 4 m above to 12 m below: every grid spot has
+   the start line's height, so on a bumpy track (a dirt bike course) a row behind could hang in the
+   air until GO, or sit in a bump. A car whose ground has not loaded in 3 s is held where it is. A
+   reset is put on the ground under its point the same way. From joining until 10 s
    after GO the other racers' cars are ghosts to theirs (`race.ghost`): they pass through it. Only the
    race's cars: the server sends every racer their object ids whenever they change (`race:cars`), and
    the host makes only those ghosts (`race.ghost_only`); other cars about stay solid. After

@@ -505,6 +505,44 @@ fn ground_under(m: &Mod, pos: Pos) -> Option<f32> {
     (found && ground_fits(pos[2], z[0])).then_some(z[0])
 }
 
+/// How far above a race's car the ground is looked for, and how far below
+/// it may be: a grid spot has the start line's height, and on a bumpy track a
+/// row behind it can be well above the ground or inside a bump.
+const CAR_GROUND_UP: f32 = 4.0;
+const CAR_GROUND_DOWN: f32 = 12.0;
+/// How long a car to be held waits for its ground to load before it is held
+/// where it is.
+const CAR_GROUND_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether `ground` can be the ground under a car made at height `z`.
+pub(crate) fn car_ground_fits(z: f32, ground: f32) -> bool {
+    ground.is_finite() && ground <= z + CAR_GROUND_UP && ground >= z - CAR_GROUND_DOWN
+}
+
+/// The ground under a car made at `at`, looked for from above it.
+fn car_ground(m: &Mod, at: Vector3) -> Option<f32> {
+    let mut z = [f32::NAN; 8];
+    let mut normal = [0.0f32; 8];
+    let from = Vector3::new(at.x, at.y, at.z + CAR_GROUND_UP);
+    let found = m
+        .call(
+            n::GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD,
+            &Args::new().vector(from).ptr(z.as_mut_ptr()).ptr(normal.as_mut_ptr()),
+        )?
+        .bool();
+    (found && car_ground_fits(at.z, z[0])).then_some(z[0])
+}
+
+#[test]
+fn a_cars_ground_is_looked_for_above_and_below_it() {
+    assert!(car_ground_fits(10.0, 10.0));
+    assert!(car_ground_fits(10.0, 14.0), "inside a bump");
+    assert!(car_ground_fits(10.0, 0.5), "a row down a slope");
+    assert!(!car_ground_fits(10.0, 15.0), "a bridge overhead");
+    assert!(!car_ground_fits(10.0, -5.0), "nothing loaded: far below");
+    assert!(!car_ground_fits(10.0, f32::NAN));
+}
+
 fn d2(a: Pos, b: Pos) -> f32 {
     a.into_iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
 }
@@ -744,6 +782,10 @@ pub(crate) struct RaceCar {
     /// Held still (before GO), and the car held.
     hold: bool,
     held: Option<larp_mod_api::Guid>,
+    /// The car set down on the ground before it was held, or since when
+    /// its ground is waited for.
+    grounded: Option<larp_mod_api::Guid>,
+    ground_since: Option<(larp_mod_api::Guid, Instant)>,
     ghost: bool,
     /// `race.ghost_only`: the race's cars (shared object ids), the only ones
     /// made ghosts. None (a script from before it): every shared car here.
@@ -933,10 +975,46 @@ impl RaceCar {
         }
         if let Some(car) = want
             && self.held.is_none()
+            && self.set_down(m, car)
             && m.call(n::FREEZE_ENTITY_POSITION, &Args::new().guid(car).bool(true)).is_some()
         {
             self.held = Some(car);
         }
+    }
+
+    /// Puts a car on the ground under it, once, before it is held still:
+    /// made at its grid spot's height, it could hang in the air until GO
+    /// (or sit in a bump). True once done, or once its ground has not loaded
+    /// in [`CAR_GROUND_WAIT`] (then it is held where it is).
+    fn set_down(&mut self, m: &Mod, car: larp_mod_api::Guid) -> bool {
+        use crate::world;
+        if self.grounded == Some(car) {
+            return true;
+        }
+        let since = match self.ground_since {
+            Some((c, t)) if c == car => t,
+            _ => {
+                let t = Instant::now();
+                self.ground_since = Some((car, t));
+                t
+            }
+        };
+        let Some(at) = larp_mod_api::game::coords(m, car) else { return false };
+        match car_ground(m, at) {
+            Some(ground) => {
+                let heading = world::heading(m, car).unwrap_or(0.0);
+                let _ = world::set_coords_heading_no_offset(m, car, Vector3::new(at.x, at.y, ground + RESET_UP), heading);
+                world::on_ground(m, car);
+                if (ground - at.z).abs() > 0.5 {
+                    m.log(&format!("race: the car set down on the ground, {:+.1} m", ground - at.z));
+                }
+            }
+            None if since.elapsed() < CAR_GROUND_WAIT => return false,
+            None => m.log("race: no ground found under the car; held where it is"),
+        }
+        self.grounded = Some(car);
+        self.ground_since = None;
+        true
     }
 
     /// Clears the game's own vehicles (traffic, planes, parked cars) around
@@ -1042,7 +1120,10 @@ impl RaceCar {
         self.reset_asked = false;
         self.reset_at = Some(Instant::now());
         self.resets = self.resets.saturating_add(1);
-        let to = Vector3::new(at[0], at[1], at[2] + RESET_UP);
+        // On the ground there, where it is loaded: the grid's height is the
+        // start line's, and a bumpy track's rows are above or below it.
+        let here = Vector3::new(at[0], at[1], at[2]);
+        let to = Vector3::new(at[0], at[1], car_ground(m, here).unwrap_or(at[2]) + RESET_UP);
         let car = car.filter(|&c| {
             crate::damage::fixed(m, c);
             crate::damage::alive(m, c)
