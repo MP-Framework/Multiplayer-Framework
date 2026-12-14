@@ -1725,3 +1725,50 @@ fn a_retry_due_on_the_tick_of_go_is_not_made() {
     frame(&vm, 5.0);
     assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
 }
+
+fn impact(vm: &Vm, from: u32, target: Json, kind: &str) -> bool {
+    let hit = json!({"target": target, "kind": kind, "damage": 20, "weapon": 0, "bone": -1, "at": [0, 0, 0], "impulse": [0, 0, 0], "ragdoll": true});
+    let (yes, errors) = vm.ask("impact", &[json!(from), hit]);
+    assert!(errors.is_empty(), "{errors:?}");
+    yes
+}
+
+#[test]
+fn no_one_shoots_a_racer_or_a_race_car() {
+    let vm = server();
+    vm.load("p", "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}").unwrap();
+    vm.load("m", "at(1, 3, 2) at(2, 3, 2)").unwrap();
+    open(&vm, 1, "airport");
+    run(&vm, 2, "join");
+    tick(&vm, 1.0);
+    let car = vm.eval("return #cars > 0 and cars[1][1]").unwrap();
+    assert_eq!(car, json!(1), "P1's car was asked for");
+    // P3 is not racing: neither a racer nor a race car may be hit by them.
+    assert!(!impact(&vm, 3, json!({"player": 1}), "bullet"));
+    assert!(!impact(&vm, 3, json!({"player": 1}), "vehicle"));
+    assert!(!impact(&vm, 3, json!({"object": 101}), "explosion"));
+    // Racers do not shoot each other either, but their cars bump and push.
+    assert!(!impact(&vm, 2, json!({"player": 1}), "bullet"));
+    assert!(!impact(&vm, 2, json!({"player": 1}), "melee"));
+    assert!(impact(&vm, 2, json!({"player": 1}), "vehicle"));
+    assert!(impact(&vm, 2, json!({"object": 101}), "push"));
+    // Anyone else, and anything else, is left alone.
+    assert!(impact(&vm, 1, json!({"player": 3}), "bullet"));
+    assert!(impact(&vm, 3, json!({"object": 999}), "bullet"));
+}
+
+#[test]
+fn a_player_left_in_a_races_world_is_put_back() {
+    let vm = server();
+    vm.load("p", "saved.races = {airport = {points = {{0, 0, 0}, {0, 100, 0}}, hour = 12, minute = 0}}").unwrap();
+    vm.load("m", "at(1, 3, 2)").unwrap();
+    open(&vm, 1, "airport");
+    // P2 was left in a world with the race's number (by a race before a
+    // restart of races, say); P3 is in another copy of the world.
+    vm.load("m", &format!("people[2].zone = {}", ZONE + 1)).unwrap();
+    for t in 1..=4 {
+        tick(&vm, f64::from(t) * 0.25);
+    }
+    assert_eq!(vm.eval("return {people[1].zone, people[2].zone, people[3].zone}").unwrap(), json!([ZONE + 1, 0, 1]));
+    assert!(last_said(&vm, 2).contains("back to the rest of the world"));
+}

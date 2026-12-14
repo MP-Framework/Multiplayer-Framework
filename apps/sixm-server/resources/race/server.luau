@@ -620,8 +620,52 @@ net.on("race:here", function(src, serial)
     r.racers[src].here = true
 end)
 
+-- Anyone in the race's world who is not racing in it is put back in free
+-- roam (or where their lost return says): a race's world is for its racers.
+-- One left there (by a race before a restart of races, whose world has the
+-- same number, or a return that went wrong) could walk onto the track and
+-- shoot the racers off their bikes.
+local function send_strays()
+    local r = race
+    if not r then return end
+    for _, p in players() do
+        if p.zone == r.zone and not r.racers[p.id] then
+            local home = lost[p.key]
+            lost[p.key] = nil
+            local back = if home and home.race == p.zone then home.zone else 0
+            if set_zone(p.id, back) then
+                tell(p.id, "You were in a race's part of the world without racing in it: back to the rest of the world.")
+            end
+        end
+    end
+end
+
+-- In a race no one shoots, hits or blows up a racer or a race car: a race is
+-- won by driving. Racers' cars still bump and push each other.
+local function racer_hit(hit)
+    local r = race
+    if not r or type(hit) ~= "table" or type(hit.target) ~= "table" then return nil end
+    local t = hit.target
+    if t.player ~= nil and r.racers[t.player] then return t.player end
+    if t.object ~= nil then
+        for id, me in r.racers do
+            if me.car == t.object then return id end
+        end
+    end
+    return nil
+end
+
+on("impact", function(from, hit)
+    if not racer_hit(hit) then return true end
+    if race.racers[from] and (hit.kind == "vehicle" or hit.kind == "push") then return true end
+    return false
+end)
+
 local timer = 0
+local strays_at = 0
 set_interval(250, function()
+    strays_at += 1
+    if strays_at % 4 == 0 then send_strays() end
     local r = race
     if not r then return end
     -- Racers who changed zone or went quiet are out.

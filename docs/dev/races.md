@@ -7,6 +7,14 @@ checkpoint beams, while the server announces the finish order. This note says wh
 races, what SixM uses of it, and how a race stays the same for everyone. Playing one is in
 [commands](../players/commands.md#races).
 
+A race's copy of the world is for its racers only. The server never passes on a hit from one copy of
+the world to another, so the race refuses the rest itself (`on("impact")`):
+- Nobody shoots, punches or blows up a racer or a race car: not a racer, and not anyone else.
+- Racers' cars still bump and push each other.
+
+Once a second, anyone in a race's copy of the world who isn't racing in it is sent back to the rest of
+the world. That covers someone left there by a restart of races, or by a return that went wrong.
+
 ## What the game offers
 
 The question was whether SixM can drive the game's own race system (the checkpoints, race blips,
