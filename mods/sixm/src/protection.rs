@@ -100,6 +100,16 @@ fn reconcile(m: &Mod, current: Option<Guid>, mode: Mode) -> bool {
     all.is_empty()
 }
 
+// The ordinary tick already retires old bodies after skin::tick. Do not
+// drain the new player's live swing just to tidy up the previous body.
+fn pending(all: &[(Guid, Receipt)], body: Guid) -> bool {
+    all.iter().any(|(g, r)| *g == body && (r.proof || r.mask))
+}
+
+pub(crate) fn pending_for(body: Guid) -> bool {
+    pending(&receipts(), body)
+}
+
 pub(crate) fn tick(m: &Mod) {
     if !world::screen_faded_in(m) { return; }
     let joined = crate::net::joined();
@@ -125,6 +135,24 @@ pub(crate) fn drain(m: &Mod) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_cleanup_waits_for_old_writes_only() {
+        let old = Guid { low: 1, high: 0 };
+        let home = Guid { low: 1, high: 1 };
+        let t = Instant::now();
+        let mut all = [
+            (old, Receipt { proof: true, mask: true, ..Default::default() }),
+            (home, Receipt { mask: true, swing: Some(t), ..Default::default() }),
+        ];
+        assert!(pending(&all, old));
+        all[0].1.update(t, false, Mode::Free, |_| None, |_| true);
+        assert!(pending(&all, old));
+        all[0].1.update(t, false, Mode::Free, |_| Some(true), |_| unreachable!());
+        assert!(!pending(&all, old));
+        assert!(pending(&all, home));
+        assert_eq!(all[1].1.swing, Some(t));
+    }
+
     #[test]
     fn only_local_target() {
         let a = Guid { low: 1, high: 0 };
