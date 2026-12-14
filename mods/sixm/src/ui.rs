@@ -47,6 +47,9 @@ struct Ui {
     held: [bool; 2],
     /// The [`SHORTCUTS`] keys as last seen.
     shortcuts_held: [bool; 4],
+    /// Text that was cut and did not get to the clipboard: put back where it
+    /// was in the next frame.
+    put_back: Option<String>,
     said_error: bool,
     browser: browser::State,
     settings: settings::State,
@@ -101,6 +104,7 @@ pub fn start(m: &Mod) {
                 typed: String::new(),
                 held: [false; 2],
                 shortcuts_held: [false; 4],
+                put_back: None,
                 said_error: false,
                 browser: browser::State::load(&dir),
                 settings: settings::State::default(),
@@ -388,6 +392,12 @@ fn input(
     events.push(egui::Event::ModifiersChanged(modifiers));
     let down = SHORTCUTS.map(|k| m.key_down(k) || (in_front && mouse::down(k)));
     let [copy, cut, paste, all] = shortcuts_pressed(ctrl && in_front, down, &mut u.shortcuts_held);
+    // Cut goes alone: the cursor stays where the text was, and there is one
+    // use of the clipboard in a frame.
+    let [copy, paste, all] = [copy, paste && !copy, all].map(|pressed| pressed && !cut);
+    if let Some(text) = u.put_back.take() {
+        events.push(egui::Event::Paste(text));
+    }
     for ch in std::mem::take(&mut u.typed).chars() {
         let named = match ch {
             '\r' | '\n' => Some(egui::Key::Enter),
@@ -613,8 +623,15 @@ mod tests {
             &mut text,
         );
         assert_eq!((copied, text.as_str()), (vec!["o".to_owned()], "one tw"));
-        run(Vec::new(), &mut text);
+        run(vec![press(Key::End, Modifiers::NONE)], &mut text);
         assert_eq!(text, "one tw", "nothing more goes in the next frame");
+        // Cut, and the clipboard did not take it: put back where it was.
+        let start = press(Key::Home, Modifiers::NONE);
+        let word = press(Key::ArrowRight, Modifiers::SHIFT);
+        let copied = run(vec![start, word, Event::Cut], &mut text);
+        assert_eq!((copied.len(), text.as_str()), (1, "ne tw"));
+        run(vec![Event::Paste(copied[0].clone())], &mut text);
+        assert_eq!(text, "one tw");
     }
 
     #[test]
@@ -833,11 +850,15 @@ fn frame(m: &Mod, screen: bool, mut build: impl FnMut(&mut egui::Ui, &mut Ui, &s
         if let egui::OutputCommand::CopyText(text) = command
             && !text.is_empty()
         {
+            let cut = clipboard.is_some();
             let held = clipboard
                 .take()
                 .or_else(|| mouse::Clipboard::open(status.window));
             if !held.is_some_and(|c| c.put(text)) {
                 m.log("the clipboard could not be used: nothing was copied");
+                if cut {
+                    u.put_back = Some(text.clone());
+                }
             }
         }
     }
@@ -1003,7 +1024,9 @@ mod mouse {
     impl Clipboard {
         pub fn open(window: usize) -> Option<Clipboard> {
             // SAFETY: a plain call; closed when dropped, on the same thread.
-            (window != 0 && unsafe { OpenClipboard(window as HWND) } != 0).then_some(Clipboard(()))
+            let open = window != 0 && unsafe { OpenClipboard(window as HWND) } != 0;
+            // Made only when it is open: dropping it closes it.
+            open.then(|| Clipboard(()))
         }
 
         /// Puts `text` (its first million characters) on it. Whether it went.
