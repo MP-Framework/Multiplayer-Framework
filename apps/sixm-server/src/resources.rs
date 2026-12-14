@@ -56,6 +56,7 @@ use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
+
 mod registry;
 mod places;
 mod areas;
@@ -161,12 +162,27 @@ impl Resources {
     /// Loads the resources in `dir` and starts their thread; the server
     /// tells it of players from now on.
     pub fn start(server: &larp_net::server::Server, dir: PathBuf, admins: Admins, log: impl Fn(String) + Send + 'static) -> Resources {
+        Self::configured(
+            crate::database::Engine::new(dir.join("../data"), Default::default()),
+            server,
+            dir,
+            admins,
+            log,
+        )
+    }
+    pub fn configured(
+        db: crate::database::Engine,
+        server: &larp_net::server::Server,
+        dir: PathBuf,
+        admins: Admins,
+        log: impl Fn(String) + Send + 'static,
+    ) -> Resources {
         let (tx, rx) = mpsc::channel();
         server.set_scripts(Arc::new(ToThread(tx.clone())));
         let handle = server.handle();
         std::thread::Builder::new()
             .name("sixm-resources".into())
-            .spawn(move || Host::new(handle, dir, admins, Box::new(log)).run(rx))
+            .spawn(move || Host::new(db, handle, dir, admins, Box::new(log)).run(rx))
             .expect("the resources' thread");
         Resources { tx }
     }
@@ -204,6 +220,7 @@ impl Drop for Cars {
 }
 
 struct Running {
+    db: crate::database::Session,
     lease: registry::Lease,
     _cars: Cars,
     vm: Vm,
@@ -212,6 +229,7 @@ struct Running {
 }
 
 struct Host {
+    db: crate::database::Engine,
     session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
     handle: Handle,
     dir: PathBuf,
@@ -322,8 +340,15 @@ fn good_name(name: &str) -> bool {
 }
 
 impl Host {
-    fn new(handle: Handle, dir: PathBuf, admins: Admins, log: Box<dyn Fn(String) + Send>) -> Host {
+    fn new(
+        db: crate::database::Engine,
+        handle: Handle,
+        dir: PathBuf,
+        admins: Admins,
+        log: Box<dyn Fn(String) + Send>,
+    ) -> Host {
         Host {
+            db,
             session: Default::default(),
             handle,
             dir,
@@ -372,11 +397,29 @@ impl Host {
                 self.say(said);
             }
         }
+        let mut next_database = 0usize;
         loop {
             match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(i @ In::Settle(_)) => {
+                    self.take(i);
+                    break;
+                }
                 Ok(i) => self.take(i),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            let until = Instant::now() + Duration::from_millis(2);
+            // A busy first resource must not keep later callbacks waiting forever.
+            let count = self.running.len();
+            let first = next_database % count.max(1);
+            for (name, resource) in self.running.iter().cycle().skip(first).take(count) {
+                next_database = (next_database % count) + 1;
+                if let Err(error) = resource.db.pump_until(&resource.vm, until) {
+                    (self.log)(format!("[{name}] database callback: {error}"));
+                }
+                if Instant::now() >= until {
+                    break;
+                }
             }
             for (name, r) in &self.running {
                 for e in r.vm.tick() {
@@ -396,7 +439,13 @@ impl Host {
                 self.fire_all("player_joined", &[player]);
             }
             In::Settle(done) => {
-                let _ = done.send(());
+                // Stop callbacks can still submit their final saves. Only then
+                // seal admission and fence all four workers.
+                for resource in self.running.values() {
+                    resource.vm.fire("resource_stopping", &[]);
+                    resource.db.stop();
+                }
+                self.db.settle(done);
             }
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id), None, None);
@@ -572,6 +621,7 @@ impl Host {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
                 r.lease.seal();
                 r.vm.fire("resource_stopping", &[]);
+                r.db.stop();
                 if r.has_client {
                     self.handle.stop_resource(name);
                 }
@@ -605,6 +655,7 @@ impl Host {
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
             if fx.is_none(){ areas::bind(&vm, lease.0.clone(), self.handle.clone())?; }
+            let db = self.db.bind(&vm)?;
             store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
@@ -618,6 +669,7 @@ impl Host {
                 fivem::files_api(&vm, &dir)?;
                 vm.fivem_kvp(dir.join("kvp.json"))?;
                 vm.enable_fivem(&fx.said.info("server"))?;
+                vm.load("mysql", include_str!("mysql.luau"))?;
                 let mut sources = Vec::new();
                 for path in &manifest.server_scripts {
                     let source = read(&dir, path)?;
@@ -641,7 +693,14 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { lease, vm, manifest, has_client, _cars: cars })
+            Ok(Running {
+                db,
+                lease,
+                vm,
+                manifest,
+                has_client,
+                _cars: cars,
+            })
         })();
         match loaded {
             Ok(r) => {
@@ -650,6 +709,7 @@ impl Host {
                 if let Some(old) = self.running.remove(name) {
                     old.lease.seal();
                     old.vm.fire("resource_stopping", &[]);
+                    old.db.stop();
                 }
                 if had_client && !r.has_client {
                     self.handle.stop_resource(name);
@@ -661,6 +721,7 @@ impl Host {
                     r.manifest.server_scripts.len(),
                     r.manifest.client_scripts.len()
                 );
+                r.db.activate();
                 self.running.insert(name.to_owned(), r);
                 self.refresh_commands();
                 let r = &self.running[name];
@@ -763,9 +824,15 @@ impl Host {
             sixm_script::to_lua(lua, &serde_json::json!({
                 "hour": w.hour, "minute": w.minute, "minute_ms": w.ms_per_minute,
                 "weather": weather, "cycle": crate::weather::cycling(),
+                "traffic": w.traffic.map_or(1.0, |v| v.value()),
+                "people": w.people.map_or(1.0, |v| v.value()),
             }))
         })?;
-        // The three setters answer true, or false and why.
+        // The setters answer true, or false and why.
+        let h = self.handle.clone();
+        vm.function("world", "set_traffic", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.traffic = Some(v))))?;
+        let h = self.handle.clone();
+        vm.function("world", "set_people", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.people = Some(v))))?;
         let h = self.handle.clone();
         vm.function("world", "set_time", move |_, time: String| {
             // Tried on a copy first: a refused time is not sent to everyone.
@@ -819,6 +886,19 @@ impl Host {
         vm.set("SERVER", true)?;
         Ok(())
     }
+}
+
+/// `world.set_traffic` and `world.set_people`: true, or false and why.
+fn set_density(
+    handle: &Handle,
+    value: f64,
+    set: fn(&mut larp_net::World, larp_net::proto::Density),
+) -> (bool, Option<&'static str>) {
+    let Ok(value) = larp_net::proto::Density::try_from(value) else {
+        return (false, Some("give a number from 0 to 1"));
+    };
+    handle.set_world(|w| set(w, value));
+    (true, None)
 }
 
 /// What a resource keeps between runs: `store.get(key)` and
@@ -875,3 +955,10 @@ fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer:
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn database_fixture(dir: &Path) -> Result<Vec<String>, String> {
+    let (manifest, fx) = fivem::load(dir, "fxmanifest.lua")?;
+    assert!(fx.notes.is_empty(), "{:?}", fx.notes);
+    Ok(manifest.server_scripts)
+}

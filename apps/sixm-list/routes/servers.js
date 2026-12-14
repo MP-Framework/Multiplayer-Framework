@@ -5,6 +5,8 @@ import * as store from "../lib/store.js";
 import { fromAddress } from "../lib/listing.js";
 import { readLimits } from "../lib/limits.js";
 
+const occupancy = (s) => s.player_count ?? s.players.length;
+
 export async function GET(request) {
   if (request) {
     const limits = readLimits();
@@ -26,7 +28,7 @@ export async function GET(request) {
   }
   const servers = (await store.all())
     .map(({ time, owner, ...s }) => s)
-    .sort((a, b) => b.players.length - a.players.length || a.name.localeCompare(b.name));
+    .sort((a, b) => occupancy(b) - occupancy(a) || a.name.localeCompare(b.name));
   return new Response(JSON.stringify({ servers, store: store.kind }), {
     headers: {
       "Content-Type": "application/json",

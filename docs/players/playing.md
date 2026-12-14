@@ -11,7 +11,7 @@ zone or `/w #12 hello` for player 12. Whispers still pass through the server.
 
 Press **Backtick** to toggle the player list or use `/roster`. Find your
 friend's number. If `/players` shows them but the roster doesn't, compare
-`/zone` and game mode. When you're both visible, try `/tp #12`. This puts
+the zones in `/players` and game mode. When you're both visible, try `/tp #12`. This puts
 you **near** them, not in their car. Wait for a fresh position and for
 them to be alive and on the ground. Use the number if names are ambiguous.
 A name prefix must match just one visible peer. A recent old number can
@@ -23,6 +23,9 @@ select a Free Roam server and confirm the mode change.
 On a server in free roam, the pause menu and the map don't stop the game:
 traffic, people and other players keep moving behind them, and you can
 still be hit. Offline and in Story Mode they pause as before.
+
+Free Roam hosts can limit new traffic and pedestrians. Cars already there
+leave naturally. Story Mode uses the game's normal amounts.
 
 These controls assume the server runs the corresponding supplied resources.
 A host can choose a different chat, for example, or no spawn menu at all.
@@ -66,6 +69,12 @@ a preference to stop voice altogether; `voice on` restores it.
   behind your car, so a race goes on. Your own cinematic view (the
   cinematic camera button) still works. Offline and in Story Mode the crash
   camera shows as before.
+- On a server, the game doesn't slow time: not while you hold down on the
+  D-pad (the quick menu for the cinematic view, markers and the camera) or
+  right on the D-pad, not when a game script asks for slow motion, not for
+  focus (L3 and R3), which still works otherwise, and not when you die
+  (Wasted). The world, and every other player, keep moving at full speed.
+  Offline and in Story Mode time slows as before.
 - **F3 → Characters** offers character models. Choose **Be yourself again** or
   `/ped reset` to go back. The stock menu changes the model, not individual
   garments. SixM reads the clothing you wear and sends changes to other

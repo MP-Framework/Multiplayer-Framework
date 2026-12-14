@@ -45,8 +45,8 @@ local WEATHERS = {"sunny", "clear", "clouds", "overcast", "fog", "drizzle", "rai
 local race = nil           -- the race being run, if any (one at a time)
 local serial = 0
 local drafts = {}          -- admin id -> the race they are defining
-local homes = {}           -- racer id -> {zone, key}: where they go back to
-local lost = {}            -- player key -> zone, for racers who left mid-race
+local homes = {}           -- racer id -> {zone, key, race}: where they go back to
+local lost = {}            -- player key -> home, only if still in that race zone
 
 local function tell(id, text)
     if id == 0 then print(text) else notice(id, text) end
@@ -113,13 +113,49 @@ local function definition(saved)
     local hour = if type(saved.hour) == "number" and saved.hour >= 0 and saved.hour <= 23 then saved.hour // 1 else 12
     local minute = if type(saved.minute) == "number" and saved.minute >= 0 and saved.minute <= 59 then saved.minute // 1 else 0
     local weather = if type(saved.weather) == "string" and known_weather(saved.weather) then saved.weather else "clear"
-    return {points = points, car = car, hour = hour, minute = minute, weather = weather}
+    -- Where its organizer stands, if an admin placed one (else beside the start).
+    local o = saved.organizer
+    local organizer = if type(o) == "table" and valid(o[1]) and valid(o[2]) and valid(o[3])
+        then {x = o[1], y = o[2], z = o[3]} else nil
+    -- Ghost races: the racers' cars pass through each other the whole way.
+    return {points = points, car = car, hour = hour, minute = minute, weather = weather, ghost = saved.ghost == true,
+        organizer = organizer}
 end
 
 local function stored(def)
     local pts = {}
     for i, p in def.points do pts[i] = {p.x, p.y, p.z} end
-    return {points = pts, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather}
+    return {points = pts, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather,
+        ghost = if def.ghost then true else nil,
+        organizer = if def.organizer then {def.organizer.x, def.organizer.y, def.organizer.z} else nil}
+end
+
+-- How far beside the start line its organizer stands, if not placed.
+local ORGANIZER_ASIDE = 6
+
+-- Where a race's organizer stands, facing its start line: where an admin
+-- placed them, else to the right of the start line as the race sets off.
+-- Heading in degrees, 0 north, counter-clockwise (the game's).
+local function organizer_spot(def)
+    local start, second = def.points[1], def.points[2]
+    local at = def.organizer
+    if not at then
+        local dx, dy = second.x - start.x, second.y - start.y
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len < 0.01 then dx, dy, len = 0, 1, 1 end
+        at = {x = start.x + dy / len * ORGANIZER_ASIDE, y = start.y - dx / len * ORGANIZER_ASIDE, z = start.z}
+    end
+    local fx, fy = start.x - at.x, start.y - at.y
+    local heading = if fx * fx + fy * fy < 0.01 then 0 else math.deg(math.atan2(-fx, fy)) % 360
+    return {x = at.x, y = at.y, z = at.z, heading = heading}
+end
+
+-- A car's name where it has one, else its model hash.
+local function car_name(car)
+    for name, model in CARS do
+        if model == car then return name end
+    end
+    return car
 end
 
 -- What is stored under `key`; nothing if it isn't a list of races.
@@ -128,36 +164,78 @@ local function kept(key)
     return if type(all) == "table" then all else {}
 end
 
--- Every saved race by name: `races`, then tracks saved before races had
--- settings (`tracks`).
+-- The races that come with the server (`races.luau`), by name.
+local function bundled()
+    return if type(BUNDLED_RACES) == "table" then BUNDLED_RACES else {}
+end
+
+-- Every race by name: those that come with the server, then tracks saved
+-- before races had settings (`tracks`), then `races`, each over the last. A
+-- bundled race deleted on this server is kept in `races` as false.
 local function saved_races()
     local out = {}
+    for name, saved in bundled() do
+        local def = type(name) == "string" and definition(saved)
+        if def then out[name] = def end
+    end
     for name, saved in kept("tracks") do
         local def = definition(saved)
         if def then out[name] = def end
     end
     for name, saved in kept("races") do
-        local def = definition(saved)
-        if def then out[name] = def end
+        if saved == false then
+            out[name] = nil
+        else
+            local def = definition(saved)
+            if def then out[name] = def end
+        end
     end
     return out
 end
 
+-- Whether a race was saved on this server (as opposed to one that came with it).
+local function own_race(name)
+    local r = kept("races")[name]
+    if r == false then return false end
+    return (r ~= nil and definition(r) ~= nil) or definition(kept("tracks")[name]) ~= nil
+end
+
+-- Every race's name: the host's own first, then those that came with the
+-- server, each sorted. Only the first MAX_RACES are shown, so one that came
+-- with the server never takes the place of one of the host's own.
 local function race_names()
-    local names = {}
-    for name in saved_races() do table.insert(names, name) end
-    table.sort(names)
-    return names
+    local own, given = {}, {}
+    for name in saved_races() do table.insert(if own_race(name) then own else given, name) end
+    table.sort(own)
+    table.sort(given)
+    for _, name in given do table.insert(own, name) end
+    return own
+end
+
+-- The races players can see and open: the first MAX_RACES of `race_names`,
+-- the ones on the map. By name, to true.
+local function shown_names()
+    local names, shown = {}, {}
+    for _, name in race_names() do
+        if #names >= MAX_RACES then break end
+        table.insert(names, name)
+        shown[name] = true
+    end
+    return names, shown
 end
 
 -- Each saved race's start line, for the map, to one player or everyone.
 local function send_starts(to)
     local list = {}
     local all = saved_races()
-    for _, name in race_names() do
-        if #list >= MAX_RACES then break end
-        local p = all[name].points[1]
-        table.insert(list, {name = name, x = p.x, y = p.y, z = p.z})
+    for _, name in shown_names() do
+        local def = all[name]
+        local p = def.points[1]
+        -- The start line, then where its organizer stands and what to show
+        -- of it there (clients from before organizers read only the first).
+        table.insert(list, {name = name, x = p.x, y = p.y, z = p.z, organizer = organizer_spot(def),
+            checkpoints = #def.points - 1, car = car_name(def.car), ghost = def.ghost,
+            time = string.format("%02d:%02d", def.hour, def.minute), weather = def.weather})
     end
     net.emit(to, "race:starts", list, if race and race.state == "lobby" then race.name else false)
 end
@@ -235,7 +313,7 @@ local function send_track(id)
     for i, p in r.points do pts[i] = {p.x, p.y, p.z} end
     local g = r.racers[id] and grid(r.points)
     net.emit(id, "race:track", r.serial, pts, RADIUS, if g then {g.x, g.y, g.z} else false, r.name,
-        {hour = r.def.hour, minute = r.def.minute, weather = r.def.weather, traffic = false})
+        {hour = r.def.hour, minute = r.def.minute, weather = r.def.weather, traffic = false, ghost = r.def.ghost == true})
     local me = r.racers[id]
     if me and me.car then net.emit(id, "race:car", r.serial, me.car) end
 end
@@ -274,10 +352,13 @@ local function standings()
     return rows
 end
 
+-- The standings, and in the lobby the seconds until it closes (last, so
+-- clients from before it read the rest as ever).
 local function send_standings()
     if not race then return end
     local rows = standings()
-    for _, id in members() do net.emit(id, "race:standings", race.serial, race.state, rows) end
+    local closes = if race.state == "lobby" then math.max(0, race.closesAt - now()) else false
+    for _, id in members() do net.emit(id, "race:standings", race.serial, race.state, rows, closes) end
 end
 
 -- A racer back where they were: their car gone, the rest of the world back.
@@ -285,11 +366,13 @@ local function send_home(id)
     local home = homes[id]
     homes[id] = nil
     if not home then return end
-    if player(id) then
+    local p = player(id)
+    if not p then
+        lost[home.key] = home
+    elseif p.key == home.key then
         remove_held_car(id)
-        set_zone(id, home.zone)
-    else
-        lost[home.key] = home.zone
+        -- A script or an admin may have already moved the player elsewhere.
+        if p.zone == home.race then set_zone(id, home.zone) end
     end
 end
 
@@ -336,7 +419,11 @@ end
 local function add_racer(id)
     local r = race
     local p = player(id)
-    homes[id] = {zone = p.zone, key = p.key}
+    -- A scene can finish during the race, and a previous grid is never a home.
+    local home = p.zone
+    if home == 1000 + id then home = 1
+    elseif home > ZONE_BASE and home <= ZONE_BASE + serial then home = 0 end
+    homes[id] = {zone = home, key = p.key, race = r.zone}
     r.racers[id] = {id = id, name = p.name, next = 2, done = false}
     table.insert(r.order, id)
     set_zone(id, r.zone)
@@ -456,6 +543,21 @@ local function bring_car(r, id)
     if me.car then net.emit(id, "race:car", r.serial, me.car) end
 end
 
+-- The race's cars (shared object ids) to every racer when they change: the
+-- only cars their games make ghosts. Clients from before ignore it.
+local function send_cars(r)
+    local cars, key = {}, {}
+    for _, id in members() do
+        local car = r.racers[id].car
+        table.insert(key, tostring(id) .. "=" .. tostring(car or ""))
+        if car then table.insert(cars, car) end
+    end
+    local k = table.concat(key, ",")
+    if r.carsKey == k then return end
+    r.carsKey = k
+    for _, id in members() do net.emit(id, "race:cars", r.serial, cars) end
+end
+
 local timer = 0
 set_interval(250, function()
     local r = race
@@ -493,16 +595,26 @@ set_interval(250, function()
     if r.state ~= "running" then
         for _, id in members() do bring_car(r, id) end
     end
+    if race == r then send_cars(r) end
     timer += 1
     if timer % 4 == 0 then send_standings() end
 end)
 
+-- A held racer may change mode without leaving the grid.
+net.on("sixm:mode", function(src, on)
+    local home = homes[src]
+    if not home then return end
+    if on == true then home.zone = 1
+    elseif home.zone == 1 then home.zone = 0 end
+end)
+
 on("player_joined", function(p)
-    -- Back from a race they dropped out of: the shared world again.
-    local zone = lost[p.key]
-    if zone then
-        lost[p.key] = nil
-        set_zone(p.id, zone)
+    -- A fresh join starts at zero. Never replay a stale home over that.
+    local home = lost[p.key]
+    lost[p.key] = nil
+    local current = player(p.id)
+    if home and current and current.key == p.key and current.zone == home.race then
+        set_zone(p.id, home.zone)
     end
     send_starts(p.id)
 end)
@@ -517,14 +629,17 @@ on("resource_stopping", function()
 end)
 
 
--- Pressed at a race's start: open it, or join it if it is the one open.
+-- Pressed at a race's start or its organizer (wherever they stand): open
+-- it, or join it if it is the one open.
 net.on("race:open", function(src, name)
     if type(name) ~= "string" then return end
-    local def = saved_races()[name]
+    local _, shown = shown_names()
+    local def = if shown[name] then saved_races()[name] else nil
     if not def then return tell(src, "There is no race by that name.") end
     local p = player(src)
-    if not present(p) or flat(p.pos, def.points[1]) > START_REACH + SLACK then
-        return tell(src, "Go to the race's start to open it.")
+    if not present(p) or (flat(p.pos, def.points[1]) > START_REACH + SLACK
+        and flat(p.pos, organizer_spot(def)) > START_REACH + SLACK) then
+        return tell(src, "Go to the race's organizer to open it.")
     end
     if race then
         if race.name == name and race.state == "lobby" then return join(src) end
@@ -555,7 +670,7 @@ end)
 -- Commands
 
 local HELP = "Use /race join, /race leave, /race list or /race status. Admins: /race new <name>, /race edit <name>, "
-    .. "/race cp, /race undo, /race car <model>, /race time <hh:mm>, /race weather <name>, /race save, "
+    .. "/race cp, /race undo, /race car <model>, /race time <hh:mm>, /race weather <name>, /race ghost on|off, /race organizer [start], /race save, "
     .. "/race delete <name>, /race start, /race end."
 
 local function status(src)
@@ -590,8 +705,9 @@ local function drafting(src)
 end
 
 local function describe(d)
-    return string.format("%s: %d checkpoints, car %s, %02d:%02d, %s", d.name, math.max(0, #d.points - 1),
-        d.carName or d.car, d.hour, d.minute, d.weather)
+    return string.format("%s: %d checkpoints, car %s, %02d:%02d, %s%s%s", d.name, math.max(0, #d.points - 1),
+        d.carName or d.car, d.hour, d.minute, d.weather, if d.ghost then ", no collisions" else "",
+        if d.organizer then ", its organizer placed" else "")
 end
 
 local function name_arg(src, args)
@@ -612,7 +728,7 @@ function commands.new(src, args)
     if saved_races()[name] then return tell(src, "There is a race by that name. /race edit " .. name .. " changes it.") end
     drafts[src] = {name = name, points = {}, car = DEFAULT_CAR, carName = "tulip", hour = 12, minute = 0, weather = "clear"}
     tell(src, string.format("Defining the %s race. /race cp (or E) at the start line, then at each "
-        .. "checkpoint in order; /race car, /race time and /race weather set the rest; /race save when done.", name))
+        .. "checkpoint in order; /race car, /race time, /race weather, /race ghost and /race organizer set the rest; /race save when done.", name))
     drafting(src)
 end
 
@@ -624,7 +740,8 @@ function commands.edit(src, args)
     if not def then return tell(src, "No race by that name. /race list shows them.") end
     local points = {}
     for i, p in def.points do points[i] = {x = p.x, y = p.y, z = p.z} end
-    drafts[src] = {name = name, points = points, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather}
+    drafts[src] = {name = name, points = points, car = def.car, hour = def.hour, minute = def.minute, weather = def.weather,
+        ghost = def.ghost, organizer = def.organizer}
     tell(src, "Editing " .. describe(drafts[src]) .. ". /race save when done.")
     drafting(src)
 end
@@ -721,14 +838,44 @@ function commands.weather(src, args)
     tell(src, "Weather set: " .. w .. ".")
 end
 
+-- `/race ghost on|off`: the racers' cars pass through each other the whole
+-- race (on), or only off the grid and for a moment after a reset (off).
+function commands.ghost(src, args)
+    local d = draft(src)
+    if not d then return end
+    local v = string.lower(args[2] or "")
+    if v ~= "on" and v ~= "off" then
+        return tell(src, "/race ghost on: the cars pass through each other the whole race; off: they collide after the start.")
+    end
+    d.ghost = v == "on"
+    tell(src, if d.ghost then "Ghost race: no collisions between the cars." else "The cars collide after the start.")
+end
+
+function commands.organizer(src, args)
+    local d = draft(src)
+    if not d then return end
+    if string.lower(args[2] or "") == "start" then
+        d.organizer = nil
+        return tell(src, "The organizer stands beside the start line.")
+    end
+    local p = player(src)
+    if not present(p) then return tell(src, "Your position isn't known yet. Try again in a moment.") end
+    d.organizer = {x = p.pos.x, y = p.pos.y, z = p.pos.z}
+    tell(src, "The organizer stands here, facing the start line. /race organizer start puts them back beside it.")
+end
+
 function commands.save(src)
     local d = draft(src)
     if not d then return end
     if #d.points < 2 then return tell(src, "A race needs a start line and at least one checkpoint.") end
     local all = store.get("races") or {}
+    -- Only the host's own races count: those that came with the server
+    -- give way to them.
     local count = 0
-    for _ in saved_races() do count += 1 end
-    if not saved_races()[d.name] and count >= MAX_RACES then
+    for name in saved_races() do
+        if own_race(name) then count += 1 end
+    end
+    if not own_race(d.name) and count >= MAX_RACES then
         return tell(src, string.format("There are %d races already: /race delete one first.", MAX_RACES))
     end
     all[d.name] = stored(d)
@@ -753,12 +900,18 @@ function commands.delete(src, args)
             store.set(key, all)
         end
     end
+    -- One that comes with the server stays deleted here.
+    if bundled()[name] ~= nil then
+        local all = kept("races")
+        all[name] = false
+        store.set("races", all)
+    end
     tell(src, "Deleted the " .. name .. " race.")
     send_starts(-1)
 end
 
 function commands.list(src)
-    local names = race_names()
+    local names = shown_names()
     tell(src, if #names > 0 then "Races: " .. table.concat(names, ", ") .. ". Go to one's start on the map to open it."
         else "No races yet. An admin makes one with /race new <name>.")
 end
@@ -802,7 +955,7 @@ register_command("race", function(src, args)
         return tell(src, "From the console: race status, race end, race list or race delete <name>.")
     end
     f(src, args)
-end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp, undo, car, time, weather, save, delete, start, end"})
+end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp, undo, car, time, weather, ghost, organizer, save, delete, start, end"})
 
 -- Players already here when races (re)start see the starts too.
 send_starts(-1)
