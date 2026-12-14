@@ -74,6 +74,15 @@ a preference to stop voice altogether; `voice on` restores it.
 
 ## Controls
 
+On Windows you can use the keyboard and controller at the same time.
+After using a controller, keep steering with it and press C for the
+right trigger, for example. WASD and IJKL move the left and right sticks,
+Z/C press the triggers and the arrows press the D-pad. Enter/Backspace
+and X/Y are A/B and X/Y, Q/E the shoulders, F/H the stick clicks and
+Esc/Tab Menu/View. A held direction takes over just that axis; release it
+or press both directions to return to the stick. With several pads the
+keys go to one only. SixM shortcuts still use the real controller.
+
 [Default SixM bindings](../../mods/sixm/src/keys.rs), not the game's
 driving controls. On a controller, hold the indicated shoulder button
 and press the D-pad direction. A dash means no default.

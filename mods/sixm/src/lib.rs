@@ -46,6 +46,8 @@ mod drive;
 mod console;
 mod console_ui;
 mod controller;
+#[cfg(windows)]
+mod pad_keys;
 mod pad_source;
 mod focus_release;
 mod menu;
@@ -322,6 +324,8 @@ fn main(m: Mod) {
         story::tick(&ticker);
         if modeswitch::tick(&ticker) {
             #[cfg(windows)]
+            pad_keys::release();
+            #[cfg(windows)]
             rig::drive::revoke();
             return;
         }
@@ -355,6 +359,8 @@ fn main(m: Mod) {
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
         #[cfg(windows)]
+        pad_keys::tick(&ticker);
+        #[cfg(windows)]
         rig::drive::tick(&ticker);
     });
     update::start(&m);
@@ -376,6 +382,8 @@ fn main(m: Mod) {
     });
     let unloader = m.clone();
     m.on_unload(move || {
+        #[cfg(windows)]
+        pad_keys::release();
         things::stop();
         held::stop(&unloader);
         tp::stop(&unloader);
