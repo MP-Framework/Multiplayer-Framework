@@ -732,7 +732,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         {
             let s = rt.shared.borrow();
             let enabled = s.player_blips && rt.running.contains_key(crate::playerblips::RESOURCE);
-            rt.player_blips.tick(m, enabled, s.view.as_ref());
+            crate::low_fps::span("blips", || rt.player_blips.tick(m, enabled, s.view.as_ref()));
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
         }
         {

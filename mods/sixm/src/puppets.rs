@@ -2431,6 +2431,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         let before = p.ped.guid();
         let previous_block = p.bullet_block;
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now));
+        if p.ped.guid().is_some() { crate::low_fps::shown(); }
         // step can retire the predecessor AND initialise its replacement.
         // Undo the old flag before the retirement queue can release the body.
         if let Some(old) = previous_block && p.ped.guid() != Some(old.ped) {

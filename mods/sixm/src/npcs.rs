@@ -253,7 +253,7 @@ pub fn riders(m: &Mod) -> String {
     let Some(all) = crate::pool::peds() else { return "this build's ped list is not known".into() };
     let mut said = Vec::new();
     for &g in &all {
-        let Some(car) = world::vehicle_of(m, g) else { continue };
+        let Some(car) = crate::low_fps::span("npc_vehicle", || world::vehicle_of(m, g)) else { continue };
         let far = game::coords(m, g).map_or(-1.0, |c| c.distance(here));
         said.push(format!("{far:.0}m {} {:.0}m/s", if world::ped_in_seat(m, car, -1) == Some(g) { "driver" } else { "rider" }, world::speed(m, car)));
     }
@@ -318,8 +318,8 @@ fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {
     if game::in_any_vehicle(m, g)? {
         // A transient vehicle/seat lookup must not publish an on-foot sample
         // or turn a passenger into another network driver.
-        let car = world::vehicle_of(m, g)?;
-        if world::seat_occupant(m, car, -1) != Some(Some(g)) { return None; }
+        let car = crate::low_fps::span("npc_vehicle", || world::vehicle_of(m, g))?;
+        if crate::low_fps::span("npc_seat", || world::seat_occupant(m, car, -1)) != Some(Some(g)) { return None; }
         let at = game::coords(m, car)?;
         let v = world::velocity(m, car);
         s.pos = [at.x, at.y, at.z];
@@ -329,7 +329,7 @@ fn state_of(m: &Mod, g: Guid, seq: u32, time: u32) -> Option<PlayerState> {
         s.vehicle = world::model_of(m, car)?;
         s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE | (s.flags & flags::DEAD);
         s.seat = -1;
-        s.aim = crate::damage::of(m, car);
+        s.aim = crate::low_fps::span("npc_damage", || crate::damage::of(m, car));
         if let Some(r) = world::rotation(m, car) {
             (s.pitch, s.roll) = (r.x, r.y);
         }
@@ -439,7 +439,7 @@ fn realized_population(m: &Mod, view: &View, now: Instant) -> RealizedPopulation
                 && seen_cars.insert(car) {
                 cars.push((model, at));
                 if state.flags & flags::DRIVER != 0
-                    && world::seat_occupant(m, car, -1) == Some(Some(ped))
+                    && crate::low_fps::span("npc_seat", || world::seat_occupant(m, car, -1)) == Some(Some(ped))
                 {
                     by_id.insert(id, (MOVING, at));
                 }
@@ -648,9 +648,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }));
         let dead = world::is_dead(m, g);
         let stale = dead && dead_since.is_some_and(|t| t.elapsed() > DEAD_KEEP);
-        let car = world::vehicle_of(m, g);
+        let car = crate::low_fps::span("npc_vehicle", || world::vehicle_of(m, g));
         // In a car it is shared only as its driver, with traffic on.
-        let riding = car.is_some_and(|c| !traffic() || world::ped_in_seat(m, c, -1).is_some_and(|d| d != g));
+        let riding = car.is_some_and(|c| !traffic() || crate::low_fps::span("npc_seat", || world::ped_in_seat(m, c, -1)).is_some_and(|d| d != g));
         // Distance-based migration belongs to the server. Removing an NPC
         // earlier here would also remove it for an observer right beside it.
         if unwanted || stale || riding {
@@ -672,7 +672,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
             && let Some(mut sender) = with(|s| s.mine.get_mut(&id).map(|x| std::mem::take(&mut x.looks_sender)))
         {
             let baseline = view.objects.get(&id).and_then(|o| o.looks.as_ref());
-            crate::vehicle_looks::drive_local(m, client, &mut sender, id, car, car_model, baseline, false);
+            crate::low_fps::span("npc_looks", || crate::vehicle_looks::drive_local(m, client, &mut sender, id, car, car_model, baseline, false));
             with(|s| s.mine.get_mut(&id).map(|x| x.looks_sender = sender));
         }
         if last_sent.is_none_or(|t| t.elapsed() >= every) {
@@ -680,8 +680,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 s.seq = s.seq.wrapping_add(1);
                 s.seq
             });
-            if let Some(state) = state_of(m, g, seq, start.elapsed().as_millis() as u32) {
-                client.send_object_state(id, state);
+            if let Some(state) = crate::low_fps::span("npc_state", || state_of(m, g, seq, start.elapsed().as_millis() as u32)) {
+                crate::low_fps::span("npc_send", || client.send_object_state(id, state));
             }
             with(|s| s.mine.get_mut(&id).map(|x| x.last_sent = Some(now)));
         }
@@ -724,7 +724,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // People on foot.
     let mut cleared = 0;
     let mut new_foot = 0;
-    for g in people_around(m, here, turn) {
+    for g in crate::low_fps::span("npc_scan", || people_around(m, here, turn)) {
         if !ambient(m, g, player) {
             continue;
         }
