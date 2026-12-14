@@ -1,5 +1,7 @@
 //! Early wheel driving. Only the tick grants authority; UI settings are requests.
 //! Success-only consumer; no attempt to change history or clear a missing pass.
+#[path = "force.rs"]
+pub(super) mod force;
 use super::title_hook::{self, Pad};
 use super::title_policy::{
     Certification, Channels, Input, Recent, Slot, Snapshot, Threshold, Zone,
@@ -23,6 +25,7 @@ struct Car {
 
 #[derive(Clone, Copy)]
 struct Sample {
+    slot: usize,
     at: Instant,
     source: (u64, [u64; 3]),
     raw: [f32; 3],
@@ -96,6 +99,7 @@ impl Controls {
 
     fn sample(&self, f: &Frame) -> Option<Sample> {
         let mut s = Sample {
+            slot: 0,
             at: f.at,
             source: (f.generation, [0; 3]),
             raw: [0.; 3],
@@ -109,6 +113,7 @@ impl Controls {
         for (i, b) in self.0.iter().enumerate() {
             let d = f.device(&b.id)?;
             s.source.1[i] = d.epoch;
+            if i == 0 { s.slot = *d.slots.get(b.index)?; }
             s.raw[i] = *d.axes.get(b.index)?;
             s.values[i] = b.curve.map(s.raw[i], i == 0)?;
         }
@@ -192,6 +197,10 @@ fn ms(at: Instant) -> u64 {
         .get()
         .and_then(|o| at.checked_duration_since(*o))
         .map_or(0, |d| (d.as_millis() as u64).saturating_add(1))
+}
+pub(crate) fn session_end() {
+    force::stop();
+    revoke();
 }
 pub(crate) fn revoke() {
     if ENABLED.load(SeqCst) {
@@ -368,6 +377,7 @@ pub(super) fn configure(p: &Profile) {
     if command.as_ref() == Some(p) {
         return;
     }
+    force::stop();
     revoke();
     ENABLED.store(false, SeqCst);
     *command = Some(p.clone());
@@ -380,6 +390,7 @@ impl Runtime {
         if let Some(log) = &mut self.log { log.status(status()); }
     }
     fn detach(&mut self) {
+        force::stop();
         ENABLED.store(false, SeqCst);
         EPOCH.fetch_add(1, SeqCst);
         WINDOW.store(0, SeqCst);
@@ -453,7 +464,7 @@ impl Drive {
         }
         self.cert.stop(now, keep);
     }
-    fn update(&mut self, car: Option<Car>, start: Instant, window: usize, expected: u64) -> u8 {
+    fn update(&mut self, m: &Mod, car: Option<Car>, start: Instant, window: usize, expected: u64) -> u8 {
         let now = ms(start);
         let sample = match self.reader.latest() {
             reader::Reading::Fresh(frame, _) => self.controls.sample(&frame),
@@ -541,6 +552,9 @@ impl Drive {
         if RECENT.get().is_some_and(|r| r.multiple(check)) {
             return OTHER;
         }
+        if force::interested() && force::publish(m, self, s, car, now, window).is_none() {
+            force::invalid();
+        }
         MOVING
     }
 }
@@ -587,9 +601,13 @@ pub(crate) fn tick(m: &Mod) {
             d.pause(ms(at), true);
             return;
         }
-        let result = d.update(car, at, window, epoch);
+        let result = d.update(m, car, at, window, epoch);
+        if result != MOVING && force::interested() {
+            force::suspend(result, window);
+        }
         state.report(result);
         if let Some(log) = &mut state.log {
+            log.force(force::facts());
             log.tick(m, car.map(|c| (c.vehicle, c.model)), result == MOVING, at);
         }
     }
@@ -613,6 +631,7 @@ pub(crate) fn unload() {
     let writer = state.writer.take();
     let workers = std::mem::take(&mut state.retired);
     drop(state);
+    force::unload();
     for r in workers {
         r.join();
     }

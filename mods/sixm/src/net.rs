@@ -347,7 +347,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         n.progress = JoinProgress::Admission(Instant::now(), n.retry.is_some(), 0);
         puppets::unseen::reset();
         #[cfg(windows)]
-        crate::rig::drive::revoke();
+        crate::rig::drive::session_end();
         n.client = Some(client);
         n.story_notice = None;
     }
@@ -365,7 +365,7 @@ const REJOIN_WITHIN: Duration = Duration::from_secs(120);
 /// id, and note the server for the next load.
 pub fn away(m: &Mod) {
     #[cfg(windows)]
-    crate::rig::drive::revoke();
+    crate::rig::drive::session_end();
     let (client, server, pin) = {
         let mut n = net();
         n.progress.cancel();
@@ -678,7 +678,7 @@ pub fn fatal_scope() -> Option<String> {
 
 pub fn disconnect() -> bool {
     #[cfg(windows)]
-    crate::rig::drive::revoke();
+    crate::rig::drive::session_end();
     cancel_startup(&AUTOJOIN);
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::ride::clear_pending();
@@ -980,7 +980,7 @@ pub fn tick(m: &Mod) {
         }
         for e in events {
             #[cfg(windows)]
-            if matches!(e, Event::Connected { .. } | Event::Disconnected(_) | Event::Refused(_)) { crate::rig::drive::revoke(); }
+            if matches!(e, Event::Connected { .. } | Event::Disconnected(_) | Event::Refused(_)) { crate::rig::drive::session_end(); }
             progress.observe(&e);
             if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
                 let dir = m.data_dir();

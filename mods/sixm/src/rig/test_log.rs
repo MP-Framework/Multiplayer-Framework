@@ -488,6 +488,8 @@ pub(super) struct Log {
     heading: Option<(Instant, larp_mod_api::Guid, f32)>,
     zones: String,
     origin: u64,
+    motor: [u32; 4],
+    push: i32,
 }
 impl Drop for Log {
     fn drop(&mut self) {
@@ -543,6 +545,8 @@ fn session(out: SendLog, p: &Profile, origin: u64) -> (Log, Edges) {
         heading: None,
         zones: String::new(),
         origin,
+        motor: [0; 4],
+        push: 0,
     };
     (log, edges)
 }
@@ -561,6 +565,28 @@ impl Log {
         if self.status != s {
             self.out.line("status", 0, format!("text={s:?}"));
             self.status = s;
+        }
+    }
+    /// Force feedback: each change of its mode or of how far the motor came.
+    pub(super) fn force(&mut self, (now, sent): ([u32; 4], i32)) {
+        self.push = sent;
+        if self.motor == now {
+            return;
+        }
+        let mode = match now[0] {
+            0 => "off",
+            1 => "waiting",
+            2 => "running",
+            3 => "failed",
+            4 => "spring",
+            _ => "restore",
+        };
+        let body = format!(
+            "mode={mode} step={} flags={:#x} error={:#x}",
+            now[1], now[2], now[3]
+        );
+        if self.out.push(Instant::now(), "force", 0, body, None) {
+            self.motor = now;
         }
     }
     fn sample(&mut self) -> (u64, String) {
@@ -659,7 +685,7 @@ impl Log {
             c.frames as f32 / now.duration_since(t).as_secs_f32().max(0.000001)
         });
         let f = |v: Option<f32>| v.map_or_else(|| "na".into(), |v| format!("{v:.4}"));
-        if self.out.push(now,"row",0,format!("active={active} model={model:#x} speed={} deg={} deg_s={} fps={fps:.1} max_frame_us={} {hook} hook_lost={} dropped={}",f(speed),f(heading),f(yaw),c.longest,LOST.load(SeqCst)-self.lost,self.out.lost.load(SeqCst)),None){
+        if self.out.push(now,"row",0,format!("active={active} model={model:#x} speed={} deg={} deg_s={} fps={fps:.1} max_frame_us={} force={} {hook} hook_lost={} dropped={}",f(speed),f(heading),f(yaw),c.longest,self.push,LOST.load(SeqCst)-self.lost,self.out.lost.load(SeqCst)),None){
  self.heading=heading.map(|h|(now,id,h));self.reads=reads;
  c.last=Some((now,active));c.longest=0;c.frames=0;
  }

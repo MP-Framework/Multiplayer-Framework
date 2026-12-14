@@ -129,7 +129,15 @@ To drive, tick **Drive with the wheel (early version)**, close settings, get
 into a car on a server, press gas and brake once and release both. Keyboard
 and controller keep working. Under **More**, a wheel button can be given a
 controller button; each is off until you choose one. There are no gear
-changes or force feedback yet.
+changes yet.
+
+Force feedback is a trial and off until you test it. It only pulls the wheel
+to the centre, more with speed. Set a low limit in your wheel's own software
+first and keep its off switch in reach. Choose a strength and **Prepare
+direction test**, close settings, park, centre the wheel and release the
+pedals. **Ctrl+Shift+J** pulls gently left for a second. Then **Ctrl+Shift+Y**
+if it went left, or **Ctrl+Shift+N** if right, which tests again the other way
+round. **Esc** stops it at any time. The test is needed after every start.
 
 While wheel driving is on, SixM writes a test log on this PC: product codes,
 calibration, wheel and pedal values, button numbers, speed and direction. No

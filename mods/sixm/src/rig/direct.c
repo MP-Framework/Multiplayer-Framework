@@ -1,5 +1,4 @@
-// SDK boundary only. No hooks, effect interfaces or driver property writes.
-// Created, read and released exclusively on the reader worker.
+// SDK boundary only. The reader and motor own separate objects on separate workers.
 #define WIN32_LEAN_AND_MEAN
 #ifndef WINVER
 #define WINVER 0x0602
@@ -264,4 +263,199 @@ int sixm_di_read(IDirectInputDevice8W *dev, Reading *out) {
 void sixm_di_close(IDirectInputDevice8W *dev) {
     IDirectInputDevice8_Unacquire(dev);
     IDirectInputDevice8_Release(dev);
+}
+
+// For the local test log only: how far opening came, the driver's last answer
+// about the motor, and its last error.
+static volatile LONG motor_step, motor_flags, motor_error;
+void sixm_motor_note(DWORD *out) {
+    out[0] = (DWORD)motor_step;
+    out[1] = (DWORD)motor_flags;
+    out[2] = (DWORD)motor_error;
+}
+static BOOL good(HRESULT hr) {
+    if (hr != DI_OK) InterlockedExchange(&motor_error, hr);
+    return hr == DI_OK;
+}
+static void step(LONG n) { InterlockedExchange(&motor_step, n); }
+
+// Separate worker and device object. Never change the input cooperative level.
+// Reject implicit springs, unknown centring, existing effects and ambiguous axes.
+typedef struct {
+    Context *ctx;
+    IDirectInputDevice8W *device;
+    IDirectInputEffect *effect;
+    HWND window;
+    BOOL acquired, restore;
+    DWORD prior;
+    DWORD axis;
+} Motor;
+
+static BOOL spring_read(IDirectInputDevice8W *dev, DWORD *value) {
+    DIPROPDWORD spring = {{sizeof(DIPROPDWORD), sizeof(DIPROPHEADER), 0, DIPH_DEVICE}, 0xffffffff};
+    if (IDirectInputDevice8_GetProperty(dev, DIPROP_AUTOCENTER, &spring.diph) != DI_OK ||
+        (spring.dwData != DIPROPAUTOCENTER_OFF && spring.dwData != DIPROPAUTOCENTER_ON)) return FALSE;
+    *value = spring.dwData;
+    return TRUE;
+}
+
+static BOOL spring_set(IDirectInputDevice8W *dev, DWORD value) {
+    DIPROPDWORD spring = {{sizeof(DIPROPDWORD), sizeof(DIPROPHEADER), 0, DIPH_DEVICE}, value};
+    DWORD check = 0;
+    HRESULT hr = IDirectInputDevice8_SetProperty(dev, DIPROP_AUTOCENTER, &spring.diph);
+    return spring_read(dev, &check) && check == value && hr == DI_OK;
+}
+
+static BOOL no_spring(IDirectInputDevice8W *dev) {
+    DWORD current = 0;
+    return spring_read(dev, &current) && current == DIPROPAUTOCENTER_OFF;
+}
+
+int sixm_motor_cleanup_ok(HRESULT hr, int lost) {
+    if (SUCCEEDED(hr)) return 1;
+    return lost && (hr == DIERR_NOTEXCLUSIVEACQUIRED || hr == DIERR_INPUTLOST ||
+        hr == DIERR_NOTACQUIRED);
+}
+
+static BOOL cleaned(Motor *m, HRESULT hr) {
+    HWND foreground = GetForegroundWindow();
+    BOOL lost = IsWindow(m->window) && foreground && IsWindow(foreground) && foreground != m->window;
+    return sixm_motor_cleanup_ok(hr, lost);
+}
+
+// Attempt every release even after a failure. A missing foreground window
+// alone does not prove that exclusive acquisition was lost normally.
+int sixm_motor_close(Motor *m) {
+    int fault = 0;
+    if (m->effect) {
+        if (!cleaned(m, IDirectInputEffect_Stop(m->effect))) fault = 3;
+        if (!cleaned(m, IDirectInputEffect_Unload(m->effect))) fault = 3;
+        IDirectInputEffect_Release(m->effect);
+    }
+    if (m->acquired) {
+        if (!cleaned(m, IDirectInputDevice8_SendForceFeedbackCommand(m->device,
+                DISFFC_SETACTUATORSOFF))) fault = 3;
+        if (!cleaned(m, IDirectInputDevice8_Unacquire(m->device))) fault = 3;
+    }
+    if (m->restore && !spring_set(m->device, m->prior)) fault = 2;
+    if (m->device) IDirectInputDevice8_Release(m->device);
+    if (m->ctx) sixm_di_finish(m->ctx);
+    free(m);
+    return fault;
+}
+
+int sixm_motor_allowed(DWORD state) {
+    const DWORD required = DIGFFS_ACTUATORSON | DIGFFS_POWERON |
+        DIGFFS_SAFETYSWITCHON | DIGFFS_USERFFSWITCHON;
+    return (state & required) == required &&
+        !(state & (DIGFFS_DEVICELOST | DIGFFS_PAUSED | DIGFFS_POWEROFF |
+        DIGFFS_SAFETYSWITCHOFF | DIGFFS_USERFFSWITCHOFF | DIGFFS_ACTUATORSOFF));
+}
+
+static BOOL motor_state(Motor *m, DWORD required) {
+    DWORD state = 0;
+    BOOL read = good(IDirectInputDevice8_GetForceFeedbackState(m->device, &state));
+    // Without "empty" and "stopped", which change with every push.
+    InterlockedExchange(&motor_flags, (LONG)(state & ~3u));
+    return read &&
+        (state & required) == required && sixm_motor_allowed(state);
+}
+
+Motor *sixm_motor_open(HWND window, const BYTE *id, DWORD slot, const DWORD *signature, DWORD count, int *fault) {
+    InterlockedExchange(&motor_error, 0);
+    InterlockedExchange(&motor_flags, 0);
+    step(1); // the window in front
+    if (!focused(window) || slot >= 64) return NULL;
+    Motor *m = calloc(1, sizeof(*m));
+    if (!m) return NULL;
+    GUID guid;
+    memcpy(&guid, id, sizeof(guid));
+    m->window = window;
+    m->ctx = sixm_di_start();
+    if (!m->ctx || !good(IDirectInput8_CreateDevice(m->ctx->api, &guid, &m->device, NULL))) goto fail;
+    step(2); // a wheel with a motor, for us alone
+    IDirectInputDevice8W *dev = m->device;
+    DIDEVCAPS caps = {0};
+    caps.dwSize = sizeof(caps);
+    Layout layout = {0};
+    if (!good(IDirectInputDevice8_GetCapabilities(dev, &caps)) ||
+        !(caps.dwFlags & DIDC_FORCEFEEDBACK) ||
+        GET_DIDEVICE_TYPE(caps.dwDevType) != DI8DEVTYPE_DRIVING ||
+        !good(IDirectInputDevice8_SetCooperativeLevel(dev, window, DISCL_FOREGROUND | DISCL_EXCLUSIVE)) ||
+        !configure(dev, &layout) || slot >= layout.axes) goto fail;
+    DWORD n = layout.axes + layout.hats + layout.buttons;
+    if (count != n + 2 * layout.axes || memcmp(signature, layout.codes, n * sizeof(DWORD))) goto fail;
+    for (DWORD i = 0; i < layout.axes; ++i) {
+        if ((DWORD)layout.low[i] != signature[n + 2*i] ||
+            (DWORD)layout.high[i] != signature[n + 2*i + 1]) goto fail;
+    }
+    step(3); // the steering axis has the motor
+    m->axis = slot * 4;
+    DIDEVICEOBJECTINSTANCEW o = {0};
+    o.dwSize = sizeof(o);
+    if (IDirectInputDevice8_GetObjectInfo(dev, &o, m->axis, DIPH_BYOFFSET) != DI_OK ||
+        !(o.dwFlags & DIDOI_FFACTUATOR) || !focused(window)) goto fail;
+    *fault = 1;
+    step(4); // the driver's own spring is off
+    if (!spring_read(dev, &m->prior)) goto fail;
+    // Do not write if already off. Even unsupported setters need verified OFF.
+    if (m->prior != DIPROPAUTOCENTER_OFF) {
+        m->restore = TRUE; // a failed write might still have taken effect
+        if (!spring_set(dev, DIPROPAUTOCENTER_OFF)) goto fail;
+    }
+    if (!no_spring(dev)) goto fail;
+    *fault = 3;
+    step(5); // ours alone now
+    if (!focused(window) || !good(IDirectInputDevice8_Acquire(dev))) goto fail;
+    m->acquired = TRUE;
+    if (!no_spring(dev)) { *fault = 1; goto fail; }
+    step(6); // the driver says the motor may run
+    if (!focused(window) || !motor_state(m, DIGFFS_EMPTY)) goto fail;
+    step(7); // the effect
+
+    LONG direction = DI_FFNOMINALMAX;
+    DICONSTANTFORCE neutral = {0};
+    DIEFFECT p = {0};
+    p.dwSize = sizeof(p);
+    p.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
+    p.dwDuration = 100000; // microseconds, never INFINITE
+    p.dwGain = DI_FFNOMINALMAX;
+    p.dwTriggerButton = DIEB_NOTRIGGER;
+    p.cAxes = 1;
+    p.rgdwAxes = &m->axis;
+    p.rglDirection = &direction;
+    p.cbTypeSpecificParams = sizeof(neutral);
+    p.lpvTypeSpecificParams = &neutral;
+    if (!good(IDirectInputDevice8_CreateEffect(dev, &GUID_ConstantForce, &p, &m->effect, NULL))) goto fail;
+    step(8); // ready
+    return m;
+fail:
+    if (sixm_motor_close(m) == 2) *fault = 2;
+    return NULL;
+}
+
+int sixm_motor_ready(Motor *m) {
+    if (!focused(m->window)) return -2;
+    if (!no_spring(m->device)) return -1;
+    BOOL safe = motor_state(m, 0);
+    return focused(m->window) ? safe : -2;
+}
+
+// No driver queries between the Rust deadline check and this one-shot update.
+// DIEP_START restarts this single effect with iteration count one.
+int sixm_motor_once(Motor *m, LONG value) {
+    if (!focused(m->window)) return -2;
+    if (value < -2500 || value > 2500) return 0;
+    DICONSTANTFORCE force = {value};
+    DIEFFECT p = {0};
+    p.dwSize = sizeof(p);
+    p.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
+    p.cbTypeSpecificParams = sizeof(force);
+    p.lpvTypeSpecificParams = &force;
+    return good(IDirectInputEffect_SetParameters(m->effect, &p,
+            DIEP_TYPESPECIFICPARAMS | DIEP_START));
+}
+
+int sixm_motor_stop(Motor *m) {
+    return IDirectInputEffect_Stop(m->effect) == DI_OK;
 }

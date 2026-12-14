@@ -226,7 +226,7 @@ impl Setup {
             }
         }
         ui.label("Keep the game window in front while setting up.");
-        ui.label("Shortcuts, gears and force feedback are off.");
+        ui.label("The game shifts gears by itself for now.");
 
         let reply = self.io.as_ref().and_then(|rx| match rx.try_recv() {
             Ok(v) => Some(v),
@@ -317,6 +317,7 @@ impl Setup {
             });
             if self.profile.drive {
                 ui.label(drive::status());
+                drive::force::show(ui);
                 ui.small("Switch driving off to edit calibration. Close setup to drive.");
                 if !self.note.is_empty() {
                     ui.label(&self.note);
