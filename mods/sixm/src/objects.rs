@@ -367,6 +367,7 @@ fn legacy_and_denied_street_cars_are_not_pending_grants() {
 
 pub fn left_street_driver(){street_book().active=None;}
 pub fn enroll_driver(m:&Mod,c:&Client,ped:Guid,car:Guid,s:&larp_net::PlayerState)->bool {
+    if !crate::story::free(m) { return false; }
     let Some(session)=c.enrollment_session() else {return false};
     if s.seat!=-1 || s.vehicle==0 || world::seat_occupant(m,car,-1)!=Some(Some(ped)) {return false}
     // No claim against mission/script cars, existing parking grants, or locally generated replicas.
@@ -459,12 +460,19 @@ pub fn unbound_cars(view: &View) -> BTreeMap<u32, Vec<(u64, Vector3)>> {
 }
 
 /// Deletes every object's vehicle here (disconnected, or the mod going).
+pub(crate) fn forget_session() {
+    objects().by_id.clear();
+    *street_book() = StreetBook::default();
+    crate::parked::clear();
+}
+
 pub fn clear(m: &Mod) {
     *street_book()=StreetBook::default(); crate::parked::clear();
     let all: Vec<Local> = std::mem::take(&mut objects().by_id).into_values().collect();
     for mut l in all {
         // A parked car we run is the game's own: it stays.
         if let Some(g) = l.slot.guid() {
+            if !crate::story::free(m) && !puppets::story_car(m,g) { continue; }
             l.copied.stop_horn_and_reset_lights(m, g);
             crate::vehicle_lights::forget_vehicle(g);
             if !l.street_native && !(l.parked_native && l.parked && l.doing == "ours") {
@@ -669,6 +677,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
     let gone_n = gone.len();
     for mut l in gone {
         if let Some(g) = l.slot.guid() {
+            if !crate::story::free(m) && !puppets::story_car(m,g) { continue; }
             l.copied.stop_horn_and_reset_lights(m, g);
             crate::vehicle_lights::forget_vehicle(g);
             if !l.street_native && !(l.parked_native && l.parked && l.owner == me) {
@@ -686,6 +695,8 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
     {
         let locals = objects();
         for (id, net) in tick_vehicles(&view.objects, only) {
+            // No native street/parked claims, even from older peers.
+            if !crate::story::free(m) && (!manual(net) || net.street.is_some() || net.claims_local_parked(me,view.street_session)) { continue; }
             let parked = net.tag & larp_net::PARKED_TAG != 0 && net.street.is_none()
                 && !driven_by_owner(view, *id, net.owner);
             let priority = if manual(net) { 0 } else if !parked { 1 } else { 2 };
@@ -718,6 +729,9 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             outer_parked += 1;
         }
         let kept = objects().by_id.remove(id);
+        if !crate::story::free(m) && kept.as_ref().and_then(|l| l.slot.guid())
+            .is_some_and(|g| !crate::direct_car::for_slot(g,puppets::VehicleKey::Manual(*id))
+                || !puppets::story_car(m,g)) { continue; }
         // An empty car we shared and no longer know (answered too late): taken
         // off the list. Making it would put a second one on top of the first.
         let mut original=None;
@@ -1123,6 +1137,10 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
 pub fn apply(m: &Mod, impact: &Impact) -> bool {
     let EntityRef::Object(id) = impact.target else { return false };
     let Some(car) = objects().by_id.get(&id).filter(|l| l.doing == "ours").and_then(|l| l.slot.guid()) else { return false };
+    // Combat dispatch can precede the ordinary object reconciliation pass.
+    if !crate::story::free(m) && (!crate::story::active(m)
+        || !crate::direct_car::for_slot(car,puppets::VehicleKey::Manual(id))
+        || !puppets::story_car(m,car)) { return false; }
     crate::damage::hurt(m, car, impact.damage);
     m.log(&format!("objects: {id} ({car}) took {} damage", impact.damage));
     true

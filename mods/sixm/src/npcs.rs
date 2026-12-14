@@ -521,6 +521,7 @@ fn moving_scan_keeps_the_original_boundary() {
 
 /// Every tick while connected.
 pub fn tick(m: &Mod, client: &Client, view: &View) {
+    if !crate::story::free(m) { return; }
     let Some(me) = view.id else { return };
     if !world::screen_faded_in(m) {
         return;
