@@ -22,6 +22,7 @@ use std::time::Instant;
 type DatabaseResult<T> = Result<T, String>;
 mod translate;
 mod typed;
+mod owner;
 use typed::Cell;
 use typed::Declared;
 include!("settings.rs");
@@ -143,6 +144,51 @@ mod regression {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+    #[test]
+    fn owner_fifo_backup_restore_and_atomic_import() {
+        let tmp = Scratch::new();
+        let engine = Engine::new(tmp.0.clone(), Settings::default());
+        let owner = engine.owner_console();
+        for invalid in ["db backup ../x", "db restore x ../a.db", "db import x ../a.sql", "db import x con.sql"] {
+            assert!(!owner(invalid).contains("queued"));
+        }
+        let path = tmp.0.join("import");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("a.sql"), "CREATE TABLE t(v VARCHAR(20)); INSERT INTO t VALUES ('a;b');").unwrap();
+        let count = |n| assert!(matches!(read(&engine,"x","SELECT count(*) FROM t"),
+            Ok(Answer::Scalar(Cell::Plain(SqlValue::Integer(i)))) if i == n));
+        assert!(owner("db import x a.sql").contains("queued"));
+        count(1);
+        let dir = tmp.0.join("backups/x.db");
+        let reader=Connection::open(tmp.0.join("db/x.db")).unwrap();
+        reader.execute_batch("BEGIN;SELECT * FROM t;").unwrap();
+        assert!(submit(&engine,"x",&[("run","UPDATE t SET v='wal'")]).recv().unwrap().is_ok());
+        assert!(owner("db backup x").contains("queued"));
+        count(1);
+        let find = |p:&str| fs::read_dir(&dir).unwrap().map(|e|e.unwrap().file_name().into_string().unwrap()).find(|n|n.starts_with(p)).unwrap();
+        drop(reader);
+        let saved = find("manual-");
+        let snapshot=Connection::open(dir.join(&saved)).unwrap();
+        assert_eq!(snapshot.query_row("SELECT v FROM t",[],|r|r.get::<_,String>(0)).unwrap(),"wal");
+        drop(snapshot);
+        fs::write(dir.join("manual-1.db"),vec![9u8;1024]).unwrap();
+        assert!(owner("db restore x manual-1.db").contains("queued"));
+        count(1);
+        fs::write(path.join("a.sql"), "INSERT INTO t VALUES ('x');INSERT INTO missing VALUES (1);").unwrap();
+        assert!(owner("db import x a.sql").contains("queued"));
+        count(1);
+        assert!(submit(&engine,"x",&[("run","INSERT INTO t VALUES ('ok')")]).recv().unwrap().is_ok());
+        count(2);
+        assert!(owner(&format!("db restore x {saved}")).contains("queued"));
+        count(1);
+        assert!(fs::read_dir(&dir).unwrap().filter(|e|e.as_ref().unwrap().file_name().to_string_lossy().starts_with("before-")).count()>=2);
+        for n in 1..=9 { fs::copy(dir.join(&saved), dir.join(format!("day-{n}.db"))).unwrap(); }
+        flush(&engine);
+        fs::write(dir.join("day-10.db"),vec![9u8;1024]).unwrap();
+        owner::Job::daily().one(&tmp.0,&Settings::default(),"x.db").unwrap();
+        assert!(dir.join(saved).is_file());
+        assert!(!dir.join("day-3.db").exists() && dir.join("day-4.db").is_file());
     }
     fn flush(engine: &Engine) {
         let (send, recv) = mpsc::channel();

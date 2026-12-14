@@ -26,6 +26,7 @@ impl Drop for WriteCount {
     }
 }
 enum Work {
+    Owner(owner::Job),
     Request(Ticket),
     Fence(mpsc::Sender<()>),
     #[cfg(test)]
@@ -45,7 +46,9 @@ impl Engine {
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let settings = Arc::new(settings);
         let mut tx = vec![];
-        for _ in 0..4 {
+        let closing = Arc::new(AtomicBool::new(false));
+        for shard in 0..4 {
+            let stopping = closing.clone();
             let (lane, rx) = mpsc::channel();
             tx.push(lane);
             let config = settings.clone();
@@ -54,8 +57,43 @@ impl Engine {
             std::thread::spawn(move || {
                 let mut quarantined = std::collections::HashSet::<String>::new();
                 let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
-                while let Ok(work) = rx.recv() {
+                let mut next = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let work = match rx.recv_timeout(next.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(item) => item,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            next = Instant::now() + Duration::from_secs(3600);
+                            if stopping.load(Ordering::Acquire)
+                                || !config.enabled
+                                || !config.daily_backup
+                                || root.as_os_str().is_empty()
+                            {
+                                continue;
+                            }
+                            // At each file boundary yield to the oldest queued request, including shutdown.
+                            let mut waiting = None;
+                            owner::Job::daily().run(
+                                shard,
+                                &root,
+                                &config,
+                                &mut pool,
+                                &mut quarantined,
+                                || {
+                                    waiting = rx.try_recv().ok();
+                                    waiting.is_some() || stopping.load(Ordering::Acquire)
+                                },
+                            );
+                            let Some(item) = waiting else { continue };
+                            next = Instant::now() + Duration::from_secs(60);
+                            item
+                        }
+                        Err(_) => break,
+                    };
                     match work {
+                        Work::Owner(job) => {
+                            job.run(shard, &root, &config, &mut pool, &mut quarantined, || false)
+                        }
                         Work::Request(ticket) => {
                             let result = if quarantined.contains(&ticket.file) {
                                 Err("database quarantined until restart".into())
@@ -122,6 +160,7 @@ impl Engine {
                         Work::Fence(done) => {
                             pool.clear();
                             let _ = done.send(());
+                            break;
                         }
                     }
                 }
@@ -134,7 +173,7 @@ impl Engine {
             tx,
             settings,
             pending,
-            closing: Arc::new(AtomicBool::new(false)),
+            closing,
         }
     }
     pub fn settle(&self, done: mpsc::Sender<()>) {

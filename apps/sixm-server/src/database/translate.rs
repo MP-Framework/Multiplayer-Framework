@@ -13,6 +13,9 @@ fn at(tokens: &[&str], position: usize, words: &[&str]) -> bool {
 }
 
 fn lex(sql: &str) -> ResultOf<Vec<&str>> {
+    tokenize(sql,false)
+}
+pub(super) fn tokenize(sql: &str, dump: bool) -> ResultOf<Vec<&str>> {
     let bytes = sql.as_bytes();
     let mut tokens = Vec::new();
     let mut index = 0;
@@ -109,12 +112,12 @@ fn lex(sql: &str) -> ResultOf<Vec<&str>> {
                 }
             }
         }
-        if tokens.last() == Some(&";") {
+        if !dump && tokens.last() == Some(&";") {
             return Err("one statement per call".into());
         }
         tokens.push(&sql[start..index]);
     }
-    if tokens.last() == Some(&";") {
+    if !dump && tokens.last() == Some(&";") {
         tokens.pop();
     }
     if tokens.is_empty() || depth != 0 {

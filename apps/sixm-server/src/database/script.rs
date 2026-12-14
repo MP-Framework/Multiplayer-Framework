@@ -254,15 +254,12 @@ impl Engine {
             quota
         };
         let file = self.settings.file(vm.name());
-        let hash = file.as_ref().map_or(0, |key| {
-            key.bytes()
-                .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
-        });
+        let hash = file.as_ref().map_or(0, |key| owner::shard(key));
         let session = Session {
             live: Arc::new(AtomicBool::new(true)),
             queue: Default::default(),
             staging: Rc::new(RefCell::new(Some(vec![]))),
-            lane: self.tx[hash % 4].clone(),
+            lane: self.tx[hash].clone(),
             pending: self.pending.clone(),
         };
         vm.api("db")

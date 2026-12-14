@@ -198,6 +198,7 @@ use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
 
 | Server command | Arguments | Result |
 | --- | --- | --- |
+| `db` | list, backup, restore, import, export | Local stdin only. See [database commands and precautions](../modding/database.md#local-owner-console-only). |
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
