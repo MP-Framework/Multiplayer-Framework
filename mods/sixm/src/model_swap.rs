@@ -1646,7 +1646,11 @@ mod tests {
         unused!(notify(_text: *const c_char, _ms: u32) -> ());
         unused!(toggle(_on: bool) -> ());
         unused!(pad(_out: *mut RawPad) -> bool);
-        unused!(data() -> *const c_char);
+        // release_driver asks for the story mode. A root has no sibling
+        // freemode folder, so the fixture cannot read a real active.txt.
+        extern "C" fn data() -> *const c_char {
+            c"/".as_ptr()
+        }
         unused!(seconds() -> f64);
         unused!(script(_filter: ScriptStartFn, _user: *mut c_void) -> ());
         unused!(typed(_out: *mut u32, _max: u32) -> u32);
