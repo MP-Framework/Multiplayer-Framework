@@ -124,17 +124,18 @@ impl Organizer {
 
 /// A person whose organizer is no longer wanted, to be removed: still on the
 /// way (looked for until `FIND_FOR`), or found then (removed once `SETTLE`
-/// has passed since, unless another part of sixm has them by then).
+/// has passed since, unless another part of sixm has them by then). `touched`:
+/// they stood as an organizer, so there is something of ours to undo.
 enum Orphan {
     Asked { want: Want, before: HashSet<Guid>, since: Instant },
-    Found { ped: Guid, found: Instant },
+    Found { ped: Guid, found: Instant, touched: bool },
 }
 
 /// An organizer's state given up: what is left to remove.
 fn leave(want: Want, state: State) -> Option<Orphan> {
     match state {
         State::Asked { before, since } => Some(Orphan::Asked { want, before, since }),
-        State::Here { ped, since, .. } => Some(Orphan::Found { ped, found: since }),
+        State::Here { ped, since, .. } => Some(Orphan::Found { ped, found: since, touched: true }),
         State::Away | State::Failed { .. } => None,
     }
 }
@@ -307,7 +308,7 @@ impl Organizers {
             let keep = match o {
                 Orphan::Asked { want, before, since } => match find(m, &want, &before, &held) {
                     // Found: kept a while, in case it is a copy not yet registered.
-                    Found::One(ped) => Some(Orphan::Found { ped, found: Instant::now() }),
+                    Found::One(ped) => Some(Orphan::Found { ped, found: Instant::now(), touched: false }),
                     Found::Unsure(n) => {
                         // Not certain which: none is touched.
                         m.log(&format!("race: {n} people could be an organizer no longer wanted at {:?}: left", want.at));
@@ -315,16 +316,19 @@ impl Organizers {
                     }
                     Found::None => (since.elapsed() <= FIND_FOR).then_some(Orphan::Asked { want, before, since }),
                 },
-                Orphan::Found { ped, found } => {
+                Orphan::Found { ped, found, touched } => {
                     if world::existence(m, ped) == Some(false) || held.contains(&ped) {
                         None
                     } else {
                         match verdict(claimed(ped), found.elapsed()) {
                             Verdict::LetGo => {
-                                let_go(m, ped);
+                                // Never stood as one: their owner's settings stay.
+                                if touched {
+                                    let_go(m, ped);
+                                }
                                 None
                             }
-                            Verdict::Wait => Some(Orphan::Found { ped, found }),
+                            Verdict::Wait => Some(Orphan::Found { ped, found, touched }),
                             Verdict::Delete => {
                                 world::delete(m, ped, false);
                                 None
@@ -437,6 +441,22 @@ impl Organizers {
         }
         self.pressed = None;
         self.orphans(m);
+    }
+
+    /// Sixm unloading: no tick comes after this, so those still waiting out
+    /// `SETTLE` are decided now. Copies of other players go with sixm too.
+    pub(crate) fn unload(&mut self, m: &Mod) {
+        self.clear(m);
+        for o in std::mem::take(&mut self.orphans) {
+            let Orphan::Found { ped, touched, .. } = o else { continue };
+            match verdict(claimed(ped), SETTLE) {
+                Verdict::LetGo if touched => let_go(m, ped),
+                Verdict::Delete if world::existence(m, ped) == Some(true) => {
+                    world::delete(m, ped, false);
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn report(&self) -> String {
@@ -558,7 +578,7 @@ mod tests {
     fn an_organizer_given_up_leaves_its_person_to_be_decided() {
         let ped = Guid { low: 1, high: 2 };
         let found = Instant::now();
-        assert!(matches!(leave(spot(0.0), State::Here { ped, since: found, held: true }), Some(Orphan::Found { ped: p, found: f }) if p == ped && f == found));
+        assert!(matches!(leave(spot(0.0), State::Here { ped, since: found, held: true }), Some(Orphan::Found { ped: p, found: f, touched: true }) if p == ped && f == found));
         assert!(matches!(leave(spot(0.0), State::Asked { before: HashSet::new(), since: found }), Some(Orphan::Asked { .. })));
         assert!(leave(spot(0.0), State::Away).is_none());
         assert!(leave(spot(0.0), State::Failed { since: found }).is_none());

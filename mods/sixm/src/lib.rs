@@ -402,7 +402,7 @@ fn main(m: Mod) {
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
         skin::stop(&unloader);
-        resources::stop_all(&unloader);
+        resources::unload(&unloader);
         directory::hide();
         nui::shutdown();
         console::unload(&unloader);

@@ -551,15 +551,28 @@ local function browse_natively(desk)
     local count = #desk.races
     if count == 0 then return stop_browsing() end
     local button = race.menu_pressed()
-    if act("back", button == "back", pressed("escape", "b") or pressed("backspace", "b")) then return stop_browsing() end
-    if act("up", button == "up", pressed("up", "up")) then b.pick = (b.pick - 2) % count + 1 end
-    if act("down", button == "down", pressed("down", "down")) then b.pick = b.pick % count + 1 end
-    b.pick = math.clamp(b.pick, 1, count)
     local names = {}
     for _, s in desk.races do
         table.insert(names, if lobby == s.name then s.name .. " (open)" else s.name)
     end
     local shown = table.concat(names, "\n")
+    -- This menu holds no keys itself: while a panel of another resource does,
+    -- what is pressed is for that one.
+    local ours = not input.overlay_busy()
+    -- Other rows than those on the screen: the same race stays chosen, and
+    -- what was pressed was meant for the old ones.
+    local fresh = b.shown ~= nil and shown ~= b.shown
+    if fresh then
+        for i, s in desk.races do
+            if s.name == b.name then b.pick = i end
+        end
+    end
+    if ours and act("back", button == "back", pressed("escape", "b") or pressed("backspace", "b")) then return stop_browsing() end
+    if ours and not fresh then
+        if act("up", button == "up", pressed("up", "up")) then b.pick = (b.pick - 2) % count + 1 end
+        if act("down", button == "down", pressed("down", "down")) then b.pick = b.pick % count + 1 end
+    end
+    b.pick = math.clamp(b.pick, 1, count)
     if shown ~= b.shown then
         if not race.menu(names, b.pick) then native_failed = true return stop_browsing() end
         b.shown, b.lit = shown, b.pick
@@ -569,9 +582,10 @@ local function browse_natively(desk)
     end
     if not race.menu_ok() then native_failed = true return stop_browsing() end
     local chosen = desk.races[b.pick]
+    b.name = chosen.name
     local verb = verb_for(chosen.name)
     tip(chosen, verb)
-    if verb and now() - asked > 0.3 and act("accept", button == "accept", pressed("return", "a")) then
+    if ours and not fresh and verb and now() - asked > 0.3 and act("accept", button == "accept", pressed("return", "a")) then
         asked = now()
         stop_browsing()
         net.emit("race:open", chosen.name)
