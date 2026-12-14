@@ -1083,10 +1083,6 @@ pub fn tick(m: &Mod) {
         }
         if view_now.id.is_some() && dropped.is_none() {
             if let Some(line)=puppets::ped_admission::stall_report(crate::crash::enabled) { client.emit("sixm:stats",vec![line.into()]); }
-            if let Some(line) = crate::crashfix::waiting_report() {
-                m.log(&line);
-                if crate::crash::enabled() { client.emit("sixm:stats", vec![line.into()]); }
-            }
             if story_notice.is_some_and(|at| at.elapsed() >= Duration::from_secs(3)) {
                 story_notice = None;
                 if view_now.players.is_empty() && crate::story::active(m) {

@@ -555,12 +555,8 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // With copies waiting for room, the gap they leave is not the game's to
     // fill: its own people would take that room.
     let short = leader.is_some() && crate::crashfix::people_short();
-    // With no room even for players, the game makes nobody of its own, whoever
-    // leads the traffic here, until there is.
-    let blocked = crate::crashfix::players_blocked();
-    let foot = foot || short || blocked;
-    let cars = traffic_source.is_some() || blocked;
-    let lanes = [foot, cars, cars];
+    let foot = foot || short;
+    let lanes = [foot, traffic_source.is_some(), traffic_source.is_some()];
     if lanes[FOOT] { world::ambient_ped_density(m, 0.0); }
     if lanes[MOVING] { world::ambient_moving_density(m, 0.0); }
     if lanes[PARKED] { world::ambient_parked_density(m, 0.0); }
@@ -703,7 +699,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     } else { RealizedPopulation::default() };
     let (expected, ready) = traffic_source.map_or(([0; LANES], [0; LANES]), |id| leader_coverage(m, view, &replicas, id, here, now));
     let next = with(|s| Coverage::next(s.coverage.as_ref(), now, here, leader, expected, ready));
-    let new_lanes = [next.foot(now) || short || blocked, lanes[MOVING], lanes[PARKED]];
+    let new_lanes = [next.foot(now) || short, lanes[MOVING], lanes[PARKED]];
     if new_lanes != lanes || old_source != traffic_source || (traffic_source.is_some() && with(|s| s.last_coverage_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)))) {
         with(|s| s.last_coverage_report = Some(now));
         let status = format!("ev=population_coverage foot_ready={} foot_expected={} moving_ready={} moving_expected={} parked_ready={} parked_expected={} suppress={:03b}",
@@ -717,8 +713,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     // cleanup using an old position.
     let vehicle_leader_at = source_pose.filter(|(_, age)| *age <= REPLICA_MAX_AGE).map(|(at, _)| at);
     // Clear only inside the actual overlap, not on a separate road or deck.
-    // Not `new_lanes`: short of room is no reason to clear the game's cars.
-    let shared_vehicle_spot = |at| traffic_source.is_some()
+    let shared_vehicle_spot = |at| new_lanes[MOVING]
         && vehicle_leader_at.is_some_and(|p| in_authoritative_vehicle_scope(here, p, at));
     crate::parked::scan(m, client, view, together, &ours_at, &seen_by_others,
         &|model, at| near_replica(&replicas.cars, model, at, SAME_SPOT), &shared_vehicle_spot);
@@ -830,29 +825,6 @@ fn traffic_group_is_driver_only(
 ) -> bool {
     let Some(count) = passenger_count.and_then(crate::world::capped_passengers) else { return false; };
     seat(-1) == Some(Some(driver)) && (0..count).all(|index| seat(index) == Some(None))
-}
-
-/// Whether `driver` is in `car` and every other seat is known to be empty.
-pub(crate) fn only_driver_in(m: &Mod, car: Guid, driver: Guid) -> bool {
-    traffic_group_is_driver_only(
-        driver,
-        m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car)).and_then(|r| every_seat_readable(r.int())),
-        |seat| world::seat_occupant(m, car, seat),
-    )
-}
-
-/// A count past what the game lets us ask about: somebody could sit where
-/// nobody can look, so it is as good as not known.
-fn every_seat_readable(passengers: i32) -> Option<i32> {
-    (0..=world::MAX_PASSENGERS).contains(&passengers).then_some(passengers)
-}
-
-#[test]
-fn a_car_with_more_seats_than_can_be_read_is_not_known_to_be_empty() {
-    assert_eq!(every_seat_readable(0), Some(0));
-    assert_eq!(every_seat_readable(world::MAX_PASSENGERS), Some(world::MAX_PASSENGERS));
-    assert_eq!(every_seat_readable(world::MAX_PASSENGERS + 1), None);
-    assert_eq!(every_seat_readable(-1), None);
 }
 
 /// Retires traffic through the occupancy check before hiding or freezing it.

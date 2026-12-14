@@ -2088,116 +2088,15 @@ fn ambient_replica_rank(continuing: bool, distance: Option<f32>, driving: bool, 
 
 /// Whether the copy of a walker is so far off that it gives its room to
 /// nearer ones while there is little. Well past where one is made (120 m),
-/// so that none is made and removed in turn. One driving keeps its place (it
-/// may be here in seconds) unless not even players have room (`blocked`).
-fn gives_way(distance: f32, driving: bool, blocked: bool) -> bool {
-    (!driving || blocked) && distance > 200.0
-}
-
-/// Cars looked at in one tick for whether they may give way.
-const CARS_LOOKED_AT: usize = 8;
-
-/// Whether a copy may give its place back, as far as the network tells. Not
-/// one just handed to us: `crate::npcs` takes it over later this tick. And
-/// only one that is made: a request under way still needs its answer.
-fn yields(theirs: bool, ped: Slot, vehicle: Slot, distance: f32, driving: bool, blocked: bool) -> bool {
-    theirs && matches!(ped, Slot::Have { .. })
-        && (matches!(vehicle, Slot::None) || (blocked && matches!(vehicle, Slot::Have { .. })))
-        && gives_way(distance, driving, blocked)
-}
-
-/// Whether its car may go with it: the car itself is far off too, whatever
-/// the network says, and nobody else sits in it. Not known: it stays.
-/// The seats are only read for a car that is far enough.
-fn car_yields(here: Vector3, car: Option<Vector3>, only_the_driver: impl FnOnce() -> bool) -> bool {
-    car.is_some_and(|at| gives_way(here.distance(at), true, true)) && only_the_driver()
-}
-
-/// The cars to look at this tick: on from the one looked at `last`, by id, and
-/// round again. By id and not by place in the list: that changes size all the
-/// time, and a car could be passed over for good.
-fn cars_in_turn(mut ids: Vec<u32>, last: Option<u32>) -> Vec<u32> {
-    ids.sort_unstable();
-    let from = last.map_or(0, |last| ids.partition_point(|id| *id <= last));
-    ids.rotate_left(from);
-    ids.truncate(CARS_LOOKED_AT);
-    ids
-}
-
-/// Whether a copy is still made of just this person and this car (or none).
-fn still_made_of(ped: Slot, vehicle: Slot, was: Option<Guid>, car: Option<Guid>) -> bool {
-    matches!(ped, Slot::Have { guid, .. } if Some(guid) == was)
-        && match car {
-            Some(car) => matches!(vehicle, Slot::Have { guid, .. } if guid == car),
-            None => matches!(vehicle, Slot::None),
-        }
-}
-
-#[test]
-fn every_car_gets_its_turn_however_the_list_changes() {
-    // From review: 32 and 16 cars in turn, eight lower and eight higher ids
-    // coming and going, and none of them may go. By place, car 115 was never
-    // looked at.
-    let small: Vec<u32> = (108..124).collect();
-    let large: Vec<u32> = (100..132).collect();
-    let (mut last, mut seen) = (None, std::collections::HashSet::new());
-    for tick in 0..12 {
-        let turn = cars_in_turn(if tick % 2 == 0 { large.clone() } else { small.clone() }, last);
-        assert_eq!(turn.len(), CARS_LOOKED_AT);
-        last = turn.last().copied();
-        seen.extend(turn);
-    }
-    assert!(small.iter().all(|id| seen.contains(id)));
-    // The last one looked at is gone: on from where it was.
-    assert_eq!(cars_in_turn(vec![9, 3, 7, 1], Some(5)), [7, 9, 1, 3]);
-    assert_eq!(cars_in_turn(vec![3, 1], Some(9)), [1, 3]);
-    assert!(cars_in_turn(Vec::new(), Some(9)).is_empty());
-}
-
-#[test]
-fn only_the_very_person_and_car_looked_at_are_taken() {
-    let guid = |low| Guid { low, high: 1 };
-    let have = |low| Slot::Have { guid: guid(low), model: 1 };
-    let (ped, car) = (Some(guid(1)), Some(guid(2)));
-    assert!(still_made_of(have(1), have(2), ped, car) && still_made_of(have(1), Slot::None, ped, None));
-    assert!(!still_made_of(have(3), have(2), ped, car), "another person by now");
-    assert!(!still_made_of(have(1), have(3), ped, car), "another car by now");
-    assert!(!still_made_of(have(1), have(2), ped, None) && !still_made_of(have(1), Slot::None, ped, car));
-    assert!(!still_made_of(Slot::None, Slot::None, None, None));
-}
-
-#[test]
-fn copies_handed_to_us_or_under_way_never_give_way() {
-    let have = Slot::Have { guid: Guid::NONE, model: 1 };
-    let asked = Slot::Asked { model: 1, at: Vector3::default(), before: None, since: Instant::now() };
-    // A driver with a car, and a walker, far off with no room for players.
-    assert!(yields(true, have, have, 500.0, true, true) && yields(true, have, Slot::None, 500.0, false, true));
-    // The same two, just handed to us.
-    assert!(!yields(false, have, have, 500.0, true, true) && !yields(false, have, Slot::None, 500.0, false, true));
-    assert!(!yields(true, asked, Slot::None, 500.0, false, true) && !yields(true, have, asked, 500.0, true, true));
-    // Cars only when players have no room.
-    assert!(!yields(true, have, have, 500.0, true, false) && !yields(true, have, have, 500.0, false, false));
-    assert!(yields(true, have, Slot::None, 500.0, false, false));
-}
-
-#[test]
-fn a_car_gives_way_only_far_off_and_with_nobody_but_its_driver() {
-    let here = Vector3::default();
-    let at = |x| Some(Vector3::new(x, 0.0, 0.0));
-    let unread = || -> bool { panic!("its seats are read though it stays anyway") };
-    assert!(car_yields(here, at(500.0), || true));
-    assert!(!car_yields(here, at(500.0), || false), "somebody else in it, or not known");
-    assert!(!car_yields(here, at(50.0), unread), "near, though its driver's last place was far");
-    assert!(!car_yields(here, None, unread));
+/// so that none is made and removed in turn.
+fn gives_way(distance: f32, driving: bool) -> bool {
+    !driving && distance > 200.0
 }
 
 #[test]
 fn only_walkers_out_of_reach_give_way() {
-    assert!(gives_way(500.0, false, false));
-    assert!(!gives_way(500.0, true, false) && !gives_way(200.0, false, false) && !gives_way(f32::NAN, false, false));
-    // With no room for players, far traffic goes too, never what is near.
-    assert!(gives_way(500.0, true, true) && gives_way(500.0, false, true));
-    assert!(!gives_way(200.0, true, true) && !gives_way(f32::NAN, true, true));
+    assert!(gives_way(500.0, false));
+    assert!(!gives_way(500.0, true) && !gives_way(200.0, false) && !gives_way(f32::NAN, false));
     // One that gave way is not asked for again where it stands.
     assert_eq!(ambient_replica_rank(false, Some(200.1), false, Duration::ZERO), None);
 }
@@ -2259,34 +2158,13 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
     let now = Instant::now();
     let here = game::player_ped(m).and_then(|g| game::coords(m, g));
     if let Some(here) = here && crate::crashfix::people_short() {
-        let blocked = crate::crashfix::players_blocked();
-        let mut far: Vec<(u32, Option<Guid>, Option<Guid>)> = puppets().by_object.iter().filter_map(|(id, p)| {
-            let (s, _) = view.object_history.get(id)?.back()?;
-            let distance = here.distance(v3(s.pos));
-            yields(theirs(id), p.ped, p.vehicle, distance, s.vehicle != 0, blocked)
-                .then(|| (*id, p.ped.guid(), p.vehicle.guid()))
-        }).collect();
-        // Few cars a tick, as each is looked at first, and others the next
-        // one: those that have to stay must not keep the rest from their turn.
-        static LOOKED_AT: Mutex<Option<u32>> = Mutex::new(None);
-        let turn = {
-            let mut last = LOOKED_AT.lock().unwrap_or_else(|e| e.into_inner());
-            let turn = cars_in_turn(far.iter().filter(|f| f.2.is_some()).map(|f| f.0).collect(), *last);
-            *last = turn.last().copied().or(*last);
-            turn
-        };
-        far.retain(|&(id, ped, car)| {
-            let Some(car) = car else { return true };
-            turn.contains(&id) && car_yields(here, game::coords(m, car),
-                || ped.is_some_and(|ped| crate::npcs::only_driver_in(m, car, ped)))
-        });
         let mut p = puppets();
-        for (id, ped, car) in far {
-            // Still the very two that were looked at.
-            if p.by_object.get(&id).is_some_and(|p| still_made_of(p.ped, p.vehicle, ped, car)) {
-                gone.extend(p.by_object.remove(&id));
-            }
-        }
+        let far: Vec<u32> = p.by_object.iter().filter(|(id, p)| {
+            let latest = view.object_history.get(id).and_then(|h| h.back());
+            matches!(p.ped, Slot::Have { .. }) && matches!(p.vehicle, Slot::None)
+                && latest.is_some_and(|(s, _)| gives_way(here.distance(v3(s.pos)), s.vehicle != 0))
+        }).map(|(id, _)| *id).collect();
+        gone.extend(far.iter().filter_map(|id| p.by_object.remove(id)));
     }
     for p in &mut gone {
         remove_object(m, p);
@@ -2528,10 +2406,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
     let _freeze = crate::Freeze(m, "drive_slot", Instant::now());
     let vehicle = key.is_some();
     let admits = if vehicle { crate::crashfix::admits_drawable } else { crate::crashfix::admits_person };
-    if !can_service(*slot, || admits(player_drawable(key, background))) {
-        if proof.is_some() { crate::crashfix::player_refused(); }
-        return;
-    }
+    if !can_service(*slot, || admits(player_drawable(key, background))) { return; }
     let closest = |m: &Mod, at: Vector3| world::closest_ped(m, at, FIND_RADIUS);
     match *slot {
         Slot::VerifyVehicle {guid,model:had,next} if vehicle => {
