@@ -111,6 +111,42 @@ pub(crate) const SHOWN: f32 = 450.0;
 /// two cars closed and parted: three times in two seconds, a new ped and a
 /// new car each time (2026-12-14).
 pub(crate) const SHOWN_KEEP: f32 = 520.0;
+
+/// Where a state's owner is by now: the state moved on by its age, a second
+/// and a half of it at most. Past the server's reach a state comes once a
+/// second ([`larp_net::server::FAR_EVERY`]), so to a car at 60 m/s the
+/// distance to where its owner *was* falls 60 m in each second and jumps
+/// back: across any one line once a second.
+pub(crate) fn by_now(s: &PlayerState, age: Duration) -> Vector3 {
+    let secs = age.min(Duration::from_millis(1500)).as_secs_f32();
+    Vector3::new(s.pos[0] + s.velocity[0] * secs, s.pos[1] + s.velocity[1] * secs, s.pos[2] + s.velocity[2] * secs)
+}
+
+/// Whether a player `off` metres from us is too far to show: past [`SHOWN`]
+/// for one not made yet, past [`SHOWN_KEEP`] for one that is here.
+fn past_shown(off: f32, here_already: bool) -> bool {
+    off > if here_already { SHOWN_KEEP } else { SHOWN }
+}
+
+#[test]
+fn a_player_is_made_within_one_distance_and_kept_to_a_farther_one() {
+    assert!(!past_shown(SHOWN, false) && past_shown(SHOWN + 1.0, false));
+    assert!(!past_shown(SHOWN + 1.0, true) && !past_shown(SHOWN_KEEP, true) && past_shown(SHOWN_KEEP + 1.0, true));
+    assert!(!past_shown(f32::NAN, false) && !past_shown(f32::NAN, true));
+    // A racer 480 m ahead at 60 m/s, heard once a second, and us behind at
+    // the same speed: by where they were, 480 m down to 420 m and back each
+    // second; by where they are by now, 480 m all along.
+    let us = |t: f32| Vector3::new(60.0 * t, 0.0, 0.0);
+    let state = PlayerState { pos: [480.0, 0.0, 0.0], velocity: [60.0, 0.0, 0.0], ..PlayerState::default() };
+    for ms in [0u64, 250, 500, 750, 990] {
+        let age = Duration::from_millis(ms);
+        let off = by_now(&state, age).distance(us(age.as_secs_f32()));
+        assert!((off - 480.0).abs() < 0.01, "{off} at {ms} ms");
+    }
+    assert!((v3(state.pos).distance(us(0.99)) - 420.6).abs() < 0.1);
+    // Not heard for long: no farther on than a second and a half's worth.
+    assert_eq!(by_now(&state, Duration::from_secs(8)).x, 570.0);
+}
 /// The most network delay made up for by showing a player ahead of what has
 /// arrived: past this, guessing errs more than lagging does.
 const LEAD_MOST: Duration = Duration::from_millis(300);
@@ -2334,7 +2370,8 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             continue;
         }
         let Some((newest, received)) = history.back() else { continue };
-        let far = here.is_some_and(|here| v3(newest.pos).distance(here) > SHOWN_KEEP);
+        let here_already = puppets().by_player.contains_key(id);
+        let far = here.is_some_and(|here| past_shown(by_now(newest, now.saturating_duration_since(*received)).distance(here), here_already));
         match player_freshness(far, now.saturating_duration_since(*received)) {
             PlayerFreshness::Update => {}
             PlayerFreshness::Hold => {
@@ -4433,6 +4470,59 @@ struct Carrying { car: Guid, carried: Option<Carried>, ended: Option<Instant>, s
 /// By car, for the few that are or were carried: all on the game tick.
 static CARRYING: Mutex<Vec<Carrying>> = Mutex::new(Vec::new());
 
+/// Whether a car may be put at `target`: nothing is within a car's width of
+/// it but this car and who is in it. An unread answer is a no.
+fn place_clear(m: &Mod, veh: Guid, driver: Option<Guid>, target: Vector3) -> bool {
+    let car_clear = world::closest_vehicle_read(m, target, 2.5, 0).is_some_and(|g| g.is_none_or(|g| g == veh));
+    car_clear && match world::closest_ped_read(m, target, 2.5) {
+        Some(None) => true,
+        Some(Some(g)) => Some(g) == driver || world::vehicle_of(m, g) == Some(veh),
+        None => false,
+    }
+}
+
+/// The cars moved by their driver's far state: the object, since when and
+/// when last. All on the game tick.
+static FAR_MOVED: Mutex<Vec<(u32, Instant, Instant)>> = Mutex::new(Vec::new());
+
+/// Puts a copy on its driver's own state, for a car past where the server
+/// sends the car's (objects.rs `far_place` says when and where). Every
+/// tick: the game does not move a car that far off by itself. False when it
+/// was left alone: we are in it, a move of ours is under way, or the place
+/// is taken.
+pub(crate) fn place_far(m: &Mod, veh: Guid, id: u32, s: &PlayerState, kept: &mut Copied) -> bool {
+    let (now, target) = (Instant::now(), v3(s.pos));
+    let ours = game::player_ped(m).is_some_and(|p| world::vehicle_of(m, p) == Some(veh));
+    if ours || retired(veh) || crate::tp::busy() || !place_clear(m, veh, None, target) { return false; }
+    world::set_coords(m, veh, target);
+    // Rotation before velocity: writing it can zero the velocity.
+    world::set_rotation(m, veh, Vector3::new(s.pitch, s.roll, s.heading));
+    world::set_velocity(m, veh, Vector3::new(s.velocity[0], s.velocity[1], s.velocity[2]));
+    kept.puppet.far_since = None;
+    kept.puppet.doing = "far off: moved by its driver's state";
+    let mut all = FAR_MOVED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(car, since, seen)| {
+        let going = *car == id || now.saturating_duration_since(*seen) < Duration::from_secs(2);
+        if !going {
+            crate::stats::event(format!("ev=vehicle_far_move_end car={car} secs={:.1}", seen.saturating_duration_since(*since).as_secs_f32()));
+        }
+        going
+    });
+    match all.iter_mut().find(|(car, ..)| *car == id) {
+        Some((_, since, seen)) => {
+            // Back within reach for a while and out again: a new run.
+            if now.saturating_duration_since(*seen) >= Duration::from_secs(2) { *since = now; }
+            *seen = now;
+        }
+        None => {
+            all.push((id, now, now));
+            crate::stats::event(format!("ev=vehicle_far_move car={id} owner_mps={:.1} away_m={:.0}",
+                s.velocity[0].hypot(s.velocity[1]), crate::far_cars::from_us(target).unwrap_or(-1.0)));
+        }
+    }
+    true
+}
+
 /// A copy is carried from this far off us (m), and no nearer than
 /// [`CARRY_KEEP`]: closer by the car's own physics matter (it is hit, it
 /// hits), and it follows well there.
@@ -5159,15 +5249,7 @@ fn steer_vehicle(m: &Mod, place: Option<&mut bool>, p: &mut Puppet, veh: Guid, s
         let mut step = carry_next(state, may, off, owner_mps, far, still_for, read_mps);
         // Never onto another car or someone: what is within a car's width of
         // the place but this car and who is in it.
-        if step == Carry::Place {
-            let car_clear = world::closest_vehicle_read(m, target, 2.5, 0).is_some_and(|g| g.is_none_or(|g| g == veh));
-            let ped_clear = match world::closest_ped_read(m, target, 2.5) {
-                Some(None) => true,
-                Some(Some(g)) => Some(g) == driver || world::vehicle_of(m, g) == Some(veh),
-                None => false,
-            };
-            if !(car_clear && ped_clear) { step = Carry::Leave; }
-        }
+        if step == Carry::Place && !place_clear(m, veh, driver, target) { step = Carry::Leave; }
         match step {
             Carry::Leave => {
                 if let (Some(i), Some(c)) = (known, carried) {

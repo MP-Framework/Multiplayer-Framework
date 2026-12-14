@@ -475,13 +475,57 @@ Changed in the client:
 - **One that is shown is kept to 520 m** (`SHOWN_KEEP`), and made as before within 450 m.
 
 Checked: the rule by its tests, and a run of ticks where the game moves nothing (the copy is never more
-than two ticks' travel behind). Not checked: anything in the game. Whether the game takes a carried car
-back by itself once it has ground again, or holds it as it does after one placement, is not known: the
-two events above are there to tell. If it holds it, a car is carried all the way to 30 m from us and may
-stand there a moment when let go.
+than two ticks' travel behind), and then a race.
 
-Not looked at: a car within 150 m is 2 to 2.5 m out at the median at these speeds (about 40 ms of
-travel), which is the playback itself and no worse than before.
+### A race on that build
+
+A race of seven on the public server the same evening (3:32, the flight recorder for 140 s of it, this
+game second), the same measure, beside the race before:
+
+| from us    | before: median | worst tenth | over 10 m | carried: median | worst tenth | over 10 m |
+|------------|----------------|-------------|-----------|-----------------|-------------|-----------|
+| 0-60 m     | 2.5 m          | 14.6 m      | 10%       | 1.4 m           | 3.0 m       | 1%        |
+| 60-150 m   | 2.0 m          | 4.3 m       | 6%        | 1.9 m           | 3.2 m       | 2%        |
+| 150-250 m  | 2.2 m          | 49.0 m      | 17%       | 2.1 m           | 3.7 m       | 2%        |
+| 250-400 m  | 42.5 m         | 102.8 m     | 76%       | 2.1 m           | 5.0 m       | 8%        |
+| past 400 m | 4.3 m          | 108.4 m     | 45%       | 23.6 m          | 286.9 m     | 55%       |
+
+No `frozen_far` placement and 6 `desync` ones in those 140 s (21 and 9 in 70 s before), and 18 carries.
+The 5 s traces of watched cars: 1.0 to 1.6 m out at the median and 2.4 to 3.1 m at the worst twentieth,
+at every distance to 400 m.
+
+The game does not take a carried car back. Of 38 carries that evening 3 ended with the game moving the
+car, 2 within 30 m of us, 7 with the owner stopped; the others ended 400 m off, where the car's states
+stop. They lasted 6 s at the median and 28 s at the longest: a car far off is carried for as long as it
+is far off, which is what was allowed for.
+
+### Past 400 m
+
+The last row got worse, and by the second change. The server sends a car's states to those within
+400 m of it (`RELEVANT`), and past that only its driver's own state, once a second (`FAR_EVERY`). So:
+
+- A copy kept to 520 m had nothing to go by from 400 m on and stood on the road where it was last
+  heard. One racer stayed 400 to 520 m ahead for nine seconds; their car stood 350 m behind them, we
+  drove up to it, and at 48 m it was put on its owner, 381 m off.
+- The racers were still made and taken away, one a second: a ped asked for, shown 0.2 s later and
+  taken away 6 ms after that. Kept to 520 m was not the cure, since a player in this loop was made at
+  the same distance they were taken away at, whatever it was. And the distance itself saws: to where a
+  racer *was*, heard once a second, it falls by our own speed for a second and jumps back.
+
+Changed:
+
+- **A car past the server's reach goes by its driver's own state** (`far_place` in objects.rs,
+  `place_far` in puppets.rs). That state has the car's place, turn and velocity. A copy not heard for
+  600 ms whose driver's state is newer, no older than a second and a half, and 300 m or more from us is
+  put on it, moved on by its age, every tick. `ev=vehicle_far_move` and `ev=vehicle_far_move_end`.
+- **Far is judged by where a player is by now** (`by_now`: the state moved on by its age), for players
+  and for their cars, and a player is made within 450 m and kept to 520 m (`past_shown`).
+
+Checked by their tests. Not checked in the game: between its driver's states a far car goes straight on
+for a second, so on a bend it will step sideways once a second, 400 m and more away.
+
+Not looked at: a car within 150 m is 1.4 to 2 m out at the median at these speeds (about 30 ms of
+travel), which is the playback itself.
 
 ## Next
 
