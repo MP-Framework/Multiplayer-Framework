@@ -48,6 +48,8 @@ mod drive;
 mod console;
 mod console_ui;
 mod controller;
+#[cfg(windows)]
+mod pad_keys;
 mod pad_source;
 mod focus_release;
 mod menu;
@@ -339,6 +341,8 @@ fn main(m: Mod) {
         if modeswitch::tick(&ticker) {
             protection::tick(&ticker);
             #[cfg(windows)]
+            pad_keys::release();
+            #[cfg(windows)]
             rig::drive::revoke();
             low_fps::end(frame);
             return;
@@ -374,6 +378,8 @@ fn main(m: Mod) {
         low_fps::part(frame, "voice", || net::with_client_or_none(|c| voice::tick(&ticker, c)));
         low_fps::part(frame, "ui", || ui::end_tick(&ticker));
         #[cfg(windows)]
+        low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
+        #[cfg(windows)]
         low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
         low_fps::end(frame);
     });
@@ -396,13 +402,15 @@ fn main(m: Mod) {
     });
     let unloader = m.clone();
     m.on_unload(move || {
+        #[cfg(windows)]
+        pad_keys::release();
         things::stop();
         held::stop(&unloader);
         tp::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);
         skin::stop(&unloader);
-        resources::stop_all(&unloader);
+        resources::unload(&unloader);
         directory::hide();
         nui::shutdown();
         console::unload(&unloader);

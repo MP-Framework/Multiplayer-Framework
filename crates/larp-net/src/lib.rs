@@ -35,7 +35,7 @@ pub mod tls;
 
 /// The SixM build shipped with this server and its bot, not the wire version.
 /// Keep in step with the mod's update::BUILD (checked by the mod's tests).
-pub const BUILD: u32 = 189;
+pub const BUILD: u32 = 190;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
