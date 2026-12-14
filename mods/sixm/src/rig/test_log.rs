@@ -724,7 +724,10 @@ mod tests {
         )
         .unwrap();
         p.file.as_mut().unwrap().flush().unwrap();
-        p.file.as_ref().unwrap().get_ref().set_len(CAP).unwrap();
+        // The log itself may only add to the file, so grow it from outside.
+        let grow = OpenOptions::new().write(true).open(&path).unwrap();
+        grow.set_len(CAP).unwrap();
+        drop(grow);
         p.size = CAP;
         p.write(event("row", "reads=0"), 1).unwrap();
         drop(p);
