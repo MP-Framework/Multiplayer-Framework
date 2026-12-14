@@ -908,6 +908,40 @@ mod tests {
         assert_eq!(far.view().states.get(&ia).map(|(s, _)| s.seq), Some(1), "far only gets one a second");
     }
 
+    /// Connections that never join don't keep anybody out, nor stay for ever:
+    /// the longest waiting make way. Who is in stays in.
+    #[test]
+    fn who_never_joins_makes_way() {
+        let (rt, server, addr) = serve();
+        let before = Client::connect(&addr, "before", Identity::generate().unwrap()).unwrap();
+        let first = id_of(&before);
+        let mut endpoint = {
+            let _in = rt.enter();
+            quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap()
+        };
+        endpoint.set_default_client_config(crate::tls::client_config_pinned(None).unwrap());
+        let to: std::net::SocketAddr = addr.parse().unwrap();
+        let silent: Vec<quinn::Connection> = rt.block_on(async {
+            let mut all = Vec::new();
+            for _ in 0..300 {
+                all.push(endpoint.connect(to, "sixm").unwrap().await.unwrap());
+            }
+            all
+        });
+        let after = Client::connect(&addr, "after", Identity::generate().unwrap()).unwrap();
+        let second = id_of(&after);
+        let gone = || silent.iter().filter(|c| c.close_reason().is_some()).count();
+        let until = Instant::now() + Duration::from_secs(10);
+        while gone() < 40 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!((40..=60).contains(&gone()), "{} of 300 made way", gone());
+        assert!(silent[0].close_reason().is_some() && silent[299].close_reason().is_none(), "the longest waiting first");
+        assert!(wait_for(&before, |v| v.players.contains_key(&second)).players.contains_key(&second));
+        assert!(wait_for(&after, |v| v.players.contains_key(&first)).players.contains_key(&first));
+        drop((before, after, silent, server));
+    }
+
     /// Players get the world on joining, with its clock run on, and every
     /// change after.
     #[test]

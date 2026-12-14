@@ -17,7 +17,7 @@
 //! the pipes: resource bundles, events both ways (limited per player,
 //! [`Limit`]), command lines and notices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use crate::feed::{Feed, Thing};
 use crate::identity;
 use crate::outbox::{GATHER, Kind, Outbox, Said, said};
-use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, ResourceRef, ServerMsg, VERSION, World, read_msg, write_msg};
+use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, ResourceRef, ServerMsg, VERSION, World, write_msg};
 use crate::{Error, tls};
 
 #[path = "character_names.rs"]
@@ -1356,6 +1356,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     let stopped = stop.clone();
     let sessions = Arc::new(());
     let serving = sessions.clone();
+    let door = Door::default();
     let task = tokio::spawn(async move {
         let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
         loop {
@@ -1373,21 +1374,24 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
             let introduce = options.introduce.clone();
             let roles = admins.clone();
             let serving = serving.clone();
+            let waiting = door.wait();
             tokio::spawn(async move {
                 let _serving = serving;
                 let from = incoming.remote_address();
-                match incoming.await {
+                let Some(came) = waiting.until(async { incoming.await }).await else { return };
+                match came {
                     Ok(conn) => {
                         let meeting = conn
                             .handshake_data()
                             .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
                             .is_some_and(|h| h.protocol.as_deref() == Some(crate::meet::ALPN));
                         if meeting && let Some(i) = introduce {
+                            drop(waiting);
                             // Who meets whom is no one's business: not logged.
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, shared, log.clone(), max, builds, roles).await {
+                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -1685,9 +1689,12 @@ fn send_to(shared: &Shared, to: u32, msg: ServerMsg) -> bool {
 /// Tells the client why it is turned away and waits (a little) for it to
 /// have read that before closing.
 async fn refuse_with(conn: &quinn::Connection, send: &mut quinn::SendStream, reason: String) {
-    let _ = write_msg(send, &ServerMsg::Refused { reason: reason.clone() }).await;
-    let _ = send.finish();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), send.stopped()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        let _ = write_msg(send, &ServerMsg::Refused { reason: reason.clone() }).await;
+        let _ = send.finish();
+        let _ = send.stopped().await;
+    })
+    .await;
     conn.close(1u32.into(), reason.as_bytes());
 }
 
@@ -1933,12 +1940,73 @@ fn fluxer_name(account: &crate::fluxer::Account, blocked: impl Fn(&str) -> bool)
         .ok_or_else(|| FLUXER_NAME_REFUSED.to_owned())
 }
 
-async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
+/// How long a game has to join, from its first packet: its Fluxer pass may
+/// have to be fetched in between.
+const JOIN_IN: Duration = Duration::from_secs(60);
+/// The most that are joining at once. One more, and the one that has been at it
+/// longest goes: a game is in after a second or two, so whoever says nothing
+/// makes way, and nobody can keep the door shut.
+const JOINING_MOST: usize = 256;
+/// The longest proof read: two signatures and a Fluxer pass.
+const MAX_PROOF: usize = 64 * 1024;
+/// Pings and answers passed on for one player. A game pings every player every
+/// few seconds: enough for some hundreds of them.
+const PING_LIMIT: Limit = Limit { burst: 600.0, every: Duration::from_millis(5) };
+
+/// Who has connected and not joined yet, the longest waiting first.
+#[derive(Clone, Default)]
+struct Door(Arc<Mutex<VecDeque<Arc<tokio::sync::Notify>>>>);
+
+impl Door {
+    fn line(&self) -> std::sync::MutexGuard<'_, VecDeque<Arc<tokio::sync::Notify>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn wait(&self) -> Waiting {
+        let go = Arc::new(tokio::sync::Notify::new());
+        let mut line = self.line();
+        line.push_back(go.clone());
+        while line.len() > JOINING_MOST {
+            if let Some(first) = line.pop_front() {
+                first.notify_one();
+            }
+        }
+        drop(line);
+        Waiting { door: self.clone(), go, till: tokio::time::Instant::now() + JOIN_IN }
+    }
+}
+
+/// A place in the line; dropped once joined.
+struct Waiting {
+    door: Door,
+    go: Arc<tokio::sync::Notify>,
+    till: tokio::time::Instant,
+}
+
+impl Waiting {
+    /// What `f` gives, or `None` if time is up or others need the place.
+    async fn until<F: std::future::Future>(&self, f: F) -> Option<F::Output> {
+        tokio::select! {
+            biased;
+            () = self.go.notified() => None,
+            done = tokio::time::timeout_at(self.till, f) => done.ok(),
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.door.line().retain(|w| !Arc::ptr_eq(w, &self.go));
+    }
+}
+
+async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
-    let (mut send, mut recv) = conn.accept_bi().await.map_err(|e| Error::Io(e.to_string()))?;
+    let late = || Error::Protocol("did not join in time".into());
+    let (mut send, mut recv) = waiting.until(conn.accept_bi()).await.ok_or_else(late)?.map_err(|e| Error::Io(e.to_string()))?;
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
-    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO).await? else {
+    let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO)).await.ok_or_else(late)?? else {
         return Err(Error::Protocol("no hello".into()));
     };
     let key = key.to_ascii_lowercase();
@@ -1974,13 +2042,14 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
         n
     };
     let required = hub(&shared).fluxer.clone().filter(|o| o.required);
-    write_msg(&mut send, &ServerMsg::Challenge {
+    waiting.until(write_msg(&mut send, &ServerMsg::Challenge {
         nonce: tls::hex(&nonce),
         fluxer_required: required.is_some().then_some(true),
-    }).await?;
-    let Some(ClientMsg::Proof { signature, connection_signature, fluxer: proof_pass }) = read_msg::<ClientMsg>(&mut recv).await? else {
+    })).await.ok_or_else(late)??;
+    let Some(ClientMsg::Proof { signature, connection_signature, fluxer: proof_pass }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, MAX_PROOF)).await.ok_or_else(late)?? else {
         return Err(Error::Protocol("no proof".into()));
     };
+    drop(waiting);
     let message = identity::join_message(&conn, &nonce)?;
     let Some(proven) = identity::check_join(&key, &nonce, &signature, connection_signature.as_deref(), &message) else {
         refuse_with(&conn, &mut send, "the signature does not match the key".into()).await;
@@ -2218,6 +2287,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
+    let mut pings = Allowance::new(Some(PING_LIMIT));
     // Their big resources go one after another, each read when its turn comes.
     let big_turn = Arc::new(tokio::sync::Semaphore::new(1));
     let big_waiting = Arc::new(());
@@ -2240,6 +2310,7 @@ async fn serve(conn: quinn::Connection, shared: Shared, log: Log, max_players: u
                     ClientMsg::Things { action } => {
                         if actions.take() { hub(&shared).thing_action(id, session, action); }
                     }
+                    ClientMsg::Ping { .. } | ClientMsg::Pong { .. } if !pings.take() => {}
                     ClientMsg::Ping { to, nonce } => { send_to(&shared, to, ServerMsg::Ping { from: id, nonce }); }
                     ClientMsg::Pong { to, nonce } => { send_to(&shared, to, ServerMsg::Pong { from: id, nonce }); }
                     ClientMsg::Event { name, args } if name == "sixm:voice:wideband" && args.is_empty() => {
