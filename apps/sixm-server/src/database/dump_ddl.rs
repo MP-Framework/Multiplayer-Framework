@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct Plan {
     tables: HashMap<String, Table>,
+    /// Dropped, and not made again yet.
+    dropped: HashMap<String, usize>,
     bytes: usize,
 }
 
@@ -120,6 +122,16 @@ impl Plan {
             .is_some_and(|x| !x.alters.is_empty())
     }
 
+    /// A file cut short after a DROP would only take the table away.
+    pub(super) fn finish(&self) -> Result<(), String> {
+        match self.dropped.iter().min_by_key(|(_, line)| **line) {
+            Some((table, line)) => Err(format!(
+                "line {line}: {table} is dropped but never made again; is the file complete?"
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn observe(&mut self, sql: &str, line: usize) -> Result<(), String> {
         if !ddl(sql) {
             return Ok(());
@@ -127,6 +139,7 @@ impl Plan {
         let t = tokenize(sql, false)?;
         if at(&t, 0, &["CREATE", "TABLE"]) {
             let table = name(&t, table_index(&t))?;
+            self.dropped.remove(&table);
             if self.tables.contains_key(&table) {
                 return Err("ambiguous duplicate CREATE TABLE".into());
             }
@@ -146,6 +159,11 @@ impl Plan {
             if t.len() != i + 1 || self.tables.contains_key(&name(&t, i)?) {
                 return Err("DROP must name a single table before its CREATE".into());
             }
+            self.bytes += t[i].len() + 128;
+            if self.bytes > 64 << 20 {
+                return Err("too much schema metadata".into());
+            }
+            self.dropped.insert(name(&t, i)?, line);
         } else if at(&t, 0, &["ALTER", "TABLE"]) {
             let table = name(&t, 2)?;
             let changes = parts(&t[3..])?;

@@ -417,7 +417,8 @@ fn column(tokens: &[&str], meta: &mut Extras) -> ResultOf<String> {
     let key = if automatic {
         " PRIMARY KEY AUTOINCREMENT"
     } else if primary {
-        " PRIMARY KEY"
+        // MySQL's keys are never empty, SQLite's may be.
+        " PRIMARY KEY NOT NULL"
     } else {
         ""
     };
@@ -512,6 +513,13 @@ fn create(tokens: &[&str], meta: &mut Extras) -> ResultOf<Vec<String>> {
             .any(|word| at(field, 0, &[word]))
         {
             definitions.push(expression(field, false)?);
+            let named = if at(field, 0, &["CONSTRAINT"]) { 2 } else { 0 };
+            if at(field, named, &["PRIMARY", "KEY"]) {
+                let last = close(field, named + 2)?;
+                for item in parts(&field[named + 3..last])? {
+                    definitions.push(format!("CHECK ({} IS NOT NULL)", item[0]));
+                }
+            }
         } else {
             let mut body = field.to_vec();
             if auto.first() == Some(&field[0])
@@ -1282,5 +1290,24 @@ mod tests {
         }
         db.execute("INSERT INTO logs (day) VALUES ('2026-01-01')", []).unwrap();
         assert!(db.execute("INSERT INTO logs (day) VALUES (NULL)", []).is_err());
+    }
+
+    /// MySQL refuses an empty key; SQLite alone would keep the row, and the
+    /// player would never be found again.
+    #[test]
+    fn a_primary_key_is_never_empty() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for (table, sql) in [
+            ("a", "CREATE TABLE a (who VARCHAR(60) PRIMARY KEY, n INT)"),
+            ("b", "CREATE TABLE b (who VARCHAR(60), n INT, PRIMARY KEY (`who`))"),
+            ("c", "CREATE TABLE c (who VARCHAR(60), n INT, CONSTRAINT k PRIMARY KEY (n, who))"),
+        ] {
+            for sql in translate(sql).unwrap() {
+                db.execute(&sql, []).unwrap();
+            }
+            let save = format!("INSERT INTO {table} (who, n) VALUES (?, 1)");
+            db.execute(&save, ["x"]).unwrap();
+            assert!(db.execute(&save, [None::<String>]).is_err(), "{table}");
+        }
     }
 }
