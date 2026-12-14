@@ -100,11 +100,15 @@ fn move_into(m: &Mod, from: Guid, ped: Guid) -> bool {
 }
 
 /// Back into our own character; the ped we played goes.
-fn restore(m: &Mod) {
+fn restore(m: &Mod, unloading: bool) {
     let Some(own) = state().own else { return };
     let Some(now) = game::player_ped(m) else { return };
     if now == own || !world::exists(m, own) {
         state().own = None;
+        return;
+    }
+    if !crate::protection::drain(m) && !unloading {
+        state().asked = Some(Ask::Back);
         return;
     }
     if move_into(m, now, own) {
@@ -120,7 +124,7 @@ fn restore(m: &Mod) {
 /// Back to ourselves at once (the mod is going).
 pub fn stop(m: &Mod) {
     state().pending = None;
-    restore(m);
+    restore(m, true);
 }
 
 /// Moves an asked change on.
@@ -129,7 +133,7 @@ pub fn tick(m: &Mod) {
     match asked {
         Some(Ask::Back) => {
             state().pending = None;
-            restore(m);
+            restore(m, false);
         }
         Some(Ask::Become(model)) => {
             if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
@@ -171,6 +175,10 @@ pub fn tick(m: &Mod) {
                 Some(g) != before && g != player && !puppets::is_puppet(g) && !objects::is_object(g) && !npcs::is_shared(g) && world::model_of(m, g) == Some(p.model)
             });
             if let Some(ped) = new {
+                if !crate::protection::drain(m) {
+                    state().pending = Some(p);
+                    return;
+                }
                 m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(ped).bool(true).bool(true));
                 let health = world::health(m, player);
                 let most = m.call(n::GET_PED_MAX_HEALTH, &Args::new().guid(player)).map(|r| r.int()).filter(|&h| h > 0);
