@@ -789,9 +789,36 @@ pub struct Server {
     log: Log,
     host: crate::meet::Host,
     introducer: Option<crate::meet::Introducer>,
+    stop: Arc<tokio::sync::Notify>,
+    /// Held by the accept loop and by every connection being served.
+    sessions: Arc<()>,
 }
 
+/// What players are told when the server stops or starts again. Their games
+/// try to come back (they give up on "refused", "kicked" and "connected
+/// again" only).
+const STOPPED: &[u8] = b"the server stopped";
+
 impl Server {
+    /// Takes nobody in any more and closes every connection. Without it
+    /// players only notice once their connection times out (15 s), and come
+    /// back that much later after a restart. Returns once the scripts were
+    /// told that each player left; false if that took more than 2 s.
+    pub async fn goodbye(&mut self) -> bool {
+        self.stop.notify_one();
+        if tokio::time::timeout(Duration::from_secs(1), &mut self.task).await.is_err() {
+            self.task.abort();
+        }
+        let by = Instant::now() + Duration::from_secs(1);
+        while Arc::strong_count(&self.sessions) > 1 {
+            if Instant::now() >= by {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        true
+    }
+
     /// To be led to by an introducer ([`crate::meet::Host::sign_in`]).
     pub fn host(&self) -> crate::meet::Host {
         self.host.clone()
@@ -1160,13 +1187,29 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     let log: Log = Arc::new(log);
     let hub2 = shared.clone();
     let log2 = log.clone();
+    let stop = Arc::new(tokio::sync::Notify::new());
+    let stopped = stop.clone();
+    let sessions = Arc::new(());
+    let serving = sessions.clone();
     let task = tokio::spawn(async move {
         let keeper = tokio::spawn(keep(hub2.clone(), log2.clone()));
-        while let Some(incoming) = endpoint.accept().await {
+        loop {
+            let incoming = tokio::select! {
+                biased;
+                () = stopped.notified() => {
+                    endpoint.close(4u32.into(), STOPPED);
+                    endpoint.wait_idle().await;
+                    None
+                }
+                i = endpoint.accept() => i,
+            };
+            let Some(incoming) = incoming else { break };
             let (shared, log, max, builds) = (hub2.clone(), log2.clone(), options.max_players, options.builds);
             let introduce = options.introduce.clone();
             let roles = admins.clone();
+            let serving = serving.clone();
             tokio::spawn(async move {
+                let _serving = serving;
                 let from = incoming.remote_address();
                 match incoming.await {
                     Ok(conn) => {
@@ -1189,7 +1232,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         }
         keeper.abort();
     });
-    Ok(Server { addr, fingerprint, task, hub: shared, log, host, introducer })
+    Ok(Server { addr, fingerprint, task, hub: shared, log, host, introducer, stop, sessions })
 }
 
 /// Every second: who runs each group's population; every couple of
