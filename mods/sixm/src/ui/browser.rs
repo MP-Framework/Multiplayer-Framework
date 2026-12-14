@@ -130,6 +130,8 @@ pub struct State {
     reset_enter_held: bool,
     /// The server whose Fluxer notice is on screen.
     notice: Option<Notice>,
+    /// The server History asks about before joining it with Fluxer.
+    asked: Option<String>,
     reset_click: bool,
     /// The key of the server picked in the list.
     picked: Option<String>,
@@ -816,9 +818,11 @@ impl State {
         });
         let fluxer_required = needs_fluxer(l);
         if fluxer_required {
-            ui.colored_label(PINK, FLUXER_SHARED);
+            let said = ui.colored_label(PINK, FLUXER_SHARED).rect;
             let (now, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
-            self.notice = Some(Notice::shown(self.notice.take(), &server.key, now, frame));
+            // Pushed out by a long name or many tags, it wasn't read.
+            let whole = ui.clip_rect().expand(1.0).contains_rect(said);
+            self.notice = whole.then(|| Notice::shown(self.notice.take(), &server.key, now, frame));
             // The server names its players after their Fluxer account.
             ui.label(
                 RichText::new(match view.fluxer.account {
@@ -924,6 +928,26 @@ impl State {
             });
             return;
         }
+        // Above the list, where nothing scrolls it out of sight.
+        let asked = self.asked.as_ref().and_then(|k| view.servers.iter().find(|s| &s.key == k && needs_fluxer(&s.listing)));
+        let busy = view.joining.is_some() || view.fluxer.waiting || view.fluxer.finishing;
+        if let Some(server) = asked {
+            ui.add(egui::Label::new(RichText::new(list::mode(&server.listing.name).1).strong()).truncate());
+            ui.colored_label(PINK, FLUXER_SHARED);
+            let mut done = false;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Join with Fluxer")).clicked() {
+                    actions.push(Action::FluxerJoin(server.key.clone()));
+                    done = true;
+                }
+                done |= ui.button("Cancel").clicked();
+            });
+            ui.separator();
+            if done {
+                self.asked = None;
+            }
+        }
+        let mut ask = None;
         egui::ScrollArea::vertical()
             .id_salt("history")
             .auto_shrink([false, false])
@@ -937,18 +961,13 @@ impl State {
                     // It may require Fluxer only since the last visit.
                     let fluxer = listed.is_some_and(|s| needs_fluxer(&s.listing));
                     ui.horizontal(|ui| {
-                        // In the button itself: a line beside it could scroll out.
-                        let text = if fluxer {
-                            "Join with Fluxer\nIt and its players see your Fluxer name and profile"
-                        } else {
-                            "Join"
-                        };
+                        let text = if fluxer { "Join with Fluxer..." } else { "Join" };
                         if ui
-                            .add_enabled(view.joining.is_none(), egui::Button::new(text))
+                            .add_enabled(if fluxer { !busy } else { view.joining.is_none() }, egui::Button::new(text))
                             .clicked()
                         {
                             match listed {
-                                Some(listed) if fluxer => actions.push(Action::FluxerJoin(listed.key.clone())),
+                                Some(listed) if fluxer => ask = Some(listed.key.clone()),
                                 Some(listed) => actions.push(Action::Join(listed.key.clone())),
                                 None => actions.push(Action::Direct {
                                     name: visit.name.clone(),
@@ -968,6 +987,9 @@ impl State {
                     });
                 }
             });
+        if ask.is_some() {
+            self.asked = ask;
+        }
     }
 
     fn direct(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
