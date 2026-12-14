@@ -10,6 +10,8 @@ mod polling;
 mod reader;
 #[cfg(windows)]
 mod search;
+#[cfg(windows)]
+pub(crate) mod title_hook;
 pub(crate) mod setup;
 
 const AGE: Duration = Duration::from_millis(200);
