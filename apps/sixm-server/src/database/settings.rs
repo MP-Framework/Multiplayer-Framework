@@ -2,6 +2,7 @@
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
+    daily_backup: bool,
     rows: usize,
     bytes: usize,
     sql: usize,
@@ -17,6 +18,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
+            daily_backup: true,
             rows: 1000,
             bytes: 1 << 20,
             sql: 16384,

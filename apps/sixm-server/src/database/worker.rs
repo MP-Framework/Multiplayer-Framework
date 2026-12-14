@@ -26,12 +26,42 @@ impl Drop for WriteCount {
     }
 }
 enum Work {
+    Owner(owner::Job),
     Request(Ticket),
     Fence(mpsc::Sender<()>),
     #[cfg(test)]
     Block(mpsc::Sender<()>, mpsc::Receiver<()>),
 }
+enum Daily {
+    Stop(mpsc::Sender<()>),
+    #[cfg(test)]
+    Pause(String, mpsc::Sender<()>, mpsc::Receiver<()>, mpsc::Sender<()>),
+}
+fn lower_backup_priority() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        // SAFETY: pseudo handle to this worker only, not owned.
+        if unsafe { SetThreadPriority(GetCurrentThread(), -2) } == 0 {
+            eprintln!("db: could not lower backup priority");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" { fn nice(increment: i32) -> i32; }
+        // SAFETY: Linux nice affects the calling thread only.
+        if unsafe { nice(10) } == -1 {
+            eprintln!("db: could not confirm backup priority");
+        }
+    }
+}
 pub struct Engine {
+    daily: Option<mpsc::Sender<Daily>>,
+    gates: maintenance::Gates,
     pub pending_writes: Arc<AtomicUsize>,
     admitted: Arc<AtomicUsize>,
     quotas: std::sync::Mutex<BTreeMap<String, std::sync::Weak<AtomicUsize>>>,
@@ -45,7 +75,46 @@ impl Engine {
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let settings = Arc::new(settings);
         let mut tx = vec![];
-        for _ in 0..4 {
+        let closing = Arc::new(AtomicBool::new(false));
+        let gates = maintenance::Gates::default();
+        let daily = if settings.enabled && settings.daily_backup && !root.as_os_str().is_empty() {
+            let (tx, rx) = mpsc::channel();
+            let (root, config, gates, closing) = (root.clone(), settings.clone(), gates.clone(), closing.clone());
+            std::thread::Builder::new().name("db-daily".into()).spawn(move || {
+                lower_backup_priority();
+                let copy = |file: String| {
+                    if let Some((_guard, stop)) = maintenance::Automatic::take(&gates, &file, &closing)
+                        && let Err(e) = owner::Job::daily(stop, file.clone()).one(&root, &config, &file)
+                    {
+                        eprintln!("db daily {file}: {e}");
+                    }
+                };
+                loop {
+                    match rx.recv_timeout(Duration::from_secs(60)) {
+                        Ok(Daily::Stop(done)) => { let _ = done.send(()); break; }
+                        #[cfg(test)]
+                        Ok(Daily::Pause(file, ack, wait, done)) => {
+                            owner::PAUSE.with(|p| *p.borrow_mut() = Some((ack, wait)));
+                            copy(file);
+                            let _ = done.send(());
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if closing.load(Ordering::Acquire) { continue; }
+                            match owner::schedule(&root, &closing) {
+                                Ok(files) => for file in files {
+                                    if closing.load(Ordering::Acquire) { break; }
+                                    copy(file);
+                                },
+                                Err(e) => eprintln!("db automatic backup: {e}"),
+                            }
+                        }
+                    }
+                }
+            }).map(|_| tx).map_err(|e| eprintln!("db automatic backup unavailable: {e}")).ok()
+        } else { None };
+        for shard in 0..4 {
+            let gates = gates.clone();
             let (lane, rx) = mpsc::channel();
             tx.push(lane);
             let config = settings.clone();
@@ -56,6 +125,9 @@ impl Engine {
                 let mut pool = BTreeMap::<String, (Instant, Connection)>::new();
                 while let Ok(work) = rx.recv() {
                     match work {
+                        Work::Owner(job) => {
+                            job.run(shard, &root, &config, &mut pool, &mut quarantined, &gates)
+                        }
                         Work::Request(ticket) => {
                             let result = if quarantined.contains(&ticket.file) {
                                 Err("database quarantined until restart".into())
@@ -106,6 +178,7 @@ impl Engine {
                                     "database {}: quarantined until restart. Nothing deleted. Preserve the file and journal; verify storage, then restart the server",
                                     ticket.file
                                 );
+                                maintenance::quarantine(&gates, &ticket.file);
                                 quarantined.insert(ticket.file.clone());
                             }
                             if let Err(reason) = &result {
@@ -122,6 +195,7 @@ impl Engine {
                         Work::Fence(done) => {
                             pool.clear();
                             let _ = done.send(());
+                            break;
                         }
                     }
                 }
@@ -130,17 +204,25 @@ impl Engine {
         Self {
             pending_writes: Default::default(),
             admitted: Default::default(),
+            gates,
+            daily,
             quotas: Default::default(),
             tx,
             settings,
             pending,
-            closing: Arc::new(AtomicBool::new(false)),
+            closing,
         }
     }
     pub fn settle(&self, done: mpsc::Sender<()>) {
-        self.closing.store(true, Ordering::Release);
+        self.cancel_daily();
+        let daily = self.daily.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
+            let (signal, stopped) = mpsc::channel();
+            if let Some(daily) = daily {
+                let _ = daily.send(Daily::Stop(signal));
+                let _ = stopped.recv();
+            }
             for lane in tx {
                 let (ack, wait) = mpsc::channel();
                 if lane.send(Work::Fence(ack)).is_err() || wait.recv().is_err() {
@@ -150,4 +232,14 @@ impl Engine {
             let _ = done.send(());
         });
     }
+}
+
+impl Engine {
+    fn cancel_daily(&self) {
+        self.closing.store(true, Ordering::Release);
+        if let Ok(state) = self.gates.lock() { state.cancel(None); }
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) { self.cancel_daily(); }
 }

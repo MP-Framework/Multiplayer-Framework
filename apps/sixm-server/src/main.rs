@@ -829,6 +829,7 @@ fn serve(
                 settings
             });
         let engine = database::Engine::new(config_path.with_file_name("data"), settings);
+        let db_owner = engine.owner_console();
         let outstanding = engine.pending_writes.clone();
         let resources = resources::Resources::configured(
             engine,
@@ -983,6 +984,9 @@ fn serve(
                     }
                 }
                 line = lines.recv(), if console => match line {
+                    Some(line) if matches!(line.split_whitespace().next(), Some("db")) => {
+                        println!("{}",db_owner(&line));
+                    }
                     Some(line) if line.trim() == "check" => {
                         host_check::running(&reach, server.addr, bind.port());
                         if checking.as_ref().is_some_and(|task| !task.is_finished()) {

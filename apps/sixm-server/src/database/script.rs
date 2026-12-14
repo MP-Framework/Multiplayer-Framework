@@ -165,6 +165,7 @@ type Queue = Rc<
 >;
 type Staging = Rc<RefCell<Option<Vec<Ticket>>>>;
 pub struct Session {
+    lease: RefCell<Option<maintenance::Lease>>,
     live: Arc<AtomicBool>,
     queue: Queue,
     staging: Staging,
@@ -185,6 +186,7 @@ impl Session {
             self.pending.fetch_sub(unsent.len(), Ordering::AcqRel);
         }
         self.queue.borrow_mut().clear();
+        self.lease.borrow_mut().take();
     }
     pub fn pump_until(&self, vm: &Vm, until: Instant) -> DatabaseResult<()> {
         for _ in 0..8 {
@@ -254,15 +256,14 @@ impl Engine {
             quota
         };
         let file = self.settings.file(vm.name());
-        let hash = file.as_ref().map_or(0, |key| {
-            key.bytes()
-                .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b as usize))
-        });
+        let hash = file.as_ref().map_or(0, |key| owner::shard(key));
+        let lease=file.as_ref().ok().map(|f|maintenance::Lease::take(&self.gates,f,vm.name())).transpose()?;
         let session = Session {
+            lease: RefCell::new(lease),
             live: Arc::new(AtomicBool::new(true)),
             queue: Default::default(),
             staging: Rc::new(RefCell::new(Some(vec![]))),
-            lane: self.tx[hash % 4].clone(),
+            lane: self.tx[hash].clone(),
             pending: self.pending.clone(),
         };
         vm.api("db")
