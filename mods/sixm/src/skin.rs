@@ -222,8 +222,10 @@ fn in_play(m: &Mod, player: Guid) -> bool {
 /// The game put us back into our own character by itself: it is shown and
 /// moves again, and the ped we played goes.
 fn came_home(m: &Mod, skin: Skin) {
-    state().active = None;
     shown(m, skin.own, true);
+    // Keep the old skin for maintain to retry after protection::tick.
+    if crate::protection::pending_for(skin.borrowed) { return; }
+    state().active = None;
     if world::exists(m, skin.borrowed) {
         shown(m, skin.borrowed, false);
         world::delete(m, skin.borrowed, false);
