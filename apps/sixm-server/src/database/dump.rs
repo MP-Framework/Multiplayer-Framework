@@ -206,8 +206,9 @@ fn rows<'a>(db: &Connection, tables: impl Iterator<Item = &'a String>) -> Databa
 /// A file cut short after a CREATE is valid SQL that empties a table. Only
 /// the owner can know whether fewer rows are meant, so none at all is
 /// refused and the rest is said.
-fn still_filled(db: &Connection, before: &[(&String, i64)]) -> DatabaseResult<()> {
+fn still_filled(db: &Connection, before: &[(&String, i64)]) -> DatabaseResult<Vec<String>> {
     let after = rows(db, before.iter().map(|(table, _)| *table))?;
+    let mut fewer = vec![];
     for ((table, old), (_, new)) in before.iter().zip(after) {
         if *old > 0 && new == 0 {
             return Err(format!(
@@ -216,10 +217,10 @@ fn still_filled(db: &Connection, before: &[(&String, i64)]) -> DatabaseResult<()
             ));
         }
         if new < *old {
-            eprintln!("db import: {table:?} goes from {old} rows to {new}");
+            fewer.push(format!("{table:?} goes from {old} rows to {new}"));
         }
     }
-    Ok(())
+    Ok(fewer)
 }
 /// Every row that points at another table still finds its row there.
 fn linked(db: &Connection) -> DatabaseResult<()> {
@@ -315,7 +316,9 @@ impl Source {
         db.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
             .map_err(err)?;
         linked(db)?;
-        still_filled(db, &before)?;
+        for said in still_filled(db, &before)? {
+            eprintln!("db import: {said}");
+        }
         db.progress_handler(0, None::<fn() -> bool>).map_err(err)?;
         checkpoint(stop)?;
         if let Err(failure) = db.execute_batch("COMMIT") {
@@ -518,5 +521,24 @@ mod tests {
         assert!(why.contains("point at nothing"), "{why}");
         assert_eq!(count("SELECT count(*) FROM people WHERE name IN ('x','y')"), 2);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One new row can take the place of two, each by another unique column.
+    #[test]
+    fn rows_replaced_without_a_drop_are_counted() {
+        let mut plan = Plan::default();
+        for sql in ["REPLACE INTO `Tags` (`id`, `label`) VALUES (1,'b(')", "replace tags VALUES (1,'b')"] {
+            plan.observe(sql, 1).unwrap();
+        }
+        plan.observe("INSERT INTO other VALUES (1)", 2).unwrap();
+        assert_eq!(plan.replaced.iter().collect::<Vec<_>>(), ["tags"]);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE tags(id INTEGER PRIMARY KEY, label TEXT UNIQUE); INSERT INTO tags VALUES(1,'a'),(2,'b');",
+        )
+        .unwrap();
+        let before = rows(&db, plan.replaced.iter()).unwrap();
+        db.execute("REPLACE INTO tags VALUES (1,'b')", []).unwrap();
+        assert_eq!(still_filled(&db, &before).unwrap(), [r#""tags" goes from 2 rows to 1"#]);
     }
 }

@@ -9,7 +9,8 @@ pub(super) struct Plan {
     tables: HashMap<String, Table>,
     /// Dropped, and not made again yet.
     dropped: HashMap<String, usize>,
-    /// Every table the file drops, to compare its rows before and after.
+    /// Every table the file drops or replaces rows of, to compare how many
+    /// it has before and after.
     pub(super) replaced: std::collections::BTreeSet<String>,
     bytes: usize,
 }
@@ -136,6 +137,14 @@ impl Plan {
 
     pub(super) fn observe(&mut self, sql: &str, line: usize) -> Result<(), String> {
         if !ddl(sql) {
+            if sql.trim_start().get(..7).is_some_and(|s| s.eq_ignore_ascii_case("REPLACE")) {
+                // The name is before the first bracket; the rows can be many.
+                let t = tokenize(sql.split('(').next().unwrap_or(sql), false)?;
+                self.replaced.insert(name(&t, 1 + usize::from(at(&t, 1, &["INTO"])))?);
+                if self.replaced.len() > 10_000 {
+                    return Err("too many tables".into());
+                }
+            }
             return Ok(());
         }
         let t = tokenize(sql, false)?;
