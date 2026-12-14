@@ -477,6 +477,8 @@ fn frame(vm: &Vm, clock: f64) {
 #[test]
 fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     let vm = client(true);
+    // Joined from 700 m away: moved to the grid.
+    vm.load("p", "pos = {x=500, y=500, z=0}").unwrap();
     let track = json!([[0, 0, 0], [0, 100, 0], [0, 200, 0]]);
     tell(
         &vm,
@@ -501,10 +503,11 @@ fn the_client_counts_down_marks_checkpoints_and_claims_them() {
     tell(&vm, "race:car", &[json!(9), json!(555)]);
     // Seated once the move to the grid has landed, and the server told so.
     assert_eq!(vm.eval("return #seats").unwrap(), json!(0));
+    vm.load("p", "pos = {x=-3, y=-6, z=0}").unwrap();
     frame(&vm, 0.5);
     assert_eq!(vm.eval("return {seats, emitted}").unwrap(), json!([[102], [["race:here", 1]]]));
-    // (The rest of this test counts from the clock at 0.)
-    vm.load("p", "emitted = {} clock = 0").unwrap();
+    // (The rest of this test counts from the clock at 0, at the start.)
+    vm.load("p", "emitted = {} clock = 0 pos = {x=0, y=0, z=0}").unwrap();
     // Only the race's cars are ghosts to it, as the server says which they are.
     vm.load("p", "only = {} race.ghost_only = function(c) table.insert(only, c or false) return true end").unwrap();
     tell(&vm, "race:cars", &[json!(1), json!([102, 103])]);
@@ -1540,4 +1543,69 @@ fn the_start_waits_no_longer_than_twenty_seconds() {
     assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(0));
     tick(&vm, 80.0);
     assert_eq!(vm.eval("return #sent_named('race:countdown')").unwrap(), json!(2));
+}
+
+fn join_track(vm: &Vm) {
+    tell(
+        vm,
+        "race:track",
+        &[json!(1), json!([[0, 0, 0], [0, 100, 0]]), json!(12), json!([0, -6, 0]), json!("airport"), json!({})],
+    );
+}
+
+#[test]
+fn a_racer_near_the_grid_is_put_in_the_car_where_they_are() {
+    let vm = client(true);
+    // At the organizer, 100 m from the grid spot: no move, and the server
+    // told at once.
+    vm.load("p", "pos = {x=0, y=-106, z=2}").unwrap();
+    join_track(&vm);
+    assert_eq!(vm.eval("return {#teleports, emitted}").unwrap(), json!([0, [["race:here", 1]]]));
+    // The car comes: in it at once.
+    tell(&vm, "race:car", &[json!(1), json!(102)]);
+    assert_eq!(vm.eval("return seats").unwrap(), json!([102]));
+    // Seated (at the grid): never moved.
+    vm.load("p", "pos = {x=0, y=-6, z=0}").unwrap();
+    frame(&vm, 7.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(0));
+}
+
+#[test]
+fn a_racer_near_the_grid_not_in_the_car_is_moved_to_it() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=0, y=-106, z=2}").unwrap();
+    join_track(&vm);
+    tell(&vm, "race:car", &[json!(1), json!(102)]);
+    frame(&vm, 5.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(0));
+    // Still where they were 6 s after the car came: moved beside it, then
+    // put in it once there.
+    frame(&vm, 6.0);
+    assert_eq!(vm.eval("return teleports").unwrap(), json!([[-3, -6, 0]]));
+    vm.load("p", "pos = {x=-3, y=-6, z=0}").unwrap();
+    frame(&vm, 6.5);
+    assert_eq!(vm.eval("return seats").unwrap(), json!([102, 102]));
+}
+
+#[test]
+fn a_move_to_the_grid_that_does_not_start_is_asked_again() {
+    let vm = client(true);
+    vm.load("p", "pos = {x=500, y=500, z=0}").unwrap();
+    join_track(&vm);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+    // Under way: not asked again.
+    vm.load("p", "teleport.busy = function() return true end").unwrap();
+    frame(&vm, 3.0);
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(1));
+    // It never started (refused): asked again every 2 s, six times in all,
+    // then the racer is told what to do.
+    vm.load("p", "teleport.busy = function() return false end").unwrap();
+    for t in [3.0, 3.5, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0] {
+        frame(&vm, t);
+    }
+    assert_eq!(vm.eval("return #teleports").unwrap(), json!(6));
+    assert_eq!(
+        vm.eval("return notes[#notes]").unwrap(),
+        json!("You could not be moved to the grid. Type /race leave, get out of any car, then /race join again.")
+    );
 }
