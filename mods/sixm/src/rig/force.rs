@@ -37,10 +37,14 @@ const DISAGREE: u8 = 4;
 const SILENT: u8 = 5;
 const RUNAWAY: u8 = 6;
 const DISTURBED: u8 = 7;
+const EARLY: u8 = 8;
+const TOUCHED: u8 = 9;
 
 /// Why the trial ended by itself, for the player and the local log.
 fn fail<T>(why: u8) -> Option<T> {
     WHY.store(why, SeqCst);
+    #[cfg(test)]
+    tests::LAST.set(why);
     None
 }
 fn reason(why: u8) -> &'static str {
@@ -53,9 +57,11 @@ fn reason(why: u8) -> &'static str {
         }
         UNCLEAR => "The wheel moved both ways in the test. Take your hands off it and test again.",
         DISAGREE => {
-            "Your answer and the wheel's own movement don't match. If you are sure, left and right are mixed up in the setup: run the guide again. Force feedback stays off."
+            "The wheel didn't follow every pull. Take your hands off it and test again. Force feedback stays off."
         }
-        SILENT => "There was no answer after the pull. Force feedback stays off.",
+        EARLY => "The wheel moved before it was pulled. Take your hands off it and test again.",
+        TOUCHED => "You said the wheel was touched in the test. Test it again with your hands off.",
+        SILENT => "There was no answer after the pulls. Force feedback stays off.",
         RUNAWAY => {
             "The wheel ran away from the centre, so its force was switched off. Test it again before using it."
         }
@@ -161,7 +167,8 @@ pub(crate) fn show(ui: &mut egui::Ui) {
     ui.separator();
     ui.label("Force feedback • trial, off until you test it here");
     ui.small("Secure the wheel. Set a low driver limit, and take your hands off it for the test. The driver spring may return when SixM releases the wheel. Keep your wheel's off switch in reach. Esc stops it. If the wheel starts to shake, hold it, press Esc and choose a lower strength.");
-    ui.small("Close setup without Esc, park in the driver's seat, release the pedals and centre the wheel. Press Ctrl+Shift+J and take your hands off: once the wheel is still, it gets a gentle pull to the left. SixM measures it. Then Ctrl+Shift+Y if it went left. If it went right, Ctrl+Shift+N, centre it and let go: it pulls once more the other way round. If unsure, press Esc.");
+    ui.small("Close setup without Esc, park in the driver's seat, release the pedals and centre the wheel. Press Ctrl+Shift+J and take your hands off: the wheel gets several gentle pulls to both sides, and SixM measures them. When it stays still, press Ctrl+Shift+Y if it moved by itself, or Ctrl+Shift+N if you touched it. If unsure, press Esc.");
+    ui.small("It only pulls above about 45 km/h (28 mph). If the wheel swings far out at that speed or stays at its end, it stops until the next test.");
     let Ok(mut owner) = OWNER.try_lock() else {
         return;
     };
@@ -493,8 +500,12 @@ impl Ramp {
         self.value
     }
 }
+/// No push at or below this speed, in m/s. Slower than this a wheel turned far
+/// round is normal driving, so a runaway could not be told from it.
+const FLOOR: f32 = 12.;
 fn centre(angle: f32, speed: f32, limit: i32) -> i32 {
-    (-angle * (speed / 25.).min(1.) * limit.clamp(0, CAP) as f32) as i32
+    let part = ((speed - FLOOR) / 13.).clamp(0., 1.);
+    (-angle * part * limit.clamp(0, CAP) as f32) as i32
 }
 
 // One call per new input. No retry on a delayed result. A driver blocking
@@ -622,13 +633,8 @@ fn lease(
     let mut prev = opened;
     let mut floor = opened;
     let mut sent = None;
-    let mut phase = if proof.is_some() {
-        Phase::Drive
-    } else {
-        Phase::Still(Still::new(opened))
-    };
+    let mut trial = proof.is_none().then(|| Trial::new(opened, seed()));
     let mut runaway = Runaway::default();
-    let mut pulled = false;
     let mut sign = proof.map_or(1, |d| d.sign);
     let mut ramp = Ramp::default();
     let limit = LIMIT_REQUEST.load(SeqCst).clamp(CHECK, CAP);
@@ -656,78 +662,60 @@ fn lease(
             sent = None;
         }
         prev = t;
-        if !matches!(phase, Phase::Drive) && (!p.parked() || p.angle.abs() > 0.25) {
+        if trial.is_some() && (!p.parked() || p.angle.abs() > 0.25) {
             return fail(DISTURBED);
         }
         if p.at <= last.at || p.oldest <= last.oldest || p.oldest <= floor {
             continue;
         }
         last = p;
-        let (goal, max) = match phase {
-            Phase::Still(mut still) => {
-                phase = match still.rests(t, p.angle)? {
-                    true => Phase::Check(t, Pulse::new(p.angle)),
-                    false => Phase::Still(still),
-                };
-                continue;
-            }
-            Phase::Check(start, mut pulse) => {
-                pulse.add(p.angle);
-                phase = Phase::Check(start, pulse);
-                // Enough is seen, or the time is over: no more push, then judge.
-                if pulse.clear() || !test_room(start, t) {
-                    if !motor.quiet() || !pulled {
+        let (push, max) = if let Some(now) = trial.as_mut() {
+            match now.tick(t, p)? {
+                Act::Wait => continue,
+                Act::Stop => {
+                    if !motor.quiet() {
                         return None;
                     }
-                    phase = Phase::Answer(t, false, pulse.went()?);
-                    pulled = false;
                     ramp = Ramp::default();
                     sent = None;
                     continue;
                 }
-                (-CHECK, CHECK)
-            }
-            Phase::Answer(start, up, went) => {
-                phase = answer(start, t, up, went, p, sign)?;
-                if matches!(phase, Phase::Drive) {
+                Act::Push(way) => (way * CHECK, CHECK),
+                Act::Arm(found) => {
+                    sign = found;
                     *proof = Some(Direction {
                         wheel: first.id.guid,
                         slot: first.id.slot,
                         sign,
                     });
-                }
-                if matches!(phase, Phase::Still(_)) {
-                    sign = -1;
-                }
-                continue;
-            }
-            Phase::Drive => {
-                if p.speed == 0. {
-                    if ramp.since.is_some() && !motor.quiet() {
-                        return None;
-                    }
-                    ramp = Ramp::default();
-                    sent = None;
-                    runaway = Runaway::default();
+                    trial = None;
                     continue;
                 }
-                if runaway.trips(t, p.angle, p.speed, SENT.load(SeqCst)) {
-                    let _ = motor.quiet();
-                    return fail(RUNAWAY);
-                }
-                (centre(p.angle, p.speed, limit), limit)
             }
+        } else {
+            if p.speed <= FLOOR {
+                if ramp.since.is_some() && !motor.quiet() {
+                    return None;
+                }
+                ramp = Ramp::default();
+                sent = None;
+                runaway = Runaway::default();
+                continue;
+            }
+            if runaway.trips(t, p.angle, SENT.load(SeqCst)) {
+                let _ = motor.quiet();
+                return fail(RUNAWAY);
+            }
+            (centre(p.angle, p.speed, limit) * sign, limit)
         };
         let Some((returned, value)) = dispatch(
             &mut motor,
             p,
             |at| {
-                if let Phase::Check(start, _) = phase
-                    && !test_room(start, at)
-                {
+                if trial.as_ref().is_some_and(|now| !now.room(at)) {
                     return None;
                 }
-                let v = next(&mut ramp, sent, t, at, goal * sign, max)?;
+                let v = next(&mut ramp, sent, t, at, push, max)?;
                 sent = Some(at);
                 Some(v)
             },
@@ -755,45 +743,34 @@ fn lease(
         };
         // Charge transport time against the next slew allowance, never as extra credit.
         ramp.last = returned;
-        if matches!(phase, Phase::Check(..)) && value != 0 {
-            pulled = true;
+        if value != 0
+            && let Some(now) = trial.as_mut()
+        {
+            now.pushed(returned);
         }
     }
 }
-/// Which way the steering value itself went: the calibrated one, which the
-/// centring uses too. So what is proved here is what counts later.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Went {
-    Left,
-    Right,
-}
-#[derive(Clone, Copy)]
-enum Phase {
-    Still(Still),
-    Check(u64, Pulse),
-    Answer(u64, bool, Went),
-    Drive,
-}
-
-/// Before a pull: the wheel near the centre and at rest, with nobody's hands
-/// on it. All of these are parts of half the wheel's turn.
+/// Before a pull: the wheel near the centre and at rest. All angles here are
+/// parts of half the wheel's turn.
 #[derive(Clone, Copy)]
 struct Still {
     began: u64,
     from: u64,
     low: f32,
     high: f32,
+    reach: f32,
+    rest: u64,
 }
 impl Still {
-    const PLAY: f32 = 0.004;
-    const REST: u64 = 600;
     const WAIT: u64 = 10_000;
-    fn new(t: u64) -> Self {
+    fn new(t: u64, reach: f32, rest: u64) -> Self {
         Self {
             began: t,
             from: t,
             low: f32::MAX,
             high: f32::MIN,
+            reach,
+            rest,
         }
     }
     fn rests(&mut self, t: u64, angle: f32) -> Option<bool> {
@@ -802,57 +779,198 @@ impl Still {
         }
         self.low = self.low.min(angle);
         self.high = self.high.max(angle);
-        if self.high - self.low > Self::PLAY || angle.abs() >= 0.08 {
+        if self.high - self.low > PLAY || angle.abs() >= self.reach {
             (self.from, self.low, self.high) = (t, angle, angle);
         }
-        Some(t.saturating_sub(self.from) >= Self::REST)
+        Some(t.saturating_sub(self.from) >= self.rest)
     }
 }
 
-/// What the wheel did in one pull.
+/// So much may the value wander without the wheel having moved.
+const PLAY: f32 = 0.004;
+/// Less than this is no answer to a pull; CLEAR ends the pull early.
+const LEAST: f32 = 0.008;
+const CLEAR: f32 = 0.012;
+/// So far it may roll on after a pull. A hand goes further.
+const COAST: f32 = 0.05;
+/// A push grows from zero. One this young, in ms, can't have moved a wheel.
+const YOUNG: u64 = 60;
+
+/// What the wheel did in one pull, from where it rested before.
 #[derive(Clone, Copy)]
 struct Pulse {
+    start: u64,
     base: f32,
     left: f32,
     right: f32,
+    pushed: Option<u64>,
 }
 impl Pulse {
-    /// Less than this is no answer; this much ends the pull early.
-    const LEAST: f32 = 0.01;
-    const CLEAR: f32 = 0.02;
-    fn new(base: f32) -> Self {
+    fn new(start: u64, base: f32) -> Self {
         Self {
+            start,
             base,
             left: 0.,
             right: 0.,
+            pushed: None,
         }
     }
-    fn add(&mut self, angle: f32) {
+    /// `sampled` is when the wheel was read. Moved before our push could have
+    /// done it: somebody else did.
+    fn add(&mut self, sampled: u64, angle: f32) -> Option<()> {
         self.left = self.left.max(self.base - angle);
         self.right = self.right.max(angle - self.base);
+        let ours = self.pushed.is_some_and(|at| sampled > at + YOUNG);
+        if !ours && self.left.max(self.right) > PLAY {
+            return fail(EARLY);
+        }
+        Some(())
     }
     fn clear(&self) -> bool {
-        self.left.max(self.right) >= Self::CLEAR
+        self.left.max(self.right) >= CLEAR
     }
-    fn went(&self) -> Option<Went> {
-        if self.left.max(self.right) < Self::LEAST {
+    /// -1 left, 1 right, and nothing unless it went one way only.
+    fn went(&self) -> Option<i32> {
+        if self.left.max(self.right) < LEAST {
             return fail(NO_MOVE);
         }
-        if self.left.min(self.right) >= Self::LEAST / 2. {
+        if self.left.min(self.right) >= PLAY {
             return fail(UNCLEAR);
         }
-        Some(if self.left > self.right {
-            Went::Left
-        } else {
-            Went::Right
-        })
+        Some(if self.left > self.right { -1 } else { 1 })
+    }
+}
+
+/// The direction test: pulls to both sides in a random order, each from rest.
+/// What it finds is how the motor moves the steering value itself, the one the
+/// centring works with. So left and right mixed up in the setup, or a wrong
+/// answer, can't turn the centring round.
+struct Trial {
+    seed: u64,
+    order: [i32; PULLS],
+    done: usize,
+    /// How the pulls went so far: 1 as asked, -1 the other way round.
+    found: i32,
+    sign: i32,
+    step: Step,
+}
+const PULLS: usize = 6;
+enum Step {
+    /// Waiting for rest; after a pull, where it ended and which way it went.
+    Rest(Still, Option<(f32, i32)>),
+    Pull(Pulse),
+    Ask(u64, bool),
+}
+#[derive(Debug, PartialEq)]
+enum Act {
+    Wait,
+    Push(i32),
+    Stop,
+    Arm(i32),
+}
+
+fn seed() -> u64 {
+    use std::hash::{BuildHasher, RandomState};
+    RandomState::new().hash_one(now())
+}
+/// As many pulls to the left as to the right, so it stays near the centre.
+fn order(seed: &mut u64) -> [i32; PULLS] {
+    let mut list = [-1, 1, -1, 1, -1, 1];
+    for i in (1..PULLS).rev() {
+        list.swap(i, (draw(seed) % (i as u64 + 1)) as usize);
+    }
+    list
+}
+/// SplitMix64, only to be unpredictable for a hand.
+fn draw(seed: &mut u64) -> u64 {
+    *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let z = (*seed ^ (*seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+impl Trial {
+    fn new(t: u64, mut seed: u64) -> Self {
+        let order = order(&mut seed);
+        let still = Still::new(t, 0.08, 600 + draw(&mut seed) % 400);
+        Self {
+            seed,
+            order,
+            done: 0,
+            found: 0,
+            sign: 1,
+            step: Step::Rest(still, None),
+        }
+    }
+    fn room(&self, at: u64) -> bool {
+        matches!(&self.step, Step::Pull(pulse) if test_room(pulse.start, at))
+    }
+    fn pushed(&mut self, at: u64) {
+        if let Step::Pull(pulse) = &mut self.step {
+            pulse.pushed.get_or_insert(at);
+        }
+    }
+    fn tick(&mut self, t: u64, p: Packet) -> Option<Act> {
+        match &mut self.step {
+            Step::Rest(still, after) => {
+                if after.is_some_and(|(end, way)| (p.angle - end) * way as f32 > COAST) {
+                    return fail(UNCLEAR);
+                }
+                if still.rests(t, p.angle)? {
+                    self.step = Step::Pull(Pulse::new(t, p.angle));
+                }
+                Some(Act::Wait)
+            }
+            Step::Pull(pulse) => {
+                pulse.add(p.oldest, p.angle)?;
+                if !pulse.clear() && test_room(pulse.start, t) {
+                    return Some(Act::Push(self.order[self.done] * self.sign));
+                }
+                let way = pulse.went()?;
+                let found = way * self.order[self.done];
+                if self.found == 0 {
+                    self.found = found;
+                }
+                if found != self.found {
+                    return fail(DISAGREE);
+                }
+                self.done += 1;
+                if self.done == PULLS && self.found == 1 {
+                    self.step = Step::Ask(t, false);
+                    return Some(Act::Stop);
+                }
+                if self.done == PULLS {
+                    // This motor works the other way round. Turned round, it
+                    // has to follow a whole new series.
+                    (self.done, self.found, self.sign) = (0, 1, -1);
+                    self.order = order(&mut self.seed);
+                }
+                let rest = 600 + draw(&mut self.seed) % 400;
+                self.step = Step::Rest(Still::new(t, 0.2, rest), Some((p.angle, way)));
+                Some(Act::Stop)
+            }
+            Step::Ask(start, up) => {
+                if t.checked_sub(*start)? > 20_000 {
+                    return fail(SILENT);
+                }
+                match (*up, p.keys) {
+                    (true, 2) => Some(Act::Arm(self.sign)),
+                    (true, 4) => fail(TOUCHED),
+                    (_, keys) => {
+                        *up = keys == 0;
+                        Some(Act::Wait)
+                    }
+                }
+            }
+        }
     }
 }
 
 /// The last resort while driving. The steering value alone can't tell the
-/// motor's push from the driver's hands, so this looks for what only a wheel
-/// running away does: far out in one go, or staying at its end, at speed,
-/// while more than the test's small push is on it.
+/// motor's push from the driver's hands, so this looks for what a wheel running
+/// away does: far out in one go, or staying at its end, with any push of ours
+/// on it. A wrong push grows with the angle, so it ends at one of the two. At
+/// the speeds where this is normal driving there is no push (FLOOR).
 #[derive(Default)]
 struct Runaway {
     go: Option<Go>,
@@ -865,9 +983,9 @@ struct Go {
     grew: u64,
 }
 impl Runaway {
-    fn trips(&mut self, t: u64, angle: f32, speed: f32, sent: i32) -> bool {
+    fn trips(&mut self, t: u64, angle: f32, sent: i32) -> bool {
         let out = angle.abs();
-        let pushed = sent.abs() >= CHECK;
+        let pushed = sent != 0;
         let at_end = out >= 0.9 && pushed;
         self.end = at_end.then(|| self.end.unwrap_or(t));
         if self.end.is_some_and(|e| t.saturating_sub(e) >= 400) {
@@ -883,10 +1001,7 @@ impl Runaway {
                 if out >= go.peak + 0.01 {
                     (go.peak, go.grew) = (out, t);
                 }
-                pushed
-                    && speed >= 12.
-                    && out - go.angle.abs() >= 0.5
-                    && t.saturating_sub(go.at) >= 150
+                pushed && out - go.angle.abs() >= 0.5 && t.saturating_sub(go.at) >= 150
             }
             _ => {
                 self.go = Some(Go {
@@ -905,25 +1020,13 @@ fn test_room(start: u64, now: u64) -> bool {
     now.checked_sub(start)
         .is_some_and(|age| age < 1400 - EFFECT - GUARD)
 }
-/// The player's answer counts only together with what was measured.
-fn answer(start: u64, t: u64, up: bool, went: Went, p: Packet, sign: i32) -> Option<Phase> {
-    if t.checked_sub(start)? > 10000 {
-        return fail(SILENT);
-    }
-    if !p.parked() || p.angle.abs() > 0.25 {
-        return fail(DISTURBED);
-    }
-    match (up, p.keys, went) {
-        (true, 2, Went::Left) => Some(Phase::Drive),
-        // It went the other way round: measure that again, reversed.
-        (true, 4, Went::Right) if sign == 1 => Some(Phase::Still(Still::new(t))),
-        (true, 2 | 4, _) => fail(DISAGREE),
-        _ => Some(Phase::Answer(start, p.keys == 0, went)),
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
+    thread_local! {
+        /// The last reason on this test's own thread.
+        pub(super) static LAST: Cell<u8> = const { Cell::new(0) };
+    }
     fn send(
         m: &mut impl Motor,
         p: Packet,
@@ -965,14 +1068,13 @@ mod tests {
         assert!(next(&mut r, None, 1101, 1201, CAP, CAP).is_none());
     }
     #[test]
-    fn pressed_pedal_blocks_test_and_confirmation() {
+    fn a_pressed_pedal_is_not_parked() {
         let p = Packet {
             released: false,
             keys: 2,
             ..packet()
         };
         assert!(!p.parked());
-        assert!(answer(100, 120, true, Went::Left, p, 1).is_none());
     }
     #[test]
     fn escape_cancels_pending_and_confirmed_without_erasing_restore_fault() {
@@ -1132,7 +1234,8 @@ mod tests {
         assert_eq!(START, 1000);
         assert_eq!(CHECK, 500);
         assert_eq!(centre(1., 0., START), 0);
-        assert_eq!(centre(-1., 12.5, START), 500);
+        assert_eq!(centre(-1., 18.5, START), 500);
+        assert_eq!(centre(-1., FLOOR, CAP), 0);
         assert_eq!(centre(1., 50., 99999), -2500);
         for cap in [CHECK, START, CAP] {
             let mut r = Ramp::default();
@@ -1199,79 +1302,140 @@ mod tests {
         assert!(send(&mut f, p, 500, || 120, || true).is_none());
         assert!(f.calls.is_empty());
     }
-    #[test]
-    fn answer_requires_release_and_retest() {
-        let p = packet();
-        let (yes, no) = (Packet { keys: 2, ..p }, Packet { keys: 4, ..p });
-        assert!(matches!(
-            answer(100, 110, false, Went::Left, yes, 1),
-            Some(Phase::Answer(_, false, Went::Left))
-        ));
-        assert!(matches!(
-            answer(100, 110, true, Went::Right, no, 1),
-            Some(Phase::Still(_))
-        ));
-        assert!(answer(100, 10101, true, Went::Left, yes, 1).is_none());
-        assert!(matches!(
-            answer(100, 110, true, Went::Left, yes, -1),
-            Some(Phase::Drive)
-        ));
+    /// A pretend wheel: `motor` is 1, or -1 for one that turns the other way
+    /// round, and `hand` adds a hand's own movement for a time and a push.
+    fn series(seed: u64, motor: f32, hand: impl Fn(u64, i32) -> f32, key: u8) -> (u8, Option<i32>) {
+        let mut trial = Trial::new(1000, seed);
+        let (mut angle, mut speed, mut push, mut on) = (0.01f32, 0f32, 0, 0);
+        let mut asked = 0;
+        for t in (1000..90_000u64).step_by(30) {
+            let grown = if push == 0 {
+                0.
+            } else {
+                (t - on) as f32 / 1000.
+            };
+            speed = speed * 0.8 + push as f32 * motor * grown * 0.012;
+            angle += speed + hand(t, push);
+            let ask = matches!(trial.step, Step::Ask(..));
+            asked += u32::from(ask);
+            let p = Packet {
+                at: t,
+                oldest: t - 5,
+                angle,
+                keys: if asked > 2 { key } else { 0 },
+                ..packet()
+            };
+            match trial.tick(t, p) {
+                None => return (LAST.get(), None),
+                Some(Act::Arm(sign)) => return (0, Some(sign)),
+                Some(Act::Push(way)) => {
+                    if push == 0 {
+                        on = t;
+                    }
+                    push = way;
+                    trial.pushed(t);
+                }
+                Some(_) => push = 0,
+            }
+        }
+        panic!("the test never ended");
     }
     #[test]
-    fn only_an_answer_that_fits_the_movement_arms() {
-        let p = packet();
-        let (yes, no) = (Packet { keys: 2, ..p }, Packet { keys: 4, ..p });
-        for sign in [1, -1] {
-            // A wrong answer either way; with left and right swapped in the
-            // calibration the true answer does not fit either.
-            assert!(answer(100, 110, true, Went::Right, yes, sign).is_none());
-            assert!(answer(100, 110, true, Went::Left, no, sign).is_none());
+    fn the_direction_test_finds_how_the_motor_turns() {
+        for seed in 0..200 {
+            assert_eq!(series(seed, 1., |_, _| 0., 2), (0, Some(1)));
+            // The other way round, or left and right mixed up in the setup:
+            // both only mean that the value goes against the push. The answer
+            // can't change the direction, it can only call the test off.
+            assert_eq!(series(seed, -1., |_, _| 0., 2), (0, Some(-1)));
+            assert_eq!(series(seed, 1., |_, _| 0., 4), (TOUCHED, None));
+            assert_eq!(series(seed, -1., |_, _| 0., 4), (TOUCHED, None));
+            // Nothing moves.
+            assert_eq!(series(seed, 0., |_, _| 0., 2), (NO_MOVE, None));
+            // A hand that turns steadily, or back and forth on its own.
+            let (why, armed) = series(seed, 1., |_, _| 0.002, 2);
+            assert!(armed.is_none() && why != 0);
+            let wobble = |t: u64, _| if t % 1400 < 700 { 0.0015 } else { -0.0015 };
+            assert_eq!(series(seed, -1., wobble, 2).1, None);
+            // A hand that always pulls left as soon as the wheel is pulled.
+            let left = |_, push: i32| if push == 0 { 0. } else { -0.004 };
+            assert_eq!(series(seed, 0., left, 2).1, None);
+            // It holds one way through a pause.
+            let late = |t: u64, _| if t > 4000 { 0.003 } else { 0. };
+            assert_eq!(series(seed, 1., late, 2).1, None);
         }
-        // Reversed and still to the right: never arm.
-        assert!(answer(100, 110, true, Went::Right, no, -1).is_none());
+    }
+    #[test]
+    fn movement_before_the_push_is_not_ours() {
+        let mut pulse = Pulse::new(100, 0.01);
+        assert!(pulse.add(110, 0.012).is_some());
+        assert!(pulse.add(120, 0.02).is_none());
+        let mut pulse = Pulse::new(100, 0.01);
+        pulse.pushed = Some(130);
+        assert!(pulse.add(130 + YOUNG, 0.02).is_none());
+        let mut pulse = Pulse::new(100, 0.01);
+        pulse.pushed = Some(130);
+        assert!(pulse.add(131 + YOUNG, 0.02).is_some());
+    }
+    #[test]
+    fn every_order_has_both_sides_and_they_differ() {
+        let mut seen = std::collections::HashSet::new();
+        for mut seed in 0..2000 {
+            let list = order(&mut seed);
+            assert_eq!(list.iter().sum::<i32>(), 0);
+            seen.insert(list);
+        }
+        assert_eq!(seen.len(), 20);
     }
     #[test]
     fn a_pull_needs_one_clear_movement() {
         let pull = |angles: &[f32]| {
-            let mut pulse = Pulse::new(0.03);
-            angles.iter().for_each(|a| pulse.add(*a));
+            let mut pulse = Pulse::new(0, 0.03);
+            pulse.pushed = Some(1);
+            angles.iter().for_each(|a| pulse.add(1000, *a).unwrap());
             pulse
         };
         assert!(pull(&[0.03, 0.028, 0.032]).went().is_none());
         assert!(pull(&[0.045, 0.01]).went().is_none());
-        assert_eq!(pull(&[0.029, 0.02, 0.018]).went(), Some(Went::Left));
-        assert_eq!(pull(&[0.031, 0.045]).went(), Some(Went::Right));
-        assert!(!pull(&[0.045]).clear());
-        assert!(pull(&[0.052]).clear());
+        assert_eq!(pull(&[0.029, 0.02, 0.018]).went(), Some(-1));
+        assert_eq!(pull(&[0.031, 0.045]).went(), Some(1));
+        assert!(!pull(&[0.04]).clear());
+        assert!(pull(&[0.045]).clear());
     }
     #[test]
     fn the_wheel_must_rest_in_the_middle_first() {
-        let mut still = Still::new(100);
+        let mut still = Still::new(100, 0.08, 600);
         for t in (100..690).step_by(30) {
             assert_eq!(still.rests(t, 0.01), Some(false));
         }
         assert_eq!(still.rests(700, 0.02), Some(false));
         assert_eq!(still.rests(1290, 0.02), Some(false));
         assert_eq!(still.rests(1300, 0.021), Some(true));
-        let mut held = Still::new(100);
+        let mut held = Still::new(100, 0.08, 600);
         for t in (100..10_100).step_by(50) {
             assert_eq!(held.rests(t, 0.1), Some(false));
         }
         assert!(held.rests(10_101, 0.1).is_none());
     }
-    /// A wheel with nobody's hands on it and a force that turns out to push
-    /// outwards, from a small angle.
+    /// Nobody's hands on the wheel and a force that pushes outwards: at every
+    /// speed and strength it is let go, or there is no push at all.
     #[test]
     fn a_wheel_that_runs_away_is_let_go() {
-        for limit in [START, CAP] {
-            let (mut runaway, mut angle, mut speed) = (Runaway::default(), 0.03f32, 0.);
-            let tripped = (0..400).find(|i| {
-                let sent = -centre(angle, 30., limit);
-                speed += sent as f32 / 10_000. * 6. * 0.03;
-                angle = (angle + speed * 0.03).min(1.);
-                runaway.trips(1000 + i * 30, angle, 30., sent)
-            });
-            assert!(tripped.is_some());
+        for limit in [CHECK, START, CAP] {
+            for speed in [2., 10., 12., 12.5, 13., 15., 20., 30., 60.] {
+                let mut runaway = Runaway::default();
+                let (mut angle, mut turning) = (0.25f32, 0.);
+                let mut pushed = false;
+                let tripped = (0..20_000).any(|i| {
+                    let sent = -centre(angle, speed, limit);
+                    pushed |= sent != 0;
+                    turning += sent as f32 / 10_000. * 6. * 0.03;
+                    angle = (angle + turning * 0.03).min(1.);
+                    runaway.trips(1000 + i * 30, angle, sent)
+                });
+                assert_eq!(tripped, pushed, "{limit} at {speed}");
+                assert_eq!(pushed, speed > FLOOR, "{limit} at {speed}");
+            }
         }
     }
     #[test]
@@ -1280,19 +1444,10 @@ mod tests {
         let mut r = Runaway::default();
         for i in 0..300u64 {
             let angle = 0.35 * (i as f32 / 60.).min(1.) * (5. - i as f32 / 60.).min(1.);
-            assert!(!r.trips(1000 + i * 30, angle, 30., centre(angle, 30., CAP)));
+            assert!(!r.trips(1000 + i * 30, angle, centre(angle, 30., CAP)));
         }
-        // A tight corner in town: far round, but slow.
-        let mut r = Runaway::default();
-        for i in 0..40u64 {
-            let angle = (i as f32 / 30.).min(0.85);
-            assert!(!r.trips(1000 + i * 30, angle, 6., centre(angle, 6., CAP)));
-        }
-        // Parking at full lock: next to no force.
-        let mut r = Runaway::default();
-        for i in 0..100u64 {
-            assert!(!r.trips(1000 + i * 30, 1., 2., centre(1., 2., CAP)));
-        }
+        // Tight corners in town and parking at full lock: no push there.
+        assert_eq!(centre(1., 10., CAP), 0);
     }
     #[test]
     fn no_epoch_device_window_or_seat_handoff() {
