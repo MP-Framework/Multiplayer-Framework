@@ -39,14 +39,12 @@ mod runtime {
         core::{Interface, PCWSTR, PWSTR, w},
     };
     use windows_sys::Win32::{
-        Foundation::RECT,
         Graphics::Gdi::ScreenToClient,
         System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN,
             GetModuleHandleExW,
         },
         UI::{
-            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
             WindowsAndMessaging::*,
         },
@@ -302,10 +300,7 @@ mod runtime {
             let mut pos = windows_sys::Win32::Foundation::POINT::default();
             let left = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0 };
             if unsafe { GetCursorPos(&mut pos) == 0 || ScreenToClient(hwnd.0, &mut pos) == 0 }
-                || pos.x < 0
-                || pos.y < 0
-                || pos.x >= size.0
-                || pos.y >= size.1
+                || !super::scale::inside(size, (pos.x, pos.y))
             {
                 return self.clear(surface);
             }
@@ -340,12 +335,10 @@ mod runtime {
         requests: Receiver<Value>,
         events: &SyncSender<Value>,
     ) -> Result<(), String> {
+        super::scale::bind_surface_thread(hwnd.0)?;
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok() }
             .map_err(|e| e.to_string())?;
         let _apartment = Apartment;
-        unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
         let profile = tempfile::Builder::new()
             .prefix("sixm-composition-")
             .tempdir()
@@ -523,6 +516,7 @@ mod runtime {
                 let mut suspended = false;
                 let mut pointer = Pointer::default();
                 let mut focused = false;
+                let mut position = super::scale::ParentPosition::default();
                 let mut size = (0, 0);
                 let mut scale = super::scale::MenuScale::new(&surface.controller, false);
                 let created = Instant::now();
@@ -595,13 +589,13 @@ mod runtime {
                     let minimized = IsIconic(hwnd.0) != 0;
                     let active =
                         !minimized && GetAncestor(GetForegroundWindow(), GA_ROOT) == hwnd.0;
-                    let mut bounds = RECT::default();
-                    if GetClientRect(hwnd.0, &mut bounds) != 0
-                        && (bounds.right, bounds.bottom) != size
+                    if let Some(client) = super::scale::surface_size(hwnd.0)
+                        && client != size
                     {
-                        size = (bounds.right, bounds.bottom);
+                        size = client;
                         surface.size(size.0, size.1)?;
                     }
+                    position.update(hwnd.0, &surface.controller);
                     let show = visible
                         && !suspended
                         && ready.load(Ordering::Acquire)

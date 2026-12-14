@@ -98,13 +98,13 @@ impl std::fmt::Display for Event {
 fn departure_history_is_bounded_and_per_connection() {
     let mut v = View::default();
     for id in 1..=257 {
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: id.to_string() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: id.to_string(), fluxer: None });
         v.remember_departure(id);
     }
     assert_eq!(v.departed.len(), 256);
     assert_eq!(v.departed[0].0.id, 2);
     let snapshot = v.clone();
-    v.players.insert(2, PlayerInfo { id: 2, name: "New".into(), key: "new".into() });
+    v.players.insert(2, PlayerInfo { id: 2, name: "New".into(), key: "new".into(), fluxer: None });
     v.remember_departure(2);
     assert_eq!(v.departed.len(), 256);
     assert_eq!(v.departed[255].0.key, "new");
@@ -115,12 +115,16 @@ fn departure_history_is_bounded_and_per_connection() {
 /// The connection as it stands.
 #[derive(Clone, Debug, Default)]
 pub struct View {
+    pub things_enabled: bool,
+    pub things: BTreeMap<u64,crate::proto::SmallThing>,
     /// What the connection is doing, in words.
     pub status: String,
     pub street_session: Option<u64>,
     pub street_denied: Option<u32>,
     /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
     pub vehicle_looks: bool,
+    pub mod_bits:u32,
+    pub map_snapshot:crate::world::Mirror,
     pub id: Option<u32>,
     /// Everyone else, by id.
     pub players: BTreeMap<u32, PlayerInfo>,
@@ -429,6 +433,9 @@ pub fn resolve(addr: &str) -> Result<SocketAddr, Error> {
     all.iter().find(|a| a.is_ipv4()).or(all.first()).copied().ok_or_else(|| Error::Io(format!("{addr}: no address")))
 }
 
+/// Whether the next connection asks for items in the hand (`mod sixm held`).
+pub static OFFER_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Client {
     /// Starts connecting to `addr` as `name` with `identity`; returns at
     /// once (see [`Client::view`] and [`Client::events`]).
@@ -444,13 +451,20 @@ impl Client {
 
     /// As [`Client::connect_pinned`], with the optional build shipped with this client.
     pub fn connect_build(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build), Ways::usual())
+        Self::connect_listed(addr, name, identity, fingerprint, build, false)
+    }
+
+    /// Only the listed join button with a disclosure may opt into sharing.
+    pub fn connect_listed(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool) -> Result<Client, Error> {
+        let share = share && fingerprint.is_some_and(|f| !f.trim().is_empty());
+        let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held, share), Ways::usual())
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false, false), ways)
     }
 
     #[cfg(test)]
@@ -460,10 +474,21 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false, false), Ways::usual())
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>), ways: Ways) -> Result<Client, Error> {
+    /// A bot always asks for held items; the server decides.
+    pub fn connect_bot(addr:&str,name:&str,identity:Identity)->Result<Client,Error> {
+        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true,false),Ways::usual())
+    }
+
+    pub fn thing(&self, action:crate::proto::ThingAction) {
+        if lock(&self.view).things_enabled {
+            let _=self.cmd.send(Cmd::Msg(ClientMsg::Things{action}));
+        }
+    }
+
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool, bool), ways: Ways) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -489,6 +514,7 @@ impl Client {
             let mut v = lock(&v);
             v.status = format!("not connected: {why}");
             v.id = None;
+            v.map_snapshot=Default::default();
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
@@ -746,7 +772,7 @@ async fn run(
     name: String,
     identity: Identity,
     pin: Option<String>,
-    (outfits, street, build): (Option<bool>, bool, Option<u32>),
+    (outfits, street, build, offer_things, share): (Option<bool>, bool, Option<u32>, bool, bool),
     mut cmd: mpsc::UnboundedReceiver<Cmd>,
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
@@ -793,22 +819,34 @@ async fn run(
     };
     let to = conn.remote_address();
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true) }).await?;
-    let nonce = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Challenge { nonce }) => nonce,
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer(), fluxer: None }).await?;
+    let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {
+        Some(ServerMsg::Challenge { nonce, fluxer_required }) => (nonce, fluxer_required),
         Some(ServerMsg::Refused { reason }) => {
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
         }
         other => return Err(Error::Protocol(format!("expected a challenge, got {other:?}"))),
     };
-    let nonce = tls::unhex(&nonce).ok_or_else(|| Error::Protocol("challenge not hex".into()))?;
-    write_msg(&mut send, &ClientMsg::Proof { signature: identity.sign_hex(&nonce) }).await?;
+    if nonce.len() != 64 || !nonce.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Protocol("expected a 32-byte challenge".into()));
+    }
+    let nonce: [u8; 32] = tls::unhex(&nonce).and_then(|n| n.try_into().ok())
+        .ok_or_else(|| Error::Protocol("bad challenge".into()))?;
+    let message = crate::identity::join_message(&conn, &nonce)?;
+    let pass = if share { crate::fluxer::for_proof(true, required, &identity.public_hex()) } else { None };
+    write_msg(&mut send, &ClientMsg::Proof {
+        signature: identity.sign_hex(&nonce),
+        connection_signature: Some(identity.sign_hex(&message)),
+        fluxer: pass.clone(),
+    }).await?;
     let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
-        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks }) => {
+        Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
+            v.things_enabled = offer_things && things == Some(true);
             v.street_session = street_session.filter(|_| street);
+            v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
@@ -823,6 +861,9 @@ async fn run(
             (id, players)
         }
         Some(ServerMsg::Refused { reason }) => {
+            if let Some(pass) = pass.as_ref().filter(|_| reason.starts_with("Fluxer sign-in required:")) {
+                crate::fluxer::rejected(pass);
+            }
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
         }
@@ -905,6 +946,11 @@ async fn run(
                 }
             },
             msg = incoming.recv() => match msg.unwrap_or(Ok(None))? {
+                Some(ServerMsg::ModPage { page }) => {
+                    let mut v=lock(&view);
+                    let bits=v.mod_bits;
+                    if bits!=0 { v.map_snapshot.accept(bits,page); }
+                }
                 Some(ServerMsg::Joined { player }) => {
                     {
                         // A player who came back over a connection not yet
@@ -939,6 +985,18 @@ async fn run(
                 Some(ServerMsg::Started { resource }) => { let _ = events.send(Event::Started(resource)); }
                 Some(ServerMsg::Stopped { name }) => { let _ = events.send(Event::Stopped(name)); }
                 Some(ServerMsg::Bundle { bundle }) => { let _ = events.send(Event::Bundle(bundle)); }
+                Some(ServerMsg::Thing { item }) => {
+                    let mut v=lock(&view);
+                    if v.things_enabled && item.id!=0 && item.rev!=0 && item.prop.bounded()
+                        && (v.things.len()<168 || v.things.contains_key(&item.id))
+                        && v.things.get(&item.id).is_none_or(|old|old.rev<item.rev) {
+                        v.things.insert(item.id,item);
+                    }
+                }
+                Some(ServerMsg::ThingGone { id,rev }) => {
+                    let mut v=lock(&view);
+                    if v.things.get(&id).is_some_and(|old|old.rev<=rev) { v.things.remove(&id); }
+                }
                 Some(ServerMsg::World { world }) => {
                     lock(&view).record_world(world, Instant::now());
                     let _ = events.send(Event::World(world));
@@ -1090,7 +1148,7 @@ mod order_tests {
         v.heard_motion(id, high, false);
         v.heard_motion(id, high, true);
         assert!(v.poses.is_empty() && v.history.is_empty() && v.object_history.is_empty());
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new(), fluxer: None });
         v.heard_motion(id, high, false);
         v.heard_pose(id, 80, &[1]);
         assert_eq!(v.history[&id].len(), 1);
@@ -1207,7 +1265,7 @@ mod order_tests {
 
         let mut v = View::default();
         let id = 9;
-        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new() });
+        v.players.insert(id, PlayerInfo { id, name: "Peer".into(), key: String::new(), fluxer: None });
         let radio = VehicleRadio { flags: RADIO_ENABLED, station_hash: 0x1111, ..Default::default() };
 
         // Before any state or while on foot: player radio is ignored.
@@ -1389,13 +1447,15 @@ mod weather_clock_tests {
 fn kick_reason(code: u64, raw: &[u8]) -> Option<String> {
     if code != 3 || !raw.starts_with(b"kicked: ") { return None }
     Some(String::from_utf8_lossy(raw).chars()
-        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(168).collect())
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).take(200).collect())
 }
 
 #[test]
 fn only_moderation_closes() {
     assert_eq!(kick_reason(3, b"kicked: one\ntwo").as_deref(), Some("kicked: onetwo"));
     assert_eq!(kick_reason(2, b"kicked: one"), None);
+    let longest = format!("kicked: banned from this server. {}", "x".repeat(160));
+    assert_eq!(kick_reason(3, longest.as_bytes()), Some(longest));
     assert_eq!(kick_reason(3, b"other"), None);
 }
 
@@ -1428,14 +1488,14 @@ mod old_server_tests {
                 looks: None,
             })
             .collect();
-        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None };
+        let welcome = ServerMsg::Welcome { id: 2, players: Vec::new(), world: World::default(), objects, resources: Vec::new(), street_session: None, vehicle_looks: None, things: None, mod_v1: None };
         let body = serde_json::to_vec(&welcome).unwrap();
         assert!(body.len() > crate::proto::MAX_MESSAGE && body.len() < crate::proto::MAX_WELCOME);
         rt.spawn(async move {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             let (mut send, mut recv) = conn.accept_bi().await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Hello { .. }))));
-            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]) }).await.unwrap();
+            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]), fluxer_required: None }).await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Proof { .. }))));
             // As they wrote it: no look at its length.
             send.write_all(&(body.len() as u32).to_le_bytes()).await.unwrap();

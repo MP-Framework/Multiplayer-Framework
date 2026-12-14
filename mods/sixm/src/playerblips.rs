@@ -35,13 +35,13 @@ extern "system" fn provided(this: *const Provider, _: u64) -> *const std::ffi::c
 }
 
 /// A name as a label: the title reads `~` and `<` as markup.
-fn label_text(name: &str) -> String {
+pub(crate) fn label_text(name: &str) -> String {
     let t: String = name.chars().filter(|c| !c.is_control() && !matches!(c, '~' | '<' | '>')).take(32).collect();
     let t = t.trim();
     if t.is_empty() { "Player".to_owned() } else { t.to_owned() }
 }
 
-fn label(m: &Mod, handle: i32, name: &str) -> bool {
+pub(crate) fn label(m: &Mod, handle: i32, name: &str) -> bool {
     let Ok(text) = std::ffi::CString::new(label_text(name)) else { return false };
     let methods = [0, 0, 0, provided as *const () as usize];
     let provider = Provider { methods: &methods, text: text.as_ptr() };
@@ -308,6 +308,7 @@ mod tests {
                         id,
                         name: String::new(),
                         key: String::new(),
+                        fluxer: None,
                     },
                 );
             }

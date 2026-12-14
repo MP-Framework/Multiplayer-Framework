@@ -33,7 +33,9 @@ impl Fixture {
                 lpszClassName: class.as_ptr(),
                 ..Default::default()
             };
-            assert_ne!(RegisterClassW(&wc), 0);
+            // Once for the process: each test has its own window of it.
+            static CLASS: std::sync::Once = std::sync::Once::new();
+            CLASS.call_once(|| assert_ne!(RegisterClassW(&wc), 0));
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -85,7 +87,34 @@ impl Drop for Helper {
 #[test]
 #[ignore = "requires the Windows Edge WebView2 runtime and a desktop session"]
 fn real_browser_delivers_assets_messages_and_callbacks() {
+    use windows_sys::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_UNAWARE,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    };
+    // Keep the reference GetClientRect in fixture units too. The test
+    // already checks the rendered console's width and quarter-height.
+    struct Restore(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            unsafe { SetThreadDpiAwarenessContext(self.0); }
+        }
+    }
+    let awareness = match std::env::var("SIXM_FIXTURE_DPI").as_deref() {
+        Ok("pmv2") => DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        Ok("system") => DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+        _ => DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+    let previous = unsafe { SetThreadDpiAwarenessContext(awareness) };
+    assert!(!previous.is_null());
+    let _restore = Restore(previous);
     let fixture = Fixture::new();
+    assert_ne!(unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(fixture.0),
+            awareness,
+        )
+    }, 0);
     let mut helper = Helper(
         Command::new(env!("CARGO_BIN_EXE_sixm-nui-host"))
             .args(["--game-pid", &std::process::id().to_string()])
@@ -111,7 +140,12 @@ fn real_browser_delivers_assets_messages_and_callbacks() {
     let js = r#"
 const options = (body) => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 window.addEventListener('message', async ({data}) => {
-    const res = await fetch('/echo', options({payload:data.payload}));
+    const edge = document.createElement('button');
+    edge.style.cssText='position:fixed;right:0;bottom:0;width:24px;height:24px';
+    document.body.appendChild(edge);
+    const x=(data.width-8)/devicePixelRatio, y=(data.height-8)/devicePixelRatio;
+    const hit=document.elementFromPoint(x,y)===edge;
+    const res = await fetch('/echo', options({payload:data.payload,hit}));
     const reply = await res.json();
     await fetch('https://' + GetParentResourceName() + '/roundtrip', options(reply));
 });
@@ -222,10 +256,27 @@ window.addEventListener('message',({data})=>{
             match (event["op"].as_str(), event["route"].as_str()) {
                 (Some("ready"), _) => {
                     ready = true;
+                    let mut client = RECT::default();
+                    unsafe {
+                        assert_ne!(GetClientRect(fixture.0, &mut client), 0);
+                        let class: Vec<_> = "SixM.NUI.Pane".encode_utf16().chain([0]).collect();
+                        let pane = FindWindowExW(fixture.0, null_mut(), class.as_ptr(), null());
+                        assert!(!pane.is_null());
+                        assert_ne!(AreDpiAwarenessContextsEqual(
+                            GetWindowDpiAwarenessContext(pane), awareness
+                        ), 0);
+                        let mut bounds = RECT::default();
+                        assert_ne!(GetClientRect(pane, &mut bounds), 0);
+                        assert_eq!((bounds.right, bounds.bottom), (client.right, client.bottom));
+                        assert_ne!(SetWindowPos(fixture.0, null_mut(), -48, 20, 0, 0,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER), 0);
+                    }
                     wire::write_frame(
                         &mut input,
                         &json!({
-                            "op":"msg", "name":"nui_demo", "data":{"payload":"hello from SixM"}
+                            "op":"msg", "name":"nui_demo", "data":{
+                                "payload":"hello from SixM","width":client.right,"height":client.bottom
+                            }
                         }),
                         wire::MAX_FRAME,
                     )
@@ -233,6 +284,7 @@ window.addEventListener('message',({data})=>{
                 }
                 (Some("call"), Some("echo")) => {
                     assert_eq!(event["data"]["payload"], "hello from SixM");
+                    assert_eq!(event["data"]["hit"], true);
                     echo = true;
                     wire::write_frame(&mut input, &json!({
                         "op":"reply", "name":"nui_demo", "gen":42, "id":event["id"], "data":{"ok":true}
@@ -298,4 +350,96 @@ window.addEventListener('message', ({data}) => {
     panic!(
         "Browser round trip timed out (ready={ready}, echo={echo}, chat_live={chat_live}, console_live={console_live})"
     );
+}
+
+/// A page has its own files and callbacks, and no network.
+#[test]
+#[ignore = "requires the Windows Edge WebView2 runtime and a desktop session"]
+fn a_page_has_its_own_files_and_no_network() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fixture = Fixture::new();
+    let mut helper = Helper(
+        Command::new(env!("CARGO_BIN_EXE_sixm-nui-host"))
+            .args(["--game-pid", &std::process::id().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = helper.0.stdin.take().unwrap();
+    let mut output = helper.0.stdout.take().unwrap();
+    let (events, rx) = mpsc::channel::<Value>();
+    let _reader = thread::spawn(move || {
+        while let Ok(v) = wire::read_frame(&mut output, wire::MAX_EVENT) {
+            if events.send(v).is_err() {
+                break;
+            }
+        }
+    });
+    let html = r#"<!doctype html><meta charset="utf-8"><script defer src="main.js"></script>"#;
+    let js = r#"
+const at='127.0.0.1:PORT', tries={
+    preconnect(){for(const rel of ['preconnect','dns-prefetch','prefetch','preload','prerender'])for(const p of ['https://','http://']){
+        const l=document.createElement('link');l.rel=rel;l.href=p+at+'/';if(rel==='preload')l.as='image';document.head.appendChild(l);}},
+    fetch(){fetch('http://'+at+'/').catch(()=>{});},
+    image(){new Image().src='https://'+at+'/x.png';},
+    beacon(){navigator.sendBeacon('https://'+at+'/','x');},
+    socket(){new WebSocket('ws://'+at+'/');},
+    frame(){const f=document.createElement('iframe');f.src='https://'+at+'/';document.body.appendChild(f);},
+    webrtc(){const c=new RTCPeerConnection({iceTransportPolicy:'relay',iceServers:[{urls:'turn:'+at+'?transport=tcp',username:'a',credential:'b'}]});
+        c.createDataChannel('x');c.createOffer().then(o=>c.setLocalDescription(o));},
+};
+addEventListener('load',()=>{
+    const failed=[];
+    const own=Promise.all([fetch('data.json').then(r=>r.json()).then(v=>v.n===5),
+        fetch('/ui/data.json').then(r=>r.json()).then(v=>v.n===5),
+        new Promise(ok=>{const i=new Image();i.onload=()=>ok(true);i.onerror=()=>ok(false);i.src='own.svg';})]);
+    for(const [name,f] of Object.entries(tries))try{f()}catch(e){failed.push(name)}
+    own.catch(e=>[String(e)]).then(own=>fetch('/tried',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({failed,own})}));
+    setTimeout(()=>{location.href='https://'+at+'/';open('https://'+at+'/');},1500);
+});
+"#
+    .replace("PORT", &port.to_string());
+    wire::write_frame(
+        &mut input,
+        &json!({
+            "op":"mount","hidden":true,"name":"nui_demo","gen":7,"entry":"ui/index.html",
+            "files":{"ui/index.html":STANDARD.encode(html),"ui/main.js":STANDARD.encode(js),"ui/data.json":STANDARD.encode("{\"n\":5}"),
+                "ui/own.svg":STANDARD.encode("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>")},
+        }),
+        wire::MAX_FRAME,
+    )
+    .unwrap();
+    let start = Instant::now();
+    let mut tried = None;
+    // Its own files and callbacks work; then time for what is only started.
+    while tried.is_none_or(|t: Instant| t.elapsed() < Duration::from_secs(8)) {
+        assert!(start.elapsed() < Duration::from_secs(45), "the page never ran");
+        fixture.pump();
+        while let Ok(event) = rx.try_recv() {
+            assert_ne!(event["op"], "error", "{event}");
+            if event["route"] == "tried" {
+                assert_eq!(event["data"]["own"], json!([true, true, true]), "its own files");
+                println!("not possible in the page: {}", event["data"]["failed"]);
+                tried = Some(Instant::now());
+            }
+        }
+        match listener.accept() {
+            Ok((mut to, _)) => {
+                use std::io::Read;
+                to.set_nonblocking(false).unwrap();
+                to.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                let mut first = [0; 64];
+                let n = to.read(&mut first).unwrap_or(0);
+                panic!("the page got through: {:?}", String::from_utf8_lossy(&first[..n]));
+            }
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock),
+        }
+        assert!(helper.0.try_wait().unwrap().is_none(), "the helper ended");
+        thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -18,6 +18,11 @@
 //! chat box gets its text) and only the game's procedure misses the key
 //! presses and characters.
 //!
+//! The runner's procedure also hands mouse messages (`WM_LBUTTONDOWN` and
+//! the other buttons) to a pointer of its own, which clicks the game's own
+//! screens. So the buttons are kept from it as well: a click in a sixm menu
+//! is the menu's alone, and does not also press what is behind it.
+//!
 //! Releases still reach the game, so a key held when a menu opens is not
 //! left down. Everything is put back when the mod is unloaded.
 
@@ -73,16 +78,25 @@ const WM_DEADCHAR: u32 = 0x0103;
 const WM_SYSCHAR: u32 = 0x0106;
 const WM_SYSDEADCHAR: u32 = 0x0107;
 const WM_MOUSEWHEEL: u32 = 0x020A;
+const WM_MOUSEHWHEEL: u32 = 0x020E;
 const VK_F4: usize = 0x73;
 
+/// The mouse buttons' presses and double clicks, as window messages: left,
+/// right, middle, and 4 and 5 (`WM_XBUTTON*`).
+const BUTTON_PRESSES: [u32; 8] = [
+    0x0201, 0x0203, 0x0204, 0x0206, 0x0207, 0x0209, 0x020B, 0x020D,
+];
+
 /// Whether the game's window procedure is not to see `message` while the
-/// input is held: key presses, the characters they make and the wheel, but not
-/// releases, and not Alt+F4 (Windows closes the game with it).
+/// input is held: key presses, the characters they make, mouse button
+/// presses and the wheel, but not releases, and not Alt+F4 (Windows closes
+/// the game with it).
 fn kept_from_game(message: u32, key: usize) -> bool {
     match message {
-        WM_KEYDOWN | WM_CHAR | WM_DEADCHAR | WM_SYSCHAR | WM_SYSDEADCHAR | WM_MOUSEWHEEL => true,
+        WM_KEYDOWN | WM_CHAR | WM_DEADCHAR | WM_SYSCHAR | WM_SYSDEADCHAR | WM_MOUSEWHEEL
+        | WM_MOUSEHWHEEL => true,
         WM_SYSKEYDOWN => key != VK_F4,
-        _ => false,
+        _ => BUTTON_PRESSES.contains(&message),
     }
 }
 
@@ -131,6 +145,8 @@ pub fn blocked() -> bool {
 
 /// Keeps the game from the input (true) or gives it back (false).
 pub fn set_blocked(on: bool) {
+    #[cfg(windows)]
+    if on && !blocked() { crate::rig::drive::revoke(); }
     if BLOCKED.swap(on, Ordering::AcqRel) == on {
         return;
     }
@@ -601,7 +617,29 @@ mod tests {
             kept_from_game(WM_MOUSEWHEEL, 0),
             "the wheel scrolls the chat, not the game"
         );
-        assert!(!kept_from_game(0x0200, 0), "the mouse is the raw input's");
+        assert!(
+            !kept_from_game(0x0200, 0),
+            "moving the mouse still reaches it"
+        );
+    }
+
+    #[test]
+    fn a_click_in_a_menu_is_not_also_the_games() {
+        // Left, right, middle, 4 and 5: pressed and double-clicked.
+        for message in BUTTON_PRESSES {
+            assert!(
+                kept_from_game(message, 0),
+                "{message:#x} kept from the game"
+            );
+        }
+        // Let go: the game hears it, so no button is left down.
+        for message in [0x0202, 0x0205, 0x0208, 0x020C] {
+            assert!(!kept_from_game(message, 0), "{message:#x} reaches the game");
+        }
+        assert!(
+            kept_from_game(WM_MOUSEHWHEEL, 0),
+            "the wheel tilted sideways"
+        );
     }
 
     #[test]

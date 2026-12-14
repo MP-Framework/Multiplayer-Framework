@@ -169,6 +169,13 @@ impl Pose {
     }
 }
 
+// A tag can occur accidentally on an older packet. Run the same full
+// check as before; keep its result for new targets instead of unpacking twice.
+fn clip_pose(body: &[u8], shared: usize) -> Option<(Pose, Vec<crate::anim::Clip>)> {
+    let (bones, clips) = crate::anim::decode(body)?;
+    Some((unpack(bones, shared)?, clips))
+}
+
 fn unpack(b: &[u8], shared: usize) -> Option<Pose> {
     if !(1..=MAX_SHARED).contains(&shared) || HEADER + b.len() > larp_net::MAX_POSE { return None }
     let mask = b.get(..shared.div_ceil(8))?;
@@ -288,6 +295,9 @@ unsafe fn rig_print(skeleton: usize, shared: usize) -> u32 {
     }
     h
 }
+
+/// How many bones the body has that everybody with its model has too.
+pub(crate) fn bone_count(ped: Guid) -> Option<usize> { rig_of(ped).map(|(shared, _)| shared) }
 
 /// A skeleton's rig: shared bone count and print.
 fn rig_of(ped: Guid) -> Option<(usize, u32)> {
@@ -686,6 +696,13 @@ impl Motion {
 fn select(in_play: &[bool], reach: &[f32], recent: &[f32], roots: usize, cap: usize) -> Vec<usize> {
     let roots = roots.min(in_play.len());
     let mut chosen: Vec<_> = (roots..in_play.len()).filter(|&i| in_play[i]).collect();
+    // The packet fits the entire selection: ranking cannot change the set.
+    // Both ranges are already sorted and disjoint.
+    if chosen.len() <= cap.saturating_sub(roots) {
+        chosen.extend(0..roots);
+        chosen.rotate_right(roots);
+        return chosen;
+    }
     chosen.sort_unstable_by(|&a, &b| reach[b].total_cmp(&reach[a]).then(recent[b].total_cmp(&recent[a])).then(a.cmp(&b)));
     chosen.truncate(cap.saturating_sub(roots));
     chosen.extend(0..roots);
@@ -870,9 +887,9 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let Some((model, shared, print, body)) = unwire(bytes) else { continue };
         // Clips after the bones (a sender since build 158): the puppet plays
         // them at the sender's time.
-        let (body, clips) = match crate::anim::decode(body) {
-            Some((bones, clips)) if unpack(bones, shared).is_some() => (bones, clips),
-            _ => (body, Vec::new()),
+        let (decoded, clips) = match clip_pose(body, shared) {
+            Some((pose, clips)) => (Some(pose), clips),
+            None => (None, Vec::new()),
         };
         let rig = (model, shared, print);
         let compatible = same_rig(m, ped, model, shared, print);
@@ -884,7 +901,7 @@ pub fn tick(m: &Mod, me: Guid, client: &Client, view: &View) {
         let target = match before {
             Some(b) if b.seq == *seq => b.clone(),
             _ => {
-                let Some(to) = unpack(body, shared) else { continue };
+                let Some(to) = decoded.or_else(|| unpack(body, shared)) else { continue };
                 let to = Arc::new(match before {
                     Some(b) => to.held_over(&b.to, b.at, *at),
                     None => to,
@@ -1019,6 +1036,32 @@ mod tests {
         assert_eq!(pose_counts([false, true, true].into_iter()), (1, 2));
         assert_eq!(pose_counts([true].into_iter()), (0, 1));
         assert_eq!(pose_counts(std::iter::empty()), (0, 0));
+    }
+
+    #[test]
+    fn only_a_valid_prefix_can_be_reused() {
+        let mut motion = Motion::default();
+        motion.observe(vec![(ID, [0.; 4]); 8], &[0.1; 8]);
+        let packet = encode(1, 2, &motion, &[], larp_net::MAX_POSE);
+        let mut body = packet[HEADER..].to_vec();
+        let old = unpack(&body, 8).unwrap();
+        body.extend(crate::anim::encode(&[]));
+        let (new, clips) = clip_pose(&body, 8).unwrap();
+        assert!(clips.is_empty());
+        assert_eq!(new.q, old.q);
+        assert_eq!(new.t, old.t);
+        body[0] = 0;
+        assert!(clip_pose(&body, 8).is_none());
+    }
+
+    #[test]
+    fn a_packet_that_fits_keeps_the_same_sorted_roots_and_turns() {
+        let active = [false, false, true, false, true, true];
+        let rank = [0., 0., 4., 0., 2., 3.];
+        assert_eq!(select(&active, &rank, &rank, 2, 5), [0, 1, 2, 4, 5]);
+        assert_eq!(select(&active, &rank, &rank, 2, 4), [0, 1, 2, 5]);
+        assert_eq!(select(&active, &rank, &rank, 6, 2), [0, 1, 2, 3, 4, 5]);
+        assert!(select(&[], &[], &[], 2, 1).is_empty());
     }
 
     #[test]

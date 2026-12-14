@@ -36,6 +36,9 @@ ambient = true     # the game's people and traffic
 
 # The folder of resources: what makes this server's game (chat is one).
 resources = "resources"
+# A newer build updates the default resources it ships, except files you
+# changed (their new versions go to resources/.new/). false: only add missing files.
+# update_resources = false
 
 # This server's identity: the list knows it by this key, and players' games
 # check its certificate (kept beside it). Keep both files; don't share them.
@@ -43,6 +46,12 @@ key = "sixm-server.key"
 
 # Admins (who may run restricted commands, such as /say) are in admins.txt:
 # type `admin add <player>` into the server while they are in.
+
+[fluxer]
+# Fluxer sign-in (HOSTING.md, "Fluxer sign-in"). Players sign in from the game; the
+# server list signs their passes, and this server checks them. No secret is needed here.
+required = false   # true: only players signed in with Fluxer get in
+trust = []         # other signers' keys (hex) whose passes are taken, besides the list's
 
 [list]
 # How it looks on the server list and under F8.

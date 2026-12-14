@@ -84,7 +84,7 @@ mod tests {
         let mut v = View::default();
         v.id = id;
         for (id, name) in peers {
-            v.players.insert(id, PlayerInfo { id, name: name.into(), key: String::new() });
+            v.players.insert(id, PlayerInfo { id, name: name.into(), key: String::new(), fluxer: None });
         }
         super::resolve(q, &v).map(|r| r.0)
     }
@@ -92,7 +92,7 @@ mod tests {
     #[test]
     fn only_a_unique_current_key_can_redirect_an_old_number() {
         let mut v = View::default();
-        let peer = |id, key: &str| PlayerInfo { id, name: "Sam".into(), key: key.into() };
+        let peer = |id, key: &str| PlayerInfo { id, name: "Sam".into(), key: key.into(), fluxer: None };
         std::sync::Arc::make_mut(&mut v.departed).push_back((peer(163, "a"), std::time::Instant::now()));
         v.players.insert(170, peer(170, "b"));
         let msg = super::resolve("#163", &v).unwrap_err();

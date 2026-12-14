@@ -99,11 +99,50 @@ pub struct PlayerInfo {
     /// The server's number for them, for this connection.
     pub id: u32,
     pub name: String,
-    /// Their public key, hex: who they are across connections.
+    /// A verified hex public key, or a temporary guest: identifier.
     pub key: String,
+    /// Their Fluxer account ID, on a server that requires Fluxer and so
+    /// checked their pass: for a link to their Fluxer profile. Absent
+    /// elsewhere, and from servers that don't send it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluxer: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn a_player_without_a_fluxer_account_reads_and_writes_as_before() {
+    let old = r#"{"id":3,"name":"Sam","key":"ab"}"#;
+    let p: PlayerInfo = serde_json::from_str(old).unwrap();
+    assert_eq!(p.fluxer, None);
+    assert_eq!(serde_json::to_string(&p).unwrap(), old, "nothing new is sent without one");
+    let with = PlayerInfo { fluxer: Some("42".into()), ..p };
+    let sent = serde_json::to_string(&with).unwrap();
+    assert_eq!(serde_json::from_str::<PlayerInfo>(&sent).unwrap(), with);
+}
+
+// Missing means legacy. Explicit null is not a signature.
+fn present_signature<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+#[test]
+fn join_wire_versions() {
+    #[derive(Deserialize)]
+    struct OldProof { signature: String }
+    let old = r#"{"t":"proof","signature":"a"}"#;
+    assert!(matches!(serde_json::from_str::<ClientMsg>(old), Ok(ClientMsg::Proof { connection_signature: None, .. })));
+    let new = ClientMsg::Proof { signature: "a".into(), connection_signature: Some("b".into()), fluxer: None };
+    let wire = serde_json::to_string(&new).unwrap();
+    assert_eq!(serde_json::from_str::<OldProof>(&wire).unwrap().signature, "a");
+    assert_eq!(serde_json::from_str::<ClientMsg>(&wire).unwrap(), new);
+    assert!(serde_json::from_str::<ClientMsg>(r#"{"t":"proof","signature":"a","connection_signature":null}"#).is_err());
 }
 
 impl PlayerInfo {
+    pub fn is_guest(&self) -> bool {
+        self.key.starts_with("guest:")
+    }
+
     /// The first 8 hex digits of the key, to tell players apart at a glance.
     pub fn short_key(&self) -> &str {
         &self.key[..self.key.len().min(8)]
@@ -527,12 +566,18 @@ pub struct LookVariants {
     /// Locally catalog-validatable spawn preset, not a game descriptor or handle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<u32>,
+    /// Persistent absence, never an instruction to spawn an object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub knocked_off: Vec<u32>,
 }
 
 impl LookVariants {
     pub(crate) fn checked(mut self, items: &[u32]) -> Option<Self> {
+        if !matches!(self.knocked_off.as_slice(), [i] if *i != 0 && !items.contains(i)) {
+            self.knocked_off.clear();
+        }
         self.preset = self.preset.filter(|&key| key != 0);
-        if self.model == 0 || (self.pairs.is_empty() && self.preset.is_none()) || self.pairs.len() > 32
+        if self.model == 0 || (self.pairs.is_empty() && self.preset.is_none() && self.knocked_off.is_empty()) || self.pairs.len() > 32
             || self.pairs.iter().any(|&(item, variant)| item == 0 || variant == 0 || !items.contains(&item))
         {
             return None;
@@ -543,9 +588,47 @@ impl LookVariants {
     }
 }
 
+/// Hand cosmetics only. Headwear and radio keep their own paths.
+/// Bounds are wire limits, not evidence of a valid object or rig.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prop {
+    pub model: u64,
+    pub bone: u16,
+    pub offset: Option<[f32;3]>,
+    pub rotation: Option<[f32;3]>, // local degrees
+}
+impl Prop {
+    pub fn bounded(self) -> bool {
+        self.model != 0 && self.bone < 4096
+            && self.offset.is_none_or(|v| v.into_iter().map(|x| f64::from(x).powi(2)).sum::<f64>() <= 0.25)
+            && self.rotation.is_none_or(|v| v.into_iter().all(|x| x.abs() <= 180.))
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Slot { Left, Right }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    Attached { holder:u32, slot:Slot },
+    Loose { pos:[f32;3], moving:bool, seq:u32 },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmallThing { pub id:u64, pub rev:u64, pub prop:Prop, pub place:Place }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ThingAction {
+    Make { prop:Prop, slot:Slot },
+    Stow { id:u64, rev:u64 },
+    Take { id:u64, rev:u64, slot:Slot },
+    Drop { id:u64, rev:u64, pos:[f32;3] },
+    Rest { id:u64, rev:u64, pos:[f32;3] },
+}
+/// Datagram: ASCII TH1: then JSON. Apply only to matching moving revisions.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ThingMotion { pub id:u64, pub rev:u64, pub seq:u32, pub pos:[f32;3] }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ClientMsg {
+    Things { action: ThingAction },
     /// First thing sent: who this is (name, public key hex) and the version.
     Hello {
         name: String, key: String, version: u32,
@@ -557,9 +640,23 @@ pub enum ClientMsg {
         outfits: Option<bool>,
         #[serde(default, skip_serializing_if="Option::is_none")]
         street: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        mod_v1: Option<u32>,
+        // Never accept the earlier Hat/Bottle "things" flag as this schema.
+        #[serde(rename="held_v2", default, skip_serializing_if="Option::is_none")]
+        things: Option<bool>,
+        /// Only read from pre-release games. New clients wait for Challenge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
     },
     /// The server's challenge signed with the key (hex).
-    Proof { signature: String },
+    Proof {
+        signature: String,
+        #[serde(default, deserialize_with = "present_signature", skip_serializing_if = "Option::is_none")]
+        connection_signature: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer: Option<crate::fluxer::Pass>,
+    },
     /// Asks the server to pass a ping to player `to`.
     Ping { to: u32, nonce: u64 },
     /// The answer to a ping from player `to`.
@@ -618,8 +715,15 @@ pub enum ClientMsg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ServerMsg {
+    Thing { item: SmallThing },
+    ThingGone { id: u64, rev: u64 },
+    ModPage { page: crate::world::Page },
     /// Sign these bytes (hex) with your key: proves the key is yours.
-    Challenge { nonce: String },
+    Challenge {
+        nonce: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fluxer_required: Option<bool>,
+    },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {
         id: u32,
@@ -632,6 +736,11 @@ pub enum ServerMsg {
         street_session:Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vehicle_looks: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        mod_v1: Option<u32>,
+        // Never accept the earlier Hat/Bottle "things" flag as this schema.
+        #[serde(rename="held_v2", default, skip_serializing_if="Option::is_none")]
+        things: Option<bool>,
     },
     StreetDenied { request:u32 },
     Refused { reason: String },
@@ -1342,6 +1451,18 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_challenge_and_proof_keep_the_old_wire_shape() {
+        let challenge = serde_json::json!({"t":"challenge","nonce":"abc"});
+        let proof = serde_json::json!({"t":"proof","signature":"abc"});
+        let c: ServerMsg = serde_json::from_value(challenge.clone()).unwrap();
+        let p: ClientMsg = serde_json::from_value(proof.clone()).unwrap();
+        assert!(matches!(&c, ServerMsg::Challenge { fluxer_required: None, .. }));
+        assert!(matches!(&p, ClientMsg::Proof { fluxer: None, .. }));
+        assert_eq!(serde_json::to_value(c).unwrap(), challenge);
+        assert_eq!(serde_json::to_value(p).unwrap(), proof);
+    }
+
+    #[test]
     fn hello_build_is_optional_in_both_directions_and_fits_the_limit() {
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]
@@ -1350,15 +1471,22 @@ mod tests {
         }
         let old = r#"{"t":"hello","name":"test","key":"key","version":11}"#;
         let msg: ClientMsg = serde_json::from_str(old).unwrap();
-        assert!(matches!(msg, ClientMsg::Hello { build: None, .. }));
+        assert!(matches!(msg, ClientMsg::Hello { build: None, mod_v1: None, .. }));
         assert!(serde_json::to_value(&msg).unwrap().get("build").is_none());
 
+        // The longest names, and a Fluxer pass with the longest account.
+        let account = crate::fluxer::Account {
+            id: "9".repeat(20), username: "\u{1f600}".repeat(32),
+            global_name: Some("\u{1f600}".repeat(32)), avatar: Some(format!("a_{}", "f".repeat(64))),
+        };
+        let issuer = crate::Identity::generate().unwrap();
+        let pass = crate::fluxer::Pass::issue(&issuer, account, &"f".repeat(64), u64::MAX / 2);
         let msg = ClientMsg::Hello {
             name: "\u{1f600}".repeat(32), key: "f".repeat(64), version: VERSION,
-            outfits: Some(true), street: Some(true), build: Some(u32::MAX),
+            outfits: Some(true), street: Some(true), build: Some(u32::MAX), mod_v1: Some(1), things: None, fluxer: Some(pass),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
-        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096);
+        assert!(bytes.len() <= MAX_HELLO && MAX_HELLO == 4096, "{} bytes", bytes.len());
         let Legacy::Hello { name, key, version, outfits, street } = serde_json::from_slice(&bytes).unwrap();
         assert_eq!((name, key, version, outfits, street), ("\u{1f600}".repeat(32), "f".repeat(64), 11, Some(true), Some(true)));
         assert_eq!(serde_json::from_slice::<ClientMsg>(&bytes).unwrap(), msg);
@@ -1913,7 +2041,7 @@ mod vehicle_paint_tests {
 
         let old_welcome = r#"{"t":"welcome","id":1,"players":[],"world":{"hour":12,"minute":0,"second":0,"ms_per_minute":2000,"weather":0,"ambient":true},"objects":[]}"#;
         let parsed: ServerMsg = serde_json::from_str(old_welcome).unwrap();
-        assert!(matches!(parsed, ServerMsg::Welcome { vehicle_looks: None, .. }));
+        assert!(matches!(parsed, ServerMsg::Welcome { vehicle_looks: None, mod_v1: None, .. }));
 
         let v1 = VehicleLooks {
             version: 1,
@@ -1956,7 +2084,7 @@ mod vehicle_paint_tests {
             objects: vec![o.clone()],
             resources: Vec::new(),
             street_session: None,
-            vehicle_looks: Some(true),
+            vehicle_looks: Some(true), mod_v1: Some(1), things: None,
         };
         #[derive(Deserialize)]
         #[serde(tag = "t", rename_all = "snake_case")]

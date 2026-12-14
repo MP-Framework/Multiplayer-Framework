@@ -32,7 +32,7 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `invite` | none, or `address` | In friends or everyone mode, show joining instructions. The optional argument also shows a known external address. A configured public address appears even without it. Keep this off streams. |
 | `introducing` | none | Show how many servers have signed in for introductions, or say the feature is off. |
 | `players` | none | Count, IDs, names and shortened public keys. |
-| `admin` | none or `list`; `add <player>`; `remove <player or full public key>` | Show admin count, file and online admins; grant to an online player; or revoke, including offline by key. |
+| `admin` | none or `list`; `add <player or fluxer:id>`; `remove <player, full public key or fluxer:id>` | Show admin count, file and online admins; grant to an online player or a Fluxer account; or revoke, including offline by key or account. |
 | `admins` | same as `admin` | Alias for all three operations. |
 
 Use `players` first. Match by numeric ID (with or without #), then by exact
@@ -44,6 +44,19 @@ key per line, ignoring text from # onwards. The console updates the file.
 If removal fails to save, it still takes effect until shutdown. A repeated
 `--admin` launch option adds grants on every start; remove the corresponding
 option too if revoking permanently.
+
+### Admins by Fluxer account
+
+A public key belongs to one PC: an admin on another PC isn't one, and anyone
+using an admin's PC is. On a server that requires Fluxer (`fluxer.required`),
+an admin can be a Fluxer account instead, which counts on whichever PC they
+sign in. There, `admin add <player>` for a player signed in with Fluxer saves
+their account as `fluxer:<id>` rather than their key. `admin add fluxer:<id>`
+adds an account by its ID, for someone not in the server, and
+`admin remove <player>` removes the player's key and account, whichever is
+listed. A `fluxer:<id>` line counts only while the server requires Fluxer,
+because only then does the server check the account. With Fluxer not
+required, such lines are kept but give nobody admin.
 
 ## What the F3 menu shows
 
@@ -62,8 +75,9 @@ continues unchanged. Missing browser support removes the scale option.
 
 ### Shared controls stay at the server console
 
-Install the complete matching peds resource: init keeps old files and
-will not overwrite local customisations. No F3 switch grants world
+Install the complete matching peds resource. A newer build updates it
+unless you changed it, and then puts the new version in `resources/.new/`
+([default resources](updates.md#the-default-resources)). No F3 switch grants world
 changes. Use the host console commands below; the chat admin role does
 not expose the console. A future menu bridge needs a live connection
 check at the point a change is applied. A player ID and admin key may
@@ -144,6 +158,16 @@ private beside the settings. Back them up together. If enabled and the list is
 missing or unreadable, or the switch is damaged, only admins get in. Restore
 both while stopped and restart. Losing **both** looks like a fresh open server.
 
+## Visiting and inviting
+
+Use chat in main Free Roam with one admin and one non-admin, both alive.
+An admin can visit with `/goto #3` or invite with `/bring #3`. Only the latest
+invitation works, for 30 seconds, within the same connections and lives.
+Host scripts can already move players and could accept on a player's behalf.
+Passengers must exit; drivers must be alone. Old clients or missing updates
+can prevent travel. Retry with a new invite. Normal teleport recovery applies.
+Stop moderation to disable these commands and other moderation tools.
+
 ## World
 
 | Server command | Arguments | Result |
@@ -157,6 +181,12 @@ both while stopped and restart. Losing **both** looks like a fresh open server.
 | `remove` | decimal object ID | Remove the matching shared object, not a player. Check `objects` first. |
 
 These changes don't rewrite the startup world settings.
+
+Admins can do the same from inside the game with `/time 21:30`,
+`/time freeze`, `/time run`, `/weather rain`, `/weather rain now` and
+`/weather cycle`. The [world](../../apps/sixm-server/resources/world/server.luau)
+resource adds them. It comes with every new server; on an older one, copy its
+folder from a fresh `init`. The change is for everyone on the server.
 
 ## Fix and flip cars
 

@@ -104,3 +104,22 @@ register_command("bans", function(src, args) number(src, args, "bans") end,
 	{restricted=true, help="Show bans: /bans [after number]"})
 register_command("unban", function(src, args) number(src, args, "unban") end,
 	{restricted=true, help="Remove a ban: /unban <number>"})
+
+local function movement(src, args, action)
+	local accept = action == "acceptbring"
+	if src == 0 then return print("Use this command in Free Roam.") end
+	if not accept and not is_admin(src) then return end
+	if now() < (ready[src] or 0) then return notice(src, "Please wait a moment before trying again.") end
+	ready[src] = now() + 1
+	local id = tonumber(string.match(args[1] or "", "^#(%d+)$") or "")
+	if not id or id < 1 or id > 4294967295 or #args ~= (if accept then 2 else 1)
+		or (accept and not string.match(args[2], "^%d+$")) then
+		return notice(src, "Use /" .. action .. " #id" .. (if accept then " code" else ""))
+	end
+	local reply = moderate(src, action, id, args[2] or "")
+	if reply ~= "" then notice(src, reply) end
+end
+
+register_command("goto", function(s,a) movement(s,a,"goto") end, {restricted=true, help="Visit a player: /goto #id"})
+register_command("bring", function(s,a) movement(s,a,"bring") end, {restricted=true, help="Invite a player: /bring #id"})
+register_command("acceptbring", function(s,a) movement(s,a,"acceptbring") end, {help="Accept an invitation: /acceptbring #id code"})

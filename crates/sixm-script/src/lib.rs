@@ -8,6 +8,7 @@
 //!   the clock; mlua's `require` (which reads files), `loadstring`,
 //!   `getfenv`/`setfenv`, `collectgarbage` and the `debug` library are
 //!   taken out;
+//! - scripts are read as source text ([`text`]);
 //! - the built-in libraries are read-only (`luaL_sandbox`); a resource's
 //!   globals are its own table;
 //! - a memory limit ([`Limits::memory`]) and a time limit on every call
@@ -65,6 +66,11 @@ pub struct CommandInfo {
     pub help: String,
     /// Only the server's console and its admins may run it (on the server).
     pub restricted: bool,
+}
+
+/// `source` as a chunk of source text. Every script is loaded through here.
+pub(crate) fn text<'a>(lua: &Lua, source: &'a str) -> mlua::chunk::Chunk<'a> {
+    lua.load(source).set_mode(mlua::chunk::ChunkMode::Text)
 }
 
 /// One resource's scripts.
@@ -365,13 +371,13 @@ impl Vm {
 
     /// Runs a script file of the resource (`chunk` names it in errors).
     pub fn load(&self, chunk: &str, source: &str) -> Result<(), String> {
-        self.guarded(|| self.lua.load(source).set_name(format!("@{}/{chunk}", self.name)).set_environment(self.env.clone()).exec())
+        self.guarded(|| text(&self.lua, source).set_name(format!("@{}/{chunk}", self.name)).set_environment(self.env.clone()).exec())
     }
 
     /// Runs `source` and returns its value as JSON (tests, the console).
     pub fn eval(&self, source: &str) -> Result<Json, String> {
         self.guarded(|| {
-            let v: Value = self.lua.load(source).set_name(format!("={}", self.name)).set_environment(self.env.clone()).eval()?;
+            let v: Value = text(&self.lua, source).set_name(format!("={}", self.name)).set_environment(self.env.clone()).eval()?;
             self.lua.from_value(v)
         })
     }
@@ -382,6 +388,16 @@ impl Vm {
             out.push_back(to_lua(&self.lua, a).map_err(err)?);
         }
         Ok(out)
+    }
+
+    /// Separate from script emit/net events. Host supplies only committed crossings.
+    pub fn dispatch_place(&self, kind: &str, args: &[Json]) -> Result<(), String> {
+        let a = self.args(None, args)?;
+        self.guarded(|| {
+            let f: Option<Function> = self.lua.named_registry_value(kind)?;
+            if let Some(f) = f { f.call::<()>(a)?; }
+            Ok(())
+        })
     }
 
     /// Fires local event `event` with `args`. Returns the handlers' errors.

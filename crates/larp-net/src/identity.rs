@@ -69,9 +69,52 @@ pub fn verify(key_hex: &str, message: &[u8], signature_hex: &str) -> bool {
     key.len() == 32 && UnparsedPublicKey::new(&ED25519, key).verify(message, &sig).is_ok()
 }
 
+/// Both ends derive these bytes locally. Only the signature goes on the wire.
+pub(crate) fn join_message(conn: &quinn::Connection, nonce: &[u8; 32]) -> Result<Vec<u8>, Error> {
+    let mut binding = [0; 32];
+    conn.export_keying_material(&mut binding, b"EXPORTER-sixm-join-v1", &[])
+        .map_err(|_| Error::Protocol("cannot confirm this connection".into()))?;
+    Ok(join_words(nonce, &binding))
+}
+
+fn join_words(nonce: &[u8; 32], binding: &[u8; 32]) -> Vec<u8> {
+    [b"sixm join 1\0".as_slice(), nonce, binding].concat()
+}
+
+/// Only an absent second signature can mean an older client.
+pub(crate) fn check_join(key: &str, nonce: &[u8; 32], signature: &str,
+    bound: Option<&str>, message: &[u8]) -> Option<bool> {
+    let valid = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid(key, 64) || !valid(signature, 128) || !verify(key, nonce, signature) { return None }
+    match bound {
+        None => Some(false),
+        Some(s) if valid(s, 128) && verify(key, message, s) => Some(true),
+        Some(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_scope_and_legacy_are_distinct() {
+        let id = Identity::generate().unwrap();
+        let key = id.public_hex();
+        let nonce = [7; 32];
+        let legacy = id.sign_hex(&nonce);
+        let a = join_words(&nonce, &[1; 32]);
+        let b = join_words(&nonce, &[2; 32]);
+        let sig = id.sign_hex(&a);
+        let check = |bound: Option<&str>, words: &[u8]| check_join(&key, &nonce, &legacy, bound, words);
+        assert_eq!(check(None, &a), Some(false));
+        assert_eq!(check(Some(&sig), &a), Some(true));
+        assert_eq!(check(Some(&sig), &b), None);
+        assert_eq!(check(Some(&sig), &join_words(&[8; 32], &[1; 32])), None);
+        assert_eq!(check(Some(&legacy), &a), None);
+        assert_eq!(check(Some(""), &a), None);
+        assert_eq!(check_join(&key, &nonce, "", Some(&sig), &a), None);
+    }
 
     #[test]
     fn signs_and_checks() {

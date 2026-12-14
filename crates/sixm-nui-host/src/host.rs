@@ -20,10 +20,9 @@ use webview2_com::{
 };
 use windows::core::{Interface, PCWSTR, PWSTR, w};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, RECT},
+    Foundation::{HWND, LPARAM},
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::{
             EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_F8, VK_SHIFT,
         },
@@ -197,7 +196,8 @@ struct Page {
     visible: bool,
     shown: bool,
     top_console: bool,
-    sz: (i32, i32),
+    position: crate::scale::ParentPosition,
+    sz: Option<(i32, i32)>,
 }
 fn harden(
     view: &WebView,
@@ -287,6 +287,9 @@ fn harden(
     };
     guard().map_err(|e| e.to_string())
 }
+/// A page has no network: what is not answered in this process (its files and
+/// callbacks are) goes to a proxy that isn't there.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp --proxy-server=http://127.0.0.1:1 --proxy-bypass-list=<-loopback>";
 fn make_page(
     parent: HWND,
     class: &[u16],
@@ -340,7 +343,7 @@ fn make_page(
         .join("browser-profile")
         .join(format!("r-{epoch}"));
     let mut context = WebContext::new(Some(context_dir));
-    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI --disable-background-networking --autoplay-policy=no-user-gesture-required --force-webrtc-ip-handling-policy=disable_non_proxied_udp")
+    let view=WebViewBuilder::with_web_context(&mut context).with_incognito(true).with_transparent(true).with_background_color((0,0,0,0)).with_visible(false).with_focused(false).with_autoplay(true).with_devtools(false).with_clipboard(false).with_hotkeys_zoom(false).with_https_scheme(true).with_additional_browser_args(BROWSER_ARGS)
  .with_drag_drop_handler(|_|true).with_new_window_req_handler(|_|false).with_download_started_handler(|_,_|false)
  .with_navigation_handler(move|u|u==nav).with_custom_protocol("sixmnui".into(),move|_,req|asset(req,&domain,&files))
  .with_initialization_script_for_main_only(&bootstrap,true).with_ipc_handler(move|req|{
@@ -367,17 +370,32 @@ fn make_page(
         visible: v["hidden"] != true,
         shown: false,
         top_console: name == CONSOLE_PANE,
-        sz: (-1, -1),
+        position: Default::default(),
+        sz: None,
     })
 }
-fn resize(p: &mut Page, game: HWND, visible: bool) {
-    let mut rect = RECT::default();
-    if unsafe { GetClientRect(game, &mut rect) } == 0 {
-        return;
+fn resize_if_needed(
+    cached: &mut Option<(i32, i32)>,
+    dims: (i32, i32),
+    place: impl FnOnce() -> bool,
+) {
+    if *cached != Some(dims) {
+        // The native pane can move even when the browser resize fails.
+        // Returning to the previous dimensions must retry both operations.
+        *cached = None;
+        if place() {
+            *cached = Some(dims);
+        }
     }
-    let dims = (rect.right.max(1), pane_height(rect.bottom,p.top_console));
-    if p.sz != dims {
-        unsafe {
+}
+
+fn resize(p: &mut Page, game: HWND, visible: bool) {
+    let Some((width, height)) = crate::scale::surface_size(game) else {
+        return;
+    };
+    let dims = (width.max(1), pane_height(height, p.top_console));
+    resize_if_needed(&mut p.sz, dims, || {
+        let placed = unsafe {
             SetWindowPos(
                 p.container.0.0,
                 null_mut(),
@@ -388,15 +406,15 @@ fn resize(p: &mut Page, game: HWND, visible: bool) {
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         };
-        let _ = p.view.set_bounds(Rect {
+        placed != 0 && p.view.set_bounds(Rect {
             position: PhysicalPosition::new(0, 0).into(),
             size: PhysicalSize::new(dims.0 as u32, dims.1 as u32).into(),
-        });
-        p.sz = dims;
-    }
+        }).is_ok()
+    });
+    p.position.update(game, &p.view.controller());
     if visible && let Some(scale) = &mut p.scale {
         // Even the quarter-height console uses the full game's text scale.
-        scale.update((rect.right, rect.bottom));
+        scale.update((width, height));
     }
     if visible != p.shown {
         // Remove the native pane from the compositor before asking WebView
@@ -456,9 +474,7 @@ pub fn run() -> Result<(), String> {
             .map_err(|error| error.to_string())?;
         return Ok(());
     }
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    }
+    crate::scale::bind_surface_thread(parent)?;
     let class = register_class()?;
     let (tx, rx) = mpsc::sync_channel::<Value>(8);
     thread::spawn(move || {
@@ -610,6 +626,27 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod game_window_tests {
     use super::*;
+    #[test]
+    fn returning_to_old_size_retries_after_partial_resize() {
+        let a = (1920, 1080);
+        let b = (1536, 864);
+        let mut cached = Some(a);
+        let mut pane = a;
+        resize_if_needed(&mut cached, b, || {
+            pane = b;
+            false // native placement succeeded, browser bounds failed
+        });
+        assert_eq!(pane, b);
+        assert_eq!(cached, None);
+        resize_if_needed(&mut cached, a, || {
+            pane = a;
+            true
+        });
+        assert_eq!(pane, a);
+        assert_eq!(cached, Some(a));
+        resize_if_needed(&mut cached, a, || panic!("redundant placement"));
+    }
+
     #[test]
     fn only_the_stock_menus_follow_the_game_and_only_console_is_short() {
         for page in ["sixm-system-browser", CONSOLE_PANE, "peds", "chat", "roster"] {

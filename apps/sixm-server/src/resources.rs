@@ -26,6 +26,8 @@
 //! - `store.get(key)`, `store.set(key, value)`: kept between runs.
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
+//! - `world.get()`, `world.set_time("21:30")`, `world.set_minute_ms(ms)`,
+//!   `world.set_weather(name, instant)`: the time and weather, for everyone;
 //! - `commands()`: every resource's commands (`{name, help, restricted,
 //!   resource}`), for suggestions;
 //! - `execute(line)`: runs a command as the console;
@@ -38,7 +40,8 @@
 //! script took) runs the resource command `name` with the player as the
 //! source; a `restricted` one only for the console and admins
 //! (`admins.txt`, `--admin <key>` or the console's `admin add`: a player's
-//! public key).
+//! public key, or on a server that requires Fluxer their account,
+//! `fluxer:<id>`).
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -53,6 +56,10 @@ use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
+mod registry;
+mod places;
+mod areas;
+mod projection;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -139,9 +146,10 @@ impl Scripts for ToThread {
 /// console (which adds and removes them while the server runs).
 pub type Admins = Arc<RwLock<HashSet<String>>>;
 
-/// Whether `key` is an admin's.
-pub fn admin_key(admins: &Admins, key: &str) -> bool {
-    admins.read().unwrap_or_else(|e| e.into_inner()).contains(key)
+/// Whether the player with `key` (and Fluxer account `fluxer`, where this
+/// server requires Fluxer) is an admin.
+pub fn admin_key(admins: &Admins, key: &str, fluxer: Option<&larp_net::fluxer::Account>) -> bool {
+    larp_net::server::is_admin(&admins.read().unwrap_or_else(|e| e.into_inner()), key, fluxer)
 }
 
 /// The resources' thread, for the console.
@@ -196,6 +204,7 @@ impl Drop for Cars {
 }
 
 struct Running {
+    lease: registry::Lease,
     _cars: Cars,
     vm: Vm,
     manifest: Manifest,
@@ -208,6 +217,9 @@ struct Host {
     dir: PathBuf,
     admins: Admins,
     log: Arc<dyn Fn(String) + Send>,
+    world: registry::World,
+    projection: projection::Projection,
+    places: places::Sampler,
     running: BTreeMap<String, Running>,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
     /// Every resource's commands, kept for `commands()` (name, help,
@@ -317,6 +329,9 @@ impl Host {
             dir,
             admins,
             log: Arc::from(log),
+            world: registry::World::default(),
+            projection: Default::default(),
+            places: Default::default(),
             running: BTreeMap::new(),
             later: Default::default(),
             commands: Default::default(),
@@ -369,20 +384,22 @@ impl Host {
                 }
             }
             self.do_later();
+            self.sample_places();
+            self.projection.tick(&self.handle,&self.world);
         }
     }
 
     fn take(&mut self, i: In) {
         match i {
             In::Joined(p) => {
-                let player = player_json(&p, None, self.handle.zone(p.id));
+                let player = player_json(&p, None, self.handle.zone(p.id), self.handle.fluxer(p.id), None);
                 self.fire_all("player_joined", &[player]);
             }
             In::Settle(done) => {
                 let _ = done.send(());
             }
             In::Left(p) => {
-                let player = player_json(&p, None, self.handle.zone(p.id));
+                let player = player_json(&p, None, self.handle.zone(p.id), None, None);
                 self.fire_all("player_left", &[player]);
             }
             In::Event { from, name, args } => {
@@ -503,7 +520,9 @@ impl Host {
     }
 
     fn is_admin(&self, id: u32) -> bool {
-        id == 0 || self.handle.player(id).is_some_and(|(p, _)| admin_key(&self.admins, &p.key))
+        // The connection that typed the command, not one that took its place.
+        let session = self.session.get().and_then(|(s, _)| s);
+        id == 0 || self.handle.who(id, session).is_some_and(|(key, account)| admin_key(&self.admins, &key, account.as_ref()))
     }
 
     /// A console line: the resources' own commands, else a resource's.
@@ -516,11 +535,12 @@ impl Host {
                     .iter()
                     .map(|(name, auto)| match self.running.get(name) {
                         Some(r) => format!(
-                            "  {name} {}: running{}, {} KiB{}",
+                            "  {name} {}: running{}, {} KiB{}, {}",
                             r.manifest.version,
                             if r.has_client { ", sent to players" } else { "" },
                             r.vm.memory() / 1024,
-                            if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) }
+                            if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) },
+                            r.lease.report()
                         ),
                         None => format!("  {name}: stopped{}", if *auto { "" } else { " (autostart off)" }),
                     })
@@ -550,6 +570,7 @@ impl Host {
         match self.running.remove(name) {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
+                r.lease.seal();
                 r.vm.fire("resource_stopping", &[]);
                 if r.has_client {
                     self.handle.stop_resource(name);
@@ -580,8 +601,10 @@ impl Host {
             let bundle = client_bundle(name, &dir, &manifest, fx.as_ref())?;
             let log = self.log.clone();
             let vm = Vm::new(name, Limits::SERVER, move |l| log(l))?;
+            let lease = self.world.load(name)?;
             let cars = Cars(self.handle.clone(), Arc::new(()));
             self.api(&vm, cars.1.clone())?;
+            if fx.is_none(){ areas::bind(&vm, lease.0.clone(), self.handle.clone())?; }
             store_api(&vm, dir.join("store.json"))?;
             if name == "weapons" {
                 vm.set("weapon_list", read(&dir, "weapons.txt")?)?;
@@ -618,13 +641,14 @@ impl Host {
             if has_client {
                 self.handle.start_resource(bundle);
             }
-            Ok(Running { vm, manifest, has_client, _cars: cars })
+            Ok(Running { lease, vm, manifest, has_client, _cars: cars })
         })();
         match loaded {
             Ok(r) => {
                 let again = self.running.contains_key(name);
                 let had_client = self.running.get(name).is_some_and(|o| o.has_client);
                 if let Some(old) = self.running.remove(name) {
+                    old.lease.seal();
                     old.vm.fire("resource_stopping", &[]);
                 }
                 if had_client && !r.has_client {
@@ -676,21 +700,25 @@ impl Host {
         })?;
         let h = self.handle.clone();
         vm.function("", "players", move |lua, ()| {
-            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id))).collect();
+            let list: Vec<Json> = h.players().iter().map(|p| player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id), h.fluxer(p.id), h.seat(p.id))).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
         })?;
         if vm.name() == "moderation" {
             let (h, admins, session) = (self.handle.clone(), self.admins.clone(), self.session.clone());
+            let moves = std::cell::RefCell::new(larp_net::server::Moves::default());
             vm.function("", "moderate", move |_, (src, action, id, reason, selected): (u32, String, u32, String, Option<String>)| {
                 let roles = admins.read().unwrap_or_else(|e| e.into_inner());
                 let Some(context) = session.get() else { return Ok("Run this command directly.".to_owned()) };
                 if (src == 0) != context.0.is_none() { return Ok("Admin access required.".to_owned()) }
+                if matches!(action.as_str(), "goto" | "bring" | "acceptbring") {
+                    return Ok(moves.borrow_mut().run(&h, &roles, context, src, &action, id, &reason));
+                }
                 Ok(h.moderate(src, context, &roles, &action, id, &reason, selected.as_deref()))
             })?;
         }
         let h = self.handle.clone();
         vm.function("", "player", move |lua, id: u32| match h.player(id) {
-            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id))),
+            Some((p, pos)) => sixm_script::to_lua(lua, &player_json(&p, pos, h.zone(id), h.fluxer(id), h.seat(id))),
             None => Ok(Value::Nil),
         })?;
         let h = self.handle.clone();
@@ -704,9 +732,18 @@ impl Host {
         // The model is a string: a Lua number can't hold 64 bits.
         let fleet = instance.clone();
         vm.function("", "spawn_car", move |_, (id, model, options): (u32, String, Value)| {
-            let handoff = matches!(options, Value::Table(t) if matches!(t.raw_get::<Value>("handoff")?, Value::Boolean(true)));
+            let (mut handoff, mut place) = (false, None);
+            if let Value::Table(t) = &options {
+                handoff = matches!(t.raw_get::<Value>("handoff")?, Value::Boolean(true));
+                // `at = {x, y, z}` and `heading` (degrees): a held car there.
+                if let Value::Table(at) = t.raw_get::<Value>("at")? {
+                    let pos: [f32; 3] = [at.raw_get(1)?, at.raw_get(2)?, at.raw_get(3)?];
+                    let heading: Option<f32> = t.raw_get("heading")?;
+                    place = Some((pos, heading.unwrap_or(0.)));
+                }
+            }
             Ok(u64::from_str_radix(&model, 16).ok().and_then(|model| {
-                if handoff { h.spawn_held_car(&fleet, id, model) } else { h.spawn_car(id, model, 5.0) }
+                if handoff { h.spawn_held_car_at(&fleet, id, model, place) } else { h.spawn_car(id, model, 5.0) }
             }))
         })?;
         let h = self.handle.clone();
@@ -718,7 +755,41 @@ impl Host {
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let (h, admins) = (self.handle.clone(), self.admins.clone());
-        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.player(id).is_some_and(|(p, _)| admin_key(&admins, &p.key))))?;
+        vm.function("", "is_admin", move |_, id: u32| Ok(id == 0 || h.who(id, None).is_some_and(|(key, account)| admin_key(&admins, &key, account.as_ref()))))?;
+        let h = self.handle.clone();
+        vm.function("world", "get", move |lua, ()| {
+            let w = h.world();
+            let weather = crate::weather::name_of(w.weather).map_or_else(|| format!("0x{:08x}", w.weather), str::to_owned);
+            sixm_script::to_lua(lua, &serde_json::json!({
+                "hour": w.hour, "minute": w.minute, "minute_ms": w.ms_per_minute,
+                "weather": weather, "cycle": crate::weather::cycling(),
+            }))
+        })?;
+        // The three setters answer true, or false and why.
+        let h = self.handle.clone();
+        vm.function("world", "set_time", move |_, time: String| {
+            // Tried on a copy first: a refused time is not sent to everyone.
+            if let Err(e) = crate::set_time(&mut h.world(), &time) {
+                return Ok((false, Some(e)));
+            }
+            h.set_world(|w| { let _ = crate::set_time(w, &time); });
+            Ok((true, None))
+        })?;
+        let h = self.handle.clone();
+        vm.function("world", "set_minute_ms", move |_, ms: f64| {
+            let ok = ms == 0.0 || (ms.fract() == 0.0 && (100.0..=3_600_000.0).contains(&ms));
+            if ok {
+                h.set_world(|w| w.ms_per_minute = ms as u32);
+            }
+            Ok((ok, (!ok).then_some("give 0 to stop the clock, or a whole number from 100 to 3600000")))
+        })?;
+        let h = self.handle.clone();
+        vm.function("world", "set_weather", move |_, (name, instant): (String, Option<bool>)| {
+            Ok(match crate::weather::choose(&h, &name, instant.unwrap_or(false)) {
+                Ok(queued) => (true, queued.then(|| "queued".to_owned())),
+                Err(e) => (false, Some(e)),
+            })
+        })?;
         let commands = self.commands.clone();
         vm.function("", "commands", move |lua: &Lua, ()| {
             let list: Vec<Json> = commands
@@ -783,11 +854,21 @@ fn store_api(vm: &Vm, file: std::path::PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-/// A player as scripts see them.
-fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>) -> Json {
+/// A player as scripts see them. `car`, when known: the shared car they are
+/// in and whether they drive it, or false for none.
+fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer: Option<larp_net::fluxer::Account>, car: Option<Option<(u32, bool)>>) -> Json {
     let mut j = serde_json::json!({"id": p.id, "name": p.name, "key": p.key, "zone": zone.unwrap_or(0)});
+    // Signed in with Fluxer: who on Fluxer (ids are text: too long for a number).
+    if let Some(a) = fluxer {
+        j["fluxer"] = serde_json::json!({"id": a.id, "username": a.username, "name": a.shown()});
+    }
     if let Some([x, y, z]) = pos {
         j["pos"] = serde_json::json!({"x": x, "y": y, "z": z});
+    }
+    match car {
+        Some(Some((object, driver))) => j["car"] = serde_json::json!({"object": object, "driver": driver}),
+        Some(None) => j["car"] = Json::Bool(false),
+        None => {}
     }
     j
 }

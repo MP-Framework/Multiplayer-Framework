@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use larp_net::World;
+use larp_net::server::Handle;
+
 /// The weathers this game takes (each set live and read back as changed,
 /// 2026-12-12) and the ones each may turn to. `hurricane` works too but is
 /// left to admins (`weather hurricane`).
@@ -35,21 +38,32 @@ static NOW: Mutex<Option<(&'static str, Instant)>> = Mutex::new(None);
 /// Two endpoint selectors cannot express a third weather interrupting a live blend.
 static PENDING: Mutex<Option<u32>> = Mutex::new(None);
 
+/// Held while a weather is decided and set: the server's beat, its window and
+/// scripts all do both, and an older decision must not land on a newer one.
+static DECIDING: Mutex<()> = Mutex::new(());
+
+fn deciding() -> std::sync::MutexGuard<'static, ()> {
+    DECIDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn request_into(w: &mut larp_net::World, to: u32, instant: bool, pending: &mut Option<u32>) -> bool {
     if !instant && to != 0 && w.weather_segment.is_some_and(|s| s.duration_ms > 0 && s.fraction() < 1.0) {
         *pending = (w.weather != to).then_some(to);
         return pending.is_some();
     }
     *pending = None;
-    change(w, to, instant);
+    // There already, and no change running: nothing to tell anyone.
+    if w.weather != to || w.weather_segment.is_none_or(|s| s.fraction() < 1.0) {
+        change(w, to, instant);
+    }
     false
 }
 
-pub fn request(w: &mut larp_net::World, to: u32, instant: bool) -> bool {
+fn request(w: &mut larp_net::World, to: u32, instant: bool) -> bool {
     request_into(w, to, instant, &mut PENDING.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-pub fn pending(w: &larp_net::World) -> Option<u32> {
+fn pending(w: &larp_net::World) -> Option<u32> {
     if w.weather_segment.is_some_and(|s| s.fraction() < 1.0) { return None; }
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
@@ -101,12 +115,45 @@ pub fn start() -> &'static str {
     first
 }
 
-pub fn stop() {
+fn stop() {
     ON.store(false, Ordering::Relaxed);
 }
 
-/// Called often: the weather to change to, when it is time.
-pub fn due() -> Option<&'static str> {
+/// Sets one weather for good. `true`: it waits for the running change to end.
+pub fn set(server: &Handle, to: u32, instant: bool) -> (World, bool) {
+    let _one = deciding();
+    stop();
+    let mut queued = false;
+    let w = server.set_world(|w| queued = request(w, to, instant));
+    (w, queued)
+}
+
+/// Starts the cycle (again). `true`: its first weather waits for the running
+/// change to end.
+pub fn cycle(server: &Handle) -> (World, bool) {
+    let _one = deciding();
+    begin_cycle(server, false)
+}
+
+/// With [`DECIDING`] held.
+fn begin_cycle(server: &Handle, instant: bool) -> (World, bool) {
+    let to = crate::joaat(start());
+    let mut queued = false;
+    let w = server.set_world(|w| queued = request(w, to, instant));
+    (w, queued)
+}
+
+/// Called often: sets a weather that waited, and the cycle's next when it is
+/// time (its name).
+pub fn beat(server: &Handle) -> Option<(&'static str, World)> {
+    let _one = deciding();
+    server.set_world(|w| if let Some(to) = pending(w) { change(w, to, false) });
+    let name = due()?;
+    Some((name, server.set_world(|w| { request(w, crate::joaat(name), false); })))
+}
+
+/// The weather to change to, when it is time.
+fn due() -> Option<&'static str> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
@@ -119,6 +166,37 @@ pub fn due() -> Option<&'static str> {
     let to = next(current, r);
     *now = Some((to, Instant::now() + hold(r >> 8)));
     (to != current).then_some(to)
+}
+
+/// Whether the weather changes by itself.
+pub fn cycling() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// The weathers scripts and admins may name: the cycle's and `hurricane`.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    STEPS.iter().map(|(w, _)| *w).chain(["hurricane"])
+}
+
+/// The name of a weather's hash, `none` for each game's own.
+pub fn name_of(hash: u32) -> Option<&'static str> {
+    if hash == 0 { Some("none") } else { names().find(|n| crate::joaat(n) == hash) }
+}
+
+/// A weather by name, `none` or `cycle`, for scripts. `Ok(true)`: it waits for
+/// the running change to end. A name the game doesn't have is refused, since
+/// its hash would quietly do nothing.
+pub fn choose(server: &Handle, name: &str, instant: bool) -> Result<bool, String> {
+    let name = name.trim().to_ascii_lowercase();
+    let to = match name.as_str() {
+        "cycle" => {
+            let _one = deciding();
+            return Ok(!cycling() && begin_cycle(server, instant).1);
+        }
+        "none" => return Ok(set(server, 0, instant).1),
+        n => names().find(|w| *w == n).ok_or_else(|| format!("no weather `{n}`: {} none cycle", names().collect::<Vec<_>>().join(" ")))?,
+    };
+    Ok(set(server, crate::joaat(to), instant).1)
 }
 
 /// `weather` with nothing after it: what the cycle is doing.
@@ -170,6 +248,9 @@ mod segment_tests {
         let mut w=larp_net::World::default();
         let mut pending=None;
         assert!(!request_into(&mut w,1,false,&mut pending));
+        let there=w;
+        assert!(!request_into(&mut w,1,false,&mut pending));
+        assert_eq!(w,there,"asked for again: nothing to send");
         assert!(!request_into(&mut w,2,false,&mut pending));
         w=w.advanced(Duration::from_secs(10));
         let before=w;

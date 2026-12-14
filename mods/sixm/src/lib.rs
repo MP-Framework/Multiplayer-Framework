@@ -24,6 +24,7 @@ mod browse;
 mod combat;
 mod crash;
 mod crash_place;
+mod crash_cam;
 mod crash_receipt;
 mod fatal;
 mod ending;
@@ -53,6 +54,7 @@ mod net;
 mod arrival;
 mod npcs;
 mod map_visibility;
+mod live_pause;
 mod nui;
 #[cfg(windows)]
 mod nui_browser;
@@ -61,6 +63,8 @@ mod outfit;
 mod fivem;
 mod far_cars;
 mod flight;
+mod fluxer;
+mod free_save;
 mod parked;
 mod direct_create;
 mod direct_car;
@@ -71,6 +75,7 @@ mod pose;
 mod puppets;
 mod radio;
 mod keys;
+mod microphones;
 mod ride;
 #[cfg(windows)]
 mod voice;
@@ -103,11 +108,14 @@ mod voice {
 }
 mod stats;
 mod takeoff;
+mod things;
+mod held;
 mod titlecrash;
 mod scene;
 #[cfg(windows)]
 mod call_gate;
 mod sdl_pad;
+mod rig;
 mod skin;
 mod story;
 #[path = "../../larp-freemode/src/markers.rs"]
@@ -116,6 +124,7 @@ mod markers;
 #[path = "../../larp-freemode/src/roam.rs"]
 mod roam;
 mod resources;
+mod script_map;
 mod tp;
 mod ui;
 mod game_input;
@@ -128,6 +137,8 @@ mod walk;
 mod world;
 mod nameplates;
 mod playerblips;
+mod race;
+mod script_markers;
 mod unload_release;
 mod leftovers;
 
@@ -198,10 +209,10 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | settings | voice [on|off|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
-update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | drop <id> | fights | spawnpoint [clear]";
+update [now] (this build; load a newer one) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | crashcam (the crash camera, kept off online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause)";
 
 /// Every command in [`HELP`]: its name and how it is used (a command with
 /// two forms is there twice).
@@ -261,13 +272,24 @@ fn main(m: Mod) {
     if ended > 0 {
         m.log(&format!("ended {ended} log watcher(s) an older sixm left running"));
     }
+    limp_guard::init_trace();
+    #[cfg(windows)]
+    m.on_unload(rig::drive::unload);
     pad_source::start();
     m.on_unload(pad_source::stop);
+    microphones::start(&m);
+    m.on_unload(microphones::stop);
     voice::start(&m);
     m.on_unload(voice::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
+    live_pause::start(&m);
+    m.on_unload(live_pause::stop);
+    crash_cam::start(&m);
+    m.on_unload(crash_cam::stop);
     story::start(&m);
+    free_save::start(&m);
+    m.on_unload(free_save::stop);
     nameplates::load(&m);
     discord::start(&m);
     match game_input::install() {
@@ -281,6 +303,8 @@ fn main(m: Mod) {
     m.on_unload(ui::stop);
     let stopping = m.clone();
     m.on_unload(move || startup::stop(&stopping));
+    fluxer::start(&m);
+    m.on_unload(fluxer::stop);
     let ticker = m.clone();
     let mut checked = false;
     m.on_tick(move || {
@@ -297,6 +321,8 @@ fn main(m: Mod) {
         }
         story::tick(&ticker);
         if modeswitch::tick(&ticker) {
+            #[cfg(windows)]
+            rig::drive::revoke();
             return;
         }
         puppets::collect_retired(&ticker);
@@ -313,6 +339,7 @@ fn main(m: Mod) {
         // Nothing to join, and no reload of ours, half way through a switch.
         let switching = modeswitch::busy();
         if !switching {
+            fluxer::tick(&ticker);
             timed(&ticker, "menu", || menu::tick(&ticker));
         }
         console::focus(&ticker);
@@ -322,9 +349,13 @@ fn main(m: Mod) {
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F9).
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
+        things::tick(&ticker);
+        timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "console", || console::tick(&ticker));
         net::with_client_or_none(|c| voice::tick(&ticker, c));
         ui::end_tick(&ticker);
+        #[cfg(windows)]
+        rig::drive::tick(&ticker);
     });
     update::start(&m);
     m.on_unload(update::stop);
@@ -345,6 +376,8 @@ fn main(m: Mod) {
     });
     let unloader = m.clone();
     m.on_unload(move || {
+        things::stop();
+        held::stop(&unloader);
         tp::stop(&unloader);
         // The mod going must not leave our own character hidden.
         skin::stop(&unloader);
@@ -384,6 +417,9 @@ fn main(m: Mod) {
 
 /// Asks for the spawns whose models have loaded, and finds those made.
 fn tick(m: &Mod) {
+    limp_guard::flush(m);
+    live_pause::tick(m);
+    crash_cam::tick(m);
     // Nothing is asked of the title while the screen is faded out: at the
     // start of free roam the story's script still has to fade it in, and a
     // spawn made as that script then (see larp's `creating_id`) leaves it
@@ -513,6 +549,8 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
     let player_model = || game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     match w.next().unwrap_or("help") {
         "help" => Ok(HELP.into()),
+        "held" => held::command(m, &w.collect::<Vec<_>>()),
+        "things" => things::command(m, &w.collect::<Vec<_>>()),
         "peoplestate" => {
             let line = format!("peoplestate stalled={:?} ped_drained={:?} {} {}",
                 puppets::ped_admission::stalled(), pool::ped_drained(),
@@ -521,6 +559,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             Ok(line)
         }
         "rules" => Ok(menu::basic_rules()),
+        "pause" => live_pause::command(m, w.next()),
         "name" => {
             let rest: Vec<&str> = w.collect();
             if rest.is_empty() {
@@ -568,6 +607,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         }
         "outfit" => Ok(outfit::report(m, w.next().map(|s| s.parse().map_err(|_| "outfit [player id]".to_owned())).transpose()?)),
         "story" => story::command(m, w.next()),
+        "save" => free_save::command(m, w.next()),
         "discord" if discord::available() => match (w.next(), w.next()) {
             (Some(arg @ ("on" | "off")), None) => discord::save(m, arg == "on"),
             _ => Err("discord on|off".into()),
@@ -617,6 +657,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "ui" => ui::command(m, w.next(), w.next()),
         "update" => Ok(update::command(m, w.next())),
         "objects" => Ok(objects::report(net::view().as_ref())),
+        "crashcam" => crash_cam::command(m),
         "npcs" => Ok(npcs::report(net::view().as_ref())),
         "peds" => Ok(parked::peds_report(m)),
         "riders" => Ok(npcs::riders(m)),
@@ -656,6 +697,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "ping" => net::ping(w.next().unwrap_or("all")),
         "resources" => Ok(resources::report()),
         "blips" => Ok(resources::player_blips_report(m)),
+        "marker" => script_markers::command(m, w),
         "eval" => {
             let resource = w.next().ok_or("eval <resource> <code>")?;
             resources::eval(resource, &w.collect::<Vec<_>>().join(" "))

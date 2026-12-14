@@ -1,6 +1,15 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        println!("cargo:rerun-if-changed=src/rig/direct.c");
+        cc::Build::new()
+            .file("src/rig/direct.c")
+            .compile("sixm_direct");
+        println!("cargo:rustc-link-lib=dxguid");
+        println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=cfgmgr32");
+    }
     println!("cargo:rerun-if-env-changed=SIXM_NUI_HOST_EXE");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-env-changed=SIXM_COMPOSITION_DLL");

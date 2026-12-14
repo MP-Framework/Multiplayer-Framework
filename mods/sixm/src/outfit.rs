@@ -10,6 +10,8 @@
 mod queue;
 #[path = "outfit_variants.rs"]
 mod variants;
+#[path = "outfit_hat.rs"]
+mod hat;
 #[allow(unused_imports)]
 pub use variants::{active_variants, variant_context};
 
@@ -342,6 +344,7 @@ pub struct Dressed {
     variants: Vec<(u32,u32)>,
     variant_verified: usize,
     variant_attempts: Vec<(u32,u8)>,
+    hat: hat::Replica,
 }
 
 impl Dressed {
@@ -359,14 +362,18 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
         if let Some(old) = dressed.ped {
             cancel_ped(old);
         }
+        let bare = dressed.hat.bare;
+        dressed.clear_hat(m);
         *dressed = Dressed { ped: Some(ped), ready: Some(now + Duration::from_secs(1)), ..Default::default() };
+        dressed.hat.bare = bare;
     }
     let same = dressed.items == items && dressed.variants == variants;
+    let verifying = dressed.hat.due(now);
     if !same {
         reconcile_queue(&mut QUEUE.lock().unwrap_or_else(|e| e.into_inner()).queue, ped, items, variants);
     }
-    if !check_due(now, dressed.ready, same, dressed.checked) { return; }
-    dressed.checked = Some(now);
+    let full = check_due(now, dressed.ready, same, dressed.checked);
+    if !full && (!verifying || dressed.ready.is_some_and(|at| now < at)) { return; }
     let Some(base) = base() else { return };
     if ped_object(base, ped).is_none() { return; }
     if !same {
@@ -374,6 +381,10 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
         dressed.tries = 0;
         dressed.said = None;
     }
+    dressed.hat.sync(m, ped, model, &dressed.items, now);
+    if !full { return; } // a prop retry must not advance clothing queues or variant budgets
+    dressed.checked = Some(now);
+    let waiting = dressed.hat.waiting;
     let mut put = 0;
     let mut on = 0;
     let mut unknown = 0;
@@ -449,14 +460,14 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
         if !items.is_empty() {
             if let Some(slots) = worn_slots(m, ped) {
                 for old in displaced(&slots, items) {
-                    if !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
+                    if waiting != Some(old) && !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
                         m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
                     }
                 }
             }
         }
         dressed.managed.retain(|&old| {
-            if items.contains(&old) { return true; }
+            if waiting == Some(old) || items.contains(&old) { return true; }
             match wearing(m, ped, old) {
                 Some(true) => {
                     m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
@@ -525,6 +536,7 @@ fn check_due(now: Instant, ready: Option<Instant>, same: bool, checked: Option<I
 
 #[derive(Default)]
 struct Capture {
+    hat: hat::Watch,
     last: Option<Vec<u32>>,
     keys: Vec<(u32,u32)>,
     preset: Option<u32>,
@@ -574,7 +586,8 @@ impl LookEpoch {
 }
 
 /// Our player's clothes, to send when they change.
-static SENT: Mutex<(Option<Instant>, Capture)> = Mutex::new((None, Capture { last: None, keys: Vec::new(), preset:None, model: None, empty_seen: false, off_evidence: Vec::new(), sampled_ped: None }));
+static SENT: LazyLock<Mutex<(Option<Instant>, Capture)>> =
+    LazyLock::new(|| Mutex::new((None, Capture::default())));
 
 pub fn reset() {
     *SENT.lock().unwrap_or_else(|e| e.into_inner()) = (None, Capture::default());
@@ -669,17 +682,21 @@ fn wire_look_variants(
     }
     pairs.truncate(WIRE_VARIANT_PAIRS);
     (!pairs.is_empty() || preset.is_some())
-        .then_some(larp_net::proto::LookVariants { model, pairs, preset })
+        .then_some(larp_net::proto::LookVariants { model, pairs, preset, knocked_off: vec![] })
 }
 
 pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants>)> {
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    if sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) { return None; }
-    sent.0 = Some(Instant::now());
-    let Some((ped,model))=game::player_ped(m).and_then(|p|crate::world::model_of(m,p).map(|md|(p,md))) else {
-        sent.1.off_evidence.clear(); sent.1.sampled_ped=None; return None;
+    if !sent.1.hat.due() { return None; }
+    let Some((ped, model)) = crate::things::player(m)
+        .and_then(|p| crate::world::model_of(m,p).map(|md| (p,md)))
+        .filter(|&(_,md)| sent.1.model_ready(md)) else {
+        sent.1.hat.reset();
+        sent.1.off_evidence.clear(); sent.1.sampled_ped=None; sent.0=None; return None;
     };
-    if !sent.1.model_ready(model) { sent.1.off_evidence.clear(); sent.1.sampled_ped=None; return None; }
+    let (fresh, back) = sent.1.hat.poll(m, ped, model);
+    if !fresh && !back && sent.0.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) { return None; }
+    sent.0 = Some(Instant::now());
     let inv = worn(m,ped);
     let inv_items = inv.as_ref().map(Vec::len);
     // Visible membership and exact colour are separate observations. Read
@@ -687,14 +704,21 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     let captured = variants::ordinary_records(ped,None)
         .and_then(|records| confirmed_render(records, |item| wearing(m,ped,item)));
     let prior_off = if sent.1.sampled_ped==Some(ped) { &sent.1.off_evidence[..] } else { &[] };
-    let (sample,off)=merge_sources(inv,captured.as_ref().map(|(ids,_)| ids.as_slice()),sent.1.last.as_deref(),prior_off,|id| variants::checked_wearing(ped,model,id));
+    let (mut sample,off)=merge_sources(inv,captured.as_ref().map(|(ids,_)| ids.as_slice()),sent.1.last.as_deref(),prior_off,|id| variants::checked_wearing(ped,model,id));
     let drawn = captured.as_ref().map(|(ids,_)| ids.len());
-    let variants = captured.map(|(_,pairs)| pairs);
+
     let preset_read = variants::active_preset(ped);
     // Discard transition samples instead of pairing one rig's keys with another.
     if game::player_ped(m) != Some(ped) || crate::world::model_of(m,ped) != Some(model) {
+        sent.1.hat.reset();
         sent.1.off_evidence.clear(); sent.1.sampled_ped=None; return None;
     }
+    let capture = &mut sent.1;
+    if !capture.hat.apply(back, captured.as_ref().map(|(ids,_)| ids.as_slice()),
+        capture.last.as_deref().unwrap_or_default(), &mut sample, |id| wearing(m,ped,id)) { return None; }
+    let variants = captured.map(|(_,pairs)| pairs);
+    let absent = capture.hat.absent;
+    if absent.is_some() { capture.empty_seen = true; }
     sent.1.off_evidence=off;
     sent.1.sampled_ped=Some(ped);
     // Others see us in whatever we wore last, or in the model's own clothes:
@@ -714,7 +738,12 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     let (items,pairs)=sent.1.sampled(sample,variants).or_else(|| {
         (preset!=previous).then(|| (sent.1.last.clone().unwrap_or_default(),sent.1.keys.clone()))
     })?;
-    let wire = wire_look_variants(model, pairs, preset);
+    let mut wire = wire_look_variants(model, pairs, preset);
+    if let Some(id) = absent.filter(|id| !items.contains(id)) {
+        wire.get_or_insert_with(|| larp_net::proto::LookVariants {
+            model, pairs: vec![], preset, knocked_off: vec![],
+        }).knocked_off.push(id);
+    }
     crate::stats::event(format!("ev=outfit_read items={} variants={} preset={:08x} model={model:x} build_ok=1", items.len(),wire.as_ref().map_or(0, |v| v.pairs.len()),preset.unwrap_or(0)));
     Some((items, wire))
 }

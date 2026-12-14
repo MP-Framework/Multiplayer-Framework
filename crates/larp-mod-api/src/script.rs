@@ -928,9 +928,11 @@ pub mod entity {
     pub fn get_entity_alpha(m: &Mod, p0: Guid) -> Option<i32> {
         m.call(crate::natives::entity::GET_ENTITY_ALPHA, &Args::new().guid(p0)).map(|r| r.int())
     }
-    /// `Entity GET_ENTITY_ATTACHED_TO(Entity p0)`
-    pub fn get_entity_attached_to(m: &Mod, p0: Guid) -> Option<Guid> {
-        m.call(crate::natives::entity::GET_ENTITY_ATTACHED_TO, &Args::new().guid(p0)).map(|r| r.guid())
+    /// `Entity GET_ENTITY_ATTACHED_TO(Entity entity)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_entity_attached_to(m: &Mod, entity: Guid) -> Option<Guid> {
+        m.call(crate::natives::entity::GET_ENTITY_ATTACHED_TO, &Args::new().guid(entity)).map(|r| r.guid())
     }
     /// `int GET_ENTITY_BONE_INDEX_BY_NAME(Entity p0, int p1)`
     pub fn get_entity_bone_index_by_name(m: &Mod, p0: Guid, p1: i32) -> Option<i32> {
@@ -972,9 +974,11 @@ pub mod entity {
     pub fn get_entity_max_health(m: &Mod, p0: Guid, p1: u64) -> Option<i32> {
         m.call(crate::natives::entity::GET_ENTITY_MAX_HEALTH, &Args::new().guid(p0).u64(p1)).map(|r| r.int())
     }
-    /// `Any GET_ENTITY_MODEL(Entity p0)`
-    pub fn get_entity_model(m: &Mod, p0: Guid) -> Option<u64> {
-        m.call(crate::natives::entity::GET_ENTITY_MODEL, &Args::new().guid(p0)).map(|r| r.0[0])
+    /// `Any GET_ENTITY_MODEL(Entity entity)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_entity_model(m: &Mod, entity: Guid) -> Option<u64> {
+        m.call(crate::natives::entity::GET_ENTITY_MODEL, &Args::new().guid(entity)).map(|r| r.0[0])
     }
     /// `Any GET_ENTITY_POPULATION_TYPE(Entity p0)`
     pub fn get_entity_population_type(m: &Mod, p0: Guid) -> Option<u64> {
@@ -4562,9 +4566,11 @@ pub mod ped {
     pub fn get_carrier_as_ped(m: &Mod, p0: Guid) -> Option<Guid> {
         m.call(crate::natives::ped::_GET_CARRIER_AS_PED, &Args::new().guid(p0)).map(|r| r.guid())
     }
-    /// `Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped p0)`
-    pub fn get_first_entity_ped_is_carrying(m: &Mod, p0: Guid) -> Option<Guid> {
-        m.call(crate::natives::ped::_GET_FIRST_ENTITY_PED_IS_CARRYING, &Args::new().guid(p0)).map(|r| r.guid())
+    /// `Entity _GET_FIRST_ENTITY_PED_IS_CARRYING(Ped ped)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_first_entity_ped_is_carrying(m: &Mod, ped: Guid) -> Option<Guid> {
+        m.call(crate::natives::ped::_GET_FIRST_ENTITY_PED_IS_CARRYING, &Args::new().guid(ped)).map(|r| r.guid())
     }
     /// `int _GET_GROUP_FORMATION(Ped p0)`
     pub fn get_group_formation(m: &Mod, p0: Guid) -> Option<i32> {
@@ -4642,9 +4648,11 @@ pub mod ped {
     pub fn get_ped_interaction_personality(m: &Mod, p0: Guid) -> Option<i32> {
         m.call(crate::natives::ped::_GET_PED_INTERACTION_PERSONALITY, &Args::new().guid(p0)).map(|r| r.int())
     }
-    /// `Ped _GET_PED_LAST_DROPPED_HAT(Ped p0)`
-    pub fn get_ped_last_dropped_hat(m: &Mod, p0: Guid) -> Option<Guid> {
-        m.call(crate::natives::ped::_GET_PED_LAST_DROPPED_HAT, &Args::new().guid(p0)).map(|r| r.guid())
+    /// `Entity _GET_PED_LAST_DROPPED_HAT(Ped ped)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_ped_last_dropped_hat(m: &Mod, ped: Guid) -> Option<Guid> {
+        m.call(crate::natives::ped::_GET_PED_LAST_DROPPED_HAT, &Args::new().guid(ped)).map(|r| r.guid())
     }
     /// `float _GET_PED_MAX_STAMINA(Ped p0)`
     pub fn get_ped_max_stamina(m: &Mod, p0: Guid) -> Option<f32> {
@@ -6504,9 +6512,11 @@ pub mod task {
     pub fn get_hold_to_reel_setting_enabled(m: &Mod) -> Option<i32> {
         m.call(crate::natives::task::_GET_HOLD_TO_REEL_SETTING_ENABLED, &Args::new()).map(|r| r.int())
     }
-    /// `Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Entity p0, int p1)`
-    pub fn get_item_interaction_entity_from_ped(m: &Mod, p0: Guid, p1: i32) -> Option<Guid> {
-        m.call(crate::natives::task::_GET_ITEM_INTERACTION_ENTITY_FROM_PED, &Args::new().guid(p0).int(p1)).map(|r| r.guid())
+    /// `Entity _GET_ITEM_INTERACTION_ENTITY_FROM_PED(Ped ped, int selector)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn get_item_interaction_entity_from_ped(m: &Mod, ped: Guid, selector: i32) -> Option<Guid> {
+        m.call(crate::natives::task::_GET_ITEM_INTERACTION_ENTITY_FROM_PED, &Args::new().guid(ped).int(selector)).map(|r| r.guid())
     }
     /// `Vector3 _GET_PED_USING_SCENARIO_POINT(Any p0, Any p1)`
     pub fn get_ped_using_scenario_point(m: &Mod, p0: u64, p1: u64) -> Option<Vector3> {

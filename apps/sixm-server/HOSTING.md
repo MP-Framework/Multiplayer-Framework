@@ -104,6 +104,45 @@ who = "everyone"
 story = true      # listed twice: "(free roam)" and "(story mode)"
 ```
 
+### Fluxer sign-in
+
+Players can sign in with their Fluxer account from the server browser (F8).
+The game opens the browser, Fluxer asks the player to allow it, and the server
+list (<https://sixm-servers.vercel.app>) finishes the sign-in: it asks Fluxer
+who it was, revokes Fluxer's tokens at once, and gives the game a **pass**: the
+Fluxer account and the player's sixm key, signed with the list's pass key. The
+game stores it for up to 30 days. Only the disclosed **Join with Fluxer**
+button on a pinned, required listing allows sharing, and only if the server
+also asks in its challenge. This gives the server your account including
+name and ID. Direct joins and automatic reconnects after reload should use
+F8 instead for required servers. The list URL must use HTTPS; on Windows
+the final exchange uses the system curl. Ordinary joins need neither.
+Expired or rejected passes require signing in again.
+
+A game server needs no Fluxer secret and asks nothing of Fluxer or the list:
+it checks the pass's signature against the list's key, built into sixm.
+
+- `[fluxer] required = true` (or `--fluxer-required`): only players with a
+  pass get in. Others are refused with a reason that starts
+  `Fluxer sign-in required:`, and their game offers to sign in. Listed with a
+  `fluxer-required` tag. Players there play under their Fluxer name: the
+  account's display name, or its username when that one is empty or blocked
+  (by `names.txt` or SixM's own filter). The name a player chose in the game
+  isn't used, and character names (`first_join`) aren't claimed.
+- `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
+  signed by another key (64 hex digits), for a list of your own that signs
+  passes. The SixM list's are always taken. Whoever holds such a key can say
+  that a player is any Fluxer account, also one of your admins: only add a
+  key you trust that far.
+
+A pass is checked when a player joins. One that expires while they play
+doesn't put them out.
+
+On required servers, resources see a signed-in player's account as `player.fluxer`
+(`{ id, username, name }`; `id` is text). The other players there get only
+the account's `id`: in F8's Players list, a player's name opens their Fluxer
+profile (`https://fluxer.com/users/<id>`), to find them on Fluxer.
+
 ## 3. How players get in, and when they can't
 
 A home router lets no one in from outside on its own. The server gets players
@@ -186,8 +225,11 @@ admin remove #1
 ```
 
 `admin add` saves the player's key in `admins.txt`, so they stay an admin
-across restarts and name changes. The console itself can always run
-everything.
+across restarts and name changes. On a server that requires Fluxer, it saves
+a signed-in player's Fluxer account (`fluxer:<id>`) instead, so they are an
+admin from any PC they sign in on; see
+[Admins by Fluxer account](../../docs/hosting/admin.md#admins-by-fluxer-account).
+The console itself can always run everything.
 
 ## 6. The console
 
@@ -221,6 +263,7 @@ A new server has these:
 | `chat`, `voice`, `roster` | text chat, nearby voice, the player list (with a button to mute a player) |
 | `car`, `peds` | `/car` and `/dv`; the spawn menu (F3 or `/ped`) |
 | `playerblips` | nearby players on the radar and map (`/blips on\|off`) |
+| `world` | `/time` and `/weather` for admins |
 | `save` | players come back where they left, as the ped they were |
 | `traffic` | players near each other see the same moving cars |
 | `bug`, `crash`, `flight`, `stats` | `/bug`, and crash and stutter reports, into the server's log |
@@ -257,7 +300,8 @@ The mod tests fail if the numbers differ.
 
 `restart` in the console updates the server program by itself when the
 latest release is a newer build, and keeps the previous program to fall back
-on. It doesn't change your resources. Follow
+on. A newer build also updates the default resources, except files you
+changed: their new versions wait in `resources/.new/`. Follow
 [Updating a server](https://github.com/traidy2222/sixm/blob/main/docs/hosting/updates.md) for what it does, and for the stop,
 backup, resource update and restart order when updating by hand.
 
@@ -291,8 +335,10 @@ in your provider's panel).
 | `docker compose -f apps/sixm-server/docker/compose.yml stop` | stop it until you start it again (`... start`), also after a reboot |
 | `git pull`, then the `up -d --build` line again | update it; `data/` is kept |
 
-Every start runs `sixm-server init`, which only writes files that are
-missing: your edited `server.toml`, `admins.txt` and resources are kept. The
+Every start runs `sixm-server init`, which writes what is missing and, on a
+newer build, updates the default resources you haven't changed. Your
+`server.toml`, `admins.txt`, saved data and edited resource files are kept
+(new versions of edited ones go to `data/resources/.new/`). The
 server makes its key and certificate (`sixm-server.key`, `sixm-server.cert`)
 in `data/` on its first start and reuses them after. Keep `data/` backed up:
 the key and certificate are your server's identity.

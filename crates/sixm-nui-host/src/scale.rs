@@ -1,5 +1,82 @@
 //! Scale HTML, not the child window, composition surface or pointer coordinates.
 
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::ClientToScreen,
+    UI::{
+        HiDpi::{GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext},
+        WindowsAndMessaging::GetClientRect,
+    },
+};
+
+/// Only for the dedicated helper and composition threads, never a game thread.
+/// Child windows inherit their parent's awareness; a redirected unaware window
+/// also gets bitmap-scaled by Windows. Create the browser, read client/cursor
+/// coordinates and set raw bounds in that same space for this thread's life.
+/// Awareness is fixed for the HWND, not a cached monitor DPI or raster scale.
+#[cfg(windows)]
+pub(crate) fn bind_surface_thread(game: HWND) -> Result<(), String> {
+    unsafe {
+        let context = GetWindowDpiAwarenessContext(game);
+        if context.is_null() || SetThreadDpiAwarenessContext(context).is_null() {
+            return Err("Could not match the game window's display scaling".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn surface_size(game: HWND) -> Option<(i32, i32)> {
+    // The ignored browser smoke runs this on the actual UI worker, not
+    // merely on the fixture thread. Skip the assertion during HWND teardown.
+    #[cfg(debug_assertions)]
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::{
+            AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext,
+        };
+        let target = GetWindowDpiAwarenessContext(game);
+        debug_assert!(target.is_null() ||
+            AreDpiAwarenessContextsEqual(target, GetThreadDpiAwarenessContext()) != 0);
+    }
+    let mut rect = RECT::default();
+    (unsafe { GetClientRect(game, &mut rect) } != 0)
+        .then_some(client_extent((rect.left, rect.top), (rect.right, rect.bottom)))
+}
+
+// WM_MOVE on the top-level window need not reach a stationary child.
+#[cfg(windows)]
+#[derive(Default)]
+pub(crate) struct ParentPosition(Option<(i32, i32)>);
+
+#[cfg(windows)]
+impl ParentPosition {
+    pub(crate) fn update(&mut self, game: HWND, controller: &ICoreWebView2Controller) -> bool {
+        let mut point = POINT::default();
+        unsafe {
+            if ClientToScreen(game, &mut point) == 0 {
+                return false;
+            }
+            let origin = Some((point.x, point.y));
+            if self.0 != origin && controller.NotifyParentWindowPositionChanged().is_ok() {
+                self.0 = origin;
+                return true;
+            }
+            false
+        }
+    }
+}
+
+fn client_extent((x, y): (i32, i32), (right, bottom): (i32, i32)) -> (i32, i32) {
+    (right - x, bottom - y)
+}
+
+// The child backend gets native hit testing; only composition samples a point.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn inside((w, h): (i32, i32), (x, y): (i32, i32)) -> bool {
+    (0..w).contains(&x) && (0..h).contains(&y)
+}
+
 /// CSS pixels already include WebView2's raster scale. Use the game client
 /// as the 1080p reference, independent of the game's render target.
 fn menu_zoom((w, h): (i32, i32), raster: f64, overlay: bool) -> Option<f64> {
@@ -70,7 +147,33 @@ impl MenuScale {
 
 #[cfg(test)]
 mod tests {
-    use super::menu_zoom;
+    use super::{client_extent, inside, menu_zoom};
+
+    #[test]
+    fn moving_between_monitors_keeps_surface_and_hit_test_in_window_units() {
+        // Independent reference values for a 3840x2160 physical client.
+        // Inputs are native Win32 units. This tests the downstream math,
+        // not the OS's choice of awareness (covered by the Windows fixture).
+        for (size, raster, last, zoom) in [
+            ((3840, 2160), 1.0, (3839, 2159), 2.0), // PM at 100%
+            ((3840, 2160), 1.25, (3839, 2159), 1.6),
+            ((3840, 2160), 1.5, (3839, 2159), 4.0 / 3.0),
+            ((3840, 2160), 2.25, (3839, 2159), 1.0),
+            ((3072, 1728), 1.0, (3071, 1727), 1.6), // unaware at 125%
+            ((2560, 1440), 1.0, (2559, 1439), 4.0 / 3.0),
+            ((1707, 960), 1.0, (1706, 959), 1.0),
+            ((2560, 1440), 1.5, (2559, 1439), 1.0), // system 150%, monitor 225%
+        ] {
+            let client = client_extent((0, 0), size);
+            assert!(inside(client, last));
+            assert!(!inside(client, (last.0 + 1, last.1)));
+            assert!(!inside(client, (last.0, last.1 + 1)));
+            assert!(!inside(client, (-1, 0)));
+            for overlay in [true, false] {
+                assert_eq!(menu_zoom(client, raster, overlay), Some(zoom));
+            }
+        }
+    }
 
     #[test]
     fn directory_only_enlarges_beyond_the_monitor_scale() {

@@ -102,6 +102,7 @@ pub fn begin(m: &Mod, story: bool, then: Option<Listed>) -> Result<String, Strin
     net::leave_for_good(m);
     // A join still being let in is over: its "Joining..." never answers.
     crate::menu::forget_join();
+    crate::free_save::leaving(m, story);
     *switch() = Some(Switch { story, step: Step::Leaving, since: Instant::now(), then });
     m.log(&format!("mode: switching to {}", called(story)));
     crate::ui::notify(&m, &format!("sixm: {}; the game loads your last save", going(story)), 8000);
@@ -172,6 +173,7 @@ pub fn tick(m: &Mod) -> bool {
                 }
                 Next::Done => {
                     let then = guard.take().and_then(|s| s.then);
+                    crate::free_save::arrived(true);
                     drop(guard);
                     m.log(&format!("mode: in {} after {} s", called(story), waited.as_secs()));
                     crate::ui::notify(&m, &format!("sixm: {}", arrived(story)), 5000);
@@ -187,6 +189,7 @@ pub fn tick(m: &Mod) -> bool {
     drop(guard);
     story::read_again();
     m.log(&format!("mode: not switched to {}: {failed}", called(story)));
+    crate::free_save::arrived(false);
     // The choice is written down by now, so a restart has it.
     crate::ui::notify(&m, &format!("sixm: couldn't switch here. Restart the game to play {}.", shown(story)), 10_000);
     false

@@ -13,6 +13,25 @@ fn vm() -> (Vm, Rc<RefCell<Vec<String>>>) {
 }
 
 #[test]
+fn scripts_are_source_text() {
+    let code = mlua::chunk::Compiler::new().compile("reached = 7").unwrap();
+    let code = std::str::from_utf8(&code).unwrap().to_owned();
+    let (vm, _) = vm();
+    assert!(vm.lua().load(&code).set_mode(mlua::chunk::ChunkMode::Binary).into_function().is_ok(), "it is whole");
+    assert!(vm.load("t", &code).is_err());
+    assert!(vm.eval(&code).is_err());
+    assert!(vm.load_fivem("t", &code).is_err());
+    assert!(fivem::Manifest::read(&code).is_err());
+    assert_eq!(vm.eval("return reached == nil").unwrap(), json!(true));
+    // Its source runs as ever, also after a tab or with a comment first.
+    for (i, source) in ["reached = 7", "\treached = 7", "-- note\nreached = 7", "--!strict\nreached = 7"].iter().enumerate() {
+        vm.load(&i.to_string(), source).unwrap();
+        assert_eq!(vm.eval("return reached").unwrap(), json!(7));
+        vm.load("again", "reached = nil").unwrap();
+    }
+}
+
+#[test]
 fn the_sandbox_has_no_way_out() {
     let (vm, _) = vm();
     for gone in ["require", "loadstring", "getfenv", "setfenv", "io", "debug", "collectgarbage", "dofile", "load"] {
@@ -164,4 +183,33 @@ fn a_handler_may_say_no() {
     vm.load("u", "on('impact', function() error('oops') end)").unwrap();
     let (yes, errors) = vm.ask("impact", &[serde_json::json!(5)]);
     assert!(yes && errors.len() == 1, "an error doesn't cancel");
+}
+
+/// Every script in the repository is source text that loads.
+#[test]
+fn every_script_we_ship_loads() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for f in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = f.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "luau" || e == "lua") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut all = Vec::new();
+    for dir in ["apps/sixm-server/resources", "examples"] {
+        walk(&root.join(dir), &mut all);
+    }
+    assert!(all.len() > 20, "{}", all.len());
+    let (vm, _) = vm();
+    for path in all {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let source = if path.extension().is_some_and(|e| e == "lua") { fivem::translate(&source).0 } else { source };
+        if let Err(e) = text(vm.lua(), &source).into_function() {
+            panic!("{}: {e}", path.display());
+        }
+    }
 }

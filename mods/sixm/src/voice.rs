@@ -471,7 +471,7 @@ impl Mixer {
 }
 
 fn mic(send: SyncSender<Capture>, gate: Arc<AtomicBool>, status: Arc<AtomicU8>) -> Option<cpal::Stream> {
-    let device = cpal::default_host().default_input_device()?;
+    let device = crate::microphones::device()?;
     let supported = device.default_input_config().ok()?;
     let config = supported.config();
     let ch = usize::from(config.channels);
@@ -680,6 +680,29 @@ pub fn tick(m: &Mod, client: Option<&Client>) {
     }
 }
 
+/// Whether a held talk key belongs to a menu, page or console: held while one
+/// was open, it doesn't open the microphone after it either, until it is let
+/// go and pressed again. `was`: what this said last time.
+fn still_the_uis(key: bool, ui: bool, was: bool) -> bool {
+    key && (ui || was)
+}
+
+#[test]
+fn a_talk_key_held_over_a_menu_has_to_be_pressed_again() {
+    let mut was = false;
+    for (key, ui, want) in [
+        (true, false, false), // talking
+        (true, true, true),   // a menu opens
+        (true, false, true),  // closed, the button still down, however long
+        (true, false, true),
+        (false, false, false), // let go
+        (true, false, false),  // pressed again: talking
+    ] {
+        was = still_the_uis(key, ui, was);
+        assert_eq!(was, want);
+    }
+}
+
 fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCounts>) -> u8 {
     let Some(c) = client.filter(|c| ENABLED.load(Ordering::Acquire) && c.joined() && crate::resources::voice_running()) else {
         if let Some(c) = client { drop(c.take_voice()); }
@@ -691,8 +714,12 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
     let key = crate::keys::talk_held(m, TALKING.load(Ordering::Relaxed));
     TALKING.store(key, Ordering::Relaxed);
     let front = key && crate::controller::foreground();
-    let want = front && !crate::console::is_open()
-        && !crate::resources::holding_input() && !crate::menu::is_open() && !crate::nui::captures_game_input();
+    let ui = crate::console::is_open() || crate::resources::holding_input()
+        || crate::menu::is_open() || crate::nui::captures_game_input();
+    static WITH_UI: AtomicBool = AtomicBool::new(false);
+    let with_ui = still_the_uis(key, ui, WITH_UI.load(Ordering::Relaxed));
+    WITH_UI.store(with_ui, Ordering::Relaxed);
+    let want = front && !with_ui;
     if let Some(d) = counts.as_deref_mut() {
         d.key += u32::from(key);
         d.focus_block += u32::from(key && !front);

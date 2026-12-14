@@ -45,6 +45,17 @@ impl Change {
     }
 }
 
+#[test]
+fn guests_require_an_open_server() {
+    let mut w = Whitelist::default();
+    assert!(!w.requires_identity());
+    w.pending = Some(true);
+    assert!(w.requires_identity());
+    w.policy.on = true;
+    w.pending = Some(false);
+    assert!(w.requires_identity());
+}
+
 impl Whitelist {
     pub(in crate::server) fn open(base: &Path) -> Self {
         let switch = base.with_file_name("whitelist-enabled.json");
@@ -68,10 +79,14 @@ impl Whitelist {
         }
     }
 
+    pub(in crate::server) fn requires_identity(&self) -> bool {
+        self.policy.on || self.pending == Some(true)
+    }
+
     pub(in crate::server) fn admit(&mut self, bans: &Bans, key: &str, name: &str, admin: bool) -> Result<(), String> {
         bans.check(key)?;
         let p = &self.policy;
-        if admin || !p.on && self.pending != Some(true) { return Ok(()) }
+        if admin || !self.requires_identity() { return Ok(()) }
         if !p.unknown && !p.list.broken && p.list.records.rows.iter().any(|r| r.key == key) { return Ok(()) }
         if self.noted.is_none_or(|at| at.elapsed().as_secs() >= 3)
             && self.refused.add(key.into(), name, "", "refused").is_some() {

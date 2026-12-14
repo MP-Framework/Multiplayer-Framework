@@ -2,16 +2,50 @@
 use larp_mod_api::{Args, Mod, Vector3, game, natives as n, script};
 use larp_net::View;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Other players' names are hidden (the settings): `no-nameplates.txt`.
 const OFF_FILE: &str = "no-nameplates.txt";
 static OFF: AtomicBool = AtomicBool::new(false);
 
-/// Reads whether names are shown; once, at load.
+/// How far away other players' names show, in metres (the settings):
+/// `nameplate-range.txt`. Chosen in steps of `RANGE_STEP` within `RANGES`.
+const RANGE_FILE: &str = "nameplate-range.txt";
+pub const RANGES: RangeInclusive<u32> = 10..=500;
+pub const RANGE_STEP: u32 = 10;
+pub const DEFAULT_RANGE: u32 = 120;
+static RANGE: AtomicU32 = AtomicU32::new(DEFAULT_RANGE);
+
+/// Reads whether names are shown, and how far; once, at load.
 pub fn load(m: &Mod) {
-    OFF.store(m.data_dir().join(OFF_FILE).exists(), Ordering::Relaxed);
+    let dir = m.data_dir();
+    OFF.store(dir.join(OFF_FILE).exists(), Ordering::Relaxed);
+    let kept = std::fs::read_to_string(dir.join(RANGE_FILE)).ok();
+    RANGE.store(read_range(kept.as_deref()), Ordering::Relaxed);
+}
+
+/// The range kept in the file, kept within `RANGES`; the default if none.
+fn read_range(kept: Option<&str>) -> u32 {
+    kept.and_then(|s| s.trim().parse::<u32>().ok())
+        .map_or(DEFAULT_RANGE, |r| r.clamp(*RANGES.start(), *RANGES.end()))
+}
+
+/// How far away other players' names show, in metres.
+pub fn range() -> u32 {
+    RANGE.load(Ordering::Relaxed)
+}
+
+/// Sets how far away other players' names show, and keeps the choice.
+pub fn set_range(m: &Mod, metres: u32) -> Result<String, String> {
+    let metres = metres.clamp(*RANGES.start(), *RANGES.end());
+    let dir = m.data_dir();
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(RANGE_FILE), format!("{metres}\n")))
+        .map_err(|e| format!("couldn't save that: {e}"))?;
+    RANGE.store(metres, Ordering::Relaxed);
+    Ok(format!("Other players' names show up to {metres} m away."))
 }
 
 /// Whether other players' names are drawn.
@@ -49,7 +83,6 @@ fn keep(dir: &std::path::Path, on: bool) -> std::io::Result<()> {
 
 const MAX_TAGS: usize = 4;
 const MAX_CANDIDATES: usize = 8;
-const RANGE: f32 = 24.0;
 const MAX_NAME_CHARS: usize = 16;
 const MAX_DRAW_RECTS: usize = 320;
 // This is the title-verified tag, not the GTA V/FiveM head tag (31086).
@@ -205,10 +238,10 @@ enum Ink {
 }
 type Bounds = [f32; 4];
 
-/// Scale gently with range and fade before the 24 m cutoff.
-fn style(distance: f32) -> (f32, f32) {
-    let scale = 1.0 - 0.28 * ((distance - 4.0) / (RANGE - 4.0)).clamp(0.0, 1.0);
-    let t = ((RANGE - distance) / 7.0).clamp(0.0, 1.0);
+/// Scale gently with distance and fade before the `range` cutoff (metres).
+fn style(distance: f32, range: f32) -> (f32, f32) {
+    let scale = 1.0 - 0.28 * ((distance - 4.0) / (range - 4.0)).clamp(0.0, 1.0);
+    let t = ((range - distance) / 7.0).clamp(0.0, 1.0);
     (scale, t * t * (3.0 - 2.0 * t))
 }
 
@@ -226,11 +259,14 @@ fn anchor(at: Vector3, head: Option<Vector3>) -> Vector3 {
 }
 
 fn rect_count(name: &str, badge: &str) -> usize {
-    let mut count = 4;
-    for c in name.bytes().chain(badge.bytes()) {
-        strokes(glyph(c), |_, _, _, _| count += 1);
-    }
-    count
+    static COUNTS: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    let counts = COUNTS.get_or_init(|| std::array::from_fn(|byte| {
+        let mut count = 0u8;
+        // Each stroke consumes at least one of fifteen pixels.
+        strokes(glyph(byte as u8), |_, _, _, _| count += 1);
+        count
+    }));
+    4 + name.bytes().chain(badge.bytes()).map(|b| usize::from(counts[b as usize])).sum::<usize>()
 }
 
 struct Plate {
@@ -334,6 +370,15 @@ fn new_frame(drawn: &mut Option<u32>, frame: Option<u32>) -> bool {
     new
 }
 
+fn nearest<T>(rows: &mut Vec<T>, order: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    // No two candidates share an id; distance then id is a total order.
+    if rows.len() > MAX_CANDIDATES {
+        rows.select_nth_unstable_by(MAX_CANDIDATES, &order);
+        rows.truncate(MAX_CANDIDATES);
+    }
+    rows.sort_unstable_by(order);
+}
+
 pub(crate) fn draw(m: &Mod, view: &View) {
     if !shown() || crate::map_visibility::open() { return; }
     let frame = m.call(n::GET_FRAME_COUNT, &Args::new()).map(|r| r.uint());
@@ -350,6 +395,7 @@ pub(crate) fn draw(m: &Mod, view: &View) {
         return;
     }
     let now = Instant::now();
+    let range = range() as f32;
     let mut nearby: Vec<_> = crate::puppets::plate_guids()
         .into_iter()
         .filter_map(|(id, guid)| {
@@ -360,11 +406,11 @@ pub(crate) fn draw(m: &Mod, view: &View) {
             let (state, at) = view.states.get(&id)?;
             let [x, y, z] = state.pos;
             let distance = here.distance(Vector3::new(x, y, z));
-            (distance <= RANGE && now.saturating_duration_since(*at) <= Duration::from_secs(2))
+            (distance <= range && now.saturating_duration_since(*at) <= Duration::from_secs(2))
                 .then_some((distance, id, guid, &peer.name))
         })
         .collect();
-    nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    nearest(&mut nearby, |a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut tags = Vec::with_capacity(MAX_CANDIDATES);
     // Bound the native budget, including when all nearby players are off screen.
     for (distance, id, guid, name) in nearby.into_iter().take(MAX_CANDIDATES) {
@@ -402,7 +448,7 @@ pub(crate) fn draw(m: &Mod, view: &View) {
     let plates = tags
         .iter()
         .filter_map(|&(distance, id, x, y, name)| {
-            let (scale, opacity) = style(distance);
+            let (scale, opacity) = style(distance, range);
             (opacity > 0.03).then(|| crate::ui::plates::Plate {
                 x,
                 y,
@@ -427,7 +473,7 @@ pub(crate) fn draw(m: &Mod, view: &View) {
     for (distance, id, x, y, name) in tags {
         let label = plate_name(name);
         let badge = format!("{id:02}");
-        let (scale, opacity) = style(distance);
+        let (scale, opacity) = style(distance, range);
         if opacity <= 0.03 {
             continue;
         }
@@ -472,12 +518,44 @@ mod tests {
     }
 
     #[test]
+    fn the_range_defaults_to_120_m_and_is_kept_within_bounds() {
+        assert_eq!(DEFAULT_RANGE, 120);
+        assert!(RANGES.contains(&DEFAULT_RANGE));
+        assert_eq!(DEFAULT_RANGE % RANGE_STEP, 0, "the default is on a slider step");
+        assert_eq!(read_range(None), DEFAULT_RANGE);
+        assert_eq!(read_range(Some("not a number")), DEFAULT_RANGE);
+        assert_eq!(read_range(Some(" 90\n")), 90);
+        assert_eq!(read_range(Some("1")), *RANGES.start());
+        assert_eq!(read_range(Some("100000")), *RANGES.end());
+        assert_eq!(*RANGES.start() % RANGE_STEP + *RANGES.end() % RANGE_STEP, 0);
+    }
+
+    #[test]
     fn only_connected_remote_players() {
         assert!(remote(Some(2), 3, false));
         assert!(!remote(Some(2), 2, false));
         assert!(!remote(Some(2), 99, true));
         assert!(!remote(None, 3, false));
         assert!(!remote(Some(2), 0, false));
+    }
+    #[test]
+    fn selection_keeps_the_same_ties_and_order() {
+        for n in 0..=40 {
+            let mut rows: Vec<_> = (0..n).rev().map(|id| (id % 3, id)).collect();
+            let mut expected = rows.clone();
+            expected.sort_unstable();
+            expected.truncate(MAX_CANDIDATES);
+            nearest(&mut rows, Ord::cmp);
+            assert_eq!(rows, expected);
+        }
+    }
+    #[test]
+    fn cached_budget_matches_draw_strokes() {
+        for b in 0u8..=127 {
+            let mut expected = 4;
+            strokes(glyph(b), |_, _, _, _| expected += 1);
+            assert_eq!(rect_count(std::str::from_utf8(&[b]).unwrap(), ""), expected);
+        }
     }
     #[test]
     fn one_frame_gets_its_tags_once() {
@@ -566,10 +644,14 @@ mod tests {
 
     #[test]
     fn farther_plates_shrink_fade_and_cannot_cover_nearer_plates() {
-        let (near_scale, near_alpha) = style(3.0);
-        let (far_scale, far_alpha) = style(22.0);
+        let range = DEFAULT_RANGE as f32;
+        let (near_scale, near_alpha) = style(3.0, range);
+        let (far_scale, far_alpha) = style(range - 2.0, range);
         assert!(near_scale > far_scale && near_alpha > far_alpha);
-        assert_eq!(style(RANGE).1, 0.0);
+        for range in [*RANGES.start(), DEFAULT_RANGE, *RANGES.end()].map(|r| r as f32) {
+            assert_eq!(style(range, range).1, 0.0);
+            assert!(style(range - 8.0, range).1 > 0.9, "fully shown until near the cutoff");
+        }
         let a = Plate::new("Troid", "02", 0.50, 0.50, 16.0 / 9.0, near_scale).bounds();
         let b = Plate::new("Bobby", "17", 0.51, 0.51, 16.0 / 9.0, far_scale).bounds();
         let c = Plate::new("Bobby", "17", 0.61, 0.61, 16.0 / 9.0, far_scale).bounds();

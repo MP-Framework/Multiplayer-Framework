@@ -58,10 +58,8 @@ before. Otherwise it runs the image's build. Building
 a newer image wins over an older download. Delete `server-update/` to always
 use the image's build. A restart ends `docker attach`: attach again.
 
-**What stays as it was.** Everything listed below under "Keep". Your
-resources aren't updated. In Docker, the entrypoint's `init` adds any new
-default resource folders; it doesn't change existing ones. Compare and copy
-changed bundled resources as in step 4 below.
+**What stays as it was.** Everything listed below under "Keep". The
+default resources are updated as the next section says.
 
 Only a program the SixM release key signed is started, and that is checked
 again right before. It can't guard against somebody changing the file at that
@@ -76,6 +74,42 @@ and read-only.
 To restart without looking for an update, start the server with the
 environment variable `SIXM_SERVER_UPDATE=off`.
 
+## The default resources
+
+The resources every server starts with (chat, peds, moderation and the rest)
+come inside the server program. When a newer build starts, whether after
+`restart` or after replacing the program by hand, or when it runs
+`sixm-server init` (the Docker entrypoint does on every start), it brings
+them up to date:
+
+- A file you never changed is replaced with the new version. The server
+  recognises every version a build shipped, also on a folder set up before
+  this existed.
+- A file you changed, such as a setting at the top of a `server.luau`, stays
+  as it is. The new version goes into `resources/.new/` under the same path,
+  and the console lists those files on each start until you merge them:
+  compare the two, and copy your setting into the new version or the new
+  parts into yours. Once the file matches the new version, its copy in `.new`
+  goes.
+- New files and new default resources are added. A default resource folder
+  you deleted stays deleted when the server starts; `sixm-server init`
+  writes missing files back, as it always did.
+- Saved data (`store.json`, `kvp.json`) and your own resources are never
+  touched.
+
+An update either finishes or changes nothing: the new files are written
+beside the old ones first and put in place together, and a file the server
+can't read stops it (the console says which). The files it replaces go to
+`resources/.previous/`, which keeps the update before until this one has
+worked. If the new build then can't start and `restart` goes back to the
+previous program, the old resource files come back with it, except any you
+changed after the update; the console lists those, and anything it couldn't
+put back (the next failed start tries again).
+To go back by hand, copy the files in `resources/.previous/` back over
+`resources/`. `resources/.bundled.json` records which build wrote what; keep
+it with the folder. With `update_resources = false` in `server.toml` (or
+`--no-update-resources`), only missing files are written.
+
 ## Update by hand
 
 ### Keep the world and the server identity
@@ -87,13 +121,11 @@ environment variable `SIXM_SERVER_UPDATE=off`.
    Include any settings, identity and resource paths outside that folder too.
    Keep the same launch arguments. Use the checklist below if moving machines.
 3. In a **separate empty folder**, use the new server executable and run
-   `sixm-server init` to get that version's template and bundled resources.
-   Compare them with your backup. Running init over the old folder alone is
-   **not an upgrade**: it writes missing files but keeps existing ones.
-4. Replace the executable. Copy new or changed bundled scripts, manifests and
-   UI files from the staged `resources/` into your configured resource folder.
-   Merge local edits rather than replacing customised folders. Keep saved data.
-   Compare new template settings with your file, keeping your choices.
+   `sixm-server init` to get that version's template. Compare it with your
+   `server.toml`, keeping your choices.
+4. Replace the executable. Its first start updates the default resources
+   ([above](#the-default-resources)); afterwards, merge any files it lists in
+   `resources/.new/`.
 5. Start from the usual working folder. Check the printed port, certificate
    fingerprint against your previous one, build policy and `resources` status.
    Confirm `who`, `world` and `admin list`. If something is wrong, stop and
@@ -108,11 +140,11 @@ environment variable `SIXM_SERVER_UPDATE=off`.
 
 For the [container](../../apps/sixm-server/docker/Dockerfile), keep the data volume
 when replacing the image. Its [entrypoint](../../apps/sixm-server/docker/entrypoint.sh)
-runs init on startup, so the same resource comparison still matters.
+runs init on startup, which updates the default resources the same way.
 
 ## Which clients can join?
 
-**Protocol must match.** This source uses protocol 11 and build 188.
+**Protocol must match.** This source uses protocol 11 and build 189.
 If the client's protocol is lower, update the client. If higher, update
 the server. Neither setting below fixes a protocol mismatch.
 

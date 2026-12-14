@@ -3,6 +3,10 @@
 #[path = "../src/composition.rs"]
 mod composition;
 #[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/scale.rs"]
+mod scale;
+#[cfg(windows)]
 #[path = "../../../mods/sixm/src/directory/assets.rs"]
 mod menu_assets;
 #[cfg(windows)]
@@ -28,7 +32,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        use windows_sys::Win32::UI::HiDpi::*;
+        let awareness = match std::env::var("SIXM_FIXTURE_DPI").as_deref() {
+            Ok("pmv2") => DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            Ok("system") => DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+            _ => DPI_AWARENESS_CONTEXT_UNAWARE,
+        };
+        assert!(!SetThreadDpiAwarenessContext(awareness).is_null());
         let hwnd = CreateWindowExW(
             0,
             w!("STATIC").as_ptr(),
@@ -46,6 +56,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().into());
         }
+        // Start opposite the fixture. Without the binding this assertion fails
+        // even when the desktop and the unaware window both use 96 DPI.
+        let opposite = if awareness == DPI_AWARENESS_CONTEXT_UNAWARE {
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        } else {
+            DPI_AWARENESS_CONTEXT_UNAWARE
+        };
+        assert!(!SetThreadDpiAwarenessContext(opposite).is_null());
+        scale::bind_surface_thread(hwnd)?;
+        assert_ne!(AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), awareness), 0);
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let path = tempfile::tempdir()?;
         let profile: Vec<u16> = path
             .path()
@@ -88,7 +109,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .map_err(|e| format!("{e:?}"))?;
         let surface = composition::Surface::attach(native, rx.recv()?)?;
-        surface.size(1024, 720)?;
+        let size = scale::surface_size(hwnd).ok_or("No client area")?;
+        assert_eq!(size, (1024, 720));
+        surface.size(size.0, size.1)?;
+        let mut position = scale::ParentPosition::default();
+        assert!(position.update(hwnd, &surface.controller));
         let core = surface.controller.CoreWebView2()?;
         let (tx, rx) = mpsc::channel();
         let mut token = Default::default();
@@ -217,6 +242,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         };
         let _ = wait("bounds").ok_or("Directory did not report visible geometry")?;
+        // Use fixture coordinates independent of any browser-reported bounds.
+        // SendMouseInput is local to this hidden visual; no desktop input.
+        core.ExecuteScript(w!(r#"
+          (() => {
+            const b = document.createElement('button');
+            b.style.cssText='position:fixed;right:0;bottom:0;width:24px;height:24px;z-index:2147483647';
+            b.onclick=()=>chrome.webview.postMessage(JSON.stringify({edge:true}));
+            document.body.appendChild(b);
+            window.edgeProbe=b;
+            chrome.webview.postMessage(JSON.stringify({edgeReady:true}));
+          })();
+        "#), &init)?;
+        wait("edgeReady").ok_or("Missing corner target")?;
+        for x in [0, -48] {
+            assert_ne!(SetWindowPos(hwnd, null_mut(), x, 0, 0, 0,
+                SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER), 0);
+            assert_eq!(position.update(hwnd, &surface.controller), x != 0);
+            assert_eq!(scale::surface_size(hwnd), Some(size));
+            let corner = POINT { x: 1016, y: 712 };
+            let none = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE;
+            surface.mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE, none, 0, corner)?;
+            surface.mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
+                COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON, 0, corner)?;
+            surface.mouse(COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP, none, 0, corner)?;
+            assert_eq!(wait("edge").ok_or("Bottom right click missed")?["edge"], true);
+        }
+        core.ExecuteScript(w!("window.edgeProbe.remove()"), &init)?;
         // Drive the real shipped screen before exercising the ordinary directory.
         surface.size(520, 680)?;
         core.ExecuteScript(w!(r#"

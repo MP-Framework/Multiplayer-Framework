@@ -219,7 +219,14 @@ fn take(m: &Mod, story: bool) -> Result<(), String> {
 /// What freemode's note says this game is in: `<process> story|free`.
 fn noted(note: &str, process: u32) -> Option<bool> {
     let (id, mode) = note.trim().split_once(' ')?;
-    (id == process.to_string()).then_some(mode == "story")
+    if id != process.to_string() {
+        return None;
+    }
+    match mode {
+        "story" => Some(true),
+        "free" => Some(false),
+        _ => None,
+    }
 }
 
 /// The mode the free-roam mod is in, if it is loaded in this game.
@@ -251,6 +258,11 @@ pub fn active(m: &Mod) -> bool {
     mode(m) == STORY
 }
 
+/// Only affirmative free roam permits overriding the title's pause.
+pub fn free(m: &Mod) -> bool {
+    mode(m) == FREE
+}
+
 /// Whether this game has to switch to be in story mode (`wants`) or free
 /// roam. A mode that isn't known is put right by a switch.
 pub fn must_switch(m: &Mod, wants: bool) -> bool {
@@ -262,6 +274,21 @@ fn must(mode: u8, wants: bool) -> bool {
         STORY => !wants,
         UNKNOWN => true,
         _ => wants,
+    }
+}
+
+/// Whether an earlier sixm in this game saw its free-roam world come up.
+pub fn was_up(m: &Mod) -> bool {
+    std::fs::read_to_string(own_file(m))
+        .is_ok_and(|n| own_noted(&n, std::process::id()).is_some_and(|(_, up)| up))
+}
+
+/// Whether this game is in free roam, by what is written down now: asked
+/// before the first tick too, where no answer may be kept.
+pub fn online_now(m: &Mod) -> bool {
+    match OWN.load(Ordering::Relaxed) {
+        0 => note(m) == Some(false),
+        own => own == FREE,
     }
 }
 
@@ -432,6 +459,8 @@ mod tests {
         assert_eq!(noted("42 free\n", 42), Some(false));
         assert_eq!(noted("41 story", 42), None);
         assert_eq!(noted("", 42), None);
+        assert_eq!(noted("42 fre", 42), None);
+        assert_eq!(noted("42 free extra", 42), None);
     }
 }
 

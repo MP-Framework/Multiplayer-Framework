@@ -2667,12 +2667,14 @@ name = "sixm"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "cpal",
  "larp-mod-api",
  "larp-net",
  "mlua",
  "nnnoiseless",
  "opus-pure",
+ "serde",
  "serde_json",
  "sixm-egui",
  "sixm-script",

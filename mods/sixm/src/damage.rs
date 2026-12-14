@@ -21,11 +21,11 @@ use crate::world;
 
 pub(crate) mod tools;
 
-fn alive(m: &Mod, car: Guid) -> bool {
+pub(crate) fn alive(m: &Mod, car: Guid) -> bool {
     world::exists(m, car) && m.call(n::IS_ENTITY_DEAD, &Args::new().guid(car)).is_some_and(|r| !r.bool())
 }
 
-fn fixed(m: &Mod, car: Guid) -> bool {
+pub(crate) fn fixed(m: &Mod, car: Guid) -> bool {
     m.call(n::SET_VEHICLE_FIXED, &Args::new().guid(car)).is_some()
 }
 

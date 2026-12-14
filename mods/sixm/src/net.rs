@@ -27,6 +27,96 @@ use larp_net::{Client, Event, Identity, PlayerState, flags};
 
 use crate::{combat, console, npcs, objects, puppets, resources, world};
 
+// Display only. Keep the original event for the console, scripts and retry logic.
+// The menu clips refusals to 50 characters and drops to 60. Preserve the
+// two name prefixes intact: menu::name_refusal uses them to reopen setup.
+fn refusal_text(reason: &str) -> &str {
+    match reason {
+        "the server is full" => "Server full. Wait for a spot or pick another.",
+        "This server is for invited players only." => "Invite only. Ask the host to check your invite.",
+        "no name" => "Set a name in the console: name <your name>.",
+        "Character name registry unavailable. Try again later." => "Name service down. Tell the host and try later.",
+        r if r.starts_with("Banned: ") => "Banned. Check the console and contact the host.",
+        r if r.starts_with("your sixm is older than this server's (protocol ") =>
+            "Old client. Update SixM and restart the game.",
+        r if r.starts_with("this server runs an older sixm (protocol ") =>
+            "Old server. Ask the host to update SixM.",
+        r if (r.starts_with("Your SixM (build ") && r.contains(" is older than build "))
+            || r.starts_with("Your SixM is older than build ") =>
+            "Build check failed. Update SixM and restart.",
+        r if r.starts_with("protocol: refusing ") =>
+            "Join data too large. Tell the host the sizes.",
+        _ => reason,
+    }
+}
+
+fn drop_text(why: &str) -> &str {
+    if let Some(reason) = why.strip_prefix("refused: ") {
+        return refusal_text(reason);
+    }
+    match why {
+        r if r.contains("not the listed") || r.contains("the introducer named another server") =>
+            "Server not verified. Stop and check with the host.",
+        r if r.starts_with("kicked: ") =>
+            "Kicked. Check the console and ask the host.",
+        r if r.contains("the same player connected again") || r == "replaced" =>
+            "Session replaced. Check for another copy of the game.",
+        "that server isn't running, or isn't open to others" =>
+            "Unavailable. Check the invite and ask the host.",
+        r if r.starts_with("the introducer") || r == "our own internet address could not be learnt" =>
+            "Invite service failed. Check the invite or ask the host.",
+        r if r.starts_with("the server didn't answer") || r.contains("timed out") =>
+            "No reply in time. Check your connection and the host.",
+        r if r.contains("the server stopped") =>
+            "The server stopped or is restarting.",
+        "the server closed the stream" | "closed" | "bye" =>
+            "Link closed. Ask if the server is still running.",
+        r if r.starts_with("tls: ") || r.starts_with("protocol: ") || r.starts_with("message: ") =>
+            "Link error. Check versions and console details with host.",
+        _ => "Link failed. Check the console and ask the host.",
+    }
+}
+
+#[test]
+fn join_help_fits_the_browser_and_preserves_name_setup() {
+    for (reason, action) in [
+        ("the server is full", "Wait"),
+        ("This server is for invited players only.", "invite"),
+        ("Banned: test", "contact"),
+        ("no name", "Set a name"),
+        ("Character name registry unavailable. Try again later.", "Tell"),
+        ("your sixm is older than this server's (protocol 1, the server 2): update sixm", "Update"),
+        ("this server runs an older sixm (protocol 1, yours 2): it needs updating", "host"),
+        ("Your SixM (build 1) is older than build 2.", "Update"),
+        ("Your SixM is older than build 2.", "Update"),
+        ("protocol: refusing welcome: 10 bytes (limit 9)", "sizes"),
+    ] {
+        let hint = refusal_text(reason);
+        assert!(hint.len() <= 50 && hint.contains(action), "{hint}");
+        assert_eq!(drop_text(&format!("refused: {reason}")), hint);
+    }
+    for value in ["Character name taken: choose another", "Character name required: invalid", "custom reason"] {
+        assert_eq!(refusal_text(value), value);
+    }
+    for (reason, action) in [
+        ("connection lost: timed out", "connection"),
+        ("the server didn't answer: unknown", "connection"),
+        ("tls: not the listed fingerprint", "Stop"),
+        ("protocol: the introducer named another server", "Stop"),
+        ("the introducer didn't answer", "invite"),
+        ("that server isn't running, or isn't open to others", "invite"),
+        ("kicked: test", "host"),
+        ("the same player connected again", "another copy"),
+        ("closed by peer: the server stopped (code 4)", "restarting"),
+        ("the server closed the stream", "running"),
+        ("protocol: expected a challenge", "versions"),
+        ("unknown", "console"),
+    ] {
+        let hint = drop_text(reason);
+        assert!(hint.len() <= 60 && hint.contains(action), "{hint}");
+    }
+}
+
 // A toast cannot be withdrawn. Report elapsed milestones, never current
 // state or a promised retry. The retry sentinel is not a clock for UI.
 #[derive(Clone, Copy)]
@@ -107,8 +197,6 @@ struct Net {
     story_notice: Option<Instant>,
     send_gate: crate::takeoff::SenderThrottle,
     seq: u32,
-    /// Our clock for [`PlayerState::time`].
-    start: Option<Instant>,
     /// A path being recorded: the file, when it started, points so far.
     record: Option<(std::fs::File, Instant, u32, String)>,
     /// The server last connected to, while we mean to stay in.
@@ -118,6 +206,7 @@ struct Net {
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
+    share_fluxer: bool,
 }
 
 static NET: Mutex<Net> = Mutex::new(Net {
@@ -126,11 +215,11 @@ static NET: Mutex<Net> = Mutex::new(Net {
     story_notice: None,
     send_gate: crate::takeoff::SenderThrottle::new(SEND_EVERY),
     seq: 0,
-    start: None,
     record: None,
     server: None,
     retry: None,
     pin: None,
+    share_fluxer: false,
 });
 
 fn net() -> std::sync::MutexGuard<'static, Net> {
@@ -191,11 +280,25 @@ pub fn connect(m: &Mod, addr: &str) -> Result<String, String> {
 /// As [`connect`], to a server whose certificate must have `pin` as its
 /// fingerprint (joined from the list).
 pub fn connect_pinned(m: &Mod, addr: &str, pin: Option<&str>) -> Result<String, String> {
+    connect_listed(m, addr, pin, false)
+}
+
+/// Whether the server joined (or being joined) has the player's Fluxer
+/// account: one that requires Fluxer, joined from F8.
+pub fn sharing_fluxer() -> bool {
+    net().share_fluxer
+}
+
+pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool) -> Result<String, String> {
     if disconnect() {
         // The old receiver is gone; it can no longer deliver its disconnect event.
         CLEAR_ON_TICK.store(true, Ordering::Release);
     }
-    net().pin = pin.map(str::to_owned);
+    {
+        let mut n = net();
+        n.pin = pin.map(str::to_owned);
+        n.share_fluxer = share_fluxer;
+    }
     open(m, addr)
 }
 
@@ -222,12 +325,16 @@ fn only_an_accepted_join_replaces_the_last_destination_and_pin() {
 
 /// A new client to `addr`, kept as the one in use.
 fn open(m: &Mod, addr: &str) -> Result<String, String> {
-    let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| e.to_string())?;
+    let identity = Identity::load_or_create(&m.data_dir().join("identity.key")).map_err(|e| format!("Check profile access. Keep the identity file. {e}"))?;
     let key = identity.public_hex();
     let name = name(m);
-    let pin = net().pin.clone();
-    let client = Client::connect_build(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD)).map_err(|e| e.to_string())?;
+    let (pin, share) = {
+        let n = net();
+        (n.pin.clone(), n.share_fluxer)
+    };
+    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
+    crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
     #[cfg(windows)]
     crate::voice::new_session();
@@ -238,6 +345,9 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         n.server = Some(addr.to_owned());
         resources::new_connection();
         n.progress = JoinProgress::Admission(Instant::now(), n.retry.is_some(), 0);
+        puppets::unseen::reset();
+        #[cfg(windows)]
+        crate::rig::drive::session_end();
         n.client = Some(client);
         n.story_notice = None;
     }
@@ -254,9 +364,12 @@ const REJOIN_WITHIN: Duration = Duration::from_secs(120);
 /// sixm is unloading (a reload): leave for a moment so the server holds our
 /// id, and note the server for the next load.
 pub fn away(m: &Mod) {
+    #[cfg(windows)]
+    crate::rig::drive::session_end();
     let (client, server, pin) = {
         let mut n = net();
         n.progress.cancel();
+        puppets::unseen::reset();
         (n.client.take(), n.server.take(), n.pin.take())
     };
     if let Some(addr) = &server {
@@ -541,6 +654,7 @@ fn clear_replicas(m: &Mod) {
     npcs::release_population(m);
     npcs::clear();
     combat::reset();
+    crate::things::stop();
     combat::disconnected(m);
     crate::ride::reset(m);
     crate::radio::reset();
@@ -563,6 +677,8 @@ pub fn fatal_scope() -> Option<String> {
 }
 
 pub fn disconnect() -> bool {
+    #[cfg(windows)]
+    crate::rig::drive::session_end();
     cancel_startup(&AUTOJOIN);
     *PASSENGER_SEAT.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
     crate::ride::clear_pending();
@@ -573,7 +689,9 @@ pub fn disconnect() -> bool {
         n.retry = None;
         n.progress.cancel();
         n.pin = None;
+        n.share_fluxer = false;
         n.send_gate.reset();
+        puppets::unseen::reset();
         n.client.take()
     };
     crate::ending::left();
@@ -816,7 +934,7 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
         }
     }
     if let Some(newest) = l.seen.back().copied() {
-        view.players.insert(99, larp_net::PlayerInfo { id: 99, name: "loop".into(), key: "00000000".into() });
+        view.players.insert(99, larp_net::PlayerInfo { id: 99, name: "loop".into(), key: "00000000".into(), fluxer: None });
         view.states.insert(99, newest);
         view.history.insert(99, l.seen.clone());
         view.player_rtt.insert(99, l.rtt);
@@ -861,6 +979,8 @@ pub fn tick(m: &Mod) {
             send_flight(m, client, why, crate::recorder::current(), "auto");
         }
         for e in events {
+            #[cfg(windows)]
+            if matches!(e, Event::Connected { .. } | Event::Disconnected(_) | Event::Refused(_)) { crate::rig::drive::session_end(); }
             progress.observe(&e);
             if let Some(note) = joined_note(&e, n.server.as_deref(), n.pin.as_deref()) {
                 let dir = m.data_dir();
@@ -945,8 +1065,9 @@ pub fn tick(m: &Mod) {
             }
             match &e {
                 Event::Refused(reason) => {
-                    crate::menu::refused(reason);
-                    crate::ui::notify(&m, &format!("sixm: {e}"), 5000);
+                    let hint = refusal_text(reason);
+                    crate::menu::refused(hint);
+                    crate::ui::notify(&m, &format!("SixM: refused: {hint}"), 5000);
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                 }
                 Event::Connected { .. } => {
@@ -960,7 +1081,7 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Left(_) => console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Dim),
                 Event::Disconnected(why) => {
-                    crate::menu::join_dropped(why);
+                    crate::menu::join_dropped(drop_text(why));
                     console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
@@ -997,6 +1118,7 @@ pub fn tick(m: &Mod) {
     n.progress = progress;
     n.story_notice = story_notice;
     if let Some(why) = dropped {
+        puppets::unseen::reset();
         // Refused or kicked, or the same player came in from elsewhere: no
         // use trying again. Anything else (the server went, the network
         // did): try again, waiting longer each time.
@@ -1008,9 +1130,9 @@ pub fn tick(m: &Mod) {
         if hopeless || n.server.is_none() {
             n.progress.cancel();
             n.server = None;
-            crate::ui::notify(&m, &format!("sixm: disconnected: {why}"), 5000);
+            crate::ui::notify(&m, &format!("SixM: {}", drop_text(&why)), 5000);
         } else {
-            crate::ui::notify(&m, &format!("SixM: connection lost ({why}). It reconnects by itself."), 5000);
+            crate::ui::notify(&m, &format!("SixM: {} Check players in the console before rejoining.", drop_text(&why)), 5000);
             let now = Instant::now();
             n.progress = JoinProgress::Backoff(now, 0);
             n.retry = Some((now + wait, wait));
@@ -1081,8 +1203,7 @@ pub fn tick(m: &Mod) {
     // The sampler consumes edge-triggered events (e.g. a single shot). The
     // unreadable-state diagnostic must inspect this sample, not take another.
     let snapshot = if send_now && (connected || n.record.is_some()) {
-        let start = *n.start.get_or_insert_with(Instant::now);
-        let time = start.elapsed().as_millis() as u32;
+        let time = sample_clock();
         // No fallback to the airborne native pose, even on a failed seat read.
         crate::tp::public_state(m, time, n.client.as_ref())
             .unwrap_or_else(|| player_state(m, time, n.client.as_ref()))
@@ -1141,6 +1262,7 @@ pub fn tick(m: &Mod) {
     // Mid-teleport the game has enough to load: nothing of others' is made.
     // Only the car that travels goes on being shared.
     if crate::tp::busy() {
+        puppets::unseen::suspend(client);
         crate::timed(m, "net/tp", || crate::tp::underway(m, client));
         return;
     }
@@ -1148,12 +1270,14 @@ pub fn tick(m: &Mod) {
     // Before any puppet is taken away for being far off: our driver's is not.
     crate::tp::watch(m, &view);
     if crate::tp::busy() {
+        puppets::unseen::suspend(client);
         return;
     }
     let local = game::player_ped(m).and_then(|p| world::model_of(m, p)).unwrap_or(world::PLAYER_MODEL_FALLBACK);
     let shared = objects::vehicles(&view);
     // Each part timed: a 7 s tick (2026-12-11) could not say which part.
     let mut hits = crate::timed(m, "net/puppets", || puppets::tick(m, &view, local, &shared));
+    puppets::unseen::flush(client);
     crate::timed(m, "net/nameplates", || crate::nameplates::draw(m, &view));
     crate::recorder::sample(m, &view);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
@@ -1200,6 +1324,12 @@ pub fn has_client() -> bool { net().client.is_some() }
 
 pub fn joined() -> bool { net().client.as_ref().is_some_and(Client::joined) }
 
+// Same origin as outgoing player states. Never re-lock NET from the resource tick.
+pub(crate) fn sample_clock() -> u32 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
 pub fn view() -> Option<larp_net::View> {
     net().client.as_ref().map(Client::view)
 }
@@ -1220,7 +1350,8 @@ pub fn players() -> String {
         let more = v.states.get(&p.id).map_or(String::new(), |(s, _)| {
             format!(" speed {:.1} flags {:#x} weapon {:x} vehicle {:x}", s.speed, s.flags, s.weapon, s.vehicle)
         });
-        lines.push(format!("#{} {} ({}) ping {} {state}{more}", p.id, p.name, p.short_key(), ms(v.ping_of(p.id).as_ref())));
+        let note = if puppets::unseen::waiting(&v, p.id) { " (no body here yet)" } else { "" };
+        lines.push(format!("#{} {} ({}) ping {} {state}{more}{note}", p.id, p.name, p.short_key(), ms(v.ping_of(p.id).as_ref())));
     }
     lines.push(format!("{} players", v.players.len() + usize::from(v.id.is_some())));
     lines.join("\n")

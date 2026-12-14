@@ -55,6 +55,21 @@ pub struct View<'a> {
     pub tab_buttons: &'a str,
     /// The pad this frame: up or down the list, join, back, read again, switch mode.
     pub pad: Pad,
+    pub fluxer: Fluxer<'a>,
+}
+
+/// Signing in with Fluxer, as the browser shows it.
+#[derive(Clone, Copy, Default)]
+pub struct Fluxer<'a> {
+    /// Signed in: the name the account shows.
+    pub account: Option<&'a str>,
+    /// The browser is out.
+    pub waiting: bool,
+    /// The browser came back; the server list is finishing.
+    pub finishing: bool,
+    pub failed: Option<&'a str>,
+    /// The account's username would do as the player name (and isn't it).
+    pub name_fits: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -89,6 +104,14 @@ pub enum Action {
     /// Ask for a new name.
     Rename,
     Settings,
+    /// Open the browser to sign in with Fluxer.
+    FluxerSignIn,
+    /// Sign in with Fluxer, then join the listed server with this key.
+    FluxerJoin(String),
+    FluxerCancel,
+    FluxerSignOut,
+    /// Play under the Fluxer username.
+    FluxerName,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -105,6 +128,10 @@ pub struct State {
     tab: Tab,
     filter: Filter,
     reset_enter_held: bool,
+    /// The server whose Fluxer notice is on screen.
+    notice: Option<Notice>,
+    /// The server History asks about before joining it with Fluxer.
+    asked: Option<String>,
     reset_click: bool,
     /// The key of the server picked in the list.
     picked: Option<String>,
@@ -548,6 +575,8 @@ impl State {
                     actions.push(Action::Rename);
                 }
                 ui.label(RichText::new(format!("Playing as {}", view.name)).color(DIM));
+                ui.separator();
+                fluxer_status(ui, &view.fluxer, actions);
             });
         });
         ui.horizontal(|ui| {
@@ -583,6 +612,8 @@ impl State {
                 ui.label(format!("Joining {joining}..."));
             } else if let Some((note, [r, g, b])) = view.note {
                 ui.colored_label(Color32::from_rgb(r, g, b), note);
+            } else if let Some(failed) = view.fluxer.failed {
+                ui.colored_label(RED, failed);
             } else if let Some(error) = view.error {
                 ui.colored_label(RED, format!("The server list could not be read: {error}"));
             } else {
@@ -677,7 +708,16 @@ impl State {
             if view.pad.switch && view.confirm == Some(server.key.as_str()) {
                 actions.push(Action::Switch(server.key.clone()));
             } else if enter || view.pad.accept {
-                actions.push(Action::Join(server.key.clone()));
+                if !needs_fluxer(&server.listing) {
+                    actions.push(Action::Join(server.key.clone()));
+                } else if !view.fluxer.waiting
+                    && !view.fluxer.finishing
+                    && self.notice.as_ref().is_some_and(|n| {
+                        n.read(&server.key, ui.input(|i| i.time), ui.ctx().cumulative_frame_nr())
+                    })
+                {
+                    actions.push(Action::FluxerJoin(server.key.clone()));
+                }
             }
         }
 
@@ -739,7 +779,7 @@ impl State {
                         }
                         if star {
                             self.star(dir, &server.key);
-                        } else if row.double_clicked() && !self.reset_click {
+                        } else if row.double_clicked() && !self.reset_click && !needs_fluxer(&server.listing) {
                             actions.push(Action::Join(server.key.clone()));
                         } else if row.clicked() {
                             // The second click on Clear may land on a restored row.
@@ -772,21 +812,41 @@ impl State {
             if let Some(story) = story {
                 ui.label(RichText::new(if story { "Story mode" } else { "Online" }).color(PINK));
             }
-            for tag in l.tags.iter().take(8) {
+            for tag in l.tags.iter().filter(|t| !t.starts_with("fluxer")).take(8) {
                 ui.label(RichText::new(tag).small().color(DIM));
             }
         });
+        let fluxer_required = needs_fluxer(l);
+        if fluxer_required {
+            let said = ui.colored_label(PINK, FLUXER_SHARED).rect;
+            let (now, frame) = (ui.input(|i| i.time), ui.ctx().cumulative_frame_nr());
+            // Pushed out by a long name or many tags, it wasn't read.
+            let whole = ui.clip_rect().expand(1.0).contains_rect(said);
+            self.notice = whole.then(|| Notice::shown(self.notice.take(), &server.key, now, frame));
+            // The server names its players after their Fluxer account.
+            ui.label(
+                RichText::new(match view.fluxer.account {
+                    Some(account) => format!("You play here as {account}, your Fluxer name."),
+                    None => "You play here under your Fluxer name.".to_owned(),
+                })
+                .color(DIM),
+            );
+        }
+        // Signing in first, then joining, where the server needs it and the
+        // player has nothing to show it.
+        let sign_in_first = fluxer_required && view.fluxer.account.is_none();
         if !l.description.is_empty() {
             ui.add_space(4.0);
             ui.label(&l.description);
         }
         ui.add_space(8.0);
         if l.version == view.version {
-            ui.colored_label(GOOD, "Compatible with your game");
+            ui.colored_label(GOOD, "Protocol matches. The server may still require a newer build.");
         } else {
             ui.colored_label(
                 WARN,
-                format!("Runs protocol {} (yours is {})", l.version, view.version),
+                format!("Runs protocol {} (yours is {}). {}", l.version, view.version,
+                    if l.version > view.version { "Update SixM and restart." } else { "Ask the host to update SixM." }),
             );
         }
         ui.label(
@@ -808,18 +868,27 @@ impl State {
             let switching = view.confirm == Some(server.key.as_str());
             let text = if switching {
                 "Switch mode and join"
+            } else if sign_in_first {
+                "Sign in with Fluxer and join"
+            } else if fluxer_required {
+                "Join with Fluxer"
             } else {
                 "Join"
             };
             if ui
                 .add_enabled(
-                    view.joining.is_none() && l.version == view.version,
+                    view.joining.is_none()
+                        && !view.fluxer.waiting
+                        && !view.fluxer.finishing
+                        && l.version == view.version,
                     egui::Button::new(RichText::new(text).strong()),
                 )
                 .clicked()
             {
                 actions.push(if switching {
                     Action::Switch(server.key.clone())
+                } else if fluxer_required {
+                    Action::FluxerJoin(server.key.clone())
                 } else {
                     Action::Join(server.key.clone())
                 });
@@ -859,22 +928,46 @@ impl State {
             });
             return;
         }
+        // Above the list, where nothing scrolls it out of sight.
+        let asked = self.asked.as_ref().and_then(|k| view.servers.iter().find(|s| &s.key == k && needs_fluxer(&s.listing)));
+        let busy = view.joining.is_some() || view.fluxer.waiting || view.fluxer.finishing;
+        if let Some(server) = asked {
+            ui.add(egui::Label::new(RichText::new(list::mode(&server.listing.name).1).strong()).truncate());
+            ui.colored_label(PINK, FLUXER_SHARED);
+            let mut done = false;
+            ui.horizontal(|ui| {
+                if ui.add_enabled(!busy, egui::Button::new("Join with Fluxer")).clicked() {
+                    actions.push(Action::FluxerJoin(server.key.clone()));
+                    done = true;
+                }
+                done |= ui.button("Cancel").clicked();
+            });
+            ui.separator();
+            if done {
+                self.asked = None;
+            }
+        }
+        let mut ask = None;
         egui::ScrollArea::vertical()
             .id_salt("history")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for visit in &self.history {
+                    // A server still listed is joined as the list has it now.
+                    let listed = view
+                        .servers
+                        .iter()
+                        .find(|s| !visit.key.is_empty() && s.key == visit.key);
+                    // It may require Fluxer only since the last visit.
+                    let fluxer = listed.is_some_and(|s| needs_fluxer(&s.listing));
                     ui.horizontal(|ui| {
+                        let text = if fluxer { "Join with Fluxer..." } else { "Join" };
                         if ui
-                            .add_enabled(view.joining.is_none(), egui::Button::new("Join"))
+                            .add_enabled(if fluxer { !busy } else { view.joining.is_none() }, egui::Button::new(text))
                             .clicked()
                         {
-                            // A server still listed is joined as the list has it now.
-                            match view
-                                .servers
-                                .iter()
-                                .find(|s| !visit.key.is_empty() && s.key == visit.key)
-                            {
+                            match listed {
+                                Some(listed) if fluxer => ask = Some(listed.key.clone()),
                                 Some(listed) => actions.push(Action::Join(listed.key.clone())),
                                 None => actions.push(Action::Direct {
                                     name: visit.name.clone(),
@@ -894,6 +987,9 @@ impl State {
                     });
                 }
             });
+        if ask.is_some() {
+            self.asked = ask;
+        }
     }
 
     fn direct(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -968,6 +1064,20 @@ mod tests {
     }
 
     #[test]
+    fn enter_joins_with_fluxer_only_after_the_notice() {
+        let n = Notice::shown(None, "a", 10.0, 1);
+        assert!(!n.read("a", 10.1, 2), "only just shown");
+        let n = Notice::shown(Some(n), "a", 10.6, 2);
+        assert!(n.read("a", 10.7, 3));
+        assert!(!n.read("b", 10.7, 3), "another server's");
+        assert!(!n.read("a", 10.7, 5), "gone from the screen since");
+        // Another server, or back after a while: from the start.
+        assert!(!Notice::shown(Some(n), "b", 10.8, 3).read("b", 10.9, 4));
+        let back = Notice::shown(Some(Notice { key: "a".into(), since: 1.0, frame: 3 }), "a", 20.0, 9);
+        assert!(!back.read("a", 20.1, 10));
+    }
+
+    #[test]
     fn reset_needs_a_listed_key_on_this_tab() {
         let servers = [Listed {
             key: "listed".into(),
@@ -1015,5 +1125,77 @@ mod tests {
         assert_eq!(ago(120), "2 min ago");
         assert_eq!(ago(2 * 3600), "2 h ago");
         assert_eq!(ago(3 * 86_400), "3 days ago");
+    }
+}
+
+const FLUXER_SHARED: &str = "Fluxer required: this server and its players see your Fluxer name and profile.";
+
+/// How long the notice is on screen before Enter or the pad joins.
+const NOTICE: f64 = 0.5;
+
+/// Which server's Fluxer notice is drawn, since when, and in which frame last.
+struct Notice {
+    key: String,
+    since: f64,
+    frame: u64,
+}
+
+impl Notice {
+    /// After drawing it for `key`: the time goes on only if the frame before had it too.
+    fn shown(before: Option<Self>, key: &str, now: f64, frame: u64) -> Self {
+        match before {
+            Some(n) if n.key == key && n.frame + 1 >= frame => Self { frame, ..n },
+            _ => Self { key: key.to_owned(), since: now, frame },
+        }
+    }
+
+    /// Whether the player had it in front of them for `key` until now.
+    fn read(&self, key: &str, now: f64, frame: u64) -> bool {
+        self.key == key && self.frame + 1 >= frame && now - self.since >= NOTICE
+    }
+}
+
+/// Whether joining shares the player's Fluxer account: said beside every
+/// button that does.
+fn needs_fluxer(l: &larp_net::list::Listing) -> bool {
+    l.tags.iter().any(|t| t == "fluxer-required")
+}
+
+/// The top bar's Fluxer part (drawn right to left).
+fn fluxer_status(ui: &mut egui::Ui, fluxer: &Fluxer, actions: &mut Vec<Action>) {
+    if let Some(account) = fluxer.account {
+        if ui.small_button("Sign out").clicked() {
+            actions.push(Action::FluxerSignOut);
+        }
+        if fluxer.name_fits
+            && ui
+                .small_button("Use as name")
+                .on_hover_text("Play under your Fluxer username")
+                .clicked()
+        {
+            actions.push(Action::FluxerName);
+        }
+        ui.label(RichText::new(account).color(PINK));
+        ui.label(RichText::new("Fluxer:").color(DIM));
+    } else if fluxer.waiting {
+        if ui.small_button("Cancel").clicked() {
+            actions.push(Action::FluxerCancel);
+        }
+        ui.label(RichText::new("Finish signing in in your browser").color(DIM));
+        ui.spinner();
+    } else if fluxer.finishing {
+        if ui.button("Cancel").clicked() {
+            actions.push(Action::FluxerCancel);
+        }
+        ui.label(RichText::new("Signing in...").color(DIM));
+        ui.spinner();
+    } else if ui
+        .button(RichText::new("Sign in with Fluxer").color(PINK))
+        .on_hover_text(
+            "Opens your browser. Only servers you join with Fluxer receive your account.",
+        )
+        .clicked()
+    {
+        actions.push(Action::FluxerSignIn);
     }
 }
