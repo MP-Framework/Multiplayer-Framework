@@ -391,6 +391,8 @@ struct Candidate {
     heard: Instant,
     /// Their health as they last sent it: 0 when dead.
     health: i16,
+    /// Their armour as they last sent it; `None` from an older build.
+    armour: Option<f32>,
 }
 
 /// The players picked by [`pick`], and when.
@@ -433,6 +435,7 @@ pub(crate) fn pick(view: &View) {
                         } else {
                             state.health
                         },
+                        armour: state.armour,
                     })
                 }),
         );
@@ -605,7 +608,8 @@ pub(crate) fn draw(m: &Mod) {
         .iter()
         .map(|&(distance, id, x, y, name)| {
             let (scale, opacity) = style(distance, range);
-            let health = picked.0.iter().find(|c| c.id == id).map(|c| health_share(c.health, most));
+            let them = picked.0.iter().find(|c| c.id == id);
+            let health = them.map(|c| health_share(c.health, most));
             crate::ui::plates::Plate {
                 x,
                 y,
@@ -614,8 +618,7 @@ pub(crate) fn draw(m: &Mod) {
                 scale,
                 opacity,
                 health,
-                // The game has no way to read armour yet: none is drawn.
-                armour: None,
+                armour: them.and_then(|c| c.armour).map(armour_share),
                 voice: voice_of(id),
             }
         })
@@ -631,6 +634,14 @@ pub(crate) fn draw(m: &Mod) {
 /// `health` as a share of `most`, from 0 to 1.
 fn health_share(health: i16, most: f32) -> f32 {
     (f32::from(health) / most.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Full armour, in the game's own number.
+const FULL_ARMOUR: f32 = 100.0;
+
+/// `armour` as a share of full armour, from 0 to 1.
+fn armour_share(armour: f32) -> f32 {
+    (armour / FULL_ARMOUR).clamp(0.0, 1.0)
 }
 
 /// What player `id`'s plate shows of their voice.
@@ -886,6 +897,13 @@ pub(crate) mod perf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn armour_is_a_share_of_full_armour() {
+        assert_eq!(armour_share(0.0), 0.0);
+        assert_eq!(armour_share(FULL_ARMOUR / 2.0), 0.5);
+        assert_eq!(armour_share(FULL_ARMOUR * 3.0), 1.0);
+    }
+
     #[test]
     fn health_is_a_share_of_the_most() {
         assert_eq!(health_share(200, 200.0), 1.0);

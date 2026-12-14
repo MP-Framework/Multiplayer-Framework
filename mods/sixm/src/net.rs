@@ -704,6 +704,21 @@ pub fn disconnect() -> bool {
     }
 }
 
+/// Logs our armour when it changes, so its scale can be read from the log.
+fn log_armour(m: &Mod, armour: Option<f32>) {
+    static LAST: Mutex<Option<f32>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(now) = armour
+        && last.is_none_or(|was| (now - was).abs() >= 0.5)
+    {
+        m.log(&format!(
+            "armour: {now:.1} (was {})",
+            last.map_or("unknown".into(), |w| format!("{w:.1}"))
+        ));
+        *last = Some(now);
+    }
+}
+
 /// The player's state as larp-net sends it: the vehicle's place and
 /// motion when in one.
 pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Option<PlayerState> {
@@ -714,6 +729,8 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
     let model = world::model_of(m, player).unwrap_or(0);
     let weapon = world::weapon(m, player);
     let mut s = PlayerState { time, health, model, weapon, ..PlayerState::default() };
+    s.armour = if dead { Some(0.0) } else { world::armour(m, player) };
+    log_armour(m, s.armour);
     match world::vehicle_of(m, player) {
         Some(v) => {
             let at = game::coords(m, v)?;
