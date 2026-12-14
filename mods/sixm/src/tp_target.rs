@@ -75,6 +75,15 @@ pub(super) fn destination(pos: [f32; 3], age: Duration, clearance: f32) -> Resul
     Ok(offset)
 }
 
+pub(super) fn anchored_slot(anchor: [f32; 3], age: Duration, current: [f32; 3],
+                            current_age: Duration, slot: u8) -> Result<[f32; 3], String> {
+    destination(current, current_age, 0.0)?;
+    if anchor.iter().zip(current).any(|(a, b)| (*a - b).abs() > 2.0) {
+        return Err("Group destination has moved.".into());
+    }
+    group_destination(anchor, age, slot)
+}
+
 /// Four rings of 16 slots, 32-80 m from the locally seen target.
 pub(super) fn group_destination(pos: [f32; 3], age: Duration, slot: u8) -> Result<[f32; 3], String> {
     if slot >= 64 { return Err("Invalid group landing slot.".into()); }
@@ -189,4 +198,15 @@ fn group_slots_fit_cars_and_reject_unusable_targets() {
     assert!(group_destination([0.; 3], Duration::ZERO, 64).is_err());
     assert!(group_destination([0.; 3], Duration::from_secs(4), 0).is_err());
     assert!(group_destination([99_999., 0., 0.], Duration::ZERO, 0).is_err());
+}
+
+#[test]
+fn a_newer_position_cannot_shift_a_group_slot() {
+    let fresh = Duration::ZERO;
+    let old = Duration::from_secs(4);
+    let slot = |age, x, current_age| anchored_slot([0.; 3], age, [x, 0., 0.], current_age, 0);
+    assert_eq!(slot(fresh, 1., fresh).unwrap(), [32., 0., 0.5]);
+    assert!(slot(fresh, 3., fresh).is_err());
+    assert!(slot(old, 0., fresh).is_err());
+    assert!(slot(fresh, 0., old).is_err());
 }

@@ -715,7 +715,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let result = if v.id.is_some() && live_ped(m).is_some() && !crate::tp::pending()
                 && crate::net::sample_clock().wrapping_sub(stamp) < 2000
                 && v.history.get(&id).is_some_and(|h| h.iter().any(|(s,_)| anchors.contains(&Some((s.time,s.seq))))) {
-                crate::tp::visit(m,&v,id,String::new(),true,slot).map(|_| "Admin travel starting.".to_string())
+                // Group slots must use the exact sample checked at dispatch, not
+                // an older broadcast or a newer, possibly distant position.
+                crate::tp::visit(m,&v,id,String::new(),true,slot.map(|n| (n, anchors[0]))).map(|_| "Admin travel starting.".to_string())
             } else { Err("Admin visit unavailable. Try again in Free Roam.".into()) };
             crate::ui::notify(m,&result.unwrap_or_else(|e| e),4000);
         }
