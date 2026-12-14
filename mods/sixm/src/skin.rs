@@ -50,11 +50,22 @@ struct Skin {
     model: u64,
     style: Option<i32>,
     checked: Instant,
+    /// The last check saw us in our own character, in ordinary play.
+    home: bool,
 }
 
 impl Skin {
     fn matches(&self, player: Guid, model: Option<u64>) -> bool {
         player != self.own && model == Some(self.model)
+    }
+
+    /// Whether we are home for good: in our own character at two checks one
+    /// after the other, both in ordinary play. Around a death, a loading
+    /// screen or a scene the game may put us there for a moment only.
+    fn settled(&mut self, at_home: bool, calm: bool) -> bool {
+        let before = self.home;
+        self.home = at_home && calm;
+        before && self.home
     }
 
     /// Whether `now` is the character we left our own for. The very ped we
@@ -155,9 +166,10 @@ fn maintain(m: &Mod) {
         *active
     };
     let Some(g) = game::player_ped(m) else { return };
-    if g == skin.own {
+    let calm = g == skin.own && in_play(m, g);
+    if state().active.as_mut().is_some_and(|s| s.settled(g == skin.own, calm)) {
         came_home(m, skin);
-    } else if living(m, g) && skin.matches(g, world::model_of(m, g)) {
+    } else if g != skin.own && living(m, g) && skin.matches(g, world::model_of(m, g)) {
         let (_, wanted) = source(Some(skin), g, |own| own_style(m, own));
         if wanted != skin.style {
             let mut s = state();
@@ -195,6 +207,14 @@ fn move_into(m: &Mod, from: Guid, ped: Guid) -> bool {
     true
 }
 
+/// Alive, the picture there and the game's own camera on: no death, loading
+/// screen or scene that still has its own plans for the character.
+fn in_play(m: &Mod, player: Guid) -> bool {
+    !world::is_dead(m, player)
+        && world::screen_faded_in(m)
+        && m.call(n::IS_GAMEPLAY_CAM_RENDERING, &Args::new()).is_some_and(|r| r.bool())
+}
+
 /// The game put us back into our own character by itself: it is shown and
 /// moves again, and the ped we played goes.
 fn came_home(m: &Mod, skin: Skin) {
@@ -212,7 +232,8 @@ fn restore(m: &Mod) {
     let own = skin.own;
     let Some(now) = game::player_ped(m) else { return };
     if now == own {
-        came_home(m, skin);
+        // Otherwise `maintain` does it once play goes on.
+        if in_play(m, own) { came_home(m, skin); }
         return;
     }
     if world::existence(m, own) == Some(false) {
@@ -236,6 +257,12 @@ fn restore(m: &Mod) {
 pub fn stop(m: &Mod) {
     state().asked = None;
     state().pending = None;
+    let skin = state().active;
+    if let Some(skin) = skin && game::player_ped(m) == Some(skin.own) {
+        // No later check comes: the mod is going.
+        came_home(m, skin);
+        return;
+    }
     restore(m);
 }
 
@@ -290,7 +317,11 @@ pub fn tick(m: &Mod) {
                     && world::model_of(m, g) == Some(p.model)
             });
             if let Some(ped) = new {
-                let previous = state().active.filter(|s| s.own != player);
+                // Home again a moment ago and not yet tidied up: the old
+                // borrowed ped must not stay behind.
+                let home = state().active.filter(|s| s.own == player);
+                if let Some(old) = home { came_home(m, old); }
+                let previous = state().active;
                 let (own, wanted) = source(previous, player, |g| own_style(m, g));
                 m.call(n::SET_ENTITY_AS_MISSION_ENTITY, &Args::new().guid(ped).bool(true).bool(true));
                 let health = world::health(m, player);
@@ -313,7 +344,7 @@ pub fn tick(m: &Mod) {
                     let checked = Instant::now();
                     s.active = Some(Skin {
                         own,
-                        borrowed: ped, model: p.model, style: wanted, checked,
+                        borrowed: ped, model: p.model, style: wanted, checked, home: false,
                     });
                     s.last = Some(checked);
                 }
@@ -339,7 +370,7 @@ mod tests {
         let own = Guid { low: 1, high: 0 };
         let borrowed = Guid { low: 2, high: 0 };
         let new = Guid { low: 2, high: 1 };
-        let skin = Skin { own, borrowed, model: 3, style: Some(4), checked: Instant::now() };
+        let skin = Skin { own, borrowed, model: 3, style: Some(4), checked: Instant::now(), home: false };
         assert!(skin.matches(new, Some(3)));
         assert_ne!(skin.borrowed, new);
         assert!(!skin.matches(own, Some(3)));
@@ -352,12 +383,23 @@ mod tests {
     }
 
     #[test]
+    fn home_only_after_two_calm_checks_in_a_row() {
+        let g = |low| Guid { low, high: 0 };
+        let mut s = Skin { own: g(1), borrowed: g(2), model: 3, style: None, checked: Instant::now(), home: false };
+        // A moment at home, then back in the borrowed one.
+        assert!(!s.settled(true, true) && !s.settled(false, false));
+        // Dead or loading between.
+        assert!(!s.settled(true, true) && !s.settled(true, false) && !s.settled(true, true));
+        assert!(s.settled(true, true));
+    }
+
+    #[test]
     fn missing_style_keeps_the_swap_and_retries_only_the_original() {
         let own = Guid { low: 1, high: 0 };
         let borrowed = Guid { low: 2, high: 0 };
         let (original, style) = source(None, own, |_| Some(0));
         assert_eq!((original, style), (own, None));
-        let mut skin = Skin { own, borrowed, model: 3, style, checked: Instant::now() };
+        let mut skin = Skin { own, borrowed, model: 3, style, checked: Instant::now(), home: false };
         assert_eq!(verify(Some(true), style, true, || panic!(), |_| panic!()), Some(false));
         let wanted = 0x802c604du32 as i32;
         skin.style = source(Some(skin), borrowed, |g| { assert_eq!(g, own); Some(wanted) }).1;
@@ -370,7 +412,7 @@ mod tests {
         let borrowed = Guid { low: 2, high: 0 };
         let fresh = Guid { low: 2, high: 1 };
         for style in [None, Some(9)] {
-            let skin = Skin { own, borrowed, model: 3, style, checked: Instant::now() };
+            let skin = Skin { own, borrowed, model: 3, style, checked: Instant::now(), home: false };
             let mut hidden = Vec::new();
             let mut deleted = Vec::new();
             retire(None, own, |g| hidden.push(g), |_| panic!());
