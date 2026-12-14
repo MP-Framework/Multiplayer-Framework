@@ -22,6 +22,7 @@ local function wrap(name,op)
         end
         if (name=="rawExecute" or name=="prepare") and type(p)=="table" and type(p[1])=="table" then
             if #p>64 or not next(p) then
+                print("database: invalid parameter batches", if type(sql)=="string" then string.sub(sql,1,80) else "")
                 if type(cb)=="function" then cb(nil,"invalid parameter batches") end
                 return nil,"invalid parameter batches"
             end
@@ -52,7 +53,7 @@ local function wrap(name,op)
     holder[name]=function(_,...) return go(false,...) end
     holder[name.."_async"]=function(_,...) return go(true,...) end
 end
-for name,op in {query="query",single="one",scalar="scalar",insert="insert",update="run",prepare="prepare",rawExecute="rawExecute",transaction="transaction"} do
+for name,op in {execute="query",query="query",single="one",scalar="scalar",insert="insert",update="run",prepare="prepare",rawExecute="rawExecute",transaction="transaction"} do
     wrap(name,op)
 end
 for alias,name in {fetchAll="query",fetchScalar="scalar",execute="update",insert="insert",transaction="transaction"} do

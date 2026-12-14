@@ -56,6 +56,13 @@ use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
+
+#[cfg(test)]
+pub(crate) fn database_fixture(dir: &Path) -> Result<Vec<String>, String> {
+    let (manifest, fx) = fivem::load(dir, "fxmanifest.lua")?;
+    assert!(fx.notes.is_empty(), "{:?}", fx.notes);
+    Ok(manifest.server_scripts)
+}
 mod registry;
 mod places;
 mod areas;
@@ -378,14 +385,29 @@ impl Host {
                 self.say(said);
             }
         }
+        let mut next_database = 0usize;
         loop {
             match rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(i @ In::Settle(_)) => {
+                    self.take(i);
+                    break;
+                }
                 Ok(i) => self.take(i),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            let until = Instant::now() + Duration::from_millis(2);
+            // A busy first resource must not keep later callbacks waiting forever.
+            let count = self.running.len();
+            let first = next_database % count.max(1);
+            for (name, resource) in self.running.iter().cycle().skip(first).take(count) {
+                next_database = (next_database % count) + 1;
+                if let Err(error) = resource.db.pump_until(&resource.vm, until) {
+                    (self.log)(format!("[{name}] database callback: {error}"));
+                }
+                if Instant::now() >= until { break; }
+            }
             for (name, r) in &self.running {
-                if let Err(e)=r.db.pump(&r.vm){(self.log)(format!("[{name}] database callback: {e}"));}
                 for e in r.vm.tick() {
                     (self.log)(format!("[{name}] error: {e}"));
                 }
@@ -403,6 +425,12 @@ impl Host {
                 self.fire_all("player_joined", &[player]);
             }
             In::Settle(done) => {
+                // Stop callbacks can still submit their final saves. Only then
+                // seal admission and fence all four workers.
+                for resource in self.running.values() {
+                    resource.vm.fire("resource_stopping", &[]);
+                    resource.db.stop();
+                }
                 self.db.settle(done);
             }
             In::Left(p) => {
@@ -577,9 +605,9 @@ impl Host {
         match self.running.remove(name) {
             Some(r) => {
                 if name == VOICE_RESOURCE { self.handle.set_voice_policy(None); }
-                r.db.stop();
                 r.lease.seal();
                 r.vm.fire("resource_stopping", &[]);
+                r.db.stop();
                 if r.has_client {
                     self.handle.stop_resource(name);
                 }
@@ -658,9 +686,9 @@ impl Host {
                 let again = self.running.contains_key(name);
                 let had_client = self.running.get(name).is_some_and(|o| o.has_client);
                 if let Some(old) = self.running.remove(name) {
-                    old.db.stop();
                     old.lease.seal();
                     old.vm.fire("resource_stopping", &[]);
+                    old.db.stop();
                 }
                 if had_client && !r.has_client {
                     self.handle.stop_resource(name);

@@ -33,5 +33,8 @@ for _, name in {"all","one","scalar","run","insert","transaction","mysql_run","m
         immediate=false
         return yield(token)
     end
-    db[name]=setmetatable({await=await},{__call=function(_,...) return call(...) end})
+    db[name]=setmetatable({await=await},{__call=function(_,sql,p,cb)
+        if type(p)=="function" then return call(sql,p) end
+        return call(sql,p,cb or function(_,e) if e then print(e) end end)
+    end})
 end
