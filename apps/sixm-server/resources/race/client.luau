@@ -860,9 +860,10 @@ net.on("race:car", function(serial, car)
     local r = current
     if not r or r.serial ~= serial or type(car) ~= "number" or r.car == car then return end
     r.car, r.awaitingCar, r.carAt = car, nil, now()
-    -- Seated once the move to the grid has landed: putting the player in
-    -- the car during it would move them a second way at once.
-    if r.moveTo then r.seatLater = true else seat(car) end
+    -- In it as soon as it is here: the game waits for a move to the grid
+    -- to land, and makes no shared car before (one from before this build
+    -- makes none until the move has settled).
+    seat(car)
     -- Still until GO: no jumping the start.
     if r.state ~= "running" then hold(true) end
 end)
@@ -967,7 +968,7 @@ on("tick", function()
             if not r.car then say("toast", "Your car is on its way.", nil, 4000) end
         end
         if there and not busy then
-            -- The move is done: into the car, if it came meanwhile.
+            -- The move is done: into the car again, if it was moved to it.
             r.moveTo = nil
             if r.seatLater then
                 r.seatLater = nil
