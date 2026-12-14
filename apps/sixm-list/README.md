@@ -33,6 +33,28 @@ use. Plain files, no dependencies: `public/index.html` (the browser), `api/heart
   untrusted `X-Forwarded-For` hop (`TRUSTED_PROXY`); names up to 48 characters, descriptions up to
   300, 8 tags, 256 player names. All text a server sends is shown as text, never as markup.
 
+## Fluxer sign-in
+
+`POST /api/fluxer` finishes a game's Fluxer sign-in (`lib/fluxer.js`). The game signs in in the
+player's browser (OAuth2 with PKCE, Fluxer sends the code back to `http://127.0.0.1:5368x/fluxer`
+on the player's PC) and posts `{ code, verifier, redirect_uri, key, signature }`, signed with its
+sixm key. The list swaps the code for a token with the application's secret, reads the account,
+revokes the token at once, and answers `{ pass: { data, signature } }`: the account and the
+game's key, signed with the list's pass key. Game servers check passes against that key's public
+half (`larp_net::fluxer::ISSUER`) and need no secret. At most 6 sign-ins a minute per IP.
+`GET /api/fluxer` says whether it is set up, and the pass key's public half.
+
+Both secrets are only in the Vercel project's environment variables, never in a file here:
+
+- `SIXM_FLUXER_CLIENT_SECRET`: the Fluxer application's secret (application
+  1581318667008737280).
+- `SIXM_FLUXER_PASS_KEY`: the pass key (Ed25519, PKCS#8 DER, base64). Its public half must be
+  `ISSUER` in `crates/larp-net/src/fluxer.rs`; a new key means a new sixm release, and passes
+  signed with the old one stop working.
+
+The Fluxer application has the redirect URIs `http://127.0.0.1:53682/fluxer`,
+`http://127.0.0.1:53683/fluxer` and `http://127.0.0.1:53684/fluxer` registered.
+
 ## Run it locally
 
 ```

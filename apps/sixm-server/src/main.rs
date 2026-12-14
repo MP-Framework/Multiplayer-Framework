@@ -642,7 +642,7 @@ fn serve(
         // A test rig on one PC ([`larp_net::meet::Ways::usual`]): act as if
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
-        let server = loop {
+        let mut server = loop {
             let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
@@ -893,13 +893,15 @@ fn serve(
             }
         }
         println!("{} stopping; {} players were in", stamp(), server.players().len());
-        // A closed window leaves a few seconds: both at once.
+        // A closed window leaves a few seconds: the players and what is stored
+        // come first, the router meanwhile, the list last.
         let on_list = reach.on_list();
         let router = tokio::task::spawn_blocking(move || reach.close());
-        if on_list {
-            leave_list(&site, &entries).await;
+        let left = server.goodbye().await;
+        // Those who did leave in time are handled in any case.
+        if !(resources.settle(std::time::Duration::from_secs(1)) && left) {
+            println!("{} the resources didn't hear of every player leaving in time", stamp());
         }
-        let _ = router.await;
         if !store::flush(std::time::Duration::from_secs(2)) {
             println!("{} what resources stored last could not be written", stamp());
             // Starting again would carry on without it: the host decides.
@@ -910,6 +912,10 @@ fn serve(
                 println!("{} not restarting: check the storage, then start the server again", stamp());
             }
         }
+        if on_list {
+            leave_list(&site, &entries).await;
+        }
+        let _ = router.await;
         restart_next
     })
 }

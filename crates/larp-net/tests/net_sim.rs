@@ -181,6 +181,35 @@ fn shared_drive_on_a_bad_link() {
     });
     assert!(c.view().objects.is_empty() && restarted.objects().is_empty());
 }
+/// A server that stops says so: its players don't wait for their connection
+/// to time out (15 s), and their games may try to come back.
+#[test]
+fn a_stopping_server_says_goodbye() {
+    let rt = runtime();
+    let mut server = start(&rt);
+    let client = Client::connect(&server.addr.to_string(), "stays", Identity::generate().unwrap()).unwrap();
+    eventually("joined", || client.joined());
+    client.events();
+    let at = Instant::now();
+    assert!(rt.block_on(server.goodbye()), "every connection is done");
+    assert!(server.players().is_empty());
+    let mut why = None;
+    eventually("told that the server stopped", || {
+        why = client.events().into_iter().find_map(|e| match e {
+            larp_net::Event::Disconnected(why) => Some(why),
+            _ => None,
+        });
+        why.is_some()
+    });
+    assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+    let why = why.unwrap();
+    assert!(why.contains("the server stopped"), "{why}");
+    // What the game gives up on.
+    for word in ["refused", "kicked", "connected again"] {
+        assert!(!why.contains(word), "{why}");
+    }
+}
+
 #[test]
 #[ignore = "40 real clients, two seeded latency profiles; run off-peak"]
 fn forty_peers_on_shared_roads() {

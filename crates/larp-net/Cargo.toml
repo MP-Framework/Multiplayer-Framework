@@ -24,5 +24,9 @@ bytes = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Keeps our port out of programs we start (`socket`); Quinn uses it already.
+socket2 = { version = "0.6", features = ["all"] }
+
 [lints]
 workspace = true
