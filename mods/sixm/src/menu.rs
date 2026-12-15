@@ -1307,6 +1307,13 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
                     }
                 }
             }
+            Action::FluxerCommunity => {
+                let note = match crate::fluxer::open_browser(crate::fluxer::COMMUNITY) {
+                    Ok(()) => ("Opened SixM's Fluxer in your web browser.", Tone::Good),
+                    Err(_) => ("Could not open your web browser.", Tone::RED),
+                };
+                with(|s| s.note = Some((note.0.into(), note.1)));
+            }
         }
     }
 }
