@@ -186,6 +186,9 @@ struct Shared {
     typed: String,
     capture: BTreeMap<String, Claim>,
     text: BTreeMap<String, Claim>,
+    /// `input.hide_pad`: the gamepad buttons (GameInput's bits) each
+    /// resource keeps from the game, until it gives them back or stops.
+    pad_hidden: BTreeMap<String, u32>,
     text_order: Vec<String>,
     text_switched: bool,
     start_epoch: u64,
@@ -336,6 +339,7 @@ impl Shared {
         let before = self.typist().map(str::to_owned);
         self.capture.remove(owner);
         self.text.remove(owner);
+        self.pad_hidden.remove(owner);
         self.route_text(None);
         self.retyped(before);
     }
@@ -512,6 +516,17 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             Ok(())
         })?;
     }
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("input", "hide_pad", move |_, (name, on): (String, bool)| {
+        let bit = pad_button(&name).ok_or_else(|| mlua::Error::runtime(format!("no pad button `{name}`")))?;
+        let mut s = shared.borrow_mut();
+        let hidden = s.pad_hidden.entry(owner.clone()).or_insert(0);
+        if on { *hidden |= bit } else { *hidden &= !bit }
+        if *hidden == 0 {
+            s.pad_hidden.remove(&owner);
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -604,6 +619,26 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     let (mm, owner) = (m.clone(), vm.name().to_owned());
     vm.function("health", "hold", move |_, on: bool| {
         Ok(crate::combat::hold(&mm, &owner, on))
+    })
+}
+
+/// `input.hide_pad`'s button names: GameInput's gamepad bits (v0). Menu and
+/// view are left out: the game's own pause menu stays reachable.
+fn pad_button(name: &str) -> Option<u32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "a" => 0x0004,
+        "b" => 0x0008,
+        "x" => 0x0010,
+        "y" => 0x0020,
+        "up" => 0x0040,
+        "down" => 0x0080,
+        "left" => 0x0100,
+        "right" => 0x0200,
+        "lb" => 0x0400,
+        "rb" => 0x0800,
+        "ls" => 0x1000,
+        "rs" => 0x2000,
+        _ => return None,
     })
 }
 
@@ -701,6 +736,8 @@ struct Runtime {
     notice_ids: BTreeMap<(String, &'static str), u32>,
     /// Frames the keys have waited to go back to the game for a key to be up.
     releasing: crate::focus_release::Release,
+    /// The gamepad buttons kept from the game now (`input.hide_pad`).
+    pad_hidden: u32,
 }
 
 /// The runtime, behind a lock: larp calls a mod's ticks from whichever
@@ -1653,6 +1690,14 @@ impl Runtime {
             self.releasing.hold(std::time::Instant::now(), held_controls(m))
         };
         self.capture(m, keep);
+        let hidden = self.shared.borrow().pad_hidden.values().fold(0, |all, b| all | b);
+        if hidden != self.pad_hidden {
+            self.pad_hidden = hidden;
+            match crate::rig::title_hook::hide(hidden) {
+                Ok(()) => m.log(&format!("input: gamepad buttons kept from the game: {hidden:#06x}")),
+                Err(e) => m.log(&format!("input: cannot keep gamepad buttons from the game: {e}")),
+            }
+        }
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         TYPING.store(
             text && !console_open && !menu_text,
@@ -3044,6 +3089,20 @@ mod input_tests {
         assert!(s.holds_input(), "the other menu still holds the keys");
         s.release_input("menu");
         assert!(!s.holds_input());
+    }
+
+    /// `input.hide_pad` keeps buttons per resource until given back or the
+    /// resource stops; an unknown name raises.
+    #[test]
+    fn hidden_pad_buttons_are_the_resources_until_it_stops() {
+        let (vm, shared) = editor();
+        vm.load("hide", "input.hide_pad('up', true); input.hide_pad('A', true)").unwrap();
+        assert_eq!(shared.borrow().pad_hidden.get("editor"), Some(&(0x0040 | 0x0004)));
+        vm.load("give", "input.hide_pad('a', false)").unwrap();
+        assert_eq!(shared.borrow().pad_hidden.get("editor"), Some(&0x0040));
+        assert!(vm.load("bad", "input.hide_pad('menu', true)").is_err());
+        shared.borrow_mut().release_input("editor");
+        assert!(shared.borrow().pad_hidden.is_empty());
     }
 
     /// A panel of `text`, as the chat (its lines or box) or the spawn menu
