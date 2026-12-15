@@ -1470,6 +1470,13 @@ pub fn has_client() -> bool { net().client.is_some() }
 
 pub fn joined() -> bool { net().client.as_ref().is_some_and(Client::joined) }
 
+/// The server we are in, or joining or trying again ([`disconnect`] leaves
+/// it): its address, and the fingerprint its certificate is checked against.
+pub fn destination() -> Option<(String, Option<String>)> {
+    let n = net();
+    n.server.clone().map(|server| (server, n.pin.clone()))
+}
+
 // Same origin as outgoing player states. Never re-lock NET from the resource tick.
 pub(crate) fn sample_clock() -> u32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
