@@ -138,7 +138,7 @@ Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escap
 
 ### Resource-specific bindings
 
-The first six functions below are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
+The functions down to `race.world` are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -146,6 +146,7 @@ The first six functions below are limited to the named resources. The rest requi
 | `voice.settings` | none | Void. Windows `voice` only; opens settings. | `voice.settings()` |
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
+| `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |

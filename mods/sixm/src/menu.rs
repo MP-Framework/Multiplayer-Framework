@@ -1071,6 +1071,7 @@ fn settings_tick(m: &Mod) {
             switching: crate::modeswitch::busy(),
         },
         players: players.as_deref(),
+        chat_ids: crate::chat_ids::shown(),
     };
     for action in crate::ui::settings(m, &view) {
         let said = match action {
@@ -1095,6 +1096,7 @@ fn settings_tick(m: &Mod) {
             Action::CheckUpdates => Ok(crate::update::check_now(m)),
             Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
             Action::NameplateRange(metres) => crate::nameplates::set_range(m, metres),
+            Action::ChatIds(on) => crate::chat_ids::set_shown(m, on),
             // The mode chosen here is the one the game starts in, too.
             Action::Mode { story: wants } => {
                 if let Err(e) = story::prefer(m, wants) {

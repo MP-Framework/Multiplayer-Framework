@@ -1708,6 +1708,10 @@ impl Runtime {
                 Ok("waiting")
             })?;
         }
+        // Whether this player wants IDs by names in text chat (the settings).
+        if name == crate::chat_ids::RESOURCE {
+            vm.function("chat", "show_ids", |_, ()| Ok(crate::chat_ids::shown()))?;
+        }
         if name == crate::playerblips::RESOURCE {
             let shared = self.shared.clone();
             let supported = crate::playerblips::supported(m);
