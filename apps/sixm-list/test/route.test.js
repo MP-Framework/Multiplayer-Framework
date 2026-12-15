@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { GET, POST } from "../api/[name].js";
+import { GET, POST } from "../app/api/[name]/route.js";
 import { createMemoryStore, setStore } from "../lib/store.js";
 
 test("one function answers both paths, and nothing else", async () => {

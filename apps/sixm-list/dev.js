@@ -1,22 +1,20 @@
-// A local stand-in for Vercel: `node dev.js [port]` serves public/ and the
-// api/ functions (Web Request/Response, as Vercel runs them), with listings
-// kept in memory unless the Upstash variables are set.
+// A local stand-in for Vercel: `node dev.js [port]` serves the API routes
+// (Web Request/Response, as Vercel runs them) with real client addresses and
+// bounded uploads, and hands every page to Next.js. Listings are kept in
+// memory unless the Upstash variables are set.
 
 import { realpathSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, join, normalize, resolve } from "node:path";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import * as fluxer from "./api/fluxer.js";
+import * as fluxer from "./routes/fluxer.js";
 import * as heartbeat from "./routes/heartbeat.js";
 import * as servers from "./routes/servers.js";
 import { readLimits } from "./lib/limits.js";
 import { kind } from "./lib/store.js";
 
-const root = fileURLToPath(new URL("./public/", import.meta.url));
 const routes = { "/api/fluxer": fluxer, "/api/heartbeat": heartbeat, "/api/servers": servers };
-const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".ttf": "font/ttf" };
 const POSITIVE_INT = /^\d+$/;
 
 function readStreamBounded(req, maxBytes) {
@@ -59,7 +57,7 @@ function readStreamBounded(req, maxBytes) {
   });
 }
 
-export function createDevServer() {
+export function createDevServer(handlePage) {
   return createServer(async (req, res) => {
     try {
       const url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
@@ -98,13 +96,8 @@ export function createDevServer() {
         res.end(Buffer.from(await out.arrayBuffer()));
         return;
       }
-      const path = normalize(join(root, url.pathname === "/" ? "index.html" : url.pathname));
-      if (!path.startsWith(root)) {
-        res.writeHead(403).end();
-        return;
-      }
-      const data = await readFile(path);
-      res.writeHead(200, { "Content-Type": types[extname(path)] || "application/octet-stream" }).end(data);
+      if (handlePage) return await handlePage(req, res);
+      res.writeHead(404).end("not found");
     } catch (e) {
       if (!res.headersSent) {
         res.writeHead(e.code === "ENOENT" ? 404 : 500).end(String(e.code === "ENOENT" ? "not found" : e));
@@ -127,5 +120,8 @@ function samePath(a, b) {
 
 if (process.argv[1] && samePath(process.argv[1], fileURLToPath(import.meta.url))) {
   const port = Number(process.argv[2] || 3000);
-  createDevServer().listen(port, () => console.log(`sixm list on http://127.0.0.1:${port} (listings in ${kind})`));
+  const { default: next } = await import("next");
+  const app = next({ dev: true, port, webpack: true });
+  await app.prepare();
+  createDevServer(app.getRequestHandler()).listen(port, () => console.log(`MP Framework on http://127.0.0.1:${port} (listings in ${kind})`));
 }

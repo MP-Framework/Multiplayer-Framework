@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 
-import { GET, POST } from "../api/fluxer.js";
+import { GET, POST } from "../routes/fluxer.js";
 import { REDIRECT_URIS, signedRequest } from "../lib/fluxer.js";
 import { signedBy } from "../lib/listing.js";
 
