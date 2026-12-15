@@ -833,7 +833,7 @@ mod tests {
         let about = nearby::About::default();
         about.set(&[(list::Listing { name: "mine".into(), fingerprint: server.fingerprint.clone(), ..Default::default() }, "k".into())], port);
         about.known_as("192.0.2.50:30120");
-        assert!(rt.block_on(nearby::answer([0, 0, 0, 0].into(), about)));
+        assert!(rt.block_on(nearby::answer(std::net::Ipv4Addr::LOCALHOST.into(), about)));
         // 192.0.2.0/24 is for documentation: no one is ever there.
         let began = Instant::now();
         let listed = Client::connect_pinned("192.0.2.50:30120", "host", Identity::generate().unwrap(), Some(&server.fingerprint)).unwrap();
