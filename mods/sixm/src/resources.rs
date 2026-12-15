@@ -605,6 +605,21 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// A resource's scripts end: `resource_stopping` runs first, then the clip
+/// they played on our ped goes, so nothing asked for while stopping is left.
+fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
+    let errors = vm.fire("resource_stopping", &[]);
+    crate::anim::release(name);
+    errors
+}
+
+/// A resource that never ran: what its scripts asked for while loading goes.
+fn drop_claims(shared: &RefCell<Shared>, name: &str) {
+    // input claims and map marks
+    shared.borrow_mut().release_failed_start(name);
+    crate::anim::release(name);
+}
+
 /// Only the failing handler's new claims are lost. Never undo a release.
 fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
     let owner = vm.name();
@@ -1407,7 +1422,7 @@ impl Runtime {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
             VOICE_WIDEBAND.store(false, std::sync::atomic::Ordering::Release);
         }
-        for e in r.vm.fire("resource_stopping", &[]) {
+        for e in end_scripts(&r.vm, name) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
         let mut s = self.shared.borrow_mut();
@@ -1549,10 +1564,9 @@ impl Runtime {
                 self.refresh_commands();
             }
             Err(e) => {
-                // A script can ask for input or map marks before a later
-                // load fails. No running VM means stop() will never release
-                // them.
-                self.shared.borrow_mut().release_failed_start(&name);
+                // A script can ask for input, map marks or animations before a
+                // later load fails. No running VM means stop() will never release them.
+                drop_claims(&self.shared, &name);
                 if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
                     crate::nui::unmount(&name);
                 }
@@ -2338,6 +2352,7 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        anim_api(vm)?;
         let mm = m.clone();
         vm.function("", "waypoint", move |lua, ()| {
             use mlua::IntoLuaMulti;
@@ -2384,6 +2399,84 @@ impl Runtime {
         vm.set("CLIENT", true)?;
         Ok(())
     }
+}
+
+/// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
+/// `anim.stop([blend])` and `anim.playing()`: a clip on our own ped only, by
+/// its names. The others see it through the pose; which clips a server
+/// allows is the server's to say.
+fn anim_api(vm: &Vm) -> Result<(), String> {
+    let owner = vm.name().to_owned();
+    vm.function(
+        "anim",
+        "play",
+        move |_, (dict, clip, opts): (String, String, Option<Table>)| {
+            let how = match opts {
+                Some(t) => anim_how(&t)?,
+                None => crate::anim::How::default(),
+            };
+            crate::anim::request(&owner, &dict, &clip, how).map_err(mlua::Error::runtime)?;
+            Ok(true)
+        },
+    )?;
+    let owner = vm.name().to_owned();
+    vm.function("anim", "stop", move |_, blend: Option<f32>| {
+        Ok(crate::anim::request_stop(&owner, blend.unwrap_or(1.)))
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("anim", "playing", move |_, ()| {
+        Ok(crate::anim::playing_for(&owner))
+    })
+}
+
+/// `anim.play`'s options: `mode` "loop" (default) or "once", `duration` in
+/// whole ms, `cancel_on_move`.
+fn anim_how(t: &Table) -> mlua::Result<crate::anim::How> {
+    let bad = |what: &str| mlua::Error::runtime(what.to_owned());
+    let once = match t.get::<Value>("mode")? {
+        Value::Nil => false,
+        Value::String(s) if s.to_str()? == "loop" => false,
+        Value::String(s) if s.to_str()? == "once" => true,
+        _ => return Err(bad("mode: \"loop\" or \"once\"")),
+    };
+    let duration = match t.get::<Value>("duration")? {
+        Value::Nil => None,
+        Value::Integer(ms) => Some(u32::try_from(ms).map_err(|_| bad("duration: 1 to 600000 ms"))?),
+        Value::Number(ms) if ms.fract() == 0. && (0. ..=f64::from(u32::MAX)).contains(&ms) => {
+            Some(ms as u32)
+        }
+        _ => return Err(bad("duration: whole ms, 1 to 600000")),
+    };
+    let cancel_on_move = match t.get::<Value>("cancel_on_move")? {
+        Value::Nil => false,
+        Value::Boolean(b) => b,
+        _ => return Err(bad("cancel_on_move: true or false")),
+    };
+    let prop = match t.get::<Value>("prop")? {
+        Value::Nil => None,
+        Value::Table(p) => {
+            let model: String = p
+                .get("model")
+                .map_err(|_| bad("prop.model: a 64-bit model as hex"))?;
+            let model = u64::from_str_radix(model.trim_start_matches("0x"), 16)
+                .map_err(|_| bad("prop.model: a 64-bit model as hex"))?;
+            let bone: i64 = p.get("bone").map_err(|_| bad("prop.bone: a bone number"))?;
+            let bone = u16::try_from(bone).map_err(|_| bad("prop.bone: 0 to 4095"))?;
+            Some(larp_net::proto::Prop {
+                model,
+                bone,
+                offset: None,
+                rotation: None,
+            })
+        }
+        _ => return Err(bad("prop: {model = hex, bone = number}")),
+    };
+    Ok(crate::anim::How {
+        duration,
+        once,
+        cancel_on_move,
+        prop,
+    })
 }
 
 #[cfg(test)]
@@ -2524,6 +2617,20 @@ mod input_tests {
         let shared = Rc::new(RefCell::new(Shared::default()));
         input_claims(&vm, &shared).unwrap();
         (vm, shared)
+    }
+
+    #[test]
+    fn a_clip_asked_for_while_stopping_or_before_a_failed_start_goes() {
+        let _turn = crate::anim::OWN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (vm, shared) = editor();
+        super::anim_api(&vm).unwrap();
+        vm.load("handlers", r#"on("resource_stopping", function() anim.play("dict", "clip") end)"#).unwrap();
+        assert!(super::end_scripts(&vm, "editor").is_empty());
+        assert!(!crate::anim::playing_for("editor"), "asked while stopping, after the release");
+        vm.load("loading", r#"anim.play("dict", "clip")"#).unwrap();
+        assert!(crate::anim::playing_for("editor"));
+        super::drop_claims(&shared, "editor");
+        assert!(!crate::anim::playing_for("editor"), "a start that failed leaves no clip");
     }
 
     #[test]

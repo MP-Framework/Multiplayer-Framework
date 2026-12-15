@@ -143,6 +143,7 @@ commands you don't understand.
 | `things` | none, or `watch <seconds>` | Show what your own character carries, uses and which hat it last lost. `watch` shows changes for up to 60 seconds. For testing; nothing is shared. |
 | `held` | none, `on`, `off`, `inspect`, or `try <model> [bone]` | Test of items in the hand that other players see. Off at first; switch it while disconnected, and the server needs `--held` too. `inspect` describes what you hold, `try` puts an object in your own hand for 20 seconds. |
 | `clips` | `[on/off]` | Report or switch animation clip handling. |
+| `anim` | `play <dict> <clip> [flags] [ms <duration>] [move]`, `stop [blend]`, `clear`, `state` or `keys` | Test clips on your own character: `play` starts a clip by its names (flags in hex, default `4000`; `ms` ends it after that time, `move` lets walking end it), `stop` ends it, `clear` ends every task of your character, `state` reports what plays and `keys` lists the clip keys your character plays now. |
 | `poses` | `[on/off]` | Report or switch pose handling. |
 | `npctasks` | `[on/off]` | Switch NPC copy walking tasks; no argument enables. |
 | `npcbare` | `[on/off]` | Switch NPC creation-only mode; no argument enables. |

@@ -105,6 +105,15 @@ struct Own { item: Guid, model: u64, since: Instant, prop: Option<Prop>, at: Vec
 struct State { rows: Vec<Row>, gone: Vec<Gone>, frame: Option<Instant>, own: Option<Own>, asked: Option<Instant>, next: Option<Instant>, made: Option<Instant>, trial: Option<(Prop, Instant)> }
 impl State { const fn new() -> Self { State { rows: Vec::new(), gone: Vec::new(), frame: None, own: None, asked: None, next: None, made: None, trial: None } } }
 
+/// What a clip of ours puts in our hand (anim.play's prop), until it ends.
+/// Apart from `STATE`: set from the anim tick, which runs before ours.
+static GIVEN: Mutex<Option<Prop>> = Mutex::new(None);
+
+/// Puts `prop` in our hand, or takes it away, and tells the others when held
+/// items are on.
+pub fn give(prop: Option<Prop>) { *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = prop; }
+fn given() -> Option<Prop> { *GIVEN.lock().unwrap_or_else(|e| e.into_inner()) }
+
 // Taken out while natives run: never a lock across one.
 static STATE: Mutex<State> = Mutex::new(State::new());
 fn take() -> State { std::mem::replace(&mut *STATE.lock().unwrap_or_else(|e| e.into_inner()), State::new()) }
@@ -512,7 +521,7 @@ pub fn tick(m: &Mod) {
     let now = Instant::now();
     {
         let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if !enabled() && s.rows.is_empty() && s.trial.is_none() { return; }
+        if !enabled() && s.rows.is_empty() && s.trial.is_none() && given().is_none() { return; }
         let due = s.next.is_none_or(|t| now >= t);
         let moving = s.rows.iter().any(Row::gliding);
         if !due && !moving { s.frame = None; return; }
@@ -559,6 +568,11 @@ pub fn tick(m: &Mod) {
     }
     let mut want = choose(want);
     s.trial = s.trial.filter(|t| now < t.1);
+    let given = given();
+    if let (Some(me), Some(prop)) = (me, given) {
+        // Never the server's number, and apart from a trial's (0).
+        want.push(Want { id: u64::MAX, prop, on: On::Body(me), away: 0.0 });
+    }
     if let (Some(me), Some((prop, _))) = (me, s.trial) {
         // Id 0 is never the server's.
         want.push(Want { id: 0, prop, on: On::Body(me), away: 0.0 });
@@ -611,7 +625,7 @@ pub fn tick(m: &Mod) {
         let again = s.own.as_ref().is_some_and(|o| s.gone.iter().any(|g| g.item == o.item));
         let there = there.filter(|t| !busy(t.id)).map(|t| (t.id, t.rev, t.prop));
         if !again && publication_due(me.is_some(), s.asked, now)
-            && let Some(action) = tell(s.own.as_ref().and_then(|o| o.prop), there) {
+            && let Some(action) = tell(given.or(s.own.as_ref().and_then(|o| o.prop)), there) {
             crate::net::with_client(|c| c.thing(action));
             s.asked = Some(now);
         }
