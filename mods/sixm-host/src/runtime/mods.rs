@@ -1555,10 +1555,7 @@ impl CurrentThread {
             let owner = creating_thread(base, s, plain);
             let thread = owner.unwrap_or(plain);
             let vtable = own.map_or(0, |c| (c as *const usize).read());
-            let mut program = ((thread + THREAD_PROGRAM_AT) as *const usize).read();
-            if program == 0 {
-                program = ((plain + THREAD_PROGRAM_AT) as *const usize).read();
-            }
+            let program = frame_program(thread, plain);
             let arena = enter_arena(base, block, thread, owner.map(|_| CREATING_ARENA)).map(|g| (base, g));
             (slot as *mut usize).write(our_context(vtable, thread, program));
             Some(CurrentThread { slot, before, put: true, arena })
@@ -1722,6 +1719,131 @@ fn modes() -> Vec<String> {
 /// Where a thread keeps its program (`scr_thread_start`, title+0x1C17F00,
 /// stores its second argument there).
 const THREAD_PROGRAM_AT: usize = 0x380;
+/// Where a thread of the story's class keeps its program: it leaves
+/// [`THREAD_PROGRAM_AT`] null. Read in the running game (build 1.0.2.1,
+/// 2026-12-15): the story's thread held one program at +270h and again at
+/// +278h, the one the frames of its own runs name.
+const STORY_PROGRAM_AT: usize = 0x270;
+/// A program's type ranges: their count, and the table of 24-byte entries
+/// (a module, and at +10h/+14h its first token and the one past its last).
+/// The async create natives take a token into them, so a script hook that
+/// asks the context for "the program running" and looks its task type up
+/// there finds it only in a program that has it. Layout as ViceHook's
+/// docs/SPAWNING.md and Kerosene's spawn.cpp give it (both MIT); read in the
+/// running game: the plain scripts' shared program has one range (1451
+/// types, no task type), the story's eight (with the ped, object and vehicle
+/// task types).
+const PROGRAM_TYPE_RANGES_AT: usize = 0x144;
+const PROGRAM_TYPE_TABLE_AT: usize = 0x148;
+const MOST_TYPE_RANGES: u32 = 64;
+
+/// Whether `at` reads as a script program: 1 to 64 type ranges and a table
+/// of them that can be read.
+fn is_program(at: usize) -> bool {
+    if at == 0 || at % 8 != 0 || !readable(at, PROGRAM_TYPE_TABLE_AT + 8) {
+        return false;
+    }
+    // SAFETY: readable up to the table's pointer, checked above.
+    let (ranges, table) = unsafe {
+        (
+            ((at + PROGRAM_TYPE_RANGES_AT) as *const u32).read(),
+            ((at + PROGRAM_TYPE_TABLE_AT) as *const usize).read(),
+        )
+    };
+    (1..=MOST_TYPE_RANGES).contains(&ranges) && readable(table, ranges as usize * 24)
+}
+
+/// The program our context's frame names for a call answering as `thread`:
+/// the thread's own, for the story's class the one it keeps at
+/// [`STORY_PROGRAM_AT`], and only without either the plain thread's.
+///
+/// A call answering as the story's thread once named the plain scripts'
+/// program (the story's class leaves [`THREAD_PROGRAM_AT`] null). Script
+/// hooks that tick inside a native of ours (ViceHook hooks PLAYER_PED_ID,
+/// and our calls answer with the story's thread id) then found a program
+/// with no task types, and what their plugins spawn was refused ("this
+/// script program has no vehicle task type", Kerosene, 2026-12-15).
+///
+/// # Safety
+/// `thread` and `plain` live script threads of the title.
+unsafe fn frame_program(thread: usize, plain: usize) -> usize {
+    // SAFETY: threads are at least 390h bytes (the context at +388h is read
+    // of every live one); the story's slot is checked before it is trusted.
+    unsafe {
+        let own = ((thread + THREAD_PROGRAM_AT) as *const usize).read();
+        if own != 0 {
+            return own;
+        }
+        let story = ((thread + STORY_PROGRAM_AT) as *const usize).read();
+        if is_program(story) {
+            return story;
+        }
+        ((plain + THREAD_PROGRAM_AT) as *const usize).read()
+    }
+}
+
+#[cfg(test)]
+mod frame_program_tests {
+    use super::*;
+
+    /// A stand-in script thread: 400h zeroed bytes.
+    fn thread() -> Box<[usize; 0x80]> {
+        Box::new([0; 0x80])
+    }
+
+    /// A stand-in program with `ranges` type ranges, and the table it points to.
+    fn program(ranges: u32) -> (Box<[usize; 0x40]>, Box<[usize; 24]>) {
+        let table = Box::new([0usize; 24]);
+        let mut p = Box::new([0usize; 0x40]);
+        p[PROGRAM_TYPE_RANGES_AT / 8] = (ranges as usize) << 32; // the u32 at +144h
+        p[PROGRAM_TYPE_TABLE_AT / 8] = table.as_ptr() as usize;
+        (p, table)
+    }
+
+    #[test]
+    fn a_call_as_the_storys_thread_names_the_storys_program() {
+        let (story_program, _story_table) = program(8);
+        let (plain_program, _plain_table) = program(1);
+        let (mut story, mut plain) = (thread(), thread());
+        story[STORY_PROGRAM_AT / 8] = story_program.as_ptr() as usize;
+        plain[THREAD_PROGRAM_AT / 8] = plain_program.as_ptr() as usize;
+        // SAFETY: both stand-ins are 400h readable bytes.
+        let got = unsafe { frame_program(story.as_ptr() as usize, plain.as_ptr() as usize) };
+        assert_eq!(got, story_program.as_ptr() as usize);
+    }
+
+    #[test]
+    fn a_plain_thread_keeps_its_own_program() {
+        let (own, _table) = program(1);
+        let mut plain = thread();
+        plain[THREAD_PROGRAM_AT / 8] = own.as_ptr() as usize;
+        plain[STORY_PROGRAM_AT / 8] = 0x1234_5678; // whatever a plain thread holds there
+        let at = plain.as_ptr() as usize;
+        // SAFETY: as above.
+        assert_eq!(unsafe { frame_program(at, at) }, own.as_ptr() as usize);
+    }
+
+    #[test]
+    fn what_is_not_a_program_falls_back_to_the_plain_threads() {
+        let (plain_program, _plain_table) = program(1);
+        let (no_ranges, _t) = program(0);
+        let (too_many, _u) = program(65);
+        let (mut story, mut plain) = (thread(), thread());
+        plain[THREAD_PROGRAM_AT / 8] = plain_program.as_ptr() as usize;
+        for held in [
+            0,
+            0x1001,
+            0x7FFF_FFFF_0000,
+            no_ranges.as_ptr() as usize,
+            too_many.as_ptr() as usize,
+        ] {
+            story[STORY_PROGRAM_AT / 8] = held;
+            // SAFETY: as above; what the story's slot holds is checked before it is read.
+            let got = unsafe { frame_program(story.as_ptr() as usize, plain.as_ptr() as usize) };
+            assert_eq!(got, plain_program.as_ptr() as usize, "held {held:#x}");
+        }
+    }
+}
 
 /// [`readable`], for the script hooks.
 pub fn readable_pub(at: usize, len: usize) -> bool {
