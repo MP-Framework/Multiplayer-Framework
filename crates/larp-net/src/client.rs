@@ -922,6 +922,8 @@ async fn run(
     }
     let _ = events.send(Event::Connected { id, players: players.len() });
 
+    let compact_poses = lock(&view).mod_bits & crate::world::COMPACT_POSE != 0;
+    let compact_states = lock(&view).mod_bits & crate::world::COMPACT_STATE != 0;
     let out = Outbox::new(conn.clone(), Duration::ZERO);
     let start = Instant::now();
     let mut pings: HashMap<u64, (u32, Instant)> = HashMap::new();
@@ -1098,10 +1100,19 @@ async fn run(
                 Some(other) => break format!("out of turn: {other:?}"),
                 None => break "the server closed the stream".to_owned(),
             },
-            d = conn.read_datagram() => match d {
+            d = conn.read_datagram() => match {
+                #[cfg(test)]
+                if let Ok(b) = &d { crate::server::crowd_meter::note(Some(id), b); }
+                d
+            } {
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((from, seq, frame)) = crate::proto::decode_voice(&bytes) {
                         lock(&view).heard_voice(from, seq, frame);
+                    }
+                }
+                Ok(bytes) if compact_poses && bytes.first() == Some(&crate::compact_pose::TAG) => {
+                    if let Some((from, seq, pose)) = crate::compact_pose::unpack(&bytes) {
+                        lock(&view).heard_pose(from, seq, &pose);
                     }
                 }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
@@ -1128,7 +1139,10 @@ async fn run(
                 Ok(bytes) if bytes.starts_with(b"TH1:") => {
                     if let Ok(m) = serde_json::from_slice(&bytes[4..]) { lock(&view).thing_moved(&m); }
                 }
-                Ok(bytes) => match Datagram::decode(&bytes) {
+                Ok(bytes) => match {
+                    let legacy = if compact_states { crate::compact_state::unpack(&bytes) } else { None };
+                    Datagram::decode(legacy.as_deref().unwrap_or(&bytes))
+                } {
                     Some(Datagram::State { from, state }) => lock(&view).heard_motion(from, state, false),
                     Some(Datagram::Object { id, state }) => lock(&view).heard_motion(id, state, true),
                     Some(Datagram::Echo { sent_micros, .. }) => {

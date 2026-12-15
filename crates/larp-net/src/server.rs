@@ -689,7 +689,7 @@ impl Hub {
 
     /// Who gets a body pose, come now, of `thing` at `at` (player `but`, or a
     /// ped they run).
-    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32) -> Vec<Outbox> {
+    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32) -> Vec<(Outbox, bool)> {
         let (zone, now) = (self.zone_of(but), Instant::now());
         self.rank_feeds(now);
         self.peers
@@ -697,7 +697,7 @@ impl Hub {
             .filter(|(id, p)| **id != but && p.zone == zone)
             .filter_map(|(_, p)| {
                 let d = p.pos.map(|q| dist(q, at));
-                p.feed.pose(thing, d, now).then(|| p.out.clone())
+                p.feed.pose(thing, d, now).then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_POSE != 0))
             })
             .collect()
     }
@@ -706,7 +706,7 @@ impl Hub {
     /// object they run): the others in their zone within [`RELEVANT`] (and
     /// those whose place isn't known yet), each as often as their feed has it.
     /// `changed`: it says more than a new place. `everyone`: however far.
-    fn state_audience(&mut self, thing: Thing, at: [f32; 3], but: u32, changed: bool, everyone: bool) -> Vec<Outbox> {
+    fn state_audience(&mut self, thing: Thing, at: [f32; 3], but: u32, changed: bool, everyone: bool) -> Vec<(Outbox, bool)> {
         let (zone, now) = (self.zone_of(but), Instant::now());
         self.rank_feeds(now);
         let (street, vehicle) = match thing {
@@ -721,7 +721,8 @@ impl Hub {
                 // A car they ride in: all of it, always.
                 let riding = subscribed_passenger(vehicle, p.seat_parent, p.passenger_at);
                 let near = p.pos.is_none_or(|q| dist(q, at) <= RELEVANT);
-                (riding || everyone || (near && p.feed.state(thing, changed, now))).then(|| p.out.clone())
+                (riding || everyone || (near && p.feed.state(thing, changed, now)))
+                    .then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_STATE != 0))
             })
             .collect()
     }
@@ -818,7 +819,7 @@ impl Hub {
 
     /// Who gets player `id`'s state: the [`Self::state_audience`], and once in
     /// [`FAR_EVERY`] everyone in the zone.
-    fn hearing(&mut self, state: &PlayerState, id: u32) -> Vec<Outbox> {
+    fn hearing(&mut self, state: &PlayerState, id: u32) -> Vec<(Outbox, bool)> {
         let Some(p) = self.peers.get_mut(&id) else { return Vec::new() };
         let everyone = p.far_sent.is_none_or(|t| t.elapsed() >= FAR_EVERY);
         if everyone {
@@ -1769,11 +1770,16 @@ fn deaths_told_in_pairs_and_within_the_limit() {
     assert!(!d.respawned());
 }
 
-// Audience selection updates the relay even when nobody listens.
-fn relay_to<T>(audience: Vec<T>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
+// Audience selection updates the relay even when nobody listens. Each peer is
+// marked if it takes compact states; both forms are made at most once.
+fn relay_to<T>(audience: Vec<(T, bool)>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
     if audience.is_empty() { return; }
     let bytes = bytes::Bytes::from(encode());
-    for peer in audience { send(peer, bytes.clone()); }
+    let compact = audience.iter().any(|(_, compact)| *compact)
+        .then(|| crate::compact_state::pack(&bytes)).flatten().map(bytes::Bytes::from);
+    for (peer, wants) in audience {
+        send(peer, if wants { compact.as_ref().unwrap_or(&bytes).clone() } else { bytes.clone() });
+    }
 }
 
 #[test]
@@ -1781,14 +1787,21 @@ fn relay_encodes_once_only_with_listeners() {
     use std::cell::Cell;
     let count = Cell::new(0);
     let encode = || { count.set(count.get() + 1); vec![42] };
-    relay_to(Vec::<u8>::new(), encode, |_, _| unreachable!());
+    relay_to(Vec::<(u8, bool)>::new(), encode, |_, _| unreachable!());
     assert_eq!(count.get(), 0);
     let sum = Cell::new(0);
-    relay_to(vec![1, 2], encode, |id, bytes| {
+    relay_to(vec![(1, false), (2, true)], encode, |id, bytes| {
+        // Not a state: compact peers get it as it is.
         assert_eq!(bytes.as_ref(), &[42]);
         sum.set(sum.get() + id);
     });
     assert_eq!((count.get(), sum.get()), (1, 3));
+    let state = Datagram::State { from: 3, state: PlayerState { model: 1, seat: crate::NO_SEAT, ..Default::default() } };
+    relay_to(vec![(false, false), (true, true)], || state.encode(), |compact, bytes| {
+        assert_eq!(bytes.len() < state.encode().len(), compact);
+        let legacy = crate::compact_state::unpack(&bytes).unwrap_or(bytes.to_vec());
+        assert_eq!(Datagram::decode(&legacy), Some(state));
+    });
 }
 
 #[test]
@@ -2719,6 +2732,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             bytes::Bytes::from(crate::proto::encode_voice(id, seq, prefix)));
                         for (c, wideband) in others {
                             let packet = if wideband { &out } else { legacy.as_ref().unwrap_or(&out) };
+                            #[cfg(test)]
+                            crowd_meter::note(None,packet);
                             let _ = c.send_datagram(packet.clone());
                         }
                     }
@@ -2730,8 +2745,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             let Some(at) = h.peers.get(&id).and_then(|p| p.pos) else { continue };
                             h.pose_audience(Thing::Player(id), at, id)
                         };
-                        relay_to(others, || crate::proto::encode_pose(id, seq, pose),
-                            |o, out| o.send(Kind::Pose(Thing::Player(id)), out));
+                        if others.is_empty() { continue; }
+                        let original = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
+                        let compact = if others.iter().any(|(_, enabled)| *enabled) {
+                            crate::compact_pose::pack(&original)
+                        } else { None };
+                        for (o, enabled) in others {
+                            let packet = if enabled { compact.as_ref().unwrap_or(&original) } else { &original };
+                            o.send(Kind::Pose(Thing::Player(id)), packet.clone());
+                        }
                     }
                 }
                 Ok(bytes) if crate::proto::decode_object_pose(&bytes).is_some() => {
@@ -2745,7 +2767,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 else { continue };
                             h.pose_audience(Thing::Object(oid), at, id)
                         };
-                        for o in others {
+                        for (o, _) in others {
                             o.send(Kind::Pose(Thing::Object(oid)), bytes.clone());
                         }
                     }
@@ -3155,3 +3177,7 @@ fn reusing_the_same_id_cannot_pass_a_scene_to_another_identity() {
     assert_eq!(join_zone("replacement", held), 0);
     assert_eq!(join_zone("original", None), 0);
 }
+
+#[cfg(test)]
+#[path = "crowd_meter.rs"]
+pub(crate) mod crowd_meter;
