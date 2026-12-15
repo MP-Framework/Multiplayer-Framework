@@ -78,7 +78,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `player` | `id` | Player record or nil. | `player(id)` |
 | `net.emit` | `target, name, ...` | Void. One player, or all for negative targets (use -1). No delivery receipt. | `net.emit(id, "demo:count", 2)` |
 | `notice` | `id, text` | Void. Server notice to one player. | `notice(id, "Saved")` |
-| `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
+| `moderate` | `src, action, id, reason, ticket?` | Only in moderation. Session-checked kick, list, confirm, ban, bans, unban or whitelist (id 0, arguments in reason). From the server window (src 0), ban with id 0 and ticket `fluxer:<id>` bans that Fluxer account. Returns reply text. | `moderate(src, "kick", id, "Session ended")` |
 | `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Also settles every move asked of a game (arrived, refused, gone or late) and tells the admin. Returns whether anything is still to process. | `step_move_group(moves == "admin")` |
 | `move_refused` | `src, reason` | Only in moderation. A game's refusal of the move it was asked for (`reason` is its own text, shown plainly and shortened). Settles that player's pending move and tells the admin; does nothing when none is pending for `src`. | `move_refused(src, reason)` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
