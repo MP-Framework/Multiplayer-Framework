@@ -1095,6 +1095,10 @@ struct Puppet {
     lights: crate::vehicle_lights::VehicleLightsApplied,
     /// What the last steer did, for `mod sixm puppets`.
     doing: &'static str,
+    /// Since when its player has been near with no ped here, and when the
+    /// game was first asked for one: [`shown_text`] says how long it took.
+    wanted: Option<Instant>,
+    asked: Option<Instant>,
     /// The error (m) between the puppet and where it should be, last tick.
     error: f32,
     /// Steering since the last report: ticks, their summed and largest error, snaps.
@@ -1216,7 +1220,7 @@ impl Puppet {
     }
 
     fn new() -> Self {
-        Puppet { bullet_block: None, move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, hit_visual: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
+        Puppet { bullet_block: None, move_refused_at: None, seat_deferred: false, player_spawn: Default::default(), npc_spawn: Default::default(), model_swap: model_swap::ModelSwapTracker::new(), pending_swap: None, ped: Slot::None, ped_missing_since: None, look: None, look_epoch: Default::default(), look_variants: Vec::new(), look_preset:None, dressed: Default::default(), vehicle: Slot::None, lights: Default::default(), walk: Default::default(), health: 0, weapon: 0, armed_at: None, seated_check: None, copy_renewed: None, held_since: None, boat_freed: None, seat_fails: (None, 0), boat_born: None, road_born: None, road_woken: None, rotor_at: None, doors: 0, engine: None, doing: "new", wanted: None, asked: None, error: 0.0, ticks: 0, error_sum: 0.0, error_max: 0.0, snaps: 0, vehicle_tick: None, cabin_bias: (0.0, 0.0), cabin_track: None, cabin_probe: None, cabin_write_probe: None, cabin_travel: Default::default(), last_at: None, fresh_time: None, seat_miss: None, seat_said: None, prev_target_z: None, sunk_since: None, player_floor_attempt: None, player_hard_floor_since: None, last_rtt_ms: 0.0, still_since: None, freed_at: None, ambient_wake_at: None, ambient_burst: None, yields: 0, air: crate::takeoff::PuppetAirState::new(), jumps: 0, shot_at: None, died_at: None, ducked_at: None, riding: None, last_ride_seat: None, ride_status:"seat unverified", base: None, dead: false, hurt: 0, ped_since: None, held: 0, fights_stopped: 0, swung_at: None, swing_queued: None, local_frame: None, aim: None, fall: Default::default(), distant:true, action: None, firing: None, owner: None, swing_retried: 0, swing_dropped: 0, fight_cleared_at: None, swings: 0, hurt_by_vehicle: false, reaction_level: None, hit_visual: None, struck_at: None, melee_reaction: false, observed: false, eligible_fall: false, stale_knockdown: None, knockdown_repair_at: None, owner_walking_now: false, impact: None, impacts: 0, events_open: false, aiming: None, boarding: None, liked: false, friend_check: None, shake: (None, 0.0, 0.0, 0), clock: None, motion_lead: None, steering: None, yaw_track: None, far_since: None, window: Default::default() }
     }
 }
 
@@ -2361,7 +2365,15 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
     let local_frame = game::player_ped(m);
     let here = local_frame.and_then(|me| game::coords(m, me));
     let unbound=crate::objects::unbound_cars(view);
-    for (id, history) in &view.history {
+    // Nearest first: the next ped the game makes goes to the player beside us.
+    let order = nearest_first(
+        here,
+        view.history
+            .iter()
+            .filter_map(|(id, h)| h.back().map(|(s, _)| (*id, v3(s.pos))))
+            .collect(),
+    );
+    for (id, history) in order.iter().filter_map(|id| view.history.get_key_value(id)) {
         if !view.players.contains_key(id) {
             continue;
         }
@@ -2422,6 +2434,9 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         let candidate = puppets().by_player.get(id).filter(|p| p.swing_queued.is_some() || p.swung_at.is_some()).and_then(|p|p.ped.guid());
         let fitted = candidate.is_some_and(|ped|crate::pose::fitting(m,view,*id,ped));
         let mut p = puppets().by_player.remove(id).unwrap_or_else(Puppet::new);
+        if p.ped.guid().is_none() {
+            p.wanted.get_or_insert(now);
+        }
         if fitted {
             if p.swing_queued.take().is_some() { p.swings += 1; }
             p.swung_at = None;
@@ -2450,6 +2465,7 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
                     }
                     let mut waiting = Puppet::new();
                     waiting.vehicle = pending;
+                    waiting.wanted = p.wanted;
                     waiting.doing = "waiting for proven story vehicle";
                     puppets().by_player.insert(*id, waiting);
                     continue;
@@ -2503,8 +2519,10 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         if newest.flags & flags::DEAD != 0 { p.cancel_swing(); }
         let before = p.ped.guid();
         let previous_block = p.bullet_block;
+        if let Slot::Asked { since, .. } = p.ped && p.wanted.is_some() { p.asked.get_or_insert(since); }
         step(m, &mut p, &s, model, &hosts, *id, EntityRef::Player(*id), declared, confirmed_stationary(history, now), owner_fresh(history, now), latest_motion(history, &s, now));
         if p.ped.guid().is_some() { crate::low_fps::shown(); }
+        if p.ped.guid().is_some() && let Some(wanted) = p.wanted.take() { shown(m, *id, wanted, p.asked.take(), now); }
         // step can retire the predecessor AND initialise its replacement.
         // Undo the old flag before the retirement queue can release the body.
         if let Some(old) = previous_block && p.ped.guid() != Some(old.ped) {
@@ -2538,9 +2556,164 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         puppets().by_player.insert(*id, p);
     }
     finish_contacts(&mut hits);
+    if let Some(line) = waiting_report(now) {
+        m.log(&line);
+    }
     unseen::sample(view, here.filter(|_| !crate::tp::busy()), Instant::now());
     crate::timed(m, "outfit queue", || crate::outfit::step_queue(m));
     (hits, throws)
+}
+
+/// Player ids, nearest to `here` first; those whose place is unknown last.
+fn nearest_first(here: Option<Vector3>, mut at: Vec<(u32, Vector3)>) -> Vec<u32> {
+    let d = |p: Vector3| {
+        here.map(|h| h.distance(p))
+            .filter(|d| d.is_finite())
+            .unwrap_or(f32::INFINITY)
+    };
+    at.sort_by(|(a, p), (b, q)| d(*p).total_cmp(&d(*q)).then(a.cmp(b)));
+    at.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Says how long player `id`'s ped took: wanted since `wanted`, the game
+/// first asked for it at `asked`.
+fn shown(m: &Mod, id: u32, wanted: Instant, asked: Option<Instant>, now: Instant) {
+    let asked = asked.map(|a| a.saturating_duration_since(wanted));
+    let took = now.saturating_duration_since(wanted);
+    m.log(&shown_text(id, took, asked));
+    crate::stats::event(format!(
+        "ev=player_shown ms={} asked_ms={}",
+        took.as_millis(),
+        asked.map_or(-1, |a| a.as_millis() as i64)
+    ));
+}
+
+/// How long a player near us waited for their ped: in all, and until the
+/// game was asked for it (the rest is the game making it).
+fn shown_text(id: u32, took: Duration, asked: Option<Duration>) -> String {
+    let s = |d: Duration| format!("{:.1} s", d.as_secs_f32());
+    match asked {
+        Some(a) => format!(
+            "puppet: #{id} shown {} after it was wanted ({} waiting for a turn, {} for the game)",
+            s(took),
+            s(a),
+            s(took.saturating_sub(a))
+        ),
+        None => format!("puppet: #{id} shown {} after it was wanted", s(took)),
+    }
+}
+
+/// How often [`waiting_report`] says who is still waiting for a ped.
+const WAITING_EVERY: Duration = Duration::from_secs(10);
+static WAITING_SAID: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Every [`WAITING_EVERY`], a line on the players near us still without a
+/// ped, longest waiting first. Nothing while everyone has one.
+fn waiting_report(now: Instant) -> Option<String> {
+    let mut said = WAITING_SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.is_some_and(|t| now.saturating_duration_since(t) < WAITING_EVERY) {
+        return None;
+    }
+    let waits: Vec<(u32, Duration, &'static str)> = puppets()
+        .by_player
+        .iter()
+        .filter(|(_, p)| p.ped.guid().is_none())
+        .filter_map(|(id, p)| {
+            p.wanted.map(|w| {
+                (
+                    *id,
+                    now.saturating_duration_since(w),
+                    slot_waiting(p.ped, p.doing),
+                )
+            })
+        })
+        .collect();
+    let line = waiting_text(waits)?;
+    *said = Some(now);
+    Some(line)
+}
+
+/// What a ped slot without a ped is waiting on, in words.
+fn slot_waiting(slot: Slot, doing: &'static str) -> &'static str {
+    match slot {
+        Slot::None if doing == "spawning" => "waiting for a turn",
+        Slot::Asked { .. } => "asked the game",
+        Slot::Failed { .. } => "the game made none, trying again",
+        _ => doing,
+    }
+}
+
+fn waiting_text(mut waits: Vec<(u32, Duration, &str)>) -> Option<String> {
+    if waits.is_empty() {
+        return None;
+    }
+    waits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let most: Vec<String> = waits
+        .iter()
+        .take(4)
+        .map(|(id, _, why)| format!("#{id} {why}"))
+        .collect();
+    Some(format!(
+        "puppets: {} near without a ped, the longest {:.0} s ({})",
+        waits.len(),
+        waits[0].1.as_secs_f32(),
+        most.join(", ")
+    ))
+}
+
+#[test]
+fn players_are_handled_nearest_first() {
+    let at = |x: f32| Vector3::new(x, 0.0, 0.0);
+    let order = nearest_first(
+        Some(at(0.0)),
+        vec![
+            (1, at(300.0)),
+            (2, at(5.0)),
+            (3, at(f32::NAN)),
+            (4, at(-40.0)),
+            (5, at(5.0)),
+        ],
+    );
+    assert_eq!(order, [2, 5, 4, 1, 3]);
+    // Where we are unknown: by id, so the order does not change each frame.
+    assert_eq!(
+        nearest_first(None, vec![(9, at(1.0)), (3, at(2.0))]),
+        [3, 9]
+    );
+}
+
+#[test]
+fn a_shown_player_says_how_long_and_where_it_waited() {
+    let ms = Duration::from_millis;
+    assert_eq!(
+        shown_text(7, ms(3400), Some(ms(1900))),
+        "puppet: #7 shown 3.4 s after it was wanted (1.9 s waiting for a turn, 1.5 s for the game)"
+    );
+    assert_eq!(
+        shown_text(7, ms(800), None),
+        "puppet: #7 shown 0.8 s after it was wanted"
+    );
+}
+
+#[test]
+fn players_still_waiting_are_listed_longest_first() {
+    let s = Duration::from_secs;
+    assert_eq!(waiting_text(Vec::new()), None);
+    let line = waiting_text(vec![
+        (3, s(2), "waiting for a turn"),
+        (9, s(12), "asked the game"),
+        (4, s(5), "waiting for remote ped model"),
+    ])
+    .unwrap();
+    assert_eq!(
+        line,
+        "puppets: 3 near without a ped, the longest 12 s (#9 asked the game, #4 waiting for remote ped model, #3 waiting for a turn)"
+    );
+    assert_eq!(slot_waiting(Slot::None, "spawning"), "waiting for a turn");
+    assert_eq!(
+        slot_waiting(Slot::None, "waiting for player floor"),
+        "waiting for player floor"
+    );
 }
 
 /// Snapshot only real player replicas, never shared NPCs/objects. No native

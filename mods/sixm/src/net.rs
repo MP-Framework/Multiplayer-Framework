@@ -959,6 +959,93 @@ fn loopback(m: &Mod, mut view: larp_net::View) -> larp_net::View {
     view
 }
 
+/// How often the shared objects that came and went are said in the log.
+const OBJECTS_EVERY: Duration = Duration::from_secs(10);
+static OBJECTS_SEEN: Mutex<ObjectsSeen> = Mutex::new(ObjectsSeen {
+    came: 0,
+    removed: 0,
+    since: None,
+});
+
+/// Others' shared objects that came (or changed hands) and went, since `since`.
+struct ObjectsSeen {
+    came: u32,
+    removed: u32,
+    since: Option<Instant>,
+}
+
+impl ObjectsSeen {
+    /// Counts `e` if it is one of those: then it is not logged on its own.
+    /// One of ours still is.
+    fn count(&mut self, e: &Event, me: Option<u32>, now: Instant) -> bool {
+        match e {
+            Event::Object(o) if Some(o.owner) != me => self.came = self.came.saturating_add(1),
+            Event::Removed(_) => self.removed = self.removed.saturating_add(1),
+            _ => return false,
+        }
+        self.since.get_or_insert(now);
+        true
+    }
+
+    fn due(&mut self, now: Instant) -> Option<String> {
+        let since = self
+            .since
+            .filter(|t| now.saturating_duration_since(*t) >= OBJECTS_EVERY)?;
+        let line = format!(
+            "net: shared objects in {:.0} s: {} came or changed hands, {} removed",
+            now.saturating_duration_since(since).as_secs_f32(),
+            self.came,
+            self.removed
+        );
+        *self = ObjectsSeen {
+            came: 0,
+            removed: 0,
+            since: None,
+        };
+        Some(line)
+    }
+}
+
+#[test]
+fn shared_objects_are_counted_not_logged_one_by_one() {
+    let t = Instant::now();
+    let mut seen = ObjectsSeen {
+        came: 0,
+        removed: 0,
+        since: None,
+    };
+    let object = |owner| {
+        Event::Object(larp_net::NetObject {
+            id: 1,
+            owner,
+            kind: larp_net::ObjectKind::Vehicle,
+            model: 1,
+            pos: [0.0; 3],
+            heading: 0.0,
+            tag: 0,
+            parked_source: None,
+            street: None,
+            paint_epoch: None,
+            paint: None,
+            owner_epoch: 0,
+            looks: None,
+        })
+    };
+    assert!(seen.due(t + OBJECTS_EVERY).is_none());
+    assert!(seen.count(&object(4), Some(8), t));
+    assert!(seen.count(&Event::Removed(12), Some(8), t));
+    assert!(seen.count(&Event::Removed(13), Some(8), t));
+    // Ours, and other events, are logged as before.
+    assert!(!seen.count(&object(8), Some(8), t));
+    assert!(!seen.count(&Event::Respawned(4), Some(8), t));
+    assert!(seen.due(t + OBJECTS_EVERY / 2).is_none());
+    assert_eq!(
+        seen.due(t + OBJECTS_EVERY).as_deref(),
+        Some("net: shared objects in 10 s: 1 came or changed hands, 2 removed")
+    );
+    assert!(seen.due(t + OBJECTS_EVERY * 3).is_none());
+}
+
 /// Logs the client's events, sends the player's state 20 times a second
 /// (and records it, if recording) and steers the puppets.
 pub fn tick(m: &Mod) {
@@ -981,6 +1068,11 @@ pub fn tick(m: &Mod) {
         }
         if let Some(why) = crate::recorder::due() {
             send_flight(m, client, why, crate::recorder::current(), "auto");
+        }
+        let now = Instant::now();
+        let mut objects_seen = OBJECTS_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(line) = objects_seen.due(now) {
+            m.log(&line);
         }
         for e in events {
             #[cfg(windows)]
@@ -1064,7 +1156,13 @@ pub fn tick(m: &Mod) {
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
             // Script events are the resources' (their contents may be private).
-            if !matches!(e, Event::PingedBy(_) | Event::Pong { .. } | Event::Script { .. }) {
+            // Others' shared objects come and go hundreds of times a minute:
+            // counted, said every [`OBJECTS_EVERY`].
+            if !matches!(
+                e,
+                Event::PingedBy(_) | Event::Pong { .. } | Event::Script { .. }
+            ) && !objects_seen.count(&e, view_now.id, now)
+            {
                 m.log(&format!("net: {e}"));
             }
             match &e {

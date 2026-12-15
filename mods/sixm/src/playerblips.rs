@@ -11,7 +11,11 @@ pub(crate) const RESOURCE: &str = "playerblips";
 const STALE: Duration = Duration::from_secs(5);
 const UPDATE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_MARKERS: usize = 64;
-const ADD_PER_UPDATE: usize = 3;
+/// Markers added an update: a full server's within about a second.
+const ADD_PER_UPDATE: usize = 8;
+/// With the map open, new markers come in batches this far apart: each
+/// batch moves its list once (see [`PlayerBlips::reconcile`]).
+const OPEN_ADD_EVERY: Duration = Duration::from_secs(2);
 /// `blip_style_companion`: one of the styles the pause map's Personal list
 /// takes (its filter looks for a listed style among all those a marker has,
 /// title+0x2A72CC0), so a player has a row there to pick and cycle to. Alone
@@ -159,6 +163,8 @@ pub(crate) struct PlayerBlips {
     live: BTreeMap<u32, Marker>,
     last: Option<Instant>,
     targets: usize,
+    /// When markers were last added with the map open.
+    open_added: Option<Instant>,
     add_failed: u32,
     names_failed: u32,
 }
@@ -193,11 +199,18 @@ impl PlayerBlips {
         }
     }
 
-    /// With `map_open` markers only move: a player who went keeps theirs and
-    /// one who came gets theirs once it is closed. The map's list loses its
-    /// highlight and its place when a row is added or removed, and keeps
-    /// showing the name of a picked marker that is gone.
-    fn reconcile(&mut self, target: &[(u32, Pos)], map_open: bool, engine: &mut impl Backend) {
+    /// With `map_open` a player who went keeps their marker until it is
+    /// closed, and those who came get theirs in batches [`OPEN_ADD_EVERY`]
+    /// apart. The map's list loses its highlight and its place when a row is
+    /// added or removed, and keeps showing the name of a picked marker that
+    /// is gone.
+    fn reconcile(
+        &mut self,
+        target: &[(u32, Pos)],
+        map_open: bool,
+        now: Instant,
+        engine: &mut impl Backend,
+    ) {
         self.targets = target.len().min(MAX_MARKERS);
         self.live.retain(|id, marker| {
             if target.iter().any(|(other, _)| other == id) {
@@ -209,7 +222,16 @@ impl PlayerBlips {
                 false
             }
         });
-        let mut budget = if map_open { 0 } else { ADD_PER_UPDATE };
+        let batch_due = self
+            .open_added
+            .is_none_or(|t| now.saturating_duration_since(t) >= OPEN_ADD_EVERY);
+        // Markers kept for those who went count too: never past the cap.
+        let mut budget = if map_open && !batch_due {
+            0
+        } else {
+            ADD_PER_UPDATE.min(MAX_MARKERS.saturating_sub(self.live.len()))
+        };
+        let had = self.live.len();
         for &(id, pos) in target.iter().take(MAX_MARKERS) {
             if let Some(marker) = self.live.get_mut(&id) {
                 if d2(marker.pos, pos) >= 0.1225 && engine.move_to(marker.handle, pos) {
@@ -227,6 +249,9 @@ impl PlayerBlips {
                 }
             }
         }
+        if map_open && self.live.len() > had {
+            self.open_added = Some(now);
+        }
     }
 
     pub(crate) fn tick(&mut self, m: &Mod, enabled: bool, view: Option<&View>) {
@@ -243,7 +268,12 @@ impl PlayerBlips {
         }
         self.last = Some(now);
         let targets = map_targets(view, now);
-        self.reconcile(&targets, crate::map_visibility::open(), &mut Native(m, Some(view)));
+        self.reconcile(
+            &targets,
+            crate::map_visibility::open(),
+            now,
+            &mut Native(m, Some(view)),
+        );
     }
 }
 
@@ -349,11 +379,12 @@ mod tests {
         let mut engine = Mock::default();
         let mut tracker = PlayerBlips::default();
         let target = [(2, [1.0; 3]), (3, [2.0; 3])];
-        tracker.reconcile(&target, false, &mut engine);
-        tracker.reconcile(&target, false, &mut engine);
+        let now = Instant::now();
+        tracker.reconcile(&target, false, now, &mut engine);
+        tracker.reconcile(&target, false, now, &mut engine);
         assert_eq!((engine.next, engine.moved), (2, 0));
         assert_eq!(engine.named, [(1, 2), (2, 3)]);
-        tracker.reconcile(&[(2, [2.0; 3])], false, &mut engine);
+        tracker.reconcile(&[(2, [2.0; 3])], false, now, &mut engine);
         assert_eq!((engine.next, engine.moved, engine.removed), (2, 1, 1));
         tracker.drop_all(&mut engine);
         assert!(engine.handles.is_empty());
@@ -361,17 +392,40 @@ mod tests {
     }
 
     #[test]
-    fn the_list_stays_as_it_is_while_the_map_is_open() {
+    fn while_the_map_is_open_markers_only_come_in_batches_and_none_go() {
         let mut engine = Mock::default();
         let mut tracker = PlayerBlips::default();
-        tracker.reconcile(&[(2, [1.0; 3]), (3, [2.0; 3])], false, &mut engine);
-        tracker.reconcile(&[(3, [5.0; 3]), (4, [6.0; 3])], true, &mut engine);
-        assert_eq!((engine.removed, engine.moved, engine.handles.len()), (0, 1, 2));
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        tracker.reconcile(&[(2, [1.0; 3]), (3, [2.0; 3])], false, t, &mut engine);
+        // #2 went, #4 came: #2 keeps theirs, #4 gets one at once.
+        tracker.reconcile(&[(3, [5.0; 3]), (4, [6.0; 3])], true, t, &mut engine);
+        assert_eq!((engine.removed, engine.moved, engine.next), (0, 1, 3));
         // Back before the map closes: the same marker, not a second one.
-        tracker.reconcile(&[(2, [4.0; 3]), (3, [5.0; 3])], true, &mut engine);
-        assert_eq!((engine.next, engine.moved), (2, 2));
-        tracker.reconcile(&[(3, [5.0; 3]), (4, [6.0; 3])], false, &mut engine);
-        assert_eq!((engine.next, engine.removed, engine.handles.len()), (3, 1, 2));
+        tracker.reconcile(
+            &[(2, [4.0; 3]), (3, [5.0; 3])],
+            true,
+            t + ms(250),
+            &mut engine,
+        );
+        assert_eq!((engine.next, engine.moved), (3, 2));
+        // #5 waits for the next batch, then comes.
+        let five = [(2, [4.0; 3]), (3, [5.0; 3]), (5, [7.0; 3])];
+        tracker.reconcile(&five, true, t + ms(500), &mut engine);
+        assert_eq!(engine.next, 3);
+        tracker.reconcile(&five, true, t + OPEN_ADD_EVERY, &mut engine);
+        assert_eq!(engine.next, 4);
+        // Closed: those gone go.
+        tracker.reconcile(
+            &[(3, [5.0; 3]), (4, [6.0; 3])],
+            false,
+            t + ms(2250),
+            &mut engine,
+        );
+        assert_eq!(
+            (engine.next, engine.removed, engine.handles.len()),
+            (4, 2, 2)
+        );
     }
 
     #[test]
@@ -381,11 +435,41 @@ mod tests {
         let targets: Vec<_> = (1..=MAX_MARKERS as u32)
             .map(|i| (i, [i as f32; 3]))
             .collect();
-        tracker.reconcile(&targets, false, &mut engine);
+        let now = Instant::now();
+        tracker.reconcile(&targets, false, now, &mut engine);
         assert_eq!(engine.next as usize, ADD_PER_UPDATE);
         engine.handles.remove(&1);
-        tracker.reconcile(&targets, false, &mut engine);
+        tracker.reconcile(&targets, false, now, &mut engine);
         assert!(tracker.live[&1].handle > ADD_PER_UPDATE as i32);
         assert!(tracker.live.len() < MAX_MARKERS);
+    }
+
+    #[test]
+    fn markers_kept_on_an_open_map_never_pass_the_cap() {
+        let mut engine = Mock::default();
+        let mut tracker = PlayerBlips::default();
+        let t = Instant::now();
+        let window = |from: u32, n: u32| -> Vec<_> { (from..from + n).map(|i| (i, [i as f32; 3])).collect() };
+        let fill = |tracker: &mut PlayerBlips, engine: &mut Mock, targets: &[(u32, Pos)]| {
+            for _ in 0..MAX_MARKERS.div_ceil(ADD_PER_UPDATE) {
+                tracker.reconcile(targets, false, t, engine);
+            }
+        };
+        fill(&mut tracker, &mut engine, &window(1, 60));
+        assert_eq!(engine.handles.len(), 60);
+        // Map open: each batch 8 go and 8 come. Those gone keep theirs, so
+        // only the 4 free slots are used, then nothing until it closes.
+        for round in 1..=10u32 {
+            let targets = window(1 + 8 * round, 60);
+            tracker.reconcile(&targets, true, t + OPEN_ADD_EVERY * round, &mut engine);
+            assert_eq!(engine.handles.len(), tracker.live.len());
+            assert!(engine.handles.len() <= MAX_MARKERS, "round {round}: {}", engine.handles.len());
+        }
+        assert_eq!((engine.next, engine.removed), (64, 0));
+        // Closed: the gone are removed and the rest come in batches.
+        let last = window(1 + 8 * 10, 60);
+        fill(&mut tracker, &mut engine, &last);
+        assert_eq!(engine.handles.len(), 60);
+        assert!(tracker.live.keys().copied().eq(last.iter().map(|&(id, _)| id)));
     }
 }

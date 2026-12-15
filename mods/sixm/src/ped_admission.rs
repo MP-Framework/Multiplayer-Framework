@@ -72,11 +72,22 @@ struct Watch {
     stalled: bool,
     progress: bool,
     priority: Option<Instant>,
+    /// When a player's ped was last refused a turn: copies wait meanwhile.
+    player_refused: Option<Instant>,
 }
 impl Watch {
     const fn empty() -> Self {
-        Self { first: None, second_since: None, last: None, probe: None,
-               sample: None, stalled: false, progress: false, priority: None }
+        Self {
+            first: None,
+            second_since: None,
+            last: None,
+            probe: None,
+            sample: None,
+            stalled: false,
+            progress: false,
+            priority: None,
+            player_refused: None,
+        }
     }
     fn accepted(&mut self, now: Instant, model: u64, at: Vector3) {
         let (old, site) = *self.first.get_or_insert((model, at));
@@ -124,6 +135,13 @@ impl Watch {
             self.priority = Some(now);
             return true;
         }
+        // A player near us still waiting goes before any copy of an NPC.
+        if self
+            .player_refused
+            .is_some_and(|t| now.saturating_duration_since(t) < SPACING * 2)
+        {
+            return false;
+        }
         if self.stalled || self.waiting(now) {
             return self.probe.is_none_or(|t| now.saturating_duration_since(t) >= PROBE);
         }
@@ -137,15 +155,29 @@ pub(crate) fn admit() -> bool { try_for(true) }
 pub(crate) fn admit_copy() -> bool { try_for(false) }
 fn try_for(player: bool) -> bool {
     let Ok(mut m) = M.try_lock() else { return false };
-    let now = Instant::now();
-    if !m.watch.turn(player, now) || !m.admit(now) { return false; }
-    // Keep the spacing even on a full sample, not a memory read per waiting NPC.
-    if !room(player, crate::pool::request_room()) {
-        m.n.begin -= 1;
-        m.n.deferred_ticks = m.n.deferred_ticks.saturating_add(1);
-        return false;
+    m.take_turn(player, Instant::now(), crate::pool::request_room)
+}
+impl Meter {
+    fn take_turn(
+        &mut self,
+        player: bool,
+        now: Instant,
+        free: impl FnOnce() -> Option<u32>,
+    ) -> bool {
+        let given = self.watch.turn(player, now) && self.admit(now) && {
+            // Keep the spacing even on a full sample, not a memory read per waiting NPC.
+            let roomy = room(player, free());
+            if !roomy {
+                self.n.begin -= 1;
+                self.n.deferred_ticks = self.n.deferred_ticks.saturating_add(1);
+            }
+            roomy
+        };
+        if player && !given {
+            self.watch.player_refused = Some(now);
+        }
+        given
     }
-    true
 }
 pub(crate) fn stalled() -> Option<bool> {
     let m = M.try_lock().ok()?;
@@ -335,6 +367,25 @@ mod tests {
         w.transition(t+EVERY);
         assert_eq!(w.transition(t+EVERY*4), Some("idle"));
         assert!(w.turn(false,t+EVERY*4));
+    }
+    #[test]
+    fn copies_wait_while_a_player_waits_for_a_turn() {
+        let t = Instant::now();
+        let mut m = Meter::default();
+        let free = || Some(10);
+        assert!(m.take_turn(true, t, free));
+        // The next player is refused (too soon), so the copy asking when
+        // the spacing is over does not take the turn from them.
+        assert!(!m.take_turn(true, t + SPACING / 2, free));
+        assert!(!m.take_turn(false, t + SPACING, free));
+        assert!(m.take_turn(true, t + SPACING, free));
+        // Nobody waiting any more: copies get turns again.
+        assert!(!m.take_turn(false, t + SPACING * 2, free));
+        assert!(m.take_turn(false, t + SPACING * 3, free));
+        // A player refused for want of room counts as waiting too.
+        assert!(!m.take_turn(true, t + SPACING * 4, || Some(0)));
+        assert!(!m.take_turn(false, t + SPACING * 5, free));
+        assert!(m.take_turn(false, t + SPACING * 6, free));
     }
     #[test]
     fn burst_is_bounded_slots_stay_eligible() {
