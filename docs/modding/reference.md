@@ -89,7 +89,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 |---|---|---|---|
 | `me` | none | Local `{id,name}` or nil. | `me()` |
 | `players` | none | List of `{id,name}` only: self when available plus players in view. | `players()` |
-| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known. | `player(id)` |
+| `player` | `id` | Record or nil. Adds `pos={x,y,z}` when known; your own also `heading`, 0–360 degrees as `GetEntityHeading` gives it. | `player(id)` |
 | `roster_session` | none | Table: `mode` (story/free at VM setup), optional `latency` (round trip ms, capped at 99999). | `roster_session()` |
 | `net.emit` | `name, ...` | Void. Queues an event to server listeners; sender supplied automatically. | `net.emit("demo:count", 2)` |
 | `execute` | `line` | Void. Queues `settings` or `rebinds` locally, and `tp` too unless a running resource registers its own `tp` (which then gets every `/tp`, the F9 console's too); other names try client commands before the server. Not a general F9 console. | `execute("settings")` |
@@ -133,7 +133,7 @@ Key and action presses are hidden by the console, menu, a capturing page or anot
 | `input.action_types_nothing` | `id`, `pad?` | Boolean: the action's key types nothing (F1-F12), or with `pad` true its controller shortcut is held with LB or RB, so it reaches other resources while a box takes the typing; unknown false. | `input.action_types_nothing("spawn", true)` |
 | `input.overlay_busy` | none | Boolean: input held, console/menu open or browser capturing. | `input.overlay_busy()` |
 
-Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down.
+Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, up, down, left, right, accept, back, secondary, tertiary, page_up, page_down, hotmic, voicemap.
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
 Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide.
 
@@ -145,6 +145,7 @@ The functions down to `race.world` are limited to the named resources. The rest 
 |---|---|---|---|
 | `voice.wideband` | none | Void. Windows `voice` only; flags wideband support. | `voice.wideband()` |
 | `voice.settings` | none | Void. Windows `voice` only; opens settings. | `voice.settings()` |
+| `voice.talking` | `id?` | Windows `voice` only. Boolean: that player (yourself without `id`) talked a moment ago; false for someone you muted or without voice. | `voice.talking(3)` |
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
