@@ -723,7 +723,9 @@ fn tab_completes_commands_players_and_help() {
     // The server's, an admin's: /move is listed for admins only.
     let listed = json!([{"name":"time","help":"the time","usage":"/time [hh:mm]","details":["hh:mm: set it"],"complete":[["freeze","run"]]},
         {"name":"weather","help":"the weather","complete":[["rain","sunny","Thunder"],["now"]]},
-        {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"}]);
+        {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"},
+        {"name":"badge","help":"your tag","complete":[["on","off","text","colour","bold"]],
+            "after":{"colour":["blue","red"],"bold":["on","off"]}}]);
     assert!(
         h.vm.fire_net("chat:suggestions", None, &[listed])
             .is_empty()
@@ -783,6 +785,27 @@ fn tab_completes_commands_players_and_help() {
     );
     assert_eq!(tab("/weather x", 0).0, "/weather x");
     assert_eq!(tab("/time f", 0).0, "/time freeze ");
+    // The second value's words go by the first: /badge colour, /badge bold.
+    assert_eq!(
+        tab("/badge ", 0).1,
+        json!(["bold", "colour", "off", "on", "text"])
+    );
+    assert_eq!(
+        tab("/badge colour ", 0),
+        ("/badge colour blue ".into(), json!(["blue", "red"]))
+    );
+    assert_eq!(tab("/badge Bold o", 1).0, "/badge Bold on ");
+    assert_eq!(
+        tab("/badge text ", 0).0,
+        "/badge text ",
+        "a word of your own"
+    );
+    assert_eq!(tab("/badge on ", 0).0, "/badge on ");
+    assert_eq!(
+        tab("/badge bold on ", 0).0,
+        "/badge bold on ",
+        "nothing third"
+    );
     assert_eq!(
         h.nui("server-chat", json!({"action":"complete","text":"/t"}))["ok"],
         false,

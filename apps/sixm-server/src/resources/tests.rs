@@ -779,7 +779,27 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
         let a = Client::connect(&addr, "Ann", id).unwrap();
         let b = Client::connect(&addr, "Bo", Identity::generate().unwrap()).unwrap();
         until("both in", || server.players().len() == 2);
-        wait(&a, 300);
+        // The admin's /tag, with Tab's values for each of its words.
+        let joined = wait(&a, 300);
+        let listed = joined.iter().find_map(|e| match e {
+            Event::Script { name, args } if name == "chat:suggestions" => {
+                args[0].as_array().cloned()
+            }
+            _ => None,
+        });
+        let tag = listed
+            .unwrap_or_default()
+            .into_iter()
+            .find(|c| c["name"] == "tag")
+            .expect("/tag listed");
+        assert!(
+            tag["after"]["colour"]
+                .as_array()
+                .is_some_and(|c| c.contains(&json!("red"))),
+            "{tag}"
+        );
+        assert_eq!(tag["after"]["bold"], json!(["on", "off"]));
+        assert_eq!(tag["after"]["text"], json!(null));
         wait(&b, 300);
         (server, resources, a, b)
     };

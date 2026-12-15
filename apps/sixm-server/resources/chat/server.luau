@@ -9,7 +9,7 @@
 --                `chat:tags` {{id, name, text, color, bold}, ...}: every
 --                admin's tag, for their nameplates, sent on joining and on
 --                any change,
---                `chat:suggestions` {{name, help, usage, details}, ...} at
+--                `chat:suggestions` {{name, help, usage, details, complete, after}, ...} at
 --                join: an admin's include the admins' own commands.
 
 local MAX_LENGTH = 200 -- characters a line may have
@@ -450,14 +450,19 @@ end, {
 		"reset: back to this server's tag",
 		"brackets on, off, default: brackets on every admin's tag ([Admin] or Admin); default is server.toml's",
 	},
-	complete = { { "on", "off", "text", "colour", "bold", "reset", "brackets" }, (function()
-		local words = { "on", "off", "default" }
-		for _, name in colour_names() do
-			table.insert(words, name)
-		end
-		return words
-	end)() },
+	complete = { { "on", "off", "text", "colour", "bold", "reset", "brackets" } },
 })
+
+-- Tab's values for a command's second word, by its first (the chat client
+-- reads `after`): /tag colour gives colours, /tag bold on or off.
+local AFTER: { [string]: { [string]: { string } } } = {
+	tag = {
+		colour = colour_names(),
+		color = colour_names(),
+		bold = { "on", "off" },
+		brackets = { "on", "off", "default" },
+	},
+}
 
 register_command("players", function(src)
 	local names = {}
@@ -599,7 +604,7 @@ local function suggestions(id: number): { any }
 	local out = {}
 	for _, c in commands() do
 		if not c.restricted or admin then
-			table.insert(out, { name = c.name, help = c.help, usage = c.usage, details = c.details, complete = c.complete })
+			table.insert(out, { name = c.name, help = c.help, usage = c.usage, details = c.details, complete = c.complete, after = AFTER[c.name] })
 		end
 	end
 	return out

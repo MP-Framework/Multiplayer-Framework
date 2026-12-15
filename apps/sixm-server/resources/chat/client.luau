@@ -36,7 +36,9 @@ local sent: { string } = {}
 local recall: number? = nil -- where Up/Down are in `sent`
 local draft = "" -- the line being typed before Up
 local scroll = 0 -- rows scrolled back from the newest
-type Command = { name: string, help: string, usage: string?, details: { string }?, complete: { { string } }? }
+type Command = { name: string, help: string, usage: string?, details: { string }?, complete: { { string } }?,
+	-- The second value's words, by the first value: /tag colour <colour>.
+	after: { [string]: { string } }? }
 local suggestions: { Command } = {}
 -- Tab's completion: what was typed before the first Tab, and how many since.
 local tab_base: string? = nil
@@ -245,8 +247,14 @@ local function complete(text: string, step: number): (string, { string })
 		for _ in head:gmatch("%S+") do at += 1 end
 		local words: { string }? = nil
 		for _, c in known() do
-			if c.name == string.lower(name) and type(c.complete) == "table" and type(c.complete[at]) == "table" then
-				words = c.complete[at]
+			if c.name == string.lower(name) then
+				if at == 2 and type(c.after) == "table" then
+					-- The first value picks the second's words; none listed, none.
+					local list = c.after[string.lower(head:match("%S+") or "")]
+					words = if type(list) == "table" then list else nil
+				elseif type(c.complete) == "table" and type(c.complete[at]) == "table" then
+					words = c.complete[at]
+				end
 			end
 		end
 		if words and #words > 0 then
