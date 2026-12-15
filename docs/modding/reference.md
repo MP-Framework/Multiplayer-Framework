@@ -576,7 +576,17 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetVehicleClass` | `v` | List estimate, unknown model 1, no model 0. | `GetVehicleClass(v)` |
 | `GetVehicleNumberPlateText` | `v` | Fixed empty string. | `GetVehicleNumberPlateText(v)` |
 | `GetVehicleNumberPlateTextIndex` | `v` | Fixed 0. | `GetVehicleNumberPlateTextIndex(v)` |
+| `GetVehicleFuelLevel` | `v` | Local resource value for a known car, starts at 100; returns 0 for an invalid handle. Not engine fuel. | `GetVehicleFuelLevel(v)` |
+| `SetVehicleFuelLevel` | `v, level` | Updates this resource's value, clamped to 0-100; no wire update or fuel consumption. | `SetVehicleFuelLevel(v, 42.5)` |
 | `IsVehiclePreviouslyOwnedByPlayer` | `v` | Fixed false. | `IsVehiclePreviouslyOwnedByPlayer(v)` |
+| `AddBlipForCoord` | `x, y, z` | Point marker; returns a resource-local handle or 0. | `AddBlipForCoord(1, 2, 3)` |
+| `AddBlipForRadius` | `x, y, z, radius` | Unsupported filled circle; returns 0, not a point substitute. | `AddBlipForRadius(1, 2, 3, 100)` |
+| `DoesBlipExist` | `id` | Checks a marker owned by this resource. | `DoesBlipExist(id)` |
+| `RemoveBlip` | `id` | Removes this resource's marker. Remaining markers go on stop. | `RemoveBlip(id)` |
+| `SetBlipScale` | `id, scale` | Title point-marker scale, from 0.1 to 4. | `SetBlipScale(id, 0.8)` |
+| `SetBlipSprite` | `id, sprite` | Only the known title race sprite hash is supported; GTA V sprite indices are not translated. | `SetBlipSprite(id, 0x7FEC961B)` |
+| `SetBlipColour` | `id, colour` | Unsupported colour table; no change. | `SetBlipColour(id, 1)` |
+| `SetBlipAlpha` | `id, alpha` | Unsupported transparency; no change. | `SetBlipAlpha(id, 128)` |
 | `IsPauseMenuActive` | none | Boolean title overlay state. | `IsPauseMenuActive()` |
 | `GetGamePool` | `name` | Handle list within 424 m for CVehicle or CPed. CObject and unknown pools empty. | `GetGamePool("CPed")` |
 | `FindFirstVehicle` | none | Snapshot cursor and first handle or 0. Object pool empty. | `FindFirstVehicle()` |
