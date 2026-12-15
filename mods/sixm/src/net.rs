@@ -1039,7 +1039,7 @@ fn shared_objects_are_counted_not_logged_one_by_one() {
         since: None,
     };
     let object = |owner| {
-        Event::Object(larp_net::NetObject {
+        Event::Object(larp_net::NetObject { auto_place: false,
             id: 1,
             owner,
             kind: larp_net::ObjectKind::Vehicle,
