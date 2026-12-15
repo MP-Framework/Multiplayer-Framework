@@ -785,6 +785,10 @@ impl Host {
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
                 Ok(h.set_voice_mode(id, mode))
             })?;
+            let h = self.handle.clone();
+            vm.function("voice", "join", move |_, (id, channel): (u32, u32)| Ok(h.join_voice_channel(id, channel)))?;
+            let h = self.handle.clone();
+            vm.function("voice", "leave", move |_, (id, channel): (u32, u32)| Ok(h.leave_voice_channel(id, channel)))?;
         }
         let h = self.handle.clone();
         vm.function("net", "emit", move |lua, (target, name, args): (i64, String, Variadic<Value>)| {

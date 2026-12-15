@@ -308,6 +308,8 @@ struct Peer {
     radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
     voice_wideband: bool,
+    /// The voice channels a resource put them on, at most [`VOICE_CHANNELS`].
+    voice_channels: Vec<u32>,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
     /// What goes to them of what is near, and how often.
@@ -348,6 +350,25 @@ const VOICE_PER_SECOND: u32 = 60;
 const RADIO_PER_SECOND: u32 = 24;
 /// The most talkers a player is sent at once: the nearest.
 const VOICE_TALKERS: usize = 8;
+/// The most voice channels one player may be on.
+const VOICE_CHANNELS: usize = 8;
+
+/// Whether a listener, who hears `heard` (who, when last, how far), takes
+/// talker `id` at `far` metres: while it has fewer than [`VOICE_TALKERS`]
+/// talkers, or the talker is nearer than the farthest of them, which it drops.
+/// Who is on a channel makes no difference: the nearest are heard first.
+fn take_talker_slot(heard: &mut Vec<(u32, Instant, f32)>, id: u32, far: f32, now: Instant) -> bool {
+    heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
+    if heard.len() >= VOICE_TALKERS {
+        let Some(farthest) = (0..heard.len()).max_by(|&a, &b| heard[a].2.total_cmp(&heard[b].2)) else { return false };
+        if heard[farthest].2 <= far {
+            return false;
+        }
+        heard.remove(farthest);
+    }
+    heard.push((id, now, far));
+    true
+}
 
 #[derive(Default, Debug, PartialEq)]
 struct ObjectWindow {
@@ -705,9 +726,10 @@ impl Hub {
             .collect()
     }
 
-    /// Who gets a voice frame of player `id`: those in its zone within
-    /// [`VOICE_RANGE`], each hearing at most [`VOICE_TALKERS`], the nearest.
-    /// None for one who sends too fast or has not said where they are.
+    /// Who gets a voice frame of player `id`: those in its zone within its
+    /// range or on one of its voice channels, each hearing at most
+    /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast or
+    /// has not said where they are (nor does a listener who has not).
     fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, bool)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
@@ -721,23 +743,19 @@ impl Hub {
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
+        let channels = talker.voice_channels.clone();
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
             let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
-            if *other == id || p.zone != zone || !far.is_finite() || far > range {
+            // On a channel they hear however far, but still in the zone: the
+            // players a client knows of are those of its zone.
+            let on_channel = p.voice_channels.iter().any(|c| channels.contains(c));
+            if *other == id || p.zone != zone || !far.is_finite() || (far > range && !on_channel) {
                 continue;
             }
-            let heard = &mut p.voice_heard;
-            heard.retain(|(who, last, _)| *who != id && now.duration_since(*last).as_secs() < 1);
-            if heard.len() >= VOICE_TALKERS {
-                let Some(farthest) = (0..heard.len()).max_by(|&a, &b| heard[a].2.total_cmp(&heard[b].2)) else { continue };
-                if heard[farthest].2 <= far {
-                    continue;
-                }
-                heard.remove(farthest);
+            if take_talker_slot(&mut p.voice_heard, id, far, now) {
+                out.push((p.conn.clone(), p.voice_wideband));
             }
-            heard.push((id, now, far));
-            out.push((p.conn.clone(), p.voice_wideband));
         }
         out
     }
@@ -1156,7 +1174,30 @@ impl Handle {
             peer.voice_mode = 1;
             peer.voice_sent = None;
             peer.voice_heard.clear();
+            peer.voice_channels.clear();
         }
+    }
+
+    /// Puts player `id` on voice channel `channel`, whose members hear one
+    /// another in a zone, however far apart. Whether they are on it: false
+    /// for no player, no voice policy, or [`VOICE_CHANNELS`] already.
+    pub fn join_voice_channel(&self, id: u32, channel: u32) -> bool {
+        let mut h = hub(&self.hub);
+        if h.voice_policy.is_none() { return false }
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        if peer.voice_channels.contains(&channel) { return true }
+        if peer.voice_channels.len() >= VOICE_CHANNELS { return false }
+        peer.voice_channels.push(channel);
+        true
+    }
+
+    /// Takes player `id` off voice channel `channel`. Whether they were on it.
+    pub fn leave_voice_channel(&self, id: u32, channel: u32) -> bool {
+        let mut h = hub(&self.hub);
+        let Some(peer) = h.peers.get_mut(&id) else { return false };
+        let before = peer.voice_channels.len();
+        peer.voice_channels.retain(|c| *c != channel);
+        peer.voice_channels.len() != before
     }
 
     /// Players may select a mode, never supply their own distance.
@@ -1750,6 +1791,28 @@ fn relay_encodes_once_only_with_listeners() {
     assert_eq!((count.get(), sum.get()), (1, 3));
 }
 
+#[test]
+fn a_listener_hears_the_nearest_talkers_whoever_they_are() {
+    let now = Instant::now();
+    let mut heard = Vec::new();
+    for id in 1..=VOICE_TALKERS as u32 {
+        assert!(take_talker_slot(&mut heard, id, id as f32, now), "talker {id} fits");
+    }
+    // A far talker (on a channel, say) does not displace anyone nearer.
+    assert!(!take_talker_slot(&mut heard, 99, 500.0, now));
+    assert_eq!(heard.len(), VOICE_TALKERS);
+    // A nearer one takes the place of the farthest.
+    assert!(take_talker_slot(&mut heard, 98, 0.5, now));
+    assert!(heard.iter().all(|(id, ..)| *id != VOICE_TALKERS as u32));
+    // The same talker's next frame keeps its one place.
+    assert!(take_talker_slot(&mut heard, 98, 0.6, now));
+    assert_eq!(heard.iter().filter(|(id, ..)| *id == 98).count(), 1);
+    // A talker silent for a second makes room.
+    let later = now + Duration::from_millis(1100);
+    assert!(take_talker_slot(&mut heard, 99, 500.0, later));
+    assert_eq!(heard.len(), 1);
+}
+
 fn send_to(shared: &Shared, to: u32, msg: ServerMsg) -> bool {
     hub(shared).peers.get(&to).is_some_and(|p| p.tx.send(msg).is_ok())
 }
@@ -2284,6 +2347,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             radio_sent: None,
             voice_mode: 1,
             voice_wideband:false,
+            voice_channels: Vec::new(),
             voice_heard: Vec::new(),
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),

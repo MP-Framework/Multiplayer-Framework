@@ -39,9 +39,36 @@ microphone. Nothing records audio. Clients older than 129 that already
 support SixM voice keep normal push-to-talk on upgraded servers. Build 129+
 does not open audio on a server that does not advertise this resource.
 
-This first port implements proximity modes; it does not yet implement
-pma-voice's radio channels, calls, or FiveM scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
+This first port implements proximity modes and voice channels; it does not
+yet implement pma-voice's calls, a radio key of its own, or its FiveM
+scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
 fallback. Only clients that advertise the decoder receive the enhancement;
 older players can still use the previous 8 kHz audio.
+
+## Channels
+
+Another server resource (a radio, a phone) puts a player on a channel, a whole
+number, with `emit("voice:join", id, channel)` and takes them off with
+`emit("voice:leave", id, channel)`. A player's own client cannot send these.
+Within the voice resource they are `voice.join` and `voice.leave`.
+
+- Everyone on the channel hears everyone else on it in the same zone, at any
+  distance, whatever range mode the talker is in. The client does not lower
+  the volume with distance, so a far member is heard at normal level.
+- A listener still hears at most 8 talkers at once, the nearest. A talker on a
+  channel counts at their real distance, so a busy channel does not push out
+  people standing next to you, and people next to you can crowd out a far
+  channel member.
+- Someone in range who is also on the channel hears each frame once.
+- The range map (F11) shows only people near you, so someone heard over a
+  channel from further away is not drawn on it, and never counts as inside
+  your range.
+- A channel does not cross zones, and a player is on at most 8 channels.
+- Anyone whose position the server does not know yet neither reaches nor
+  hears anyone, channel or not.
+- There is no radio key: being on a channel means the others hear your normal
+  talk key. Your resource decides who may join.
+- Channels end when the voice resource stops or restarts, and when the player leaves.
+  A resource that stops does not take its players off their channels.
 
 Reference: https://github.com/AvarianKnight/pma-voice

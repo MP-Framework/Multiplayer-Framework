@@ -82,6 +82,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `world.set_people` | `number` | The same for people on foot. `world.get()` has it as `people`. | `world.set_people(0.8)` |
 | `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
+| `voice.join` | `id, channel` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. Returns true, also if they already were on it; false for a missing player, no voice policy, or 8 channels already. Players on a channel hear one another's talking in the same zone however far apart, within the usual limit of 8 talkers heard at once. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3)` |
+| `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
 
 ## Client
 
@@ -210,6 +212,8 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
+| `voice:join` | `id, channel` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3)` |
+| `voice:leave` | `id, channel` | Server, as above. Same as `voice.leave`. | `emit("voice:leave", id, 3)` |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
 | `save:ped` | `src, ped` | Server. Marks ready; up to 16 hex digits or clears saved model. | `net.on("save:ped", fn)` |

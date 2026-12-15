@@ -263,3 +263,71 @@ fn the_count_inside_is_everyone_not_only_the_rows_that_fit() {
     let map = vm.eval("return last().map").unwrap();
     assert_eq!((map["rows"].as_array().unwrap().len(), map["inside"].clone()), (24, json!(30)));
 }
+
+#[test]
+fn someone_heard_over_a_channel_from_far_away_is_not_on_the_map_or_inside() {
+    let vm = vm(Limits::CLIENT, r#"
+        clock, messages, pressed = 0, {}, false
+        local people = {
+            [1]={id=1, name="Me", pos={x=0, y=0, z=0}},
+            [2]={id=2, name="Radio far away", pos={x=500, y=0, z=0}},
+            [3]={id=3, name="Radio just past range", pos={x=40, y=0, z=0}},
+        }
+        function now() return clock end
+        function me() return {id=1, name="Me"} end
+        function players() return {people[1], people[2], people[3]} end
+        function player(id)
+            local p = people[id]
+            if p and id == 1 then return {id=1, name=p.name, pos=p.pos, heading=0} end
+            return p
+        end
+        function IsNuiReady() return true end
+        function SendNUIMessage(m) table.insert(messages, m); return true end
+        input = {action_pressed=function(id) return id == "voicemap" and pressed end}
+        input.action_key = function() return "F11" end
+        -- Both are heard, as on a channel, wherever they stand.
+        voice = {talking=function(id) return id == 2 or id == 3 end}
+        ui = {notify=function() end}
+        function net.emit() end
+        function last() return messages[#messages] end
+    "#, CLIENT);
+    let tick = |clock: f64| {
+        vm.load("time", &format!("clock = {clock}")).unwrap();
+        let errors = vm.fire("tick", &[]);
+        assert!(errors.is_empty(), "{errors:?}");
+    };
+    vm.load("press", "pressed = true").unwrap();
+    tick(0.1);
+    vm.load("release", "pressed = false").unwrap();
+    assert!(vm.fire_net("voice:range", None, &[json!("normal"), json!(30)]).is_empty());
+    tick(0.4);
+    let map = vm.eval("return last().map").unwrap();
+    // The one far away is not drawn; the one just past the range is drawn
+    // as talking but outside it. Nobody is counted inside.
+    let rows = map["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().map(|r| (r["name"].clone(), r["inside"].clone(), r["talking"].clone())).collect::<Vec<_>>(), [
+        (json!("Radio just past range"), json!(false), json!(true)),
+    ]);
+    assert_eq!(map["inside"], json!(0));
+}
+
+#[test]
+fn joining_a_channel_does_not_change_the_range_the_server_tells() {
+    let vm = vm(Limits::SERVER, r#"
+        clock, sent, joined = 0, {}, {}
+        function now() return clock end
+        function notice() end
+        voice = {
+            set_mode=function(id, mode) return 30 end,
+            join=function(id, channel) table.insert(joined, {id, channel}); return true end,
+            leave=function(id, channel) table.insert(joined, {id, -channel}); return true end,
+        }
+        function net.emit(...) table.insert(sent, {...}) end
+    "#, SERVER);
+    // Another resource's `emit` reaches this one's `on`.
+    assert!(vm.fire("voice:join", &[json!(4), json!(7)]).is_empty());
+    let errors = vm.fire_net("voice:ask", Some(4), &[]);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(vm.fire("voice:leave", &[json!(4), json!(7)]).is_empty());
+    assert_eq!(vm.eval("return {joined, sent}").unwrap(), json!([[[4, 7], [4, -7]], [[4, "voice:range", "normal", 30]]]));
+}
