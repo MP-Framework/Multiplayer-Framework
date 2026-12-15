@@ -75,9 +75,16 @@ end, {restricted=true, help="Remove a player: /kick #id [reason]", usage="/kick 
 	details={"#id: the player's number, from /players", "reason: up to 160 characters, shown to them", "/kick list: who was kicked lately"}, complete={{"list"}}})
 
 register_command("ban", function(src, args)
+	-- The server window can ban a Fluxer account, online or not.
+	if src == 0 and string.match(args[1] or "", "^fluxer:%d+$") then
+		local reason = if #args < 2 then "Removed by an admin" else message({table.unpack(args, 2)})
+		if not reason then return print("Use ban fluxer:<id> [reason up to 160 characters].") end
+		return run(src, "ban", 0, reason, args[1])
+	end
 	target(src, args, "ban")
 end, {restricted=true, help="Ban a player: /ban #id [reason]", usage="/ban #id [reason]",
-	details={"#id: the player's number, from /players", "reason: up to 160 characters, shown to them", "/bans lists bans, /unban <number> lifts one"}})
+	details={"#id: the player's number, from /players", "reason: up to 160 characters, shown to them",
+		"/bans lists bans, /unban <number> lifts one", "server window: ban fluxer:<id> bans a Fluxer account"}})
 
 local function number(src, args, action)
 	local n = tonumber(string.match(args[1] or "", "^%d+$") or "")
