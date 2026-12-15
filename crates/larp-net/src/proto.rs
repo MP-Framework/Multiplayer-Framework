@@ -915,8 +915,33 @@ pub struct PlayerState {
     /// from an older build that omits it.
     pub lights: Option<VehicleLights>,
     /// The armour the game says the player wears (its own number, 0 when none),
-    /// in the `"AR01"` extension, last; `None` from an older build.
+    /// in the `"AR01"` extension; `None` from an older build.
     pub armour: Option<f32>,
+    /// Optional vehicle spin and measured front-wheel angle (VM01).
+    pub motion: Option<VehicleMotion>,
+}
+
+/// World-axis body spin in rad/s and measured front-wheel angle in degrees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleMotion {
+    pub spin: [f32; 3],
+    /// None when no verified wheel-angle reader is available.
+    pub steer_deg: Option<f32>,
+}
+
+impl VehicleMotion {
+    pub fn to_bytes(self) -> [u8; 4] {
+        let q = |x: f32, scale: f32| ((x * scale).round().clamp(-127.0, 127.0) as i8) as u8;
+        let [x, y, z] = self.spin.map(|x| q(x, 16.0));
+        [x, y, z, self.steer_deg.filter(|x| x.is_finite()).map_or(0x80, |x| q(x, 2.0))]
+    }
+
+    pub fn from_bytes([x, y, z, a]: [u8; 4]) -> Self {
+        Self {
+            spin: [x, y, z].map(|v| f32::from((v as i8).max(-127)) / 16.0),
+            steer_deg: (a != 0x80).then_some(f32::from(a as i8) / 2.0),
+        }
+    }
 }
 
 /// Maximum emergency siren level (`0..=5`).
@@ -998,6 +1023,7 @@ impl Default for PlayerState {
             driver_inputs: None,
             lights: None,
             armour: None,
+            motion: None,
         }
     }
 }
@@ -1312,11 +1338,14 @@ impl Datagram {
                     b.push(lights.flags);
                     b.push(lights.siren);
                 }
-                // Last: a reader that stops at a tag it does not know has
-                // read every older extension by then.
                 if let Some(armour) = s.armour {
                     b.extend_from_slice(b"AR01");
                     b.extend_from_slice(&armour.to_le_bytes());
+                }
+                // Last, so readers stopping at an unknown tag still get all older fields.
+                if let Some(motion) = s.motion && s.vehicle != 0 && motion.spin.iter().all(|v| v.is_finite()) {
+                    b.extend_from_slice(b"VM01");
+                    b.extend_from_slice(&motion.to_bytes());
                 }
             }
             Datagram::Echo { nonce, sent_micros } => {
@@ -1343,6 +1372,7 @@ impl Datagram {
                 let mut driver_inputs = None;
                 let mut lights = None;
                 let mut armour = None;
+                let mut motion = None;
                 let mut tail = &b[STATE_LEN..];
                 while tail.len() >= 4 {
                     match &tail[..4] {
@@ -1381,6 +1411,13 @@ impl Datagram {
                             });
                             tail = &tail[8..];
                         }
+                        b"VM01" => {
+                            if tail.len() < 8 { return None; }
+                            if vehicle != 0 {
+                                motion = Some(VehicleMotion::from_bytes(tail[4..8].try_into().ok()?));
+                            }
+                            tail = &tail[8..];
+                        }
                         _ => break,
                     }
                 }
@@ -1405,6 +1442,7 @@ impl Datagram {
                     driver_inputs,
                     lights,
                     armour,
+                    motion,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -1498,6 +1536,33 @@ pub async fn read_msg_within<T: for<'de> Deserialize<'de>>(recv: &mut quinn::Rec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vehicle_motion_is_last_and_optional_for_legacy_peers() {
+        let motion = VehicleMotion { spin: [0.5, -1.75, 3.0], steer_deg: Some(-33.5) };
+        let old = PlayerState {
+            vehicle: 1, seat_parent: 8, seat: -1, flags: flags::IN_VEHICLE,
+            armour: Some(45.0), ..Default::default()
+        };
+        let modern = PlayerState { motion: Some(motion), ..old };
+        for (encode, legacy) in [
+            (Datagram::State { from: 4, state: modern }, Datagram::State { from: 4, state: old }),
+            (Datagram::Object { id: 8, state: PlayerState { seat_parent: 0, ..modern } },
+             Datagram::Object { id: 8, state: PlayerState { seat_parent: 0, ..old } }),
+        ] {
+            let bytes = encode.encode();
+            let split = bytes.len() - 8;
+            assert_eq!(&bytes[..split], &legacy.encode());
+            assert_eq!(&bytes[split..split + 4], b"VM01");
+            assert_eq!(Datagram::decode(&bytes), Some(encode));
+            assert_eq!(Datagram::decode(&bytes[..split]), Some(legacy));
+            assert!(Datagram::decode(&bytes[..bytes.len() - 1]).is_none());
+        }
+        let unknown = VehicleMotion { steer_deg: None, ..motion };
+        assert_eq!(VehicleMotion::from_bytes(unknown.to_bytes()), unknown);
+        let foot = Datagram::State { from: 4, state: PlayerState { motion: Some(motion), ..Default::default() } };
+        assert_eq!(foot.encode().len(), STATE_LEN);
+    }
 
     #[test]
     fn writer_counts_escaped_bytes_and_respects_each_reader_limit() {
@@ -1654,6 +1719,7 @@ mod tests {
                 driver_inputs: None,
                 lights: None,
                 armour: None,
+                motion: None,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));
@@ -1713,6 +1779,7 @@ mod tests {
                     driver_inputs: None,
                     lights: None,
                     armour: None,
+                    motion: None,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -2045,6 +2112,7 @@ mod tests {
             driver_inputs: None,
             lights: None,
             armour: None,
+            motion: None,
             seat: NO_SEAT,
             aim: [0.0; 3],
             doors: 0,

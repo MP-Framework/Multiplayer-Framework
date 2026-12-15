@@ -422,6 +422,7 @@ fn stationary(mut s: PlayerState, time: u32) -> PlayerState {
     s.velocity = [0.; 3];
     s.speed = 0.;
     s.driver_inputs = None;
+    s.motion = None;
     s.flags &= flags::ENGINE | flags::DRIVER | flags::IN_VEHICLE;
     if s.vehicle == 0 { s.aim = [0.; 3]; } else { s.aim[1] = 0.; }
     s

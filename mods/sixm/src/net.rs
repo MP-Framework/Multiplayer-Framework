@@ -770,6 +770,7 @@ pub(crate) fn player_state(m: &Mod, time: u32, enrolling:Option<&Client>) -> Opt
                 s.aim = crate::damage::of(m, v);
                 s.aim[1] = crate::drive::read(m);
                 s.driver_inputs = crate::drive::read_inputs(m, v, s.vehicle);
+                s.motion = sample_vehicle_motion(m, v, s.vehicle);
                 if world::engine_running(m, v) {
                     s.flags |= flags::ENGINE;
                 }
@@ -880,6 +881,18 @@ pub fn set_loopback(on: Option<(Duration, f32)>, auto: bool) {
     });
 }
 
+/// No verified wheel-angle getter in our native catalog. Steer bias is a
+/// control input, not a reading of the physical wheel angle.
+pub(crate) fn sample_vehicle_motion(m: &Mod, v: larp_mod_api::Guid, model: u64) -> Option<larp_net::proto::VehicleMotion> {
+    use larp_mod_api::{Args, natives as n};
+    if model == 0 || !m.call(n::IS_THIS_MODEL_A_CAR, &Args::new().u64(model)).is_some_and(|r| r.bool()) {
+        return None;
+    }
+    let w = world::angular_velocity(m, v)?;
+    let spin = [w.x, w.y, w.z];
+    spin.iter().all(|v| v.is_finite()).then_some(larp_net::proto::VehicleMotion { spin, steer_deg: None })
+}
+
 fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerState> {
     let at = game::coords(m, v)?;
     let vel = world::velocity(m, v);
@@ -892,6 +905,7 @@ fn vehicle_sample(m: &Mod, v: larp_mod_api::Guid, time: u32) -> Option<PlayerSta
     s.flags = flags::IN_VEHICLE | flags::DRIVER | flags::ENGINE;
     s.seat = -1;
     s.driver_inputs = crate::drive::read_inputs(m, v, s.vehicle);
+    s.motion = sample_vehicle_motion(m, v, s.vehicle);
     s.doors = world::open_doors(m, v);
     s.lights = crate::vehicle_lights::sample_local(m, v, None, Instant::now());
     if let Some(r) = world::rotation(m, v) {

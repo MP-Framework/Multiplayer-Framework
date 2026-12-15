@@ -2254,16 +2254,20 @@ fn sample_body(view: &View, npc: bool, id: u32, history: &VecDeque<(PlayerState,
 }
 
 fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64) -> Option<PlayerState> {
+    sample_at_delay(history, now, lead, trim, DELAY, false)
+}
+
+fn sample_at_delay(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Duration, trim: f64, delay: Duration, car_motion: bool) -> Option<PlayerState> {
     let newest = history.back()?;
     let offset = offset_of(history, now) + trim;
-    let t = lead.as_secs_f64() - DELAY.as_secs_f64() - offset; // the sender's time to show
+    let t = lead.as_secs_f64() - delay.as_secs_f64() - offset; // the sender's time to show
     let time = |s: &PlayerState| f64::from(s.time) / 1000.0;
     if t <= time(&history[0].0) {
         return Some(history[0].0);
     }
     if history.len() == 1 {
         let mut s = newest.0;
-        if s.vehicle != 0 { predict_vehicle(&mut s, history, t - time(&newest.0)); }
+        if s.vehicle != 0 { predict_vehicle(&mut s, history, t - time(&newest.0), car_motion); }
         return Some(s);
     }
     let i = history.iter().position(|(s, _)| time(s) >= t);
@@ -2285,7 +2289,7 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     if !same_motion(a, b) {
         let mut s = if t < time(b) { *a } else { *b };
         if t > time(b) && s.vehicle != 0 {
-            predict_vehicle(&mut s, history, t - time(b));
+            predict_vehicle(&mut s, history, t - time(b), car_motion);
         }
         return Some(s);
     }
@@ -2305,6 +2309,19 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     }
     let turn = ((b.heading - a.heading + 540.0) % 360.0) - 180.0;
     s.heading = (a.heading + turn * k.min(1.0) + 360.0) % 360.0;
+    // Kept in tests for measured comparison only: the motion variant did
+    // not improve all of the recorded position/heading profiles.
+    #[cfg(test)]
+    if car_motion && a.vehicle != 0 && a.vehicle == newest.0.vehicle && (0.0..=1.0).contains(&k) && (0.001..=0.2).contains(&span)
+        && let Some([pitch, roll, heading]) = spin_between(a, b, span as f32, k)
+    {
+        let (p, v) = crate::walk::interpolate_on_foot(a.pos, a.velocity, b.pos, b.velocity, span as f32, k);
+        if p.iter().chain(&v).all(|x| x.is_finite()) {
+            (s.pos, s.velocity) = (p, v);
+            (s.pitch, s.roll, s.heading) = (pitch, roll, heading);
+        }
+    }
+
     // Aim is a world point on foot but unrelated vehicle payload in a car.
     // Never blend through the origin on a reversal or predict unseen turns.
     if s.flags & flags::SHOOTING == 0 && a.vehicle == 0 && b.vehicle == 0
@@ -2317,7 +2334,7 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     // A vehicle past its newest state is carried on from it.
     let age = t - time(&newest.0);
     if age > 0.0 && newest.0.vehicle != 0 {
-        predict_vehicle(&mut s, history, age);
+        predict_vehicle(&mut s, history, age, car_motion);
     } else if age > EXTRAPOLATE && newest.0.vehicle == 0 {
         s.velocity = [0.0; 3];
         s.speed = 0.0;
@@ -2325,13 +2342,48 @@ fn sample_at(history: &VecDeque<(PlayerState, Instant)>, now: Instant, lead: Dur
     Some(s)
 }
 
-fn predict_vehicle(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, age: f64) {
+fn predict_vehicle(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, age: f64, car_motion: bool) {
     let Some((newest, _)) = history.back() else { return; };
-    carry(s, history, age.min(EXTRAPOLATE) as f32);
+    carry_motion(s, history, age.min(EXTRAPOLATE) as f32, car_motion);
     // After the prediction horizon, stop pushing the car against its frozen target.
     let weight = (1.0 - ((age - EXTRAPOLATE) / 0.15).clamp(0.0, 1.0)) as f32;
     s.speed = newest.speed * weight;
     for axis in &mut s.velocity { *axis *= weight; }
+}
+
+/// Advance an order-2 orientation with a constant world-axis spin.
+#[cfg(test)]
+fn spun(s: &PlayerState, w: [f32; 3], dt: f32) -> Option<[f32; 4]> {
+    if ![s.pitch, s.roll, s.heading, dt].into_iter().chain(w).all(f32::is_finite) { return None; }
+    let q = crate::flight::quat([s.pitch, s.roll, s.heading]);
+    let rate = w.iter().map(|w| w * w).sum::<f32>().sqrt();
+    if !rate.is_finite() { return None; }
+    if rate < 1e-5 { return Some(q); }
+    let (sin, cos) = (rate * dt / 2.0).sin_cos();
+    let [x, y, z] = w.map(|w| w * sin / rate);
+    let [a, b, c, d] = q;
+    let q = [
+        cos * a + x * d + y * c - z * b,
+        cos * b - x * c + y * d + z * a,
+        cos * c + x * b - y * a + z * d,
+        cos * d - x * a - y * b - z * c,
+    ];
+    q.iter().all(|x| x.is_finite()).then_some(q)
+}
+
+#[cfg(test)]
+fn finite_euler(q: [f32; 4]) -> Option<[f32; 3]> {
+    if !q.iter().all(|x| x.is_finite()) { return None; }
+    let angles = crate::flight::euler(q);
+    angles.iter().all(|x| x.is_finite()).then_some(angles)
+}
+
+#[cfg(test)]
+fn spin_between(a: &PlayerState, b: &PlayerState, dt: f32, k: f32) -> Option<[f32; 3]> {
+    // Integrate from both ends so both measured orientations remain exact.
+    let l = spun(a, a.motion?.spin, k * dt)?;
+    let r = spun(b, b.motion?.spin, (k - 1.0) * dt)?;
+    finite_euler(crate::flight::slerp(l, r, k))
 }
 
 /// How long a stretch the turning is measured over (s): shorter is noisy,
@@ -2341,7 +2393,7 @@ const TREND: f64 = 0.2;
 /// Moves `s` on `past` seconds from the newest state of a vehicle, going on
 /// turning as it was. Its speed is held: carrying braking and speeding up
 /// on as well erred more on recorded drives.
-fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: f32) {
+fn carry_motion(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: f32, car_motion: bool) {
     let Some((n, _)) = history.back() else { return };
     let level = |s: &PlayerState| s.velocity[0].hypot(s.velocity[1]);
     let along = |s: &PlayerState| s.velocity[1].atan2(s.velocity[0]);
@@ -2357,6 +2409,15 @@ fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: 
             turn = (by / dt).clamp(-1.5, 1.5);
         }
     }
+    #[cfg(not(test))]
+    let _ = car_motion;
+    #[cfg(test)]
+    let spin = car_motion.then_some(n.motion).flatten()
+        .and_then(|motion| Some((motion, finite_euler(spun(n, motion.spin, past)?)?)));
+    #[cfg(test)]
+    if let Some((motion, _)) = spin {
+        turn = motion.spin[2].clamp(-1.5, 1.5);
+    }
     let steps = (past / 0.02).ceil().max(1.0);
     let step = past / steps;
     let mut pos = [n.pos[0], n.pos[1], n.pos[2] + n.velocity[2] * past];
@@ -2370,6 +2431,10 @@ fn carry(s: &mut PlayerState, history: &VecDeque<(PlayerState, Instant)>, past: 
     s.pos = pos;
     s.velocity = [speed * a.cos(), speed * a.sin(), n.velocity[2]];
     s.heading = (n.heading + (turn * past).to_degrees() + 360.0) % 360.0;
+    #[cfg(test)]
+    if let Some((_, [pitch, roll, heading])) = spin {
+        (s.pitch, s.roll, s.heading) = (pitch, roll, heading);
+    }
 }
 
 fn v3(p: [f32; 3]) -> Vector3 {
@@ -6891,6 +6956,8 @@ mod tests {
         let lone = sample_at(&h, now + Duration::from_secs(2), Duration::ZERO, 0.0).unwrap();
         assert_eq!(lone.velocity, [0.;3]); assert_eq!(lone.speed, 0.);
     }
+
+    include!("../../../crates/larp-net/tests/support/car_desync.rs");
 
     #[test]
     fn carries_a_car_round_a_bend() {

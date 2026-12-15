@@ -1253,6 +1253,7 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                     vehicle: net.model,
                     doors: switches.doors,
                     lights: switches.lights,
+                    motion: (!first).then(|| crate::net::sample_vehicle_motion(m, veh, net.model)).flatten(),
                     ..PlayerState::default()
                 };
                 if switches.engine {
