@@ -37,6 +37,13 @@ without a file asks for visibility and name, then writes the setup.
 | `update_resources` | boolean | true | true/false: a newer build updates the default resources it ships, except files you changed ([Updating a server](updates.md#the-default-resources)). false: it only adds missing files, as before. | `false` |
 | `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
 
+**`bind` to one home-network address** (like `"192.168.1.5:30120"`): games on the same PC no
+longer find the server when they join it by its internet address. It answers the search only at
+that address, and a join by address alone trusts only an answer from `127.0.0.1` or `::1`, so
+the join goes out through the router, which often can't lead it back in. Join it from the list,
+by invite code, or at the address it's bound to instead. The default bind, all interfaces,
+isn't affected.
+
 ## Listing
 
 The optional `[list]` table defaults to the values below. Use the short spelling
