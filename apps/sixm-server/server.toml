@@ -55,6 +55,16 @@ key = "sixm-server.key"
 required = false   # true: only players signed in with Fluxer get in
 trust = []         # other signers' keys (hex) whose passes are taken, besides the list's
 
+[admin_tag]
+# What admins show before their name in chat and on their nameplate, as
+# "[Admin] Ann: hi". On by default: every player sees who is an admin. Each
+# admin can change their own with /tag in chat; this is where it starts.
+enabled = true     # false: no tags, admins unmarked
+text = "Admin"     # up to 16 characters, e.g. "Dev"
+color = "red"      # red, orange, yellow, green, blue, purple, pink, white, grey or "#rrggbb"
+brackets = true    # false: Admin instead of [Admin]
+bold = false
+
 [list]
 # How it looks on the server list and under F8.
 name = "my sixm server"

@@ -47,6 +47,45 @@ pub(crate) static WIDTH: AtomicU32 = AtomicU32::new(0);
 pub(crate) static HEIGHT: AtomicU32 = AtomicU32::new(0);
 pub(crate) static WINDOW: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// Presents drawn into, and the time they took on the present's thread.
+pub(crate) static TIMED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static NANOS: AtomicU64 = AtomicU64::new(0);
+/// Textures (or parts of them) sent to the GPU, and their bytes.
+pub(crate) static SENT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SENT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// What drawing has cost since [`install`]: take two and subtract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Presents drawn into.
+    pub frames: u64,
+    /// Their time on the present's thread, in all.
+    pub nanos: u64,
+    /// Textures, or the changed parts of them, sent to the GPU.
+    pub sent: u64,
+    pub sent_bytes: u64,
+}
+
+impl Stats {
+    /// What `self` has more than `before`.
+    pub fn since(self, before: Stats) -> Stats {
+        Stats {
+            frames: self.frames.saturating_sub(before.frames),
+            nanos: self.nanos.saturating_sub(before.nanos),
+            sent: self.sent.saturating_sub(before.sent),
+            sent_bytes: self.sent_bytes.saturating_sub(before.sent_bytes),
+        }
+    }
+}
+
+pub fn stats() -> Stats {
+    Stats {
+        frames: TIMED.load(Ordering::Relaxed),
+        nanos: NANOS.load(Ordering::Relaxed),
+        sent: SENT.load(Ordering::Relaxed),
+        sent_bytes: SENT_BYTES.load(Ordering::Relaxed),
+    }
+}
 
 pub(crate) fn fail(why: String) {
     let mut error = ERROR.lock().unwrap_or_else(|e| e.into_inner());

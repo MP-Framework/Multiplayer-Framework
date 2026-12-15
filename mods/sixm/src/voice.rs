@@ -258,6 +258,15 @@ pub fn mutes() -> Vec<u32> {
     ids
 }
 
+/// Whether this one muted player `id`, in this session.
+pub fn muted(id: u32) -> bool {
+    MUTED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|m| m.contains(&id))
+}
+
 /// Mutes player `id`, or hears them again, until this session ends.
 pub fn set_muted(id: u32, mute: bool) {
     let mut muted = MUTED.lock().unwrap_or_else(|e| e.into_inner());

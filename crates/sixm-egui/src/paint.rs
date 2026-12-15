@@ -67,6 +67,10 @@ struct Slot {
     /// round (its frame, and so every one before it, done).
     freed: Vec<u32>,
     done: u64,
+    /// The buffer texture changes are sent from, kept from frame to frame
+    /// and grown when too small, and how much of it this frame used.
+    staging: Option<(ID3D12Resource, u64)>,
+    staged: u64,
 }
 
 struct Texture {
@@ -113,6 +117,42 @@ struct Painter {
     images: HashMap<TextureId, Image>,
     /// Images changed since they were last sent.
     changed: HashSet<TextureId>,
+    /// The part of each changed image that changed, where only a part did:
+    /// only that is sent. One changed with none here is sent whole.
+    areas: HashMap<TextureId, Area>,
+}
+
+/// A part of an image: `[left, top, right, bottom]` in texels, right and
+/// bottom not included.
+type Area = [usize; 4];
+
+/// Notes that `id` changed: all of it (`None`), or `area`. Parts add up;
+/// once all of it is to go, it stays so until sent.
+fn mark(
+    changed: &mut HashSet<TextureId>,
+    areas: &mut HashMap<TextureId, Area>,
+    id: TextureId,
+    area: Option<Area>,
+) {
+    let first = changed.insert(id);
+    match (area, areas.get_mut(&id)) {
+        (None, _) => {
+            areas.remove(&id);
+        }
+        (Some(a), Some(had)) => {
+            *had = [
+                had[0].min(a[0]),
+                had[1].min(a[1]),
+                had[2].max(a[2]),
+                had[3].max(a[3]),
+            ];
+        }
+        (Some(a), None) if first => {
+            areas.insert(id, a);
+        }
+        // Already to go whole.
+        (Some(_), None) => {}
+    }
 }
 
 // SAFETY: D3D12 objects may be used from any thread; the mutex serialises us.
@@ -132,6 +172,7 @@ pub fn release() {
 fn apply(
     images: &mut HashMap<TextureId, Image>,
     changed: &mut HashSet<TextureId>,
+    areas: &mut HashMap<TextureId, Area>,
     delta: &TexturesDelta,
 ) {
     for (&id, deltas) in &delta.set {
@@ -148,6 +189,7 @@ fn apply(
                             pixels: bytes,
                         },
                     );
+                    mark(changed, areas, id, None);
                 }
                 Some([x, y]) => {
                     let Some(whole) = images.get_mut(&id) else {
@@ -161,14 +203,14 @@ fn apply(
                         whole.pixels[to..to + w * 4]
                             .copy_from_slice(&bytes[row * w * 4..(row + 1) * w * 4]);
                     }
+                    mark(changed, areas, id, Some([x, y, x + w, y + h]));
                 }
             }
-            changed.insert(id);
         }
     }
     for &id in &delta.free {
         images.remove(&id);
-        changed.insert(id);
+        mark(changed, areas, id, None);
     }
 }
 
@@ -532,6 +574,8 @@ impl Gpu {
                     sent: Vec::new(),
                     freed: Vec::new(),
                     done: 0,
+                    staging: None,
+                    staged: 0,
                 });
             }
             let list: ID3D12GraphicsCommandList = device
@@ -569,13 +613,16 @@ impl Gpu {
         }
     }
 
-    /// Sends `image` whole to its texture, made anew if its size changed.
-    /// False if it could not be sent now (no view free), to try again later.
+    /// Sends `image` to its texture: only `area` of it, if given and the
+    /// texture is there at this size; else whole, the texture made anew if
+    /// its size changed. False if it could not be sent now (no view free),
+    /// to try again later.
     unsafe fn send(
         &mut self,
         slot: usize,
         id: TextureId,
         image: &Image,
+        area: Option<Area>,
     ) -> windows_core::Result<bool> {
         // SAFETY: resources of our own; the copy lies inside the texture.
         unsafe {
@@ -641,18 +688,51 @@ impl Gpu {
             let Some(texture) = self.textures.get(&id) else {
                 return Ok(false);
             };
-            let pitch = (w * 4).next_multiple_of(256);
-            let upload = buffer(&self.device, (pitch * h) as u64)?;
+            let [left, top, right, bottom] = area
+                .filter(|_| !fresh)
+                .map(|a| [a[0].min(w), a[1].min(h), a[2].min(w), a[3].min(h)])
+                .filter(|a| a[0] < a[2] && a[1] < a[3])
+                .unwrap_or([0, 0, w, h]);
+            let (cw, ch) = (right - left, bottom - top);
+            let pitch = (cw * 4).next_multiple_of(256);
+            let need = (pitch * ch) as u64;
+            let staging = &mut self.slots[slot];
+            let mut offset = staging
+                .staged
+                .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT));
+            if staging
+                .staging
+                .as_ref()
+                .is_none_or(|(_, size)| offset + need > *size)
+            {
+                let size = need
+                    .max(staging.staging.as_ref().map_or(0, |s| s.1) * 2)
+                    .next_power_of_two()
+                    .max(1 << 20);
+                // Copies already recorded this frame read the old one: kept
+                // with the frame until its slot comes round.
+                if let Some((old, _)) = staging.staging.replace((buffer(&self.device, size)?, size))
+                {
+                    staging.sent.push(old);
+                }
+                offset = 0;
+            }
+            let Some((upload, _)) = staging.staging.clone() else {
+                return Ok(false);
+            };
+            staging.staged = offset + need;
             let mut mapped = std::ptr::null_mut();
             upload.Map(0, None, Some(&mut mapped))?;
-            for y in 0..h {
+            for y in 0..ch {
                 std::ptr::copy_nonoverlapping(
-                    image.pixels.as_ptr().add(y * w * 4),
-                    (mapped as *mut u8).add(y * pitch),
-                    w * 4,
+                    image.pixels.as_ptr().add(((top + y) * w + left) * 4),
+                    (mapped as *mut u8).add(offset as usize + y * pitch),
+                    cw * 4,
                 );
             }
             upload.Unmap(0, None);
+            crate::SENT.fetch_add(1, Ordering::Relaxed);
+            crate::SENT_BYTES.fetch_add((cw * ch * 4) as u64, Ordering::Relaxed);
             if texture.filled {
                 self.list.ResourceBarrier(&[barrier(
                     &texture.resource,
@@ -665,11 +745,11 @@ impl Gpu {
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                     PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-                        Offset: 0,
+                        Offset: offset,
                         Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                            Width: w as u32,
-                            Height: h as u32,
+                            Width: cw as u32,
+                            Height: ch as u32,
                             Depth: 1,
                             RowPitch: pitch as u32,
                         },
@@ -683,13 +763,13 @@ impl Gpu {
                     SubresourceIndex: 0,
                 },
             };
-            self.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            self.list
+                .CopyTextureRegion(&to, left as u32, top as u32, 0, &from, None);
             self.list.ResourceBarrier(&[barrier(
                 &texture.resource,
                 D3D12_RESOURCE_STATE_COPY_DEST,
                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
             )]);
-            self.slots[slot].sent.push(upload);
             Ok(true)
         }
     }
@@ -731,6 +811,16 @@ unsafe fn fill(
     Ok(resource)
 }
 
+/// Adds the time since it was made to the presents' drawing time when dropped.
+struct Timed(std::time::Instant);
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        crate::TIMED.fetch_add(1, Ordering::Relaxed);
+        crate::NANOS.fetch_add(self.0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+}
+
 /// Draws the interface handed over into the frame `chain` is presenting.
 pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
     let text = |e: windows_core::Error| e.to_string();
@@ -753,6 +843,7 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
         if !crate::SHOWN.load(Ordering::Acquire) {
             return Ok(());
         }
+        let _timed = Timed(std::time::Instant::now());
         let (primitives, points, deltas) = {
             let mut pending = crate::PENDING.lock().unwrap_or_else(|e| e.into_inner());
             let Some(p) = pending.as_mut() else {
@@ -768,7 +859,12 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
         let mut held = PAINTER.lock().unwrap_or_else(|e| e.into_inner());
         let painter = held.get_or_insert_with(Painter::default);
         for delta in deltas {
-            apply(&mut painter.images, &mut painter.changed, &delta);
+            apply(
+                &mut painter.images,
+                &mut painter.changed,
+                &mut painter.areas,
+                &delta,
+            );
         }
         if primitives.is_empty() {
             return Ok(());
@@ -791,11 +887,13 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
             painter.gpu = Some(Gpu::new(&queue, format)?);
             // A new device has none of the textures.
             painter.changed = painter.images.keys().copied().collect();
+            painter.areas.clear();
         }
         let Painter {
             gpu,
             images,
             changed,
+            areas,
         } = painter;
         let Some(g) = gpu.as_mut() else { return Ok(()) };
 
@@ -803,6 +901,7 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
         let index = g.next as usize % SLOTS;
         g.wait(g.slots[index].done);
         g.slots[index].sent.clear();
+        g.slots[index].staged = 0;
         let freed = std::mem::take(&mut g.slots[index].freed);
         g.free.extend(freed);
         g.slots[index].allocator.Reset().map_err(text)?;
@@ -816,7 +915,7 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
         // A texture not sent for want of a free view is tried again next
         // frame; all of them, if this frame fails before it is on the queue.
         let sent = send_changes(changed, |id| match images.get(&id) {
-            Some(image) => g.send(index, id, image),
+            Some(image) => g.send(index, id, image, areas.get(&id).copied()),
             None => {
                 if let Some(old) = g.textures.remove(&id) {
                     g.slots[index].sent.push(old.resource);
@@ -938,6 +1037,9 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
         queue.ExecuteCommandLists(&[Some(list)]);
         settle(changed, &sent);
         for id in &sent {
+            areas.remove(id);
+        }
+        for id in &sent {
             if let Some(t) = g.textures.get_mut(id) {
                 t.filled = true;
             }
@@ -952,6 +1054,7 @@ pub unsafe fn frame(chain: *mut c_void) -> Result<(), String> {
                 std::mem::forget(lost);
             }
             *changed = images.keys().copied().collect();
+            areas.clear();
             return Err(format!("frame not signalled: {e}"));
         }
         g.signalled = g.next;
@@ -999,6 +1102,48 @@ mod tests {
         let sent = send_changes(&changed, |_| Ok::<_, ()>(true)).unwrap();
         settle(&mut changed, &sent);
         assert!(changed.is_empty());
+    }
+
+    #[test]
+    fn only_the_part_that_changed_is_sent_again() {
+        let (mut changed, mut areas) = (HashSet::new(), HashMap::new());
+        let font = TextureId::Managed(0);
+        // Two new letters: one part around both.
+        mark(&mut changed, &mut areas, font, Some([10, 4, 20, 12]));
+        mark(&mut changed, &mut areas, font, Some([30, 0, 34, 8]));
+        assert_eq!(areas[&font], [10, 0, 34, 12]);
+        // The whole of it changes: all of it goes, whatever comes after.
+        mark(&mut changed, &mut areas, font, None);
+        mark(&mut changed, &mut areas, font, Some([0, 0, 2, 2]));
+        assert!(changed.contains(&font) && !areas.contains_key(&font));
+    }
+
+    #[test]
+    fn a_patch_is_kept_as_its_area_and_a_new_image_as_whole() {
+        use egui::{Color32, ColorImage, ImageData, epaint::ImageDelta};
+        let font = TextureId::Managed(0);
+        let image = |w, h| {
+            ImageData::Color(std::sync::Arc::new(ColorImage::filled(
+                [w, h],
+                Color32::WHITE,
+            )))
+        };
+        let (mut images, mut changed, mut areas) = (HashMap::new(), HashSet::new(), HashMap::new());
+        let mut whole = TexturesDelta::default();
+        whole.push(font, ImageDelta::full(image(64, 32), Default::default()));
+        apply(&mut images, &mut changed, &mut areas, &whole);
+        assert!(changed.contains(&font) && !areas.contains_key(&font));
+        settle(&mut changed, &[font]);
+        areas.clear();
+        let mut patch = TexturesDelta::default();
+        patch.push(
+            font,
+            ImageDelta::partial([8, 4], image(4, 2), Default::default()),
+        );
+        apply(&mut images, &mut changed, &mut areas, &patch);
+        assert_eq!(areas[&font], [8, 4, 12, 6]);
+        whole.clear();
+        patch.clear();
     }
 
     #[test]

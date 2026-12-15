@@ -386,6 +386,104 @@ fn chat_shows_player_ids_by_names_only_when_the_setting_is_on() {
 }
 
 #[test]
+fn chat_shows_an_admins_tag_before_the_name() {
+    let h = Harness::new(true);
+    let ids = Rc::new(Cell::new(false));
+    let on = ids.clone();
+    h.vm.function("chat", "show_ids", move |_, (): ()| Ok(on.get()))
+        .unwrap();
+    h.vm.function("", "me", |lua, (): ()| {
+        lua.to_value(&json!({"id": 9, "name": "Cy"}))
+    })
+    .unwrap();
+    h.vm.load("client.luau", CHAT).unwrap();
+    let tag = json!({"text": "[Admin]", "color": [230, 60, 60], "bold": true});
+    for m in [
+        json!({"kind": "say", "author": "Ann", "author_id": 5, "text": "hello", "tag": tag}),
+        json!({"kind": "near", "author": "Ann", "author_id": 5, "text": "hi", "tag": tag}),
+        json!({"kind": "me", "author": "Ann", "author_id": 5, "text": "waves", "tag": tag}),
+        json!({"kind": "whisper", "author": "Ann", "author_id": 5, "to": 9, "to_name": "Cy", "text": "psst", "tag": tag}),
+        // Cy's own whisper: the tag is the one sending's, not shown on "(to".
+        json!({"kind": "whisper", "author": "Cy", "author_id": 9, "to": 5, "to_name": "Ann", "text": "yes?", "tag": tag}),
+        json!({"kind": "say", "author": "Bo", "author_id": 7, "text": "no tag"}),
+        // A tag that isn't right is left out.
+        json!({"kind": "say", "author": "Di", "author_id": 8, "text": "odd", "tag": {"text": "x".repeat(30), "color": [1, 2, 3]}}),
+        json!({"kind": "say", "author": "Ed", "author_id": 6, "text": "odd", "tag": {"text": "[Admin]", "color": "red"}}),
+    ] {
+        assert!(h.vm.fire("chat:add", &[m]).is_empty());
+    }
+    h.tick("t");
+    let page = |h: &Harness| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        h.tick("");
+        h.last()["lines"].as_array().unwrap().clone()
+    };
+    let texts = |lines: &[Json]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["text"].as_str().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let lines = page(&h);
+    assert_eq!(
+        texts(&lines),
+        [
+            "[Admin] Ann: hello",
+            "(near) [Admin] Ann: hi",
+            "* [Admin] Ann waves",
+            "(from [Admin] Ann) psst",
+            "(to Ann) yes?",
+            "Bo: no tag",
+            "Di: odd",
+            "Ed: odd",
+        ]
+    );
+    // The tag is a piece of its own, bold in its colour; the name is not bold.
+    assert_eq!(
+        lines[0][0],
+        json!({"text": "[Admin] ", "color": [230, 60, 60], "bold": true})
+    );
+    assert!(lines[0][1].get("bold").is_none_or(|b| b == false));
+    // With IDs on, the ID goes after the name.
+    ids.set(true);
+    assert_eq!(texts(&page(&h))[0], "[Admin] Ann #5: hello");
+}
+
+#[test]
+fn the_chat_hands_admins_tags_to_a_game_that_draws_them_on_nameplates() {
+    let h = Harness::new(true);
+    let given = Rc::new(RefCell::new(Vec::<Json>::new()));
+    let keep = given.clone();
+    h.vm.function("chat", "set_tags", move |lua, list: Value| {
+        keep.borrow_mut().push(lua.from_value(list)?);
+        Ok(())
+    })
+    .unwrap();
+    h.vm.load("client.luau", CHAT).unwrap();
+    let list =
+        json!([{"id": 5, "name": "Ann", "text": "[Admin]", "color": [230, 60, 60], "bold": false}]);
+    assert!(h.vm.fire_net("chat:tags", None, &[list.clone()]).is_empty());
+    let given = given.borrow();
+    assert_eq!(given.len(), 2, "{given:?}");
+    // None at first: not another server's.
+    assert!(
+        given[0].as_array().is_some_and(|a| a.is_empty())
+            || given[0].as_object().is_some_and(|o| o.is_empty())
+    );
+    assert_eq!(given[1], list);
+    // An older game, without the function, is left alone.
+    let old = Harness::new(true);
+    old.vm.load("client.luau", CHAT).unwrap();
+    assert!(old.vm.fire_net("chat:tags", None, &[list]).is_empty());
+}
+
+#[test]
 fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on_failure() {
     let vm = Vm::new("car-test", Limits::SERVER, |_| {}).unwrap();
     let now = Rc::new(Cell::new(5.0_f64));
@@ -625,7 +723,9 @@ fn tab_completes_commands_players_and_help() {
     // The server's, an admin's: /move is listed for admins only.
     let listed = json!([{"name":"time","help":"the time","usage":"/time [hh:mm]","details":["hh:mm: set it"],"complete":[["freeze","run"]]},
         {"name":"weather","help":"the weather","complete":[["rain","sunny","Thunder"],["now"]]},
-        {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"}]);
+        {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"},
+        {"name":"badge","help":"your tag","complete":[["on","off","text","colour","bold"]],
+            "after":{"colour":["blue","red"],"bold":["on","off"]},"player_first":true}]);
     assert!(
         h.vm.fire_net("chat:suggestions", None, &[listed])
             .is_empty()
@@ -685,6 +785,41 @@ fn tab_completes_commands_players_and_help() {
     );
     assert_eq!(tab("/weather x", 0).0, "/weather x");
     assert_eq!(tab("/time f", 0).0, "/time freeze ");
+    // The second value's words go by the first: /badge colour, /badge bold.
+    assert_eq!(
+        tab("/badge ", 0).1,
+        json!(["bold", "colour", "off", "on", "text"])
+    );
+    assert_eq!(
+        tab("/badge colour ", 0),
+        ("/badge colour blue ".into(), json!(["blue", "red"]))
+    );
+    assert_eq!(tab("/badge Bold o", 1).0, "/badge Bold on ");
+    assert_eq!(
+        tab("/badge text ", 0).0,
+        "/badge text ",
+        "a word of your own"
+    );
+    assert_eq!(tab("/badge on ", 0).0, "/badge on ");
+    assert_eq!(
+        tab("/badge bold on ", 0).0,
+        "/badge bold on ",
+        "nothing third"
+    );
+    // Or another player's #id first, by number or name, then the same words.
+    assert_eq!(
+        tab("/badge #", 0),
+        (
+            "/badge #3 ".into(),
+            json!(["Andrea (#3)", "Andy (#2)", "Tide (#4)"])
+        )
+    );
+    assert_eq!(tab("/badge #an", 1).0, "/badge #2 ");
+    assert_eq!(tab("/badge #4", 0).0, "/badge #4 ");
+    assert_eq!(tab("/badge #1", 0).0, "/badge #1", "never yourself");
+    assert_eq!(tab("/badge #2 col", 0).0, "/badge #2 colour ");
+    assert_eq!(tab("/badge #2 colour ", 0).1, json!(["blue", "red"]));
+    assert_eq!(tab("/badge #2 text ", 0).0, "/badge #2 text ");
     assert_eq!(
         h.nui("server-chat", json!({"action":"complete","text":"/t"}))["ok"],
         false,

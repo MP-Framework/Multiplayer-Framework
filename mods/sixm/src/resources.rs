@@ -1437,6 +1437,10 @@ impl Runtime {
         if !(name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER)) {
             crate::nui::unmount(name);
         }
+        // The chat's admin tags go with it: none stays on a nameplate.
+        if name == crate::chat_ids::RESOURCE {
+            crate::nameplates::clear_tags();
+        }
         if name == crate::playerblips::RESOURCE {
             s.player_blips = false;
             self.player_blips.retire(m);
@@ -1894,6 +1898,11 @@ impl Runtime {
         // Whether this player wants IDs by names in text chat (the settings).
         if name == crate::chat_ids::RESOURCE {
             vm.function("chat", "show_ids", |_, ()| Ok(crate::chat_ids::shown()))?;
+            // Admins' tags, for their nameplates.
+            vm.function("chat", "set_tags", |_, list: Table| {
+                crate::nameplates::set_tags(&list);
+                Ok(())
+            })?;
         }
         if name == crate::playerblips::RESOURCE {
             let shared = self.shared.clone();

@@ -4,7 +4,7 @@
 
 Edit the file in the working folder, then restart. A matching command-line flag wins.
 Use `--config other.toml` to select a different file; it must exist. Unknown keys
-stop startup. Put top-level settings **before** `[list]` and `[fluxer]`.
+stop startup. Put top-level settings **before** `[list]`, `[fluxer]` and `[admin_tag]`.
 
 Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
 written by `sixm-server init` makes three important choices: home, **32** players
@@ -71,6 +71,29 @@ sixm. A `secret` key in this table stops startup. See
 | `fluxer.trust` | string array | `[]` | Public keys of other signers (64 hex digits each) whose passes are taken too. The server list's passes are always taken. A signer can also vouch for your admins' accounts, so only add one you trust that far. Same as `--fluxer-trust`. | `["<64 hex digits>"]` |
 
 [Settings reader](../../apps/sixm-server/src/config.rs) · [Startup defaults](../../apps/sixm-server/src/main.rs) · [Visibility](../../apps/sixm-server/src/reach.rs)
+
+## Admin tags in chat
+
+The optional `[admin_tag]` table: the tag an admin's chat lines and nameplate
+show before their name, as `[Admin] Ann: hello`. It needs the
+[chat](../../apps/sixm-server/resources/chat/server.luau) resource. Each admin
+can change their own tag with `/tag` in chat (word, colour, bold, or hide it);
+that is kept, and `/tag reset` goes back to these settings. A colour the server
+can't read or a word that is empty or too long stops startup.
+
+**When you upgrade:** tags are on by default, without this table. Every player
+is then sent which players are admins, and sees it on their chat lines and on
+their nameplates wherever they are, not only once they speak or come near.
+To keep admins unmarked, add `[admin_tag]` with `enabled = false` before
+starting the new server, or have each admin type `/tag off`.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `admin_tag.enabled` | boolean | true | true/false: admins' lines show a tag. With false there are none, and `/tag` says so. | `false` |
+| `admin_tag.text` | string | `"Admin"` | The word in the tag, 1-16 characters on one line. | `"Dev"` |
+| `admin_tag.color` | string | `"red"` | `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, `white`, `grey`, or `"#rrggbb"`. | `"#3080ff"` |
+| `admin_tag.brackets` | boolean | true | true: `[Admin]`. false: `Admin`. An admin's `/tag brackets on` or `off` changes it for every admin and is kept over this; `/tag brackets default` goes back to it. | `false` |
+| `admin_tag.bold` | boolean | false | true: the tag is bold (the plain text overlay, without the browser helper, shows the colour only). | `true` |
 
 ## A welcome message and your own blocked names
 

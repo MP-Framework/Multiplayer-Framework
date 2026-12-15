@@ -19,6 +19,61 @@ pub const RANGE_STEP: u32 = 10;
 pub const DEFAULT_RANGE: u32 = 120;
 static RANGE: AtomicU32 = AtomicU32::new(DEFAULT_RANGE);
 
+/// Admins' tags, from the server's chat (`chat.set_tags`): each with the
+/// player's ID and name, so a tag never lands on someone else after they
+/// leave. Emptied when not on a server.
+static TAGS: Mutex<Vec<(u32, String, crate::ui::plates::Tag)>> = Mutex::new(Vec::new());
+/// The most tags kept, and the longest a tag's text, in characters.
+const MAX_ADMIN_TAGS: usize = 64;
+const MAX_TAG_CHARS: usize = 24;
+
+/// Takes the chat's list of tags: `{{id, name, text, color = {r, g, b},
+/// bold}, ...}`. An entry that isn't right is left out.
+pub fn set_tags(list: &mlua::Table) {
+    let one = |t: mlua::Table| -> Option<(u32, String, crate::ui::plates::Tag)> {
+        let text: String = t.get("text").ok()?;
+        let text = text.trim();
+        let letters = text.chars().count();
+        if letters == 0 || letters > MAX_TAG_CHARS || text.chars().any(char::is_control) {
+            return None;
+        }
+        let c: mlua::Table = t.get("color").ok()?;
+        let part = |i: i64| {
+            c.get::<f64>(i)
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 255.0).round() as u8)
+        };
+        let tag = crate::ui::plates::Tag {
+            text: text.to_owned(),
+            color: [part(1)?, part(2)?, part(3)?],
+            bold: t.get("bold").unwrap_or(false),
+        };
+        Some((t.get("id").ok()?, t.get("name").ok()?, tag))
+    };
+    let tags = list
+        .sequence_values::<mlua::Table>()
+        .flatten()
+        .filter_map(one)
+        .take(MAX_ADMIN_TAGS)
+        .collect();
+    *TAGS.lock().unwrap_or_else(|e| e.into_inner()) = tags;
+}
+
+/// Forgets every tag: the chat stopped or the connection ended, so none is
+/// left for a former admin or for someone on another server.
+pub fn clear_tags() {
+    TAGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Player `id`'s tag, if the chat gave one for them by this `name`.
+fn tag_of(id: u32, name: &str) -> Option<crate::ui::plates::Tag> {
+    let tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    tags.iter()
+        .find(|(i, n, _)| *i == id && n == name)
+        .map(|(_, _, t)| t.clone())
+}
+
 /// Reads whether names are shown, and how far; once, at load.
 pub fn load(m: &Mod) {
     let dir = m.data_dir();
@@ -214,6 +269,18 @@ fn plate_name(name: &str) -> String {
     label
 }
 
+/// A tag in the letters this font has (brackets too), the rest as `?`.
+fn plate_tag(text: &str) -> String {
+    text.trim()
+        .chars()
+        .take(MAX_TAG_CHARS)
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | ' ' | '_' | '-' | '.' | '[' | ']' => c,
+            _ => '?',
+        })
+        .collect()
+}
+
 /// The name as egui shows it: any letters, no control characters.
 fn shown_name(name: &str) -> String {
     let label: String = name
@@ -237,6 +304,8 @@ enum Ink {
     Accent,
     Text,
     Id,
+    /// An admin's tag, in its colour.
+    Tag([u8; 3]),
 }
 type Bounds = [f32; 4];
 
@@ -278,8 +347,17 @@ struct Plate {
     dy: f32,
     badge: f32,
     width: f32,
+    /// How many of the label's first letters are an admin's tag, and its colour.
+    tag: (usize, [u8; 3]),
 }
 impl Plate {
+    /// The first `letters` of the label drawn in `color`: an admin's tag.
+    fn tagged(self, letters: usize, color: [u8; 3]) -> Self {
+        Self {
+            tag: (letters, color),
+            ..self
+        }
+    }
     fn new(name: &str, id: &str, x: f32, y: f32, aspect: f32, scale: f32) -> Self {
         let dy = 0.00295 * scale;
         let dx = dy / aspect;
@@ -293,6 +371,7 @@ impl Plate {
             dy,
             badge,
             width,
+            tag: (0, [0, 0, 0]),
         }
     }
     fn bounds(&self) -> Bounds {
@@ -312,6 +391,7 @@ impl Plate {
             dy,
             badge,
             width,
+            tag: (tag_letters, tag_color),
         } = *self;
         let left = x - width * dx / 2.0;
         let top = y - 11.0 * dy;
@@ -327,6 +407,10 @@ impl Plate {
         rect(left + 0.5 * dx, top + 4.5 * dy, dx, 9.0 * dy, Ink::Accent);
         for (text, start, ink) in [(name, 4.0, Ink::Text), (id, width - badge + 2.0, Ink::Id)] {
             for (i, c) in text.bytes().enumerate() {
+                let ink = match ink {
+                    Ink::Text if i < tag_letters => Ink::Tag(tag_color),
+                    ink => ink,
+                };
                 strokes(glyph(c), |col, row, w, h| {
                     let xx = left + (start + (i * 4 + col) as f32) * dx;
                     let yy = top + (2 + row) as f32 * dy;
@@ -355,6 +439,7 @@ fn color(ink: Ink, opacity: f32) -> [i32; 4] {
         Ink::Accent => [235, 144, 154, 247],
         Ink::Text => [255, 246, 236, 255],
         Ink::Id => [255, 205, 188, 255],
+        Ink::Tag([r, g, b]) => [r.into(), g.into(), b.into(), 255],
     };
     [r, g, b, (a as f32 * opacity).round() as i32]
 }
@@ -389,6 +474,10 @@ struct Candidate {
     at: Vector3,
     /// When their state last came.
     heard: Instant,
+    /// Their health as they last sent it: 0 when dead.
+    health: i16,
+    /// Their armour as they last sent it; `None` from an older build.
+    armour: Option<f32>,
 }
 
 /// The players picked by [`pick`], and when.
@@ -405,6 +494,10 @@ pub(crate) fn pick(view: &View) {
     let (list, at) = &mut *picked;
     list.clear();
     *at = Some(began);
+    // Off a server no tag is kept, names shown or not.
+    if view.id.is_none() {
+        clear_tags();
+    }
     // Hidden, nobody is picked: names then cost nothing.
     if !shown() {
         return;
@@ -426,6 +519,12 @@ pub(crate) fn pick(view: &View) {
                         name: peer.name.clone(),
                         at: Vector3::new(x, y, z),
                         heard: *heard,
+                        health: if state.flags & larp_net::proto::flags::DEAD != 0 {
+                            0
+                        } else {
+                            state.health
+                        },
+                        armour: state.armour,
                     })
                 }),
         );
@@ -588,12 +687,20 @@ pub(crate) fn draw(m: &Mod) {
         }
     }
     drop(seen);
+    // Another player is the same kind of character as ours, with our most
+    // health (as their copies here are given).
+    calls += 1;
+    let most = crate::world::max_health(m, me)
+        .filter(|h| *h > 0)
+        .unwrap_or(200) as f32;
     perf::looked(began.elapsed(), calls);
     // Drawn with egui in the browser's look where it draws.
     let plates = tags
         .iter()
         .map(|&(distance, id, x, y, name)| {
             let (scale, opacity) = style(distance, range);
+            let them = picked.0.iter().find(|c| c.id == id);
+            let health = them.map(|c| health_share(c.health, most));
             crate::ui::plates::Plate {
                 x,
                 y,
@@ -601,6 +708,10 @@ pub(crate) fn draw(m: &Mod) {
                 id,
                 scale,
                 opacity,
+                health,
+                armour: them.and_then(|c| c.armour).map(armour_share),
+                voice: voice_of(id),
+                tag: tag_of(id, name),
             }
         })
         .collect();
@@ -610,6 +721,57 @@ pub(crate) fn draw(m: &Mod) {
     let began = Instant::now();
     fallback(m, &tags, range);
     perf::drawn(began.elapsed(), perf::Drawn::Rects);
+}
+
+/// `health` as a share of `most`, from 0 to 1.
+fn health_share(health: i16, most: f32) -> f32 {
+    (f32::from(health) / most.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Full armour, in the game's own number.
+const FULL_ARMOUR: f32 = 100.0;
+
+/// `armour` as a share of full armour, from 0 to 1.
+fn armour_share(armour: f32) -> f32 {
+    (armour / FULL_ARMOUR).clamp(0.0, 1.0)
+}
+
+/// What player `id`'s plate shows of their voice.
+fn voice_of(id: u32) -> crate::ui::plates::Voice {
+    use crate::ui::plates::Voice;
+    if crate::voice::muted(id) {
+        Voice::Muted
+    } else if crate::voice::talking(Some(id)) {
+        Voice::Talking
+    } else {
+        Voice::Quiet
+    }
+}
+
+/// The fallback's plate for `name`, its label and cost: with the admin's
+/// `tag` before it if that fits in `rects_left` and misses the `placed`
+/// plates, else the name and ID alone, so a long tag never hides the name.
+fn fit_plate(
+    name: &str,
+    tag: Option<(String, [u8; 3])>,
+    badge: &str,
+    rects_left: usize,
+    placed: &[Bounds],
+    make: impl Fn(&str) -> Plate,
+) -> Option<(String, Plate, usize)> {
+    let tagged = tag.map(|(text, color)| (format!("{text} {name}"), Some((text.len(), color))));
+    tagged
+        .into_iter()
+        .chain([(name.to_owned(), None)])
+        .find_map(|(label, tag)| {
+            let mut plate = make(&label);
+            if let Some((letters, color)) = tag {
+                plate = plate.tagged(letters, color);
+            }
+            let needed = rect_count(&label, badge);
+            let free = !placed.iter().any(|&p| overlaps(plate.bounds(), p));
+            (needed <= rects_left && free).then_some((label, plate, needed))
+        })
 }
 
 /// The nearest plates in the game's own rectangles, where egui does not draw.
@@ -622,15 +784,17 @@ fn fallback(m: &Mod, tags: &[(f32, u32, f32, f32, &str)], range: f32) {
     let mut rects_left = MAX_DRAW_RECTS;
     let mut placed = Vec::with_capacity(MAX_FALLBACK);
     for &(distance, id, x, y, name) in tags {
-        let label = plate_name(name);
+        // An admin's tag goes before the name, in the letters this font has.
+        let tag = tag_of(id, name).map(|t| (plate_tag(&t.text), t.color));
         let badge = format!("{id:02}");
         let (scale, opacity) = style(distance, range);
-        let plate = Plate::new(&label, &badge, x, y, aspect, scale);
-        let bounds = plate.bounds();
-        let needed = rect_count(&label, &badge);
-        if needed > rects_left || placed.iter().any(|&p| overlaps(bounds, p)) {
+        let fit = fit_plate(&plate_name(name), tag, &badge, rects_left, &placed, |label| {
+            Plate::new(label, &badge, x, y, aspect, scale)
+        });
+        let Some((label, plate, needed)) = fit else {
             continue;
-        }
+        };
+        let bounds = plate.bounds();
         rects_left -= needed;
         let mut available = true;
         crate::low_fps::span("plate_fallback", || {
@@ -690,16 +854,44 @@ pub(crate) mod perf {
     pub enum Drawn {
         /// Their pictures handed to the painter, without a frame of egui's.
         Quick,
-        /// In a frame of egui's (a picture was to be made).
+        /// With a frame of egui's (for the menus, or the painter was not ready).
         Egui,
         /// With the game's rectangles (egui does not draw).
         Rects,
+    }
+
+    /// What the painter and the name pictures had done when a window began.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Overlay {
+        pub painter: sixm_egui::Stats,
+        pub pictures: u64,
+    }
+
+    impl Overlay {
+        fn now() -> Self {
+            Self {
+                painter: sixm_egui::stats(),
+                pictures: crate::ui::plates::made(),
+            }
+        }
+        fn since(self, before: Overlay) -> Overlay {
+            Overlay {
+                painter: self.painter.since(before.painter),
+                pictures: self.pictures.saturating_sub(before.pictures),
+            }
+        }
     }
 
     struct Windows {
         now: Totals,
         since: Option<Instant>,
         last: Option<(Totals, Duration)>,
+        /// The overlay when this window began, and over the last one.
+        overlay: Option<Overlay>,
+        last_overlay: Option<Overlay>,
+        /// When names were last sampled: a window and more ago, the last
+        /// window's numbers are old and not shown.
+        seen: Option<Instant>,
     }
 
     static WINDOWS: Mutex<Windows> = Mutex::new(Windows {
@@ -716,15 +908,23 @@ pub(crate) mod perf {
         },
         since: None,
         last: None,
+        overlay: None,
+        last_overlay: None,
+        seen: None,
     });
 
     fn with(f: impl FnOnce(&mut Totals)) {
         let mut w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        w.seen = Some(now);
         let since = *w.since.get_or_insert(now);
+        let began = *w.overlay.get_or_insert_with(Overlay::now);
         if now.duration_since(since) >= WINDOW {
             w.last = Some((std::mem::take(&mut w.now), now.duration_since(since)));
             w.since = Some(now);
+            let overlay = Overlay::now();
+            w.last_overlay = Some(overlay.since(began));
+            w.overlay = Some(overlay);
         }
         f(&mut w.now);
     }
@@ -772,7 +972,7 @@ pub(crate) mod perf {
         let frames = t.frames as f64;
         let ms = |d: Duration| d.as_secs_f64() * 1000.0 / frames;
         format!(
-            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} quick, {} with egui), the game's rectangles {:.3} ms ({} frames)",
+            "names over the last {:.1} s, {:.0} fps, within {range} m: picking {:.3} ms a frame, looking {:.3} ms ({:.1} calls into the game), drawing {:.3} ms ({} alone, {} with the menus' egui), the game's rectangles {:.3} ms ({} frames)",
             over.as_secs_f32(),
             frames / over.as_secs_f64().max(0.001),
             ms(t.pick),
@@ -786,12 +986,89 @@ pub(crate) mod perf {
         )
     }
 
+    /// What the overlay did over a window: every interface it drew, the
+    /// names' and the menus'.
+    pub(super) fn overlay_said(o: &Overlay) -> String {
+        let p = &o.painter;
+        let each = if p.frames == 0 {
+            0.0
+        } else {
+            p.nanos as f64 / 1e6 / p.frames as f64
+        };
+        format!(
+            "overlay: {} frames drawn, {each:.3} ms each in the game's present; {} textures sent ({:.2} MB); {} name pictures made",
+            p.frames,
+            p.sent,
+            p.sent_bytes as f64 / 1e6,
+            o.pictures,
+        )
+    }
+
+    /// The names' numbers to show at `now`: the last whole window, or the one
+    /// under way if none is whole yet; nothing, over the time since, once
+    /// names were last sampled a window and more ago.
+    fn shown_window(w: &Windows, now: Instant) -> (Totals, Duration) {
+        match w.seen.map(|at| now.saturating_duration_since(at)) {
+            Some(quiet) if quiet >= WINDOW => (Totals::default(), quiet),
+            _ => match (w.last, w.since) {
+                (Some(last), _) => last,
+                (None, Some(since)) => (w.now, now.saturating_duration_since(since)),
+                (None, None) => (Totals::default(), WINDOW),
+            },
+        }
+    }
+
     pub fn report(shown: bool, range: u32) -> String {
         let w = WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
-        match (w.last, w.since) {
-            (Some((t, over)), _) => said(&t, over, shown, range),
-            (None, Some(since)) => said(&w.now, since.elapsed(), shown, range),
-            (None, None) => said(&Totals::default(), WINDOW, shown, range),
+        let now = Instant::now();
+        let (totals, over) = shown_window(&w, now);
+        let names = said(&totals, over, shown, range);
+        // The overlay keeps drawing when names stop: once their windows are
+        // old, it is shown from when the last one began.
+        let quiet = w
+            .seen
+            .is_some_and(|at| now.saturating_duration_since(at) >= WINDOW);
+        let overlay = w
+            .last_overlay
+            .filter(|_| !quiet)
+            .or_else(|| w.overlay.map(|began| Overlay::now().since(began)))
+            .unwrap_or_else(|| Overlay::now().since(Overlay::default()));
+        format!("{names}\n{}", overlay_said(&overlay))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_old_window_is_not_shown_once_names_stop() {
+            let start = Instant::now();
+            let busy = Totals {
+                frames: 300,
+                ..Totals::default()
+            };
+            let mut w = Windows {
+                now: Totals {
+                    frames: 12,
+                    ..Totals::default()
+                },
+                since: Some(start + WINDOW),
+                last: Some((busy, WINDOW)),
+                overlay: None,
+                last_overlay: None,
+                seen: Some(start + WINDOW + Duration::from_secs(1)),
+            };
+            // Names still coming: the last whole window.
+            let soon = start + WINDOW + Duration::from_secs(2);
+            assert_eq!(shown_window(&w, soon), (busy, WINDOW));
+            // A window and more since names were last sampled: nothing.
+            let later = start + 3 * WINDOW;
+            let (t, over) = shown_window(&w, later);
+            assert_eq!(t.frames, 0);
+            assert_eq!(over, later - (start + WINDOW + Duration::from_secs(1)));
+            // No whole window yet: the one under way.
+            w.last = None;
+            assert_eq!(shown_window(&w, soon), (w.now, Duration::from_secs(2)));
         }
     }
 }
@@ -799,6 +1076,78 @@ pub(crate) mod perf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chats_tags_are_taken_for_the_right_player_and_bad_ones_left_out() {
+        let lua = mlua::Lua::new();
+        let list: mlua::Table = lua
+            .load(
+                r#"return {
+                    {id = 5, name = "Ann", text = "[Admin]", color = {230, 60, 60}, bold = true},
+                    {id = 6, name = "Bo", text = "", color = {1, 2, 3}},
+                    {id = 7, name = "Cy", text = "[Dev]", color = {1, 2}},
+                    {id = 8, name = "Di", text = "[Dev]", color = {300, -4, 0.4}},
+                    "not a tag",
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        set_tags(&list);
+        let red = crate::ui::plates::Tag {
+            text: "[Admin]".into(),
+            color: [230, 60, 60],
+            bold: true,
+        };
+        assert_eq!(tag_of(5, "Ann"), Some(red));
+        assert_eq!(tag_of(5, "Someone else"), None, "not after they leave");
+        assert_eq!(tag_of(6, "Bo"), None);
+        assert_eq!(tag_of(7, "Cy"), None);
+        assert_eq!(tag_of(8, "Di").map(|t| t.color), Some([255, 0, 0]));
+        set_tags(&lua.create_table().unwrap());
+        assert_eq!(tag_of(5, "Ann"), None);
+        set_tags(&list);
+        clear_tags();
+        assert_eq!(tag_of(5, "Ann"), None, "cleared");
+        // Off a server the tags go even with names hidden (nobody is picked).
+        set_tags(&list);
+        OFF.store(true, Ordering::Relaxed);
+        pick(&larp_net::View::default());
+        OFF.store(false, Ordering::Relaxed);
+        assert_eq!(tag_of(5, "Ann"), None, "cleared off a server, hidden");
+    }
+
+    #[test]
+    fn the_fallback_plate_draws_the_tag_in_its_colour() {
+        assert_eq!(plate_tag(" [Admin] "), "[Admin]");
+        assert_eq!(plate_tag("Dév"), "D?v");
+        let label = "[Admin] Ann";
+        let plate = Plate::new(label, "05", 0.5, 0.5, 1.0, 1.0).tagged(7, [230, 60, 60]);
+        let (mut tag, mut text) = (0, 0);
+        plate.draw(label, "05", |_, _, _, _, ink| match ink {
+            Ink::Tag([230, 60, 60]) => tag += 1,
+            Ink::Text => text += 1,
+            _ => {}
+        });
+        assert!(tag > 10 && text > 3, "{tag} {text}");
+    }
+
+    #[test]
+    fn armour_is_a_share_of_full_armour() {
+        assert_eq!(armour_share(0.0), 0.0);
+        assert_eq!(armour_share(FULL_ARMOUR / 2.0), 0.5);
+        assert_eq!(armour_share(FULL_ARMOUR * 3.0), 1.0);
+    }
+
+    #[test]
+    fn health_is_a_share_of_the_most() {
+        assert_eq!(health_share(200, 200.0), 1.0);
+        assert_eq!(health_share(100, 200.0), 0.5);
+        assert_eq!(health_share(0, 200.0), 0.0);
+        assert_eq!(health_share(-3, 200.0), 0.0);
+        assert_eq!(health_share(456, 200.0), 1.0, "never past full");
+        assert_eq!(health_share(5, 0.0), 1.0);
+    }
+
     #[test]
     fn hiding_names_is_kept_in_a_file() {
         let dir = std::env::temp_dir().join(format!("sixm-nameplates-{}", std::process::id()));
@@ -1009,7 +1358,7 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("drawing 0.200 ms (297 quick, 3 with egui)"),
+            said.contains("drawing 0.200 ms (297 alone, 3 with the menus' egui)"),
             "{said}"
         );
         assert!(
@@ -1027,6 +1376,21 @@ mod tests {
             "{said}"
         );
         assert!(perf::said(&t, Duration::from_secs(5), false, 120).contains("hidden"));
+        let overlay = perf::Overlay {
+            painter: sixm_egui::Stats {
+                frames: 300,
+                nanos: 30_000_000,
+                sent: 2,
+                sent_bytes: 64_000,
+            },
+            pictures: 2,
+        };
+        let said = perf::overlay_said(&overlay);
+        assert!(
+            said.contains("300 frames drawn, 0.100 ms each")
+                && said.contains("2 textures sent (0.06 MB); 2 name pictures made"),
+            "{said}"
+        );
         assert!(
             perf::said(&perf::Totals::default(), Duration::from_secs(5), true, 120)
                 .contains("no names")
@@ -1098,6 +1462,26 @@ mod tests {
             });
             assert_eq!(drawn, rect_count(&widest, &id));
         }
+        // A tag too costly with the name: the name and ID are still drawn.
+        let name = plate_name(&"B".repeat(MAX_NAME_CHARS));
+        let tag = plate_tag(&"B".repeat(MAX_NAME_CHARS));
+        let make = |label: &str| Plate::new(label, &id, 0.5, 0.5, 16.0 / 9.0, 1.0);
+        assert!(rect_count(&format!("{tag} {name}"), &id) > MAX_DRAW_RECTS);
+        let (label, plate, needed) =
+            fit_plate(&name, Some((tag, [255, 0, 0])), &id, MAX_DRAW_RECTS, &[], make).unwrap();
+        assert_eq!((label.as_str(), plate.tag.0), (name.as_str(), 0));
+        assert_eq!(needed, rect_count(&name, &id));
+        let mut drawn = 0;
+        plate.draw(&label, &id, |_, _, _, _, _| drawn += 1);
+        assert_eq!(drawn, needed);
+        // A short one fits and is drawn before the name, within the cap.
+        let (label, plate, needed) =
+            fit_plate("Ann", Some(("[Admin]".into(), [255, 0, 0])), "02", MAX_DRAW_RECTS, &[], make)
+                .unwrap();
+        assert_eq!((label.as_str(), plate.tag.0), ("[Admin] Ann", 7));
+        assert!(MAX_FALLBACK * needed <= MAX_DRAW_RECTS);
+        // Nothing left: no plate at all.
+        assert!(fit_plate(&name, None, &id, rect_count(&name, &id) - 1, &[], make).is_none());
     }
 
     #[test]

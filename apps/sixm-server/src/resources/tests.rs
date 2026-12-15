@@ -811,6 +811,244 @@ fn admins_set_the_time_and_weather() {
     drop((a, b, resources, server));
 }
 
+/// Admins' tags in chat: on an admin's lines only, as `[admin_tag]` sets
+/// them; each admin changes their own with /tag, kept by their key through a
+/// restart; and a server with tags off has none to change.
+#[test]
+fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.path().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()))
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("sixm-admin-tags-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy(
+        &shipped().join("chat"),
+        &root.join("resources").join("chat"),
+    );
+    let dir = root.join("resources");
+    let boss = Identity::generate().unwrap().pkcs8().to_vec();
+    let bo_key = Identity::generate().unwrap().pkcs8().to_vec();
+    let bo_hex = Identity::from_pkcs8(&bo_key).unwrap().public_hex();
+    let admins = Admins::default();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // A server with its chat, an admin (boss) and a player in: (server, resources, boss, player).
+    let run = |tag: crate::config::AdminTag| {
+        let options = ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            ..Default::default()
+        };
+        let server = rt.block_on(start(options, |_| {})).unwrap();
+        let id = Identity::from_pkcs8(&boss).unwrap();
+        admins.write().unwrap().insert(id.public_hex());
+        let db = crate::database::Engine::new(root.join("data"), Default::default());
+        let resources =
+            Resources::configured(db, &server, dir.clone(), admins.clone(), tag, |_| {});
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "Ann", id).unwrap();
+        let b = Client::connect(&addr, "Bo", Identity::from_pkcs8(&bo_key).unwrap()).unwrap();
+        until("both in", || server.players().len() == 2);
+        // The admin's /tag, with Tab's values for each of its words.
+        let joined = wait(&a, 300);
+        let listed = joined.iter().find_map(|e| match e {
+            Event::Script { name, args } if name == "chat:suggestions" => {
+                args[0].as_array().cloned()
+            }
+            _ => None,
+        });
+        let tag = listed
+            .unwrap_or_default()
+            .into_iter()
+            .find(|c| c["name"] == "tag")
+            .expect("/tag listed");
+        assert!(
+            tag["after"]["colour"]
+                .as_array()
+                .is_some_and(|c| c.contains(&json!("red"))),
+            "{tag}"
+        );
+        assert_eq!(tag["after"]["bold"], json!(["on", "off"]));
+        assert_eq!(tag["after"]["text"], json!(null));
+        wait(&b, 300);
+        (server, resources, a, b)
+    };
+    // The first `chat:add` `c` gets after `send` that `ok` takes: (text, tag).
+    let next = |c: &Client, send: &dyn Fn(), ok: &dyn Fn(&serde_json::Value) -> bool| {
+        wait(c, 100);
+        send();
+        let mut got = None;
+        until("a chat line", || {
+            got = c.events().into_iter().find_map(|e| match e {
+                Event::Script { name, mut args } if name == "chat:add" && ok(&args[0]) => {
+                    Some(args.remove(0))
+                }
+                _ => None,
+            });
+            got.is_some()
+        });
+        let m = got.unwrap();
+        (
+            m["text"].as_str().unwrap_or("").to_owned(),
+            m["tag"].clone(),
+        )
+    };
+    let says = |from: &Client, to: &Client, text: &str| {
+        next(to, &|| from.emit("chat:message", vec![json!(text)]), &|m| {
+            m["text"] == text
+        })
+        .1
+    };
+    let tag = |from: &Client, line: &str| {
+        next(from, &|| from.command(line), &|m| m["kind"] == "system").0
+    };
+    let red = json!({"text": "[Admin]", "color": [230, 60, 60], "bold": false});
+
+    let (server, resources, a, b) = run(Default::default());
+    assert_eq!(says(&a, &b, "hi"), red, "the admin's line");
+    assert_eq!(says(&b, &a, "hey"), json!(null), "a player's line has none");
+    assert_eq!(
+        next(&b, &|| a.command("me waves"), &|m| m["kind"] == "me").1,
+        red
+    );
+    assert!(
+        tag(&a, "tag").starts_with("Your tag: [Admin], red."),
+        "{}",
+        tag(&a, "tag")
+    );
+    assert!(tag(&a, "tag text Dev Team").contains("[Dev Team]"));
+    assert!(tag(&a, "tag colour #3080FF").contains("#3080ff"));
+    assert!(tag(&a, "tag bold on").ends_with("bold."));
+    assert!(
+        tag(&a, "tag text ABCDEFGHIJKLMNOPQ").contains("1 to 16"),
+        "too long changes nothing"
+    );
+    assert!(tag(&a, "tag colour crimson").contains("#rrggbb"));
+    let dev = json!({"text": "[Dev Team]", "color": [0x30, 0x80, 0xff], "bold": true});
+    assert_eq!(says(&a, &b, "hi"), dev);
+    // A player has no tag to change: the server refuses before the chat sees it.
+    b.command("tag off");
+    until("bo refused", || {
+        b.events()
+            .iter()
+            .any(|e| matches!(e, Event::Notice(t) if t.contains("only an admin")))
+    });
+    assert_eq!(says(&a, &b, "hi"), dev);
+    drop((a, b, resources, server));
+
+    // Kept by the admin's key, past a restart.
+    let (server, resources, a, b) = run(Default::default());
+    assert_eq!(says(&a, &b, "back"), dev);
+    // Every game is told the admins' tags, for nameplates, when they change.
+    let tags = |c: &Client, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        until("the tags", || {
+            c.events().iter().any(|e| matches!(e, Event::Script { name, args } if name == "chat:tags" && ok(&args[0])))
+        })
+    };
+    let none = |v: &serde_json::Value| {
+        v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
+    };
+    assert!(tag(&a, "tag off").contains("off"));
+    tags(&b, &none);
+    // Hidden, a change still says what it keeps.
+    assert_eq!(
+        tag(&a, "tag bold on"),
+        "Your tag is off: [Dev Team], #3080ff, bold (/tag on shows it)."
+    );
+    assert_eq!(says(&a, &b, "hidden"), json!(null));
+    assert!(tag(&a, "tag on").contains("[Dev Team]"));
+    let ann = server
+        .players()
+        .into_iter()
+        .find(|p| p.name == "Ann")
+        .unwrap()
+        .id;
+    let listed = json!([{"id": ann, "name": "Ann", "text": "[Dev Team]", "color": [0x30, 0x80, 0xff], "bold": true}]);
+    tags(&b, &|v| *v == listed);
+    assert!(tag(&a, "tag reset").starts_with("Your tag: [Admin], red."));
+    assert_eq!(says(&a, &b, "plain"), red);
+    assert!(tag(&a, "tag colour blue").contains("blue"));
+    // An admin changes another admin's tag by their #id; a player has none.
+    let bo = server
+        .players()
+        .into_iter()
+        .find(|p| p.name == "Bo")
+        .unwrap()
+        .id;
+    assert!(tag(&a, &format!("tag #{bo} text Bot")).contains("isn't an admin"));
+    assert!(tag(&a, "tag #99 off").contains("nobody is #99"));
+    admins.write().unwrap().insert(bo_hex.clone());
+    let told = next(&b, &|| a.command(&format!("tag #{bo} text Bot")), &|m| {
+        m["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("changed your tag"))
+    });
+    assert_eq!(told.0, "Ann changed your tag. Your tag: [Bot], red.");
+    assert_eq!(
+        says(&b, &a, "beep"),
+        json!({"text": "[Bot]", "color": [230, 60, 60], "bold": false})
+    );
+    assert!(tag(&a, &format!("tag #{bo} colour green")).starts_with("Bo's tag: [Bot], green."));
+    assert!(tag(&a, &format!("tag #{bo} brackets off")).contains("every admin's"));
+    assert!(
+        tag(&a, "tag").starts_with("Your tag: [Admin], blue."),
+        "Ann's own kept"
+    );
+    assert!(tag(&a, &format!("tag #{bo} reset")).starts_with("Bo's tag: [Admin], red."));
+    admins.write().unwrap().remove(&bo_hex);
+    drop((a, b, resources, server));
+
+    // server.toml's own look, and tags off.
+    let set = crate::config::AdminTag {
+        text: "Staff".into(),
+        brackets: false,
+        bold: true,
+        ..Default::default()
+    };
+    let (server, resources, a, b) = run(set);
+    assert_eq!(
+        says(&a, &b, "hi"),
+        json!({"text": "Staff", "color": [80, 150, 255], "bold": true}),
+        "the admin's colour over the server's look"
+    );
+    // Brackets are every admin's: kept in the store over server.toml's.
+    let blue = |text: &str| json!({"text": text, "color": [80, 150, 255], "bold": true});
+    assert!(tag(&a, "tag brackets on").contains("Brackets on every admin's tag: on."));
+    assert_eq!(says(&a, &b, "hi"), blue("[Staff]"));
+    assert!(tag(&a, "tag brackets maybe").contains("on|off|default"));
+    // A word said is kept, though it was server.toml's then.
+    assert!(tag(&a, "tag text Staff").contains("[Staff]"));
+    drop((a, b, resources, server));
+    let (server, resources, a, b) = run(crate::config::AdminTag {
+        bold: true,
+        ..Default::default()
+    });
+    assert_eq!(says(&a, &b, "kept"), blue("[Staff]"));
+    assert!(tag(&a, "tag text Admin").contains("[Admin]"));
+    assert!(tag(&a, "tag brackets off").contains(": off."));
+    assert_eq!(says(&a, &b, "hi"), blue("Admin"));
+    assert!(
+        tag(&a, "tag brackets default").contains(": on."),
+        "server.toml's again"
+    );
+    assert_eq!(says(&a, &b, "hi"), blue("[Admin]"));
+    drop((a, b, resources, server));
+    let (server, resources, a, b) = run(crate::config::AdminTag {
+        enabled: false,
+        ..Default::default()
+    });
+    assert_eq!(says(&a, &b, "hi"), json!(null));
+    assert!(tag(&a, "tag text Dev").contains("off on this server"));
+    drop((a, b, resources, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Changing the world often must not hold its clock up.
 #[test]
 fn the_clock_runs_on_through_many_changes() {
