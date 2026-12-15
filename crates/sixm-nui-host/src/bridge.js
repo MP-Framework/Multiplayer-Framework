@@ -56,7 +56,8 @@ if (framed) {
 // after, unless the page or the player has focused something else. And when
 // the focus leaves an element with the window and comes straight back (the
 // stage focusing the frame again sends this document's focus to its body),
-// it returns to that element.
+// it returns to that element, if the window's focus comes back within 100 ms
+// (the game's log showed 2 ms); a page opened again later starts afresh.
 const rawFocus = HTMLElement.prototype.focus;
 // Every open starts its own 30 tries; one frame is queued at a time.
 let wanted = null, tries = 0, queued = false;
@@ -70,7 +71,8 @@ function refocus() {
 function refocusSoon() { if (wanted) { tries = 30; refocus(); } }
 let leaving = null, restore = null;
 function back() {
-  const el = restore, active = document.activeElement; restore = null;
+  const r = restore, active = document.activeElement; restore = null;
+  const el = r && performance.now() - r.at < 100 ? r.el : null;
   if (el && el.isConnected && !wanted && (!active || active === document.body)) rawFocus.call(el, {preventScroll: true});
 }
 if (framed) {
@@ -83,7 +85,8 @@ if (framed) {
     leaving = e.relatedTarget ? null : {el: e.target, at: performance.now()};
   }, true);
   window.addEventListener('blur', () => {
-    restore = leaving && performance.now() - leaving.at < 50 ? leaving.el : null;
+    const now = performance.now();
+    restore = leaving && now - leaving.at < 50 ? {el: leaving.el, at: now} : null;
     leaving = null;
   });
   window.addEventListener('focus', () => { back(); refocusSoon(); });

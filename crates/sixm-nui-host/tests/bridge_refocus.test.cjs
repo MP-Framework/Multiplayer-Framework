@@ -20,11 +20,12 @@ function page() {
     constructor(id) { this.id = id; this.isConnected = true; this.hidden = false; }
     focus() { if (document.has && !this.hidden) document.activeElement = this; }
   }
+  const clock = {t: 0}, performance = {now: () => clock.t};
   const context = {framed: true, document, HTMLElement, performance, requestAnimationFrame: (f) => frames.push(f),
     window: {addEventListener: listen('window')}};
   vm.runInNewContext(block + ';this.refocusSoon = refocusSoon;', context);
   const flush = () => { while (frames.length) frames.shift()(); };
-  return {document, body, HTMLElement, refocusSoon: context.refocusSoon, flush, fire};
+  return {document, body, HTMLElement, refocusSoon: context.refocusSoon, flush, fire, clock};
 }
 
 test('every open focuses the box, not only the first', () => {
@@ -73,6 +74,21 @@ test('focus sent back to the body by the stage focusing the frame again returns 
   p.document.has = true;
   p.fire('window', 'focus');
   assert.strictEqual(p.document.activeElement, line);
+});
+
+test('a page that gets the focus back much later is not sent to its old box', () => {
+  // A page closed with its box focused, opened again later, focusing nothing.
+  const p = page(), line = new p.HTMLElement('line');
+  p.document.has = true;
+  line.focus();
+  p.document.activeElement = p.body;
+  p.fire('document', 'focusout', {target: line, relatedTarget: null});
+  p.document.has = false;
+  p.fire('window', 'blur');
+  p.clock.t += 2000;
+  p.document.has = true;
+  p.fire('window', 'focus');
+  assert.strictEqual(p.document.activeElement, p.body);
 });
 
 test('a focus moved inside the page is not undone', () => {
