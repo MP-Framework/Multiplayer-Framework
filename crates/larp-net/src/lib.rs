@@ -817,6 +817,100 @@ mod tests {
         drop((a, b, c, server));
     }
 
+    /// The server's resources hear of every death and respawn, the dead player's
+    /// own included. The killer is only who is in and not the player themselves.
+    #[test]
+    fn resources_hear_of_deaths_and_respawns() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {} {killer:?} {weapon}", player.id));
+            }
+            fn respawned(&self, player: &PlayerInfo) {
+                self.0.lock().unwrap().push(format!("respawned {}", player.id));
+            }
+        }
+        // What the scripts were told, once `n` things were.
+        let told = |g: &Graves, n: usize| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while g.0.lock().unwrap().len() < n && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            g.0.lock().unwrap().clone()
+        };
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        let c = Client::connect(&addr, "c", Identity::generate().unwrap()).unwrap();
+        let (ia, ib) = (wait_for(&a, |v| v.players.len() == 2).id.unwrap(), wait_for(&b, |v| v.players.len() == 2).id.unwrap());
+        let ic = wait_for(&c, |v| v.players.len() == 2).id.unwrap();
+        b.died(Some(ia), 7);
+        b.respawned();
+        b.died(Some(ib), 0);
+        b.respawned();
+        b.died(Some(999), 0);
+        b.respawned();
+        // c leaves: a later report naming c as the killer names no one.
+        c.close();
+        event(&a, |e| matches!(e, Event::Left(id) if *id == ic)).expect("c left");
+        b.died(Some(ic), 9);
+        let all = [
+            format!("died {ib} Some({ia}) 7"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 0"), format!("respawned {ib}"),
+            format!("died {ib} None 9"),
+        ];
+        assert_eq!(told(&graves, all.len()), all);
+    }
+
+    /// Resources are told only of a change of state: a death while dead, and a
+    /// respawn when not dead, pass to the other players but not to them. A death
+    /// they were told of always gets its respawn.
+    #[test]
+    fn resources_hear_only_of_changes_of_state() {
+        #[derive(Default)]
+        struct Graves(std::sync::Mutex<Vec<String>>);
+        impl server::Scripts for Graves {
+            fn joined(&self, _: &PlayerInfo) {}
+            fn left(&self, _: &PlayerInfo) {}
+            fn event(&self, _: u32, _: String, _: Vec<serde_json::Value>) {}
+            fn command(&self, _: u32, _: String) {}
+            fn died(&self, _: &PlayerInfo, _: Option<u32>, weapon: u64) {
+                self.0.lock().unwrap().push(format!("died {weapon}"));
+            }
+            fn respawned(&self, _: &PlayerInfo) {
+                self.0.lock().unwrap().push("respawned".to_owned());
+            }
+        }
+        let (_rt, server, addr) = serve();
+        let graves = std::sync::Arc::new(Graves::default());
+        server.set_scripts(graves.clone());
+        let a = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "b", Identity::generate().unwrap()).unwrap();
+        wait_for(&a, |v| v.players.len() == 1);
+        wait_for(&b, |v| v.players.len() == 1);
+        // A respawn with no death, then a flood of the same death and the same respawn.
+        b.respawned();
+        for _ in 0..20 { b.died(None, 1); }
+        for _ in 0..20 { b.respawned(); }
+        b.died(None, 2);
+        b.respawned();
+        let all = ["died 1", "respawned", "died 2", "respawned"];
+        let until = Instant::now() + Duration::from_secs(10);
+        while graves.0.lock().unwrap().len() < all.len() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Anything extra would sit before the last pair, so the whole list is the check.
+        assert_eq!(*graves.0.lock().unwrap(), all);
+    }
+
     /// Impacts go to the owner of what was hit (a player's ped, an object's
     /// owner), never back to the sender, and not from out of reach.
     #[test]

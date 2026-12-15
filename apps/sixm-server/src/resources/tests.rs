@@ -994,3 +994,58 @@ fn local_status_json_reports_roster_and_resource_state() {
     assert!(chat()["kib"].is_null());
     assert!(host.console("resources").contains("chat: stopped"));
 }
+
+/// A resource hears `player_died` and `player_respawned` with the documented
+/// fields: the killer only when the game named another player who is in.
+#[test]
+fn resources_hear_deaths_and_respawns() {
+    let root = std::env::temp_dir().join(format!("sixm-deaths-{}", std::process::id()));
+    let dir = root.join("graves");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = "on(\"player_died\", function(p, d)\n\
+        net.emit(-1, \"graves:died\", {id = p.id, name = p.name, killer = d.killer, weapon = d.weapon})\nend)\n\
+        on(\"player_respawned\", function(p)\n\
+        net.emit(-1, \"graves:back\", {id = p.id, name = p.name})\nend)\n";
+    std::fs::write(dir.join("server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _r = Resources::start(&server, root.clone(), Admins::default(), |l| eprintln!("{l}"));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while (a.view().players.len() < 1 || b.view().id.is_none()) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (ia, ib) = (a.view().id.unwrap(), b.view().id.unwrap());
+    // The next script event called `name` that `a` hears (or 10 s).
+    let next = |name: &str| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            let found = a.events().into_iter().find_map(|e| match e {
+                Event::Script { name: n, args } if n == name => Some(args[0].clone()),
+                _ => None,
+            });
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    };
+    b.died(Some(ia), 7);
+    assert_eq!(next("graves:died"), Some(json!({"id": ib, "name": "bob", "killer": ia, "weapon": 7})));
+    b.respawned();
+    assert_eq!(next("graves:back"), Some(json!({"id": ib, "name": "bob"})));
+    // Nobody named, themselves, or someone who isn't here: no killer.
+    for who in [None, Some(ib), Some(999)] {
+        b.died(who, 0);
+        assert_eq!(next("graves:died"), Some(json!({"id": ib, "name": "bob", "weapon": 0})), "killer {who:?}");
+        b.respawned();
+        assert_eq!(next("graves:back"), Some(json!({"id": ib, "name": "bob"})), "killer {who:?}");
+    }
+    drop((a, b, server));
+    let _ = std::fs::remove_dir_all(root);
+}

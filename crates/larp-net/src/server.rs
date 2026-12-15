@@ -140,6 +140,17 @@ pub trait Scripts: Send + Sync {
     fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
         let _ = (from, impact, verdict.send(true));
     }
+    /// Player `player` died. `killer` is who their game says did it: a player
+    /// who is still in and not themselves, else `None`. Their game reports it,
+    /// so it is no proof. Not called for a message from a connection that has
+    /// been replaced.
+    fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+        let _ = (player, killer, weapon);
+    }
+    /// Player `player` is back on their feet (same terms as [`Scripts::died`]).
+    fn respawned(&self, player: &PlayerInfo) {
+        let _ = player;
+    }
 }
 
 /// How long an impact waits for the resources' verdict.
@@ -1656,6 +1667,67 @@ impl Allowance {
     }
 }
 
+/// How many deaths one player's resources hear of: a burst, then a slow trickle.
+const DEATH_LIMIT: Limit = Limit { burst: 4.0, every: Duration::from_millis(500) };
+
+/// Which deaths and respawns of one player the resources are told of. Only a
+/// change of state is passed on, and a death only within [`DEATH_LIMIT`]. While
+/// the player stays connected, a respawn follows every death that was passed on
+/// and never anything else, so the resources never think a connected player is
+/// still dead.
+struct Deaths {
+    told: bool,
+    allowance: Allowance,
+}
+
+impl Deaths {
+    fn new() -> Self {
+        Deaths { told: false, allowance: Allowance::new(Some(DEATH_LIMIT)) }
+    }
+
+    /// Whether the resources hear of this death.
+    fn died(&mut self) -> bool {
+        if self.told || !self.allowance.take() {
+            return false;
+        }
+        self.told = true;
+        true
+    }
+
+    /// Whether the resources hear of this respawn.
+    fn respawned(&mut self) -> bool {
+        std::mem::take(&mut self.told)
+    }
+}
+
+#[test]
+fn deaths_told_in_pairs_and_within_the_limit() {
+    let mut d = Deaths::new();
+    // A normal death and respawn both arrive.
+    assert!(d.died());
+    assert!(d.respawned());
+    // A respawn of a death nobody was told of, and a repeated death, are no change.
+    assert!(!d.respawned());
+    assert!(d.died());
+    assert!(!d.died());
+    assert!(d.respawned());
+    assert!(!d.respawned());
+    // A flood of deaths and respawns: only the burst is told, and every death told gets its respawn.
+    let mut d = Deaths::new();
+    let (mut deaths, mut respawns) = (0, 0);
+    for _ in 0..1000 {
+        deaths += d.died() as u32;
+        respawns += d.respawned() as u32;
+    }
+    assert!((DEATH_LIMIT.burst as u32..=DEATH_LIMIT.burst as u32 + 1).contains(&deaths), "{deaths}");
+    assert_eq!(deaths, respawns);
+    // Out of allowance, a death is not told, so its respawn is not either.
+    let mut d = Deaths::new();
+    d.allowance.left = 0.0;
+    assert!(!d.died());
+    assert!(!d.respawned());
+}
+
 // Audience selection updates the relay even when nobody listens.
 fn relay_to<T>(audience: Vec<T>, encode: impl FnOnce() -> Vec<u8>, send: impl Fn(T, bytes::Bytes)) {
     if audience.is_empty() { return; }
@@ -2323,6 +2395,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let mut actions = Allowance::new(Some(Limit { burst: 3.0, every: Duration::from_millis(500) }));
     let mut samples = Allowance::new(Some(Limit { burst: 2.0, every: Duration::from_millis(200) }));
     let mut looks = Allowance::new(Some(Limit { burst: 8.0, every: Duration::from_millis(250) }));
+    let mut deaths = Deaths::new();
     // Each resource asked for on this connection: the hash of it, how often.
     let mut answered: std::collections::HashMap<String, (String, u8)> = Default::default();
     // When their game last moved, and when anything last came: the network side
@@ -2533,12 +2606,21 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         let mut h = hub(&shared);
                         if !h.reset_things(id, session, false) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Died { id, killer, weapon });
+                        // The resources hear of it without the hub's lock.
+                        // Only a real change of state, within the limit, goes on to them.
+                        let heard = h.scripts.clone().filter(|_| deaths.died());
+                        drop(h);
+                        if let Some(s) = heard { s.died(&me, killer, weapon); }
                     }
                     ClientMsg::Respawned => {
                         log(format!("#{id} respawned"));
                         let mut h = hub(&shared);
                         if !h.reset_things(id, session, true) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Respawned { id });
+                        // Only after a death they were told of.
+                        let heard = h.scripts.clone().filter(|_| deaths.respawned());
+                        drop(h);
+                        if let Some(s) = heard { s.respawned(&me); }
                     }
                     m @ (ClientMsg::Spawn { .. } | ClientMsg::Share { .. } | ClientMsg::Take { .. } | ClientMsg::Remove { .. }) => {
                         let (said, _) = object_msg(&shared, id, m);

@@ -188,9 +188,13 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | `resource_stopping` | none | Both, own VM before removal, including normal whole-server shutdown. Send final saves directly from this handler; do not wait for answers or start a thread. | `on("resource_stopping", fn)` |
 | `player_joined` | `p` | Server player without position; client `{id,name}` entering view. | `on("player_joined", function(p) print(p.id) end)` |
 | `player_left` | `p` | Similar departure record, not a final position. Client visibility changes need not be disconnects. | `on("player_left", function(p) print(p.id) end)` |
+| `player_died` | `p, death` | Server: any player, when their game says they died. Client: other players only (the server does not send a player their own death). `death` is `{weapon, killer}`: `weapon` a numeric hash or 0 (may lose precision), `killer` the id of another player who is still in, absent otherwise. Notification only. | `on("player_died", function(p, death) print(p.id, death.killer) end)` |
+| `player_respawned` | `p` | Same sides and limits as `player_died`, when their game says they are back on their feet. | `on("player_respawned", function(p) print(p.id) end)` |
 | `tick` | none | Client frames, not a fixed rate. Use timers on the server. | `on("tick", fn)` |
 | `server_notice` | `text` | Client receives a server notice line. | `on("server_notice", print)` |
 | `impact` | `from, hit` | Server before forwarding an impact on another owner's entity. Return false to veto promptly; do not delay. | `on("impact", function(from, hit) if hit.kind=="push" then return false end end)` |
+
+The game of the player who died reports `death.killer` and `death.weapon`, so treat them as a claim, not proof: check them against what the server knows before it counts for anything. A message from a connection the server no longer counts as the player's raises no event. The server passes on only a change of state and limits how often a player's deaths are passed on (a burst of 4, then one every 0.5 s), and a respawn follows every death it passed on while the player stays connected (a player who leaves raises `player_left`; one who reconnects raises `player_joined` again), so a repeated death or a respawn from a player who is not dead raises nothing. `p` is as in `player_joined`.
 
 `hit.target` is `{player=id}` or `{object=obj}`. Fields: `kind`, `damage`, `weapon` (numeric hash or 0, may lose precision), `bone` (unknown −1), `at` and `impulse` (three-number arrays), `ragdoll`. Server range checks by kind: melee/push 12 m, vehicle 40 m, explosion 60 m, bullet/other 300 m. See [protocol](../../crates/larp-net/src/proto.rs) and [server](../../crates/larp-net/src/server.rs).
 

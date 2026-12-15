@@ -33,6 +33,7 @@
 //! - `execute(line)`: runs a command as the console;
 //! - `emit(name, ...)` reaches every resource (after the running handler);
 //! - events `player_joined(player)`, `player_left(player)`,
+//!   `player_died(player, death)`, `player_respawned(player)`,
 //!   `resource_started(name)`, and `impact(from, impact)` when a player hits,
 //!   shoots or shoves someone else's entity (returning `false` cancels it).
 //!
@@ -109,6 +110,8 @@ fn yes() -> bool {
 enum In {
     Joined(PlayerInfo),
     Left(PlayerInfo),
+    Died { player: PlayerInfo, killer: Option<u32>, weapon: u64 },
+    Respawned(PlayerInfo),
     Event { from: u32, name: String, args: Vec<Json> },
     Command { from: u32, session: u64, queued: Instant, line: String },
     /// A console line, and where its answer goes.
@@ -129,6 +132,12 @@ impl Scripts for ToThread {
     }
     fn left(&self, player: &PlayerInfo) {
         let _ = self.0.send(In::Left(player.clone()));
+    }
+    fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
+        let _ = self.0.send(In::Died { player: player.clone(), killer, weapon });
+    }
+    fn respawned(&self, player: &PlayerInfo) {
+        let _ = self.0.send(In::Respawned(player.clone()));
     }
     fn event(&self, from: u32, name: String, args: Vec<Json>) {
         let _ = self.0.send(In::Event { from, name, args });
@@ -450,6 +459,18 @@ impl Host {
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id), None, None);
                 self.fire_all("player_left", &[player]);
+            }
+            In::Died { player, killer, weapon } => {
+                let p = player_json(&player, None, self.handle.zone(player.id), None, None);
+                let mut death = serde_json::json!({"weapon": weapon});
+                if let Some(k) = killer {
+                    death["killer"] = Json::from(k);
+                }
+                self.fire_all("player_died", &[p, death]);
+            }
+            In::Respawned(player) => {
+                let p = player_json(&player, None, self.handle.zone(player.id), None, None);
+                self.fire_all("player_respawned", &[p]);
             }
             In::Event { from, name, args } => {
                 let mut heard = false;
