@@ -53,7 +53,10 @@ if (framed) {
 // while the input is still hidden. Keep the last element asked for until it
 // has the focus, and try again when the stage says the frame has the keys
 // (`focus` on the port), when the window gets the focus, and for a few frames
-// after, unless the page or the player has focused something else.
+// after, unless the page or the player has focused something else. And when
+// the focus leaves an element with the window and comes straight back (the
+// stage focusing the frame again sends this document's focus to its body),
+// it returns to that element.
 const rawFocus = HTMLElement.prototype.focus;
 // Every open starts its own 30 tries; one frame is queued at a time.
 let wanted = null, tries = 0, queued = false;
@@ -65,13 +68,25 @@ function refocus() {
   if (tries > 0 && !queued) { tries--; queued = true; requestAnimationFrame(() => { queued = false; refocus(); }); }
 }
 function refocusSoon() { if (wanted) { tries = 30; refocus(); } }
+let leaving = null, restore = null;
+function back() {
+  const el = restore, active = document.activeElement; restore = null;
+  if (el && el.isConnected && !wanted && (!active || active === document.body)) rawFocus.call(el, {preventScroll: true});
+}
 if (framed) {
   HTMLElement.prototype.focus = function (...a) {
     const r = rawFocus.apply(this, a);
     wanted = document.hasFocus() && document.activeElement === this ? null : this;
     return r;
   };
-  window.addEventListener('focus', refocusSoon);
+  document.addEventListener('focusout', (e) => {
+    leaving = e.relatedTarget ? null : {el: e.target, at: performance.now()};
+  }, true);
+  window.addEventListener('blur', () => {
+    restore = leaving && performance.now() - leaving.at < 50 ? leaving.el : null;
+    leaving = null;
+  });
+  window.addEventListener('focus', () => { back(); refocusSoon(); });
 }
 const rawFetch = window.fetch.bind(window), pending = new Map(); let next = 1;
 Object.defineProperty(window, 'GetParentResourceName', {value: () => name});

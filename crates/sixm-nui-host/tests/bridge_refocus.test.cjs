@@ -11,17 +11,20 @@ const vm = require('node:vm');
 function page() {
   const src = fs.readFileSync(path.join(__dirname, '../src/bridge.js'), 'utf8');
   const block = src.slice(src.indexOf('const rawFocus'), src.indexOf('const rawFetch'));
-  const frames = [], body = {id: 'body'};
-  const document = {activeElement: body, body, has: false, hasFocus() { return this.has; }};
+  const frames = [], body = {id: 'body'}, on = {window: {}, document: {}};
+  const listen = (where) => (type, f) => { (on[where][type] ||= []).push(f); };
+  const fire = (where, type, e = {}) => { for (const f of on[where][type] || []) f(e); };
+  const document = {activeElement: body, body, has: false, hasFocus() { return this.has; },
+    addEventListener: listen('document')};
   class HTMLElement {
     constructor(id) { this.id = id; this.isConnected = true; this.hidden = false; }
     focus() { if (document.has && !this.hidden) document.activeElement = this; }
   }
-  const context = {framed: true, document, HTMLElement, requestAnimationFrame: (f) => frames.push(f),
-    window: {addEventListener() {}}};
+  const context = {framed: true, document, HTMLElement, performance, requestAnimationFrame: (f) => frames.push(f),
+    window: {addEventListener: listen('window')}};
   vm.runInNewContext(block + ';this.refocusSoon = refocusSoon;', context);
   const flush = () => { while (frames.length) frames.shift()(); };
-  return {document, body, HTMLElement, refocusSoon: context.refocusSoon, flush};
+  return {document, body, HTMLElement, refocusSoon: context.refocusSoon, flush, fire};
 }
 
 test('every open focuses the box, not only the first', () => {
@@ -53,5 +56,32 @@ test('what the page or the player focused since is left alone', () => {
   p.document.has = true;
   other.focus();
   p.refocusSoon(); p.flush();
+  assert.strictEqual(p.document.activeElement, other);
+});
+
+test('focus sent back to the body by the stage focusing the frame again returns to the box', () => {
+  // As the game's log showed: the box has the focus, then the frame is
+  // focused again; the box loses it, the window blurs and is focused again.
+  const p = page(), line = new p.HTMLElement('line');
+  p.document.has = true;
+  line.focus();
+  assert.strictEqual(p.document.activeElement, line);
+  p.document.activeElement = p.body;
+  p.fire('document', 'focusout', {target: line, relatedTarget: null});
+  p.document.has = false;
+  p.fire('window', 'blur');
+  p.document.has = true;
+  p.fire('window', 'focus');
+  assert.strictEqual(p.document.activeElement, line);
+});
+
+test('a focus moved inside the page is not undone', () => {
+  const p = page(), line = new p.HTMLElement('line'), other = new p.HTMLElement('other');
+  p.document.has = true;
+  line.focus();
+  p.fire('document', 'focusout', {target: line, relatedTarget: other});
+  other.focus();
+  p.fire('window', 'blur');
+  p.fire('window', 'focus');
   assert.strictEqual(p.document.activeElement, other);
 });
