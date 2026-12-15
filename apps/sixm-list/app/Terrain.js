@@ -77,10 +77,13 @@ export default function Terrain() {
     const resize = new ResizeObserver(() => {
       width = el.clientWidth;
       height = el.clientHeight;
-      const scale = Math.min(devicePixelRatio, 2);
-      el.width = width * scale;
-      el.height = height * scale;
-      ctx.scale(scale, scale);
+      // One canvas pixel per CSS pixel, even on high-density screens: there
+      // a 1px line is more than one device pixel wide, which the browser
+      // draws as an outline instead of a hairline, about six times slower
+      // (57 ms a frame instead of 9 at twice the density). Scaled up by the
+      // browser, the lines keep the same width, only a little softer.
+      el.width = width;
+      el.height = height;
       paint();
     });
     const observer = new IntersectionObserver(([entry]) => {
