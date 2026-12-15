@@ -740,6 +740,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
             _ => anim::report(),
         }),
         "poses" => Ok(match w.next() {
+            Some("flow") => pose::playback::flow(w.next() == Some("clear")),
             Some("off") => pose::set_on(false),
             Some("on") => pose::set_on(true),
             _ => pose::report(m, net::view().as_ref()),
