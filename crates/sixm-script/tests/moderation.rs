@@ -85,6 +85,48 @@ fn moderation_checks_source_and_input() {
     assert_eq!(calls.get(),3); // A player's second acceptbring, at once, waits.
 }
 
+#[test]
+fn only_the_server_window_bans_a_fluxer_account() {
+    let vm = Vm::new("moderation", Limits::SERVER, |_| {}).unwrap();
+    vm.function("", "is_admin", |_, id: u32| Ok(id == 0 || id == 7))
+        .unwrap();
+    vm.function("", "notice", |_, _: (u32, String)| Ok(()))
+        .unwrap();
+    vm.function("", "now", |_, ()| Ok(1)).unwrap();
+    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    vm.function(
+        "",
+        "moderate",
+        move |_, (src, kind, id, text, selected): (u32, String, u32, String, Option<String>)| {
+            seen.borrow_mut().push(format!(
+                "{src} {kind} {id} {text} {}",
+                selected.unwrap_or_default()
+            ));
+            Ok("OK")
+        },
+    )
+    .unwrap();
+    vm.load("server.luau", SCRIPT).unwrap();
+    let ban = |src: u32, line: &str| {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        vm.command("ban", src, &args, "ban").unwrap().unwrap();
+    };
+    ban(0, "fluxer:42 spam bots");
+    ban(0, "fluxer:43");
+    ban(0, "fluxer:x1 spam");
+    ban(7, "fluxer:42 spam");
+    ban(7, "#3 spam");
+    assert_eq!(
+        *calls.borrow(),
+        [
+            "0 ban 0 spam bots fluxer:42",
+            "0 ban 0 Removed by an admin fluxer:43",
+            "7 ban 3 spam "
+        ]
+    );
+}
+
 /// The moderation script with `fixture` first: six players (1 and 6 are
 /// admins; 5 is in another zone), what they're told and who is moved.
 fn movers(script: &str) -> Vm {

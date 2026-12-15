@@ -1173,6 +1173,29 @@ impl Handle {
             if !h.bans.remove(id) { return "No such ban.".into() }
             return self.save_bans(h, src, format!("Removed ban {id}."));
         }
+        // `ban fluxer:<id>` in the server window: an account, online or not.
+        if action == "ban" && src == 0 && id == 0 {
+            let Some(account) = selected
+                .and_then(|s| s.strip_prefix("fluxer:"))
+                .filter(|a| crate::fluxer::valid_id(a))
+            else {
+                return "Use ban fluxer:<id> [reason].".into();
+            };
+            let Some(n) =
+                h.bans
+                    .add_signed(String::new(), Some(account.into()), "", "console", reason)
+            else {
+                return "Ban not added.".into();
+            };
+            for p in h
+                .peers
+                .values()
+                .filter(|p| p.fluxer.as_ref().is_some_and(|a| a.id == account))
+            {
+                close_kicked(&p.conn, &format!("banned from this server. {reason}"));
+            }
+            return self.save_bans(h, src, format!("Banned fluxer:{account} (ban {n})."));
+        }
         let serial = session.unwrap_or_default();
         if action == "list" {
             if let Some(actor) = actor {
@@ -1193,7 +1216,12 @@ impl Handle {
             let by = actor.map_or_else(|| "console".into(), |p| format!("#{src} {}", p.info.name));
             let info = target.info.clone();
             let conn = target.conn.clone();
-            let Some(n) = h.bans.add(info.key, &info.name, &by, reason) else { return "Ban not added.".into() };
+            // Their Fluxer account too, where it was proved: a new key
+            // signed in with it is refused as well.
+            let fluxer = target.fluxer.as_ref().map(|a| a.id.clone());
+            let Some(n) = h.bans.add_signed(info.key, fluxer, &info.name, &by, reason) else {
+                return "Ban not added.".into();
+            };
             // Still "kicked: ..." first: that is what every build shows and
             // doesn't reconnect after.
             close_kicked(&conn, &format!("banned from this server. {reason}"));
@@ -2405,7 +2433,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let claimed_key = key;
         let key = if proven {
             let Hub { bans, whitelist, .. } = &mut *h;
-            whitelist.admit(bans, &claimed_key, &name, is_admin(&admins, &claimed_key, account.as_ref()))?;
+            // The account is known only where the pass was checked, as for admins.
+            let fluxer = account.as_ref().map(|a| a.id.as_str());
+            whitelist.admit(
+                bans,
+                &claimed_key,
+                fluxer,
+                &name,
+                is_admin(&admins, &claimed_key, account.as_ref()),
+            )?;
             claimed_key.clone()
         } else {
             h.bans.check(&claimed_key)?;
