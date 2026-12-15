@@ -1665,6 +1665,21 @@ fn bot(
                         println!("{} moved by an admin to #{}", stamp(), to.unwrap_or(0));
                     }
                 }
+                // An admin's group move: the code is `slot x y z`. Go to that
+                // slot's place around the centre (as a game lays it out).
+                Event::Script { name, args }
+                    if name == "moderation:move"
+                        && args.first().and_then(|a| a.as_str()) == Some("summon_group") =>
+                {
+                    let code = args.get(1).and_then(|a| a.as_str()).unwrap_or("");
+                    let n: Vec<f32> = code.split(' ').filter_map(|w| w.parse().ok()).collect();
+                    if let [slot, x, y, z] = n[..] {
+                        let (ring, radius) = (slot as u32 % 6, 16.0 + 13.0 * (slot as u32 / 6) as f32);
+                        let angle = ring as f32 * std::f32::consts::TAU / 6.0;
+                        centre = [x + radius * angle.cos(), y + radius * angle.sin(), z];
+                        println!("{} moved by an admin's group to slot {slot}", stamp());
+                    }
+                }
                 Event::Script { name, args } if name == "chat:add" && talk.line.is_some() => {
                     // The chat resource's line: {kind, author_id, to, text, ...}.
                     let m = args.first().cloned().unwrap_or_default();
