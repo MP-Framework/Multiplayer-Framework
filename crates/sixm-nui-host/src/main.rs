@@ -1,9 +1,16 @@
 //! Browser helper isolated from the hot-reloadable SixM DLL.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(windows)]
+mod capture;
+#[cfg(windows)]
 mod host;
 #[cfg(any(windows, test))]
+mod pace;
+#[cfg(any(windows, test))]
 mod scale;
+// Shared with the mod, which uses the other half of it.
+#[allow(dead_code)]
+mod input;
 mod wire;
 #[cfg(windows)]
 fn main() {

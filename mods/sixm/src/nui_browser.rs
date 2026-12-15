@@ -13,6 +13,7 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender, TrySendError},
     thread::{self, JoinHandle},
 };
+pub(crate) use wire::STAGE_VIEW;
 
 #[derive(Debug)]
 pub enum Event {
@@ -20,6 +21,9 @@ pub enum Event {
     Ready {
         resource: String,
         generation: u64,
+        /// The helper captures the page and hands it input (see `nui_input`);
+        /// `None` where the page is not the helper's.
+        capture: Option<bool>,
     },
     Callback {
         resource: String,
@@ -40,6 +44,7 @@ pub enum Event {
     Stage {
         ok: bool,
         message: String,
+        capture: bool,
     },
 }
 
@@ -85,7 +90,7 @@ impl Browser {
             }
         });
         let reader = thread::spawn(move || {
-            while let Ok(v) = wire::read_frame(&mut out, wire::MAX_EVENT) {
+            while let Ok(v) = wire::read_event(&mut out) {
                 let Some(kind) = v["op"].as_str() else {
                     continue;
                 };
@@ -99,18 +104,34 @@ impl Browser {
                             .to_owned(),
                     },
                     "release_focus" => Event::ReleaseFocus,
-                    "stage" => Event::Stage {
-                        ok: v["ok"] == true,
-                        message: v["message"]
-                            .as_str()
-                            .unwrap_or("")
-                            .chars()
-                            .take(200)
-                            .collect(),
-                    },
+                    "stage" => {
+                        crate::nui_frames::stage(v["ok"] == true, generation);
+                        Event::Stage {
+                            ok: v["ok"] == true,
+                            message: v["message"]
+                                .as_str()
+                                .unwrap_or("")
+                                .chars()
+                                .take(200)
+                                .collect(),
+                            capture: v["capture"] == true,
+                        }
+                    }
+                    "frame" => {
+                        if v["hidden"] == true {
+                            crate::nui_frames::hidden(&resource, generation);
+                        } else if let Some(png) = v["png"].as_str()
+                            && let Ok(bytes) = STANDARD.decode(png)
+                        {
+                            let at = |i: usize| v["at"][i].as_i64().unwrap_or(0) as i32;
+                            crate::nui_frames::put(&resource, generation, (at(0), at(1)), &bytes);
+                        }
+                        continue;
+                    }
                     "ready" => Event::Ready {
                         resource,
                         generation,
+                        capture: capture_of(&v),
                     },
                     "call" => {
                         let (Some(id), Some(route)) = (v["id"].as_u64(), v["route"].as_str())
@@ -194,6 +215,7 @@ impl Browser {
         {
             return Err("invalid or oversized NUI asset bundle".into());
         }
+        crate::nui_frames::mounted(name, generation);
         if name == crate::directory::OWNER && self.try_comp {
             self.try_comp = false;
             if let Ok(pane) = composition::Pane::start(generation, files) {
@@ -219,6 +241,7 @@ impl Browser {
             self.comp_fallback = None;
             return Ok(());
         }
+        crate::nui_frames::forget(name);
         self.send(json!({"op":"remove","name":name}))
     }
     pub fn message(&self, name: &str, data: &Value) -> Result<(), String> {
@@ -226,6 +249,16 @@ impl Browser {
             return Err("message too large".into());
         }
         self.send(json!({"op":"msg","name":name,"data":data}))
+    }
+    /// Input for a captured view (`name` is a page's or the stage's).
+    pub fn input(
+        &self,
+        name: &str,
+        generation: u64,
+        events: &[crate::nui_input::InputEvent],
+    ) -> Result<(), String> {
+        let events: Vec<Value> = events.iter().map(|e| e.to_value()).collect();
+        self.send(json!({"op":"input","name":name,"gen":generation,"events":events}))
     }
     pub fn focus(&self, name: &str, keyboard: bool, cursor: bool) -> Result<(), String> {
         self.send(json!({"op":"focus","name":name,"key":keyboard,"cursor":cursor}))
@@ -272,6 +305,7 @@ impl Browser {
                         return Some(Event::Ready {
                             resource,
                             generation,
+                            capture: None,
                         });
                     }
                     Some("call") => {
@@ -312,6 +346,7 @@ impl Browser {
 }
 impl Drop for Browser {
     fn drop(&mut self) {
+        crate::nui_frames::clear();
         drop(self.comp.take());
         let _ = self.tx.take();
         let (_, discard) = mpsc::sync_channel(1);
@@ -321,5 +356,23 @@ impl Drop for Browser {
         for th in self.threads.drain(..) {
             let _ = th.join();
         }
+    }
+}
+
+/// Whether the helper captures, where an event says so: a page in the shared
+/// view says nothing of it, the shared view itself does.
+fn capture_of(v: &Value) -> Option<bool> {
+    v["capture"].as_bool()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ready_page_says_nothing_of_capture_unless_it_does() {
+        assert_eq!(capture_of(&json!({"op":"ready","name":"chat","gen":1})), None);
+        assert_eq!(capture_of(&json!({"op":"ready","capture":true})), Some(true));
+        assert_eq!(capture_of(&json!({"op":"ready","capture":false})), Some(false));
     }
 }
