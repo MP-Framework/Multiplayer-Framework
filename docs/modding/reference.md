@@ -40,9 +40,9 @@ Use at most 512 distinct browser assets including the entry. Paths up to 240 byt
 | `emit` | `name, ...` | Void. Client calls this VM's listeners immediately; server queues JSON arguments for all resources, including itself. | `emit("ready", 1)` |
 | `net.on` | `name, fn` | Void. Server callback `fn(sender, ...)`, client `fn(...)`. Only registered events dispatch. | `net.on("demo:count", print)` |
 | `register_command` | `name, fn, options?` | Void. One word, leading slashes removed, lowercased. Replaces same VM registration. Options `help` (empty), `restricted` (false; enforced server-side only), `usage` (how it is typed, up to 120 characters) and `details` (a list of up to 12 lines, one for each value), both for the chat's `/help <command>`, and `complete`: the words Tab offers for each value, a list of lists (`{{"rain", "sunny"}, {"now"}}`), or one list for the first value; single words only, up to 8 values of 128 words. | `register_command("count", fn, {help="Show count", usage="/count [n]", details={"n: how many"}, complete={{"all"}}})` |
-| `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. | `set_timeout(500, fn)` |
-| `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. | `set_interval(1000, fn)` |
-| `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. | `clear_timer(timerId)` |
+| `set_timeout` | `ms, fn` | Timer ID. Calls `fn()` once on a due timer pass. Negative delays become zero. At most 1,024 timers at once per resource; one more is refused with an error until some have run or are cleared. | `set_timeout(500, fn)` |
+| `set_interval` | `ms, fn` | Timer ID. Repeats `fn()` at most once per pass; repeat minimum 1 ms. Counts towards the same 1,024 as `set_timeout`. | `set_interval(1000, fn)` |
+| `clear_timer` | `timerId` | Void. A call already collected for this pass may still run. Clears its place among the 1,024. | `clear_timer(timerId)` |
 | `json.encode` | `value` | JSON string; unsupported values can raise errors. | `json.encode({count=2})` |
 | `json.decode` | `text` | Luau value; null becomes nil. Invalid JSON raises an error in native resources. | `json.decode("[1,2]")` |
 

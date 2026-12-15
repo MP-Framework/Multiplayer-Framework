@@ -425,6 +425,66 @@ fn with_setting(text: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// How long a rename waits for another process that holds the old file open for a moment.
+const RENAME_TRIES: usize = 10;
+const RENAME_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Writes `text` to `path` whole or not at all: beside it first, then renamed
+/// over it, as the bans are kept. A crash, a power cut or a full disk halfway
+/// leaves the old file as it was. On Windows the rename is refused while
+/// another process holds the old file open, which a virus scanner does for a
+/// moment after the file was written; that one refusal is waited out, and
+/// anything else is said at once.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = path.as_os_str().to_os_string();
+    beside.push(".new");
+    let beside = Path::new(&beside);
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(beside)
+    {
+        Ok(file) => file,
+        // One a run that died between the two steps left behind.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(beside)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(beside)?
+        }
+        Err(e) => return Err(e),
+    };
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(beside);
+        return Err(e);
+    }
+    let mut settled = std::fs::rename(beside, path);
+    if cfg!(windows) {
+        for _ in 0..RENAME_TRIES {
+            // Access denied (5) and a sharing violation (32): someone has the old file for a moment.
+            if !settled
+                .as_ref()
+                .is_err_and(|e| matches!(e.raw_os_error(), Some(5) | Some(32)))
+            {
+                break;
+            }
+            std::thread::sleep(RENAME_WAIT);
+            settled = std::fs::rename(beside, path);
+        }
+    }
+    if let Err(e) = settled {
+        let _ = std::fs::remove_file(beside);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Keeps who can join (and the name) in the settings file, if there is one.
 pub fn save(path: &Path, who: Who, name: Option<&str>) -> Result<(), String> {
     let say = |e: String| format!("{}: {e}", path.display());
@@ -434,7 +494,7 @@ pub fn save(path: &Path, who: Who, name: Option<&str>) -> Result<(), String> {
     }
     // Never leave a file the next start would refuse.
     toml::from_str::<Config>(&text).map_err(|e| say(e.to_string()))?;
-    std::fs::write(path, text).map_err(|e| say(e.to_string()))
+    write_whole(path, &text).map_err(|e| say(e.to_string()))
 }
 
 /// The keys in an admins file (none if it is missing).
@@ -460,7 +520,7 @@ pub fn add_admin(path: &Path, key: &str, name: &str) -> Result<(), String> {
     // A line of its own, whatever the name holds: another line would be another admin.
     let name: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     text.push_str(&format!("{key}  # {name}\n"));
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, &text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Takes `key`'s lines out of the admins file.
@@ -475,7 +535,7 @@ pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
         .filter(|l| l.split('#').next().unwrap_or("").trim().to_lowercase() != key)
         .map(|l| format!("{l}\n"))
         .collect();
-    std::fs::write(path, kept).map_err(|e| format!("{}: {e}", path.display()))
+    write_whole(path, &kept).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Writes what a new server needs into `dir`: `server.toml`, `admins.txt`
@@ -697,6 +757,73 @@ mod tests {
         std::fs::write(&f, TEMPLATE).unwrap();
         save(&f, Who::Home, None).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), TEMPLATE.replace("\r\n", "\n"), "nothing else moves");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("sixm-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("server.toml");
+        std::fs::write(&f, "before").unwrap();
+        write_whole(&f, "after").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "after");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "nothing is left beside it"
+        );
+        // A half file a run that died between the two steps left behind is no reason to refuse.
+        let beside = dir.join("server.toml.new");
+        std::fs::write(&beside, "hal").unwrap();
+        write_whole(&f, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "third");
+        assert!(!beside.exists());
+        // Where the rename cannot land, the old file stays and nothing is left behind.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+        assert!(write_whole(&blocked, "no").is_err());
+        assert!(!dir.join("blocked.new").exists());
+        assert!(blocked.join("inside").exists());
+        // The admins file goes the same way: an admin added, the file whole, nothing beside it.
+        let admins = dir.join("admins.txt");
+        add_admin(&admins, "abc123", "Ada").unwrap();
+        add_admin(&admins, "def456", "Grace").unwrap();
+        remove_admin(&admins, "abc123").unwrap();
+        assert_eq!(
+            read_admins(&admins).into_iter().collect::<Vec<_>>(),
+            ["def456"]
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            3,
+            "the settings, the blocked folder and the admins file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_process_holds_is_written_once_it_lets_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("sixm-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("server.toml");
+        std::fs::write(&f, "before").unwrap();
+        // Another process holding the old file without sharing, as a virus scanner does for a moment.
+        let held = f.clone();
+        let other = std::thread::spawn(move || {
+            let _open = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&held)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        write_whole(&f, "after").unwrap();
+        other.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "after");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
