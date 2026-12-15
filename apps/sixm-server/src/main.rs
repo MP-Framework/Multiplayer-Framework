@@ -81,6 +81,12 @@ use larp_net::{Client, Event, Identity, Impact, ImpactKind, ObjectKind, PlayerSt
 #[derive(Parser)]
 #[command(about = "sixm's server")]
 struct Args {
+    /// Show the build, protocol and source commit without starting.
+    #[arg(long, conflicts_with = "check_config")]
+    version: bool,
+    /// Check settings and resource declarations without starting.
+    #[arg(long)]
+    check_config: bool,
     /// The settings file (each setting as the flag of the same name; a flag given wins).
     #[arg(long, default_value = "server.toml")]
     config: String,
@@ -331,14 +337,75 @@ fn stamp() -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    match config::read(file, true) {
+        Ok(Some(c)) => {
+            if let Err(e) = c.rules(file) { problems.push(e); }
+            if let Err(e) = c.admin_tag() { problems.push(e); }
+            config::apply(args, given, c);
+        }
+        Ok(None) => problems.push("missing server settings".into()),
+        Err(e) => problems.push(e),
+    }
+    args.settle();
+    if let Err(e) = set_time(&mut World::default(), &args.time) {
+        problems.push(format!("--time: {e}"));
+    }
+    if let Some(w) = args.weather.as_deref().map(str::trim).filter(|w| *w != "cycle")
+        && let Err(e) = weather_hash(w)
+    {
+        problems.push(e);
+    }
+    if !args.bind.rsplit_once(':' ).is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()) {
+        problems.push("--bind: expected a host and port".into());
+    }
+    if let Err(e) = public_address(args) { problems.push(e); }
+    if let Err(e) = fluxer_options(args) { problems.push(e); }
+    problems.extend(resources::check_declarations(std::path::Path::new(&args.resources)));
+    problems
+}
+
+#[test]
+fn preflight_reports_multiple_problems_without_creating_files() {
+    let root = std::env::temp_dir().join(format!("sixm-no-preflight-{}", std::process::id()));
+    assert!(!root.exists());
+    let config = root.join("missing.toml");
+    let resources = root.join("resources");
+    let matches = Args::command().try_get_matches_from([
+        "sixm-server", "--check-config", "--time", "26:61", "--resources", resources.to_str().unwrap()
+    ]).unwrap();
+    let mut args = Args::from_arg_matches(&matches).unwrap();
+    let problems = check_config(&mut args, &matches, &config);
+    assert!(problems.len() >= 3, "{problems:?}");
+    assert!(!root.exists());
+}
+
 fn main() {
-    restart::remember();
     let given = Args::command().get_matches();
     let mut args = match Args::from_arg_matches(&given) {
         Ok(a) => a,
         Err(e) => e.exit(),
     };
     let config_path = std::path::PathBuf::from(&args.config);
+    if args.version {
+        println!("SixM server: build {}, protocol {}, commit {}",
+            larp_net::BUILD, larp_net::proto::VERSION, env!("SIXM_SERVER_COMMIT"));
+        return;
+    }
+    if args.check_config {
+        let problems = check_config(&mut args, &given, &config_path);
+        for problem in &problems {
+            eprintln!("{problem}");
+        }
+        if problems.is_empty() {
+            println!("configuration and resource declarations checked");
+        } else {
+            std::process::exit(1);
+        }
+        return;
+    }
+    restart::remember();
     let mut rules = HostRules::default();
     let mut admin_tag = config::AdminTag::default();
     if args.command.is_none() {
@@ -841,15 +908,19 @@ fn required_tag_survives_the_list_limit() {
     assert!(!tags.iter().any(|t| t == "fluxer-required"));
 }
 
-fn listing_of(args: &Args) -> Result<ToList, String> {
-    let identity = Identity::load_or_create(std::path::Path::new(&args.key)).map_err(|e| format!("--key {}: {e}", args.key))?;
-    let (address, port) = match &args.public {
+fn public_address(args: &Args) -> Result<(Option<String>, u16), String> {
+    Ok(match &args.public {
         None => (None, 0),
         Some(p) => match p.rsplit_once(':') {
             Some((h, port)) if !h.contains(':') => (Some(h.to_owned()), port.parse::<u16>().map_err(|_| format!("--public {p}: the port"))?),
             _ => (Some(p.clone()), 0),
         },
-    };
+    })
+}
+
+fn listing_of(args: &Args) -> Result<ToList, String> {
+    let identity = Identity::load_or_create(std::path::Path::new(&args.key)).map_err(|e| format!("--key {}: {e}", args.key))?;
+    let (address, port) = public_address(args)?;
     let mut tags: Vec<String> = args.tags.split(',').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
     reserve_join_tags(&mut tags, args.first_join, args.fluxer_required);
     let story = if args.list_story {

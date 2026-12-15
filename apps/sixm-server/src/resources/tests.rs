@@ -1360,3 +1360,29 @@ fn resources_hear_deaths_and_respawns() {
     drop((a, b, server));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
+    let root = std::env::temp_dir().join(format!("sixm-preflight-{}", Identity::generate().unwrap().public_hex()));
+    let resource = root.join("fixture");
+    std::fs::create_dir_all(&resource).unwrap();
+    let assets: [(&str, &[u8]); 3] = [
+        ("resource.toml", br#"
+            server_scripts = ["part.png"]
+            ui_page = "index.html"
+            files = ["part.png"]
+        "#),
+        ("index.html", b"<!doctype html><title>fixture</title>"),
+        ("part.png", b"\xff"),
+    ];
+    for (path, bytes) in assets {
+        std::fs::write(resource.join(path), bytes).unwrap();
+    }
+    let errors = check_declarations(&root);
+    for (path, _) in assets {
+        std::fs::remove_file(resource.join(path)).unwrap();
+    }
+    std::fs::remove_dir(resource).unwrap();
+    std::fs::remove_dir(root).unwrap();
+    assert_eq!(errors, ["fixture: part.png: server source is not UTF-8"]);
+}

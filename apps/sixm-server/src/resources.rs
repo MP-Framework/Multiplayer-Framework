@@ -351,6 +351,158 @@ fn client_bundle(name: &str, dir: &Path, manifest: &Manifest, fx: Option<&fivem:
     Ok(bundle)
 }
 
+pub(crate) fn check_declarations(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(e) => return vec![format!("resources: {e}")],
+    };
+    let real_root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(e) => return vec![format!("resources: {e}")],
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        match entry.and_then(|e| e.file_type().map(|kind| (e, kind))) {
+            Ok((entry, kind)) if kind.is_dir() => dirs.push(entry.path()),
+            Err(e) => out.push(format!("resources: {e}")),
+            _ => {}
+        }
+    }
+    dirs.sort();
+    for dir in dirs {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { continue };
+        if !dir.canonicalize().is_ok_and(|path| path.starts_with(&real_root)) {
+            out.push(format!("{name}: resource directory is outside the configured folder"));
+            continue;
+        }
+        let plain = dir.join("resource.toml");
+        let fx_file = fivem::file(&dir);
+        if !plain.exists() && fx_file.is_none() { continue; }
+        if !good_name(name) {
+            out.push(format!("{name}: invalid resource name"));
+            continue;
+        }
+        let loaded = if let Some(file) = fx_file {
+            checked_asset(&dir, file).and_then(|_| fivem::load_for_check(&dir, file))
+                .map(|(m, fx)| (m, Some(fx)))
+        } else {
+            checked_asset(&dir, "resource.toml").and_then(|p| {
+                let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+                toml::from_str::<Manifest>(&text).map_err(|e| e.to_string())
+            }).map(|m| (m, None))
+        };
+        let (manifest, fx) = match loaded {
+            Ok(ok) => ok,
+            Err(e) => {
+                out.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        out.extend(fx.iter().flat_map(|fx| &fx.notes).map(|s| format!("{name}: {s}")));
+        if let Err(e) = manifest.voice_policy(name) {
+            out.push(format!("{name}: {e}"));
+        }
+        let declared = out.len();
+        if let Err(e) = check_client_declaration(&manifest) {
+            out.extend(e.into_iter().map(|s| format!("{name}: {s}")));
+        }
+        let bundle_paths = manifest.client_scripts.iter().chain(&manifest.files)
+            .chain(&manifest.ui_page).chain(fx.iter().flat_map(|fx| &fx.texts))
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut raw_bytes = 0u64;
+        for path in &bundle_paths {
+            match checked_asset(&dir, path).and_then(|p| p.metadata().map_err(|e| e.to_string())) {
+                Ok(meta) => raw_bytes = raw_bytes.saturating_add(meta.len()),
+                Err(e) => out.push(format!("{name}: {path}: {e}")),
+            }
+        }
+        if raw_bytes > larp_net::proto::MAX_BUNDLE as u64 {
+            out.push(format!("{name}: raw client files exceed the bundle limit"));
+        }
+        // Check the same encoding/aggregate limits and UTF-8 as runtime,
+        // without installing resources or running their scripts. Don't
+        // allocate for files already known oversized or outside the root.
+        if out.len() == declared
+            && let Err(e) = client_bundle(name, &dir, &manifest, fx.as_ref())
+        {
+            out.push(format!("{name}: {e}"));
+        }
+        for path in manifest.server_scripts.iter().collect::<std::collections::BTreeSet<_>>() {
+            // NUI files may be binary even when also declared as scripts.
+            // Every server script needs its own bounded text validation.
+            if let Err(e) = checked_asset(&dir, path).and_then(|p| {
+                let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
+                use std::io::Read as _;
+                let mut bytes = Vec::new();
+                f.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                if bytes.len() > 4 * 1024 * 1024 {
+                    return Err("server source exceeds the preflight read limit".into());
+                }
+                std::str::from_utf8(&bytes).map_err(|_| "server source is not UTF-8".to_owned())?;
+                Ok(())
+            })
+            {
+                out.push(format!("{name}: {path}: {e}"));
+            }
+        }
+    }
+    out
+}
+
+fn check_client_declaration(manifest: &Manifest) -> Result<(), Vec<String>> {
+    use sixm_script::nui;
+    let mut out = Vec::new();
+    for path in manifest.files.iter().chain(&manifest.client_scripts) {
+        if path.eq_ignore_ascii_case(nui::INDEX) || path.eq_ignore_ascii_case(sixm_script::fivem::INDEX) {
+            out.push(format!("{path}: reserved NUI metadata filename"));
+        }
+    }
+    if let Some(page) = &manifest.ui_page {
+        if nui::mime_for(page) != Some("text/html; charset=utf-8") || !nui::valid_path(page) {
+            out.push(format!("{page}: NUI ui_page must be a local HTML file"));
+        }
+        let mut seen = HashSet::new();
+        for path in std::iter::once(page).chain(manifest.files.iter().filter(|p| *p != page)) {
+            if !nui::valid_path(path) || !seen.insert(path.to_ascii_lowercase()) {
+                out.push(format!("{path}: unsupported or duplicate NUI asset path"));
+            }
+        }
+        if seen.len() > nui::MAX_FILES {
+            out.push("too many NUI assets".into());
+        }
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+#[test]
+fn preflight_reports_all_static_client_declaration_errors() {
+    let manifest: Manifest = toml::from_str(r#"
+        client_scripts = [".SIXM-FIVEM-V1"]
+        files = ["paint.png", "PAINT.PNG", "../other.png"]
+        ui_page = "wrong.txt"
+    "#).unwrap();
+    let errors = check_client_declaration(&manifest).unwrap_err();
+    assert!(errors.iter().any(|e| e.contains("reserved")));
+    assert!(errors.iter().any(|e| e.contains("ui_page")));
+    assert!(errors.iter().any(|e| e.contains("PAINT.PNG")));
+    assert!(errors.iter().any(|e| e.contains("../other.png")));
+}
+
+fn checked_asset(dir: &Path, relative: &str) -> Result<PathBuf, String> {
+    let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    let real = inside(dir, relative)?.canonicalize().map_err(|e| e.to_string())?;
+    if !real.starts_with(root) || !real.is_file() {
+        return Err("not a file within the resource directory".into());
+    }
+    if matches!(relative, "resource.toml" | "fxmanifest.lua" | "__resource.lua")
+        && real.metadata().map_err(|e| e.to_string())?.len() > 4 * 1024 * 1024
+    {
+        return Err("resource manifest larger than 4 MiB".into());
+    }
+    Ok(real)
+}
+
 /// A resource's name: what its folder is called, plain.
 fn good_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 48 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
