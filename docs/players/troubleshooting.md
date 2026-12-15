@@ -41,6 +41,7 @@ if the join doesn't get through. If a browser join ends, select Join again
 after checking the cause. If an
 established connection drops, SixM may be trying again already. Check
 `players` in the console before rejoining. Use `disconnect` to stop retries.
+The server you are in shows Disconnect in the browser instead of Join: it does the same.
 
 ### Host access and resources
 
