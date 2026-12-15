@@ -85,6 +85,7 @@ const FILES: &[(&str, &str)] = bundled![
     "chat/resource.toml", "chat/server.luau", "chat/client.luau", "chat/ui/index.html", "chat/ui/menu.css", "chat/ui/chat.css", "chat/ui/chat.js",
     "crash/resource.toml", "crash/server.luau",
     "flight/resource.toml", "flight/server.luau",
+    "god/resource.toml", "god/server.luau", "god/client.luau",
     "moderation/resource.toml", "moderation/client.luau", "moderation/server.luau",
     "peds/resource.toml", "peds/server.luau", "peds/menu.luau", "peds/client.luau", "peds/peds.txt", "peds/vehicles.txt", "peds/ui/index.html", "peds/ui/menu.css", "peds/ui/menu.js",
     "playerblips/resource.toml", "playerblips/client.luau",

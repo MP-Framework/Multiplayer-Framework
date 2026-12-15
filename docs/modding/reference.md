@@ -111,6 +111,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `teleport.busy` | none | Boolean: move pending. | `teleport.busy()` |
 | `teleport.player` | `who` | Void. Go near a player, as `/tp who` does: a name start or `#id`. Errors if empty. | `teleport.player("#5")` |
 | `car_tool` | `action` | Only in car-tools. `fix` or `flip` for the car you drive; the result is shown as a notice. | `car_tool("fix")` |
+| `god` | `on` | Only in god. True makes your own character invincible until false, the resource stops or you leave the server; set again on a new character, and other players' hits aren't applied. Protection the game gave itself is left alone. The server's god resource lets only admins ask. Nil in older games. | `god(true)` |
+| `god_state` | none | Only in god. Boolean: god mode is on now, as the game has done it. Nil while a change asked for is still pending (also an off the game hasn't managed yet). Missing in older games. | `god_state()` |
 | `IsTitleOverlayOpen` | none | Boolean: title map/overlay state. | `IsTitleOverlayOpen()` |
 | `ui.page` | `page?` | Client boolean. [F3 page](menu-pages.md) for this VM; nil removes. Reserved for the menu directory in peds. | `ui.page(nil)` |
 | `ui.show` | `surface, columns, rows` | Boolean success. HUD unavailable while console open. Invalid surface raises. | `ui.show("left", 20, {{spans={{0,"Hi"}}}})` |
@@ -238,6 +240,9 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:starts` | `list, open` | Client, on joining and when races change. Each saved race's start `{name,x,y,z}`; `open` the name of the race taking racers, or false. | `net.on("race:starts", fn)` |
 | `race:ask` | `src` | Server. Sends the asker `race:starts`; the client script asks when it starts. | `net.emit("race:ask")` |
 | `race:open` | `src, name` | Server. Open the named race (or join it if it is the open one); the sender must be at its start. | `net.emit("race:open", "airport")` |
+| `god:set` | `on` | Client. From the god resource, only to an admin who asked: true or false for `god`. | `net.on("god:set", fn)` |
+| `god:done` | `src, on, could` | Server. The game's answer to `god:set`, once `god_state()` shows it applied: `could` false when it has no `god`. Only says what chat reports; it never turns god mode on. | `net.emit("god:done", true, true)` |
+| `god:hello` | `src` | Server. The game's god script started: an admin with god mode on is sent `god:set` true again. | `net.emit("god:hello")` |
 | `race:car` | `serial, object` | Client, to a racer. The race's car the server made for them on the grid; the client seats them in it. | `net.on("race:car", fn)` |
 | `race:track` | `serial, points, radius, grid, name, world` | Client, to a racer. Points `{x,y,z}` arrays, the first the start line; grid (this racer's own spot) an array or false; `world` `{hour,minute,weather,traffic}`. | `net.on("race:track", fn)` |
 | `race:countdown` | `serial, ms` | Client. The start is `ms` after the server sent it. | `net.on("race:countdown", fn)` |

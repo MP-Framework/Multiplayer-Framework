@@ -131,6 +131,7 @@ mod markers;
 #[path = "../../larp-freemode/src/roam.rs"]
 mod roam;
 mod resources;
+mod god;
 mod script_map;
 mod tp;
 mod ui;

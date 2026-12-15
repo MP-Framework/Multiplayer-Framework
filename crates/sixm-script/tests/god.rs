@@ -1,0 +1,275 @@
+use serde_json::{Value as Json, json};
+use sixm_script::{Limits, Vm};
+
+const SERVER: &str = include_str!("../../../apps/sixm-server/resources/god/server.luau");
+const CLIENT: &str = include_str!("../../../apps/sixm-server/resources/god/client.luau");
+
+/// The god script with three players: 1 is an admin (while `admin` holds),
+/// 2 is not. `sent` has every event sent, `{to, event, value}`; `later` the
+/// last timeout asked for.
+fn server() -> Vm {
+    let vm = Vm::new("god", Limits::SERVER, |_| {}).unwrap();
+    vm.load(
+        "fixture",
+        r#"
+        sent, admin, gone = {}, true, {}
+        function player(id) if (id == 1 or id == 2 or id == 3) and not gone[id] then return {id=id, name="x"} end return nil end
+        function is_admin(id) return id == 0 or (id == 1 and admin) end
+        function set_interval(_, f) every_second = f end
+        function set_timeout(ms, f) assert(ms == 5000); later = f end
+        function net.emit(to, event, value) table.insert(sent, {to, event, value}) end
+    "#,
+    )
+    .unwrap();
+    vm.load("server.luau", SERVER).unwrap();
+    vm
+}
+
+/// What `/god <args>` from `src` sent: the god events, then the chat lines.
+fn god(vm: &Vm, src: u32, args: &str) -> (Json, Json) {
+    clear(vm);
+    let args: Vec<String> = args.split_whitespace().map(str::to_owned).collect();
+    vm.command("god", src, &args, "god").unwrap().unwrap();
+    sent(vm)
+}
+
+/// The chat lines after the game of `src` answers.
+fn answer(vm: &Vm, src: u32, on: bool, could: bool) -> Json {
+    clear(vm);
+    assert!(
+        vm.fire_net("god:done", Some(src), &[json!(on), json!(could)])
+            .is_empty()
+    );
+    sent(vm).1
+}
+
+/// `/god <args>` from player 1, and their game's answer that it could.
+fn switch(vm: &Vm, args: &str) -> (Json, Json) {
+    let (sets, lines) = god(vm, 1, args);
+    assert_eq!(lines, empty(), "nothing said before the game answers");
+    let on = sets[0][1].as_bool().unwrap();
+    (sets, answer(vm, 1, on, true))
+}
+
+fn clear(vm: &Vm) {
+    vm.load("clear", "sent = {}").unwrap();
+}
+
+fn sent(vm: &Vm) -> (Json, Json) {
+    let sets = vm
+        .eval(r#"local o = {} for _, s in sent do if s[2] == "god:set" then table.insert(o, {s[1], s[3]}) end end return o"#)
+        .unwrap();
+    let lines = vm
+        .eval(r#"local o = {} for _, s in sent do if s[2] == "chat:add" then table.insert(o, s[3].text) end end return o"#)
+        .unwrap();
+    (sets, lines)
+}
+
+fn empty() -> Json {
+    json!({})
+}
+
+#[test]
+fn only_admins_may_use_it_and_it_is_restricted() {
+    let vm = server();
+    let info = vm.command_info("god").unwrap();
+    assert!(info.restricted);
+    assert_eq!(info.usage, "/god [on|off]");
+    let (sets, lines) = god(&vm, 2, "on");
+    assert_eq!(sets, empty(), "a player who isn't an admin gets nothing");
+    assert_eq!(lines, json!(["Admin access required."]));
+    let (sets, _) = god(&vm, 2, "");
+    assert_eq!(sets, empty());
+    // An answer nobody asked for says nothing and changes nothing.
+    assert_eq!(answer(&vm, 2, true, true), empty());
+    assert!(vm.fire_net("god:hello", Some(2), &[]).is_empty());
+    assert_eq!(sent(&vm), (empty(), empty()));
+    // The console has no character.
+    assert_eq!(god(&vm, 0, "on"), (empty(), empty()));
+    // Nor does a player the server doesn't have.
+    assert_eq!(god(&vm, 9, "on"), (empty(), empty()));
+}
+
+#[test]
+fn an_admin_switches_it_on_and_off() {
+    let vm = server();
+    assert_eq!(
+        switch(&vm, ""),
+        (
+            json!([[1, true]]),
+            json!(["God mode is on: you can't be hurt."])
+        )
+    );
+    assert_eq!(
+        switch(&vm, ""),
+        (json!([[1, false]]), json!(["God mode is off."]))
+    );
+    assert_eq!(switch(&vm, "ON").0, json!([[1, true]]));
+    assert_eq!(switch(&vm, "on").0, json!([[1, true]]), "on stays on");
+    assert_eq!(switch(&vm, "off").0, json!([[1, false]]));
+    assert_eq!(switch(&vm, "off").0, json!([[1, false]]), "off stays off");
+    assert_eq!(
+        god(&vm, 1, "maybe"),
+        (empty(), json!(["Usage: /god [on|off]"]))
+    );
+}
+
+#[test]
+fn an_older_game_or_no_answer_is_not_taken_for_god_mode() {
+    let vm = server();
+    god(&vm, 1, "on");
+    assert_eq!(
+        answer(&vm, 1, false, true),
+        empty(),
+        "an answer to something else"
+    );
+    assert_eq!(
+        answer(&vm, 1, true, false),
+        json!(["Your game can't do god mode: update SixM."])
+    );
+    assert_eq!(answer(&vm, 1, true, true), empty(), "answered already");
+    // It was never on: the next /god asks for it again.
+    assert_eq!(god(&vm, 1, "").0, json!([[1, true]]));
+    clear(&vm);
+    vm.load("wait", "later()").unwrap();
+    assert_eq!(
+        sent(&vm).1,
+        json!(["God mode on was requested, but your game hasn't confirmed it yet."])
+    );
+    // A late timeout from an earlier /god says nothing about a newer one.
+    god(&vm, 1, "off");
+    vm.load("keep", "first = later").unwrap();
+    god(&vm, 1, "on");
+    clear(&vm);
+    vm.load("wait", "first()").unwrap();
+    assert_eq!(sent(&vm), (empty(), empty()));
+    assert_eq!(
+        answer(&vm, 1, true, true),
+        json!(["God mode is on: you can't be hurt."])
+    );
+    vm.load("wait", "later()").unwrap();
+    assert_eq!(
+        sent(&vm),
+        (empty(), json!(["God mode is on: you can't be hurt."])),
+        "answered: no timeout line"
+    );
+}
+
+#[test]
+fn it_goes_when_they_stop_being_an_admin_or_leave() {
+    let vm = server();
+    switch(&vm, "on");
+    vm.load("tick", "sent = {}; every_second()").unwrap();
+    assert_eq!(
+        sent(&vm),
+        (empty(), empty()),
+        "still an admin: nothing changes"
+    );
+    vm.load("tick", "sent = {}; admin = false; every_second()")
+        .unwrap();
+    assert_eq!(
+        sent(&vm),
+        (
+            json!([[1, false]]),
+            json!(["God mode is off: you are not an admin now."])
+        )
+    );
+    vm.load("tick", "sent = {}; admin = true; every_second()")
+        .unwrap();
+    assert_eq!(
+        sent(&vm),
+        (empty(), empty()),
+        "made an admin again, it stays off"
+    );
+
+    // Left: forgotten, so a new player with the number starts without it.
+    switch(&vm, "on");
+    assert!(vm.fire("player_left", &[json!({"id": 1})]).is_empty());
+    clear(&vm);
+    assert!(vm.fire_net("god:hello", Some(1), &[]).is_empty());
+    assert_eq!(sent(&vm), (empty(), empty()));
+    assert_eq!(
+        god(&vm, 1, "").0,
+        json!([[1, true]]),
+        "a toggle starts from off"
+    );
+}
+
+#[test]
+fn a_restarted_game_is_told_again_and_a_stop_turns_it_off() {
+    let vm = server();
+    clear(&vm);
+    assert!(vm.fire_net("god:hello", Some(1), &[]).is_empty());
+    assert_eq!(
+        sent(&vm),
+        (empty(), empty()),
+        "nothing to tell when it is off"
+    );
+    switch(&vm, "on");
+    clear(&vm);
+    assert!(vm.fire_net("god:hello", Some(1), &[]).is_empty());
+    assert_eq!(sent(&vm).0, json!([[1, true]]));
+    assert_eq!(answer(&vm, 1, true, true), empty(), "said once already");
+    clear(&vm);
+    assert!(vm.fire("resource_stopping", &[]).is_empty());
+    assert_eq!(sent(&vm).0, json!([[1, false]]));
+}
+
+#[test]
+fn the_game_answers_once_it_has_done_it_and_says_when_it_cant() {
+    let fixture = r#"
+        asked, said, state = {}, {}, false
+        function net.emit(...) table.insert(said, {...}) end
+    "#;
+    let vm = Vm::new("god", Limits::CLIENT, |_| {}).unwrap();
+    vm.load("fixture", fixture).unwrap();
+    vm.load(
+        "game",
+        "function god(on) table.insert(asked, on) end function god_state() return state end",
+    )
+    .unwrap();
+    vm.load("client.luau", CLIENT).unwrap();
+    assert!(vm.fire("resource_started", &[json!("god")]).is_empty());
+    assert_eq!(vm.eval("return said").unwrap(), json!([["god:hello"]]));
+    let said = || vm.eval("return #said").unwrap();
+    assert!(vm.fire_net("god:set", None, &[json!(true)]).is_empty());
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(said(), json!(1), "asked, not done yet: no answer");
+    vm.load("applied", "state = true").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(
+        vm.eval("return {#said, said[2]}").unwrap(),
+        json!([2, ["god:done", true, true]]),
+        "answered once"
+    );
+    for value in [json!(false), json!("yes")] {
+        assert!(vm.fire_net("god:set", None, &[value]).is_empty());
+    }
+    // Still pending (an off the game failed to do): no answer.
+    vm.load("pending", "state = nil").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(said(), json!(2), "not done: no answer");
+    vm.load("applied", "state = false").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(
+        vm.eval("return asked").unwrap(),
+        json!([true, false, false]),
+        "only true is on"
+    );
+    assert_eq!(
+        vm.eval("return {#said, said[3]}").unwrap(),
+        json!([3, ["god:done", false, true]])
+    );
+
+    let old = Vm::new("god", Limits::CLIENT, |_| {}).unwrap();
+    old.load("fixture", fixture).unwrap();
+    old.load("client.luau", CLIENT).unwrap();
+    assert!(old.fire_net("god:set", None, &[json!(true)]).is_empty());
+    assert!(old.fire("tick", &[]).is_empty());
+    assert_eq!(
+        old.eval("return said").unwrap(),
+        json!([["god:done", true, false]]),
+        "too old: it says so"
+    );
+}

@@ -248,6 +248,8 @@ struct Shared {
     game_notices: Vec<(String, &'static crate::game_notice::Kind, String, String, Option<f32>)>,
     car_tool: Option<String>,
     repair: Option<crate::damage::tools::Pending>,
+    /// `god(on)` since the last frame.
+    god: Option<bool>,
     /// The running resources' own commands, with the resource each is from,
     /// for `commands()`.
     commands: Vec<(sixm_script::CommandInfo, String)>,
@@ -693,6 +695,7 @@ struct Runtime {
     race_prompt: Option<(i32, (String, u32))>,
     race_focus_how: Option<&'static str>,
     race_car: crate::race::RaceCar,
+    god: crate::god::God,
     /// The last game notice each resource posted of each kind: a new one
     /// takes its place.
     notice_ids: BTreeMap<(String, &'static str), u32>,
@@ -911,7 +914,11 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             *car_tool = None;
             *repair = None;
         }
+        if let Some(on) = shared.god.take() {
+            rt.god.want(on);
+        }
         drop(shared);
+        rt.god.tick(m);
         // The keys changed hands: the left shows the panel of the one on top.
         apply_all(m, &mut rt.shared.borrow_mut());
         {
@@ -1060,6 +1067,7 @@ pub fn stop_all(m: &Mod) {
         rt.map_marks.clear(m);
         rt.race_organizers.clear(m);
         rt.race_car.clear(m);
+        rt.god.clear(m);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
             crate::game_prompt::delete(m, h);
@@ -1463,6 +1471,7 @@ impl Runtime {
             crate::race::set_lock(None);
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
+        if name == crate::god::RESOURCE { s.god = None; self.god.clear(m); }
         // Its notices go with it: one asked for a long time (a tip held
         // while a menu is open) would otherwise stay with nothing to end it.
         s.game_notices.retain(|(owner, ..)| owner != name);
@@ -2393,6 +2402,18 @@ impl Runtime {
                 }
                 Ok(())
             })?;
+        }
+        // Only the server's god resource, which lets admins alone ask.
+        if b.name == crate::god::RESOURCE {
+            let shared = self.shared.clone();
+            vm.function("", "god", move |_, on: bool| {
+                shared.borrow_mut().god = Some(on);
+                crate::god::asked();
+                Ok(())
+            })?;
+            // Whether it is on as the game has done it: nil while a change
+            // is still pending (an off whose undo fails stays nil).
+            vm.function("", "god_state", move |_, ()| Ok(crate::god::state()))?;
         }
         let files = b.files.clone();
         vm.function("files", "read", move |_, path: String| Ok(files.get(&path).cloned()))?;

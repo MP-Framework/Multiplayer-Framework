@@ -360,6 +360,10 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             if combat().dead.is_some() {
                 return;
             }
+            // God mode (an admin's, see `crate::god`): other players can't hurt us.
+            if crate::god::on() {
+                return;
+            }
             // The game's own path: its damage event, with the attacker's
             // puppet as the source, plays the reaction a hit gets here.
             let baseline = fall::before(m, player, from, source, impact);
