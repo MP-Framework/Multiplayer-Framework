@@ -35,6 +35,20 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `admin` | none or `list`; `add <player or fluxer:id>`; `remove <player, full public key or fluxer:id>` | Show admin count, file and online admins; grant to an online player or a Fluxer account; or revoke, including offline by key or account. |
 | `admins` | same as `admin` | Alias for all three operations. |
 
+### Machine-readable status
+
+For a local supervisor, type `players --json` or `resources --json` in the
+server window. After the usual time prefix, each reply is one JSON object
+with `sixm_status` set to `1` and either a `players` or a `resources` array.
+Player rows contain numeric `id`, `name` and the same short public `key`
+shown by `players`. Resource rows contain `name`, `running`, `version` and
+`kib` (Luau memory in KiB). Stopped resources have an empty version and
+null memory. Ignore unknown fields. Neither command opens a network port.
+Older builds may reply in plain text. Treat names as untrusted display
+text and short keys as hints, never as proof of identity.
+
+### Choosing an admin
+
 Use `players` first. Match by numeric ID (with or without #), then by exact
 name ignoring ASCII case. Prefer an ID: for example, `admin add #7`, then
 `admin list` to check, and `admin remove #7` to revoke while still online.
