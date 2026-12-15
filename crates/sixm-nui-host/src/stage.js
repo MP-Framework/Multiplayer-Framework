@@ -76,6 +76,9 @@ function layout() {
   if (key && key !== focusedKey) {
     f.el.focus({preventScroll: true});
     try { f.el.contentWindow.focus(); } catch { /* cross-origin focus is best effort */ }
+    // The page may have focused its input while it was inert (the bridge
+    // focuses it again now); older bridges ignore this.
+    toPage(f, {t: 'focus'});
   } else if (!key && document.activeElement && document.activeElement !== document.body) {
     document.activeElement.blur();
   }

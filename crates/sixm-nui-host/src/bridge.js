@@ -47,6 +47,24 @@ if (framed) {
   clearScheme();
   document.addEventListener('DOMContentLoaded', clearScheme, {once: true});
 } else if (window.top !== window || location.origin !== origin) return;
+// A page focuses its input as it opens, often on the message that opens it,
+// which can arrive before the stage hands this frame the keys: until then the
+// frame is inert and the call does nothing. When the stage says the frame has
+// them (`focus` on the port), focus the last element asked for in the
+// meantime, unless the page has focused something since.
+const rawFocus = HTMLElement.prototype.focus;
+let wanted = null;
+if (framed) {
+  HTMLElement.prototype.focus = function (...a) {
+    wanted = this;
+    return rawFocus.apply(this, a);
+  };
+}
+function refocus() {
+  const el = wanted; wanted = null;
+  const idle = !document.activeElement || document.activeElement === document.body;
+  if (el && el.isConnected && idle) rawFocus.call(el, {preventScroll: true});
+}
 const rawFetch = window.fetch.bind(window), pending = new Map(); let next = 1;
 Object.defineProperty(window, 'GetParentResourceName', {value: () => name});
 function settle(id, data) {
@@ -73,6 +91,7 @@ if (framed) {
     port.onmessage = ({data: m}) => {
       if (m?.t === 'msg') { if (loaded) deliver(m.data); else early.push(m.data); }
       else if (m?.t === 'reply') settle(m.id, m.data);
+      else if (m?.t === 'focus') refocus();
     };
     for (const m of outbox.splice(0)) port.postMessage(m);
   }, true);
