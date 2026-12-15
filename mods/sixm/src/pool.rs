@@ -169,6 +169,12 @@ unsafe extern "system" {
 
 /// Writes the title's code at `at` with every other thread stopped.
 pub(crate) fn patch(at: usize, code: &[u8]) {
+    patch_many(&[(at, code)]);
+}
+
+/// Writes several places of the title's code with every other thread
+/// stopped once for all of them.
+pub(crate) fn patch_many(edits: &[(usize, &[u8])]) {
     let mut held = Vec::with_capacity(512);
     // SAFETY: every thread suspended here is resumed below; nothing between
     // allocates or locks. `at` is code of the title's the caller compared.
@@ -189,11 +195,13 @@ pub(crate) fn patch(at: usize, code: &[u8]) {
             more = Thread32Next(snap, &mut e);
         }
         CloseHandle(snap);
-        let mut old = 0;
-        if VirtualProtect(at as *const u8, code.len(), 0x40, &mut old) != 0 {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
-            VirtualProtect(at as *const u8, code.len(), old, &mut old);
-            FlushInstructionCache(-1, at as *const u8, code.len());
+        for &(at, code) in edits {
+            let mut old = 0;
+            if VirtualProtect(at as *const u8, code.len(), 0x40, &mut old) != 0 {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len());
+                VirtualProtect(at as *const u8, code.len(), old, &mut old);
+                FlushInstructionCache(-1, at as *const u8, code.len());
+            }
         }
         for t in held {
             ResumeThread(t);

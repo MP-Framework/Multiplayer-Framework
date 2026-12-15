@@ -290,6 +290,10 @@ pub fn sharing_fluxer() -> bool {
 }
 
 pub fn connect_listed(m: &Mod, addr: &str, pin: Option<&str>, share_fluxer: bool) -> Result<String, String> {
+    // From one server to another: through the sky.
+    if joined() {
+        crate::sky_cam::switching();
+    }
     if disconnect() {
         // The old receiver is gone; it can no longer deliver its disconnect event.
         CLEAR_ON_TICK.store(true, Ordering::Release);

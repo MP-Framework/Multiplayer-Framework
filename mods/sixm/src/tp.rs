@@ -17,10 +17,15 @@ pub(crate) use target::{GROUP_SLOTS, STORY_HINT};
 
 /// How high above the ground the trip goes (m).
 const HIGH: f32 = 600.0;
-/// How long above where we were, above where we go, and set down there
-/// before we are let go.
+/// How long at the start (above it with no sky camera; with one, standing
+/// there until it has climbed to its top), above where we go, and set down
+/// there before we are let go.
 const LEAVE: Duration = Duration::from_secs(3);
 const APPROACH: Duration = Duration::from_secs(5);
+/// The same on a trip shorter than [`crate::sky_cam::SHORT_TRIP`], whose
+/// ground is near enough to be loaded already.
+const LEAVE_SHORT: Duration = Duration::from_millis(1500);
+const APPROACH_SHORT: Duration = Duration::from_millis(2500);
 const LAND: Duration = Duration::from_millis(2500);
 /// After landing, how long before others' things are made again.
 const SETTLE: Duration = Duration::from_secs(6);
@@ -30,11 +35,15 @@ const SETTLE: Duration = Duration::from_secs(6);
 const LOOK: Duration = Duration::from_secs(2);
 const MID: f32 = 200.0;
 const LOW: f32 = 80.0;
-/// No ground seen from one height for so long: look from [`MID`] again.
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
+/// Above a hill or tower taller than [`MID`] the ground is read from
+/// inside it, where there is none: so the next look is from up here.
+const UPPER: f32 = 450.0;
+/// No ground seen from one height for so long: look from the other of
+/// [`MID`] and [`UPPER`]. Over 5 s, as 200 m took up to 4.5 s.
+const LOOK_AGAIN: Duration = Duration::from_secs(7);
 /// Two readings this far apart have to agree before we go down.
 const STEADY: Duration = Duration::from_millis(400);
-const PROBE_LIMIT: Duration = Duration::from_secs(25);
+const PROBE_LIMIT: Duration = Duration::from_secs(30);
 /// How long after the release the ground has to carry us.
 const CARRIED: Duration = Duration::from_secs(2);
 /// By then the ground is there, if it is ever going to be.
@@ -238,6 +247,8 @@ struct Held {
     to: Vector3,
     clearance: f32,
     probe: bool,
+    /// Shorter than [`crate::sky_cam::SHORT_TRIP`]: quicker above both ends.
+    short: bool,
     /// Where we hang while looking for the ground, and the last reading.
     hover: Vector3,
     seen: Option<(f32, Instant)>,
@@ -274,6 +285,12 @@ fn held() -> std::sync::MutexGuard<'static, Option<Held>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// No trip, or one whose ground has carried the player for a moment: the
+/// sky camera may hand back then, with no fall left to see.
+pub fn grounded() -> bool {
+    held().is_none_or(|h| h.stage == Stage::Settling && h.carried)
+}
+
 pub fn busy() -> bool {
     held().is_some() || EXIT.lock().unwrap_or_else(PoisonError::into_inner).is_some()
 }
@@ -287,6 +304,20 @@ fn altitude(m: &Mod, g: Guid) -> Option<f32> {
     if entity::has_collision_loaded_around_entity(m, g) != Some(true) { return None; }
     m.call(n::GET_ENTITY_HEIGHT_ABOVE_GROUND, &Args::new().guid(g).bool(false))
         .map(|r| r.float()).filter(|h| h.is_finite() && *h >= -0.25)
+}
+
+/// Logs what the ground look from `z` read, before going on to `next`.
+fn seeing(m: &Mod, g: Guid, z: f32, next: f32) {
+    let loaded = entity::has_collision_loaded_around_entity(m, g);
+    let height = m
+        .call(
+            n::GET_ENTITY_HEIGHT_ABOVE_GROUND,
+            &Args::new().guid(g).bool(false),
+        )
+        .map(|r| r.float());
+    m.log(&format!(
+        "tp: ground look from {z:.0} m: collision loaded {loaded:?}, height {height:?}; next from {next:.0} m"
+    ));
 }
 
 fn high(at: Vector3) -> Vector3 {
@@ -406,15 +437,25 @@ fn depart(m: &Mod, me: Guid, route: Route, to: Vector3, probe: bool) -> Result<(
         Some(stationary(s, 0))
     };
     let far = probe || from.distance(to) >= NEAR;
+    let short = (from.x - to.x).hypot(from.y - to.y) < crate::sky_cam::SHORT_TRIP;
     let stage = if far && !rider { Stage::Leaving } else { Stage::Landing };
     let now = Instant::now();
     let refuge = (*FOOT.lock().unwrap_or_else(PoisonError::into_inner))
         .filter(|(ped, p, _)| *ped == me && p.distance(from) > 2.5).map(|(_, p, _)| p);
-    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge, probe,
+    let mut h = Held { me, body: Body { guid: g, model }, route, public, from, to, clearance, refuge, probe, short,
         hover: high(to), seen: None, carried: false, adjusted: false, stage, started: now, since: now, released: false, detached: None, rescued: false };
+    // Before the move: the sky camera takes over from the view there. Under
+    // it the player stays put while it climbs, so the start keeps its detail.
+    let hop = if short { crate::sky_cam::SHORT } else { crate::sky_cam::LONG };
+    let camera = stage == Stage::Leaving && crate::sky_cam::rise(m, from, hop);
+    let first = match stage {
+        Stage::Leaving if camera => from,
+        Stage::Leaving => high(from),
+        _ => to,
+    };
     // No stage starts without a positive freeze readback. A dispatch whose
     // readback failed may still need undoing at the verified origin.
-    if !freeze(m, g, true) || !place(m, g, if stage == Stage::Leaving { high(from) } else { to }) {
+    if !freeze(m, g, true) || !place(m, g, first) {
         if !finish(m, &mut h, true) { *held() = Some(h); }
         return Err("could not confirm teleport; returning".into());
     }
@@ -538,12 +579,15 @@ enum Look { Wait, Hang(f32), Land(f32) }
 
 fn first_look(top: Option<f32>) -> f32 { top.map_or(MID, |top| MID.max(top + LOW)) }
 
+/// Where to look from after seeing nothing from `z`.
+fn look_again(z: f32) -> f32 { if z < UPPER - 1. { UPPER } else { MID } }
+
 /// What to do with the ground read from height `z`, `waited` since we got
 /// there. Only two equal readings from close by are trusted.
 fn look(z: f32, ground: Option<f32>, seen: &mut Option<(f32, Instant)>, now: Instant, waited: Duration) -> Look {
     let Some(ground) = ground else {
         *seen = None;
-        return if waited >= LOOK_AGAIN { Look::Hang(MID) } else { Look::Wait };
+        return if waited >= LOOK_AGAIN { Look::Hang(look_again(z)) } else { Look::Wait };
     };
     if z - ground > LOW + 20. {
         *seen = None;
@@ -679,6 +723,7 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     // it cannot restart the trip or accept another destination.
     let late = expired(h.started.elapsed(), h.probe);
     if late && h.probe {
+        if h.stage == Stage::Probing { seeing(m, h.body.guid, h.hover.z, h.hover.z); }
         crate::ui::notify(m, "No safe ground found at the destination. Taking you back.", 5000);
     }
     if late || !valid(m, h)
@@ -687,22 +732,26 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     }
     let elapsed = h.since.elapsed();
     if h.stage != Stage::Leaving { request(m, h.to); }
+    let leave = if h.short { LEAVE_SHORT } else { LEAVE };
     let (next, at) = match h.stage {
-        Stage::Leaving if elapsed >= LEAVE => (Stage::Above, high(h.to)),
+        Stage::Leaving if elapsed >= leave && crate::sky_cam::risen() => (Stage::Above, high(h.to)),
         Stage::Above if h.probe && elapsed >= LOOK => {
             // A roof or mountain above MID, if it shows from up here already.
             let top = game::coords(m, h.body.guid)
                 .and_then(|p| altitude(m, h.body.guid).and_then(|height| ground_below(p.z, height)));
             (Stage::Probing, Vector3::new(h.to.x, h.to.y, first_look(top)))
         }
-        Stage::Above if !h.probe && elapsed >= APPROACH => (Stage::Landing, h.to),
+        Stage::Above if !h.probe && elapsed >= if h.short { APPROACH_SHORT } else { APPROACH } => (Stage::Landing, h.to),
         Stage::Probing => {
             let g = h.body.guid;
             let Some(here) = game::coords(m, g).filter(|p| close(Some(*p), h.hover)) else { return !finish(m, h, true) };
             let ground = altitude(m, g).and_then(|height| ground_below(here.z, height));
             match look(here.z, ground, &mut h.seen, Instant::now(), elapsed) {
                 Look::Wait => return true,
-                Look::Hang(z) => (Stage::Probing, Vector3::new(h.to.x, h.to.y, z)),
+                Look::Hang(z) => {
+                    seeing(m, g, here.z, z);
+                    (Stage::Probing, Vector3::new(h.to.x, h.to.y, z))
+                }
                 Look::Land(ground) if ground < -1.5 => {
                     crate::ui::notify(m, "Your marker is in the water. Set it on land.", 5000);
                     return !finish(m, h, true);
@@ -721,6 +770,11 @@ fn advance(m: &Mod, h: &mut Held) -> bool {
     };
     if !place(m, h.body.guid, at) { return !finish(m, h, true); }
     if next == Stage::Probing { h.hover = at; }
+    match next {
+        Stage::Above => crate::sky_cam::travel(h.to),
+        Stage::Landing => crate::sky_cam::land(m, h.to),
+        _ => {}
+    }
     h.stage = next;
     h.since = Instant::now();
     true
@@ -787,6 +841,7 @@ fn finish(m: &Mod, h: &mut Held, cancel: bool) -> bool {
     if h.stage == Stage::Settling { return true; }
     if cancel {
         if h.stage != Stage::Returning {
+            crate::sky_cam::back(h.from);
             m.log("tp: interrupted; returning to verified departure");
             h.stage = Stage::Returning;
             h.since = Instant::now();
@@ -955,7 +1010,12 @@ mod tests {
             let waited = Duration::from_millis(ms);
             assert_eq!(look(200., ground_below(200., 200.), &mut seen, now + waited, waited), Look::Wait);
         }
-        assert_eq!(look(200., None, &mut seen, now, LOOK_AGAIN), Look::Hang(MID));
+        // Nothing from 200 m: above a hill or tower, maybe. Then 200 m again.
+        assert_eq!(look(200., None, &mut seen, now, LOOK_AGAIN), Look::Hang(UPPER));
+        assert_eq!(look(UPPER, None, &mut seen, now, LOOK_AGAIN), Look::Hang(MID));
+        assert_eq!(look(320., None, &mut seen, now, LOOK_AGAIN), Look::Hang(UPPER));
+        // From up there a hilltop is a place to look closer from.
+        assert_eq!(look(UPPER, Some(290.), &mut seen, now, STEADY), Look::Hang(370.));
     }
 
     #[test]

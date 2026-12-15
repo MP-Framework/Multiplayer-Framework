@@ -39,6 +39,8 @@ end)
 net.on("waypoint:access", function(r)
     if type(r) ~= "table" then return end
     rights = {travel=r.travel == true, share=r.share == true, player=r.player == true, admin=r.admin == true}
+    -- Only an admin may turn the sky camera off (older games lack this).
+    if teleport.sky_optional then teleport.sky_optional(rights.admin) end
 end)
 
 local function request(action, target)

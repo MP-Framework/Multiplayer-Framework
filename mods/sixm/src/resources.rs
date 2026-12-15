@@ -2385,6 +2385,12 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        // Whether this player may turn the sky camera off (`skycam off`): the
+        // waypoint resource says so for the server's admins.
+        vm.function("teleport", "sky_optional", move |_, may: bool| {
+            crate::sky_cam::allow_off(may);
+            Ok(())
+        })?;
         // Going to a player, as `/tp <name or #id>` does: for a resource that
         // has its own `/tp`.
         vm.function("teleport", "player", move |_, who: String| {
