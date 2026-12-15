@@ -364,16 +364,18 @@ local function colour_said(c: { number }): string
 	return string.format("#%02x%02x%02x", c[1], c[2], c[3])
 end
 
-local function tag_said(id: number): string
+-- Admin `id`'s tag in words, said to `to` (their own: "Your tag").
+local function tag_said(id: number, to: number?): string
+	local whose = if to == nil or to == id then "Your tag" else (author(id)) .. "'s tag"
 	local t = tag_of(id)
 	if not t then
-		return "Your tag is off."
+		return whose .. " is off."
 	end
-	return "Your tag: " .. t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold." else ".")
+	return whose .. ": " .. t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold." else ".")
 end
 
 local TAG_USAGE =
-	"/tag on|off, /tag text <word>, /tag colour <name or #rrggbb>, /tag bold on|off, /tag reset, /tag brackets on|off|default (every admin's)"
+	"/tag on|off, /tag text <word>, /tag colour <name or #rrggbb>, /tag bold on|off, /tag reset, /tag brackets on|off|default (every admin's); /tag #id ... for another admin's"
 
 register_command("tag", function(src, args, raw)
 	local function reply(text: string)
@@ -388,10 +390,24 @@ register_command("tag", function(src, args, raw)
 	if not TAG.enabled then
 		return reply("admin tags are off on this server ([admin_tag] in server.toml)")
 	end
-	local what = string.lower(args[1] or "")
-	local value = args[2] and string.lower(args[2])
+	-- `/tag #5 ...`: another admin's tag, the rest as for your own.
+	local whom = src
+	local skip = 0
+	local named = (args[1] or ""):match("^#(%d+)$")
+	if named then
+		whom, skip = tonumber(named) :: number, 1
+		if not player(whom) then
+			return reply("nobody is #" .. whom .. " (/players lists them)")
+		elseif not is_admin(whom) then
+			return reply("#" .. whom .. " " .. (author(whom)) .. " isn't an admin: only admins have a tag")
+		end
+	end
+	local what = string.lower(args[1 + skip] or "")
+	local value = args[2 + skip] and string.lower(args[2 + skip])
 	-- Brackets are every admin's, not one admin's own.
-	if what == "brackets" then
+	if what == "brackets" and skip == 1 then
+		return reply("brackets are on every admin's tag: /tag brackets on|off|default")
+	elseif what == "brackets" then
 		if value ~= "on" and value ~= "off" and value ~= "default" then
 			return reply("/tag brackets on|off|default: brackets on every admin's tag; default is server.toml's")
 		end
@@ -404,16 +420,16 @@ register_command("tag", function(src, args, raw)
 		send_tags()
 		return reply("Brackets on every admin's tag: " .. said .. ". " .. tag_said(src))
 	end
-	local mine, key = own_tag(src)
+	local mine, key = own_tag(whom)
 	if not mine or not key then
 		return reply("they are not here")
 	end
 	if what == "" then
-		return reply(tag_said(src) .. " " .. TAG_USAGE)
+		return reply(tag_said(whom, src) .. " " .. TAG_USAGE)
 	elseif what == "on" or what == "off" then
 		mine.off = if what == "off" then true else nil
 	elseif what == "text" then
-		local word = clean(raw:match("^%S+%s+%S+%s+(.*)$"))
+		local word = clean(raw:match("^%S+%s+" .. string.rep("%S+%s+", skip) .. "%S+%s+(.*)$"))
 		if not word or utf8.len(word) > TAG.length then
 			return reply("/tag text <word>: 1 to " .. TAG.length .. " characters, e.g. /tag text Dev")
 		end
@@ -436,13 +452,19 @@ register_command("tag", function(src, args, raw)
 		return reply("couldn't save that: " .. tostring(problem))
 	end
 	send_tags()
-	reply(tag_said(src))
+	reply(tag_said(whom, src))
+	-- Another admin's: they are told, and the console keeps who did it.
+	if whom ~= src then
+		system(whom, (author(src)) .. " changed your tag. " .. tag_said(whom))
+		print((author(src)) .. " set " .. (author(whom)) .. "'s tag: " .. tag_said(whom, src))
+	end
 end, {
 	help = "your admin tag in chat: /tag text Dev",
 	restricted = true,
-	usage = "/tag [on|off|text|colour|bold|reset|brackets] [value]",
+	usage = "/tag [#id] [on|off|text|colour|bold|reset|brackets] [value]",
 	details = {
 		"nothing: your tag as it shows now",
+		"#id first: another admin's tag, as for yours, e.g. /tag #5 colour green",
 		"on, off: show your tag, or hide it",
 		"text <word>: the word in it, e.g. /tag text Dev",
 		"colour <name or #rrggbb>: e.g. /tag colour blue or /tag colour #3080ff",
@@ -452,6 +474,10 @@ end, {
 	},
 	complete = { { "on", "off", "text", "colour", "bold", "reset", "brackets" } },
 })
+
+-- Commands whose first value may be a player's #id, the rest following it
+-- (the chat client reads `player_first`): /tag #5 colour green.
+local PLAYER_FIRST: { [string]: boolean } = { tag = true }
 
 -- Tab's values for a command's second word, by its first (the chat client
 -- reads `after`): /tag colour gives colours, /tag bold on or off.
@@ -604,7 +630,10 @@ local function suggestions(id: number): { any }
 	local out = {}
 	for _, c in commands() do
 		if not c.restricted or admin then
-			table.insert(out, { name = c.name, help = c.help, usage = c.usage, details = c.details, complete = c.complete, after = AFTER[c.name] })
+			table.insert(out, {
+				name = c.name, help = c.help, usage = c.usage, details = c.details, complete = c.complete,
+				after = AFTER[c.name], player_first = PLAYER_FIRST[c.name],
+			})
 		end
 	end
 	return out

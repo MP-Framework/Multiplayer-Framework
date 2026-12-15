@@ -725,7 +725,7 @@ fn tab_completes_commands_players_and_help() {
         {"name":"weather","help":"the weather","complete":[["rain","sunny","Thunder"],["now"]]},
         {"name":"w","help":"whisper"},{"name":"move","help":"as /tp"},
         {"name":"badge","help":"your tag","complete":[["on","off","text","colour","bold"]],
-            "after":{"colour":["blue","red"],"bold":["on","off"]}}]);
+            "after":{"colour":["blue","red"],"bold":["on","off"]},"player_first":true}]);
     assert!(
         h.vm.fire_net("chat:suggestions", None, &[listed])
             .is_empty()
@@ -806,6 +806,20 @@ fn tab_completes_commands_players_and_help() {
         "/badge bold on ",
         "nothing third"
     );
+    // Or another player's #id first, by number or name, then the same words.
+    assert_eq!(
+        tab("/badge #", 0),
+        (
+            "/badge #3 ".into(),
+            json!(["Andrea (#3)", "Andy (#2)", "Tide (#4)"])
+        )
+    );
+    assert_eq!(tab("/badge #an", 1).0, "/badge #2 ");
+    assert_eq!(tab("/badge #4", 0).0, "/badge #4 ");
+    assert_eq!(tab("/badge #1", 0).0, "/badge #1", "never yourself");
+    assert_eq!(tab("/badge #2 col", 0).0, "/badge #2 colour ");
+    assert_eq!(tab("/badge #2 colour ", 0).1, json!(["blue", "red"]));
+    assert_eq!(tab("/badge #2 text ", 0).0, "/badge #2 text ");
     assert_eq!(
         h.nui("server-chat", json!({"action":"complete","text":"/t"}))["ok"],
         false,

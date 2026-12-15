@@ -38,7 +38,9 @@ local draft = "" -- the line being typed before Up
 local scroll = 0 -- rows scrolled back from the newest
 type Command = { name: string, help: string, usage: string?, details: { string }?, complete: { { string } }?,
 	-- The second value's words, by the first value: /tag colour <colour>.
-	after: { [string]: { string } }? }
+	after: { [string]: { string } }?,
+	-- The first value may be a player's #id, the rest after it: /tag #5 bold on.
+	player_first: boolean? }
 local suggestions: { Command } = {}
 -- Tab's completion: what was typed before the first Tab, and how many since.
 local tab_base: string? = nil
@@ -243,14 +245,34 @@ local function complete(text: string, step: number): (string, { string })
 	do
 		local head, last = rest:match("^(.*%s)(%S*)$")
 		head, last = head or "", last or rest
-		local at = 1
-		for _ in head:gmatch("%S+") do at += 1 end
+		local said = {}
+		for w in head:gmatch("%S+") do table.insert(said, w) end
 		local words: { string }? = nil
 		for _, c in known() do
 			if c.name == string.lower(name) then
-				if at == 2 and type(c.after) == "table" then
+				-- A player's #id first: the words go on after it.
+				local first = c.player_first == true and said[1] ~= nil and said[1]:match("^#%d+$") ~= nil
+				local at = #said + 1 - (if first then 1 else 0)
+				local key = string.lower(said[if first then 2 else 1] or "")
+				if c.player_first == true and #said == 0 and last:sub(1, 1) == "#" then
+					-- `#` first: the players, by number or name, inserted as their #id.
+					local mine = me()
+					local start = string.lower(last:sub(2))
+					if type(players) == "function" then
+						for _, p in players() do
+							if type(p) == "table" and type(p.name) == "string" and type(p.id) == "number"
+								and (not mine or p.id ~= mine.id)
+								and (tostring(p.id):sub(1, #start) == start or string.lower(p.name):sub(1, #start) == start) then
+								local label = p.name .. " (#" .. p.id .. ")"
+								tokens[label] = "#" .. p.id
+								table.insert(matches, label)
+							end
+						end
+					end
+					return pick(text:sub(1, #text - #last), " ")
+				elseif at == 2 and type(c.after) == "table" then
 					-- The first value picks the second's words; none listed, none.
-					local list = c.after[string.lower(head:match("%S+") or "")]
+					local list = c.after[key]
 					words = if type(list) == "table" then list else nil
 				elseif type(c.complete) == "table" and type(c.complete[at]) == "table" then
 					words = c.complete[at]

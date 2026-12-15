@@ -761,6 +761,9 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
     );
     let dir = root.join("resources");
     let boss = Identity::generate().unwrap().pkcs8().to_vec();
+    let bo_key = Identity::generate().unwrap().pkcs8().to_vec();
+    let bo_hex = Identity::from_pkcs8(&bo_key).unwrap().public_hex();
+    let admins = Admins::default();
     let rt = tokio::runtime::Runtime::new().unwrap();
     // A server with its chat, an admin (boss) and a player in: (server, resources, boss, player).
     let run = |tag: crate::config::AdminTag| {
@@ -770,14 +773,14 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
             ..Default::default()
         };
         let server = rt.block_on(start(options, |_| {})).unwrap();
-        let admins = Admins::default();
         let id = Identity::from_pkcs8(&boss).unwrap();
         admins.write().unwrap().insert(id.public_hex());
         let db = crate::database::Engine::new(root.join("data"), Default::default());
-        let resources = Resources::configured(db, &server, dir.clone(), admins, tag, |_| {});
+        let resources =
+            Resources::configured(db, &server, dir.clone(), admins.clone(), tag, |_| {});
         let addr = server.addr.to_string();
         let a = Client::connect(&addr, "Ann", id).unwrap();
-        let b = Client::connect(&addr, "Bo", Identity::generate().unwrap()).unwrap();
+        let b = Client::connect(&addr, "Bo", Identity::from_pkcs8(&bo_key).unwrap()).unwrap();
         until("both in", || server.players().len() == 2);
         // The admin's /tag, with Tab's values for each of its words.
         let joined = wait(&a, 300);
@@ -893,6 +896,34 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
     assert!(tag(&a, "tag reset").starts_with("Your tag: [Admin], red."));
     assert_eq!(says(&a, &b, "plain"), red);
     assert!(tag(&a, "tag colour blue").contains("blue"));
+    // An admin changes another admin's tag by their #id; a player has none.
+    let bo = server
+        .players()
+        .into_iter()
+        .find(|p| p.name == "Bo")
+        .unwrap()
+        .id;
+    assert!(tag(&a, &format!("tag #{bo} text Bot")).contains("isn't an admin"));
+    assert!(tag(&a, "tag #99 off").contains("nobody is #99"));
+    admins.write().unwrap().insert(bo_hex.clone());
+    let told = next(&b, &|| a.command(&format!("tag #{bo} text Bot")), &|m| {
+        m["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("changed your tag"))
+    });
+    assert_eq!(told.0, "Ann changed your tag. Your tag: [Bot], red.");
+    assert_eq!(
+        says(&b, &a, "beep"),
+        json!({"text": "[Bot]", "color": [230, 60, 60], "bold": false})
+    );
+    assert!(tag(&a, &format!("tag #{bo} colour green")).starts_with("Bo's tag: [Bot], green."));
+    assert!(tag(&a, &format!("tag #{bo} brackets off")).contains("every admin's"));
+    assert!(
+        tag(&a, "tag").starts_with("Your tag: [Admin], blue."),
+        "Ann's own kept"
+    );
+    assert!(tag(&a, &format!("tag #{bo} reset")).starts_with("Bo's tag: [Admin], red."));
+    admins.write().unwrap().remove(&bo_hex);
     drop((a, b, resources, server));
 
     // server.toml's own look, and tags off.
