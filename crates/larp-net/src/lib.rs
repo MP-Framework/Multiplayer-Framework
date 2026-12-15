@@ -20,6 +20,7 @@ mod compact_state;
 mod feed;
 pub mod fluxer;
 pub mod group_slots;
+pub mod host_release;
 pub mod identity;
 mod keyfile;
 mod line;
