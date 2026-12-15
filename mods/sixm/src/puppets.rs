@@ -1286,7 +1286,9 @@ impl Puppet {
 }
 
 #[path="pop_in.rs"] mod pop_in;
+#[path="far_body.rs"] mod far_body;
 struct Puppets {
+    far_bodies: BTreeMap<u32, far_body::Watch>,
     // Keyed by owner life, independent of visual replica replacement.
     contacts: BTreeMap<u32, fight_contacts::Contacts>,
     pose_since: BTreeMap<u32, Instant>,
@@ -1298,7 +1300,7 @@ struct Puppets {
     by_object: BTreeMap<u32, Puppet>,
 }
 
-static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { contacts: BTreeMap::new(), pose_since: BTreeMap::new(), pop: None, watch: unseen::Watch::new(), on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
+static PUPPETS: Mutex<Puppets> = Mutex::new(Puppets { far_bodies: BTreeMap::new(), contacts: BTreeMap::new(), pose_since: BTreeMap::new(), pop: None, watch: unseen::Watch::new(), on: true, by_player: BTreeMap::new(), by_object: BTreeMap::new() });
 
 fn puppets() -> std::sync::MutexGuard<'static, Puppets> {
     PUPPETS.lock().unwrap_or_else(|e| e.into_inner())
@@ -1310,6 +1312,7 @@ pub fn peer_rejoined(id: u32) {
     forget_swings(id);
     let mut all = puppets();
     all.watch.forget(id);
+    all.far_bodies.remove(&id);
     if let Some(p) = all.by_player.get_mut(&id) {
         p.air.session_replaced();
     }
@@ -1744,6 +1747,12 @@ pub fn set_on(m: &Mod, on: bool) {
     if !on {
         purge_streamed(m);
     }
+}
+
+/// Network ids become meaningless on disconnect. A visual purge alone
+/// (teleport, toggle or replacement) must not clear the per-player cooldown.
+pub(crate) fn forget_far_bodies() {
+    puppets().far_bodies.clear();
 }
 
 /// Forget streamed puppets now; never bypass the retirement grace on a teleport, toggle or disconnect.
@@ -2421,6 +2430,8 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
         return (hits, throws);
     }
     let now = Instant::now();
+    let mut watches = std::mem::take(&mut puppets().far_bodies);
+    watches.retain(|id, _| view.players.contains_key(id));
     // Players gone: their puppets go.
     let gone: Vec<(u32, Puppet)> = {
         let mut p = puppets();
@@ -2635,8 +2646,17 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             p.hit_visual = None; p.struck_at = None; p.handback = Handback::Idle;
             p.swung_at = None;
         }
+        if far_body::check(m, view, *id, &p, watches.entry(*id).or_default(),
+            before, here, &s, newest, *received, now)
+        {
+            remove_player(m, *id, &mut p);
+            // No second creation path. Next frame runs normal model resolution,
+            // spawn admission, request and receipt, with a fresh per-body state.
+            p = Puppet::new();
+        }
         puppets().by_player.insert(*id, p);
     }
+    puppets().far_bodies = watches;
     finish_contacts(&mut hits);
     if let Some(line) = waiting_report(now) {
         m.log(&line);
