@@ -1,5 +1,29 @@
 use larp_net::update::{FROM, Manifest, fetch, sha256_hex};
+#[cfg(windows)]
+mod gui;
 mod portable_host;
+mod runners;
+
+/// Where the launcher's lines go: the console, or the window's log.
+static SINK: std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>> =
+    std::sync::Mutex::new(None);
+fn say_line(line: String) {
+    let sink = SINK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match sink.as_ref() {
+        Some(tx) => {
+            let _ = tx.send(line);
+        }
+        // Not `say!`: that comes back here.
+        None => println!("{line}"),
+    }
+}
+macro_rules! say {
+    ($($t:tt)*) => { $crate::say_line(format!($($t)*)) };
+}
+use runners::{Family, Found};
+pub(crate) use say;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -97,6 +121,7 @@ fn resolve_game(v: &Value) -> Option<PathBuf> {
             .filter(|p| is_exe(p))
     })
 }
+#[derive(Clone)]
 struct Americas {
     dir: PathBuf,
     config: Value,
@@ -190,11 +215,17 @@ impl Americas {
 }
 struct Plan {
     larp: PathBuf,
+    family: Family,
     game: PathBuf,
     local: PathBuf,
+    /// Where sixm.dll goes; the host goes to `host_dir`. The same folder unless
+    /// the player picked a mods folder the runner doesn't read itself.
     mods: PathBuf,
-    data: PathBuf,
-    cache: PathBuf,
+    host_dir: PathBuf,
+    /// Copies in folders read later: never loaded.
+    hidden: Vec<PathBuf>,
+    data: Option<PathBuf>,
+    cache: Option<PathBuf>,
     options: BTreeMap<String, String>,
     runner: Option<(String, String)>,
 }
@@ -205,11 +236,42 @@ fn neo_root(runner: &Path) -> Option<PathBuf> {
         .then(|| root.to_owned())
 }
 
-fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan, String> {
+/// Every runner found on this PC: the launchers' settings first, then the
+/// folders around this launcher.
+fn discover(a: &Americas, adjacent: &Path) -> Vec<Found> {
+    let mut out = Vec::new();
+    if let Ok(Some((exe, id))) = a.installed_larp() {
+        runners::push(&mut out, exe, &format!("AmericasLauncher ({id})"), None);
+    }
+    runners::from_settings(&a.config, "AmericasLauncher", &mut out);
+    let vodka_settings =
+        env_path("APPDATA").map(|d| d.join("app.skuza.vodka/launcher-config.json"));
+    if let Some(file) = vodka_settings.filter(|f| f.is_file()) {
+        runners::vodka_launcher(&file, &mut out);
+    }
+    runners::near(adjacent, "beside this launcher", &mut out);
+    if let Some(up) = adjacent.parent() {
+        runners::near(up, "next to this launcher's folder", &mut out);
+    }
+    // A portable VODKA launcher keeps its settings beside vodka.exe.
+    let portable: Vec<PathBuf> = out
+        .iter()
+        .filter_map(|f| f.exe.parent().map(|d| d.join("launcher-config.json")))
+        .filter(|f| f.is_file())
+        .collect();
+    for file in portable {
+        runners::vodka_launcher(&file, &mut out);
+    }
+    // LarpNeo.exe is Neo's launcher; bin\larp.exe is the runner.
+    out.retain(|f| runners::known_exe(&f.exe));
+    out
+}
+
+fn plan(p: Profile, a: &Americas, local: &Path, found: &[Found]) -> Result<Plan, String> {
     let detected = a.installed_larp();
     let explicit = path(p.larp).or_else(|| env_path("LARP_EXE"));
-    if let Some(p) = explicit.as_ref().filter(|p| !is_larp(p)) {
-        return Err(format!("Not a compatible larp.exe path: {}", p.display()));
+    if let Some(p) = explicit.as_ref().filter(|p| !is_exe(p)) {
+        return Err(format!("Not a runner program: {}", p.display()));
     }
     let runner = if explicit.is_some() {
         detected.ok().flatten()
@@ -232,12 +294,26 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
         options.insert("LARP_PIPELINES_LISTED".into(), "0".into());
     }
     let opt_path = |k: &str| path(options.get(k).map(PathBuf::from));
-    let larp = explicit
-        .or_else(|| runner.as_ref().map(|(p, _)| p.clone()))
-        .or_else(|| Some(adjacent.join("larp.exe")).filter(|p| is_larp(p)))
-        .ok_or("No compatible LARP runner found. Select your larp.exe.")?;
+    let larp = match explicit.or_else(|| runner.as_ref().map(|(p, _)| p.clone())) {
+        Some(exe) => exe,
+        None => match found {
+            [one] => one.exe.clone(),
+            [] => return Err("No runner found. Run launcher.bat --setup and pick your runner's program (larp.exe, vodka.exe, victory.exe...).".into()),
+            _ => return Err("Several runners found; run launcher.bat --setup to choose one.".into()),
+        },
+    };
+    let seen = found.iter().find(|f| f.exe == larp);
+    let family = runners::family(&larp)?;
+    if !family.loads_mods() {
+        return Err(format!(
+            "{}: {}",
+            larp.display(),
+            family.note().unwrap_or_default()
+        ));
+    }
     let game = path(p.game)
         .or_else(|| env_path("LARP_GAME_DIR").map(|p| p.join("game_scarlett_master.exe")))
+        .or_else(|| seen.and_then(|f| f.game.clone()))
         .or_else(|| resolve_game(&a.config))
         .or_else(|| {
             larp.parent()
@@ -245,7 +321,7 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
                 .filter(|p| is_exe(p))
         })
         .ok_or("No game executable found. Select your existing game EXE.")?;
-    if !is_exe(&game) || is_larp(&game) {
+    if !is_exe(&game) || runners::known_exe(&game) {
         return Err(format!("Invalid game executable: {}", game.display()));
     }
     let neo = neo_root(&larp);
@@ -254,31 +330,54 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
             .map_or_else(|| local.to_owned(), |root| root.join("Local"))
     });
     let d = local.join("larp");
-    let mods = path(p.mods)
+    // A mods folder the player or their launcher named.
+    let named = path(p.mods)
         .or_else(|| env_path("LARP_MODS"))
         .or_else(|| env_path("LARP_MODS_DIR"))
         .or_else(|| opt_path("LARP_MODS"))
         .or_else(|| opt_path("LARP_MODS_DIR"))
-        .unwrap_or_else(|| d.join("mods"));
+        .or_else(|| seen.and_then(|f| f.extra.clone()));
+    let extra = matches!(family, Family::Vodka | Family::LarpApi)
+        .then_some(named.as_deref())
+        .flatten();
+    let list = runners::folders(family, &larp, Some(&game), &local, extra);
+    let host_dir =
+        runners::install_folder(family, &larp, &list).ok_or("This runner reads no mods folder.")?;
+    // A folder the runner doesn't read itself only works when we start it
+    // (the host is told where sixm.dll is).
+    let mods = named
+        .filter(|n| family == Family::Larp && !list.contains(n))
+        .unwrap_or_else(|| host_dir.clone());
+    let hidden = runners::hidden_copies(&list, &host_dir);
+    let larp_like = matches!(family, Family::Larp | Family::LarpApi);
+    // LarpCity's own scripts keep saves and shaders beside bin\ (Neo too).
+    let home = neo.clone().or_else(|| {
+        let root = larp.parent()?.parent()?;
+        (family == Family::Larp && root.join("data").is_dir()).then(|| root.to_owned())
+    });
     let data = path(p.data)
         .or_else(|| env_path("LARP_DATA_DIR"))
         .or_else(|| opt_path("LARP_DATA_DIR"))
-        .unwrap_or_else(|| {
-            neo.as_ref()
-                .map_or_else(|| d.join("data"), |root| root.join("data"))
+        .or_else(|| {
+            larp_like.then(|| {
+                home.as_ref()
+                    .map_or_else(|| d.join("data"), |root| root.join("data"))
+            })
         });
     let cache = path(p.cache)
         .or_else(|| env_path("LARP_CACHE_DIR"))
         .or_else(|| opt_path("LARP_CACHE_DIR"))
         .or_else(|| {
-            neo.is_none()
+            (larp_like && neo.is_none())
                 .then(|| text_path(&a.config, "CustomCacheDir"))
                 .flatten()
                 .filter(|dir| dir.join("pipelines/created-pipelines.bin").is_file())
         })
-        .unwrap_or_else(|| {
-            neo.as_ref()
-                .map_or_else(|| d.join("cache"), |root| root.join("cache"))
+        .or_else(|| {
+            larp_like.then(|| {
+                home.as_ref()
+                    .map_or_else(|| d.join("cache"), |root| root.join("cache"))
+            })
         });
     let version = active_id.map(|id| {
         (
@@ -290,9 +389,12 @@ fn plan(p: Profile, a: &Americas, local: &Path, adjacent: &Path) -> Result<Plan,
     });
     Ok(Plan {
         larp,
+        family,
         game,
         local,
         mods,
+        host_dir,
+        hidden,
         data,
         cache,
         options,
@@ -311,7 +413,7 @@ fn prepare_port_profile(selected: &Plan) -> Result<(), String> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("Cannot prepare the Neo menu binding: {e}")),
         }
-        println!("Neo: Home opens SixM for new profiles; existing key bindings are preserved.");
+        say!("Neo: Home opens SixM for new profiles; existing key bindings are preserved.");
     }
     Ok(())
 }
@@ -359,11 +461,11 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         .ok()
         .filter(|m| old_hash.as_ref() == Some(&m.sha256));
     let have = known.as_ref().map_or(0, |m| m.build);
-    println!("Checking the signed SixM release...");
+    say!("Checking the signed SixM release...");
     let offer = match fetch(FROM, RELEASE_KEY, have) {
         Ok(r) => r,
         Err(e) if have > 0 => {
-            println!("Update unavailable ({e}); keeping verified SixM build {have}.");
+            say!("Update unavailable ({e}); keeping verified SixM build {have}.");
             return Ok(());
         }
         Err(e) => {
@@ -376,7 +478,7 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
         if have == 0 {
             return Err("No verified installation found.".into());
         }
-        println!("SixM build {have} is up to date.");
+        say!("SixM build {have} is up to date.");
         return Ok(());
     };
     if !dll.starts_with(b"MZ") {
@@ -397,7 +499,7 @@ fn update(mods: &Path, game_is_running: impl Fn() -> Result<bool, String>) -> Re
     let s = serde_json::to_vec(&Manifest { build, sha256 }).map_err(|e| e.to_string())?;
     atomic(&state, &s)
         .map_err(|e| format!("SixM installed, but version record could not be written: {e}"))?;
-    println!("SixM build {build} verified and ready.");
+    say!("SixM build {build} verified and ready.");
     Ok(())
 }
 #[cfg(windows)]
@@ -409,7 +511,7 @@ fn game_running() -> Result<bool, String> {
     unsafe {
         let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if s == INVALID_HANDLE_VALUE {
-            return Err("Could not check for a running LARP process.".into());
+            return Err("Could not check for a running runner.".into());
         }
         let mut p = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
@@ -427,7 +529,8 @@ fn game_running() -> Result<bool, String> {
                 .iter()
                 .position(|x| *x == 0)
                 .unwrap_or(p.szExeFile.len());
-            if String::from_utf16_lossy(&p.szExeFile[..n]).eq_ignore_ascii_case("larp.exe") {
+            let name = String::from_utf16_lossy(&p.szExeFile[..n]).to_ascii_lowercase();
+            if runners::EXES.contains(&name.as_str()) {
                 running = true;
                 break;
             }
@@ -459,25 +562,50 @@ fn open_mods_folder(_: &Path) -> Result<(), String> {
     Err("Opening the mods folder requires Windows.".into())
 }
 
+/// Asks which runner, from a numbered list; 0 or nothing found = paste a path.
+fn pick(found: &[Found]) -> Result<PathBuf, String> {
+    if !found.is_empty() {
+        say!("Runners found on this PC:");
+        for (i, f) in found.iter().enumerate() {
+            let kind = runners::family(&f.exe).map_or("unknown", Family::name);
+            say!("  {}. {} ({kind}, from {})", i + 1, f.exe.display(), f.from);
+        }
+        print!("Type the number of the runner you play with, or 0 to paste another: ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        io::stdin()
+            .read_line(&mut line)
+            .map_err(|e| e.to_string())?;
+        match line.trim().parse::<usize>() {
+            Ok(n) if (1..=found.len()).contains(&n) => return Ok(found[n - 1].exe.clone()),
+            Ok(0) => {}
+            _ => return Err("That isn't a number from the list.".into()),
+        }
+    }
+    parse_input("Runner program (larp.exe, vodka.exe, victory.exe, MiniXS.exe, darner.exe...)")
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let mut check = false;
     let mut install_only = false;
     let mut setup = false;
     let mut open_mods = false;
+    let mut list = false;
     let mut mods_arg = None;
     let mut profile_arg = None;
     let mut americas_arg = None;
+    let mut runner_arg = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--verify-host-package") => {
                 portable_host::verify()?;
-                println!("Bundled SixM host verified (API v4).");
+                say!("Bundled SixM host verified (API v4).");
                 return Ok(());
             }
             Some("--help" | "-h" | "/?") => {
-                println!(
-                    "launcher.bat [--check | --install-only | --setup | --open-mods] [--profile FILE] [--mods-dir FOLDER]"
+                say!(
+                    "launcher.bat [--check | --install-only | --setup | --open-mods | --list] [--runner EXE] [--profile FILE] [--mods-dir FOLDER]"
                 );
                 return Ok(());
             }
@@ -485,11 +613,20 @@ fn run() -> Result<(), String> {
             Some("--install-only") => install_only = true,
             Some("--setup") => setup = true,
             Some("--open-mods") => open_mods = true,
+            Some("--list") => list = true,
             Some("--mods-dir") => {
                 let arg = args.next().ok_or("--mods-dir requires a folder")?;
                 let mut folder = env::current_dir().map_err(|e| e.to_string())?;
                 folder.push(arg);
                 mods_arg = Some(folder);
+            }
+            Some("--runner") => {
+                let arg = args
+                    .next()
+                    .ok_or("--runner requires the runner's program")?;
+                let mut exe = env::current_dir().map_err(|e| e.to_string())?;
+                exe.push(arg);
+                runner_arg = Some(exe);
             }
             Some("--profile") => {
                 profile_arg = Some(PathBuf::from(
@@ -526,17 +663,44 @@ fn run() -> Result<(), String> {
     let a = Americas::load(americas_arg.unwrap_or_else(|| local.join("AmericasLauncher")));
     let exe = env::current_exe().map_err(|e| e.to_string())?;
     let adjacent = exe.parent().ok_or("Missing launcher folder")?;
-    let chosen = plan(p.clone(), &a, &local, adjacent);
+    let found = discover(&a, adjacent);
+    if list {
+        if found.is_empty() {
+            say!("No runners found. Run launcher.bat --setup and pick your runner's program.");
+        }
+        for f in &found {
+            match runners::family(&f.exe) {
+                Ok(k) => say!(
+                    "{} | {} | from {}{}",
+                    k.name(),
+                    f.exe.display(),
+                    f.from,
+                    k.note().map(|n| format!(" | {n}")).unwrap_or_default()
+                ),
+                Err(e) => say!("{e}"),
+            }
+        }
+        return Ok(());
+    }
+    if let Some(exe) = runner_arg {
+        p.larp = Some(exe);
+    }
+    let chosen = plan(p.clone(), &a, &local, &found);
     let selected = if setup
         || (chosen.is_err() && !check && profile_arg.is_none() && io::stdin().is_terminal())
     {
         if let Err(e) = chosen.as_ref() {
-            println!("{e}");
+            say!("{e}");
         }
-        println!("Paste the full paths. Only the SixM launcher preferences will be saved.");
-        p.larp = Some(parse_input("LARP runner (larp.exe)")?);
-        p.game = Some(parse_input("Game executable")?);
-        let selected = plan(p.clone(), &a, &local, adjacent)?;
+        say!("Only the SixM launcher's own settings are saved.");
+        p.larp = Some(pick(&found)?);
+        let no_game = plan(p.clone(), &a, &local, &found)
+            .err()
+            .is_some_and(|e| e.contains("game executable"));
+        if no_game {
+            p.game = Some(parse_input("Game executable (game_scarlett_master.exe)")?);
+        }
+        let selected = plan(p.clone(), &a, &local, &found)?;
         // A per-launch override must not replace the saved mods preference.
         p.mods = saved_mods;
         save_profile(&p, &default_profile)?;
@@ -544,34 +708,88 @@ fn run() -> Result<(), String> {
     } else {
         chosen?
     };
-    if let Some((id, rev)) = &selected.runner {
-        println!("Americas runner: {id} ({rev})");
-    }
-    println!(
-        "Runner: {}\nGame: {}\nMods: {}\nSave data: {}\nShader cache: {}",
-        selected.larp.display(),
-        selected.game.display(),
-        selected.mods.display(),
-        selected.data.display(),
-        selected.cache.display()
-    );
-    println!("Host: {}", portable_host::target(&selected.larp)?.display());
-    if open_mods {
-        return open_mods_folder(&selected.mods);
-    }
+    describe(&selected);
     if check {
         return Ok(());
     }
+    act(
+        &selected,
+        if open_mods {
+            Act::OpenMods
+        } else if install_only {
+            Act::Install
+        } else {
+            Act::Play
+        },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Act {
+    Play,
+    Install,
+    OpenMods,
+}
+
+/// Prints what was chosen: runner, game and folders.
+fn describe(selected: &Plan) {
+    if let Some((id, rev)) = &selected.runner {
+        say!("Americas runner: {id} ({rev})");
+    }
+    let own = |p: &Option<PathBuf>| {
+        p.as_ref()
+            .map_or("the runner's own".to_owned(), |p| p.display().to_string())
+    };
+    say!(
+        "Runner: {} ({})\nGame: {}\nMods: {}\nSave data: {}\nShader cache: {}",
+        selected.larp.display(),
+        selected.family.name(),
+        selected.game.display(),
+        selected.mods.display(),
+        own(&selected.data),
+        own(&selected.cache),
+    );
+    say!(
+        "Host: {}",
+        selected.host_dir.join("sixm_host.dll").display()
+    );
+    for copy in &selected.hidden {
+        say!(
+            "Older copy, not loaded by this runner (an earlier folder wins): {}",
+            copy.display()
+        );
+    }
+    if let Some(note) = selected.family.note() {
+        say!("{note}");
+    }
+}
+
+/// Installs or updates SixM for this runner, then starts it (or opens the
+/// mods folder).
+fn act(selected: &Plan, what: Act) -> Result<(), String> {
+    let install_only = what == Act::Install;
+    if what == Act::OpenMods {
+        return open_mods_folder(&selected.mods);
+    }
     if game_running()? {
         return Err(
-            "Close LARP before installing or launching SixM. No files were changed.".into(),
+            "Close the game and its runner before installing or launching SixM. No files were changed.".into(),
         );
     }
     portable_host::verify()?;
     update(&selected.mods, game_running)?;
-    portable_host::install(&selected.larp, game_running)?;
-    prepare_port_profile(&selected)?;
+    portable_host::install_in(&selected.host_dir, game_running)?;
+    prepare_port_profile(selected)?;
+    let Some(verb) = selected.family.start_verb() else {
+        say!("SixM is installed in this runner's mods folder.");
+        return Ok(());
+    };
     if install_only {
+        if selected.mods == selected.host_dir {
+            say!(
+                "SixM is installed. You can start the game from your usual launcher too; press F8 in game for SixM."
+            );
+        }
         return Ok(());
     }
     let folder = selected.game.parent().ok_or("Missing game folder")?;
@@ -599,7 +817,8 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Could not open the game log: {e}"))?;
         writeln!(
             log,
-            "\n[SixM Launcher] Startup mod folder: {}",
+            "\n[SixM Launcher] Runner: {} | mods folder: {}",
+            selected.family.word(),
             selected.mods.display()
         )
         .map_err(|e| format!("Could not write the game log: {e}"))?;
@@ -611,32 +830,59 @@ fn run() -> Result<(), String> {
     }
     child
         .current_dir(work)
-        .arg(OsStr::new("run"))
-        .arg(&selected.game)
-        .arg("--execute")
+        .arg(OsStr::new(verb))
+        .arg(&selected.game);
+    if verb == "run" {
+        child.arg("--execute");
+    }
+    let (on, off) = selected.family.mods_on();
+    for key in off {
+        child.env_remove(key);
+    }
+    child
         .envs(opts)
+        .envs(on.iter().copied())
         .env("LOCALAPPDATA", &selected.local)
         .env("LARP_GAME_DIR", folder)
         .env("LARP_GAME_EXE", &selected.game)
-        .env("LARP_NO_MODS", "0")
         .env("SIXM_CLIENT_DLL", selected.mods.join("sixm.dll"))
+        .env("SIXM_RUNNER", selected.family.word())
         .env(
             "SIXM_HOST_LOG",
             selected.local.join("larp/logs/sixm-host.log"),
-        )
-        .env("LARP_MODS", &selected.mods)
-        .env("LARP_MODS_DIR", &selected.mods)
-        .env("LARP_DATA_DIR", &selected.data)
-        .env("LARP_CACHE_DIR", &selected.cache)
+        );
+    match selected.family {
+        Family::Larp | Family::LarpApi => {
+            child
+                .env("LARP_MODS", &selected.mods)
+                .env("LARP_MODS_DIR", &selected.mods);
+        }
+        // VODKA reads one extra folder from LARP_MODS_DIR.
+        Family::Vodka => {
+            child.env("LARP_MODS_DIR", &selected.mods);
+        }
+        _ => {}
+    }
+    if let Some(data) = &selected.data {
+        child.env("LARP_DATA_DIR", data);
+    }
+    if let Some(cache) = &selected.cache {
+        child.env("LARP_CACHE_DIR", cache);
+    }
+    child
         .spawn()
-        .map_err(|e| format!("Could not launch LARP: {e}"))?;
-    println!(
+        .map_err(|e| format!("Could not start the runner: {e}"))?;
+    say!(
         "Runner started with the bundled SixM host. Startup errors: {}",
         selected.local.join("larp/logs/sixm-host.log").display()
     );
     Ok(())
 }
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if env::args_os().len() == 1 {
+        return gui::run();
+    }
     if let Err(e) = run() {
         eprintln!("SixM Launcher: {e}");
         ExitCode::FAILURE
@@ -667,15 +913,42 @@ mod tests {
                 "GameFolder":folder,"GameExe":"Game.exe","InstalledVersions":{"custom2":"r42"}}),
             options: serde_json::json!({"runners":{"custom2":{"env":{"LARP_CACHE_DIR":cache,"PATH":"denied"}}}}),
         };
-        let got = plan(Profile::default(), &a, root, root).unwrap();
+        let got = plan(Profile::default(), &a, root, &[]).unwrap();
         assert_eq!(got.larp, larp);
         assert_eq!(got.game, game);
-        assert_eq!(got.cache, cache);
+        assert_eq!(got.cache, Some(cache));
         assert_eq!(got.runner.unwrap(), ("custom2".into(), "r42".into()));
         assert!(!got.options.contains_key("PATH"));
         assert!(!got.mods.exists());
-        assert!(!got.data.exists());
+        assert!(!got.data.unwrap().exists());
     }
+    #[test]
+    fn larpcity_keeps_its_own_saves_and_gets_sixm_beside_bin() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("Larp");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
+        let larp = root.join("bin/larp.exe");
+        fs::write(&larp, []).unwrap();
+        let game = t.path().join("game.exe");
+        fs::write(&game, []).unwrap();
+        let a = Americas {
+            dir: t.path().into(),
+            config: Value::Null,
+            options: Value::Null,
+        };
+        let p = Profile {
+            larp: Some(larp),
+            game: Some(game),
+            ..Default::default()
+        };
+        let got = plan(p, &a, &t.path().join("local"), &[]).unwrap();
+        assert_eq!(got.data, Some(root.join("data")));
+        assert_eq!(got.cache, Some(root.join("cache")));
+        assert_eq!(got.mods, root.join("mods"));
+        assert_eq!(got.host_dir, root.join("mods"));
+    }
+
     #[test]
     fn does_not_use_another_americas_runner_or_traverse_id() {
         let t = tempfile::tempdir().unwrap();
@@ -721,11 +994,11 @@ mod tests {
             },
             &a,
             root,
-            root,
+            &[],
         )
         .unwrap();
-        assert_eq!(selected.cache, neo.join("cache"));
-        assert_eq!(selected.data, neo.join("data"));
+        assert_eq!(selected.cache, Some(neo.join("cache")));
+        assert_eq!(selected.data, Some(neo.join("data")));
         assert_eq!(selected.local, neo.join("Local"));
         prepare_port_profile(&selected).unwrap();
         let keys = selected.local.join("larp/mods-data/sixm/keys.txt");

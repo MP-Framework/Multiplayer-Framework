@@ -17,9 +17,12 @@ Close the game and runner. Use the release download from the
   copy in the runner's top-level `mods` too. Start Larp with mods enabled.
 - **Optional Windows launcher:** extract `SixM-Windows-Launcher.zip`.
   Keep `launcher.bat` with `sixm-launcher.exe`. Run the batch file and
-  leave its window open. If prompted, select the runner and game
-  executables, not folders. Use the same launcher next time. It handles
-  both DLLs. See the [launcher guide](../../apps/sixm-launcher/README.txt).
+  leave its window open. It finds your runner by itself (LarpCity, VODKA,
+  larp-amd, MiniXS, Darner, ReVIctory, OceanDrive and more, also the ones
+  AmericasLauncher or the VODKA launcher set up) and puts both DLLs in the
+  folder that runner reads. After that you can play from your usual
+  launcher; run `launcher.bat --install-only` again to update. CNF Larp and
+  Gimzzy can't load mods. See the [launcher guide](../../apps/sixm-launcher/README.txt).
 
 ## Get in
 

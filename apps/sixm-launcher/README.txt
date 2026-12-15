@@ -1,8 +1,9 @@
 SIXM FOR WINDOWS | FIRST-TIME INSTALL
 ====================================
 
-SixM is a mod, not the game. Before you start, make sure your compatible
-LARP runner can launch your own local game files. The SixM launcher includes
+SixM is a mod, not the game. Before you start, make sure your runner
+(LarpCity, VODKA, larp-amd, MiniXS, Darner, ReVIctory, OceanDrive...)
+can launch your own local game files. The SixM launcher includes
 the host bridge, installs both required DLLs automatically, and does not
 install LARP or download the game. No separate host download is needed.
 
@@ -10,19 +11,50 @@ install LARP or download the game. No separate host download is needed.
    Do not download "Source code (zip)" or the server ZIP to play.
 2. In Downloads, right-click the ZIP and choose Extract All. Open the
    extracted folder. Keep launcher.bat and sixm-launcher.exe together.
-3. Close the game and LARP if either is open. Double-click launcher.bat
-   from the extracted folder. Leave the command window open while it
-   downloads, verifies and installs SixM.
-4. If asked for the runner, paste the full path to larp.exe and press
-   Enter. If asked for the game, paste the full path to
-   game_scarlett_master.exe and press Enter. Pick the actual files, not
-   folders or shortcuts. In File Explorer, right-click the file and
-   select Copy as path if you're not sure what to paste.
+3. Close the game and your runner if either is open. Double-click
+   launcher.bat (or sixm-launcher.exe) in the extracted folder. The SixM
+   Launcher window opens and lists the runners it found.
+   Pick yours and press PLAY, or INSTALL ONLY to play from your usual
+   launcher. MODS FOLDER opens the folder SixM went to. Every option
+   below (--check, --setup, --list...) still works from a command prompt.
+4. Without the window (launcher.bat --setup in a command prompt), the
+   launcher looks for the runners on this PC by itself: in
+   AmericasLauncher's and the VODKA launcher's settings, and in the
+   folders around the launcher. If it finds several, it shows a numbered
+   list: type the number of the one you play with. If it finds none,
+   paste the full path to your runner's program (larp.exe, vodka.exe,
+   victory.exe...). If asked for the game, paste the full path to
+   game_scarlett_master.exe. Right-click a file in File Explorer and
+   choose Copy as path if you're not sure what to paste.
 5. Once in the game, press F8 to open the SixM server browser. Pick
    Free Roam or Story Mode and choose Join. If asked, enter a character
    name and follow the on-screen setup.
    On Neo, new profiles use Home because Neo already uses F7 for its camera.
    Existing custom bindings are preserved.
+
+YOUR RUNNER
+-----------
+The launcher puts sixm.dll and sixm_host.dll together in the mods folder
+your runner reads first, so the game gets SixM however you start it.
+  LarpCity, larp-amd, dilih,     the mods folder beside bin\ (or beside
+  Frontier, Nerr, Neo, MiniXS    larp.exe): start from any launcher
+  VODKA                          its extra mods folder if you set one,
+                                 else mods beside vodka.exe
+  Darner, Jaxe                   the mods folder beside the program
+  OceanDrive, kilo-nvidia,       %LOCALAPPDATA%\victory\mods
+  FoxHound
+  ReVIctory                      %LOCALAPPDATA%\revictory\mods. Start
+                                 from the SixM launcher: ReVIctory only
+                                 loads mods when told to, and its own
+                                 launcher doesn't tell it
+  CNF Larp, Gimzzy               no mod loader: SixM can't run on these
+To use your usual launcher (AmericasLauncher, the VODKA launcher...),
+run launcher.bat --install-only once, then play from your launcher as
+always. Run it again (or just launcher.bat) to update SixM.
+AmericasLauncher's own SixM installer uses the same two files in the same
+folders: the SixM launcher updates that copy, it never adds a second one.
+launcher.bat --list shows every runner it found and what it knows about
+each. --runner "C:\path\to\vodka.exe" picks one for a single start.
 
 NEXT TIME
 ---------
@@ -59,20 +91,19 @@ IF IT DOESN'T WORK
 - No F8 menu: confirm the game started from launcher.bat and check the
   command window for a path, download or installation error.
 - The printed startup log (sixm-host.log) reports missing clients,
-  unsupported title builds and initialization failures. A port must have
-  native DLL loading or the complete SixM mod API. Ports with a different
-  title-image/TLS loader require additional integration. Startup loading has
-  been checked on stock Larp 1.3.0 and Neo Test 5; in-game menu behavior on
-  these stock ports remains unverified. The original API-enabled SixM runner
-  continues to use its existing client initialization path.
+  unsupported title builds and initialization failures. A runner must load
+  native DLL mods; CNF Larp and Gimzzy don't. The original API-enabled
+  SixM runner continues to use its existing client initialization path.
+- "Older copy, not loaded": a sixm.dll in a folder your runner reads later
+  is never loaded (the first folder wins). You may delete it.
 - To check the selected paths without installing or playing, run
   launcher.bat --check from that same command window.
 
 MANUAL MOD ZIP (IF YOU ALREADY KNOW YOUR MODS FOLDER)
 ----------------------------------------------------
 The current manual package contains BOTH sixm_host.dll and sixm.dll.
-With the game closed, back up old copies and copy both DLLs directly into
-the runner's scanned mods folder, typically the mods folder beside larp.exe.
+With the game closed, back up old copies and copy both DLLs together into
+your runner's mods folder (see YOUR RUNNER above).
 Keep one active host copy; an older copy in an earlier scanned folder can
 hide the new one. Restart with mods enabled. API-enabled custom runners
 must use that same folder as LARP_MODS. If unsure, use the launcher above.

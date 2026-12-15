@@ -40,6 +40,21 @@ static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// One thing that happened (a car put in place, freed), as numbers: at most a
 /// few a window. `ev=` lines go with the rest to the server's log.
+/// The runner this game runs on, as one word for the join line: what the SixM
+/// launcher said, else the program's own name. Nothing else about the PC.
+pub fn runner() -> &'static str {
+    const KNOWN: &[&str] = &["larp", "vodka", "minixs", "darner", "jaxe", "revictory", "victory"];
+    let said = std::env::var("SIXM_RUNNER").ok();
+    let name = said.or_else(|| {
+        std::env::current_exe().ok()?.file_stem()?.to_str().map(str::to_ascii_lowercase)
+    });
+    match name.as_deref() {
+        Some("foxhound") => "victory",
+        Some(n) => KNOWN.iter().find(|k| **k == n).copied().unwrap_or("other"),
+        None => "other",
+    }
+}
+
 pub fn event(line: String) {
     // One kind a second at most: a stuck crowd of cars sent 35 `ev=freed` in 4 s.
     static LAST: Mutex<Vec<(String, Instant, u32)>> = Mutex::new(Vec::new());
@@ -143,6 +158,11 @@ impl Window {
     pub fn snapped(&mut self) {
         self.snaps += 1;
     }
+}
+
+#[test]
+fn runner_is_one_known_word() {
+    assert!(["larp", "vodka", "minixs", "darner", "jaxe", "revictory", "victory", "other"].contains(&runner()));
 }
 
 #[test]

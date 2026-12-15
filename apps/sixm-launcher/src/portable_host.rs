@@ -7,19 +7,6 @@ use std::{
 const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sixm_host.dll"));
 const EXPECTED: &str = include_str!("../host.sha256");
 
-pub fn target(runner: &Path) -> Result<PathBuf, String> {
-    let bin = runner.parent().ok_or("Missing runner folder")?;
-    // Test 5 and regular Larp both deduplicate before loading: repair the
-    // earlier root copy when it exists, instead of installing a hidden copy.
-    if let Some(root) = bin.parent() {
-        let first = root.join("mods/sixm_host.dll");
-        if first.is_file() {
-            return Ok(first);
-        }
-    }
-    Ok(bin.join("mods/sixm_host.dll"))
-}
-
 pub fn verify() -> Result<(), String> {
     verify_bytes(DLL, EXPECTED.trim())
 }
@@ -31,14 +18,15 @@ fn verify_bytes(bytes: &[u8], expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(
-    runner: &Path,
+/// Installs the host into `folder`, beside sixm.dll: it finds the client there.
+pub fn install_in(
+    folder: &Path,
     game_is_running: impl Fn() -> Result<bool, String>,
 ) -> Result<PathBuf, String> {
     verify()?;
-    let dest = target(runner)?;
+    let dest = folder.join("sixm_host.dll");
     install_bytes(&dest, DLL, EXPECTED.trim(), game_is_running)?;
-    println!("SixM host verified: {}", dest.display());
+    crate::say!("SixM host verified: {}", dest.display());
     Ok(dest)
 }
 
@@ -76,18 +64,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repairs_the_first_scanned_copy_and_preserves_other_mods() {
+    fn repairs_the_installed_copy_and_preserves_other_mods() {
         let root = tempfile::tempdir().unwrap();
-        let runner = root.path().join("bin/larp.exe");
         let first = root.path().join("mods/sixm_host.dll");
-        assert_eq!(
-            target(&runner).unwrap(),
-            root.path().join("bin/mods/sixm_host.dll")
-        );
         fs::create_dir_all(first.parent().unwrap()).unwrap();
         fs::write(&first, b"old").unwrap();
         fs::write(first.parent().unwrap().join("another-mod.dll"), b"keep").unwrap();
-        assert_eq!(target(&runner).unwrap(), first);
         let bytes = b"MZ test host";
         install_bytes(&first, bytes, &sha256_hex(bytes), || Ok(false)).unwrap();
         assert_eq!(fs::read(&first).unwrap(), bytes);
@@ -136,7 +118,7 @@ mod tests {
             &client,
         )
         .unwrap();
-        install(&runner, || Ok(false)).unwrap();
+        install_in(&runner.parent().unwrap().join("mods"), || Ok(false)).unwrap();
         let log = root.path().join("logs/host.log");
         let game = root.path().join("game_scarlett_master.exe");
         // A missing file lets a fast runner exit before the DLL's worker is
