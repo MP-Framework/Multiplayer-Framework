@@ -64,6 +64,18 @@ struct Pending {
     sent: Instant,
     /// Counted in the group's summary, not told on its own.
     group: bool,
+    /// Already within reach when asked: being seen there later says nothing
+    /// about their game having moved them, so the admin is told that instead.
+    already: bool,
+}
+
+/// Whether `at` is within `within` m of `spot`.
+fn near(at: [f32; 3], spot: [f32; 3], within: f32) -> bool {
+    at.iter()
+        .zip(spot)
+        .map(|(a, b)| (a - b) * (a - b))
+        .sum::<f32>()
+        <= within * within
 }
 
 enum Outcome {
@@ -82,16 +94,25 @@ fn judge(p: &Pending, now: Instant, seen: Option<Option<([f32; 3], Instant)>>) -
     };
     if let Some((at, when)) = pose
         && when > p.sent
-        && at
-            .iter()
-            .zip(p.spot)
-            .map(|(a, b)| (a - b) * (a - b))
-            .sum::<f32>()
-            <= p.within * p.within
+        && near(at, p.spot, p.within)
     {
         return Some(Outcome::Arrived);
     }
     (now.saturating_duration_since(p.sent) >= ARRIVE_BY).then_some(Outcome::Late)
+}
+
+/// Which of `src`'s waiting moves their game's refusal answers. A player can
+/// wait on two at once, a group's and a single one, and the refusal doesn't
+/// say which. The newest: a game refuses as soon as it is asked, so a refusal
+/// while the older move goes ahead ("still teleporting") is for the newer one.
+/// If it was for the older, the newer one still settles by itself, within 20 s.
+fn answered(moved: &[Pending], src: u32, session: u64) -> Option<usize> {
+    moved
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.target == src && p.target_session == session)
+        .max_by_key(|(_, p)| p.sent)
+        .map(|(i, _)| i)
 }
 
 /// A game's own reason for refusing, safe to show an admin: one line, no
@@ -114,6 +135,7 @@ fn clean(reason: &str) -> String {
 
 fn outcome_text(p: &Pending, o: &Outcome) -> String {
     match o {
+        Outcome::Arrived if p.already => format!("#{} is already at #{}.", p.target, p.to),
         Outcome::Arrived => format!("Moved #{} to #{}.", p.target, p.to),
         Outcome::Refused(why) => format!("#{} couldn't move: {why}.", p.target),
         Outcome::Left => format!("#{} left before arriving.", p.target),
@@ -393,6 +415,8 @@ impl Moves {
                         within: GROUP_ARRIVE_WITHIN,
                         sent: now,
                         group: true,
+                        // The summary counts where they ended up.
+                        already: false,
                     });
                 }
                 sent
@@ -476,11 +500,7 @@ impl Moves {
         let Some(session) = h.peers.get(&src).map(|p| p.session) else {
             return;
         };
-        if let Some(i) = self
-            .moved
-            .iter()
-            .position(|p| p.target == src && p.target_session == session)
-        {
+        if let Some(i) = answered(&self.moved, src, session) {
             let p = self.moved.remove(i);
             self.finish(&h, &p, &Outcome::Refused(clean(reason)));
         }
@@ -540,6 +560,9 @@ impl Moves {
                 };
                 let sent = dispatch(b, to, "summon", "", anchors(to));
                 if let (true, Some((spot, _))) = (sent, to.raw_pose) {
+                    let already = b
+                        .raw_pose
+                        .is_some_and(|(at, _)| near(at, spot, ARRIVE_WITHIN));
                     // A newer move for the same player replaces an older one.
                     self.moved.retain(|p| p.group || p.target != id);
                     self.moved.push(Pending {
@@ -552,6 +575,7 @@ impl Moves {
                         within: ARRIVE_WITHIN,
                         sent: Instant::now(),
                         group: false,
+                        already,
                     });
                 }
                 sent
@@ -601,6 +625,7 @@ fn group_report_distinguishes_dispatch_from_arrival_and_cancellation() {
     assert_eq!(group_text(0, 0, 4, false), "Moved 0 of 0; 4 not sent.");
 }
 
+#[cfg(test)]
 fn pending(sent: Instant) -> Pending {
     Pending {
         admin: 1,
@@ -612,6 +637,7 @@ fn pending(sent: Instant) -> Pending {
         within: ARRIVE_WITHIN,
         sent,
         group: false,
+        already: false,
     }
 }
 
@@ -662,6 +688,16 @@ fn arrival_is_judged_from_the_position_the_server_sees() {
 fn what_the_admin_reads() {
     let p = pending(Instant::now());
     assert_eq!(outcome_text(&p, &Outcome::Arrived), "Moved #20 to #30.");
+    // Already beside #30 when asked: nothing shows their game moved them.
+    let there = Pending {
+        already: true,
+        ..pending(Instant::now())
+    };
+    assert_eq!(
+        outcome_text(&there, &Outcome::Arrived),
+        "#20 is already at #30."
+    );
+    assert_eq!(outcome_text(&there, &Outcome::Late), "#20 didn't arrive.");
     assert_eq!(outcome_text(&p, &Outcome::Late), "#20 didn't arrive.");
     assert_eq!(
         outcome_text(&p, &Outcome::Left),
@@ -800,4 +836,43 @@ fn old_games_get_the_slots_they_know_and_nobody_shares_one() {
     // Old games only: 64 fit, the rest are told about.
     let (slots, left_out) = assign_slots((0..80).map(|i| (i, true)).collect());
     assert_eq!((slots.len(), left_out), (64, 16));
+}
+
+/// A refusal settles the player's newest waiting move, and never another
+/// player's or a past connection's.
+#[test]
+fn a_refusal_answers_the_newest_move_its_player_waits_on() {
+    let t = Instant::now();
+    let later = |s| t + Duration::from_secs(s);
+    let moved = [
+        Pending {
+            group: true,
+            ..pending(t)
+        },
+        Pending {
+            target: 21,
+            ..pending(later(2))
+        },
+        pending(later(1)),
+        Pending {
+            target_session: 199,
+            ..pending(later(3))
+        },
+    ];
+    assert_eq!(answered(&moved, 20, 200), Some(2));
+    assert_eq!(answered(&moved[..2], 20, 200), Some(0));
+    assert_eq!(answered(&moved, 22, 200), None);
+}
+
+/// Every slot a game lands a group in is close enough to count as arrived.
+#[test]
+fn every_group_slot_is_within_arrival_reach() {
+    for slot in 0..crate::group_slots::GROUP_SLOTS {
+        let [x, y] = crate::group_slots::group_offset(slot).unwrap();
+        assert!(
+            near([x, y, 0.0], [0.0; 3], GROUP_ARRIVE_WITHIN),
+            "slot {slot}"
+        );
+    }
+    assert_eq!(usize::from(crate::group_slots::GROUP_SLOTS), GROUP_LIMIT);
 }

@@ -250,4 +250,20 @@ fn a_move_starts_the_arrival_timer_and_a_refusal_is_passed_on() {
         vm.eval("return table.concat(refused, '|')").unwrap(),
         json!("2:still teleporting")
     );
+    // Two a second from one game, as many moves as it can wait on; the rest
+    // wait for the next second. Another game has its own two.
+    for _ in 0..5 {
+        vm.fire_net("moderation:refused", Some(2), &[json!("again")]);
+    }
+    vm.fire_net("moderation:refused", Some(5), &[json!("busy")]);
+    assert_eq!(
+        vm.eval("return table.concat(refused, '|')").unwrap(),
+        json!("2:still teleporting|2:again|5:busy")
+    );
+    vm.load("later", "clock += 1").unwrap();
+    vm.fire_net("moderation:refused", Some(2), &[json!("later")]);
+    assert_eq!(
+        vm.eval("return refused[#refused]").unwrap(),
+        json!("2:later")
+    );
 }

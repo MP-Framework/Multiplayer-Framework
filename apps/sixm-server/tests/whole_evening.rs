@@ -140,6 +140,8 @@ struct Crowd {
     ids: [u32; N],
     seats: [i8; N],
     away: Option<usize>,
+    /// Standing 500 m off the others.
+    far: Option<usize>,
     car: Option<(u32, usize)>,
     seq: u32,
     deadline: Instant,
@@ -190,6 +192,9 @@ impl Crowd {
             pos: [4. + ((SEED + i as u32 * 7) % 23) as f32, 0., 0.],
             ..Default::default()
         };
+        if self.far == Some(i) {
+            state.pos[0] += 500.;
+        }
         if self.seats[i] != NO_SEAT {
             state.pos = [0.; 3];
             state.seat_parent = self.car.unwrap().0;
@@ -267,6 +272,7 @@ fn whole_evening() {
         ids: [0; N],
         seats: [NO_SEAT; N],
         away: None,
+        far: None,
         car: None,
         seq: 0,
         deadline,
@@ -378,6 +384,9 @@ fn whole_evening() {
             .any(|e| matches!(e, Event::Notice(t) if t.to_lowercase().contains("only an admin")))
     });
     p.check("refused");
+    // Far off when asked, so being seen at the spot later means they came.
+    p.far = Some(1);
+    p.check("far off");
     p.client(0).command(&format!("move #{} @s", p.ids[1]));
     until(deadline, "moved at once", || {
         p.client(1).events().iter().any(|e| {
@@ -402,6 +411,7 @@ fn whole_evening() {
         || admin_notices(&p).iter().any(|t| t == "Move request sent."),
     );
     // The server sees them at the spot (the states below are near it): told.
+    p.far = None;
     p.check("move requested");
     let (admin, moved) = (p.ids[0], p.ids[1]);
     until(
@@ -429,6 +439,20 @@ fn whole_evening() {
             .any(|t| *t == format!("#{moved} couldn't move: still teleporting."))
     });
     p.check("move refused");
+    // Already beside the admin when asked: told so, not that they moved.
+    p.client(0).command(&format!("move #{moved} @s"));
+    until(deadline, "asked while there", || {
+        p.client(1)
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Script { name, .. } if name == "moderation:move"))
+    });
+    p.check("seen while there");
+    until(deadline, "being there already is not called a move", || {
+        admin_notices(&p)
+            .iter()
+            .any(|t| *t == format!("#{moved} is already at #{admin}."))
+    });
 
     // A fresh server process must preserve policy, not transient cars or seats.
     drop(h);

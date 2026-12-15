@@ -58,13 +58,17 @@ reason for the same). Reserve `moderation:move` for server replies.
 A move is only a request: the moved player's own game makes it, or refuses.
 The server tells the admin how each ended, from where it sees the player:
 `Moved #20 to #30.` once they are near the spot (40 m; 80 m from a group's
-centre), `#20 didn't arrive.` after 20 seconds, `#20 left before arriving.`,
+centre), `#20 is already at #30.` if they were that near when asked (being
+seen there proves nothing), `#20 didn't arrive.` after 20 seconds,
+`#20 left before arriving.`,
 or `#20 couldn't move: <reason>.` when their game says no with
 `moderation:refused`. A group is told once, as `Moved 18 of 20; 2 didn't
 arrive.` An older game says nothing when it refuses, so the server falls back
 to the position check and the 20 seconds. Reserve `moderation:refused` for the
 game's own refusals: a game sends it with one string (its reason, shown to the
-admin as one short line), and only the player asked can settle their own move.
+admin as one short line), and only the player asked can settle their own move:
+the newest one, when they wait on a group's and a single one. Each game's
+first two refusals in a second count; the rest are dropped.
 
 A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 

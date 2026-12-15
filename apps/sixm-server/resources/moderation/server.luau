@@ -45,7 +45,10 @@ local function run(src, action, id, reason, ticket)
 	if src == 0 then print(result) elseif result ~= "" then notice(src, result) end
 end
 
-on("player_left", function(p) ready[p.id] = nil end)
+-- Refusals each game may send in a second: a player waits on two moves at
+-- most (a group's and a single one), so more is noise.
+local refusals = {}
+on("player_left", function(p) ready[p.id], refusals[p.id] = nil, nil end)
 
 local function target(src, args, action)
 	if not is_admin(src) then return end
@@ -180,7 +183,15 @@ end
 
 -- A game that won't make the move it was asked for says why (its own words).
 net.on("moderation:refused", function(src: number, reason: any)
-	if type(reason) == "string" then move_refused(src, reason) end
+	if type(reason) ~= "string" then return end
+	local r = refusals[src]
+	if not r or now() >= r.reset then
+		r = {reset=now() + 1, left=2}
+		refusals[src] = r
+	end
+	if r.left == 0 then return end
+	r.left -= 1
+	move_refused(src, reason)
 end)
 
 register_command("move", function(src, args)
