@@ -203,19 +203,43 @@ fn kept(chords: impl Iterator<Item = u32>, held: u32) -> u32 {
     chords.filter(|&c| c != 0 && held & MODS == c & MODS).fold(0, |kept, c| kept | (c & !MODS))
 }
 
+/// The shortcut buttons the game saw go down and that are still held: they
+/// stay the game's when a modifier comes after. Holding D-pad Left (the radio
+/// wheel) and then pressing LB (the next station) is not the spawn menu, and
+/// keeping Left then would let go of it for the game and close the wheel.
+static GAME_HELD: AtomicU32 = AtomicU32::new(0);
+
+/// Of the buttons [`kept`] would keep (`wanted`), those still kept with
+/// `held` down, and the buttons the game holds after this read (`theirs`
+/// before it). `seen`: the buttons whose state this read knows.
+fn kept_after(wanted: u32, held: u32, seen: u32, theirs: u32) -> (u32, u32) {
+    let down = held & seen & !MODS;
+    let theirs = theirs & !seen | down & (theirs | !wanted);
+    (wanted & !theirs, theirs)
+}
+
 /// The buttons the game is not to see now, with `held` down ([`kept`]): of
-/// the shortcuts live now.
-pub fn kept_from_game(held: u32) -> u32 {
-    if held & MODS == 0 {
-        return 0;
-    }
-    let now = clock();
-    let live = CHORDS
-        .iter()
-        .zip(&ASKED)
-        .filter(|(_, asked)| live(asked.load(Ordering::Relaxed), now))
-        .map(|(c, _)| c.load(Ordering::Relaxed));
-    kept(live, held)
+/// the shortcuts live now, and not those the game had before their modifier
+/// ([`GAME_HELD`]). `seen`: the buttons whose state `held` gives.
+pub fn kept_from_game(held: u32, seen: u32) -> u32 {
+    let wanted = if held & MODS == 0 {
+        0
+    } else {
+        let now = clock();
+        let live = CHORDS
+            .iter()
+            .zip(&ASKED)
+            .filter(|(_, asked)| live(asked.load(Ordering::Relaxed), now))
+            .map(|(c, _)| c.load(Ordering::Relaxed));
+        kept(live, held)
+    };
+    let mut out = 0;
+    let _ = GAME_HELD.fetch_update(Ordering::AcqRel, Ordering::Acquire, |theirs| {
+        let (k, theirs) = kept_after(wanted, held, seen, theirs);
+        out = k;
+        Some(theirs)
+    });
+    out
 }
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
@@ -923,10 +947,83 @@ mod tests {
         assert_eq!(CHORDS[Up as usize].load(Ordering::Relaxed), 0);
         assert_eq!(CHORDS[Roster as usize].load(Ordering::Relaxed), pad::RIGHT_SHOULDER | pad::DOWN);
         // Nothing asked for: nothing kept.
-        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER), 0);
+        let all = !0;
+        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), 0);
         ASKED[Roster as usize].store(clock(), Ordering::Relaxed);
-        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER), pad::DOWN);
+        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), pad::DOWN);
+        // Down held first, then R1: Down stays the game's until let go.
+        assert_eq!(kept_from_game(pad::DOWN, all), 0);
+        assert_eq!(
+            kept_from_game(pad::RIGHT_SHOULDER | pad::DOWN, all) & pad::DOWN,
+            0
+        );
+        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), pad::DOWN);
         ASKED[Roster as usize].store(0, Ordering::Relaxed);
+        assert_eq!(kept_from_game(0, all), 0);
+    }
+    #[test]
+    fn a_button_the_game_had_before_the_modifier_stays_the_games() {
+        let (lb, rb, left, right) = (
+            pad::LEFT_SHOULDER,
+            pad::RIGHT_SHOULDER,
+            pad::LEFT,
+            pad::RIGHT,
+        );
+        let chords = || {
+            defaults()
+                .into_iter()
+                .map(|b| b.pad)
+                .filter(|c| c & MODS != 0 && c & !MODS != 0)
+        };
+        let all = !0;
+        // One read of the whole pad after another, as XInput gives it.
+        let read = |theirs: &mut u32, held: u32| {
+            let (k, t) = kept_after(kept(chords(), held), held, all, *theirs);
+            *theirs = t;
+            k & held
+        };
+        // The radio wheel: D-pad Left held, then LB for the next station. The
+        // game keeps Left the whole time, so the wheel stays open.
+        let mut theirs = 0;
+        assert_eq!(read(&mut theirs, left), 0);
+        assert_eq!(read(&mut theirs, left | lb), 0, "Left stays the game's");
+        assert_eq!(read(&mut theirs, left), 0);
+        assert_eq!(read(&mut theirs, left | lb), 0, "LB again");
+        assert_eq!(read(&mut theirs, lb), 0);
+        assert_eq!(theirs, 0, "let go");
+        // Then Left pressed while LB is held: the spawn menu's, as before.
+        assert_eq!(read(&mut theirs, lb | left), left);
+        assert_eq!(read(&mut theirs, lb | left), left);
+        // LB let go while Left is still down: the game has Left from then on.
+        assert_eq!(read(&mut theirs, left), 0);
+        assert_eq!(read(&mut theirs, left | lb), 0);
+        assert_eq!(read(&mut theirs, 0), 0);
+        // Only the button held first: Right pressed with LB is still chat's.
+        assert_eq!(read(&mut theirs, left), 0);
+        assert_eq!(read(&mut theirs, left | lb | right), right);
+        assert_eq!(read(&mut theirs, 0), 0);
+        // R1 + Up (the browser) is untouched by a Left the game holds.
+        assert_eq!(read(&mut theirs, left), 0);
+        assert_eq!(read(&mut theirs, left | rb | pad::UP), pad::UP);
+        assert_eq!(read(&mut theirs, 0), 0);
+    }
+    #[test]
+    fn a_read_of_one_button_leaves_the_others_alone() {
+        let (lb, left, right) = (pad::LEFT_SHOULDER, pad::LEFT, pad::RIGHT);
+        let wanted = left | right;
+        // SDL asks for one button at a time: a read of Right while Left is
+        // the game's does not forget Left.
+        let (_, theirs) = kept_after(0, left, left | MODS, 0);
+        assert_eq!(theirs, left);
+        let (k, theirs) = kept_after(wanted, lb | right, right | MODS, theirs);
+        assert_eq!((k & right, theirs), (right, left));
+        let (k, theirs) = kept_after(wanted, lb | left, left | MODS, theirs);
+        assert_eq!((k & left, theirs), (0, left));
+        // Left let go: the next read of it forgets it.
+        let (_, theirs) = kept_after(wanted, lb, left | MODS, theirs);
+        assert_eq!(theirs, 0);
+        // The shoulders themselves are never the game's to hold here.
+        assert_eq!(kept_after(0, lb, !0, 0).1, 0);
     }
     #[test]
     fn pages_and_tabs_get_lb_and_rb_once_and_keep_a_players_choice() {

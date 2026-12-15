@@ -19,7 +19,7 @@ fn xinput_buttons(raw: u16) -> u32 {
 /// (`keys::kept_from_game`): a sixm shortcut's button while its modifier is held.
 #[cfg(any(windows, test))]
 pub fn xinput_kept(raw: u16) -> u16 {
-    let kept = crate::keys::kept_from_game(xinput_buttons(raw));
+    let kept = crate::keys::kept_from_game(xinput_buttons(raw), !0);
     MAP.iter().filter(|&&(_, mapped)| kept & mapped != 0).fold(0, |bits, &(bit, _)| bits | bit) & raw
 }
 
