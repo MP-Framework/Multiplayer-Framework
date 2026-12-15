@@ -114,7 +114,7 @@ fn movers(script: &str) -> Vm {
         end
         function moderate(_, action, id, to)
             if action == "tp_group" then
-                table.insert(moved, "group>" .. id)
+                table.insert(moved, "group>" .. id .. to)
                 return "Group move queued; arrival is not confirmed."
             end
             assert(action == "tp")
@@ -154,6 +154,10 @@ fn move_requires_an_explicit_source_and_destination() {
     assert!(m(1, "Andy @s").1.is_empty());
     assert!(m(1, "#4 Andy").1.is_empty());
     assert_eq!(m(1, "#2 @s"), ("Move request sent. Arrival is not confirmed.".into(), "2>1".into()));
+    assert_eq!(m(1, "#6 @s --force").1, "6>1 force");
+    assert_eq!(m(1, "#6 @s --FORCE").1, "6>1 force");
+    assert!(m(1, "#6 @s force").1.is_empty());
+    assert!(m(1, "#6 @s --force now").1.is_empty());
     assert_eq!(m(1, "#3 @s").0, "Request not sent.");
     assert_eq!(m(1, "#2 @p").1, "2>1");
     assert!(m(1, "@p #2").0.contains("selects you"));
@@ -173,6 +177,7 @@ fn group_command_queues_one_operation_and_advances_on_timer() {
     assert_eq!(moving(&vm, 1, "@a @s"),
         ("Group move queued; arrival is not confirmed.".into(), "group>1".into()));
     vm.load("advance", "local first = step; step = nil; first(); assert(step); local last = step; step = nil; last(); assert(step == nil)").unwrap();
+    assert_eq!(moving(&vm, 1, "@a @s --force").1, "group>1force");
 }
 
 #[test]

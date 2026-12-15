@@ -51,7 +51,9 @@ Commands call `fn(source, args, raw)`. Console source is 0; client uses its own 
 ## Server
 
 Moderation also uses `moderate` for goto, bring and acceptbring (code in reason)
-from a live player command. Reserve `moderation:move` for server replies.
+from a live player command, and for admin moves: `tp` (the destination's id in
+reason, `"<id> force"` to move an admin too) and `tp_group` (`"force"` in
+reason for the same). Reserve `moderation:move` for server replies.
 
 A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 

@@ -45,7 +45,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/acceptbring` | `#id code` | Accept the exact invitation in chat. Travel on foot or as a solo driver. |
 | `/zone` | `[#id] [number]` | **Admin:** show your zone or move yourself or a player by number (0–999). Main is 0; 1 is reserved for story players, who cannot switch to other zones here. |
 | `/tp` | nothing, `#id`, `name`, `@p` or `@r` | Nothing: go to your waypoint on the pause map (see [map marker and meeting friends](#map-marker-and-meeting-friends)). Otherwise teleport near a visible player: `@p` is the nearest, `@r` anyone. A server can turn either off. |
-| `/tp` | `who to` | **Admin:** request moves without consent. Both values must be explicit: `#id`, `@p` (nearest, possibly yourself), `@r` (random other player), `@a` (group, first only) or `@s` (you, second only). Examples: `/tp #2 #4`, `/tp @a @s`. Names and `/tp player #5` remain visits. Admins aren't moved; both must be alive in main free roam. |
+| `/tp` | `who to` | **Admin:** request moves without consent. Both values must be explicit: `#id`, `@p` (nearest, possibly yourself), `@r` (random other player), `@a` (group, first only) or `@s` (you, second only). Examples: `/tp #2 #4`, `/tp @a @s`. Names and `/tp player #5` remain visits. Admins aren't moved unless you add `--force` (`/tp @a @s --force`); both must be alive in main free roam. A moved player in a car gets out first. |
 | `/move` | `who to` | **Admin:** the same as `/tp who to`, which runs it. |
 | `/tpwp` | none | Older games: travel to your marker. New games: use `/tp`. |
 | `/meet` | `[#id, go or off]` | Invite everyone in free roam, or one player, to your marker; accept or decline. |

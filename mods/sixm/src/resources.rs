@@ -662,7 +662,7 @@ type GroupSpot = (u8, [f32; 3]);
 /// Reads `5 1.5 -20 3.25` (`group_code` in larp-net).
 fn group_spot(code: &str) -> Option<GroupSpot> {
     let mut words = code.split(' ');
-    let slot = words.next()?.parse::<u8>().ok().filter(|s| *s < 64)?;
+    let slot = words.next()?.parse::<u8>().ok().filter(|s| *s < crate::tp::GROUP_SLOTS)?;
     let mut centre = [0f32; 3];
     for n in &mut centre { *n = words.next()?.parse::<f32>().ok().filter(|n| n.is_finite())?; }
     words.next().is_none().then_some((slot, centre))
@@ -3144,7 +3144,8 @@ fn only_the_oldest_bundles_go_when_they_take_too_much() {
 #[test]
 fn a_group_spot_is_a_slot_and_a_centre() {
     assert_eq!(group_spot("5 1.5 -20 3.25"), Some((5, [1.5, -20.0, 3.25])));
-    for bad in ["", "5", "64 1 2 3", "-1 1 2 3", "5 1 2", "5 1 2 3 4", "5 1 NaN 3", "5 1 inf 3"] {
+    assert_eq!(group_spot("249 0 0 0"), Some((249, [0.; 3])));
+    for bad in ["", "5", "250 1 2 3", "-1 1 2 3", "5 1 2", "5 1 2 3 4", "5 1 NaN 3", "5 1 inf 3"] {
         assert_eq!(group_spot(bad), None, "{bad}");
     }
 }

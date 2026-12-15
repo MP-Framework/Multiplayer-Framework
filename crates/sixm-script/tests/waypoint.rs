@@ -165,6 +165,7 @@ fn one_tp_goes_to_the_waypoint_a_player_or_moves_others() {
     ));
     assert_eq!(tp(&admin, "#2 #4").2, "move #2 #4");
     assert_eq!(tp(&admin, "@a @s").2, "move @a @s");
+    assert_eq!(tp(&admin, "@a @s --force").2, "move @a @s --force");
     assert_eq!(
         tp(&admin, "two words").1,
         "two words",

@@ -814,7 +814,7 @@ impl Host {
                 let Some(context) = session.get() else { return Ok("Run this command directly.".to_owned()) };
                 if (src == 0) != context.0.is_none() { return Ok("Admin access required.".to_owned()) }
                 if action == "tp_group" {
-                    return Ok(moves.borrow_mut().start_group(&h, &roles, context, src, id));
+                    return Ok(moves.borrow_mut().start_group(&h, &roles, context, src, id, reason == "force"));
                 }
                 if matches!(action.as_str(), "goto" | "bring" | "acceptbring" | "tp") {
                     return Ok(moves.borrow_mut().run(&h, &roles, context, src, &action, id, &reason));

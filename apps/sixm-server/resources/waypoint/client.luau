@@ -128,7 +128,9 @@ end
 local function tp(_, args)
     if #args == 0 then return request("travel", 0) end
     local text = table.concat(args, " ")
-    if #args == 2 and explicit(args[1]) and explicit(args[2]) then
+    -- `--force` last: admins are moved too.
+    local force = #args == 3 and args[3]:lower() == "--force"
+    if (#args == 2 or force) and explicit(args[1]) and explicit(args[2]) then
         if not rights.admin then return ui.notify("Only an admin can move other players.") end
         if args[1]:lower() == "@s" then return ui.notify("To visit someone, use /tp #id.") end
         if args[2]:lower() == "@a" then return ui.notify("Choose one destination.") end
@@ -162,6 +164,7 @@ register_command("tp", tp, {help="go to your waypoint, or to a player: /tp [name
         "@p: the nearest player   @r: a random player",
         "admins: use #id or selectors for BOTH values, e.g. /tp #2 @s",
         "admins: @a only first (group), @s only second (you); @p may be you",
+        "admins: add --force to move other admins too, e.g. /tp @a @s --force",
     }})
 register_command("tpwp", function()
     if type(teleport.player) ~= "function" then return request("travel", 0) end

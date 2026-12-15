@@ -36,26 +36,53 @@ impl Entry {
 pub struct Moves { invites: BTreeMap<u32, Entry>, group: Option<Group> }
 
 // VM-owned: stopping/reloading moderation drops the queue and its timer.
-const GROUP_LIMIT: usize = 64;
-const GROUP_BATCH: usize = 2;
+/// The most slots a game lays out (`GROUP_SLOTS` in sixm's `tp_target`).
+const GROUP_LIMIT: usize = 250;
+/// The slots builds up to 191 know: they lay out 0 to 63 and refuse the rest.
+/// Newer games put those 64 in the very same spots, so a group of old and new
+/// games lands apart as long as the old ones only get these.
+const OLD_GROUP_SLOTS: usize = 64;
+/// The first build that knows all of [`GROUP_LIMIT`].
+const ALL_SLOTS_FROM: u32 = 192;
+
+/// Landing slots for a group, in id order: older games first (the low slots
+/// are the only ones they know), then the newer ones after them. Older games
+/// past the 64 they know are left out; the second number says how many.
+fn assign_slots(mut players: Vec<(u32, bool)>) -> (Vec<(u32, usize)>, usize) {
+    players.sort_unstable_by_key(|&(id, old)| (!old, id));
+    let (mut out, mut left_out, mut next) = (Vec::new(), 0, 0);
+    for (id, old) in players {
+        if (old && next >= OLD_GROUP_SLOTS) || next >= GROUP_LIMIT {
+            left_out += 1;
+            continue;
+        }
+        out.push((id, next));
+        next += 1;
+    }
+    (out, left_out)
+}
+/// 32 a second: a full server is sent in a few seconds.
+const GROUP_BATCH: usize = 16;
 const GROUP_INTERVAL: Duration = Duration::from_millis(500);
 /// Before the first batch: long enough that everyone in the zone was sent the
 /// target's place since the group began (once in `FAR_EVERY`, 1 s), so each
 /// game can check the centre it is given against where it sees the target.
-const GROUP_SETTLE: Duration = Duration::from_millis(2500);
-#[derive(PartialEq, Eq)]
+const GROUP_SETTLE: Duration = Duration::from_secs(1);
+#[derive(Clone, PartialEq, Eq)]
 struct Life { session: u64, since: Instant }
 fn life(p: &Peer) -> Option<Life> {
     ready(p).then_some(Life { session: p.session, since: p.mobility.since? })
 }
 struct Group {
     admin: u32,
-    admin_life: Life,
+    admin_session: u64,
     target: u32,
-    target_life: Life,
+    target_session: u64,
     /// Where the target was when the group began: the one centre everybody's
     /// slot is laid out around.
     origin: [f32;3],
+    /// Other admins are moved too (`--force`).
+    force: bool,
     pending: std::collections::VecDeque<(u32, Life, usize)>,
     next: Instant,
     requested: usize,
@@ -63,9 +90,12 @@ struct Group {
 }
 impl Group {
     // False means discard this queue, including on cancellation between batches.
-    fn advance(&mut self, now: Instant, enabled: bool, admin: Option<Life>, target: Option<Life>,
+    // An admin's move goes on while the admin and the target are here: moving,
+    // dying or a late update of theirs doesn't stop it, everyone still goes to
+    // `origin`.
+    fn advance(&mut self, now: Instant, enabled: bool, admin: bool, target: bool,
                mut send: impl FnMut(u32, Life, usize) -> bool) -> bool {
-        if !enabled || admin.as_ref() != Some(&self.admin_life) || target.as_ref() != Some(&self.target_life) {
+        if !enabled || !admin || !target {
             return false;
         }
         if now >= self.next {
@@ -84,20 +114,32 @@ fn group_text(requested: usize, skipped: usize, stopped: bool) -> String {
         if stopped { "Group stopped. " } else { "" })
 }
 
+/// Whether `p` is connected and in main Free Roam.
+fn here(p: &Peer) -> bool {
+    p.announced && p.conn.close_reason().is_none() && p.zone == 0
+}
+
+/// Whether a group goes on for its admin or its destination, as now seen
+/// (`session`, [`here`]): the same connection as when it began, still in main
+/// free roam. Neither needs to be alive or to have sent their place lately.
+fn stays(seen: Option<(u64, bool)>, session: u64) -> bool {
+    seen.is_some_and(|(now, here)| now == session && here)
+}
+
 /// Whether `p` is in, alive in main Free Roam and sending where they are.
 fn ready(p: &Peer) -> bool {
-    p.announced
-        && p.conn.close_reason().is_none()
-        && p.zone == 0
+    here(p)
         && p.mobility.free
         && p.mobility.since.is_some()
         && p.raw_pose
             .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(2))
 }
 
-fn pair(h: &Hub, roles: &HashSet<String>, admin: u32, id: u32) -> Option<Pair> {
+/// `force` lets `id` be an admin too.
+fn pair(h: &Hub, roles: &HashSet<String>, admin: u32, id: u32, force: bool) -> Option<Pair> {
     let (a,b) = (h.peers.get(&admin)?, h.peers.get(&id)?);
-    if admin == id || !crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()) || crate::server::is_admin(roles, &b.info.key, b.fluxer.as_ref()) { return None }
+    if admin == id || !crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref())
+        || (!force && crate::server::is_admin(roles, &b.info.key, b.fluxer.as_ref())) { return None }
     for p in [a,b] {
         if !ready(p) { return None }
     }
@@ -120,7 +162,7 @@ fn dispatch(p: &Peer, other: &Peer, op: &str, code: &str, anchors: [Option<(u32,
 
 impl Moves {
     pub fn start_group(&mut self, server: &Handle, roles: &HashSet<String>,
-        (session, queued): (Option<u64>, Instant), src: u32, target: u32) -> String {
+        (session, queued): (Option<u64>, Instant), src: u32, target: u32, force: bool) -> String {
         if self.group.is_some() { return "A group move is already running.".into(); }
         let h = hub(&server.hub);
         let Some(a) = h.peers.get(&src).filter(|a|
@@ -131,35 +173,36 @@ impl Moves {
         let Some((target_life, origin)) = h.peers.get(&target)
             .and_then(|p| Some((life(p)?, p.raw_pose?.0)))
         else { return "The destination must be alive in main Free Roam.".into(); };
-        let mut pending: std::collections::VecDeque<_> = h.peers.iter().filter_map(|(&id, p)| {
-            if id == src || id == target || crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref()) {
+        let ready: Vec<(u32, Life, bool)> = h.peers.iter().filter_map(|(&id, p)| {
+            if id == src || id == target || (!force && crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())) {
                 return None;
             }
-            Some((id, life(p)?, 0))
+            Some((id, life(p)?, p.build.is_none_or(|b| b < ALL_SLOTS_FROM)))
         }).collect();
-        if pending.is_empty() { return "Nobody else is ready in main Free Roam.".into(); }
-        if pending.len() > GROUP_LIMIT { return "Group is too large; use individual moves.".into(); }
-        pending.make_contiguous().sort_unstable_by_key(|p| p.0);
-        for (slot, entry) in pending.iter_mut().enumerate() { entry.2 = slot; }
-        self.group = Some(Group { admin: src, admin_life, target, target_life, origin, pending,
-            next: Instant::now() + GROUP_SETTLE, requested: 0, skipped: 0 });
+        if ready.is_empty() { return "Nobody else is ready in main Free Roam.".into(); }
+        if ready.len() > GROUP_LIMIT { return "Group is too large; use individual moves.".into(); }
+        let (slots, left_out) = assign_slots(ready.iter().map(|&(id, _, old)| (id, old)).collect());
+        let pending: std::collections::VecDeque<_> = slots.into_iter()
+            .filter_map(|(id, slot)| ready.iter().find(|r| r.0 == id).map(|r| (id, r.1.clone(), slot)))
+            .collect();
+        self.group = Some(Group { admin: src, admin_session: admin_life.session, target,
+            target_session: target_life.session, origin, force, pending,
+            next: Instant::now() + GROUP_SETTLE, requested: 0, skipped: left_out });
         "Group move queued; arrival is not confirmed.".into()
     }
 
     pub fn step_group(&mut self, server: &Handle, roles: &HashSet<String>, enabled: bool) -> bool {
         let Some(mut g) = self.group.take() else { return false; };
         let h = hub(&server.hub);
-        let admin = h.peers.get(&g.admin).filter(|p| p.session == g.admin_life.session);
-        let destination = h.peers.get(&g.target).filter(|p|
-            p.raw_pose.is_some_and(|(pos, _)| {
-                pos.iter().zip(g.origin).all(|(a,b)| (*a-b).abs() <= 2.0)
-            }));
-        let authorised = admin.filter(|a| crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()));
-        let centre = g.origin;
-        if g.advance(Instant::now(), enabled, authorised.and_then(life), destination.and_then(life),
+        let admin = h.peers.get(&g.admin).filter(|p| p.session == g.admin_session);
+        let destination = h.peers.get(&g.target).filter(|p| stays(Some((p.session, here(p))), g.target_session));
+        let authorised = admin.is_some_and(|a| stays(Some((a.session, here(a))), g.admin_session)
+            && crate::server::is_admin(roles, &a.info.key, a.fluxer.as_ref()));
+        let (centre, force) = (g.origin, g.force);
+        if g.advance(Instant::now(), enabled, authorised, destination.is_some(),
             |id, expected, slot| {
                 h.peers.get(&id).is_some_and(|p| life(p).as_ref() == Some(&expected)
-                    && !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref())
+                    && (force || !crate::server::is_admin(roles, &p.info.key, p.fluxer.as_ref()))
                     && destination.is_some_and(|to| dispatch(p, to, "summon_group", &group_code(slot, centre), anchors(to))))
             })
         {
@@ -178,9 +221,20 @@ impl Moves {
         src: u32, action: &str, other: u32, code: &str) -> String {
         self.invites.retain(|_,e| e.at.elapsed() < Duration::from_secs(30));
         let (admin,id) = if action == "acceptbring" { (other,src) } else { (src,other) };
+        // A forced move (`tp`, code `<to> force`) moves an admin too.
+        let (code, force) = match code.strip_suffix(" force") {
+            Some(to) if action == "tp" => (to, true),
+            _ => (code, false),
+        };
         let h = hub(&server.hub);
-        let Some(p) = pair(&h,roles,admin,id) else {
-            return "Check the player number. Both players must be alive in main Free Roam with one admin.".into()
+        let Some(p) = pair(&h, roles, admin, id, force) else {
+            let admin_there =
+                action == "tp" && admin != id && pair(&h, roles, admin, id, true).is_some();
+            return if admin_there {
+                "That player is an admin. Add --force to move them.".into()
+            } else {
+                "Check the player number. Both players must be alive in main Free Roam with one admin.".into()
+            };
         };
         if session != Some(h.peers[&src].session) || queued.elapsed() >= Duration::from_secs(2)
             || p.since.iter().any(|t| *t > queued) { return "Please try again.".into() }
@@ -255,32 +309,112 @@ fn group_limits_each_batch_and_checks_cancellation_even_before_the_next_tick() {
     let now = Instant::now();
     let life = |session| Life { session, since: now };
     let mut g = Group {
-        admin: 1, admin_life: life(1), target: 2, target_life: life(2), origin: [0.; 3],
-        pending: (0..5).map(|i| (3 + i, life(3 + u64::from(i)), i as usize)).collect(),
+        admin: 1, admin_session: 1, target: 2, target_session: 2, origin: [0.; 3], force: false,
+        pending: (0..2 * GROUP_BATCH as u32 + 1).map(|i| (3 + i, life(3 + u64::from(i)), i as usize)).collect(),
         next: now, requested: 0, skipped: 0,
     };
     let mut slots = Vec::new();
-    assert!(g.advance(now, true, Some(life(1)), Some(life(2)), |_, _, slot| {
+    assert!(g.advance(now, true, true, true, |_, _, slot| {
         slots.push(slot);
         slot == 0
     }));
-    assert_eq!(slots, [0, 1]);
-    assert_eq!((g.requested, g.skipped, g.pending.len()), (1, 1, 3));
+    assert_eq!(slots, (0..GROUP_BATCH).collect::<Vec<_>>());
+    assert_eq!(
+        (g.requested, g.skipped, g.pending.len()),
+        (1, GROUP_BATCH - 1, GROUP_BATCH + 1)
+    );
     let early = now + Duration::from_millis(499);
     let never = |_, _, _| -> bool { panic!("unexpected dispatch") };
-    assert!(g.advance(early, true, Some(life(1)), Some(life(2)), never));
-    assert!(!g.advance(early, false, Some(life(1)), Some(life(2)), never));
-    assert!(!g.advance(early, true, None, Some(life(2)), never));
-    assert!(!g.advance(early, true, Some(life(1)), None, never));
-    assert!(!g.advance(early, true, Some(life(1)), Some(life(99)), never));
-    let respawn = Life { session: 2, since: early };
-    assert!(!g.advance(early, true, Some(life(1)), Some(respawn), never));
-    assert!(g.advance(now + GROUP_INTERVAL, true, Some(life(1)), Some(life(2)), |_, _, _| true));
+    assert!(g.advance(early, true, true, true, never));
+    assert!(!g.advance(early, false, true, true, never));
+    assert!(!g.advance(early, true, false, true, never));
+    assert!(!g.advance(early, true, true, false, never));
+    assert!(g.advance(now + GROUP_INTERVAL, true, true, true, |_, _, _| true));
     assert_eq!(g.pending.len(), 1);
+}
+
+#[test]
+fn a_group_stops_when_its_admin_or_destination_leaves_main_free_roam() {
+    let now = Instant::now();
+    let life = |session| Life {
+        session,
+        since: now,
+    };
+    let mut g = Group {
+        admin: 1,
+        admin_session: 1,
+        target: 2,
+        target_session: 2,
+        origin: [0.; 3],
+        force: false,
+        pending: (0..2 * GROUP_BATCH as u32)
+            .map(|i| (3 + i, life(3 + u64::from(i)), i as usize))
+            .collect(),
+        next: now,
+        requested: 0,
+        skipped: 0,
+    };
+    let (here, elsewhere) = (|s| Some((s, true)), |s| Some((s, false)));
+    assert!(stays(here(1), 1));
+    assert!(!stays(here(9), 1), "reconnected");
+    assert!(!stays(None, 1), "gone");
+    // A first batch, then the admin goes to a race while the destination stays.
+    assert!(g.advance(
+        now,
+        true,
+        stays(here(1), 1),
+        stays(here(2), 2),
+        |_, _, _| true
+    ));
+    let never = |_, _, _| -> bool { panic!("unexpected dispatch") };
+    let later = now + GROUP_INTERVAL;
+    assert!(!g.advance(
+        later,
+        true,
+        stays(elsewhere(1), 1),
+        stays(here(2), 2),
+        never
+    ));
+    assert!(!g.advance(
+        later,
+        true,
+        stays(here(1), 1),
+        stays(elsewhere(2), 2),
+        never
+    ));
+    assert_eq!(g.pending.len(), GROUP_BATCH);
 }
 
 #[test]
 fn a_group_is_told_one_centre() {
     assert_eq!(group_code(5, [1.5, -20.0, 3.25]), "5 1.5 -20 3.25");
-    assert!(GROUP_SETTLE >= 2 * crate::server::FAR_EVERY);
+    assert!(GROUP_SETTLE >= crate::server::FAR_EVERY);
+}
+
+/// A group of old and new games: the old ones only get the 64 slots they
+/// know (which newer games lay out in the same spots), the new ones the rest,
+/// and nobody shares a slot.
+#[test]
+fn old_games_get_the_slots_they_know_and_nobody_shares_one() {
+    // 70 old games and 100 new ones, ids mixed.
+    let players: Vec<(u32, bool)> = (0..170).map(|i| (i * 7 % 1000, i % 17 < 7)).collect();
+    let old_count = players.iter().filter(|p| p.1).count();
+    let (slots, left_out) = assign_slots(players.clone());
+    let old: std::collections::HashSet<u32> = players.iter().filter(|p| p.1).map(|p| p.0).collect();
+    for &(id, slot) in &slots {
+        if old.contains(&id) { assert!(slot < OLD_GROUP_SLOTS, "old game {id} got slot {slot}"); }
+        assert!(slot < GROUP_LIMIT);
+    }
+    let mut seen: Vec<usize> = slots.iter().map(|s| s.1).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), slots.len(), "two players in one slot");
+    assert_eq!(left_out, old_count.saturating_sub(OLD_GROUP_SLOTS));
+    assert_eq!(slots.len() + left_out, players.len());
+    // New games only: all 250 slots are used.
+    let (slots, left_out) = assign_slots((0..250).map(|i| (i, false)).collect());
+    assert_eq!((slots.len(), left_out), (250, 0));
+    // Old games only: 64 fit, the rest are told about.
+    let (slots, left_out) = assign_slots((0..80).map(|i| (i, true)).collect());
+    assert_eq!((slots.len(), left_out), (64, 16));
 }

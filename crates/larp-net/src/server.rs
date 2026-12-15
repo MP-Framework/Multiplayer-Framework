@@ -318,6 +318,8 @@ struct Peer {
     /// What their last state said besides where they were.
     said: Option<Said>,
     mod_bits: u32,
+    /// The SixM build the game said it is (none: one older than that hello field).
+    build: Option<u32>,
     mod_view: u64,
     on_foot: bool,
     /// By their last state here; not before the first one.
@@ -2366,6 +2368,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             out: Outbox::new(conn.clone(), GATHER),
             said: None,
             mod_bits: crate::world::accepted(mod_v1).unwrap_or(0),
+            build,
             mod_view: 1,
             on_foot: false,
             alive: false,

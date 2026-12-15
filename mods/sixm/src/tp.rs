@@ -13,7 +13,7 @@ use crate::{net, objects, world};
 mod target;
 #[path = "tp_follow.rs"]
 mod follow;
-pub(crate) use target::STORY_HINT;
+pub(crate) use target::{GROUP_SLOTS, STORY_HINT};
 
 /// How high above the ground the trip goes (m).
 const HIGH: f32 = 600.0;
@@ -316,7 +316,8 @@ pub(crate) fn visit(m: &Mod, v: &View, id: u32, notice: String, admin: bool, gro
     let player = v.players.get(&id).ok_or("That player is no longer visible.")?;
     let (s, received) = v.states.get(&id).ok_or("Their position isn't known yet. Try again in a moment.")?;
     if busy() { return Err("still teleporting".into()); }
-    if s.flags & (flags::DEAD | flags::IN_AIR | flags::JUMPING | flags::RAGDOLL) != 0 {
+    // A group lands around the server's centre, not beside the target.
+    if group.is_none() && s.flags & (flags::DEAD | flags::IN_AIR | flags::JUMPING | flags::RAGDOLL) != 0 {
         return Err("wait until they are on the ground".into());
     }
     // Clear of what they are in: a helicopter's rotor reaches past 2 m.
@@ -348,20 +349,22 @@ fn start(m: &Mod, to: Vector3, what: &str, probe: bool, admin: Option<&View>) ->
     let mut route = Route::Foot;
     if game::in_any_vehicle(m, me) != Some(false) {
         let car = world::vehicle_of(m, me).ok_or("wait for a confirmed seat")?;
-        let owned = if admin.is_none() { net::view() } else { None };
-        let view = admin.or(owned.as_ref()).ok_or("not connected")?;
         let index = world::seat_of(m, me, car).ok_or("wait for a confirmed seat")?;
-        if index >= 0 {
-            if admin.is_some() { return Err("Get out of the car first.".into()); }
+        // An admin's move doesn't wait for anyone to get out: we leave the
+        // car, which stays, and go on foot.
+        if index >= 0 || admin.is_some() {
+            if admin.is_some() {
+                crate::ride::clear_pending();
+                *RIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            }
             world::stop(m, me).ok_or("could not leave the car")?;
             *EXIT.lock().unwrap_or_else(PoisonError::into_inner) = Some((me, car, to, Instant::now(), probe));
+            m.log(&format!("tp: leaving the car for {what}"));
             return Ok(());
         }
+        let view = net::view().ok_or("not connected")?;
         // Leave normal enrollment/Take running until any pending grant settles.
-        route = driver(m, view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
-        if admin.is_some() && matches!(route, Route::Together(_)) {
-            return Err("Let your passengers out first.".into());
-        }
+        route = driver(m, &view, me, car).ok_or("wait for a confirmed driver seat and car, then retry /tp")?;
     }
     depart(m, me, route, to, probe)?;
     if admin.is_some() { *RIDDEN.lock().unwrap_or_else(PoisonError::into_inner) = None; }
