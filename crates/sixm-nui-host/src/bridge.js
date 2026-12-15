@@ -55,15 +55,16 @@ if (framed) {
 // (`focus` on the port), when the window gets the focus, and for a few frames
 // after, unless the page or the player has focused something else.
 const rawFocus = HTMLElement.prototype.focus;
-let wanted = null, retries = 0;
+// Every open starts its own 30 tries; one frame is queued at a time.
+let wanted = null, tries = 0, queued = false;
 function refocus() {
   const el = wanted, active = document.activeElement;
-  if (!el || !el.isConnected || (active && active !== document.body && active !== el)) { wanted = null; return; }
+  if (!el || !el.isConnected || (active && active !== document.body && active !== el)) { wanted = null; tries = 0; return; }
   if (active !== el) rawFocus.call(el, {preventScroll: true});
-  if (document.activeElement === el && document.hasFocus()) wanted = null;
-  else if (retries > 0) { retries--; requestAnimationFrame(refocus); }
+  if (document.activeElement === el && document.hasFocus()) { wanted = null; tries = 0; return; }
+  if (tries > 0 && !queued) { tries--; queued = true; requestAnimationFrame(() => { queued = false; refocus(); }); }
 }
-function refocusSoon() { if (wanted && retries === 0) { retries = 30; refocus(); } }
+function refocusSoon() { if (wanted) { tries = 30; refocus(); } }
 if (framed) {
   HTMLElement.prototype.focus = function (...a) {
     const r = rawFocus.apply(this, a);
