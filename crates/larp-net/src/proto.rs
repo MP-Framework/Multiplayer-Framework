@@ -908,6 +908,9 @@ pub struct PlayerState {
     /// sender carries the `"VL01"` extension (including all-off), `None` on foot or
     /// from an older build that omits it.
     pub lights: Option<VehicleLights>,
+    /// The armour the game says the player wears (its own number, 0 when none),
+    /// in the `"AR01"` extension, last; `None` from an older build.
+    pub armour: Option<f32>,
 }
 
 /// Maximum emergency siren level (`0..=5`).
@@ -988,6 +991,7 @@ impl Default for PlayerState {
             doors: 0,
             driver_inputs: None,
             lights: None,
+            armour: None,
         }
     }
 }
@@ -1254,6 +1258,7 @@ impl Datagram {
                 STATE_LEN + 8 * usize::from(parent)
                     + 8 * usize::from(s.driver_inputs.is_some() && s.vehicle != 0)
                     + 6 * usize::from(s.lights.is_some())
+                    + 8 * usize::from(s.armour.is_some())
             }
         };
         let mut b = Vec::with_capacity(capacity);
@@ -1301,6 +1306,12 @@ impl Datagram {
                     b.push(lights.flags);
                     b.push(lights.siren);
                 }
+                // Last: a reader that stops at a tag it does not know has
+                // read every older extension by then.
+                if let Some(armour) = s.armour {
+                    b.extend_from_slice(b"AR01");
+                    b.extend_from_slice(&armour.to_le_bytes());
+                }
             }
             Datagram::Echo { nonce, sent_micros } => {
                 b.push(ECHO);
@@ -1325,6 +1336,7 @@ impl Datagram {
                 let mut seat_parent = 0;
                 let mut driver_inputs = None;
                 let mut lights = None;
+                let mut armour = None;
                 let mut tail = &b[STATE_LEN..];
                 while tail.len() >= 4 {
                     match &tail[..4] {
@@ -1351,6 +1363,18 @@ impl Datagram {
                             lights = Some(VehicleLights { flags: tail[4], siren: tail[5] }.sanitized());
                             tail = &tail[6..];
                         }
+                        b"AR01" => {
+                            if tail.len() < 8 {
+                                return None;
+                            }
+                            let value = f32::from_le_bytes(tail[4..8].try_into().ok()?);
+                            armour = Some(if value.is_finite() {
+                                value.max(0.0)
+                            } else {
+                                0.0
+                            });
+                            tail = &tail[8..];
+                        }
                         _ => break,
                     }
                 }
@@ -1374,6 +1398,7 @@ impl Datagram {
                     seat_parent,
                     driver_inputs,
                     lights,
+                    armour,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -1622,6 +1647,7 @@ mod tests {
                 seat_parent: 0,
                 driver_inputs: None,
                 lights: None,
+                armour: None,
             },
         };
         assert_eq!(Datagram::decode(&s.encode()), Some(s));
@@ -1680,6 +1706,7 @@ mod tests {
                     } else { 0 },
                     driver_inputs: None,
                     lights: None,
+                    armour: None,
                 };
                 let who = u32_at(1)?;
                 Some(if tag == OBJECT { Datagram::Object { id: who, state } } else { Datagram::State { from: who, state } })
@@ -1829,6 +1856,99 @@ mod tests {
     }
 
     #[test]
+    fn armour_round_trips_last_and_old_readers_ignore_it() {
+        let lights = VehicleLights {
+            flags: light_flags::HEADLIGHTS,
+            siren: 0,
+        };
+        let s = PlayerState {
+            vehicle: 17,
+            seat_parent: 84,
+            seat: -1,
+            flags: flags::IN_VEHICLE | flags::DRIVER,
+            health: 150,
+            driver_inputs: Some(DriverInputs {
+                steer: 1.0,
+                throttle: 1.0,
+                brake: 0.0,
+                handbrake: false,
+            }),
+            lights: Some(lights),
+            armour: Some(42.5),
+            ..Default::default()
+        };
+        let msg = Datagram::State { from: 3, state: s };
+        let bytes = msg.encode();
+        assert_eq!(bytes.len(), STATE_LEN + 8 + 8 + 6 + 8);
+        assert_eq!(bytes.capacity(), bytes.len());
+        assert_eq!(&bytes[bytes.len() - 8..bytes.len() - 4], b"AR01");
+        assert_eq!(Datagram::decode(&bytes), Some(msg));
+        // A reader from before AR01 stops at it, with every older extension read.
+        assert_eq!(
+            decode_e464495(&bytes[..bytes.len() - 8]),
+            decode_e464495(&bytes),
+        );
+        let Some(Datagram::State { state: old, .. }) = Datagram::decode(&bytes[..bytes.len() - 8])
+        else {
+            panic!("without AR01")
+        };
+        assert_eq!(old, PlayerState { armour: None, ..s });
+        // On foot: AR01 alone after the fixed part.
+        let foot = PlayerState {
+            armour: Some(0.0),
+            health: 200,
+            ..Default::default()
+        };
+        let foot_bytes = Datagram::State {
+            from: 4,
+            state: foot,
+        }
+        .encode();
+        assert_eq!(&foot_bytes[STATE_LEN..], b"AR01\x00\x00\x00\x00");
+        assert_eq!(
+            Datagram::decode(&foot_bytes),
+            Some(Datagram::State {
+                from: 4,
+                state: foot
+            })
+        );
+        assert_eq!(
+            decode_e464495(&foot_bytes),
+            Some(Datagram::State {
+                from: 4,
+                state: PlayerState {
+                    armour: None,
+                    ..foot
+                }
+            }),
+        );
+        // An older sender: no armour known.
+        let none = Datagram::State {
+            from: 4,
+            state: PlayerState {
+                armour: None,
+                ..foot
+            },
+        }
+        .encode();
+        assert_eq!(none.len(), STATE_LEN);
+        // A cut short AR01 is refused; a bad number is no armour.
+        assert_eq!(Datagram::decode(&foot_bytes[..STATE_LEN + 7]), None);
+        let mut bad = foot_bytes.clone();
+        bad[STATE_LEN + 4..].copy_from_slice(&f32::NAN.to_le_bytes());
+        let Some(Datagram::State { state: bad, .. }) = Datagram::decode(&bad) else {
+            panic!("NaN")
+        };
+        assert_eq!(bad.armour, Some(0.0));
+        // The server's relay keeps it.
+        let relayed = Datagram::decode(&bytes).unwrap().from_player(9).encode();
+        let Some(Datagram::State { state: got, .. }) = Datagram::decode(&relayed) else {
+            panic!("relayed")
+        };
+        assert_eq!(got.armour, Some(42.5));
+    }
+
+    #[test]
     fn driver_inputs_round_trip_and_stay_compatible_with_old_builds() {
         let inputs = DriverInputs { steer: -1.0, throttle: 1.0, brake: 0.0, handbrake: true };
         assert_eq!(DriverInputs::from_bytes(inputs.to_bytes()), inputs);
@@ -1918,6 +2038,7 @@ mod tests {
             roll: 0.0,
             driver_inputs: None,
             lights: None,
+            armour: None,
             seat: NO_SEAT,
             aim: [0.0; 3],
             doors: 0,

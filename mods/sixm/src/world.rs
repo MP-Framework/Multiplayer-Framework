@@ -1142,6 +1142,18 @@ pub fn set_max_health(m: &Mod, entity: Guid, health: i32) {
     m.call(n::SET_ENTITY_MAX_HEALTH, &Args::new().guid(entity).int(health));
 }
 
+/// `_GET_PED_TOTAL_ARMOUR(ped)`: the armour a ped wears, in the game's own
+/// number, 0 when none. Unnamed in our list (title+0x4bcda20, slots `q q` ->
+/// `f`); its name and hash are from the community gta6-hash-database
+/// (github.com/NotHGM/gta6-hash-database).
+const GET_PED_TOTAL_ARMOUR: u64 = 0x6FC6_758E_4241_EB7C;
+
+pub fn armour(m: &Mod, ped: Guid) -> Option<f32> {
+    m.call(GET_PED_TOTAL_ARMOUR, &Args::new().guid(ped))
+        .map(|r| r.float())
+        .filter(|a| a.is_finite())
+}
+
 pub fn max_health(m: &Mod, entity: Guid) -> Option<i32> {
     m.call(n::GET_ENTITY_MAX_HEALTH, &Args::new().guid(entity).int(0)).map(|r| r.int())
 }
