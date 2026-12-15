@@ -19,6 +19,7 @@ mod compact_pose;
 mod compact_state;
 mod feed;
 pub mod fluxer;
+pub mod group_slots;
 pub mod identity;
 mod keyfile;
 mod line;

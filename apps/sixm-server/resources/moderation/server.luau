@@ -45,7 +45,10 @@ local function run(src, action, id, reason, ticket)
 	if src == 0 then print(result) elseif result ~= "" then notice(src, result) end
 end
 
-on("player_left", function(p) ready[p.id] = nil end)
+-- Refusals each game may send in a second: a player waits on two moves at
+-- most (a group's and a single one), so more is noise.
+local refusals = {}
+on("player_left", function(p) ready[p.id], refusals[p.id] = nil, nil end)
 
 local function target(src, args, action)
 	if not is_admin(src) then return end
@@ -168,9 +171,35 @@ local function pick(src: number, word: string): ({ any }?, string?)
 	return nil, "Use a player #id or selector, not a name."
 end
 
+-- One timer settles every move asked for (and sends a group's batches):
+-- it runs while anything is waiting to arrive.
+local ticking = false
 local function step_group()
-	if step_move_group(moves == "admin") then set_timeout(500, step_group) end
+	if step_move_group(moves == "admin") then
+		set_timeout(500, step_group)
+	else
+		ticking = false
+	end
 end
+local function watch()
+	if not ticking then
+		ticking = true
+		set_timeout(500, step_group)
+	end
+end
+
+-- A game that won't make the move it was asked for says why (its own words).
+net.on("moderation:refused", function(src: number, reason: any)
+	if type(reason) ~= "string" then return end
+	local r = refusals[src]
+	if not r or now() >= r.reset then
+		r = {reset=now() + 1, left=2}
+		refusals[src] = r
+	end
+	if r.left == 0 then return end
+	r.left -= 1
+	move_refused(src, reason)
+end)
 
 register_command("move", function(src, args)
 	if src == 0 then return print("Use this command in Free Roam.") end
@@ -187,14 +216,16 @@ register_command("move", function(src, args)
 	local dest = to[1]
 	if from == "@a" then
 		local reply = moderate(src, "tp_group", dest.id, if force then "force" else "")
-		if reply == "Group move queued; arrival is not confirmed." then set_timeout(500, step_group) end
+		watch()
 		return notice(src, reply)
 	end
 	local who, why = pick(src, from)
 	if not who then return notice(src, why or "Nobody to move.") end
 	if who[1].id == src then return notice(src, "That selects you. Use /tp to visit.") end
 	if who[1].id == dest.id then return notice(src, "That's the same player.") end
-	notice(src, moderate(src, "tp", who[1].id, tostring(dest.id) .. (if force then " force" else "")))
+	local reply = moderate(src, "tp", who[1].id, tostring(dest.id) .. (if force then " force" else ""))
+	watch()
+	notice(src, reply)
 end, {restricted=true, help="Request to move other players",
 	usage="/move <who> <to> [--force]",
 	details={"who: #id, @p (nearest), @r (someone else) or @a (everyone else except admins)",
