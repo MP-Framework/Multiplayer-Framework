@@ -45,6 +45,8 @@ pub use proto::{Bundle, DriverInputs, EntityRef, Impact, ImpactKind, MAX_POSE, M
 pub enum Error {
     #[error("{0}")]
     Io(String),
+    #[error("This system's network refused SixM's socket: {0}")]
+    SocketSetup(#[source] std::io::Error),
     #[error("tls: {0}")]
     Tls(String),
     #[error("key: {0}")]
