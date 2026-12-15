@@ -48,22 +48,29 @@ if (framed) {
   document.addEventListener('DOMContentLoaded', clearScheme, {once: true});
 } else if (window.top !== window || location.origin !== origin) return;
 // A page focuses its input as it opens, often on the message that opens it,
-// which can arrive before the stage hands this frame the keys: until then the
-// frame is inert and the call does nothing. When the stage says the frame has
-// them (`focus` on the port), focus the last element asked for in the
-// meantime, unless the page has focused something since.
+// which can arrive before the stage hands this frame the keys (until then the
+// frame is inert and the call does nothing) or after the stage has tried,
+// while the input is still hidden. Keep the last element asked for until it
+// has the focus, and try again when the stage says the frame has the keys
+// (`focus` on the port), when the window gets the focus, and for a few frames
+// after, unless the page or the player has focused something else.
 const rawFocus = HTMLElement.prototype.focus;
-let wanted = null;
+let wanted = null, retries = 0;
+function refocus() {
+  const el = wanted, active = document.activeElement;
+  if (!el || !el.isConnected || (active && active !== document.body && active !== el)) { wanted = null; return; }
+  if (active !== el) rawFocus.call(el, {preventScroll: true});
+  if (document.activeElement === el && document.hasFocus()) wanted = null;
+  else if (retries > 0) { retries--; requestAnimationFrame(refocus); }
+}
+function refocusSoon() { if (wanted && retries === 0) { retries = 30; refocus(); } }
 if (framed) {
   HTMLElement.prototype.focus = function (...a) {
-    wanted = this;
-    return rawFocus.apply(this, a);
+    const r = rawFocus.apply(this, a);
+    wanted = document.hasFocus() && document.activeElement === this ? null : this;
+    return r;
   };
-}
-function refocus() {
-  const el = wanted; wanted = null;
-  const idle = !document.activeElement || document.activeElement === document.body;
-  if (el && el.isConnected && idle) rawFocus.call(el, {preventScroll: true});
+  window.addEventListener('focus', refocusSoon);
 }
 const rawFetch = window.fetch.bind(window), pending = new Map(); let next = 1;
 Object.defineProperty(window, 'GetParentResourceName', {value: () => name});
@@ -91,7 +98,7 @@ if (framed) {
     port.onmessage = ({data: m}) => {
       if (m?.t === 'msg') { if (loaded) deliver(m.data); else early.push(m.data); }
       else if (m?.t === 'reply') settle(m.id, m.data);
-      else if (m?.t === 'focus') refocus();
+      else if (m?.t === 'focus') refocusSoon();
     };
     for (const m of outbox.splice(0)) port.postMessage(m);
   }, true);
