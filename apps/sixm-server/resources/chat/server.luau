@@ -121,22 +121,26 @@ local function brackets(): boolean
 	return TAG.brackets ~= false
 end
 
--- Player `id`'s tag as chat shows it: {text, color, bold}, or nil.
-local function tag_of(id: number): { [string]: any }?
+-- Admin `id`'s tag as it looks, {text, color, bold}, and whether they
+-- hid it; nil for anyone without one.
+local function look_of(id: number): ({ [string]: any }?, boolean)
 	-- A host without admins (a test's) has no tags.
 	if not TAG.enabled or id == 0 or type(is_admin) ~= "function" or not is_admin(id) then
-		return nil
+		return nil, false
 	end
 	local mine = own_tag(id) or {}
-	if mine.off then
-		return nil
-	end
 	local text = if type(mine.text) == "string" then mine.text else TAG.text
 	return {
 		text = if brackets() then "[" .. text .. "]" else text,
 		color = if type(mine.color) == "table" then mine.color else TAG.color,
 		bold = if mine.bold ~= nil then mine.bold == true else TAG.bold == true,
-	}
+	}, mine.off == true
+end
+
+-- Player `id`'s tag as chat shows it: {text, color, bold}, or nil.
+local function tag_of(id: number): { [string]: any }?
+	local look, hidden = look_of(id)
+	return if hidden then nil else look
 end
 
 -- Every admin's tag here, for nameplates; sent to a game joining, and to
@@ -367,11 +371,16 @@ end
 -- Admin `id`'s tag in words, said to `to` (their own: "Your tag").
 local function tag_said(id: number, to: number?): string
 	local whose = if to == nil or to == id then "Your tag" else (author(id)) .. "'s tag"
-	local t = tag_of(id)
+	local t, hidden = look_of(id)
 	if not t then
 		return whose .. " is off."
 	end
-	return whose .. ": " .. t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold." else ".")
+	-- Hidden, what it is kept as is still said: a change can be checked.
+	local looks = t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold" else "")
+	if hidden then
+		return whose .. " is off: " .. looks .. " (/tag on shows it)."
+	end
+	return whose .. ": " .. looks .. "."
 end
 
 local TAG_USAGE =
@@ -433,7 +442,8 @@ register_command("tag", function(src, args, raw)
 		if not word or utf8.len(word) > TAG.length then
 			return reply("/tag text <word>: 1 to " .. TAG.length .. " characters, e.g. /tag text Dev")
 		end
-		mine.text = if word == TAG.text then nil else word
+		-- Kept as said, even as the server's: a later server.toml text leaves it.
+		mine.text = word
 	elseif what == "colour" or what == "color" then
 		local c = value and colour_of(value)
 		if not c then

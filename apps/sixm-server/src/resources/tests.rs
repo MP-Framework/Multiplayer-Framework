@@ -883,6 +883,11 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
     };
     assert!(tag(&a, "tag off").contains("off"));
     tags(&b, &none);
+    // Hidden, a change still says what it keeps.
+    assert_eq!(
+        tag(&a, "tag bold on"),
+        "Your tag is off: [Dev Team], #3080ff, bold (/tag on shows it)."
+    );
     assert_eq!(says(&a, &b, "hidden"), json!(null));
     assert!(tag(&a, "tag on").contains("[Dev Team]"));
     let ann = server
@@ -944,12 +949,15 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
     assert!(tag(&a, "tag brackets on").contains("Brackets on every admin's tag: on."));
     assert_eq!(says(&a, &b, "hi"), blue("[Staff]"));
     assert!(tag(&a, "tag brackets maybe").contains("on|off|default"));
+    // A word said is kept, though it was server.toml's then.
+    assert!(tag(&a, "tag text Staff").contains("[Staff]"));
     drop((a, b, resources, server));
     let (server, resources, a, b) = run(crate::config::AdminTag {
         bold: true,
         ..Default::default()
     });
-    assert_eq!(says(&a, &b, "kept"), blue("[Admin]"));
+    assert_eq!(says(&a, &b, "kept"), blue("[Staff]"));
+    assert!(tag(&a, "tag text Admin").contains("[Admin]"));
     assert!(tag(&a, "tag brackets off").contains(": off."));
     assert_eq!(says(&a, &b, "hi"), blue("Admin"));
     assert!(

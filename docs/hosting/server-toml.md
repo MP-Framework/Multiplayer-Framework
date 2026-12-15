@@ -81,6 +81,12 @@ can change their own tag with `/tag` in chat (word, colour, bold, or hide it);
 that is kept, and `/tag reset` goes back to these settings. A colour the server
 can't read or a word that is empty or too long stops startup.
 
+**When you upgrade:** tags are on by default, without this table. Every player
+is then sent which players are admins, and sees it on their chat lines and on
+their nameplates wherever they are, not only once they speak or come near.
+To keep admins unmarked, add `[admin_tag]` with `enabled = false` before
+starting the new server, or have each admin type `/tag off`.
+
 | Key | Type | Default | Allowed values and effect | Example value |
 | --- | --- | --- | --- | --- |
 | `admin_tag.enabled` | boolean | true | true/false: admins' lines show a tag. With false there are none, and `/tag` says so. | `false` |
