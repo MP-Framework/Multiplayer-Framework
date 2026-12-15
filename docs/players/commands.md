@@ -37,7 +37,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/bans` | `[after number]` | **Admin:** private list of bans. |
 | `/unban` | `number` | **Admin:** remove a ban by its list number. |
 | `/kick` | `#id [reason]` | **Admin:** disconnect a non-admin. F3 Admin asks for confirmation; chat acts immediately. |
-| `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters, five seconds apart). |
+| `/announce` | `message` | **Admin:** send a public chat notice labelled "An admin" (1-160 characters). |
 | `/players` | none | List names and IDs across zones; nonzero zones are marked. |
 | `/roster` | none | Toggle the session player list. |
 | `/goto` | `#id` | **Admin:** visit a non-admin in main Free Roam. |
@@ -52,7 +52,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/blips` | `[on/off/status]` | Toggle, set or check local player radar markers. |
 | `/race` | `[join, leave, list or status]`; admins also `new, edit, cp, undo, car, time, weather, save, delete, start, end` | Join a car race, or define one. See [races](#races). |
 | `/weapon` | `[kind or name]` | List kinds, list a kind (`/weapon tools`) or choose by name or unique fragment (`/weapon fishing-rod`). All of them are in F3 under Weapons. Admins by default. Alive, on foot, in free roam. Wait three seconds between requests. |
-| `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests. |
+| `/car` | `[model]` | Request a shared car. Default `tulip` or use a nonzero hex model hash (up to 16 digits). One per player; wait three seconds between requests (admins don't wait). |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
@@ -61,7 +61,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/rebinds` | none | Open the controls page. |
 | `/voice` | none | Open voice settings. |
 | `/voicerange` | `whisper`, `normal` or `shout` | Change speaking range. |
-| `/bug` | `description` | Save a report on the server (first 300 bytes, one per 20 seconds); see [privacy](privacy.md). |
+| `/bug` | `description` | Save a report on the server (first 300 bytes, one per 20 seconds; admins don't wait); see [privacy](privacy.md). |
 | `/bugs` | none | **Admin:** print up to ten latest reports in the server console, not in chat. |
 
 ## F9: everyday use

@@ -108,6 +108,10 @@ A folder in `resources/` named `now`, `cancel` or a number keeps
 ## Kick, ban and announce
 
 These work in the server window, and with a leading slash for admins in chat.
+Admins don't wait between these, or between `/car`, `/bug`, `/fix`, `/flip`,
+`/meet`, `/goto`, `/bring` and `/zone`; players still do. Everyone keeps the
+limit on chat lines, the one-second limit on `/tp` and `/meet` requests, and
+the three-second `/weapon` limit.
 
 | Command | Arguments | Result |
 | --- | --- | --- |
@@ -116,7 +120,7 @@ These work in the server window, and with a leading slash for admins in chat.
 | `whitelist` | `[on/off/add/remove/refused/after number]` | Manage invitations privately. |
 | `bans` | `[after number]` | Five bans at a time: number, name, day, who and why. |
 | `unban` | `number` | Lift a ban by its number in `bans`, not by player ID. |
-| `announce` | `message` | A public message in everyone's chat, up to 160 characters, at most one every five seconds. |
+| `announce` | `message` | A public message in everyone's chat, up to 160 characters. |
 
 For example `kick #7 Please reconnect` and `announce Restart in ten minutes`.
 Admins also have **F3 → Admin**, with a list of up to 99 players and a second
@@ -194,7 +198,7 @@ folder from a fresh `init`. The change is for everyone on the server.
 
 `ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
 use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
-`restart car-tools` after a change. Each player can use one every five seconds.
+`restart car-tools` after a change. Each player can use one every five seconds; admins don't wait.
 
 ## Resources
 
