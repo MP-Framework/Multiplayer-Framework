@@ -9,7 +9,7 @@ rules win: stop and say so in your answer or the pull request.
 
 ## What SixM is
 
-SixM is a multiplayer mod for GTA VI on PC runners (stock larp, forks like VODKA or LarpCity, and others
+SixM is a multiplayer mod for the title, on PC runners (stock larp, forks like VODKA or LarpCity, and others
 through `sixm_host.dll`). It has its own servers, its own netcode and FiveM-style server scripting. It never
 talks to Rockstar or Xbox Live.
 
