@@ -79,9 +79,15 @@ fn is_current(at: &Option<(String, Option<String>)>, server: &Listed) -> bool {
 /// Leaves the server from the browser, as the console's `disconnect` does.
 fn leave(m: &Mod) {
     // A join under way ends here, not later as one that got no answer.
+    let cancelled = with(|s| s.joining.is_some());
     with(State::forget_join);
     if net::disconnect_and_clear(m) {
-        with(|s| s.note = Some(("Disconnected. Pick a server to join.".into(), Tone::Good)));
+        let note = if cancelled {
+            "Join cancelled. Pick a server to join."
+        } else {
+            "Disconnected. Pick a server to join."
+        };
+        with(|s| s.note = Some((note.into(), Tone::Good)));
     }
 }
 
@@ -1675,6 +1681,8 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
         let band = if here { Band::Selected } else { Band::Plain };
         let end = if old {
             "OTHER VERSION".to_owned()
+        } else if here && is_current(&destination, s) && joining.is_some() {
+            "ENTER to cancel join".to_owned()
         } else if here && is_current(&destination, s) {
             "ENTER to disconnect".to_owned()
         } else if here {

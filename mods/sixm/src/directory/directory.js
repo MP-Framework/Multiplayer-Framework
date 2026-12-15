@@ -63,7 +63,7 @@ function renderSelection() {
   const showSwitch=switchNeeded && m.confirm===s.id && !s.connected;
   hide('switchMode', !showSwitch);
   hide('switchHint', !switchNeeded);
-  $('join').firstChild.nodeValue=s?.connected?'Disconnect ':m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
+  $('join').firstChild.nodeValue=s?.connected?(m.joining?'Cancel join ':'Disconnect '):m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
   hide('join', !!showSwitch);
   buttons();
 }

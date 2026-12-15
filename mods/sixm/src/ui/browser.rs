@@ -205,6 +205,15 @@ fn here(view: &View, server: &Listed) -> bool {
         .is_some_and(|c| c.is(&server.listing.fingerprint, &server.join))
 }
 
+/// What leaving that server is called: a join still under way is cancelled.
+fn leaving(view: &View) -> &'static str {
+    if view.joining.is_some() {
+        "Cancel join"
+    } else {
+        "Disconnect"
+    }
+}
+
 fn players(server: &Listed) -> String {
     let l = &server.listing;
     if l.max_players > 0 {
@@ -625,7 +634,11 @@ impl State {
                 .iter()
                 .any(|s| self.picked.as_ref() == Some(&s.key) && here(view, s))
         {
-            "disconnect"
+            if view.joining.is_some() {
+                "cancel join"
+            } else {
+                "disconnect"
+            }
         } else {
             "join"
         };
@@ -904,7 +917,7 @@ impl State {
             let switching = view.confirm == Some(server.key.as_str());
             let current = here(view, server);
             let text = if current {
-                "Disconnect"
+                leaving(view)
             } else if switching {
                 "Switch mode and join"
             } else if sign_in_first {
@@ -1014,7 +1027,7 @@ impl State {
                     };
                     ui.horizontal(|ui| {
                         let text = if current {
-                            "Disconnect"
+                            leaving(view)
                         } else if fluxer {
                             "Join with Fluxer..."
                         } else {
@@ -1360,6 +1373,16 @@ mod tests {
             frame(&view, vec![enter(true), enter(false)]).0,
             [Action::Disconnect]
         );
+        // While it is still being joined, the same button cancels the join.
+        view.joining = Some("Here");
+        let (_, out) = frame(&view, vec![]);
+        assert!(drawn(&out, "Disconnect").is_none());
+        let at = drawn(&out, "Cancel join").expect("its button says Cancel join");
+        for events in click(at) {
+            actions = frame(&view, events).0;
+        }
+        assert_eq!(actions, [Action::Disconnect]);
+        view.joining = None;
         // Out of it, the button joins again, live.
         view.connected = None;
         let (_, out) = frame(&view, vec![]);
@@ -1376,6 +1399,13 @@ mod tests {
         let (_, out) = frame(&view, vec![]);
         assert!(drawn(&out, "Disconnect").is_none());
         let at = drawn(&out, "Join").expect("There joins");
+        // Not while another join is under way.
+        view.joining = Some("Here");
+        for events in click(at) {
+            actions = frame(&view, events).0;
+        }
+        assert!(actions.is_empty());
+        view.joining = None;
         for events in click(at) {
             actions = frame(&view, events).0;
         }
