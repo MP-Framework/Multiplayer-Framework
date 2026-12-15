@@ -2510,6 +2510,12 @@ impl Runtime {
             crate::sky_cam::allow_off(may);
             Ok(())
         })?;
+        // Whether this server shows the killer camera: false for a hardcore
+        // mode or a race, say, whatever the player chose.
+        vm.function("combat", "killer_cam", move |_, on: bool| {
+            crate::killer_cam::allow(on);
+            Ok(())
+        })?;
         // Going to a player, as `/tp <name or #id>` does: for a resource that
         // has its own `/tp`.
         vm.function("teleport", "player", move |_, who: String| {

@@ -421,7 +421,7 @@ fn main(m: Mod) {
         held::stop(&unloader);
         tp::stop(&unloader);
         sky_cam::stop(&unloader);
-        killer_cam::stop(&unloader);
+        killer_cam::stop_now(&unloader);
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);

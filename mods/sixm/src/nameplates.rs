@@ -614,7 +614,7 @@ pub(crate) fn draw(m: &Mod) {
     // The plates are projected through the view the game shows; with the
     // killer camera on, that is far from our ped, so their distance (range,
     // size and fade) is measured from the camera.
-    let here = crate::killer_cam::eye().unwrap_or(here);
+    let here = crate::killer_cam::eye(m).unwrap_or(here);
     if !crate::world::screen_faded_in(m) {
         return;
     }

@@ -96,7 +96,7 @@ a preference to stop voice altogether; `voice on` restores it.
   On a busy server, whoever is shooting at you, and your killer, have their
   character made before other players near you, so you see them sooner.
   `killcam off` in F9 turns it off (saved); `killcam test` shows the nearest
-  player.
+  player. A server can turn it off for everyone on it, for a race, say.
 - **F3 → Characters** offers character models. Choose **Be yourself again** or
   `/ped reset` to go back. The stock menu changes the model, not individual
   garments. SixM reads the clothing you wear and sends changes to other

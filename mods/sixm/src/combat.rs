@@ -400,11 +400,12 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
         Event::Respawned(id) => puppets::life_changed(id, view.id),
         Event::Died { id, killer, .. } => {
             puppets::life_changed(id, view.id);
-            if killer.is_some() && killer == view.id {
-                combat().kills += 1;
-            }
-            // Our own death had its line when we died (see `tick`): never twice.
+            // Our own death had its line when we died (see `tick`): never
+            // twice. Nor is it a kill of ours, as its line would say.
             if view.id != Some(id) {
+                if killer.is_some() && killer == view.id {
+                    combat().kills += 1;
+                }
                 let line = feed_line(killer.map(who), who(id));
                 crate::ui::notify(m, &line, 4000);
             }

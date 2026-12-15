@@ -14,9 +14,14 @@
 //! time, and a shooter far off may have none here yet: whoever hits us, and
 //! our killer, get the next turn ([`first`]), and the camera waits up to
 //! [`START_WAIT`] for the killer's character to come.
+//!
+//! The player turns it off with `killcam off`; a server turns it off for
+//! everyone on it with `combat.killer_cam(false)` from a client script
+//! ([`allow`]), which holds until the player is off that server.
 
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -171,18 +176,37 @@ fn off_file(m: &Mod) -> PathBuf {
     m.data_dir().join(OFF_FILE)
 }
 
-/// Whether the player has the killer camera on (it is, unless turned off).
-pub fn enabled(m: &Mod) -> bool {
-    !off_file(m).exists()
+/// The server this player is on turned the killer camera off
+/// (`combat.killer_cam(false)`): a hardcore mode or a race, say.
+static SERVER_OFF: AtomicBool = AtomicBool::new(false);
+
+/// `combat.killer_cam(on)`: whether this server shows the killer camera.
+/// On again once off the server ([`tick`]).
+pub fn allow(on: bool) {
+    SERVER_OFF.store(!on, Ordering::Relaxed);
 }
 
-/// Where the camera is while it shows a player: what the nameplates measure
-/// their distance from.
-pub fn eye() -> Option<Vector3> {
-    cam()
-        .as_ref()
-        .filter(|k| k.ending.is_none())
-        .map(|k| crate::sky_cam::vector(k.last.pos))
+fn server_off() -> bool {
+    SERVER_OFF.load(Ordering::Relaxed)
+}
+
+/// Whether the killer camera is on: unless the player turned it off, or
+/// the server did.
+pub fn enabled(m: &Mod) -> bool {
+    !server_off() && !off_file(m).exists()
+}
+
+/// Where the view is while the killer camera is here: what the nameplates
+/// measure their distance from. While it hands back, the game eases the
+/// view from the camera to its own, so that is read from the game.
+pub fn eye(m: &Mod) -> Option<Vector3> {
+    let (last, ending) = cam().as_ref().map(|k| (k.last.pos, k.ending.is_some()))?;
+    let at = if ending {
+        crate::sky_cam::view(m).map_or(last, |v| v.pos)
+    } else {
+        last
+    };
+    Some(crate::sky_cam::vector(at))
 }
 
 /// F9's `killcam`.
@@ -190,7 +214,13 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
     match args.first().copied() {
         None | Some("status") => Ok(format!(
             "killer camera: {} (killcam on|off; killcam test shows the nearest player)",
-            if enabled(m) { "on" } else { "off" }
+            if server_off() {
+                "off on this server"
+            } else if enabled(m) {
+                "on"
+            } else {
+                "off"
+            }
         )),
         Some("on") => {
             let _ = std::fs::remove_file(off_file(m));
@@ -275,6 +305,9 @@ pub fn died(m: &Mod, view: &View, killer: Option<u32>) {
 }
 
 fn may_begin(m: &Mod) -> Result<(), String> {
+    if server_off() {
+        return Err("this server turns it off".into());
+    }
     if crate::story::active(m) {
         return Err("story mode".into());
     }
@@ -290,8 +323,9 @@ fn may_begin(m: &Mod) -> Result<(), String> {
 fn begin(m: &Mod, killer: u32, test: bool, died: Instant) -> Result<(), String> {
     may_begin(m)?;
     let plate = plate_of(m, killer).ok_or("their character isn't here")?;
-    // One still handing back goes before a new one.
-    stop(m);
+    // One still handing back goes before a new one: this one takes the
+    // view at once.
+    stop_now(m);
     let start = crate::sky_cam::view(m).ok_or("no view")?;
     let start_fov = camera::get_final_rendered_cam_fov(m)
         .filter(|f| f.is_finite() && (5.0..=120.0).contains(f))
@@ -335,11 +369,30 @@ fn hand_back(m: &Mod, mut k: Cam, ease: i32) {
     with_ready(|| camera::render_script_cams(m, false, ease > 0, ease, true, false, 0));
 }
 
-/// Back to the game's camera at once and the camera gone: a respawn, the
-/// sky camera starting, sixm unloading.
+/// Back to the game's camera at once: a respawn, the sky camera starting,
+/// `killcam off`. One already handing back is left to finish its ease
+/// ([`tick`] takes it away after): taking it away now would cut the view
+/// from wherever the ease had got to.
 pub fn stop(m: &Mod) {
     *waiting() = None;
+    let mut c = cam();
+    if c.is_some_and(|k| k.ending.is_some()) {
+        return;
+    }
+    let Some(k) = c.take() else { return };
+    drop(c);
+    gone(m, k);
+}
+
+/// Back to the game's camera and the camera gone, handing back or not: a
+/// new camera starting, sixm unloading.
+pub fn stop_now(m: &Mod) {
+    *waiting() = None;
     let Some(k) = cam().take() else { return };
+    gone(m, k);
+}
+
+fn gone(m: &Mod, k: Cam) {
     with_ready(|| {
         if k.ending.is_none() {
             let _ = camera::render_script_cams(m, false, false, 0, true, false, 0);
@@ -369,12 +422,16 @@ fn start_late(m: &Mod) {
 }
 
 pub fn tick(m: &Mod) {
+    // Off a server, its say over the camera goes too.
+    if !crate::net::joined() {
+        allow(true);
+    }
     start_late(m);
     let Some(mut k) = *cam() else { return };
     let now = Instant::now();
     if let Some(since) = k.ending {
         if now.duration_since(since) > Duration::from_millis(EASE_BACK as u64 + 300) {
-            stop(m);
+            stop_now(m);
         }
         return;
     }
@@ -382,6 +439,8 @@ pub fn tick(m: &Mod) {
     let since_death = now.duration_since(k.died);
     let why = if crate::sky_cam::busy() {
         Some("the sky camera")
+    } else if server_off() {
+        Some("the server turned it off")
     } else if crate::story::active(m) {
         Some("story mode")
     } else if !k.test && !crate::combat::dead() {
