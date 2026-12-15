@@ -342,3 +342,47 @@ fn a_caught_time_limit_gives_no_more_time() {
     assert!(vm.load("t", "while true do pcall(function() while true do end end) end").is_err());
     assert!(start.elapsed() < Duration::from_secs(2));
 }
+
+#[test]
+fn cfx_hashes_are_case_insensitive_and_only_translate_complete_literals() {
+    let src = r#"local h = @AdDeR@
+local empty = @@
+local quoted = "'@adder@'" .. '"@adder@"'
+local long = [=[@adder@ "nested 'quote'"]=]
+--[==[@adder@]==]
+-- @adder@
+local interpolation = @{value}@
+local partial = @adder"#.replace('@', "\u{60}");
+    let expected = src.replacen("@AdDeR@".replace('@', "\u{60}").as_str(), "(-1216765807)", 1)
+        .replacen("@@".replace('@', "\u{60}").as_str(), "(0)", 1);
+    assert_eq!(translate(&src).0, expected);
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        let script = "assert(@ADDER@ == -1216765807); assert(@@ == 0)".replace('@', "\u{60}");
+        vm.load_fivem("hash.lua", &script).unwrap();
+    }
+}
+#[test]
+fn quoted_hash_like_text_survives_lua_newline_escapes() {
+    let bt = '\u{60}';
+    let source = format!(
+        "local a = \"a\\z \r\n \t {bt}adder{bt}\"\r\nlocal b = 'b\\\r\n{bt}adder{bt}'\r\nlocal c = {bt}ADDER{bt}"
+    );
+    let expected = format!(
+        "local a = \"a\\z \r\n \t {bt}adder{bt}\"\r\nlocal b = 'b\\\r\n{bt}adder{bt}'\r\nlocal c = (-1216765807)"
+    );
+    assert_eq!(translate(&source).0, expected);
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        let assertions = format!("\nassert(a == 'a{bt}adder{bt}' and b == 'b\\n{bt}adder{bt}' and c == -1216765807)");
+        vm.load_fivem("hash.lua", &(source.clone() + &assertions)).unwrap();
+    }
+}
+#[test]
+fn line_comments_end_at_lf_crlf_or_cr() {
+    let bt = '\u{60}';
+    for end in ["\n", "\r\n", "\r"] {
+        let source = format!("-- {bt}in_comment{bt}{end}local h = {bt}adder{bt}");
+        assert_eq!(translate(&source).0, format!("-- {bt}in_comment{bt}{end}local h = (-1216765807)"));
+    }
+}
