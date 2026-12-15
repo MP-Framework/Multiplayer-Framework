@@ -143,6 +143,7 @@ mod spawn_trace;
 mod walk;
 mod world;
 mod nameplates;
+mod chat_ids;
 mod playerblips;
 mod race;
 mod race_organizers;
@@ -307,6 +308,7 @@ fn main(m: Mod) {
     free_save::start(&m);
     m.on_unload(free_save::stop);
     nameplates::load(&m);
+    chat_ids::load(&m);
     discord::start(&m);
     match game_input::install() {
         Ok(n) => m.log(&format!("input: the runner's input reads held back while sixm holds the input ({n} imports)")),
