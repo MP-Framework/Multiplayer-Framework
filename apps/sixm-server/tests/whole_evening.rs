@@ -386,11 +386,49 @@ fn whole_evening() {
             && args.get(3).and_then(serde_json::Value::as_f64) == Some(f64::from(p.ids[0])))
         })
     });
-    until(deadline, "dispatch is reported without claiming arrival", || {
-        p.client(0).events().iter().any(|e| matches!(e, Event::Notice(text)
-            if text == "Move request sent. Arrival is not confirmed."))
-    });
+    // What the admin is told, kept: reading events takes them.
+    let mut told_admin: Vec<String> = Vec::new();
+    let mut admin_notices = |p: &Crowd| {
+        for e in p.client(0).events() {
+            if let Event::Notice(text) = e {
+                told_admin.push(text);
+            }
+        }
+        told_admin.clone()
+    };
+    until(
+        deadline,
+        "dispatch is reported without claiming arrival",
+        || admin_notices(&p).iter().any(|t| t == "Move request sent."),
+    );
+    // The server sees them at the spot (the states below are near it): told.
     p.check("move requested");
+    let (admin, moved) = (p.ids[0], p.ids[1]);
+    until(
+        deadline,
+        "arrival is confirmed from where the server sees them",
+        || {
+            admin_notices(&p)
+                .iter()
+                .any(|t| *t == format!("Moved #{moved} to #{admin}."))
+        },
+    );
+    // A game that refuses says why, and the admin is told it in its words.
+    p.client(0).command(&format!("move #{moved} @s"));
+    until(deadline, "asked again", || {
+        p.client(1)
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Script { name, .. } if name == "moderation:move"))
+    });
+    p.client(1)
+        .emit("moderation:refused", vec!["still teleporting".into()]);
+    until(deadline, "a refusal reaches the admin", || {
+        admin_notices(&p)
+            .iter()
+            .any(|t| *t == format!("#{moved} couldn't move: still teleporting."))
+    });
+    p.check("move refused");
 
     // A fresh server process must preserve policy, not transient cars or seats.
     drop(h);
