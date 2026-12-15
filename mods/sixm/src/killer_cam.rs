@@ -197,12 +197,13 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
             Ok("killer camera on: when a player kills you, the view turns to them".into())
         }
         Some("off") => {
+            // Stopped first: a file that can't be written must not leave it on.
+            stop(m);
             std::fs::write(
                 off_file(m),
                 "The killer camera is off while this file is here.\n",
             )
             .map_err(|e| e.to_string())?;
-            stop(m);
             Ok("killer camera off".into())
         }
         Some("test") => {
