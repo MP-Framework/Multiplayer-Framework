@@ -1,8 +1,10 @@
 # Contributing to SixM
 
-Thanks for helping. Please read this first: **a push to `main` ships a release**, and the public servers
-and every player's mod update themselves from it. So nothing goes straight to `main` except from the
-maintainer. Everyone else works on a branch and opens a pull request.
+Thanks for helping. Please read this first: whatever is merged into `main` goes out in the next release,
+and the public servers and every player's mod update themselves from releases. So nothing goes straight to
+`main`: everyone works on a branch and opens a pull request, and a maintainer merges it.
+
+Working with a coding agent, or want the day-to-day workflow? Read [AGENTS.md](AGENTS.md).
 
 ## Build and test
 
@@ -11,7 +13,7 @@ build tools.
 
 ```
 cargo build --release -p sixm-server -p sixm -p sixm-host
-cargo test -p larp-net -p sixm-script -p sixm-server -p sixm
+cargo test --no-fail-fast -p larp-net -p sixm-script -p sixm-server -p sixm
 ```
 
 To try your build in the game, copy both `sixm.dll` and `sixm_host.dll` from `target/release` into your runner's
@@ -28,7 +30,7 @@ tested in CI: say in your pull request what you checked in the game and what you
 3. Add a test where the change can be tested without the game (the network code, the server, the Luau
    scripting layer and the parsers can).
 4. Run the tests above and `cargo fmt`. A pull request must pass the test workflow.
-5. Open the pull request and fill in the template. The maintainer merges; merging releases.
+5. Open the pull request and fill in the template. A maintainer merges, and it goes out in the next release.
 
 ## Rules of the project
 
