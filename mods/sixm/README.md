@@ -54,6 +54,7 @@ Starter rules: respect other players; no harassment, cheats, or deliberate disru
 ```powershell
 target\release\sixm-server.exe --resources apps\sixm-server\resources   # 0.0.0.0:30120, with the chat
 target\release\sixm-server.exe bot 127.0.0.1 --name bob --walk --chat "hi" --chat-every 20 # talks, answers whispers
+target\release\sixm-server.exe bot 127.0.0.1 --name bob --event shop:buy --args '["bread", 2]' --event-every 5 # sends a script event (--args: a JSON array, default []; --event-every 0: once)
 target\release\sixm-server.exe bot 127.0.0.1 --name bot1 --walk # a client walking a circle
 target\release\sixm-server.exe bot 127.0.0.1 --name w --path walk1.csv --model 0579851101e049d1
 ```

@@ -273,6 +273,20 @@ enum Command {
         chat: Option<String>,
         #[arg(long, default_value_t = 15.0)]
         chat_every: f32,
+        /// Send this client event to the server's resources (what an
+        /// `net.on("<name>", ...)` hears) as soon as the bot has an id, then every
+        /// `--event-every` seconds. Chat lines and events share the player's
+        /// allowance (60 at once, then 20 a second). The server acts on
+        /// `sixm:mode` itself (resources still hear it) and keeps an
+        /// argument-free `sixm:voice:wideband` from them.
+        #[arg(long)]
+        event: Option<String>,
+        /// The event's arguments, a JSON array (default `[]`).
+        #[arg(long = "args")]
+        event_args: Option<String>,
+        /// Seconds between events: 0 (the default) sends once, else at least 0.1.
+        #[arg(long)]
+        event_every: Option<f32>,
         /// Hit this player (id) every `--hit-every` seconds.
         #[arg(long)]
         hit: Option<u32>,
@@ -444,7 +458,7 @@ fn main() {
         Some(Command::Check) => host_check::before(args, &given),
         Some(Command::Open { link }) => links::open(&link),
         Some(Command::Bot {
-            rig, server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, people, people_churn, cars,
+            rig, server, name, key, ping, walk, stand, path, model, hat, hold, at, seconds, seat, wait_rider, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, hit, hit_every, shoot_npcs, damage, die_every, own_car, chat, chat_every, event, event_args, event_every, people, people_churn, cars,
         }) => {
             if rig.requested() { return rig.run(&server); }
             let model = model.and_then(|m| u64::from_str_radix(m.trim_start_matches("0x"), 16).ok()).unwrap_or(0);
@@ -457,7 +471,11 @@ fn main() {
             };
             let moves = Moves { seat, jump_every, crouch_every, shoot_every, aim_every, doors_every, weapon, wait_rider };
             let fight = Fight { hit, hit_every, shoot_npcs, damage, die_every, own_car };
-            let talk = Talk { line: chat, every: chat_every };
+            let event = match event_plan(event, event_args, event_every) {
+                Ok(e) => e,
+                Err(e) => return eprintln!("{e}"),
+            };
+            let talk = Talk { line: chat, every: chat_every, event };
             bot(&server, &name, key, ping, walk, stand || (hold.is_some() && !walk), path.as_deref(), model, hat, hold, &at, seconds, moves, fight, talk, (people, people_churn, cars))
         }
     }
@@ -479,6 +497,50 @@ fn stop(why: String) {
 struct Talk {
     line: Option<String>,
     every: f32,
+    event: Option<ClientEvent>,
+}
+
+/// A client event a bot sends: its name, arguments and seconds between sends
+/// (0: once).
+struct ClientEvent {
+    name: String,
+    args: Vec<serde_json::Value>,
+    every: f32,
+}
+
+/// The bot's `--event`, `--args` and `--event-every`, or why they can't be used.
+fn event_plan(
+    name: Option<String>,
+    args: Option<String>,
+    every: Option<f32>,
+) -> Result<Option<ClientEvent>, String> {
+    let Some(name) = name else {
+        return match (args, every) {
+            (None, None) => Ok(None),
+            _ => Err("--args and --event-every need --event".into()),
+        };
+    };
+    if name.trim().is_empty() {
+        return Err("--event needs an event name".into());
+    }
+    let args = match serde_json::from_str(args.as_deref().unwrap_or("[]")) {
+        Ok(serde_json::Value::Array(a)) => a,
+        _ => return Err("--args must be a JSON array, like '[1, \"two\"]'".into()),
+    };
+    let every = every.unwrap_or(0.0);
+    if every != 0.0 && !(every >= 0.1 && every.is_finite()) {
+        return Err("--event-every must be 0 (send once) or at least 0.1 seconds".into());
+    }
+    Ok(Some(ClientEvent { name, args, every }))
+}
+
+/// Whether an event goes now: the first one at once, then, when it repeats,
+/// once `every` seconds have passed since the last.
+fn event_due(since_last: Option<Duration>, every: f32) -> bool {
+    match since_last {
+        None => true,
+        Some(t) => every > 0.0 && t.as_secs_f32() >= every,
+    }
 }
 
 /// The game's hash of a name (Jenkins one-at-a-time, lower case).
@@ -1470,6 +1532,7 @@ fn bot(
     let mut car: Option<(u32, PlayerState)> = None;
     let mut car_asked = false;
     let mut last_said = Instant::now();
+    let mut last_event: Option<Instant> = None;
     let mut player_pose_seen: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let mut player_pose_updates = 0u32;
     loop {
@@ -1576,6 +1639,13 @@ fn bot(
                 Some(command) => client.command(command),
                 None => client.emit("chat:message", vec![line.clone().into()]),
             }
+        }
+        if let Some(event) = &talk.event
+            && v.id.is_some()
+            && event_due(last_event.map(|t| t.elapsed()), event.every)
+        {
+            last_event = Some(Instant::now());
+            client.emit(&event.name, event.args.clone());
         }
         if v.id.is_some() && !said_mode {
             said_mode = true;
@@ -1872,6 +1942,63 @@ fn bot(
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    fn plan(
+        name: &str,
+        args: Option<&str>,
+        every: Option<f32>,
+    ) -> Result<Option<ClientEvent>, String> {
+        event_plan(Some(name.into()), args.map(Into::into), every)
+    }
+
+    #[test]
+    fn the_arguments_are_a_json_array_and_default_to_none() {
+        let e = plan("shop:buy", Some(r#"["bread", 2, {"a": null}]"#), None).unwrap().unwrap();
+        assert_eq!(e.name, "shop:buy");
+        assert_eq!(e.args, vec![serde_json::json!("bread"), serde_json::json!(2), serde_json::json!({"a": null})]);
+        assert_eq!(e.every, 0.0);
+        assert!(plan("shop:buy", None, None).unwrap().unwrap().args.is_empty());
+        assert!(plan("shop:buy", Some("[]"), None).unwrap().unwrap().args.is_empty());
+    }
+
+    #[test]
+    fn what_is_not_an_event_is_refused_with_a_reason() {
+        for args in [r#"{"a": 1}"#, "7", r#""text""#, "null", "[1,", ""] {
+            let why = plan("e", Some(args), None).err().unwrap_or_default();
+            assert!(why.contains("JSON array"), "{args:?}: {why:?}");
+        }
+        for name in ["", "  "] {
+            assert!(plan(name, None, None).err().unwrap_or_default().contains("event name"));
+        }
+        for every in [-1.0, 0.05, f32::NAN, f32::INFINITY] {
+            assert!(plan("e", None, Some(every)).err().unwrap_or_default().contains("--event-every"), "{every}");
+        }
+        assert!(plan("e", None, Some(0.1)).is_ok());
+    }
+
+    #[test]
+    fn arguments_without_an_event_are_refused() {
+        assert!(event_plan(None, None, None).unwrap().is_none());
+        assert!(event_plan(None, Some("[]".into()), None).is_err());
+        assert!(event_plan(None, None, Some(1.0)).is_err());
+    }
+
+    #[test]
+    fn an_event_goes_at_once_then_once_or_every_so_often() {
+        let secs = |s: f32| Some(Duration::from_secs_f32(s));
+        // Never sent: now, repeating or not.
+        assert!(event_due(None, 0.0) && event_due(None, 2.0));
+        // Send once: never again.
+        assert!(!event_due(secs(0.0), 0.0) && !event_due(secs(3600.0), 0.0));
+        // Every 2 s: not before.
+        assert!(!event_due(secs(1.9), 2.0));
+        assert!(event_due(secs(2.0), 2.0) && event_due(secs(5.0), 2.0));
     }
 }
 
