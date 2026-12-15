@@ -1,12 +1,13 @@
 //! Optional features. Never infer support from a build number.
 use serde::{Deserialize, Serialize};
 pub const MAP: u32 = 1;
+pub const SHOVE: u32 = 2;
 pub const COMPACT_POSE: u32 = 8;
 /// States without their default fields: [`crate::compact_state`].
 pub const COMPACT_STATE: u32 = 16;
 /// Wanted levels between occupants of an admitted shared vehicle.
 pub const SHARED_WANTED: u32 = 32;
-const ENABLED: u32 = COMPACT_POSE | COMPACT_STATE | SHARED_WANTED; // MAP stays off
+const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED; // MAP stays off
 fn negotiate(local: u32, peer: Option<u32>) -> Option<u32> {
     let bits = local & peer.unwrap_or(0) & (MAP | ENABLED);
     (bits != 0).then_some(bits)
@@ -74,11 +75,15 @@ mod tests {
         assert_eq!(negotiate(0, Some(MAP)), None);
         assert_eq!(negotiate(MAP, Some(2)), None);
         assert_eq!(negotiate(MAP, Some(u32::MAX)), Some(MAP));
-        assert_eq!(offer(), Some(COMPACT_POSE | COMPACT_STATE | SHARED_WANTED));
+        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED));
         let old = COMPACT_POSE | COMPACT_STATE;
         assert_eq!(accepted(Some(old)), Some(old));
         assert_eq!(negotiate(old, offer()), Some(old));
         assert_eq!(accepted(Some(SHARED_WANTED)), Some(SHARED_WANTED));
+        assert_eq!(accepted(Some(COMPACT_STATE | SHOVE)), Some(COMPACT_STATE | SHOVE));
+        assert_eq!(accepted(None), None);
+        assert_eq!(accepted(Some(MAP)), None);
+        assert_eq!(accepted(Some(SHOVE | MAP)), Some(SHOVE));
     }
     #[test]
     fn snapshot_checks() {

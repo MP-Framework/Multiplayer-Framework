@@ -1228,6 +1228,7 @@ mod tests {
         let car = wait_for(&a, |v| !v.objects.is_empty()).objects.keys().next().copied().unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let push = Impact {
+            shove_id: None,
             target: EntityRef::Object(car),
             kind: ImpactKind::Push,
             damage: 0,
@@ -1809,7 +1810,7 @@ mod tests {
         let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
         let v = wait_for(&c, |v| v.id.is_some());
         assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::COMPACT_POSE | world::COMPACT_STATE, "the other features stay");
+        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE, "the other features stay");
         // The default server takes it up.
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();

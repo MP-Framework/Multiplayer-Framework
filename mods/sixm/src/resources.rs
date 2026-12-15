@@ -762,6 +762,10 @@ struct Held(Runtime);
 // threads touch them at once; Luau has no tie to the thread that made it.
 unsafe impl Send for Held {}
 
+pub(crate) fn race_grid_busy() -> bool {
+    RT.try_lock().map_or(true, |rt| rt.0.race_car.grid_held())
+}
+
 fn with_rt<R>(f: impl FnOnce(&mut Runtime) -> R) -> R {
     f(&mut RT.lock().unwrap_or_else(|e| e.into_inner()).0)
 }

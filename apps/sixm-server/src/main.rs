@@ -1505,6 +1505,12 @@ fn bot(
         }
         Err(_) => if model != 0 { model } else { PEOPLE[0] },
     };
+    let shove_test = match std::env::var_os("BOT_SHOVE") {
+        None => false,
+        Some(val) if val == "1" && fight.hit.is_some() && fight.hit_every >= 3.0 => true,
+        Some(_) => return eprintln!("BOT_SHOVE=1 needs --hit ID and --hit-every >= 3 seconds"),
+    };
+    let mut shove_contact = 0u32;
     let mirror = std::env::var_os("BOT_MIRROR").is_some();
     if mirror && hat.is_some() { return eprintln!("Disable mirror for --hat"); }
     let mut reported=std::collections::BTreeMap::new();
@@ -1746,6 +1752,9 @@ fn bot(
                 // As a game does: the swing when it starts, the hit when it
                 // lands (SWING_LANDS later).
                 last_hit = Instant::now();
+                if shove_test && v.mod_bits & larp_net::world::SHOVE == 0 {
+                    return eprintln!("Shove test requires a server that negotiated SHOVE");
+                }
                 client.melee(Some(target));
                 swing_lands = Some((Instant::now() + SWING_LANDS, target));
             }
@@ -1772,7 +1781,18 @@ fn bot(
             {
                 swing_lands = None;
                 if dead_at.is_none() {
-                    client.impact(Impact::hit(target, ImpactKind::Melee, fight.damage, 0, [0.0; 3]));
+                    if shove_test {
+                        shove_contact = shove_contact.wrapping_add(1).max(1);
+                        if let Some((state, seen)) = v.states.get(&target)
+                            && seen.elapsed() < Duration::from_secs(1)
+                            && let Some(push) = bot_shove(v.mod_bits, target, shove_contact, state.pos)
+                        {
+                            client.impact(push);
+                            println!("{} queued test shove {shove_contact} to #{target}", stamp());
+                        }
+                    } else {
+                        client.impact(Impact::hit(target, ImpactKind::Melee, fight.damage, 0, [0.0; 3]));
+                    }
                 }
             }
             if fight.die_every > 0.0 {
@@ -2097,4 +2117,25 @@ mod path_tests {
         smooth_path(&mut kept, true);
         assert!(kept.iter().all(|p| p.state.velocity == [7.0, 0.0, 0.0]));
     }
+}
+
+fn bot_shove(bits: u32, target: u32, contact: u32, pos: [f32; 3]) -> Option<Impact> {
+    if bits & larp_net::world::SHOVE == 0 || contact == 0 { return None; }
+    let mut push = Impact::hit(target, ImpactKind::Push, 0, 0, pos);
+    push.shove_id = Some(contact);
+    push.impulse = [1., 0., 0.];
+    push.valid_shove().then_some(push)
+}
+
+#[test]
+fn bot_shove_needs_negotiation_and_never_deals_damage() {
+    use larp_net::world::{COMPACT_POSE, COMPACT_STATE, SHOVE};
+    let compact = COMPACT_POSE | COMPACT_STATE;
+    assert!(bot_shove(compact, 2, 1, [0.; 3]).is_none());
+    assert!(bot_shove(SHOVE, 2, 0, [0.; 3]).is_none());
+    assert!(bot_shove(SHOVE, 2, 1, [f32::NAN; 3]).is_none());
+    let push = bot_shove(compact | SHOVE, 2, 9, [1.; 3]).unwrap();
+    assert!(push.valid_shove() && !push.ragdoll);
+    assert_eq!(push.shove_id, Some(9));
+    assert_eq!(push.at, [1.; 3]);
 }

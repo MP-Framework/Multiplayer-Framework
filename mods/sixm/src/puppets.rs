@@ -1229,7 +1229,7 @@ struct Puppet {
     swing_queued: Option<PendingSwing>,
     local_frame: Option<Guid>,
     aim: Option<(Guid, Guid)>,
-    fall: crate::combat::fall::Observation,
+    fall: fight_contacts::Reactions,
     distant: bool,
     action: Option<u64>,
     firing: Option<Instant>,
@@ -1343,6 +1343,13 @@ pub fn forget_swings(id: u32) {
     all.contacts.remove(&id);
     all.pose_since.insert(id, Instant::now());
     forget_pending(&mut all.by_player, id);
+}
+
+pub(crate) fn shove_pose(id:u32, ped:Guid, contact:u32, first:u32, shown:u32) {
+    if let Some(p)=puppets().by_player.get_mut(&id)
+        && p.ped.guid()==Some(ped) {
+        p.fall.shove.receipt(contact,first,shown,Instant::now());
+    }
 }
 
 pub fn pose_body(id: u32, at: Instant) -> Option<Guid> {
@@ -2603,7 +2610,14 @@ pub fn fighting_tick(m: &Mod, view: &View, _local_model: u64, shared: &[(u32, Gu
             let mut all = puppets();
             let c = all.contacts.entry(*id).or_default();
             c.seen = p.observed && before.is_some() && before == p.ped.guid();
-            if !c.seen { c.missing(); }
+            if !c.seen || hp <= 0 {
+                p.fall.shove = Default::default();
+                if !c.seen { c.missing(); }
+            } else if p.fall.shove.finish(*id, p.impact, &mut hits)
+                && let Some(actor) = local_frame {
+                // confirm_throw consumes only an existing held edge.
+                throws.push((actor,*id));
+            }
             if let Some(i) = p.impact.take()
                 && c.record(now, action, hp, Some(i), p.eligible_fall, &mut hits)
             {
@@ -3178,12 +3192,24 @@ fn fight(m: &Mod, p: &mut Puppet, ped: Guid, s: &PlayerState, npc: bool, on_foot
     let read = world::health(m, ped);
     p.observed = read.is_some();
     let health = read.unwrap_or(base);
+    if !npc {
+        let actor = me.filter(|_| near && !swinging && read == Some(base) && health > 0
+            && p.firing.is_none_or(|at| at.elapsed() >= Duration::from_millis(400))
+            && s.flags & (flags::DEAD | flags::RAGDOLL) == 0);
+        let now = Instant::now();
+        if let (Some(actor),Some(id)) = (actor,p.owner) {
+            p.fall.shove.observe(m,now,actor,ped,id,p.action,p.aim);
+            p.fall.shove.bind(p.struck_at.filter(|_| p.melee_reaction));
+        } else {
+            p.fall.shove = Default::default();
+        }
+    }
     let blame = (health < base).then(|| local_source(m, ped, local));
     let eligible = crate::combat::falls() && !npc && on_foot && !p.distant
         && p.firing.is_none_or(|t| t.elapsed() >= Duration::from_millis(400))
         && s.flags & (flags::RAGDOLL | flags::DEAD) == 0;
     p.eligible_fall = eligible && p.aim.is_some_and(|(_, target)| target == ped);
-    if let Some(delta) = p.fall.sample(m, ped, p.action, p.aim, eligible, blame)
+    if let Some(delta) = p.fall.loss.sample(m, ped, p.action, p.aim, eligible, blame)
         && let Some(id) = p.owner && let Some(at) = game::coords(m, ped)
     {
         let mut push = Impact::hit(id, ImpactKind::Melee, 0, world::UNARMED, [at.x,at.y,at.z]);
@@ -4383,6 +4409,7 @@ fn reaction(p: &Puppet, ped: Guid) -> bool {
     let Some(hit) = p.struck_at else { return false };
     let enabled = p.owner.is_some() && crate::combat::reactions();
     if p.melee_reaction {
+        if enabled && p.fall.shove.holding(hit,Instant::now()) { return true; }
         return hold_reaction(enabled && p.owner.is_some_and(|id| crate::pose::sends(id,ped)), hit.elapsed());
     }
     let age = hit.elapsed();
@@ -4399,7 +4426,7 @@ fn hold_reaction(theirs: bool, age: Duration) -> bool {
 // Task ownership ends before the pose mix reaches full weight.
 fn finish_hit(p: &mut Puppet, reacting: bool, now: Instant) {
     if !reacting { p.struck_at = None; }
-    if p.hit_visual.is_some_and(|at| blend_hit(now.saturating_duration_since(at)) >= 1.) {
+    if p.hit_visual.is_some_and(|at| blend_hit(p.fall.shove.age(at,now)) >= 1.) {
         p.hit_visual = None;
     }
 }
@@ -4420,7 +4447,7 @@ fn blend_hit(age: Duration) -> f32 {
 }
 pub(crate) fn hit_weight(id: u32) -> f32 {
     if !crate::combat::reactions() { return 1. }
-    puppets().by_player.get(&id).filter(|p| p.melee_reaction).and_then(|p| p.hit_visual).map_or(1., |at| blend_hit(at.elapsed()))
+    puppets().by_player.get(&id).filter(|p| p.melee_reaction).and_then(|p| p.hit_visual.map(|at| p.fall.shove.age(at,Instant::now()))).map_or(1., blend_hit)
 }
 
 #[test]

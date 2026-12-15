@@ -850,6 +850,8 @@ impl RaceCar {
         (self.resets, self.wrecks)
     }
 
+    pub(crate) fn grid_held(&self) -> bool { self.hold || self.held.is_some() }
+
     /// `race.hold(on)`: the race's car held still (before GO).
     pub(crate) fn hold(&mut self, on: bool) {
         self.hold = on;

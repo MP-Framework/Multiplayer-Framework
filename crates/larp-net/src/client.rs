@@ -131,6 +131,7 @@ pub struct View {
     pub mod_bits:u32,
     /// Shared car, other occupant, stars, receipt time. Expires on the client.
     pub shared_wanted: Option<(u32, u32, u8, Instant)>,
+    pub shove_poses: HashMap<u32,(u32,u32)>,
     pub map_snapshot:crate::world::Mirror,
     pub id: Option<u32>,
     /// Everyone else, by id.
@@ -237,6 +238,7 @@ impl View {
         self.states.remove(&id);
         self.history.remove(&id);
         self.poses.remove(&id);
+        self.shove_poses.remove(&id);
         self.pose_windows.remove(&(false,id));
         self.player_radios.remove(&id);
         self.looks.remove(&id);
@@ -610,6 +612,10 @@ impl Client {
         if lock(&self.view).things_enabled { let _ = self.cmd.send(Cmd::ThingAt(motion)); }
     }
 
+    pub fn shove_pose(&self, to:u32, contact:u32, seq:u32) {
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::ShovePose { to, contact, seq }));
+    }
+
     /// The body pose of a shared ped we own.
     pub fn send_object_pose(&self, id: u32, seq: u32, pose: Vec<u8>) {
         if pose.len() <= crate::proto::MAX_POSE {
@@ -907,7 +913,7 @@ async fn run(
         connection_signature: Some(identity.sign_hex(&message)),
         fluxer: pass.clone(),
     }).await?;
-    let (id, players) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
+    let (id, players, shove) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things, same_build }) => {
             let mut v = lock(&view);
             v.record_world(world, Instant::now());
@@ -915,6 +921,7 @@ async fn run(
             v.things_enabled = offer_things && things == Some(true);
             v.street_session = street_session.filter(|_| street);
             v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
+            let shove = v.mod_bits & crate::world::SHOVE != 0;
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
             v.object_poses.clear();
@@ -927,7 +934,7 @@ async fn run(
                 let _ = events.send(Event::Object(o));
             }
             let _ = events.send(Event::Resources(resources));
-            (id, players)
+            (id, players, shove)
         }
         Some(ServerMsg::Refused { reason }) => {
             if let Some(pass) = pass.as_ref().filter(|_| reason.starts_with("Fluxer sign-in required:")) {
@@ -1001,6 +1008,8 @@ async fn run(
                     let mut b = b"TH1:".to_vec();
                     if serde_json::to_writer(&mut b, &m).is_ok() { let _ = conn.send_datagram(b.into()); }
                 }
+                Some(Cmd::Msg(ClientMsg::ShovePose { .. })) if !shove => continue,
+                Some(Cmd::Msg(ClientMsg::Impact { impact })) if impact.player_push() && !shove => continue,
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
                     out.send(Kind::State(Thing::Object(id), said(&s)), Datagram::Object { id, state: s }.encode().into());
@@ -1024,7 +1033,7 @@ async fn run(
                 Some(ServerMsg::ModPage { page }) => {
                     let mut v=lock(&view);
                     let bits=v.mod_bits;
-                    if bits!=0 { v.map_snapshot.accept(bits,page); }
+                    if bits & crate::world::MAP != 0 { v.map_snapshot.accept(bits,page); }
                 }
                 Some(ServerMsg::Joined { player }) => {
                     {
@@ -1076,6 +1085,11 @@ async fn run(
                     lock(&view).record_world(world, Instant::now());
                     let _ = events.send(Event::World(world));
                 }
+                Some(ServerMsg::ShovePose { from, contact, seq }) => {
+                    let mut v=lock(&view);
+                    if shove && v.players.contains_key(&from) { v.shove_poses.insert(from,(contact,seq)); }
+                }
+                Some(ServerMsg::Impact { impact, .. }) if impact.player_push() && !shove => continue,
                 Some(ServerMsg::Impact { from, impact }) => { let _ = events.send(Event::Impact { from, impact }); }
                 Some(ServerMsg::Wanted { object, from, level }) => {
                     let mut v = lock(&view);

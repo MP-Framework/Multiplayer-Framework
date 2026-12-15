@@ -284,6 +284,9 @@ pub enum ImpactKind {
 /// `REPLICATION.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Impact {
+    /// Correlates an optional owner pose receipt, never a damage source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shove_id: Option<u32>,
     pub target: EntityRef,
     pub kind: ImpactKind,
     /// Health to take off (0: no damage, a push).
@@ -309,9 +312,19 @@ fn no_bone() -> i32 {
 }
 
 impl Impact {
+    pub fn player_push(&self) -> bool {
+        self.kind == ImpactKind::Push && matches!(self.target, EntityRef::Player(_))
+    }
+
+    pub fn valid_shove(&self) -> bool {
+        let [x,y,z] = self.impulse;
+        self.player_push() && self.damage == 0 && z == 0. && x.hypot(y) <= 2.001
+            && self.at.iter().all(|v| v.is_finite())
+    }
+
     /// A hit for `damage` on player `target`'s ped: the plainest impact.
     pub fn hit(target: u32, kind: ImpactKind, damage: i32, weapon: u64, at: [f32; 3]) -> Impact {
-        Impact { target: EntityRef::Player(target), kind, damage, weapon, bone: -1, at, impulse: [0.0; 3], ragdoll: false }
+        Impact { shove_id: None, target: EntityRef::Player(target), kind, damage, weapon, bone: -1, at, impulse: [0.0; 3], ragdoll: false }
     }
 }
 
@@ -708,6 +721,7 @@ pub enum ClientMsg {
     /// We did something to an entity that isn't ours (we hit, shot or shoved
     /// its clone): for its owner to apply.
     Impact { impact: Impact },
+    ShovePose { to: u32, contact: u32, seq: u32 },
     /// Our player started a melee attack, at player `target` if one
     /// (their ped, or their puppet here): every other game has our puppet
     /// swing the same way. The damage comes as an [`ClientMsg::Impact`].
@@ -808,6 +822,7 @@ pub enum ServerMsg {
     World { world: World },
     /// Player `from` did this to an entity of ours: apply it.
     Impact { from: u32, impact: Impact },
+    ShovePose { from: u32, contact: u32, seq: u32 },
     /// Player `from` started a melee attack, at player `target` if one.
     Melee { from: u32, target: Option<u32> },
     /// What player `from` wears.

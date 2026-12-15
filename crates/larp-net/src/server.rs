@@ -338,6 +338,8 @@ struct Peer {
     mod_bits: u32,
     /// The SixM build the game said it is (none: one older than that hello field).
     build: Option<u32>,
+    // At most one receipt per victim. Replaced with the connection.
+    shove_due: Option<(u32,u64,u32,Instant)>,
     mod_view: u64,
     on_foot: bool,
     /// By their last state here; not before the first one.
@@ -2087,7 +2089,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
 // A bad optional push never vetoes otherwise valid damage.
 fn bounded_fall(mut impact: Impact) -> Impact {
     let [x,y,z] = impact.impulse;
-    if impact.ragdoll && !(impact.kind == ImpactKind::Melee && impact.damage > 0
+    if impact.ragdoll && !impact.valid_shove() && !(impact.kind == ImpactKind::Melee && impact.damage > 0
         && matches!(impact.target,EntityRef::Player(_))
         && z == 0.0 && x.hypot(y) <= 2.001)
     {
@@ -2111,6 +2113,29 @@ fn optional_fall_rejects_invalid_motion_without_losing_damage() {
     }
 }
 
+fn accepts_push(sender: u32, recipient: u32) -> bool {
+    sender & recipient & crate::world::SHOVE != 0
+}
+
+#[test]
+fn shove_requires_two_offers_and_no_damage() {
+    use crate::world::SHOVE;
+    for old in [0, crate::world::MAP] {
+        assert!(!accepts_push(old, SHOVE));
+        assert!(!accepts_push(SHOVE, old));
+    }
+    assert!(accepts_push(SHOVE, SHOVE));
+    let mut i = Impact::hit(2, ImpactKind::Push, 0, 0, [0.;3]);
+    i.ragdoll = true;
+    i.impulse = [1.,0.,0.];
+    assert!(bounded_fall(i).ragdoll);
+    i.damage = 1;
+    assert!(!i.valid_shove());
+    i.damage = 0;
+    i.impulse[2] = 1.;
+    assert!(!i.valid_shove());
+}
+
 /// Whose `impact` from player `from` is, or why it goes no further (an
 /// empty reason: dropped without a word, as an impact on one's own entity).
 fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
@@ -2128,6 +2153,14 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
         return (owner, Some("not a number".into()));
     }
     let mine = h.peers.get(&from).and_then(|p| p.pos);
+    if impact.player_push() {
+        let bits = |id| h.peers.get(&id).map_or(0, |p| p.mod_bits);
+        let present = |id| h.peers.get(&id).is_some_and(|p| p.alive && p.on_foot
+            && p.raw_pose.is_some_and(|(_,t)| t.elapsed() <= Duration::from_secs(2)));
+        if !present(from) || !present(owner) || !accepts_push(bits(from), bits(owner)) || !impact.valid_shove()
+            || !mine.zip(at).is_some_and(|(a,b)| dist(a,b) <= 4. && dist(b,impact.at) <= 4.)
+        { return (owner, Some(String::new())); }
+    }
     if let (Some(a), Some(b)) = (mine, at)
         && dist(a, b) > reach(impact.kind)
     {
@@ -2590,6 +2623,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             said: None,
             mod_bits: bits.unwrap_or(0),
             build,
+            shove_due: None,
             mod_view: 1,
             on_foot: false,
             alive: false,
@@ -2685,6 +2719,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     });
     let mut incoming = crate::proto::reader::<ClientMsg>(recv);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
+    let mut last_shove: Option<std::time::Instant> = None;
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
     let mut pings = Allowance::new(Some(PING_LIMIT));
     // Their big resources go one after another, each read when its turn comes.
@@ -2795,12 +2830,33 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             }
                         }
                     }
+                    ClientMsg::ShovePose { to, contact, seq } => {
+                        let mut h=hub(&shared);
+                        let Some(p)=h.peers.get(&id).filter(|p|p.session==session) else {continue};
+                        let Some((sender,original,token,at))=p.shove_due else {continue};
+                        if (sender,token)!=(to,contact) || at.elapsed()>Duration::from_millis(500)
+                            || h.zone_of(to)!=h.zone_of(id) {continue}
+                        if let Some(q)=h.peers.get(&to).filter(|q|q.session==original)
+                            && accepts_push(p.mod_bits,q.mod_bits) {
+                            let _=q.tx.send(ServerMsg::ShovePose {from:id,contact,seq});
+                            if let Some(p)=h.peers.get_mut(&id) {p.shove_due=None;}
+                        }
+                    }
                     ClientMsg::Impact { impact } => {
                         if !impacts.take() {
                             continue;
                         }
+                        if impact.player_push() {
+                            if impact.shove_id.is_none() || !impact.valid_shove() || last_shove.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) { continue; }
+                            last_shove = Some(std::time::Instant::now());
+                        }
                         let mut impact = bounded_fall(impact);
-                        let (owner, problem) = check_impact(&hub(&shared), id, &impact);
+                        let (owner, problem, original_session) = {
+                            let h = hub(&shared);
+                            let (owner,problem) = check_impact(&h,id,&impact);
+                            let original = if impact.player_push() { h.peers.get(&owner).map(|p|p.session) } else { None };
+                            (owner,problem,original)
+                        };
                         if let Some(problem) = problem {
                             if !problem.is_empty() {
                                 log(format!("#{id}'s impact dropped: {problem}"));
@@ -2815,11 +2871,26 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 Ok(Ok(false)) => continue,
                                 Ok(Ok(true)) => (),
                                 _ => {
+                                    if impact.player_push() { continue; }
                                     // Preserve existing damage behaviour but not optional motion.
                                     impact.ragdoll = false;
                                     impact.impulse = [0.;3];
                                 }
                             }
+                        }
+                        if impact.player_push() {
+                            let Some(contact) = impact.shove_id else { continue };
+                            // A resource can yield across a reconnect or zone change.
+                            // Check both generations and deliver under the same lock.
+                            let mut h=hub(&shared);
+                            if h.peers.get(&id).map(|p|p.session)!=Some(session)
+                                || check_impact(&h,id,&impact).1.is_some() { continue; }
+                            if let Some(peer)=h.peers.get_mut(&owner)
+                                && Some(peer.session)==original_session
+                                && peer.tx.send(ServerMsg::Impact {from:id,impact}).is_ok() {
+                                peer.shove_due=Some((id,session,contact,Instant::now()));
+                            }
+                            continue;
                         }
                         impact.damage = impact.damage.clamp(0, 10_000);
                         if send_to(&shared, owner, ServerMsg::Impact { from: id, impact }) && impact.damage > 0 {
@@ -3230,11 +3301,11 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
 
 #[test]
 fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
-    use crate::world::{COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, offer};
+    use crate::world::{COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, SHOVE, offer};
     let all = offer();
     assert_eq!(welcome_bits(all, true), all);
     assert_ne!(welcome_bits(all, true).unwrap() & SHARED_WANTED, 0);
-    assert_eq!(welcome_bits(all, false), Some(COMPACT_POSE | COMPACT_STATE));
+    assert_eq!(welcome_bits(all, false), Some(SHOVE | COMPACT_POSE | COMPACT_STATE));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), true), Some(SHARED_WANTED));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), false), None, "nothing left: as an old server");
     assert_eq!(welcome_bits(None, true), None);
