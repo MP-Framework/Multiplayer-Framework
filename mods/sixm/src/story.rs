@@ -38,6 +38,10 @@ static ACTIVE: AtomicU8 = AtomicU8::new(UNREAD);
 
 /// The mode sixm keeps itself ([`FREE`] or [`STORY`]; 0: it doesn't).
 static OWN: AtomicU8 = AtomicU8::new(0);
+/// Held by a test while it relies on the mode the statics above hold, so
+/// that two such tests never read each other's.
+#[cfg(test)]
+pub(crate) static MODE_TEST: Mutex<()> = Mutex::new(());
 /// Whether the free-roam mod was there when the switch under way began.
 static OTHER: AtomicBool = AtomicBool::new(false);
 /// Its note then.

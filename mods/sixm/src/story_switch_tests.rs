@@ -163,6 +163,7 @@ fn loaded_again(m: &Mod) {
 
 #[test]
 fn both_ways_restart_and_reload_where_only_sixm_is_loaded() {
+    let _mode = MODE_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("sixm-switch-test-{}", std::process::id()));
     let data = dir.join("mods-data/sixm");
     std::fs::create_dir_all(&data).unwrap();

@@ -387,6 +387,20 @@ fn objects() -> std::sync::MutexGuard<'static, Objects> {
     OBJECTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// For tests elsewhere: this game's `car` is the shared car `net`, granted.
+#[cfg(test)]
+pub(crate) fn bind_for_test(net: &larp_net::NetObject, car: Guid) {
+    let slot = Slot::Have { guid: car, model: net.model };
+    objects().by_id.insert(net.id, Local { settle: None, slot, last_sent: None, asked_take: None, owner: net.owner, doing: "test", parked: false, parked_native: false, street_native: false, away: false, owner_epoch: net.owner_epoch, granted_at: None, steered: None, copied: Default::default(),
+        received: Instant::now(), waited: false, unconfirmed: false, queue_notice: false, spot_notice: false, bound: true, blocked_until: None, next_paint_read: Instant::now(), paint_playback: Default::default(),
+        looks_sender: Default::default(), looks_receiver: Default::default(), local_sync: Default::default() });
+}
+
+#[cfg(test)]
+pub(crate) fn unbind_for_test(id: u32) {
+    objects().by_id.remove(&id);
+}
+
 /// Registry audit (vehicle design step 2): game cars bound to two shared
 /// objects here, and shared cars that are also a player's puppet car (two
 /// identities, one body). Both should stay 0.

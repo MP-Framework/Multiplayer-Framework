@@ -213,6 +213,9 @@ folder from a fresh `init`. The change is for everyone on the server.
 `ACCESS` at the top of the `car-tools` resource's `server.luau` decides who may
 use `/fix` and `/flip`: `"admin"` (default), `"all"` or `"off"`. Run
 `restart car-tools` after a change. Each player can use one every five seconds; admins don't wait.
+`ACCESS` covers only those two commands: a client resource the server runs can
+call `car.repair()` and `car.flip()` for its player's own car whatever `ACCESS`
+is, and without the five-second wait.
 
 ## God mode
 
