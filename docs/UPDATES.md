@@ -26,18 +26,42 @@ Restart the game to use it." Your runner didn't load the changed file by itself.
 If the mod says "your antivirus took the new file away", the old build is still in place and still works.
 Allow the folder that holds `sixm.dll` in your antivirus, then type `update now` in F9.
 
+## When a server runs another build
+
+A server can let in only games on its own build. If yours is another one, newer or older, SixM changes to
+the server's build by itself:
+
+1. The join is refused and SixM says "This server runs SixM build …, yours is build …. Getting build … now".
+2. It downloads that build from its release, signed with the release key like any update, and shows how far
+   the download is.
+3. It puts the build in place once the game has settled (within a minute), reloads, and joins the server again.
+4. It says "SixM is now build …, the build your server runs".
+
+After that SixM stays on the server's build, even when a newer release is out. The newer build is still
+downloaded and kept; `update` in F9 says "not installed while the server you play on runs build …". SixM
+follows the latest release again when you join a server that takes any build, after three days without
+playing on that server, or when you type `update now`. The launcher leaves SixM alone for the same time when
+it starts the game; run with `--install-only` it puts the latest release in, which also mends a damaged
+`sixm.dll`. The download of the server's build is removed once that build is in place.
+
+SixM does not change its build when updates are turned off: it tells you so, and you can turn them on or pick
+another server. It never goes back further than build 193, and after two changes in a row it waits a few
+minutes before it does another by itself. If your runner doesn't load changed mods, SixM says "Restart the
+game to use it": restart, then join the server again.
+
 ## In the game (F9 console)
 
 | Command | What it does |
 |---|---|
 | `update check` | Requests a check, not a manual install. Automatic updates still apply. |
-| `update now` | Requests installation of a verified build, even while connected. Disconnect first to avoid a reload during play. |
+| `update now` | Requests installation of a verified build, even while connected. Disconnect first to avoid a reload during play. Also ends staying on a server's build. |
 
 ## Turning automatic updates off
 
 Create a file named `no-update.txt` in the mod's data folder (the folder the host gives SixM for its
 saved settings; it sits beside the `larp_freemode` folder if you have one). Its contents don't matter.
 Delete it to turn updates on again. With it present the mod says "updates are off (no-update.txt)".
+It also keeps SixM from changing to a server's build.
 
 This is meant for loaders and launchers that pin each mod by checksum: they can write the file when they
 install SixM so a pinned set of files stays the same.

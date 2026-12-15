@@ -31,6 +31,7 @@ mod outbox;
 pub mod portmap;
 pub mod socket;
 pub mod proto;
+pub mod same_build;
 pub mod world;
 pub mod server;
 pub mod update;
@@ -167,6 +168,43 @@ mod tests {
         // Cached chat needs no fetch. It still gets the notice.
         let cached = join(&warn, None);
         assert!(event(&cached, |e| matches!(e, Event::Notice(t) if t.starts_with("Your SixM"))).is_some());
+    }
+
+    /// A server set to its own build lets in that one only, says which in
+    /// the refusal (for the game to change to it) and in the welcome (for
+    /// the game to stay on it). One not set so says nothing of the kind.
+    #[test]
+    fn a_server_for_its_own_build_lets_in_no_other() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let start = |same| {
+            let opts = server::ServerOptions {
+                bind: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                builds: server::BuildPolicy { same, ..Default::default() },
+                ..Default::default()
+            };
+            rt.block_on(server::start(opts, |_| {})).unwrap()
+        };
+        let join = |s: &server::Server, build| Client::connect_build(&s.addr.to_string(), "test", Identity::generate().unwrap(), None, build).unwrap();
+        let strict = start(true);
+        let own = join(&strict, Some(BUILD));
+        assert_eq!(wait_for(&own, |v| v.id.is_some()).same_build, Some(BUILD));
+        // Newer, older and unnamed builds alike: each is told the server's.
+        for build in [Some(BUILD + 1), Some(BUILD - 1), None] {
+            let other = join(&strict, build);
+            let reason = event(&other, |e| matches!(e, Event::Refused(_))).map(|e| match e {
+                Event::Refused(reason) => reason,
+                _ => unreachable!(),
+            });
+            let reason = reason.unwrap_or_else(|| panic!("build {build:?} was not refused"));
+            assert_eq!(same_build::wanted(&reason), Some(BUILD), "{reason}");
+            assert_eq!(reason, same_build::refusal(BUILD, build));
+        }
+        assert_eq!(strict.players().len(), 1, "only the game on the server's build is in");
+        let open = start(false);
+        for build in [Some(BUILD + 1), Some(BUILD), Some(BUILD - 1), None] {
+            let any = join(&open, build);
+            assert_eq!(wait_for(&any, |v| v.id.is_some()).same_build, None);
+        }
     }
 
     /// Two clients join one server, see each other, ping each other and

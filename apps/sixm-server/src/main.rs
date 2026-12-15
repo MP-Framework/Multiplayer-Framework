@@ -98,6 +98,10 @@ struct Args {
     bind: String,
     #[arg(long, default_value_t = 64)]
     max_players: usize,
+    /// Let in only games on this server's own SixM build; a game on another
+    /// build changes to it by itself. On unless --min-build is given.
+    #[arg(long)]
+    same_build: Option<bool>,
     /// Oldest SixM build welcome without a warning (0 disables the build check).
     #[arg(long, default_value_t = larp_net::BUILD)]
     min_build: u32,
@@ -441,7 +445,11 @@ fn main() {
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
             let character_names = args.first_join.then(|| std::path::Path::new(&args.key).with_extension("character-names.json"));
-            let builds = BuildPolicy { min_build: args.min_build, refuse: args.old_builds == config::OldBuilds::Refuse };
+            let builds = BuildPolicy {
+                min_build: args.min_build,
+                refuse: args.old_builds == config::OldBuilds::Refuse,
+                same: config::same_build(&args, &given),
+            };
             let fluxer = match fluxer_options(&args) {
                 Ok(f) => f,
                 Err(e) => return stop(e),
@@ -916,7 +924,11 @@ fn serve(
         server.set_own_peds(own_peds);
         restart::started();
         println!("{} sixm-server on {} (UDP/QUIC); certificate sha256 {}", stamp(), server.addr, server.fingerprint);
-        println!("{} builds: min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
+        if builds.same {
+            println!("{} builds: same_build=true: only SixM build {} gets in, a game on another build changes to it by itself", stamp(), larp_net::BUILD);
+        } else {
+            println!("{} builds: same_build=false min_build={} old_builds={}", stamp(), builds.minimum(), if builds.refuse { "refuse" } else { "warn" });
+        }
         println!("{} world: {}", stamp(), show(&server.world()));
         let check_dir = resource_dir.clone();
         let mut checking: Option<tokio::task::JoinHandle<()>> = None;

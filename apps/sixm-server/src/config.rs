@@ -119,6 +119,7 @@ pub struct Config {
     introduce: Option<bool>,
     bind: Option<String>,
     max_players: Option<usize>,
+    same_build: Option<bool>,
     min_build: Option<u32>,
     old_builds: Option<OldBuilds>,
     time: Option<String>,
@@ -301,6 +302,13 @@ pub fn read(path: &Path, asked: bool) -> Result<Option<Config>, String> {
     }
 }
 
+/// Whether only this server's own build gets in: as the host set it, else
+/// yes, unless they chose which older builds are welcome (`min_build`). For
+/// after [`apply`].
+pub fn same_build(args: &Args, given: &ArgMatches) -> bool {
+    args.same_build.unwrap_or(given.value_source("min_build") != Some(ValueSource::CommandLine))
+}
+
 /// Puts `c`'s settings into `args` where the command line gave none.
 pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     let flag = |id: &str| given.value_source(id) == Some(ValueSource::CommandLine);
@@ -315,6 +323,13 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     }
     take!(bind);
     take!(max_players);
+    if c.same_build.is_some() && !flag("same_build") {
+        args.same_build = c.same_build;
+    }
+    // A host who chose which older builds are welcome keeps that.
+    if args.same_build.is_none() && c.min_build.is_some() {
+        args.same_build = Some(false);
+    }
     take!(min_build);
     take!(old_builds);
     take!(time);
@@ -622,6 +637,27 @@ mod tests {
         assert_eq!(settings(&["sixm-server", "--min-build", "0", "--old-builds", "warn"], file), (0, OldBuilds::Warn));
         assert!(toml::from_str::<Config>("old_builds = \"block\"").is_err());
         assert!(toml::from_str::<Config>("min_build = -1").is_err());
+    }
+
+    #[test]
+    fn one_build_for_everyone_unless_the_host_chose_older_ones() {
+        let same = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            same_build(&a, &m)
+        };
+        let server = ["sixm-server"];
+        assert!(same(&server, ""));
+        assert!(same(&server, TEMPLATE), "a new server lets in its own build only");
+        assert!(!same(&server, "same_build = false"));
+        // Choosing older builds, in the file or by flag, keeps them welcome.
+        assert!(!same(&server, "min_build = 0"));
+        assert!(!same(&["sixm-server", "--min-build", "190"], ""));
+        assert!(same(&server, "min_build = 190\nsame_build = true"), "unless both are set");
+        assert!(same(&["sixm-server", "--same-build", "true"], "same_build = false"), "the flag wins");
+        assert!(!same(&["sixm-server", "--same-build", "false"], "same_build = true"));
+        assert!(same(&["sixm-server", "--same-build", "true"], "min_build = 0"));
+        assert!(toml::from_str::<Config>("same_build = \"yes\"").is_err());
     }
 
     #[test]

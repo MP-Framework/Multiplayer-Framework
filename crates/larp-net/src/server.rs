@@ -41,11 +41,14 @@ use character_names::Claims;
 pub struct BuildPolicy {
     pub min_build: u32,
     pub refuse: bool,
+    /// Only games on this server's own build get in, newer ones neither.
+    /// `min_build` and `refuse` say nothing then.
+    pub same: bool,
 }
 
 impl Default for BuildPolicy {
     fn default() -> Self {
-        Self { min_build: crate::BUILD, refuse: false }
+        Self { min_build: crate::BUILD, refuse: false, same: false }
     }
 }
 
@@ -55,7 +58,16 @@ impl BuildPolicy {
         self.min_build.min(crate::BUILD)
     }
 
+    /// What a game on another build than this server's is turned away
+    /// with, where only the server's own is let in.
+    fn other_build(self, build: Option<u32>) -> Option<String> {
+        (self.same && build != Some(crate::BUILD)).then(|| crate::same_build::refusal(crate::BUILD, build))
+    }
+
     fn notice(self, build: Option<u32>) -> Option<String> {
+        if self.same {
+            return None;
+        }
         let min = self.minimum();
         if min == 0 || build.is_some_and(|n| n >= min) {
             return None;
@@ -2384,6 +2396,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         Some(crate::names::REFUSED.into())
     } else if hub(&shared).peers.values().filter(|p| p.info.key != key).count() >= max_players {
         Some("the server is full".into())
+    } else if let Some(other) = builds.other_build(build) {
+        Some(other)
     } else if builds.refuse {
         warning.take()
     } else {
@@ -2484,6 +2498,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let mut welcome = ServerMsg::Welcome {
             id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
             objects: Vec::new(), resources, street_session, things, mod_v1: crate::world::accepted(mod_v1), vehicle_looks: Some(true),
+            same_build: builds.same.then_some(crate::BUILD),
         };
         let base = crate::proto::checked_body(&welcome, crate::proto::MAX_MESSAGE).map_err(|e| e.to_string())?.len();
         // A Fluxer name is the account's, not a character name to claim.
@@ -3194,10 +3209,25 @@ fn build_policy_covers_missing_old_equal_newer_and_off() {
     assert!(policy.notice(Some(crate::BUILD)).is_none());
     assert!(policy.notice(Some(crate::BUILD + 1)).is_none());
     assert!(BuildPolicy { min_build: old, ..policy }.notice(Some(old)).is_none());
-    let too_high = BuildPolicy { min_build: u32::MAX, refuse: true };
+    let too_high = BuildPolicy { min_build: u32::MAX, refuse: true, same: false };
     assert!(too_high.notice(Some(crate::BUILD + 1)).is_none());
-    let off = BuildPolicy { min_build: 0, refuse: true };
+    let off = BuildPolicy { min_build: 0, refuse: true, same: false };
     assert!(off.notice(None).is_none() && off.notice(Some(0)).is_none());
+    assert!(policy.other_build(Some(old)).is_none() && policy.other_build(None).is_none(), "any build, unless asked");
+}
+
+#[test]
+fn a_server_for_its_own_build_turns_every_other_away() {
+    let same = BuildPolicy { same: true, ..BuildPolicy::default() };
+    assert!(same.other_build(Some(crate::BUILD)).is_none());
+    for other in [Some(crate::BUILD - 1), Some(crate::BUILD + 1), None] {
+        let said = same.other_build(other).unwrap();
+        assert_eq!(crate::same_build::wanted(&said), Some(crate::BUILD), "{said}");
+    }
+    // One answer only: no second message about an old build.
+    assert!(same.notice(Some(crate::BUILD - 1)).is_none() && same.notice(None).is_none());
+    // A chosen minimum does not open it to other builds.
+    assert!(BuildPolicy { min_build: 0, ..same }.other_build(Some(crate::BUILD + 1)).is_some());
 }
 
 #[test]
@@ -3206,6 +3236,7 @@ fn welcome_keeps_small_bytes_and_spills_a_busy_zone_once_before_changes() {
     let envelope = |objects| ServerMsg::Welcome {
         id: 25, players: vec![PlayerInfo { id: 1, name: "quoted \"text\"".into(), key: "a".repeat(64), fluxer: Some("1".repeat(20)) }],
         world: World::default(), objects, things: None, street_session: Some(123), mod_v1: Some(1), vehicle_looks: Some(true),
+        same_build: None,
         resources: vec![ResourceRef { name: "chat".into(), hash: "b".repeat(64) }],
     };
     let all: Vec<_> = (0..4992u32).map(|i| NetObject { auto_place: false,

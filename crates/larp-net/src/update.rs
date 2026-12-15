@@ -538,6 +538,159 @@ fn check_within(
         validator,
     })
 }
+/// The most releases looked at to find the one that carries a build.
+const MOST_PROBES: usize = 12;
+
+/// Where the releases of `from` are by tag, when `from` names the latest
+/// one (`.../releases/latest/download`): `.../releases/download/`.
+fn tag_root(from: &str) -> Option<String> {
+    from.strip_suffix("/latest/download").map(|releases| format!("{releases}/download/"))
+}
+
+/// The tag in `uri`, if it is `update.json` of a release under `root`. As
+/// [`tagged_release`], for any source: nothing outside the source's own
+/// releases can be named by a redirect.
+fn tag_under(uri: &ureq::http::Uri, root: &str) -> Option<String> {
+    if uri.query().is_some() {
+        return None;
+    }
+    let uri = uri.to_string();
+    let tag = uri.strip_prefix(root)?.strip_suffix("/update.json")?;
+    (!tag.is_empty() && tag.len() <= 80 && !matches!(tag, "." | "..") && tag.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
+        .then(|| tag.to_owned())
+}
+
+/// The manifest, if `key` signed it and it is of `build` exactly.
+fn signed_exactly(manifest: &[u8], signature: &str, key: &str, build: u32) -> Result<Manifest, String> {
+    if !verify(key, manifest, signature.trim()) {
+        return Err("the update is not signed with the release key".into());
+    }
+    let m: Manifest = serde_json::from_slice(manifest).map_err(|e| format!("the update's manifest: {e}"))?;
+    if m.build != build {
+        return Err(format!("the release found is build {}, not {build}", m.build));
+    }
+    Ok(m)
+}
+
+/// `build`'s DLL, whichever release carries it: for a game whose server
+/// lets in only its own build ([`crate::same_build`]), which may be an
+/// older one than the game runs. Signed by the release key like any update,
+/// and never older than [`crate::same_build::OLDEST`].
+///
+/// Releases are tagged `<series>.<n>` with `n` and the build both rising, so
+/// the release is found from the latest one: first where it would be if
+/// every release had raised the build by one, then step by step. Only a
+/// signed manifest that names `build` is taken, whatever the tags say.
+pub fn exact(from: &str, key: &str, build: u32, extras: Extras) -> Result<Vec<u8>, Failure> {
+    if build < crate::same_build::OLDEST {
+        return Err(error(format!("build {build} is older than SixM goes back to (build {})", crate::same_build::OLDEST)));
+    }
+    exact_within(from, key, build, extras, Limits { text: TEXT_WITHIN, quiet: QUIET })
+}
+
+fn exact_within(from: &str, key: &str, build: u32, extras: Extras, limits: Limits) -> Result<Vec<u8>, Failure> {
+    let keep = extras.keep.filter(|dir| std::fs::create_dir_all(dir).is_ok());
+    // What the updater already fetched and keeps, if it is this build.
+    if let Some(dir) = keep
+        && let Some(manifest) = read_most(&dir.join(KEPT_MANIFEST), MOST_TEXT)
+        && let Some(signature) = read_most(&dir.join(KEPT_SIG), MOST_TEXT).and_then(|s| String::from_utf8(s).ok())
+        && let Ok(m) = signed_exactly(&manifest, &signature, key, build)
+        && let Some(dll) = read_most(&dir.join(KEPT_DLL), MOST_DLL)
+        && sha256_hex(&dll) == m.sha256
+    {
+        return Ok(dll);
+    }
+    let root = tag_root(from).ok_or_else(|| error("this update source has no releases by tag"))?;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(limits.text))
+        .http_status_as_error(false)
+        .save_redirect_history(true)
+        .build()
+        .into();
+    let text = |url: String, name: &str| -> Result<Option<Vec<u8>>, Failure> {
+        let mut res = agent.get(url).header("Cache-Control", "no-cache").call().map_err(|e| error(format!("{name}: {e}")))?;
+        match res.status().as_u16() {
+            200 => res.body_mut().with_config().limit(MOST_TEXT).read_to_vec().map(Some).map_err(|e| error(e.to_string())),
+            404 => Ok(None),
+            _ => Err(http_error(name, &res)),
+        }
+    };
+    // The latest release: its tag from the redirect, its build from its manifest.
+    let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut res = agent.get(manifest_url(from, epoch)).header("Cache-Control", "no-cache").call().map_err(|e| error(format!("update.json: {e}")))?;
+    if res.status().as_u16() != 200 {
+        return Err(http_error("update.json", &res));
+    }
+    let latest_tag = res
+        .get_redirect_history()
+        .and_then(|history| history.iter().find_map(|uri| tag_under(uri, &root)))
+        .ok_or_else(|| error("the latest release did not say its tag"))?;
+    let latest = res.body_mut().with_config().limit(MOST_TEXT).read_to_vec().map_err(|e| error(e.to_string()))?;
+    let newest: Manifest = serde_json::from_slice(&latest).map_err(|e| error(format!("update manifest: {e}")))?;
+    let (tag, manifest) = if newest.build == build {
+        (latest_tag, latest)
+    } else if newest.build < build {
+        return Err(error(format!("build {build} is not released (the latest is build {})", newest.build)));
+    } else {
+        let (series, n) = latest_tag
+            .rsplit_once('.')
+            .and_then(|(series, n)| Some((series, n.parse::<u32>().ok()?)))
+            .ok_or_else(|| error(format!("the latest release's tag ({latest_tag}) has no number to count back from")))?;
+        // `above` carries a newer build than wanted, `below` an older one.
+        let (mut above, mut below) = (n, None::<u32>);
+        let mut guess = n.checked_sub(newest.build - build);
+        let mut found = None;
+        for _ in 0..MOST_PROBES {
+            let Some(g) = guess.filter(|g| *g < above && below.is_none_or(|b| *g > b)) else { break };
+            let hint = text(format!("{root}{series}.{g}/update.json"), "update.json")?
+                .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok().map(|m| (m.build, bytes)));
+            guess = match hint {
+                Some((b, bytes)) if b == build => {
+                    found = Some((format!("{series}.{g}"), bytes));
+                    break;
+                }
+                Some((b, _)) if b > build => {
+                    above = g;
+                    g.checked_sub(b - build)
+                }
+                Some(_) => {
+                    below = Some(g);
+                    g.checked_add(1)
+                }
+                // No such release (one taken down): the next one, the way we were going.
+                None if below.is_some() => {
+                    below = Some(g);
+                    g.checked_add(1)
+                }
+                None => {
+                    above = g;
+                    g.checked_sub(1)
+                }
+            };
+        }
+        found.ok_or_else(|| error(format!("no release with build {build} was found")))?
+    };
+    let base = format!("{root}{tag}");
+    let sig = text(format!("{base}/update.sig"), "update.sig")?.ok_or_else(|| error("update.sig: HTTP 404"))?;
+    let sig = String::from_utf8(sig).map_err(|_| error("invalid signature encoding"))?;
+    let m = signed_exactly(&manifest, &sig, key, build).map_err(error)?;
+    let part = keep.map(|dir| part_file(dir, m.build, &m.sha256));
+    if let (Some(dir), Some(part)) = (keep, &part) {
+        drop_parts(dir, |other| other == part.as_path());
+    }
+    let dll = download(&agent, &format!("{base}/sixm.dll"), "sixm.dll", MOST_DLL, part.as_deref(), extras.progress, limits)?;
+    if sha256_hex(&dll) != m.sha256 {
+        if let Some(part) = &part {
+            let _ = std::fs::remove_file(part);
+        }
+        return Err(error("the downloaded sixm.dll is not the one signed"));
+    }
+    if let (Some(dir), Some(part)) = (keep, &part) {
+        keep_finished(dir, &manifest, &sig, part, &dll);
+    }
+    Ok(dll)
+}
+
 /// The largest server program read.
 const MOST_SERVER: u64 = 128 << 20;
 
@@ -1021,6 +1174,104 @@ mod tests {
         assert!(first_check(&five, &public, 5, extras).unwrap().asset.is_none());
         assert!(kept(&dir, &public, 5).is_none(), "and it is gone from the folder");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Releases by tag, as GitHub lays them out: `latest` is where
+    /// `/releases/latest/download/` redirects. Gives the source to check and
+    /// each path asked for.
+    fn releases(key: &Identity, latest: &'static str, all: Vec<(&'static str, u32, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", listener.local_addr().unwrap());
+        let files: Vec<(String, Vec<u8>)> = all
+            .into_iter()
+            .flat_map(|(tag, build, dll)| {
+                let manifest = serde_json::to_vec(&Manifest { build, sha256: sha256_hex(&dll) }).unwrap();
+                let signature = key.sign_hex(&manifest).into_bytes();
+                let at = |name: &str| format!("/releases/download/{tag}/{name}");
+                [(at("update.json"), manifest), (at("update.sig"), signature), (at("sixm.dll"), dll)]
+            })
+            .collect();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, origin) = (asked.clone(), at.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = [0u8; 2048];
+                let n = stream.read(&mut head).unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..n]).into_owned();
+                let path = head.strip_prefix("GET ").and_then(|rest| rest.split(' ').next()).unwrap_or("").to_owned();
+                seen.lock().unwrap().push(path.clone());
+                if let Some(name) = path.strip_prefix("/releases/latest/download/") {
+                    let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {origin}/releases/download/{latest}/{name}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else if let Some((_, body)) = files.iter().find(|(name, _)| *name == path) {
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(body);
+                } else {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+        (format!("{at}/releases/latest/download"), asked)
+    }
+
+    const FAST: Limits = Limits { text: Duration::from_secs(10), quiet: Duration::from_secs(10) };
+
+    #[test]
+    fn one_exact_build_comes_from_the_release_that_carries_it() {
+        let key = Identity::generate().unwrap();
+        let public = key.public_hex();
+        // Two releases of build 199, and one (t.5) that was taken down.
+        let all = vec![
+            ("t.2", 196, b"b196".to_vec()),
+            ("t.3", 197, b"b197".to_vec()),
+            ("t.4", 198, b"b198".to_vec()),
+            ("t.6", 199, b"b199 first".to_vec()),
+            ("t.7", 199, b"b199".to_vec()),
+            ("t.8", 200, b"b200".to_vec()),
+            ("t.9", 201, b"b201".to_vec()),
+        ];
+        let (from, asked) = releases(&key, "t.9", all);
+        let get = |build| exact_within(&from, &public, build, Extras::default(), FAST);
+        assert_eq!(get(201).unwrap(), b"b201", "the latest release itself");
+        assert_eq!(get(200).unwrap(), b"b200", "one back");
+        asked.lock().unwrap().clear();
+        assert_eq!(get(198).unwrap(), b"b198", "past a release that kept its build and one taken down");
+        let manifests = asked.lock().unwrap().iter().filter(|path| path.ends_with("/update.json")).count();
+        assert!(manifests <= 5, "{manifests} manifests read for one build");
+        assert_eq!(get(196).unwrap(), b"b196");
+        assert!(matches!(get(199).unwrap().as_slice(), b"b199" | b"b199 first"), "either release of the build");
+        assert!(get(202).unwrap_err().message.contains("not released"), "newer than anything released");
+        assert!(get(195).unwrap_err().message.contains("no release with build 195"), "older than anything kept");
+        // Never further back than the floor, whoever asks.
+        let floor = crate::same_build::OLDEST;
+        assert!(exact(&from, &public, floor - 1, Extras::default()).unwrap_err().message.contains("older than SixM goes back to"));
+        // A source that is not laid out by tag has no older builds to give.
+        assert!(get(200).is_ok());
+        let plain = release(&key, 201, b"b201", b"b201");
+        assert!(exact_within(&plain, &public, 200, Extras::default(), FAST).unwrap_err().message.contains("no releases by tag"));
+    }
+
+    #[test]
+    fn an_exact_build_is_taken_only_signed_and_whole() {
+        let key = Identity::generate().unwrap();
+        let other = Identity::generate().unwrap();
+        let all = || vec![("t.1", 199, b"b199".to_vec()), ("t.2", 200, b"b200".to_vec())];
+        // Signed by someone else: not taken, though the manifest names the build.
+        let (forged, _) = releases(&other, "t.2", all());
+        assert!(exact_within(&forged, &key.public_hex(), 199, Extras::default(), FAST).unwrap_err().message.contains("not signed"));
+        // Kept by the updater already: served from there, and checked again.
+        let (from, asked) = releases(&key, "t.2", all());
+        let dir = keep_dir("exact");
+        let extras = || Extras { keep: Some(&dir), progress: None };
+        assert_eq!(exact_within(&from, &key.public_hex(), 199, extras(), FAST).unwrap(), b"b199");
+        asked.lock().unwrap().clear();
+        assert_eq!(exact_within(&from, &key.public_hex(), 199, extras(), FAST).unwrap(), b"b199");
+        assert!(asked.lock().unwrap().is_empty(), "the kept copy needs no request: {:?}", asked.lock().unwrap());
+        std::fs::write(dir.join(KEPT_DLL), b"tampered").unwrap();
+        asked.lock().unwrap().clear();
+        assert_eq!(exact_within(&from, &key.public_hex(), 199, extras(), FAST).unwrap(), b"b199", "a kept copy that changed is fetched again");
+        assert!(!asked.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

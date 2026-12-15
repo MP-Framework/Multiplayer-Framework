@@ -9,6 +9,7 @@
 //! requests a check and applies the verified result. `LARP_SIXM_UPDATE_EVERY` overrides
 //! the normal 45?75 second interval; errors and rate limits lengthen it.
 //! `no-update.txt` in the mod's data folder turns it off.
+//! A server that lets in only its own build is another matter: see [`server`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -20,6 +21,8 @@ use larp_mod_api::Mod;
 use larp_net::update::{Checked, Extras, FROM, Failure, Progress, Validator, check_with, first_check};
 #[path = "update_policy.rs"]
 mod policy;
+#[path = "update_server.rs"]
+pub mod server;
 
 /// This build. Raised for every release: only a higher one replaces it.
 pub const BUILD: u32 = 192;
@@ -149,6 +152,7 @@ pub fn health(m: &Mod) -> &'static str {
         Some(InstallError::Blocked) => "blocked",
         Some(_) => "notinstalled",
         None if s.written.is_some() => "restart",
+        None if s.waiting.is_some() && server::held(None).is_some() => "held",
         None if s.waiting.is_some() => "ready",
         None if s.failures > 0 => "unreached",
         None if s.finished.is_none() => "checking",
@@ -201,6 +205,7 @@ fn ask(s: &mut State, manual: bool) -> String {
 pub fn start(m: &Mod) {
     std::sync::LazyLock::force(&LOADED);
     let _ = KEEP.set(m.data_dir().join("update"));
+    server::start(m);
     if off(m) {
         return say(m, "updates are off (no-update.txt)".into());
     }
@@ -270,6 +275,10 @@ pub(crate) fn hold_autojoin(m: &Mod) -> bool {
         return false;
     }
     if off(m) || file().is_none() {
+        return false;
+    }
+    // On the build of the server played on: no newer one goes in before joining.
+    if server::held(None).is_some() {
         return false;
     }
     static TOLD: Mutex<Option<Instant>> = Mutex::new(None);
@@ -407,6 +416,7 @@ pub fn tick(m: &Mod, playing: bool) {
             None
         }
     };
+    server::tick(m, playing);
     let mut pending_notice = None;
     if let Some((result, manual)) = done {
         let disabled = off(m);
@@ -438,13 +448,16 @@ pub fn tick(m: &Mod, playing: bool) {
                     s.install_failed = None;
                     new = true;
                 }
+                // Kept back for the server played on: said when asked, not at every start.
+                let held = server::held(s.written.map(|(w, _)| w));
                 (
-                    match (s.waiting.as_ref(), s.written) {
-                        (Some((b, _)), _) => format!("build {b} ready; F9: update now to load it"),
-                        (None, Some((b, _))) => format!("build {b} is installed; restart the game to use it (running {BUILD})"),
-                        (None, None) => format!("no newer build advertised (running {BUILD})"),
+                    match (s.waiting.as_ref(), s.written, held) {
+                        (Some((b, _)), _, Some(held)) => format!("build {b} ready; not installed while the server you play on runs build {held} (F9: update now installs it anyway)"),
+                        (Some((b, _)), _, None) => format!("build {b} ready; F9: update now to load it"),
+                        (None, Some((b, _)), _) => format!("build {b} is installed; restart the game to use it (running {BUILD})"),
+                        (None, None, _) => format!("no newer build advertised (running {BUILD})"),
                     },
-                    new || manual,
+                    (new && held.is_none()) || manual,
                 )
             }
             Err(e) => {
@@ -495,10 +508,13 @@ pub fn tick(m: &Mod, playing: bool) {
         crate::ui::notify(m, &note, 12000);
     }
     // Never auto-swap while connected, including a check started before joining.
+    // Nor away from the build the server played on runs, or into a change to it.
+    let changing = server::active();
     let (ready, due) = {
         let s = state();
+        let stays = changing || server::held(s.written.map(|(w, _)| w)).is_some();
         (
-            policy::auto_install(s.waiting.is_some() && s.install_failed.is_none(), s.check.is_some(), playing),
+            !stays && policy::auto_install(s.waiting.is_some() && s.install_failed.is_none(), s.check.is_some(), playing),
             s.check.is_none() && s.finished.is_some_and(|t| t.elapsed() >= s.interval),
         )
     };
@@ -576,6 +592,9 @@ fn install_waiting(m: &Mod) {
 
 fn manual(m: &Mod, apply: bool) -> String {
     let disabled = off(m);
+    if apply && !disabled {
+        server::release(m);
+    }
     let mut s = state();
     if !disabled && s.install_failed == Some(InstallError::Recovery) {
         return s.said.clone();
@@ -611,6 +630,7 @@ pub fn stop() {
     if let Some(t) = check {
         let _ = t.join();
     }
+    server::stop();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -618,11 +638,17 @@ enum InstallError { Locate, Write, Blocked, MoveAside, Restored, Recovery }
 
 impl InstallError {
     fn notice(self, build: u32) -> String {
+        self.notice_with(build, "is ready but not installed", "press F9 and type: update now")
+    }
+
+    /// As [`Self::notice`], for a build that `state` (it "is ready but not
+    /// installed"), with how to try `again`.
+    fn notice_with(self, build: u32, state: &str, again: &str) -> String {
         let why = match self {
             Self::Locate => "its file wasn't found",
             Self::Write => "Windows didn't let it save the new file",
             Self::Blocked => return format!(
-                "SixM build {build} is ready but not installed: your antivirus took the new file away. Allow the folder that holds sixm.dll in it (in Windows Security: an exclusion), then press F9 and type: update now"
+                "SixM build {build} {state}: your antivirus took the new file away. Allow the folder that holds sixm.dll in it (in Windows Security: an exclusion), then {again}"
             ),
             Self::MoveAside => "another program is using the old file",
             Self::Restored => "the new file couldn't be put in place, the old one is back",
@@ -630,7 +656,7 @@ impl InstallError {
                 "SixM build {build} is not installed, and the old file couldn't be put back. Close the game and reinstall SixM from its release page before you play again."
             ),
         };
-        format!("SixM build {build} is ready but not installed: {why}. Close other programs that may use it, then press F9 and type: update now")
+        format!("SixM build {build} {state}: {why}. Close other programs that may use it, then {again}")
     }
 }
 
