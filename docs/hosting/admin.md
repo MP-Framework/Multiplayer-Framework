@@ -158,8 +158,9 @@ Bans are kept in
 servers, and edit it only while the server is stopped. If the file can't be
 read, the server says so at startup and in `bans`, leaves it as it is, and the
 saved bans **don't** hold until you repair it. If a ban can't be saved, you are
-told, and it holds until the restart. A server from before account bans can't
-read a list that has one, so don't go back to an older server with it.
+told, and it holds until the restart. Don't go back to a server from before
+account bans with a list that has one: it treats the whole file as unreadable,
+so **none** of your bans hold, not only the account ones.
 
 ### Admin tags
 

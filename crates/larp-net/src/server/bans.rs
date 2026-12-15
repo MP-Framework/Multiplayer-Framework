@@ -119,14 +119,22 @@ impl Bans {
     /// Refuses `key`, or Fluxer account `fluxer`. Pass an account only where
     /// the server checked the player's pass for it.
     pub fn check_signed(&self, key: &str, fluxer: Option<&str>) -> Result<(), String> {
-        let hit = |r: &&Row| {
+        match self.row(key, fluxer) {
+            Some(r) => Err(format!("Banned: {}", r.reason)),
+            None => Ok(()),
+        }
+    }
+
+    /// The number of the ban that already holds `key` or account `fluxer`.
+    pub fn holding(&self, key: &str, fluxer: Option<&str>) -> Option<u32> {
+        self.row(key, fluxer).map(|r| r.number)
+    }
+
+    fn row(&self, key: &str, fluxer: Option<&str>) -> Option<&Row> {
+        self.records.rows.iter().find(|r| {
             (!r.key.is_empty() && r.key == key)
                 || (fluxer.is_some() && r.fluxer.as_deref() == fluxer)
-        };
-        if let Some(r) = self.records.rows.iter().find(hit) {
-            return Err(format!("Banned: {}", r.reason));
-        }
-        Ok(())
+        })
     }
 
     pub fn add(&mut self, key: String, name: &str, by: &str, reason: &str) -> Option<u32> {
@@ -375,9 +383,11 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(Bans::open(path.clone())
-            .check_signed(&a, Some("7"))
-            .is_err());
+        assert!(
+            Bans::open(path.clone())
+                .check_signed(&a, Some("7"))
+                .is_err()
+        );
         fs::remove_file(&path).unwrap();
         fs::remove_dir(dir).unwrap();
     }

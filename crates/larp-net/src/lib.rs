@@ -416,6 +416,37 @@ mod tests {
             lines.contains("(fluxer:42)") && lines.contains("Ban 2: fluxer:44"),
             "{lines}"
         );
+        // One account on two keys at once: banning the first holds the
+        // account, and banning the second still puts them out.
+        let gone = |c: &Client| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                if c.events()
+                    .into_iter()
+                    .any(|e| matches!(&e, Event::Disconnected(r) if r.contains("banned")))
+                {
+                    return true;
+                }
+                if Instant::now() > until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let (first, a) = join(&server, Identity::generate().unwrap(), Some("45"));
+        let (second, b) = join(&server, Identity::generate().unwrap(), Some("45"));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert!(ban(&server, a, None).starts_with(&format!("Banned #{a} (ban 3)")));
+        assert!(gone(&first), "the first session");
+        assert_eq!(
+            ban(&server, b, None),
+            format!("#{b} is already banned (ban 3); disconnected.")
+        );
+        assert!(gone(&second), "the second session");
+        assert_eq!(
+            ban(&server, 0, Some("fluxer:45")),
+            "fluxer:45 is already banned (ban 3)."
+        );
         // A player without Fluxer is still banned by their key.
         let open = server::ServerOptions {
             bind: "127.0.0.1:0".parse().unwrap(),

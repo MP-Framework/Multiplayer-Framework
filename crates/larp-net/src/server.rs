@@ -1181,10 +1181,11 @@ impl Handle {
             else {
                 return "Use ban fluxer:<id> [reason].".into();
             };
-            let Some(n) =
+            let held = h.bans.holding("", Some(account));
+            let Some(n) = held.or_else(|| {
                 h.bans
                     .add_signed(String::new(), Some(account.into()), "", "console", reason)
-            else {
+            }) else {
                 return "Ban not added.".into();
             };
             for p in h
@@ -1193,6 +1194,12 @@ impl Handle {
                 .filter(|p| p.fluxer.as_ref().is_some_and(|a| a.id == account))
             {
                 close_kicked(&p.conn, &format!("banned from this server. {reason}"));
+            }
+            if held.is_some() {
+                drop(h);
+                let result = format!("fluxer:{account} is already banned (ban {n}).");
+                (self.log)(format!("#{src}: {result}"));
+                return result;
             }
             return self.save_bans(h, src, format!("Banned fluxer:{account} (ban {n})."));
         }
@@ -1219,6 +1226,14 @@ impl Handle {
             // Their Fluxer account too, where it was proved: a new key
             // signed in with it is refused as well.
             let fluxer = target.fluxer.as_ref().map(|a| a.id.clone());
+            // Another session of a banned account: that ban covers them.
+            if let Some(n) = h.bans.holding(&info.key, fluxer.as_deref()) {
+                close_kicked(&conn, &format!("banned from this server. {reason}"));
+                drop(h);
+                let result = format!("#{id} is already banned (ban {n}); disconnected.");
+                (self.log)(format!("#{src}: {result}"));
+                return result;
+            }
             let Some(n) = h.bans.add_signed(info.key, fluxer, &info.name, &by, reason) else {
                 return "Ban not added.".into();
             };
@@ -2432,7 +2447,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         if h.rules.blocks(&name) { return Err(crate::names::REFUSED.into()); }
         let claimed_key = key;
         let key = if proven {
-            let Hub { bans, whitelist, .. } = &mut *h;
+            let Hub {
+                bans, whitelist, ..
+            } = &mut *h;
             // The account is known only where the pass was checked, as for admins.
             let fluxer = account.as_ref().map(|a| a.id.as_str());
             whitelist.admit(
