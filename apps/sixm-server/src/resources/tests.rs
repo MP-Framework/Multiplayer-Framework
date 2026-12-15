@@ -1291,7 +1291,9 @@ fn local_status_json_reports_roster_and_resource_state() {
     let row = &status["players"][0];
     assert_eq!(row["name"], "river");
     assert_eq!(row["key"].as_str().unwrap().len(), 8);
-    assert_eq!(row.as_object().unwrap().len(), 3);
+    assert_eq!(row["object_refusals"], 0);
+    assert_eq!(row["fire_rate_refusals"], 0);
+    assert_eq!(row.as_object().unwrap().len(), 5);
     let chat = || {
         let line = host.console("resources --json");
         let value: serde_json::Value = serde_json::from_str(&line).unwrap();

@@ -865,8 +865,12 @@ mod tests {
     }
 
     fn serve() -> (tokio::runtime::Runtime, server::Server, String) {
+        serve_moves(true)
+    }
+
+    fn serve_moves(move_check: bool) -> (tokio::runtime::Runtime, server::Server, String) {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+        let options = server::ServerOptions { move_check, bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
         let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
         let addr = server.addr.to_string();
         (rt, server, addr)
@@ -1500,7 +1504,7 @@ mod tests {
         }
         a.spawn_object(ObjectKind::Vehicle, 0x3d45,pos(1.),0.);
         let o=wait_for(&c, |v| !v.objects.is_empty()).objects.into_values().next().unwrap();
-        let move_car=|client:&Client,seq,x|client.send_object_state(o.id,PlayerState {seq,pos:pos(x),..Default::default()});
+        let move_car=|client:&Client,seq,x|client.send_object_state(o.id,PlayerState {seq,vehicle:o.model,pos:pos(x),..Default::default()});
         let saw=|x| {
             let v=wait_for(&c, |v| v.object_states.get(&o.id).is_some_and(|(s,_)|s.pos==pos(x)));
             assert_eq!(v.object_states[&o.id].0.pos,pos(x)); v.object_states[&o.id].0.seq
@@ -1526,7 +1530,7 @@ mod tests {
         let bid=id_of(&b);
         a.spawn_object(ObjectKind::Vehicle,99,[0.;3],0.);
         let car=wait_for(&c,|v|!v.objects.is_empty()).objects.into_values().next().unwrap();
-        a.send_object_state(car.id,PlayerState{seq:1,..Default::default()});
+        a.send_object_state(car.id,PlayerState{seq:1,vehicle:car.model,..Default::default()});
         assert!(wait_for(&c,|v|v.object_states.contains_key(&car.id)).object_states.contains_key(&car.id));
         let rider=PlayerState{seq:1,seat:0,seat_parent:car.id,vehicle:99,flags:flags::IN_VEHICLE,..Default::default()};
         let sample=|s:PlayerState|{
@@ -1584,7 +1588,8 @@ mod tests {
 
     #[test]
     fn seated_passenger_relay_tracks_car_past_two_hundred_metres_and_survives_invalid_parent() {
-        let (_rt, _server, addr)=serve();
+        // This interest fixture deliberately teleports twice between consecutive packets.
+        let (_rt, _server, addr)=serve_moves(false);
         let join=|name| Client::connect(&addr,name,Identity::generate().unwrap()).unwrap();
         let (driver,rider,observer)=(join("driver"),join("rider"),join("observer"));
         let rid=wait_for(&rider,|v|v.players.len()==2).id.unwrap();
@@ -1594,7 +1599,7 @@ mod tests {
             pos:[x,0.,0.],flags:flags::IN_VEHICLE,..Default::default()});
         let seen=|seq|wait_for(&observer,|v|v.states.get(&rid).is_some_and(|(s,_)|s.seq==seq)).states[&rid].0;
         ride(1,car.id,0.); assert_eq!(seen(1).seat_parent,car.id);
-        driver.send_object_state(car.id,PlayerState{seq:1,pos:[205.,0.,0.],..Default::default()});
+        driver.send_object_state(car.id,PlayerState{seq:1,vehicle:car.model,pos:[205.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&observer,|v|v.object_states.contains_key(&car.id)).object_states[&car.id].0.pos[0],205.);
         ride(2,car.id,0.); assert_eq!(seen(2).pos[0],205.);
         // The next move puts the rider's last interest centre >400m from the owner.
@@ -1602,19 +1607,19 @@ mod tests {
         let observer_id=id_of(&observer);
         observer.send_state(PlayerState{seq:1,pos:[350.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&driver,|v|v.states.contains_key(&observer_id)).states[&observer_id].0.pos[0],350.);
-        driver.send_object_state(car.id,PlayerState{seq:2,pos:[615.,0.,0.],..Default::default()});
+        driver.send_object_state(car.id,PlayerState{seq:2,vehicle:car.model,pos:[615.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&observer,|v|v.object_states[&car.id].0.pos[0]==615.).object_states[&car.id].0.pos[0],615.);
         // No intervening rider report: the exact seat subscription itself
         // must deliver the frame even when its old centre is out of range.
         assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==615.)).object_states[&car.id].0.pos[0],615.);
         ride(3,car.id,0.); assert_eq!(seen(3).pos[0],615.);
-        driver.send_object_state(car.id,PlayerState{seq:3,pos:[616.,0.,0.],..Default::default()});
+        driver.send_object_state(car.id,PlayerState{seq:3,vehicle:car.model,pos:[616.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&rider,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==616.)).object_states[&car.id].0.pos[0],616.);
         ride(4,car.id+1,11.); let unresolved=seen(4);
         assert_eq!((unresolved.seat_parent,unresolved.pos[0]),(proto::UNRESOLVED_SEAT_PARENT,11.));
         rider.send_state(PlayerState{seq:5,pos:[12.,0.,0.],..Default::default()});
         assert_eq!(seen(5).seat_parent,0);
-        driver.send_object_state(car.id,PlayerState{seq:4,pos:[617.,0.,0.],..Default::default()});
+        driver.send_object_state(car.id,PlayerState{seq:4,vehicle:car.model,pos:[617.,0.,0.],..Default::default()});
         assert_eq!(wait_for(&observer,|v|v.object_states.get(&car.id).is_some_and(|(s,_)|s.pos[0]==617.)).object_states[&car.id].0.pos[0],617.);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(rider.view().object_states[&car.id].0.pos[0],616.);
@@ -1885,7 +1890,7 @@ mod tests {
         a.spawn_object(ObjectKind::Vehicle, 0x3d45, [12.0, 0.0, 0.0], 90.0);
         let Some(Event::Object(o)) = event(&b, |e| matches!(e, Event::Object(_))) else { panic!("b saw the object") };
         assert_eq!((o.owner, o.model), (ia, 0x3d45));
-        a.send_object_state(o.id, PlayerState { seq: 1, pos: [13.0, 0.0, 0.0], ..PlayerState::default() });
+        a.send_object_state(o.id, PlayerState { seq: 1, vehicle: o.model, pos: [13.0, 0.0, 0.0], ..PlayerState::default() });
         assert_eq!(wait_for(&b, |v| v.object_states.contains_key(&o.id)).object_states[&o.id].0.pos, [13.0, 0.0, 0.0]);
         // Not c's to move.
         c.send_object_state(o.id, PlayerState { seq: 9, pos: [99.0, 0.0, 0.0], ..PlayerState::default() });

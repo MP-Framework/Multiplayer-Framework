@@ -73,6 +73,11 @@ pub use host_rules::HostRules;
 /// How a server runs.
 #[derive(Clone, Debug)]
 pub struct ServerOptions {
+    /// Reject impossible shared steps. Opt-in until player-target /tp has a
+    /// server grant; model changes are refused regardless of this setting.
+    pub move_check: bool,
+    /// Check bullet reach against recent player history.
+    pub shot_rewind: bool,
     pub bind: SocketAddr,
     pub max_players: usize,
     pub builds: BuildPolicy,
@@ -177,7 +182,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
+        ServerOptions { move_check: false, shot_rewind: true, bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, fluxer: None }
     }
 }
 
@@ -258,7 +263,10 @@ pub const AWAY_HOLD: Duration = Duration::from_secs(15);
 mod admin_moves;
 pub use admin_moves::Moves;
 
+mod checks;
+
 struct Peer {
+    track: checks::Track,
     mobility: admin_moves::Status,
     // For duplicate checks only. Scripts and role checks use info.key.
     claimed_key: String,
@@ -441,6 +449,7 @@ impl ObjectWindow {
 /// to the sender's connection, not to the vehicle/ped and not to this server.
 #[derive(Default)]
 struct ObjectRelay {
+    epoch: u32,
     source: Option<(u32, usize, u32)>,
     output: u32,
     updated: Option<Instant>,
@@ -460,6 +469,10 @@ impl ObjectRelay {
 }
 
 struct Hub {
+    move_check: bool,
+    shot_rewind: bool,
+    spawn_times: BTreeMap<u32, Instant>,
+    refusal_log: BTreeMap<u32, Instant>,
     held: bool,
     things: things::Ledger,
     rules: HostRules,
@@ -529,6 +542,7 @@ impl Hub {
         self.next_object += 1;
         let object = NetObject { auto_place: auto_place && kind == ObjectKind::Vehicle, id: oid, owner: id, kind, model, pos, heading, tag: 0, parked_source:None, street:None, paint_epoch: (kind == ObjectKind::Vehicle).then_some(1), paint: None, owner_epoch: 0, looks: None };
         self.objects.insert(oid, object.clone());
+        self.spawn_times.insert(oid, Instant::now());
         bump(&mut self.object_window.spawn_ok, kind);
         (format!("#{id} made object {oid} ({kind:?} {model:x})"), Some(ServerMsg::Object { object }))
     }
@@ -536,6 +550,8 @@ impl Hub {
     fn remove_object(&mut self, id: u32) -> Option<NetObject> {
         self.grants.remove(&id);
         self.object_relays.remove(&id);
+        self.spawn_times.remove(&id);
+        self.refusal_log.remove(&id);
         self.objects.remove(&id)
     }
     fn world_now(&self) -> World {
@@ -668,6 +684,7 @@ impl Hub {
             p.mod_view=next_view;
             p.alive=false;
             p.zone = zone;
+            p.track.reset_position();
             p.mobility.reset();
             p.raw_pose=None;
             p.driver_hold=None;
@@ -963,6 +980,11 @@ pub struct Server {
 const STOPPED: &[u8] = b"the server stopped";
 
 impl Server {
+    /// Object and bullet cadence refusals for the live session.
+    pub fn refusals(&self, id: u32) -> (u64, u64) {
+        hub(&self.hub).peers.get(&id).map_or((0, 0), |p| (p.track.refused, p.track.shots_refused))
+    }
+
     /// Takes nobody in any more and closes every connection. Without it
     /// players only notice once their connection times out (15 s), and come
     /// back that much later after a restart. Returns once the scripts were
@@ -1261,6 +1283,13 @@ impl Handle {
 
     /// Sends event `name` to the client scripts of `to`.
     pub fn emit(&self, to: Target, name: &str, args: Vec<serde_json::Value>) {
+        // Only outbound script moves count as announcements.
+        if let Target::Player(id) = to
+            && let Some(goal) = checks::script_goal(name, &args)
+            && let Some(p) = hub(&self.hub).peers.get_mut(&id)
+        {
+            checks::announce(p, Some(goal));
+        }
         let msg = ServerMsg::Event { name: name.to_owned(), args };
         match to {
             Target::All => broadcast(&self.hub, 0, &msg),
@@ -1437,6 +1466,10 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
     let addr = endpoint.local_addr().map_err(|e| Error::Io(e.to_string()))?;
     let character_names = options.character_names.as_deref().map(Claims::open).transpose().map_err(|e| Error::Io(e.to_string()))?;
     let shared: Shared = Arc::new(Mutex::new(Hub {
+        move_check: options.move_check,
+        shot_rewind: options.shot_rewind,
+        spawn_times: BTreeMap::new(),
+        refusal_log: BTreeMap::new(),
         rules, bans, whitelist,
         object_window: ObjectWindow::default(),
         own_peds: false,
@@ -1962,6 +1995,7 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             h.next_object += 1;
             let object = NetObject { auto_place: false, id: oid, owner: id, kind, model, pos, heading, tag, parked_source:parked.then(||(id,h.peers[&id].street_session.unwrap_or(0))), street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
             h.objects.insert(oid, object.clone());
+            h.spawn_times.insert(oid, Instant::now());
             if let Some(peer) = h.peers.get_mut(&id) { peer.last_share[class] = Some(tag); }
             bump(&mut h.object_window.share_ok, kind);
             // Shared NPCs come and go by the dozen: not logged.
@@ -2062,6 +2096,9 @@ fn check_impact(h: &Hub, from: u32, impact: &Impact) -> (u32, Option<String>) {
     if !finite(impact.at) || !finite(impact.impulse) {
         return (owner, Some("not a number".into()));
     }
+    let at = if h.shot_rewind && impact.kind == ImpactKind::Bullet {
+        checks::shot_position(h, from, impact.target, Instant::now()).or(at)
+    } else { at };
     let mine = h.peers.get(&from).and_then(|p| p.pos);
     if let (Some(a), Some(b)) = (mine, at)
         && dist(a, b) > reach(impact.kind)
@@ -2470,6 +2507,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let fluxer_id = account.as_ref().map(|a| a.id.clone()).filter(|id| crate::fluxer::valid_id(id));
         h.retire_things(id);
         let stale = h.peers.insert(id, Peer {
+            track: checks::Track::default(),
             mobility: Default::default(),
             claimed_key,
             fluxer: account.clone(),
@@ -2714,7 +2752,14 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             continue;
                         }
                         let mut impact = bounded_fall(impact);
-                        let (owner, problem) = check_impact(&hub(&shared), id, &impact);
+                        let (owner, problem) = {
+                            let mut h = hub(&shared);
+                            let Some(peer) = h.peers.get_mut(&id).filter(|p| p.session == session) else { continue };
+                            if impact.kind == ImpactKind::Bullet && !peer.track.fire(Instant::now()) {
+                                continue;
+                            }
+                            check_impact(&h, id, &impact)
+                        };
                         if let Some(problem) = problem {
                             if !problem.is_empty() {
                                 log(format!("#{id}'s impact dropped: {problem}"));
@@ -2791,6 +2836,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         let object=NetObject { auto_place: false,id:oid,owner:id,kind:ObjectKind::Vehicle,model,pos,heading,tag:1,
                             parked_source:None,street:Some(receipt),paint_epoch:None,paint:None,owner_epoch:0,looks:None};
                         h.objects.insert(oid,object.clone());
+                        h.spawn_times.insert(oid, Instant::now());
                         // Nothing is visible to observers until the original handle has produced a real baseline.
                         let _=origin.send(ServerMsg::Object{object});
                     }
@@ -2829,7 +2875,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Died { id, killer, weapon });
                         // The resources hear of it without the hub's lock.
                         // Only a real change of state, within the limit, goes on to them.
-                        let heard = h.scripts.clone().filter(|_| deaths.died());
+                        let fresh = deaths.died();
+                        let heard = h.scripts.clone().filter(|_| fresh);
                         drop(h);
                         if let Some(s) = heard { s.died(&me, killer, weapon); }
                     }
@@ -2839,7 +2886,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         if !h.reset_things(id, session, true) { continue; }
                         h.tell_zone(h.zone_of(id), id, &ServerMsg::Respawned { id });
                         // Only after a death they were told of.
-                        let heard = h.scripts.clone().filter(|_| deaths.respawned());
+                        let fresh = deaths.respawned();
+                        if fresh && let Some(p) = h.peers.get_mut(&id) {
+                            checks::announce(p, None);
+                        }
+                        let heard = h.scripts.clone().filter(|_| fresh);
                         drop(h);
                         if let Some(s) = heard { s.respawned(&me); }
                     }
@@ -2997,6 +3048,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             peer.car=(state.vehicle!=0 && state.flags & crate::proto::flags::IN_VEHICLE!=0)
                                 .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
+                            peer.track.sample(Instant::now(), state.pos);
                             peer.heading=state.heading;
                             let before=peer.things_ready;
                             peer.things_ready=things::pose(before,peer.alive);
@@ -3010,6 +3062,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             |o, out| o.send(Kind::State(Thing::Player(id), said(&state)), out));
                     }
                     Some(Datagram::Object { id: oid, mut state }) => {
+                        let mut refusal = None;
                         let relay = {
                             let mut h = hub(&shared);
                             let connection = conn.stable_id();
@@ -3034,7 +3087,16 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                     && (!o.auto_place || initial_pose(o.pos, o.model, &state))
                                     && (o.street.is_none() || state.vehicle==o.model)) {
                                 None
+                            } else if !{
+                                let (allowed, line) = checks::check(&mut h, id, oid, &state, Instant::now());
+                                refusal = line;
+                                allowed
+                            } {
+                                None
                             } else if let Some(seq) = h.object_relays.entry(oid).or_default().accept(id, connection, state.seq) {
+                                let epoch = h.objects[&oid].owner_epoch;
+                                h.object_relays.get_mut(&oid).unwrap().epoch = epoch;
+                                checks::accepted(h.peers.get_mut(&id).unwrap(), oid, state.pos);
                                 state.seq = seq;
                                 let o = h.objects.get_mut(&oid).expect("registered object");
                                 let placed = std::mem::take(&mut o.auto_place);
@@ -3060,6 +3122,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 Some(h.state_audience(Thing::Object(oid), state.pos, id, changed, false))
                             } else { None }
                         };
+                        if let Some(line) = refusal { log(line); }
                         if let Some(others) = relay {
                             relay_to(others, || Datagram::Object { id: oid, state }.encode(),
                                 |o, out| o.send(Kind::State(Thing::Object(oid), said(&state)), out));

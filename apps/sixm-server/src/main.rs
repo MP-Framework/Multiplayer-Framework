@@ -116,6 +116,15 @@ struct Args {
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
+    /// Opt into distance checks where local player-target /tp is unavailable.
+    #[arg(long, conflicts_with = "no_move_check")]
+    move_check: bool,
+    /// Explicitly leave distance checks off. Vehicle identity is always checked.
+    #[arg(long)]
+    no_move_check: bool,
+    /// Use current player positions for bullet range checks.
+    #[arg(long)]
+    no_shot_rewind: bool,
     /// Free roam traffic cap, from 0 to 1.
     #[arg(long, default_value = "0.6")]
     traffic: larp_net::proto::Density,
@@ -446,7 +455,7 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
-            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, character_names, rules, fluxer) {
+            if let Some(next) = serve(args.bind, args.max_players, (args.move_check && !args.no_move_check, !args.no_shot_rewind), builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, character_names, rules, fluxer) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
         }
@@ -725,7 +734,9 @@ fn admin(server: &larp_net::server::Server, admins: &Admins, line: &str) -> Opti
         },
         "players" if rest == "--json" => {
             let players: Vec<_> = server.players().iter().map(|p| {
-                serde_json::json!({"id": p.id, "name": p.name, "key": p.short_key()})
+                let (moves, rate) = server.refusals(p.id);
+                serde_json::json!({"id": p.id, "name": p.name, "key": p.short_key(),
+                    "object_refusals": moves, "fire_rate_refusals": rate})
             }).collect();
             serde_json::json!({"sixm_status": 1, "players": players}).to_string()
         }
@@ -858,6 +869,7 @@ fn listing_of(args: &Args) -> Result<ToList, String> {
 fn serve(
     bind: String,
     max_players: usize,
+    (move_check, shot_rewind): (bool, bool),
     builds: BuildPolicy,
     world: World,
     (site, mut to): (String, ToList),
@@ -889,7 +901,7 @@ fn serve(
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let mut server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
+            let options = ServerOptions { move_check, shot_rewind, bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),
