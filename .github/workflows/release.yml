@@ -39,6 +39,9 @@ jobs:
         shell: pwsh
     env:
       GH_TOKEN: ${{ github.token }}
+      # Downloaded crates outside the home folder: C code in them keeps its file paths (__FILE__),
+      # which RUSTFLAGS can't remap, and the server's packer refuses a program naming the builder.
+      CARGO_HOME: D:\cargo-home
     steps:
       - uses: actions/checkout@v4
         with:
