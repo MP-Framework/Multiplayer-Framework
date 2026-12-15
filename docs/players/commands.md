@@ -32,7 +32,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/say` | `text` | **Admin:** broadcast as the server. |
 | `/time` | `21:30`, `freeze`, `run`, or nothing | **Admin:** set, stop or restart the clock for everyone, or show it. |
 | `/weather` | a name and optionally `now`, `cycle`, `none`, or nothing | **Admin:** change the weather for everyone, or show it. `cycle` lets it change by itself. |
-| `/tag` | `on`, `off`, `text word`, `colour name` or `#rrggbb`, `bold on`/`off`, `reset`, or nothing | **Admin:** your own tag before your name in chat, as `[Admin] Ann`: show or hide it, change its word, colour or bold, or go back to the server's tag (`[admin_tag]` in server.toml). Kept for next time. |
+| `/tag` | `on`, `off`, `text word`, `colour name` or `#rrggbb`, `bold on`/`off`, `reset`, `brackets on`/`off`/`default`, or nothing | **Admin:** your own tag before your name in chat, as `[Admin] Ann`: show or hide it, change its word, colour or bold, or go back to the server's tag (`[admin_tag]` in server.toml). `brackets` is for every admin's tag at once; `default` goes back to server.toml's. Kept for next time. |
 | `/ban` | `#id [reason]` | **Admin:** remove a non-admin and refuse their current key. |
 | `/whitelist` | `[on/off/add/remove/refused/after number]` | **Admin:** manage invitations privately. |
 | `/bans` | `[after number]` | **Admin:** private list of bans. |

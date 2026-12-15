@@ -107,6 +107,17 @@ local function own_tag(id: number): ({ [string]: any }?, string?)
 	return (if type(mine) == "table" then mine else {}), key
 end
 
+-- Whether tags have brackets: the same for every admin, set with
+-- /tag brackets (kept in the store), else as server.toml has it.
+local BRACKETS = "tag-brackets"
+local function brackets(): boolean
+	local set = if type(store) == "table" then store.get(BRACKETS) else nil
+	if type(set) == "boolean" then
+		return set
+	end
+	return TAG.brackets ~= false
+end
+
 -- Player `id`'s tag as chat shows it: {text, color, bold}, or nil.
 local function tag_of(id: number): { [string]: any }?
 	-- A host without admins (a test's) has no tags.
@@ -119,7 +130,7 @@ local function tag_of(id: number): { [string]: any }?
 	end
 	local text = if type(mine.text) == "string" then mine.text else TAG.text
 	return {
-		text = if TAG.brackets then "[" .. text .. "]" else text,
+		text = if brackets() then "[" .. text .. "]" else text,
 		color = if type(mine.color) == "table" then mine.color else TAG.color,
 		bold = if mine.bold ~= nil then mine.bold == true else TAG.bold == true,
 	}
@@ -324,7 +335,8 @@ local function tag_said(id: number): string
 	return "Your tag: " .. t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold." else ".")
 end
 
-local TAG_USAGE = "/tag on|off, /tag text <word>, /tag colour <name or #rrggbb>, /tag bold on|off, /tag reset"
+local TAG_USAGE =
+	"/tag on|off, /tag text <word>, /tag colour <name or #rrggbb>, /tag bold on|off, /tag reset, /tag brackets on|off|default (every admin's)"
 
 register_command("tag", function(src, args, raw)
 	local function reply(text: string)
@@ -339,12 +351,25 @@ register_command("tag", function(src, args, raw)
 	if not TAG.enabled then
 		return reply("admin tags are off on this server ([admin_tag] in server.toml)")
 	end
+	local what = string.lower(args[1] or "")
+	local value = args[2] and string.lower(args[2])
+	-- Brackets are every admin's, not one admin's own.
+	if what == "brackets" then
+		if value ~= "on" and value ~= "off" and value ~= "default" then
+			return reply("/tag brackets on|off|default: brackets on every admin's tag; default is server.toml's")
+		end
+		local ok, problem = pcall(store.set, BRACKETS, if value == "default" then nil else value == "on")
+		if not ok then
+			return reply("couldn't save that: " .. tostring(problem))
+		end
+		local said = if brackets() then "on" else "off"
+		print(author(src) .. " set every admin's tag brackets " .. said .. (if value == "default" then " (server.toml's)" else ""))
+		return reply("Brackets on every admin's tag: " .. said .. ". " .. tag_said(src))
+	end
 	local mine, key = own_tag(src)
 	if not mine or not key then
 		return reply("they are not here")
 	end
-	local what = string.lower(args[1] or "")
-	local value = args[2] and string.lower(args[2])
 	if what == "" then
 		return reply(tag_said(src) .. " " .. TAG_USAGE)
 	elseif what == "on" or what == "off" then
@@ -376,7 +401,7 @@ register_command("tag", function(src, args, raw)
 end, {
 	help = "your admin tag in chat: /tag text Dev",
 	restricted = true,
-	usage = "/tag [on|off|text|colour|bold|reset] [value]",
+	usage = "/tag [on|off|text|colour|bold|reset|brackets] [value]",
 	details = {
 		"nothing: your tag as it shows now",
 		"on, off: show your tag, or hide it",
@@ -384,9 +409,10 @@ end, {
 		"colour <name or #rrggbb>: e.g. /tag colour blue or /tag colour #3080ff",
 		"bold on, bold off: whether it is bold",
 		"reset: back to this server's tag",
+		"brackets on, off, default: brackets on every admin's tag ([Admin] or Admin); default is server.toml's",
 	},
-	complete = { { "on", "off", "text", "colour", "bold", "reset" }, (function()
-		local words = { "on", "off" }
+	complete = { { "on", "off", "text", "colour", "bold", "reset", "brackets" }, (function()
+		local words = { "on", "off", "default" }
 		for _, name in colour_names() do
 			table.insert(words, name)
 		end

@@ -870,6 +870,24 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
         json!({"text": "Staff", "color": [80, 150, 255], "bold": true}),
         "the admin's colour over the server's look"
     );
+    // Brackets are every admin's: kept in the store over server.toml's.
+    let blue = |text: &str| json!({"text": text, "color": [80, 150, 255], "bold": true});
+    assert!(tag(&a, "tag brackets on").contains("Brackets on every admin's tag: on."));
+    assert_eq!(says(&a, &b, "hi"), blue("[Staff]"));
+    assert!(tag(&a, "tag brackets maybe").contains("on|off|default"));
+    drop((a, b, resources, server));
+    let (server, resources, a, b) = run(crate::config::AdminTag {
+        bold: true,
+        ..Default::default()
+    });
+    assert_eq!(says(&a, &b, "kept"), blue("[Admin]"));
+    assert!(tag(&a, "tag brackets off").contains(": off."));
+    assert_eq!(says(&a, &b, "hi"), blue("Admin"));
+    assert!(
+        tag(&a, "tag brackets default").contains(": on."),
+        "server.toml's again"
+    );
+    assert_eq!(says(&a, &b, "hi"), blue("[Admin]"));
     drop((a, b, resources, server));
     let (server, resources, a, b) = run(crate::config::AdminTag {
         enabled: false,
