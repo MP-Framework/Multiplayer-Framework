@@ -849,9 +849,27 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
     // Kept by the admin's key, past a restart.
     let (server, resources, a, b) = run(Default::default());
     assert_eq!(says(&a, &b, "back"), dev);
+    // Every game is told the admins' tags, for nameplates, when they change.
+    let tags = |c: &Client, ok: &dyn Fn(&serde_json::Value) -> bool| {
+        until("the tags", || {
+            c.events().iter().any(|e| matches!(e, Event::Script { name, args } if name == "chat:tags" && ok(&args[0])))
+        })
+    };
+    let none = |v: &serde_json::Value| {
+        v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
+    };
     assert!(tag(&a, "tag off").contains("off"));
+    tags(&b, &none);
     assert_eq!(says(&a, &b, "hidden"), json!(null));
     assert!(tag(&a, "tag on").contains("[Dev Team]"));
+    let ann = server
+        .players()
+        .into_iter()
+        .find(|p| p.name == "Ann")
+        .unwrap()
+        .id;
+    let listed = json!([{"id": ann, "name": "Ann", "text": "[Dev Team]", "color": [0x30, 0x80, 0xff], "bold": true}]);
+    tags(&b, &|v| *v == listed);
     assert!(tag(&a, "tag reset").starts_with("Your tag: [Admin], red."));
     assert_eq!(says(&a, &b, "plain"), red);
     assert!(tag(&a, "tag colour blue").contains("blue"));

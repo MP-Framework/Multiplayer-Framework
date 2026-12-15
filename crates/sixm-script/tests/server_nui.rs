@@ -456,6 +456,34 @@ fn chat_shows_an_admins_tag_before_the_name() {
 }
 
 #[test]
+fn the_chat_hands_admins_tags_to_a_game_that_draws_them_on_nameplates() {
+    let h = Harness::new(true);
+    let given = Rc::new(RefCell::new(Vec::<Json>::new()));
+    let keep = given.clone();
+    h.vm.function("chat", "set_tags", move |lua, list: Value| {
+        keep.borrow_mut().push(lua.from_value(list)?);
+        Ok(())
+    })
+    .unwrap();
+    h.vm.load("client.luau", CHAT).unwrap();
+    let list =
+        json!([{"id": 5, "name": "Ann", "text": "[Admin]", "color": [230, 60, 60], "bold": false}]);
+    assert!(h.vm.fire_net("chat:tags", None, &[list.clone()]).is_empty());
+    let given = given.borrow();
+    assert_eq!(given.len(), 2, "{given:?}");
+    // None at first: not another server's.
+    assert!(
+        given[0].as_array().is_some_and(|a| a.is_empty())
+            || given[0].as_object().is_some_and(|o| o.is_empty())
+    );
+    assert_eq!(given[1], list);
+    // An older game, without the function, is left alone.
+    let old = Harness::new(true);
+    old.vm.load("client.luau", CHAT).unwrap();
+    assert!(old.vm.fire_net("chat:tags", None, &[list]).is_empty());
+}
+
+#[test]
 fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on_failure() {
     let vm = Vm::new("car-test", Limits::SERVER, |_| {}).unwrap();
     let now = Rc::new(Cell::new(5.0_f64));

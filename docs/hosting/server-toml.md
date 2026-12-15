@@ -74,8 +74,8 @@ sixm. A `secret` key in this table stops startup. See
 
 ## Admin tags in chat
 
-The optional `[admin_tag]` table: the tag an admin's chat lines show before
-their name, as `[Admin] Ann: hello`. It needs the
+The optional `[admin_tag]` table: the tag an admin's chat lines and nameplate
+show before their name, as `[Admin] Ann: hello`. It needs the
 [chat](../../apps/sixm-server/resources/chat/server.luau) resource. Each admin
 can change their own tag with `/tag` in chat (word, colour, bold, or hide it);
 that is kept, and `/tag reset` goes back to these settings. A colour the server

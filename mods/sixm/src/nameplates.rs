@@ -19,6 +19,55 @@ pub const RANGE_STEP: u32 = 10;
 pub const DEFAULT_RANGE: u32 = 120;
 static RANGE: AtomicU32 = AtomicU32::new(DEFAULT_RANGE);
 
+/// Admins' tags, from the server's chat (`chat.set_tags`): each with the
+/// player's ID and name, so a tag never lands on someone else after they
+/// leave. Emptied when not on a server.
+static TAGS: Mutex<Vec<(u32, String, crate::ui::plates::Tag)>> = Mutex::new(Vec::new());
+/// The most tags kept, and the longest a tag's text, in characters.
+const MAX_ADMIN_TAGS: usize = 64;
+const MAX_TAG_CHARS: usize = 24;
+
+/// Takes the chat's list of tags: `{{id, name, text, color = {r, g, b},
+/// bold}, ...}`. An entry that isn't right is left out.
+pub fn set_tags(list: &mlua::Table) {
+    let one = |t: mlua::Table| -> Option<(u32, String, crate::ui::plates::Tag)> {
+        let text: String = t.get("text").ok()?;
+        let text = text.trim();
+        let letters = text.chars().count();
+        if letters == 0 || letters > MAX_TAG_CHARS || text.chars().any(char::is_control) {
+            return None;
+        }
+        let c: mlua::Table = t.get("color").ok()?;
+        let part = |i: i64| {
+            c.get::<f64>(i)
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 255.0).round() as u8)
+        };
+        let tag = crate::ui::plates::Tag {
+            text: text.to_owned(),
+            color: [part(1)?, part(2)?, part(3)?],
+            bold: t.get("bold").unwrap_or(false),
+        };
+        Some((t.get("id").ok()?, t.get("name").ok()?, tag))
+    };
+    let tags = list
+        .sequence_values::<mlua::Table>()
+        .flatten()
+        .filter_map(one)
+        .take(MAX_ADMIN_TAGS)
+        .collect();
+    *TAGS.lock().unwrap_or_else(|e| e.into_inner()) = tags;
+}
+
+/// Player `id`'s tag, if the chat gave one for them by this `name`.
+fn tag_of(id: u32, name: &str) -> Option<crate::ui::plates::Tag> {
+    let tags = TAGS.lock().unwrap_or_else(|e| e.into_inner());
+    tags.iter()
+        .find(|(i, n, _)| *i == id && n == name)
+        .map(|(_, _, t)| t.clone())
+}
+
 /// Reads whether names are shown, and how far; once, at load.
 pub fn load(m: &Mod) {
     let dir = m.data_dir();
@@ -214,6 +263,18 @@ fn plate_name(name: &str) -> String {
     label
 }
 
+/// A tag in the letters this font has (brackets too), the rest as `?`.
+fn plate_tag(text: &str) -> String {
+    text.trim()
+        .chars()
+        .take(MAX_TAG_CHARS)
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | ' ' | '_' | '-' | '.' | '[' | ']' => c,
+            _ => '?',
+        })
+        .collect()
+}
+
 /// The name as egui shows it: any letters, no control characters.
 fn shown_name(name: &str) -> String {
     let label: String = name
@@ -237,6 +298,8 @@ enum Ink {
     Accent,
     Text,
     Id,
+    /// An admin's tag, in its colour.
+    Tag([u8; 3]),
 }
 type Bounds = [f32; 4];
 
@@ -278,8 +341,17 @@ struct Plate {
     dy: f32,
     badge: f32,
     width: f32,
+    /// How many of the label's first letters are an admin's tag, and its colour.
+    tag: (usize, [u8; 3]),
 }
 impl Plate {
+    /// The first `letters` of the label drawn in `color`: an admin's tag.
+    fn tagged(self, letters: usize, color: [u8; 3]) -> Self {
+        Self {
+            tag: (letters, color),
+            ..self
+        }
+    }
     fn new(name: &str, id: &str, x: f32, y: f32, aspect: f32, scale: f32) -> Self {
         let dy = 0.00295 * scale;
         let dx = dy / aspect;
@@ -293,6 +365,7 @@ impl Plate {
             dy,
             badge,
             width,
+            tag: (0, [0, 0, 0]),
         }
     }
     fn bounds(&self) -> Bounds {
@@ -312,6 +385,7 @@ impl Plate {
             dy,
             badge,
             width,
+            tag: (tag_letters, tag_color),
         } = *self;
         let left = x - width * dx / 2.0;
         let top = y - 11.0 * dy;
@@ -327,6 +401,10 @@ impl Plate {
         rect(left + 0.5 * dx, top + 4.5 * dy, dx, 9.0 * dy, Ink::Accent);
         for (text, start, ink) in [(name, 4.0, Ink::Text), (id, width - badge + 2.0, Ink::Id)] {
             for (i, c) in text.bytes().enumerate() {
+                let ink = match ink {
+                    Ink::Text if i < tag_letters => Ink::Tag(tag_color),
+                    ink => ink,
+                };
                 strokes(glyph(c), |col, row, w, h| {
                     let xx = left + (start + (i * 4 + col) as f32) * dx;
                     let yy = top + (2 + row) as f32 * dy;
@@ -355,6 +433,7 @@ fn color(ink: Ink, opacity: f32) -> [i32; 4] {
         Ink::Accent => [235, 144, 154, 247],
         Ink::Text => [255, 246, 236, 255],
         Ink::Id => [255, 205, 188, 255],
+        Ink::Tag([r, g, b]) => [r.into(), g.into(), b.into(), 255],
     };
     [r, g, b, (a as f32 * opacity).round() as i32]
 }
@@ -413,7 +492,9 @@ pub(crate) fn pick(view: &View) {
     if !shown() {
         return;
     }
-    if view.id.is_some() {
+    if view.id.is_none() {
+        TAGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    } else {
         list.extend(
             crate::puppets::plate_guids()
                 .into_iter()
@@ -622,6 +703,7 @@ pub(crate) fn draw(m: &Mod) {
                 health,
                 armour: them.and_then(|c| c.armour).map(armour_share),
                 voice: voice_of(id),
+                tag: tag_of(id, name),
             }
         })
         .collect();
@@ -668,10 +750,18 @@ fn fallback(m: &Mod, tags: &[(f32, u32, f32, f32, &str)], range: f32) {
     let mut rects_left = MAX_DRAW_RECTS;
     let mut placed = Vec::with_capacity(MAX_FALLBACK);
     for &(distance, id, x, y, name) in tags {
-        let label = plate_name(name);
+        // An admin's tag goes before the name, in the letters this font has.
+        let tag = tag_of(id, name).map(|t| (plate_tag(&t.text), t.color));
+        let label = match &tag {
+            Some((text, _)) => format!("{text} {}", plate_name(name)),
+            None => plate_name(name),
+        };
         let badge = format!("{id:02}");
         let (scale, opacity) = style(distance, range);
-        let plate = Plate::new(&label, &badge, x, y, aspect, scale);
+        let mut plate = Plate::new(&label, &badge, x, y, aspect, scale);
+        if let Some((text, color)) = &tag {
+            plate = plate.tagged(text.len(), *color);
+        }
         let bounds = plate.bounds();
         let needed = rect_count(&label, &badge);
         if needed > rects_left || placed.iter().any(|&p| overlaps(bounds, p)) {
@@ -958,6 +1048,52 @@ pub(crate) mod perf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chats_tags_are_taken_for_the_right_player_and_bad_ones_left_out() {
+        let lua = mlua::Lua::new();
+        let list: mlua::Table = lua
+            .load(
+                r#"return {
+                    {id = 5, name = "Ann", text = "[Admin]", color = {230, 60, 60}, bold = true},
+                    {id = 6, name = "Bo", text = "", color = {1, 2, 3}},
+                    {id = 7, name = "Cy", text = "[Dev]", color = {1, 2}},
+                    {id = 8, name = "Di", text = "[Dev]", color = {300, -4, 0.4}},
+                    "not a tag",
+                }"#,
+            )
+            .eval()
+            .unwrap();
+        set_tags(&list);
+        let red = crate::ui::plates::Tag {
+            text: "[Admin]".into(),
+            color: [230, 60, 60],
+            bold: true,
+        };
+        assert_eq!(tag_of(5, "Ann"), Some(red));
+        assert_eq!(tag_of(5, "Someone else"), None, "not after they leave");
+        assert_eq!(tag_of(6, "Bo"), None);
+        assert_eq!(tag_of(7, "Cy"), None);
+        assert_eq!(tag_of(8, "Di").map(|t| t.color), Some([255, 0, 0]));
+        set_tags(&lua.create_table().unwrap());
+        assert_eq!(tag_of(5, "Ann"), None);
+    }
+
+    #[test]
+    fn the_fallback_plate_draws_the_tag_in_its_colour() {
+        assert_eq!(plate_tag(" [Admin] "), "[Admin]");
+        assert_eq!(plate_tag("Dév"), "D?v");
+        let label = "[Admin] Ann";
+        let plate = Plate::new(label, "05", 0.5, 0.5, 1.0, 1.0).tagged(7, [230, 60, 60]);
+        let (mut tag, mut text) = (0, 0);
+        plate.draw(label, "05", |_, _, _, _, ink| match ink {
+            Ink::Tag([230, 60, 60]) => tag += 1,
+            Ink::Text => text += 1,
+            _ => {}
+        });
+        assert!(tag > 10 && text > 3, "{tag} {text}");
+    }
+
     #[test]
     fn armour_is_a_share_of_full_armour() {
         assert_eq!(armour_share(0.0), 0.0);

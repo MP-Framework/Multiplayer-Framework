@@ -148,6 +148,7 @@ The functions down to `race.world` are limited to the named resources. The rest 
 | `voice.mutes` | none | Windows `roster` only. Sorted muted ID list, nil without voice. | `voice.mutes()` |
 | `voice.mute` | `id, muted` | Windows `roster` only. Boolean success; requires voice and a player in view. Session only. | `voice.mute(id, true)` |
 | `chat.show_ids` | none | Only `chat`. Boolean: the player ticked Settings > Players > Show player IDs in chat. Read it each draw; older games lack it. | `chat.show_ids()` |
+| `chat.set_tags` | `list` | Only `chat`. Void. Admins' tags for their nameplates, replacing the last list: up to 64 `{id, name, text, color={r,g,b}, bold}`; text 1-24 characters. A tag shows only while that ID has that name. Bad entries are left out; older games lack it. | `chat.set_tags({{id=5,name="Ann",text="[Admin]",color={230,60,60}}})` |
 | `playerblips.enable` | `on` | Only `playerblips`. Boolean success; false if unsupported. Nearby players as a group, not custom coordinates. | `playerblips.enable(true)` |
 | `race.marks` | `list` | Only `race`. Replaces its map markers with up to 20 `{x,y,z,kind,label?}`; kind `next` or `finish` (the one beam), `after`, `grid`, `start` or `organizer` (blips; `start` is a saved race's start, marked on the ground too; `organizer` is where a race organizer stands, the blip alone); label up to 32 characters. Boolean: false if unsupported. Bad entries raise. Removed when the resource stops. | `race.marks({{x=1,y=2,z=3,kind="next"}})` |
 | `race.seat` | `object` or nil | Only `race`. Puts the player in the driver's seat of that shared car once it is here (tried for 20 s) and starts its engine; once they have been in it, puts them back whenever they get out. Nil forgets it. True; a host with it draws only `next`/`finish` as beams. | `race.seat(102)` |
@@ -200,6 +201,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
 | `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name, and tag `{text,color={r,g,b},bold}` (an admin's, shown before the name). Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
+| `chat:tags` | `list` | Client. Every admin's tag here, `{{id,name,text,color={r,g,b},bold}, ...}`, for nameplates: sent on joining and whenever it changes. | `net.on("chat:tags", function(list) end)` |
 | `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |

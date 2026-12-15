@@ -1,7 +1,8 @@
 //! Other players' nameplates, in the browser's look: a soft dark card with
 //! the pink bar down its left, the name, and the player's number in a pink
-//! badge. Farther plates are smaller and fainter, and never cover a nearer
-//! one.
+//! badge. An admin's tag, where the server gives one, goes before the name
+//! in its colour. Farther plates are smaller and fainter, and never cover a
+//! nearer one.
 //!
 //! Each plate is drawn once into a picture of its own ([`Pictures`]): laid
 //! out and turned into triangles by an egui of its own, whose font texture
@@ -40,6 +41,16 @@ pub struct Plate {
     /// any is worn, none without.
     pub armour: Option<f32>,
     pub voice: Voice,
+    /// An admin's tag, shown before the name.
+    pub tag: Option<Tag>,
+}
+
+/// An admin's tag, as the server's chat gives it: "[Admin]" in red.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Tag {
+    pub text: String,
+    pub color: [u8; 3],
+    pub bold: bool,
 }
 
 /// What a plate shows of a player's voice.
@@ -57,6 +68,8 @@ pub enum Voice {
 const NAME: f32 = 15.0;
 /// The badge's number, in points, at scale 1.
 const BADGE: f32 = 12.0;
+/// The space between a tag and the name, in points at scale 1.
+const TAG_GAP: f32 = 5.0;
 /// Pictures come in sizes of tenths. A plate is drawn from the smallest at
 /// least as big as it is: never made bigger, and made smaller by a fifth at
 /// most (at 0.5; the game's plates, 0.72 to 1, by a ninth at most).
@@ -113,6 +126,7 @@ struct Look {
     /// The picture's size, in tenths.
     class: u8,
     voice: Voice,
+    tag: Option<Tag>,
 }
 
 impl Look {
@@ -122,6 +136,7 @@ impl Look {
             id: p.id,
             class: class(p.scale),
             voice: p.voice,
+            tag: p.tag.clone(),
         }
     }
     fn scale(&self) -> f32 {
@@ -278,6 +293,7 @@ fn layout(
 fn shapes(
     look: &Look,
     size: egui::Vec2,
+    tag_width: f32,
     name_width: f32,
     badge_width: f32,
     mut text: impl FnMut(String, f32, Color32) -> Arc<Galley>,
@@ -318,8 +334,33 @@ fn shapes(
         let rect = anchor.anchor_size(at, galley.size());
         Shape::galley(rect.min, galley, colour)
     };
-    let text_left = card.left() + 4.0 * s + 8.0 * s;
+    let mut text_left = card.left() + 4.0 * s + 8.0 * s;
     let middle = card.center().y;
+    // An admin's tag first, in its colour; bold is drawn twice, a point apart.
+    if let Some(tag) = &look.tag {
+        let [r, g, b] = tag.color;
+        out.push(line(
+            egui::pos2(text_left + 1.0, middle + 1.0),
+            egui::Align2::LEFT_CENTER,
+            tag.text.clone(),
+            NAME * s,
+            Color32::from_black_alpha(200),
+        ));
+        for dx in if tag.bold {
+            &[0.0, 1.0][..]
+        } else {
+            &[0.0][..]
+        } {
+            out.push(line(
+                egui::pos2(text_left + dx, middle),
+                egui::Align2::LEFT_CENTER,
+                tag.text.clone(),
+                NAME * s,
+                Color32::from_rgb(r, g, b),
+            ));
+        }
+        text_left += tag_width;
+    }
     out.push(line(
         egui::pos2(text_left + 1.0, middle + 1.0),
         egui::Align2::LEFT_CENTER,
@@ -690,10 +731,14 @@ impl Pictures {
                     })
                 };
                 let width = |galley: Arc<Galley>| galley.size().x;
+                let tag = look.tag.as_ref().map_or(0.0, |t| {
+                    let bold = if t.bold { 1.0 } else { 0.0 };
+                    width(layout(t.text.clone(), NAME * s, Color32::WHITE)) + bold + TAG_GAP * s
+                });
                 let name = width(layout(look.name.clone(), NAME * s, Color32::WHITE));
                 let number = width(layout(look.badge(), BADGE * s, Color32::WHITE));
-                let (card, badge) = measure(s, name, number, look.voice != Voice::Quiet);
-                let shapes = shapes(look, card, name, badge, layout)
+                let (card, badge) = measure(s, tag + name, number, look.voice != Voice::Quiet);
+                let shapes = shapes(look, card, tag, name, badge, layout)
                     .into_iter()
                     .map(|shape| ClippedShape {
                         clip_rect: Rect::EVERYTHING,
@@ -758,6 +803,7 @@ mod tests {
             health: None,
             armour: None,
             voice: Voice::Quiet,
+            tag: None,
         }
     }
 
@@ -999,6 +1045,40 @@ mod tests {
             .filter(|c| c.r() > 150 && c.g() < 120)
             .count();
         assert!(pink > 3, "badge: {pink}");
+    }
+
+    #[test]
+    fn an_admins_tag_goes_before_the_name_in_its_colour() {
+        let mut pictures = Pictures::default();
+        let bare = plate(0.3, 0.5, "Ann", 7, 1.0);
+        let tagged = Plate {
+            x: 0.7,
+            tag: Some(Tag {
+                text: "[Admin]".into(),
+                color: [230, 40, 40],
+                bold: true,
+            }),
+            ..bare.clone()
+        };
+        let (_, textures) = drawn(&mut pictures, &[bare.clone(), tagged.clone()], 1.0);
+        assert_eq!(textures.set.len(), 2, "a picture each");
+        let card = |p: &Plate| pictures.kept[&Look::of(p)].card;
+        assert!(
+            card(&tagged).x > card(&bare).x + 30.0,
+            "{:?} {:?}",
+            card(&tagged),
+            card(&bare)
+        );
+        assert_eq!(card(&tagged).y, card(&bare).y);
+        let image = &textures.set[&pictures.kept[&Look::of(&tagged)].texture];
+        let [w, h] = image.resolution();
+        // Red letters along the middle, in the card's first part, past the bar.
+        let row = (h as f32 / 2.0 - 1.0) as usize;
+        let red = (10..w / 2)
+            .map(|x| texel(image, x, row))
+            .filter(|c| c.r() > 150 && c.g() < 100 && c.b() < 100)
+            .count();
+        assert!(red > 3, "tag letters: {red}");
     }
 
     #[test]

@@ -6,6 +6,9 @@
 -- To players:    `chat:add` {kind, author, author_id, color, text, to, to_name, tag}
 --                (kind: say, near, me, whisper, server, system; tag, on an
 --                admin's lines: {text, color, bold}, shown before the name),
+--                `chat:tags` {{id, name, text, color, bold}, ...}: every
+--                admin's tag, for their nameplates, sent on joining and on
+--                any change,
 --                `chat:suggestions` {{name, help, usage, details}, ...} at
 --                join: an admin's include the admins' own commands.
 
@@ -134,6 +137,40 @@ local function tag_of(id: number): { [string]: any }?
 		color = if type(mine.color) == "table" then mine.color else TAG.color,
 		bold = if mine.bold ~= nil then mine.bold == true else TAG.bold == true,
 	}
+end
+
+-- Every admin's tag here, for nameplates; sent to a game joining, and to
+-- every game when it changes (checked every 2 s too, as `admin add` in the
+-- console changes who has one).
+local function tags_now(): { { [string]: any } }
+	local list = {}
+	for _, p in players() do
+		local t = tag_of(p.id)
+		if t then
+			table.insert(list, { id = p.id, name = p.name, text = t.text, color = t.color, bold = t.bold })
+		end
+	end
+	table.sort(list, function(a, b)
+		return a.id < b.id
+	end)
+	return list
+end
+
+local tags_sent = ""
+local function send_tags(to: number?)
+	local list = tags_now()
+	local said = {}
+	for _, t in list do
+		table.insert(said, table.concat({ t.id, t.name, t.text, t.color[1], t.color[2], t.color[3], tostring(t.bold) }, "\0"))
+	end
+	local now = table.concat(said, "\n")
+	if to then
+		net.emit(to, "chat:tags", list)
+	end
+	if now ~= tags_sent then
+		tags_sent = now
+		net.emit(-1, "chat:tags", list)
+	end
 end
 
 -- A name as the console log shows it, with the tag.
@@ -364,6 +401,7 @@ register_command("tag", function(src, args, raw)
 		end
 		local said = if brackets() then "on" else "off"
 		print(author(src) .. " set every admin's tag brackets " .. said .. (if value == "default" then " (server.toml's)" else ""))
+		send_tags()
 		return reply("Brackets on every admin's tag: " .. said .. ". " .. tag_said(src))
 	end
 	local mine, key = own_tag(src)
@@ -397,6 +435,7 @@ register_command("tag", function(src, args, raw)
 	if not ok then
 		return reply("couldn't save that: " .. tostring(problem))
 	end
+	send_tags()
 	reply(tag_said(src))
 end, {
 	help = "your admin tag in chat: /tag text Dev",
@@ -577,12 +616,14 @@ set_interval(2000, function()
 	for _, p in players() do
 		if told_admin[p.id] ~= nil and told_admin[p.id] ~= is_admin(p.id) then suggest(p.id) end
 	end
+	send_tags()
 end)
 
 on("player_joined", function(p)
 	-- A lost connection taken over: its game has yet to say its mode.
 	stop_waiting(p.id)
 	suggest(p.id)
+	send_tags(p.id)
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " joined" })
 end)
 
@@ -592,6 +633,7 @@ on("player_left", function(p)
 	stop_waiting(p.id)
 	last_whisper[p.id] = nil
 	told_admin[p.id] = nil
+	send_tags()
 	net.emit(-1, "chat:add", { kind = "system", text = p.name .. " left" })
 end)
 
@@ -600,4 +642,6 @@ on("resource_started", function()
 	for _, p in players() do
 		suggest(p.id)
 	end
+	tags_sent = ""
+	send_tags()
 end)

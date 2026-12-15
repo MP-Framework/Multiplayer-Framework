@@ -149,6 +149,16 @@ local function add(m)
 	end
 end
 net.on("chat:add", add)
+
+-- Admins' tags, for their nameplates: a game that can show them takes them.
+local function set_tags(list: any)
+	if type(list) == "table" and type(chat) == "table" and type(chat.set_tags) == "function" then
+		pcall(chat.set_tags, list)
+	end
+end
+net.on("chat:tags", set_tags)
+-- None from the server before, until this one sends its own.
+set_tags({})
 -- A line only this player sees, from another resource's script here.
 on("chat:add", add)
 

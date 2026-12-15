@@ -144,6 +144,8 @@ tag, or turn tags off, in [`[admin_tag]`](server-toml.md#admin-tags-in-chat).
 Each admin can change their own in chat with `/tag`: `/tag text Dev`,
 `/tag colour blue`, `/tag bold on`, `/tag off`, and `/tag reset` to go back to
 the server's. Their choice is kept in `resources/chat/store.json`, by their key.
+The tag also shows on their nameplate, before the name, for players whose
+game has it (an older game shows the plain nameplate).
 Brackets are the same for every admin: any admin's `/tag brackets off` (or
 `on`) changes them all, and `/tag brackets default` goes back to server.toml's.
 
