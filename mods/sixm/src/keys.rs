@@ -203,11 +203,36 @@ fn kept(chords: impl Iterator<Item = u32>, held: u32) -> u32 {
     chords.filter(|&c| c != 0 && held & MODS == c & MODS).fold(0, |kept, c| kept | (c & !MODS))
 }
 
-/// The shortcut buttons the game saw go down and that are still held: they
-/// stay the game's when a modifier comes after. Holding D-pad Left (the radio
-/// wheel) and then pressing LB (the next station) is not the spawn menu, and
-/// keeping Left then would let go of it for the game and close the wheel.
-static GAME_HELD: AtomicU32 = AtomicU32::new(0);
+/// Which pad a read is of: each has its own [`GAME_HELD`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadId {
+    /// An XInput slot.
+    Xinput(u32),
+    /// An SDL pad, by the runner's pointer to it.
+    Sdl(usize),
+}
+
+/// Per pad, the shortcut buttons the game saw go down and that are still
+/// held: they stay the game's when a modifier comes after. Holding D-pad Left
+/// (the radio wheel) and then pressing LB (the next station) is not the spawn
+/// menu, and keeping Left then would let go of it for the game and close the
+/// wheel. Only pads holding some are listed, so the list stays short.
+static GAME_HELD: Mutex<Vec<(PadId, u32)>> = Mutex::new(Vec::new());
+
+/// [`kept_after`] for `pad`, with its entry in `list` brought up to date.
+fn kept_for(list: &mut Vec<(PadId, u32)>, pad: PadId, wanted: u32, held: u32, seen: u32) -> u32 {
+    let at = list.iter().position(|e| e.0 == pad);
+    let (kept, theirs) = kept_after(wanted, held, seen, at.map_or(0, |i| list[i].1));
+    match (at, theirs) {
+        (Some(i), 0) => {
+            list.swap_remove(i);
+        }
+        (Some(i), t) => list[i].1 = t,
+        (None, 0) => {}
+        (None, t) => list.push((pad, t)),
+    }
+    kept
+}
 
 /// Of the buttons [`kept`] would keep (`wanted`), those still kept with
 /// `held` down, and the buttons the game holds after this read (`theirs`
@@ -220,8 +245,8 @@ fn kept_after(wanted: u32, held: u32, seen: u32, theirs: u32) -> (u32, u32) {
 
 /// The buttons the game is not to see now, with `held` down ([`kept`]): of
 /// the shortcuts live now, and not those the game had before their modifier
-/// ([`GAME_HELD`]). `seen`: the buttons whose state `held` gives.
-pub fn kept_from_game(held: u32, seen: u32) -> u32 {
+/// ([`GAME_HELD`]). `seen`: the buttons of `pad` whose state `held` gives.
+pub fn kept_from_game(pad: PadId, held: u32, seen: u32) -> u32 {
     let wanted = if held & MODS == 0 {
         0
     } else {
@@ -233,13 +258,8 @@ pub fn kept_from_game(held: u32, seen: u32) -> u32 {
             .map(|(c, _)| c.load(Ordering::Relaxed));
         kept(live, held)
     };
-    let mut out = 0;
-    let _ = GAME_HELD.fetch_update(Ordering::AcqRel, Ordering::Acquire, |theirs| {
-        let (k, theirs) = kept_after(wanted, held, seen, theirs);
-        out = k;
-        Some(theirs)
-    });
-    out
+    let mut list = GAME_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    kept_for(&mut list, pad, wanted, held, seen)
 }
 pub fn epoch() -> u64 {
     EPOCH.load(Ordering::Relaxed)
@@ -947,19 +967,19 @@ mod tests {
         assert_eq!(CHORDS[Up as usize].load(Ordering::Relaxed), 0);
         assert_eq!(CHORDS[Roster as usize].load(Ordering::Relaxed), pad::RIGHT_SHOULDER | pad::DOWN);
         // Nothing asked for: nothing kept.
-        let all = !0;
-        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), 0);
+        let (all, me) = (!0, PadId::Xinput(3));
+        assert_eq!(kept_from_game(me, pad::RIGHT_SHOULDER, all), 0);
         ASKED[Roster as usize].store(clock(), Ordering::Relaxed);
-        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), pad::DOWN);
+        assert_eq!(kept_from_game(me, pad::RIGHT_SHOULDER, all), pad::DOWN);
         // Down held first, then R1: Down stays the game's until let go.
-        assert_eq!(kept_from_game(pad::DOWN, all), 0);
+        assert_eq!(kept_from_game(me, pad::DOWN, all), 0);
         assert_eq!(
-            kept_from_game(pad::RIGHT_SHOULDER | pad::DOWN, all) & pad::DOWN,
+            kept_from_game(me, pad::RIGHT_SHOULDER | pad::DOWN, all) & pad::DOWN,
             0
         );
-        assert_eq!(kept_from_game(pad::RIGHT_SHOULDER, all), pad::DOWN);
+        assert_eq!(kept_from_game(me, pad::RIGHT_SHOULDER, all), pad::DOWN);
         ASKED[Roster as usize].store(0, Ordering::Relaxed);
-        assert_eq!(kept_from_game(0, all), 0);
+        assert_eq!(kept_from_game(me, 0, all), 0);
     }
     #[test]
     fn a_button_the_game_had_before_the_modifier_stays_the_games() {
@@ -1006,6 +1026,33 @@ mod tests {
         assert_eq!(read(&mut theirs, left), 0);
         assert_eq!(read(&mut theirs, left | rb | pad::UP), pad::UP);
         assert_eq!(read(&mut theirs, 0), 0);
+    }
+    #[test]
+    fn each_pad_keeps_what_its_game_had() {
+        let (lb, left) = (pad::LEFT_SHOULDER, pad::LEFT);
+        let wanted = left | pad::RIGHT;
+        let (one, two, all) = (PadId::Xinput(0), PadId::Xinput(1), !0);
+        let mut list = Vec::new();
+        // Left held on the first pad, a second pad connected and idle: its
+        // read does not forget the first pad's Left.
+        assert_eq!(kept_for(&mut list, one, 0, left, all), 0);
+        assert_eq!(kept_for(&mut list, two, 0, 0, all), 0);
+        assert_eq!(kept_for(&mut list, one, wanted, left | lb, all) & left, 0);
+        assert_eq!(list, [(one, left)]);
+        // Nor does an SDL pad's one-button read.
+        let sdl = PadId::Sdl(0x1000);
+        kept_for(&mut list, sdl, wanted, lb, left | MODS);
+        assert_eq!(list, [(one, left)]);
+        assert_eq!(kept_for(&mut list, one, wanted, left | lb, all) & left, 0);
+        // LB + Left on the second pad is still the spawn menu's.
+        assert_eq!(
+            kept_for(&mut list, two, wanted, lb | left, all) & left,
+            left
+        );
+        // Let go: the list empties.
+        assert_eq!(kept_for(&mut list, one, 0, 0, all), 0);
+        assert_eq!(kept_for(&mut list, two, 0, 0, all), 0);
+        assert!(list.is_empty());
     }
     #[test]
     fn a_read_of_one_button_leaves_the_others_alone() {

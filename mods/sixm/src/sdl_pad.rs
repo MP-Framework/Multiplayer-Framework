@@ -181,7 +181,8 @@ mod win {
                     })
             };
             let held = held | if down { bit } else { 0 };
-            if crate::keys::kept_from_game(held, bit | shoulders) & bit != 0 {
+            let id = crate::keys::PadId::Sdl(pad as usize);
+            if crate::keys::kept_from_game(id, held, bit | shoulders) & bit != 0 {
                 return false;
             }
         }
