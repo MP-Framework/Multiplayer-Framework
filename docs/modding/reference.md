@@ -65,6 +65,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `step_move_group` | `enabled` | Only in moderation. Advances a queued group move if it is time and the admin and destination are still eligible. Returns whether there are more requests to process. | `step_move_group(moves == "admin")` |
 | `kick` | `id, reason?` | Boolean success. Default reason `kicked`. | `kick(id, "Session ended")` |
 | `is_admin` | `id` | Boolean: console or current player's key in the admin set. | `is_admin(id)` |
+| `chat.admin_tag` | none | Only in chat. `[admin_tag]` from server.toml: `{enabled, text, color={r,g,b}, brackets, bold, colours, length}`, with `colours` the names a tag's colour may be given by and `length` the longest word. | `chat.admin_tag().text` |
 | `commands` | none | List of resource command records `{name, help, restricted, resource, usage, details, complete}`. | `commands()` |
 | `execute` | `line` | Void. Queues a resource console line as source 0. Never forward untrusted text. | `execute("resources")` |
 | `store.get` | `key` | Stored JSON value or nil. String key local to this resource. | `store.get("count")` |
@@ -198,7 +199,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
-| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name. Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
+| `chat:add` | `line` | Client. `{kind,text}` plus optional author, author_id, color, to, to_name, and tag `{text,color={r,g,b},bold}` (an admin's, shown before the name). Kinds say, near, me, whisper, server, system. Server send shown; local `emit` reaches only the same client VM. | `net.emit(id,"chat:add",{kind="system",text="Hi"})` |
 | `chat:suggestions` | `list` | Client. Array of `{name,help,usage,details,complete}` for the commands that player may use (an admin's include restricted ones), refreshed on join or chat start. | `net.on("chat:suggestions", fn)` |
 | `chat:message` | `src, text` | Server. Cleans UTF-8, caps at 200 characters, five-line burst then one per 1.5 s. | `net.on("chat:message", fn)` |
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |

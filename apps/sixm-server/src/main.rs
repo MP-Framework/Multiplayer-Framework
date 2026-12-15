@@ -318,6 +318,7 @@ fn main() {
     };
     let config_path = std::path::PathBuf::from(&args.config);
     let mut rules = HostRules::default();
+    let mut admin_tag = config::AdminTag::default();
     if args.command.is_none() {
         // The first start, opened by hand: ask, and write the settings.
         if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
@@ -332,6 +333,10 @@ fn main() {
                 println!("{} settings from {}", stamp(), config_path.display());
                 rules = match c.rules(&config_path) {
                     Ok(r) => r,
+                    Err(e) => return stop(e),
+                };
+                admin_tag = match c.admin_tag() {
+                    Ok(t) => t,
                     Err(e) => return stop(e),
                 };
                 config::apply(&mut args, &given, c);
@@ -426,7 +431,7 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
-            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins), args.own_peds, args.held, character_names, rules, fluxer) {
+            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, character_names, rules, fluxer) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
         }
@@ -789,7 +794,7 @@ fn serve(
     (site, mut to): (String, ToList),
     (who, public, open_port, introduce, config_path, config_explicit): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf, bool),
     cert: std::path::PathBuf,
-    (resource_dir, admins): (std::path::PathBuf, Admins),
+    (resource_dir, admins, admin_tag): (std::path::PathBuf, Admins, config::AdminTag),
     own_peds: bool,
     held: bool,
     character_names: Option<std::path::PathBuf>,
@@ -851,6 +856,7 @@ fn serve(
             &server,
             resource_dir.clone(),
             admins.keys.clone(),
+            admin_tag.clone(),
             |line| println!("{} {line}", stamp()),
         );
         let port = server.addr.port();

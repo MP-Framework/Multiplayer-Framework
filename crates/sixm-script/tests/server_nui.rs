@@ -386,6 +386,76 @@ fn chat_shows_player_ids_by_names_only_when_the_setting_is_on() {
 }
 
 #[test]
+fn chat_shows_an_admins_tag_before_the_name() {
+    let h = Harness::new(true);
+    let ids = Rc::new(Cell::new(false));
+    let on = ids.clone();
+    h.vm.function("chat", "show_ids", move |_, (): ()| Ok(on.get()))
+        .unwrap();
+    h.vm.function("", "me", |lua, (): ()| {
+        lua.to_value(&json!({"id": 9, "name": "Cy"}))
+    })
+    .unwrap();
+    h.vm.load("client.luau", CHAT).unwrap();
+    let tag = json!({"text": "[Admin]", "color": [230, 60, 60], "bold": true});
+    for m in [
+        json!({"kind": "say", "author": "Ann", "author_id": 5, "text": "hello", "tag": tag}),
+        json!({"kind": "near", "author": "Ann", "author_id": 5, "text": "hi", "tag": tag}),
+        json!({"kind": "me", "author": "Ann", "author_id": 5, "text": "waves", "tag": tag}),
+        json!({"kind": "whisper", "author": "Ann", "author_id": 5, "to": 9, "to_name": "Cy", "text": "psst", "tag": tag}),
+        // Cy's own whisper: the tag is the one sending's, not shown on "(to".
+        json!({"kind": "whisper", "author": "Cy", "author_id": 9, "to": 5, "to_name": "Ann", "text": "yes?", "tag": tag}),
+        json!({"kind": "say", "author": "Bo", "author_id": 7, "text": "no tag"}),
+        // A tag that isn't right is left out.
+        json!({"kind": "say", "author": "Di", "author_id": 8, "text": "odd", "tag": {"text": "x".repeat(30), "color": [1, 2, 3]}}),
+        json!({"kind": "say", "author": "Ed", "author_id": 6, "text": "odd", "tag": {"text": "[Admin]", "color": "red"}}),
+    ] {
+        assert!(h.vm.fire("chat:add", &[m]).is_empty());
+    }
+    h.tick("t");
+    let page = |h: &Harness| {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        h.tick("");
+        h.last()["lines"].as_array().unwrap().clone()
+    };
+    let texts = |lines: &[Json]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|row| {
+                row.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| p["text"].as_str().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+    let lines = page(&h);
+    assert_eq!(
+        texts(&lines),
+        [
+            "[Admin] Ann: hello",
+            "(near) [Admin] Ann: hi",
+            "* [Admin] Ann waves",
+            "(from [Admin] Ann) psst",
+            "(to Ann) yes?",
+            "Bo: no tag",
+            "Di: odd",
+            "Ed: odd",
+        ]
+    );
+    // The tag is a piece of its own, bold in its colour; the name is not bold.
+    assert_eq!(
+        lines[0][0],
+        json!({"text": "[Admin] ", "color": [230, 60, 60], "bold": true})
+    );
+    assert!(lines[0][1].get("bold").is_none_or(|b| b == false));
+    // With IDs on, the ID goes after the name.
+    ids.set(true);
+    assert_eq!(texts(&page(&h))[0], "[Admin] Ann #5: hello");
+}
+
+#[test]
 fn car_registration_does_not_claim_client_creation_or_remove_the_previous_car_on_failure() {
     let vm = Vm::new("car-test", Limits::SERVER, |_| {}).unwrap();
     let now = Rc::new(Cell::new(5.0_f64));

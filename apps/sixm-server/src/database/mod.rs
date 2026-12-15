@@ -696,10 +696,14 @@ on("resource_stopping",function() db.run("INSERT INTO saves VALUES(8)") end)"#,
             .block_on(larp_net::server::start(options, |_| {}))
             .unwrap();
         let engine = Engine::new(tmp.0.clone(), Settings::default());
-        let resources =
-            Resources::configured(engine, &server, folder, Default::default(), |line| {
-                eprintln!("{line}")
-            });
+        let resources = Resources::configured(
+            engine,
+            &server,
+            folder,
+            Default::default(),
+            Default::default(),
+            |line| eprintln!("{line}"),
+        );
         let _ = resources.console("resources");
         assert!(runtime.block_on(server.goodbye()));
         assert!(resources.settle(Duration::from_secs(10)));

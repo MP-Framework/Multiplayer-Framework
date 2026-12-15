@@ -14,7 +14,8 @@ end
 -- a line starting with / runs a command (execute): this resource's own
 -- (/clear, /help), else the server's (/me, /l, /w, /r, /players...).
 -- With Settings > Players > Show player IDs in chat, names show their
--- player's ID (`Ann #5: hello`), on lines already there too.
+-- player's ID (`Ann #5: hello`), on lines already there too. An admin's
+-- lines come with their tag (`[Admin] Ann: hello`), as the server sets it.
 
 local COLUMNS = 64
 local KEEP = 200 -- lines kept to scroll back through
@@ -24,7 +25,8 @@ local MAX_INPUT = 200
 local RECALL = 50
 
 -- `with_id`: the text with the player's ID by their name, where it has one.
-type Piece = { text: string, color: any, with_id: string? }
+-- `bold`: shown bold, where the page can (an admin's tag).
+type Piece = { text: string, color: any, with_id: string?, bold: boolean? }
 type Line = { at: number, pieces: { Piece } }
 
 local lines: { Line } = {}
@@ -84,7 +86,37 @@ end
 local function as_shown(pieces: { Piece }, ids: boolean): { Piece }
 	local out = {}
 	for _, p in pieces do
-		table.insert(out, { text = if ids and p.with_id then p.with_id else p.text, color = p.color })
+		table.insert(out, { text = if ids and p.with_id then p.with_id else p.text, color = p.color, bold = p.bold })
+	end
+	return out
+end
+
+-- An admin's tag (the server's `tag`: {text, color, bold}) as the piece
+-- before their name; nil for none, or one that isn't right.
+local function tag_piece(tag: any): Piece?
+	if type(tag) ~= "table" or type(tag.text) ~= "string" or tag.text == "" or tag.text:find("%c") then
+		return nil
+	end
+	local length = utf8.len(tag.text)
+	local c = tag.color
+	if not length or length > 24 or type(c) ~= "table" then
+		return nil
+	end
+	for i = 1, 3 do
+		if type(c[i]) ~= "number" then
+			return nil
+		end
+	end
+	return { text = tag.text .. " ", color = { c[1], c[2], c[3] }, bold = tag.bold == true }
+end
+
+-- The pieces given, leaving out those that are nil.
+local function joined(...: Piece?): { Piece }
+	local all, out = table.pack(...), {}
+	for i = 1, all.n do
+		if all[i] then
+			table.insert(out, all[i])
+		end
 	end
 	return out
 end
@@ -96,18 +128,19 @@ local function add(m)
 	local who = tostring(m.author or "?")
 	local c = m.color or "accent"
 	local kind = m.kind
+	local tag = tag_piece(m.tag)
 	if kind == "say" then
-		push({ named("", who, m.author_id, ": ", c), { text = m.text, color = "text" } })
+		push(joined(tag, named("", who, m.author_id, ": ", c), { text = m.text, color = "text" }))
 	elseif kind == "near" then
-		push({ { text = "(near) ", color = "dim" }, named("", who, m.author_id, ": ", c), { text = m.text, color = "text" } })
+		push(joined({ text = "(near) ", color = "dim" }, tag, named("", who, m.author_id, ": ", c), { text = m.text, color = "text" }))
 	elseif kind == "me" then
-		push({ named("* ", who, m.author_id, " " .. m.text, c) })
+		push(joined({ text = "* ", color = c }, tag, named("", who, m.author_id, " " .. m.text, c)))
 	elseif kind == "whisper" then
 		local mine = me()
 		if mine and m.author_id == mine.id then
 			push({ named("(to ", tostring(m.to_name or "?"), m.to, ") " .. m.text, "accent") })
 		else
-			push({ named("(from ", who, m.author_id, ") " .. m.text, "accent") })
+			push(joined({ text = "(from ", color = "accent" }, tag, named("", who, m.author_id, ") " .. m.text, "accent")))
 		end
 	elseif kind == "server" then
 		push({ { text = "server: " .. m.text, color = "warn" } })

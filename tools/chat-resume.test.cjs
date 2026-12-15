@@ -60,3 +60,26 @@ test('a previous Tab answer cannot replace a same-text Tab in a fresh edit', asy
   await current;
   assert.equal(nodes.line.value,'/w #2 ');
 });
+test('an admin tag shows bold in its colour, the rest of the line as before', () => {
+  const nodes = {}, events = {}, rows = [];
+  const element = () => ({style:{}, children:[], append(...c){this.children.push(...c);}});
+  const document = {
+    getElementById(id) {
+      return nodes[id] ??= {
+        dataset:{codepoints:'200'}, addEventListener(){}, focus(){}, setSelectionRange(){},
+        replaceChildren(){ if (id === 'history') rows.length = 0; }, append(r){ rows.push(r); },
+        scrollHeight:0, clientHeight:0, scrollTop:0
+      };
+    },
+    createElement: element, querySelector(){ return null; }
+  };
+  vm.runInNewContext(source, {document, window:{addEventListener(k,f){events[k]=f;}}});
+  const line = [{text:'[Admin] ',color:[230,60,60],bold:true},{text:'Ann: ',color:[1,2,3]},{text:'hi',color:'text'}];
+  events.message({data:{type:'sixm-server-chat',open:false,session:1,edit:1,lines:[line]}});
+  const spans = rows[0].children;
+  assert.deepEqual(spans.map(s => s.textContent), ['[Admin] ','Ann: ','hi']);
+  assert.equal(spans[0].style.fontWeight,'700');
+  assert.equal(spans[0].style.color,'rgb(230,60,60)');
+  assert.equal(spans[1].style.fontWeight,undefined);
+  assert.equal(spans[2].style.fontWeight,undefined);
+});

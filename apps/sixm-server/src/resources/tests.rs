@@ -738,6 +738,149 @@ fn admins_set_the_time_and_weather() {
     drop((a, b, resources, server));
 }
 
+/// Admins' tags in chat: on an admin's lines only, as `[admin_tag]` sets
+/// them; each admin changes their own with /tag, kept by their key through a
+/// restart; and a server with tags off has none to change.
+#[test]
+fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.path().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()))
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("sixm-admin-tags-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    copy(
+        &shipped().join("chat"),
+        &root.join("resources").join("chat"),
+    );
+    let dir = root.join("resources");
+    let boss = Identity::generate().unwrap().pkcs8().to_vec();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    // A server with its chat, an admin (boss) and a player in: (server, resources, boss, player).
+    let run = |tag: crate::config::AdminTag| {
+        let options = ServerOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            max_players: 8,
+            ..Default::default()
+        };
+        let server = rt.block_on(start(options, |_| {})).unwrap();
+        let admins = Admins::default();
+        let id = Identity::from_pkcs8(&boss).unwrap();
+        admins.write().unwrap().insert(id.public_hex());
+        let db = crate::database::Engine::new(root.join("data"), Default::default());
+        let resources = Resources::configured(db, &server, dir.clone(), admins, tag, |_| {});
+        let addr = server.addr.to_string();
+        let a = Client::connect(&addr, "Ann", id).unwrap();
+        let b = Client::connect(&addr, "Bo", Identity::generate().unwrap()).unwrap();
+        until("both in", || server.players().len() == 2);
+        wait(&a, 300);
+        wait(&b, 300);
+        (server, resources, a, b)
+    };
+    // The first `chat:add` `c` gets after `send` that `ok` takes: (text, tag).
+    let next = |c: &Client, send: &dyn Fn(), ok: &dyn Fn(&serde_json::Value) -> bool| {
+        wait(c, 100);
+        send();
+        let mut got = None;
+        until("a chat line", || {
+            got = c.events().into_iter().find_map(|e| match e {
+                Event::Script { name, mut args } if name == "chat:add" && ok(&args[0]) => {
+                    Some(args.remove(0))
+                }
+                _ => None,
+            });
+            got.is_some()
+        });
+        let m = got.unwrap();
+        (
+            m["text"].as_str().unwrap_or("").to_owned(),
+            m["tag"].clone(),
+        )
+    };
+    let says = |from: &Client, to: &Client, text: &str| {
+        next(to, &|| from.emit("chat:message", vec![json!(text)]), &|m| {
+            m["text"] == text
+        })
+        .1
+    };
+    let tag = |from: &Client, line: &str| {
+        next(from, &|| from.command(line), &|m| m["kind"] == "system").0
+    };
+    let red = json!({"text": "[Admin]", "color": [230, 60, 60], "bold": false});
+
+    let (server, resources, a, b) = run(Default::default());
+    assert_eq!(says(&a, &b, "hi"), red, "the admin's line");
+    assert_eq!(says(&b, &a, "hey"), json!(null), "a player's line has none");
+    assert_eq!(
+        next(&b, &|| a.command("me waves"), &|m| m["kind"] == "me").1,
+        red
+    );
+    assert!(
+        tag(&a, "tag").starts_with("Your tag: [Admin], red."),
+        "{}",
+        tag(&a, "tag")
+    );
+    assert!(tag(&a, "tag text Dev Team").contains("[Dev Team]"));
+    assert!(tag(&a, "tag colour #3080FF").contains("#3080ff"));
+    assert!(tag(&a, "tag bold on").ends_with("bold."));
+    assert!(
+        tag(&a, "tag text ABCDEFGHIJKLMNOPQ").contains("1 to 16"),
+        "too long changes nothing"
+    );
+    assert!(tag(&a, "tag colour crimson").contains("#rrggbb"));
+    let dev = json!({"text": "[Dev Team]", "color": [0x30, 0x80, 0xff], "bold": true});
+    assert_eq!(says(&a, &b, "hi"), dev);
+    // A player has no tag to change: the server refuses before the chat sees it.
+    b.command("tag off");
+    until("bo refused", || {
+        b.events()
+            .iter()
+            .any(|e| matches!(e, Event::Notice(t) if t.contains("only an admin")))
+    });
+    assert_eq!(says(&a, &b, "hi"), dev);
+    drop((a, b, resources, server));
+
+    // Kept by the admin's key, past a restart.
+    let (server, resources, a, b) = run(Default::default());
+    assert_eq!(says(&a, &b, "back"), dev);
+    assert!(tag(&a, "tag off").contains("off"));
+    assert_eq!(says(&a, &b, "hidden"), json!(null));
+    assert!(tag(&a, "tag on").contains("[Dev Team]"));
+    assert!(tag(&a, "tag reset").starts_with("Your tag: [Admin], red."));
+    assert_eq!(says(&a, &b, "plain"), red);
+    assert!(tag(&a, "tag colour blue").contains("blue"));
+    drop((a, b, resources, server));
+
+    // server.toml's own look, and tags off.
+    let set = crate::config::AdminTag {
+        text: "Staff".into(),
+        brackets: false,
+        bold: true,
+        ..Default::default()
+    };
+    let (server, resources, a, b) = run(set);
+    assert_eq!(
+        says(&a, &b, "hi"),
+        json!({"text": "Staff", "color": [80, 150, 255], "bold": true}),
+        "the admin's colour over the server's look"
+    );
+    drop((a, b, resources, server));
+    let (server, resources, a, b) = run(crate::config::AdminTag {
+        enabled: false,
+        ..Default::default()
+    });
+    assert_eq!(says(&a, &b, "hi"), json!(null));
+    assert!(tag(&a, "tag text Dev").contains("off on this server"));
+    drop((a, b, resources, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// Changing the world often must not hold its clock up.
 #[test]
 fn the_clock_runs_on_through_many_changes() {

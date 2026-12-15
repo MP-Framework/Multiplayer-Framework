@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use clap::ArgMatches;
 use clap::parser::ValueSource;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Args;
 use crate::reach::Who;
@@ -129,6 +129,77 @@ pub struct Config {
     list: ListConfig,
     #[serde(default)]
     fluxer: FluxerConfig,
+    #[serde(default)]
+    admin_tag: AdminTagConfig,
+}
+
+/// `[admin_tag]`: what admins show before their name in chat.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AdminTagConfig {
+    enabled: Option<bool>,
+    text: Option<String>,
+    color: Option<String>,
+    brackets: Option<bool>,
+    bold: Option<bool>,
+}
+
+/// The colours a tag can be given by name (`[admin_tag]` and `/tag colour`).
+pub const COLOURS: &[(&str, [u8; 3])] = &[
+    ("red", [230, 60, 60]),
+    ("orange", [255, 150, 50]),
+    ("yellow", [250, 220, 80]),
+    ("green", [90, 210, 110]),
+    ("blue", [80, 150, 255]),
+    ("purple", [170, 110, 240]),
+    ("pink", [245, 120, 200]),
+    ("white", [245, 245, 245]),
+    ("grey", [160, 160, 160]),
+];
+
+/// The longest a tag's word may be, in characters.
+pub const TAG_LENGTH: usize = 16;
+
+/// The admins' tag in chat, as `[admin_tag]` sets it: what the chat resource
+/// gets from `chat.admin_tag()`, with the colours it may be given by name.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AdminTag {
+    pub enabled: bool,
+    pub text: String,
+    pub color: [u8; 3],
+    pub brackets: bool,
+    pub bold: bool,
+    pub colours: std::collections::BTreeMap<&'static str, [u8; 3]>,
+    pub length: usize,
+}
+
+impl Default for AdminTag {
+    fn default() -> Self {
+        AdminTag {
+            enabled: true,
+            text: "Admin".into(),
+            color: COLOURS[0].1,
+            brackets: true,
+            bold: false,
+            colours: COLOURS.iter().copied().collect(),
+            length: TAG_LENGTH,
+        }
+    }
+}
+
+/// A colour by name (`red`) or as `#rrggbb`.
+pub fn colour(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim().to_ascii_lowercase();
+    let s = if s == "gray" { "grey".to_owned() } else { s };
+    if let Some(&(_, c)) = COLOURS.iter().find(|(name, _)| *name == s) {
+        return Some(c);
+    }
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
 /// `[fluxer]`. A game server needs no Fluxer secret (the server list holds
@@ -155,6 +226,44 @@ struct ListConfig {
 }
 
 impl Config {
+    /// `[admin_tag]` checked: a colour it can't read or a word that is
+    /// empty, too long or has control characters stops the start.
+    pub fn admin_tag(&self) -> Result<AdminTag, String> {
+        let t = &self.admin_tag;
+        let mut tag = AdminTag::default();
+        if let Some(on) = t.enabled {
+            tag.enabled = on;
+        }
+        if let Some(text) = &t.text {
+            let text = text.trim();
+            if text.is_empty()
+                || text.chars().count() > TAG_LENGTH
+                || text.chars().any(char::is_control)
+            {
+                return Err(format!(
+                    "[admin_tag] text: 1 to {TAG_LENGTH} characters, on one line"
+                ));
+            }
+            tag.text = text.to_owned();
+        }
+        if let Some(c) = &t.color {
+            tag.color = colour(c).ok_or_else(|| {
+                let names: Vec<&str> = COLOURS.iter().map(|(n, _)| *n).collect();
+                format!(
+                    "[admin_tag] color: {} or \"#rrggbb\", not \"{c}\"",
+                    names.join(", ")
+                )
+            })?;
+        }
+        if let Some(b) = t.brackets {
+            tag.brackets = b;
+        }
+        if let Some(b) = t.bold {
+            tag.bold = b;
+        }
+        Ok(tag)
+    }
+
     /// Whether a newer build may replace bundled resource files the host didn't change.
     pub fn updates_resources(&self) -> bool {
         self.update_resources.unwrap_or(true)
@@ -412,6 +521,49 @@ mod tests {
         assert_eq!(a.fluxer_trust, vec![key]);
         assert!(toml::from_str::<Config>("[fluxer]\nsecret = \"x\"\n").is_err(), "the secret only comes from the environment");
         assert!(toml::from_str::<Config>(TEMPLATE).is_ok());
+    }
+
+    #[test]
+    fn the_admin_tag_defaults_to_a_red_admin_and_bad_values_stop_the_start() {
+        let none: Config = toml::from_str("").unwrap();
+        let tag = none.admin_tag().unwrap();
+        assert_eq!(tag, AdminTag::default());
+        assert_eq!(
+            (
+                tag.enabled,
+                tag.text.as_str(),
+                tag.color,
+                tag.brackets,
+                tag.bold
+            ),
+            (true, "Admin", [230, 60, 60], true, false)
+        );
+        let set: Config = toml::from_str("[admin_tag]\nenabled = false\ntext = \" Dev \"\ncolor = \"#3080FF\"\nbrackets = false\nbold = true\n").unwrap();
+        let tag = set.admin_tag().unwrap();
+        assert_eq!(
+            (
+                tag.enabled,
+                tag.text.as_str(),
+                tag.color,
+                tag.brackets,
+                tag.bold
+            ),
+            (false, "Dev", [0x30, 0x80, 0xff], false, true)
+        );
+        assert_eq!(colour("Blue"), Some([80, 150, 255]));
+        assert_eq!(colour("gray"), colour("grey"));
+        for bad in ["\"#12345\"", "\"#gggggg\"", "\"crimson\""] {
+            let c: Config = toml::from_str(&format!("[admin_tag]\ncolor = {bad}\n")).unwrap();
+            assert!(c.admin_tag().unwrap_err().contains("color"), "{bad}");
+        }
+        for bad in ["\"\"", "\"   \"", "\"ABCDEFGHIJKLMNOPQ\""] {
+            let c: Config = toml::from_str(&format!("[admin_tag]\ntext = {bad}\n")).unwrap();
+            assert!(c.admin_tag().is_err(), "{bad}");
+        }
+        assert!(
+            toml::from_str::<Config>("[admin_tag]\ncolour = \"red\"\n").is_err(),
+            "an unknown key"
+        );
     }
 
     #[test]

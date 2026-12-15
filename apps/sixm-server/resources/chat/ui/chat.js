@@ -68,6 +68,8 @@ function present(next){
     for(const p of msg){if(typeof p?.text!=='string')continue;const span=document.createElement('span');span.textContent=p.text;
       if(typeof p.color==='string'&&Object.hasOwn(tones,p.color))span.style.color=tones[p.color];
       else if(Array.isArray(p.color)&&p.color.length===3&&p.color.every(x=>Number.isFinite(x)))span.style.color='rgb('+p.color.map(x=>Math.round(Math.min(255,Math.max(0,x)))).join(',')+')';
+      // An admin's tag may be bold.
+      if(p.bold===true)span.style.fontWeight='700';
       row.append(span);
     }
     log.append(row);

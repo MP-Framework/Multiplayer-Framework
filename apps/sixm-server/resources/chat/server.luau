@@ -3,8 +3,9 @@
 -- who hears it. Players' games show what `chat:add` sends them.
 --
 -- From players:  net event `chat:message` (text), and the commands below.
--- To players:    `chat:add` {kind, author, author_id, color, text, to, to_name}
---                (kind: say, near, me, whisper, server, system),
+-- To players:    `chat:add` {kind, author, author_id, color, text, to, to_name, tag}
+--                (kind: say, near, me, whisper, server, system; tag, on an
+--                admin's lines: {text, color, bold}, shown before the name),
 --                `chat:suggestions` {{name, help, usage, details}, ...} at
 --                join: an admin's include the admins' own commands.
 
@@ -75,9 +76,64 @@ local function author(id: number)
 	return p and p.name or ("#" .. id), colour(id)
 end
 
+-- Admins' tags before their names, as "[Admin] Ann: hi": the server's
+-- (`[admin_tag]` in server.toml, from `chat.admin_tag()`), with each admin's
+-- own choices from /tag on top, kept by their key in this resource's store.
+local TAG = {
+	enabled = true,
+	text = "Admin",
+	color = { 230, 60, 60 },
+	brackets = true,
+	bold = false,
+	colours = { red = { 230, 60, 60 } },
+	length = 16,
+}
+if type(chat) == "table" and type(chat.admin_tag) == "function" then
+	local ok, given = pcall(chat.admin_tag)
+	if ok and type(given) == "table" then
+		TAG = given
+	end
+end
+
+-- Admin `id`'s own choices ({off, text, color, bold}, each optional), and
+-- where they are kept; nil for a player who isn't here.
+local function own_tag(id: number): ({ [string]: any }?, string?)
+	local p = player(id)
+	if not p or type(p.key) ~= "string" or type(store) ~= "table" then
+		return nil, nil
+	end
+	local key = "tag:" .. p.key
+	local mine = store.get(key)
+	return (if type(mine) == "table" then mine else {}), key
+end
+
+-- Player `id`'s tag as chat shows it: {text, color, bold}, or nil.
+local function tag_of(id: number): { [string]: any }?
+	-- A host without admins (a test's) has no tags.
+	if not TAG.enabled or id == 0 or type(is_admin) ~= "function" or not is_admin(id) then
+		return nil
+	end
+	local mine = own_tag(id) or {}
+	if mine.off then
+		return nil
+	end
+	local text = if type(mine.text) == "string" then mine.text else TAG.text
+	return {
+		text = if TAG.brackets then "[" .. text .. "]" else text,
+		color = if type(mine.color) == "table" then mine.color else TAG.color,
+		bold = if mine.bold ~= nil then mine.bold == true else TAG.bold == true,
+	}
+end
+
+-- A name as the console log shows it, with the tag.
+local function logged(id: number): string
+	local t = tag_of(id)
+	return (if t then t.text .. " " else "") .. author(id)
+end
+
 local function line(kind: string, from: number, text: string, extra: { [string]: any }?)
 	local name, c = author(from)
-	local m = { kind = kind, author = name, author_id = from, color = c, text = text }
+	local m = { kind = kind, author = name, author_id = from, color = c, text = text, tag = tag_of(from) }
 	for k, v in extra or {} do
 		m[k] = v
 	end
@@ -97,7 +153,7 @@ local function to_all(kind: string, from: number, text: string?)
 	if not allowed(from) then
 		return system(from, "you are sending messages too fast: wait a moment")
 	end
-	print(kind == "me" and ("* " .. author(from) .. " " .. t) or (author(from) .. ": " .. t))
+	print(kind == "me" and ("* " .. logged(from) .. " " .. t) or (logged(from) .. ": " .. t))
 	net.emit(-1, "chat:add", line(kind, from, t))
 end
 
@@ -186,7 +242,7 @@ local function near(src, args, raw)
 			net.emit(p.id, "chat:add", line("near", src, t))
 		end
 	end
-	print(author(src) .. " (near, " .. heard .. " heard): " .. t)
+	print(logged(src) .. " (near, " .. heard .. " heard): " .. t)
 end
 local NEAR_HELP = { usage = "/l <text>", details = { "text: what you say, heard by players within " .. NEAR .. " m" } }
 register_command("l", near, { help = "to those within " .. NEAR .. " m: /l hello", usage = NEAR_HELP.usage, details = NEAR_HELP.details })
@@ -223,6 +279,120 @@ register_command("say", function(src, args, raw)
 		net.emit(-1, "chat:add", line("server", 0, t))
 	end
 end, { help = "the server speaks: /say <text>", restricted = true, usage = "/say <text>", details = { "text: shown to everyone as from the server" } })
+
+-- A colour by name (`blue`) or as `#rrggbb`, for /tag.
+local function colour_of(word: string): { number }?
+	local w = word:lower()
+	if w == "gray" then
+		w = "grey"
+	end
+	local named = TAG.colours and TAG.colours[w]
+	if type(named) == "table" then
+		return named
+	end
+	local hex = w:match("^#(%x%x%x%x%x%x)$")
+	if hex then
+		return { tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16) }
+	end
+	return nil
+end
+
+local function colour_names(): { string }
+	local names = {}
+	for name in TAG.colours or {} do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	return names
+end
+
+-- A colour as /tag says it: its name, else #rrggbb.
+local function colour_said(c: { number }): string
+	for name, v in TAG.colours or {} do
+		if v[1] == c[1] and v[2] == c[2] and v[3] == c[3] then
+			return name
+		end
+	end
+	return string.format("#%02x%02x%02x", c[1], c[2], c[3])
+end
+
+local function tag_said(id: number): string
+	local t = tag_of(id)
+	if not t then
+		return "Your tag is off."
+	end
+	return "Your tag: " .. t.text .. ", " .. colour_said(t.color) .. (if t.bold then ", bold." else ".")
+end
+
+local TAG_USAGE = "/tag on|off, /tag text <word>, /tag colour <name or #rrggbb>, /tag bold on|off, /tag reset"
+
+register_command("tag", function(src, args, raw)
+	local function reply(text: string)
+		if src == 0 then print(text) else system(src, text) end
+	end
+	if src == 0 then
+		return reply("/tag is for an admin in the game: their own tag")
+	end
+	if not is_admin(src) then
+		return reply("only an admin has a tag")
+	end
+	if not TAG.enabled then
+		return reply("admin tags are off on this server ([admin_tag] in server.toml)")
+	end
+	local mine, key = own_tag(src)
+	if not mine or not key then
+		return reply("they are not here")
+	end
+	local what = string.lower(args[1] or "")
+	local value = args[2] and string.lower(args[2])
+	if what == "" then
+		return reply(tag_said(src) .. " " .. TAG_USAGE)
+	elseif what == "on" or what == "off" then
+		mine.off = if what == "off" then true else nil
+	elseif what == "text" then
+		local word = clean(raw:match("^%S+%s+%S+%s+(.*)$"))
+		if not word or utf8.len(word) > TAG.length then
+			return reply("/tag text <word>: 1 to " .. TAG.length .. " characters, e.g. /tag text Dev")
+		end
+		mine.text = if word == TAG.text then nil else word
+	elseif what == "colour" or what == "color" then
+		local c = value and colour_of(value)
+		if not c then
+			return reply("/tag colour " .. table.concat(colour_names(), "|") .. " or #rrggbb")
+		end
+		mine.color = c
+	elseif what == "bold" and (value == "on" or value == "off") then
+		mine.bold = value == "on"
+	elseif what == "reset" then
+		mine = {}
+	else
+		return reply(TAG_USAGE)
+	end
+	local ok, problem = pcall(store.set, key, if next(mine) then mine else nil)
+	if not ok then
+		return reply("couldn't save that: " .. tostring(problem))
+	end
+	reply(tag_said(src))
+end, {
+	help = "your admin tag in chat: /tag text Dev",
+	restricted = true,
+	usage = "/tag [on|off|text|colour|bold|reset] [value]",
+	details = {
+		"nothing: your tag as it shows now",
+		"on, off: show your tag, or hide it",
+		"text <word>: the word in it, e.g. /tag text Dev",
+		"colour <name or #rrggbb>: e.g. /tag colour blue or /tag colour #3080ff",
+		"bold on, bold off: whether it is bold",
+		"reset: back to this server's tag",
+	},
+	complete = { { "on", "off", "text", "colour", "bold", "reset" }, (function()
+		local words = { "on", "off" }
+		for _, name in colour_names() do
+			table.insert(words, name)
+		end
+		return words
+	end)() },
+})
 
 register_command("players", function(src)
 	local names = {}

@@ -137,6 +137,14 @@ read, the server says so at startup and in `bans`, leaves it as it is, and the
 saved bans **don't** hold until you repair it. If a ban can't be saved, you are
 told, and it holds until the restart.
 
+### Admin tags
+
+Admins' chat lines show a red `[Admin]` before their name. Change the server's
+tag, or turn tags off, in [`[admin_tag]`](server-toml.md#admin-tags-in-chat).
+Each admin can change their own in chat with `/tag`: `/tag text Dev`,
+`/tag colour blue`, `/tag bold on`, `/tag off`, and `/tag reset` to go back to
+the server's. Their choice is kept in `resources/chat/store.json`, by their key.
+
 ### Invitations
 
 Open by default. Check who is online first: `whitelist on` invites **everyone
