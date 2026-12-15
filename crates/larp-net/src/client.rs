@@ -119,6 +119,9 @@ pub struct View {
     pub things: BTreeMap<u64,crate::proto::SmallThing>,
     /// What the connection is doing, in words.
     pub status: String,
+    /// The server's certificate fingerprint (hex SHA-256), once connected:
+    /// what tells one server from another, whatever address it was joined at.
+    pub server: Option<String>,
     pub street_session: Option<u64>,
     pub street_denied: Option<u32>,
     /// True when the server advertised full [`crate::VehicleLooks`] support in Welcome.
@@ -880,6 +883,7 @@ async fn run(
         }
     };
     let to = conn.remote_address();
+    lock(&view).server = tls::peer_fingerprint(&conn);
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
     write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer(), fluxer: None }).await?;
     let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {

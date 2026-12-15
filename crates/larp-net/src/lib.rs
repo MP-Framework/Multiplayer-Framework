@@ -947,6 +947,17 @@ mod tests {
         drop((good, bad, server));
     }
 
+    /// Joined by address alone, a game still knows which server it is on:
+    /// the fingerprint of the certificate it was shown.
+    #[test]
+    fn a_join_names_the_server_it_reached() {
+        let (_rt, server, addr) = serve();
+        let c = Client::connect(&addr, "a", Identity::generate().unwrap()).unwrap();
+        let v = wait_for(&c, |v| v.id.is_some());
+        assert_eq!(v.server.as_deref(), Some(server.fingerprint.as_str()));
+        drop((c, server));
+    }
+
     /// Away for a moment (sixm reloading), then back with the same key: the
     /// same id, and no one saw a leave.
     #[test]
