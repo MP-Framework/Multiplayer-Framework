@@ -193,6 +193,15 @@ pub struct View {
 }
 
 impl View {
+    /// A moving thing's newer place; older ones and other revisions are nothing.
+    fn thing_moved(&mut self, m: &crate::proto::ThingMotion) {
+        use crate::proto::Place::Loose;
+        let Some(item) = self.things.get_mut(&m.id).filter(|t| t.rev == m.rev) else { return };
+        if let Loose { pos, moving: true, seq } = &mut item.place
+            && m.seq > *seq && m.pos.iter().all(|x| x.is_finite() && x.abs() <= 100_000.0) {
+            (*pos, *seq) = (m.pos, m.seq);
+        }
+    }
     fn remember_departure(&mut self, id: u32) {
         let Some(peer) = self.players.remove(&id) else { return };
         let recent = Arc::make_mut(&mut self.departed);
@@ -380,6 +389,7 @@ enum Cmd {
     State(PlayerState),
     Pose(u32, Vec<u8>),
     ObjectPose(u32, u32, Vec<u8>),
+    ThingAt(crate::proto::ThingMotion),
     Radio(EntityRef, u32, VehicleRadio),
     Voice(u32, Vec<u8>),
     Msg(ClientMsg),
@@ -586,6 +596,11 @@ impl Client {
     /// Our ped's body pose, counted by `seq`.
     pub fn send_pose(&self, seq: u32, pose: Vec<u8>) {
         let _ = self.cmd.send(Cmd::Pose(seq, pose));
+    }
+
+    /// Where a thing we let go of is now, while it moves.
+    pub fn thing_at(&self, motion: crate::proto::ThingMotion) {
+        if lock(&self.view).things_enabled { let _ = self.cmd.send(Cmd::ThingAt(motion)); }
     }
 
     /// The body pose of a shared ped we own.
@@ -942,6 +957,10 @@ async fn run(
                 Some(Cmd::Radio(target, seq, radio)) => {
                     let _ = conn.send_datagram(crate::proto::encode_radio(target, seq, radio).into());
                 }
+                Some(Cmd::ThingAt(m)) => {
+                    let mut b = b"TH1:".to_vec();
+                    if serde_json::to_writer(&mut b, &m).is_ok() { let _ = conn.send_datagram(b.into()); }
+                }
                 Some(Cmd::Msg(m)) => write_msg(&mut send, &m).await?,
                 Some(Cmd::Object(id, s)) => {
                     out.send(Kind::State(Thing::Object(id), said(&s)), Datagram::Object { id, state: s }.encode().into());
@@ -1091,6 +1110,9 @@ async fn run(
                     if let Some((target, seq, radio)) = crate::proto::decode_radio(&bytes) {
                         lock(&view).heard_radio(target, seq, radio, crate::proto::radio_owner(&bytes));
                     }
+                }
+                Ok(bytes) if bytes.starts_with(b"TH1:") => {
+                    if let Ok(m) = serde_json::from_slice(&bytes[4..]) { lock(&view).thing_moved(&m); }
                 }
                 Ok(bytes) => match Datagram::decode(&bytes) {
                     Some(Datagram::State { from, state }) => lock(&view).heard_motion(from, state, false),
@@ -1535,4 +1557,18 @@ mod old_server_tests {
         assert!(client.joined(), "{}", view.status);
         assert_eq!(view.objects.len(), 9_000);
     }
+}
+
+#[test]
+fn a_things_place_only_moves_forward() {
+    use crate::proto::{Place, Prop, SmallThing, ThingMotion};
+    let mut v = View { things_enabled: true, ..View::default() };
+    let prop = Prop { model: 7, bone: 0, offset: None, rotation: None };
+    v.things.insert(3, SmallThing { id: 3, rev: 2, prop, place: Place::Loose { pos: [0.0; 3], moving: true, seq: 0 } });
+    let to = |rev, seq, x| ThingMotion { id: 3, rev, seq, pos: [x, 0.0, 0.0] };
+    let x = |v: &View| match v.things[&3].place { Place::Loose { pos, .. } => pos[0], _ => -1.0 };
+    v.thing_moved(&to(2, 2, 5.0));
+    assert_eq!(x(&v), 5.0);
+    for late in [to(2, 1, 9.0), to(2, 2, 9.0), to(1, 3, 9.0), to(2, 3, f32::NAN)] { v.thing_moved(&late); }
+    assert_eq!(x(&v), 5.0);
 }
