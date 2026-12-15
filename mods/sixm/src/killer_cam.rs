@@ -9,6 +9,11 @@
 //! this one. The respawn never waits for it: it hands back by itself before
 //! the respawn is due ([`LENGTH`]), and [`crate::combat`] stops it as we come
 //! back in any case.
+//!
+//! On a busy server the game makes other players' characters a few at a
+//! time, and a shooter far off may have none here yet: whoever hits us, and
+//! our killer, get the next turn ([`first`]), and the camera waits up to
+//! [`START_WAIT`] for the killer's character to come.
 
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
@@ -28,6 +33,12 @@ const LENGTH: Duration = Duration::from_millis(4000);
 const EASE_BACK: i32 = 700;
 /// Back quickly: the killer is gone from here.
 const EASE_ABORT: i32 = 300;
+/// After the death, the killer's character may still come this late.
+const START_WAIT: Duration = Duration::from_millis(2000);
+/// The killer's character gone this long (a new one made for them, say,
+/// when theirs died here but they did not): back to the game's camera.
+/// Until then the shot holds where it was.
+const GAP: Duration = Duration::from_millis(1500);
 /// Nothing holds the camera this long.
 const WATCHDOG: Duration = Duration::from_secs(10);
 /// The framing: this far from the killer (m) and a little above, looking at
@@ -93,9 +104,28 @@ pub(crate) fn fov(start: f32, t: Duration) -> f32 {
     mix(start, FOV, smooth(t.as_secs_f32() / EASE_IN.as_secs_f32()))
 }
 
-/// Whether the camera has shown long enough `t` in, and hands back.
+/// Whether the camera has shown long enough, `t` after the death, and
+/// hands back. A late start doesn't make it last longer.
 pub(crate) fn over(t: Duration) -> bool {
     t >= LENGTH
+}
+
+/// Whether a camera may still start `t` after the death.
+pub(crate) fn may_start(t: Duration) -> bool {
+    t <= START_WAIT
+}
+
+/// `order`, the players whose characters are made next (nearest first),
+/// with those `wanted` here soonest first: whoever is hitting us, our killer.
+pub(crate) fn first(mut order: Vec<u32>, wanted: &[Option<u32>]) -> Vec<u32> {
+    let mut front = Vec::new();
+    for id in wanted.iter().flatten() {
+        if let Some(i) = order.iter().position(|o| o == id) {
+            front.push(order.remove(i));
+        }
+    }
+    front.extend(order);
+    front
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,7 +136,12 @@ struct Cam {
     start: Shot,
     start_fov: f32,
     side: f32,
+    /// When it started (the ease counts from then), and when we died (the
+    /// end counts from then).
     since: Instant,
+    died: Instant,
+    /// The killer's character missing since then: the shot holds.
+    lost: Option<Instant>,
     last: Shot,
     /// Handed back then: the camera goes once the ease is over.
     ending: Option<Instant>,
@@ -115,6 +150,18 @@ struct Cam {
 }
 
 static CAM: Mutex<Option<Cam>> = Mutex::new(None);
+/// A death whose killer has no character here yet, and when we died.
+static WAITING: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+fn waiting() -> MutexGuard<'static, Option<(u32, Instant)>> {
+    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The player the camera shows, or waits to show.
+pub fn wanted() -> Option<u32> {
+    let shown = cam().as_ref().map(|k| k.killer);
+    shown.or_else(|| waiting().map(|(k, _)| k))
+}
 
 fn cam() -> MutexGuard<'static, Option<Cam>> {
     CAM.lock().unwrap_or_else(PoisonError::into_inner)
@@ -173,7 +220,7 @@ pub fn command(m: &Mod, args: &[&str]) -> Result<String, String> {
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .ok_or("no other player here")?;
-            begin(m, id, true)?;
+            begin(m, id, true, Instant::now())?;
             let name = view.players.get(&id).map_or("?", |p| p.name.as_str());
             Ok(format!(
                 "killer camera: on {name} for {} s",
@@ -211,12 +258,22 @@ pub fn died(m: &Mod, view: &View, killer: Option<u32>) {
     if !alive {
         return;
     }
-    if let Err(why) = begin(m, killer, false) {
+    let now = Instant::now();
+    let tried = may_begin(m).and_then(|()| {
+        if plate_of(m, killer).is_none() {
+            // It gets the next turn ([`first`]): [`tick`] starts it then.
+            *waiting() = Some((killer, now));
+            m.log(&format!("killcam: waiting for #{killer}'s character"));
+            return Ok(());
+        }
+        begin(m, killer, false, now)
+    });
+    if let Err(why) = tried {
         m.log(&format!("killcam: none ({why})"));
     }
 }
 
-fn begin(m: &Mod, killer: u32, test: bool) -> Result<(), String> {
+fn may_begin(m: &Mod) -> Result<(), String> {
     if crate::story::active(m) {
         return Err("story mode".into());
     }
@@ -226,6 +283,11 @@ fn begin(m: &Mod, killer: u32, test: bool) -> Result<(), String> {
     if !crate::sky_cam::ready_known() {
         return Err("not this game build's camera set-up".into());
     }
+    Ok(())
+}
+
+fn begin(m: &Mod, killer: u32, test: bool, died: Instant) -> Result<(), String> {
+    may_begin(m)?;
     let plate = plate_of(m, killer).ok_or("their character isn't here")?;
     // One still handing back goes before a new one.
     stop(m);
@@ -254,6 +316,8 @@ fn begin(m: &Mod, killer: u32, test: bool) -> Result<(), String> {
         start_fov,
         side: side(plate, start.pos, start.heading + PI),
         since: Instant::now(),
+        died,
+        lost: None,
         last: start,
         ending: None,
         test,
@@ -273,6 +337,7 @@ fn hand_back(m: &Mod, mut k: Cam, ease: i32) {
 /// Back to the game's camera at once and the camera gone: a respawn, the
 /// sky camera starting, sixm unloading.
 pub fn stop(m: &Mod) {
+    *waiting() = None;
     let Some(k) = cam().take() else { return };
     with_ready(|| {
         if k.ending.is_none() {
@@ -282,7 +347,28 @@ pub fn stop(m: &Mod) {
     });
 }
 
+/// A killer whose character has come since the death: the camera starts.
+fn start_late(m: &Mod) {
+    let Some((killer, died)) = *waiting() else {
+        return;
+    };
+    let why = if !crate::combat::dead() {
+        Some("respawned first".to_owned())
+    } else if !may_start(died.elapsed()) {
+        Some("their character didn't come in time".to_owned())
+    } else if plate_of(m, killer).is_none() {
+        return;
+    } else {
+        begin(m, killer, false, died).err()
+    };
+    *waiting() = None;
+    if let Some(why) = why {
+        m.log(&format!("killcam: none ({why})"));
+    }
+}
+
 pub fn tick(m: &Mod) {
+    start_late(m);
     let Some(mut k) = *cam() else { return };
     let now = Instant::now();
     if let Some(since) = k.ending {
@@ -292,6 +378,7 @@ pub fn tick(m: &Mod) {
         return;
     }
     let t = now.duration_since(k.since);
+    let since_death = now.duration_since(k.died);
     let why = if crate::sky_cam::busy() {
         Some("the sky camera")
     } else if crate::story::active(m) {
@@ -310,15 +397,22 @@ pub fn tick(m: &Mod) {
         stop(m);
         return;
     }
-    if over(t) {
+    if over(since_death) {
         hand_back(m, k, EASE_BACK);
         return;
     }
     let Some(plate) = plate_of(m, k.killer) else {
-        m.log("killcam: their character went; back to the game's camera");
-        hand_back(m, k, EASE_ABORT);
+        let lost = *k.lost.get_or_insert(now);
+        if now.duration_since(lost) >= GAP {
+            m.log("killcam: their character went; back to the game's camera");
+            hand_back(m, k, EASE_ABORT);
+        } else {
+            // Held where it was: a new character may be coming for them.
+            *cam() = Some(k);
+        }
         return;
     };
+    k.lost = None;
     let next = shot(k.start, framing(plate, k.side), t);
     apply(m, k.cam, next);
     with_ready(|| camera::set_cam_fov(m, k.cam, fov(k.start_fov, t)));
@@ -428,5 +522,20 @@ mod tests {
         let back = LENGTH + ms(EASE_BACK as u64);
         assert!(back < crate::combat::RESPAWN_AFTER, "{back:?}");
         assert!(WATCHDOG > back + ms(300));
+        // A late start still eases all the way in before the end.
+        assert!(may_start(START_WAIT) && !may_start(START_WAIT + ms(1)));
+        assert!(START_WAIT + EASE_IN <= LENGTH);
+        // A gap in the middle hands back before the respawn too.
+        assert!(GAP < LENGTH);
+    }
+
+    #[test]
+    fn whoever_hits_us_and_our_killer_are_made_first() {
+        let nearest = vec![4, 9, 2, 7];
+        assert_eq!(first(nearest.clone(), &[Some(7), None]), [7, 4, 9, 2]);
+        assert_eq!(first(nearest.clone(), &[Some(2), Some(7)]), [2, 7, 4, 9]);
+        // Asked twice, or not near at all: no change, nobody twice.
+        assert_eq!(first(nearest.clone(), &[Some(9), Some(9)]), [9, 4, 2, 7]);
+        assert_eq!(first(nearest.clone(), &[Some(5), None]), nearest);
     }
 }

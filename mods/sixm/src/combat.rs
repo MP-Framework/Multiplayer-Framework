@@ -177,6 +177,15 @@ pub fn dead() -> bool {
     combat().dead.is_some()
 }
 
+/// The player who hit us last, in the last [`KILL_WINDOW`]: their character
+/// is made here before others' ([`crate::killer_cam::first`]).
+pub fn attacker() -> Option<u32> {
+    let c = combat();
+    c.last_hit
+        .filter(|(_, _, at)| at.elapsed() <= KILL_WINDOW)
+        .map(|(k, _, _)| k)
+}
+
 /// A new connection: the world is applied afresh.
 pub fn reset() {
     fall::connected();
