@@ -898,6 +898,31 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
         // Never call a resource VM from the browser callback thread. Keep total
         // work bounded and let the browser expire unanswered requests.
         let start = std::time::Instant::now();
+        crate::nui::tick();
+        // A page loaded (again) or unloaded: tell its resource, so state a page
+        // only had in memory can be sent again (`nui_ready` with reloaded = true).
+        for _ in 0..16 {
+            let Some(note) = crate::nui::pop_note() else {
+                break;
+            };
+            match note {
+                crate::nui::Note::Ready { resource, reloaded } => {
+                    if let Some(r) = rt.running.get(&resource) {
+                        for e in r.vm.fire("nui_ready", &[Json::from(reloaded)]) {
+                            say(m, &format!("[{resource}] {e}"), Tone::Warn);
+                        }
+                    }
+                }
+                crate::nui::Note::Unloaded { resource } => {
+                    if let Some(r) = rt.running.get(&resource) {
+                        for e in r.vm.fire("nui_unloaded", &[]) {
+                            say(m, &format!("[{resource}] {e}"), Tone::Warn);
+                        }
+                    }
+                }
+                crate::nui::Note::Log(line) => m.log(&format!("resources: {line}")),
+            }
+        }
         for _ in 0..4 {
             let Some((owner, route, id, generation, data)) = crate::nui::pop_callback() else {
                 break;
@@ -1555,13 +1580,42 @@ impl Runtime {
                 return Err("Reserved SixM system UI resource name".into());
             }
             if let Some((page, assets)) = sixm_script::nui::unpack(&b.files, &b.scripts)? {
-                if let Err(e) = crate::nui::mount(&name, &page, assets) {
+                crate::nui::configure_from(&m.data_dir());
+                // Loaded into the shared browser view when first used.
+                if let Err(e) = crate::nui::register(&name, &page, assets) {
                     m.log(&format!("resources: [{name}] NUI unavailable: {e}"));
                 }
+                // Keep the page loaded (true; loads it now) or let it unload when idle (false).
+                let owner = name.clone();
+                vm.function("", "SetNuiPersistent", move |_, keep: bool| {
+                    Ok(crate::nui::set_persistent(&owner, keep).is_ok())
+                })?;
                 vm.enable_nui_callbacks()?;
                 let owner = name.clone();
                 vm.function("", "IsNuiReady", move |_, ()| {
                     Ok(crate::nui::page_ready(&owner))
+                })?;
+                // Hide a page without unloading it, so it doesn't cover the pages below it
+                // (each page is a full-window layer; only visible ones are drawn).
+                let owner = name.clone();
+                vm.function("", "SetNuiVisible", move |_, v: bool| {
+                    Ok(crate::nui::visibility(&owner, v).is_ok())
+                })?;
+                // Place the page in part of the window (fractions 0..1), on top of the others
+                // when pinned; SetNuiRect() with no numbers makes it full-window again.
+                let owner = name.clone();
+                type RectArgs = (
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<f64>,
+                    Option<bool>,
+                );
+                vm.function("", "SetNuiRect", move |_, (l, t, w, h, pinned): RectArgs| {
+                    let Ok(rect) = crate::nui::rect_arg([l, t, w, h]) else {
+                        return Ok(false);
+                    };
+                    Ok(crate::nui::rect(&owner, rect, pinned.unwrap_or(false)).is_ok())
                 })?;
                 let owner = name.clone();
                 vm.function("", "IsNuiFocused", move |_, ()| {
