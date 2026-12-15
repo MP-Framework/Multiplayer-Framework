@@ -1138,7 +1138,7 @@ pub fn tick(m: &Mod) {
                 client.emit("sixm:mode", vec![story.into()]);
                 // Welcome can still contain free roam peers until the server moves us.
                 story_notice = story.then(Instant::now);
-                crate::stats::event(format!("ev=join build={} runner={}", crate::update::BUILD, crate::stats::runner()));
+                crate::stats::event(format!("ev=join build={} runner={} update={}", crate::update::BUILD, crate::stats::runner(), crate::update::health(m)));
                 for line in crate::ending::joined(client.farewell()) {
                     crate::stats::event(line);
                 }
