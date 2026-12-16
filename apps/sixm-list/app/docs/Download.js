@@ -5,7 +5,7 @@ export default function Download({ server = false }) {
     <a
       className="action"
       href={
-        "https://github.com/traidy2222/sixm/releases/latest/download/" + file
+        "https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download/" + file
       }
     >
       <Icon />
