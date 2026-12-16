@@ -1991,7 +1991,13 @@ pub mod object {
 pub mod pad {
     /// `void DISABLE_ALL_CONTROL_ACTIONS(int control)`
     pub const DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xef835089d65467a5;
-    /// `void DISABLE_CONTROL_ACTION(int p0, int p1, bool p2)`
+    /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// `action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes
+    /// effect for one frame: call it every frame. Used by input.block with control 0. Not called in the
+    /// game yet: whether control 0 and each hash take effect is unchecked.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const DISABLE_CONTROL_ACTION: u64 = 0xf863094301664992;
     /// `void ENABLE_CONTROL_ACTION(int p0, int p1, Any p2)`
     pub const ENABLE_CONTROL_ACTION: u64 = 0xa29b3eaacaeddfda;
@@ -4491,6 +4497,12 @@ pub mod draw {
     /// `void DISABLE_ALL_CONTROL_ACTIONS(int control)`
     pub const DISABLE_ALL_CONTROL_ACTIONS: u64 = 0xef835089d65467a5;
     /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// `action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes
+    /// effect for one frame: call it every frame. Used by input.block with control 0. Not called in the
+    /// game yet: whether control 0 and each hash take effect is unchecked.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
     pub const DISABLE_CONTROL_ACTION: u64 = 0xf863094301664992;
     /// `bool IS_CONTROL_JUST_PRESSED(int control, int action)`
     pub const IS_CONTROL_JUST_PRESSED: u64 = 0xe224b6d0a7fbe8ef;

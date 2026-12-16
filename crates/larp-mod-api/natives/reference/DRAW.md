@@ -82,7 +82,7 @@
 | D72A98A81AAF321E | SET_TEXT_RENDER_ID | void SET_TEXT_RENDER_ID(int renderId) | db | title+0x44c3f40 |
 | B4FE99E6417FB9C0 |  | slots `i i` -> `q` |  | title+0x44c3f90 |
 | EA9D86AA43C6E811 |  | slots `v i` -> `-` |  | title+0x44c3ff0 |
-| F863094301664992 | DISABLE_CONTROL_ACTION | void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions) | db | title+0x4bc94f0 |
+| F863094301664992 | DISABLE_CONTROL_ACTION | void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions) | untested | `action` is a 32-bit INPUT_* hash, like game_prompt's INPUT_AIM 0xF84FA74F, not a small index. Takes effect for one frame: call it every frame. Used by input.block with control 0. Not called in the game yet: whether control 0 and each hash take effect is unchecked. |
 | EF835089D65467A5 | DISABLE_ALL_CONTROL_ACTIONS | void DISABLE_ALL_CONTROL_ACTIONS(int control) | db | title+0x4bc9550 |
 | 1A5345CF00FBC741 |  | slots `i i` -> `-` |  | title+0x4bc95a0 |
 | D23837F020F51507 |  | slots `q q` -> `-` |  | title+0x4bc95f0 |

@@ -190,6 +190,9 @@ struct Shared {
     /// `input.hide_pad`: the gamepad buttons (GameInput's bits) each
     /// resource keeps from the game, until it gives them back or stops.
     pad_hidden: BTreeMap<String, u32>,
+    /// `input.block`: the game's control actions each resource keeps from
+    /// the game, until it gives them back or stops.
+    blocked: BTreeMap<String, std::collections::BTreeSet<u32>>,
     /// `screen.fade`: each resource's fade of the screen.
     fades: crate::ui::fade::Fades,
     text_order: Vec<String>,
@@ -353,6 +356,7 @@ impl Shared {
         self.capture.remove(owner);
         self.text.remove(owner);
         self.pad_hidden.remove(owner);
+        self.blocked.remove(owner);
         self.route_text(None);
         self.retyped(before);
     }
@@ -562,14 +566,41 @@ fn input_claims(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
             Ok(())
         })?;
     }
-    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    let (hide_shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("input", "hide_pad", move |_, (name, on): (String, bool)| {
         let bit = pad_button(&name).ok_or_else(|| mlua::Error::runtime(format!("no pad button `{name}`")))?;
-        let mut s = shared.borrow_mut();
+        let mut s = hide_shared.borrow_mut();
         let hidden = s.pad_hidden.entry(owner.clone()).or_insert(0);
         if on { *hidden |= bit } else { *hidden &= !bit }
         if *hidden == 0 {
             s.pad_hidden.remove(&owner);
+        }
+        Ok(())
+    })?;
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("input", "block", move |_, (name, on): (Value, bool)| {
+        use crate::control_actions as control;
+        let action = match name {
+            Value::String(name) => name.to_str().ok().and_then(|n| control::action(&n)),
+            Value::Integer(n) => control::hash(n as f64),
+            Value::Number(n) => control::hash(n),
+            _ => None,
+        }.ok_or_else(|| mlua::Error::runtime("expected an INPUT_* name or a non-zero 32-bit action hash"))?;
+        let mut s = shared.borrow_mut();
+        if on && !s.blocked.get(&owner).is_some_and(|held| held.contains(&action)) {
+            if s.blocked.get(&owner).is_some_and(|held| held.len() >= control::PER_RESOURCE) {
+                return Err(mlua::Error::runtime("too many blocked controls for this resource"));
+            }
+            if !s.blocked.values().any(|held| held.contains(&action))
+                && blocked_actions(&s).len() >= control::ALL
+            {
+                return Err(mlua::Error::runtime("too many blocked controls across resources"));
+            }
+        }
+        let held = s.blocked.entry(owner.clone()).or_default();
+        if on { held.insert(action); } else { held.remove(&action); }
+        if held.is_empty() {
+            s.blocked.remove(&owner);
         }
         Ok(())
     })?;
@@ -1248,6 +1279,12 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     errors
 }
 
+/// Every action any resource keeps from the game now: one resource giving
+/// an action back must not free it while another still blocks it.
+fn blocked_actions(shared: &Shared) -> std::collections::BTreeSet<u32> {
+    shared.blocked.values().flatten().copied().collect()
+}
+
 /// Hands the overlay the darkness of the fades still held at `now` (clear when
 /// none are). The client's tick and `stop_all` both end here, so a player is
 /// not left on a black screen once the fades are gone.
@@ -1358,6 +1395,9 @@ struct Runtime {
     releasing: crate::focus_release::Release,
     /// The gamepad buttons kept from the game now (`input.hide_pad`).
     pad_hidden: u32,
+    /// Whether the last `input.block` call to the game was taken (logged once
+    /// per change, not each frame).
+    block_taken: Option<bool>,
 }
 
 /// The runtime, behind a lock: larp calls a mod's ticks from whichever
@@ -2413,6 +2453,26 @@ impl Runtime {
         }
     }
 
+    /// `input.block`: the game forgets a disabled action at the end of the
+    /// frame, so every action any resource blocks is disabled again each
+    /// frame; nothing is left to undo when the last resource lets go.
+    fn block_controls(&mut self, m: &Mod) {
+        let blocked = blocked_actions(&self.shared.borrow());
+        if blocked.is_empty() {
+            self.block_taken = None;
+            return;
+        }
+        let mut taken = true;
+        for action in blocked {
+            let args = larp_mod_api::Args::new().int(crate::control_actions::PLAYER).int(action as i32).bool(false);
+            taken &= m.call(larp_mod_api::natives::DISABLE_CONTROL_ACTION, &args).is_some();
+        }
+        if self.block_taken != Some(taken) {
+            m.log(if taken { "input: game controls kept from the game" } else { "input: cannot keep game controls from the game" });
+            self.block_taken = Some(taken);
+        }
+    }
+
     /// Sets sixm's hold on the keys and typed text from the console and the
     /// resources; hands the typed text out.
     fn input(&mut self, m: &Mod) {
@@ -2453,6 +2513,7 @@ impl Runtime {
                 Err(e) => m.log(&format!("input: cannot keep gamepad buttons from the game: {e}")),
             }
         }
+        self.block_controls(m);
         HOLDING.store(self.capturing || text, std::sync::atomic::Ordering::Relaxed);
         TYPING.store(
             text && !console_open && !menu_text,
@@ -5579,6 +5640,288 @@ mod input_tests {
         assert!(vm.load("bad", "input.hide_pad('menu', true)").is_err());
         shared.borrow_mut().release_input("editor");
         assert!(shared.borrow().pad_hidden.is_empty());
+    }
+
+    /// `input.block` keeps actions per resource until given back or the
+    /// resource stops (or fails to start); an unknown name raises and
+    /// changes nothing.
+    #[test]
+    fn blocked_controls_are_the_resources_until_it_stops() {
+        let (vm, shared) = editor();
+        let attack = crate::control_actions::action("attack").unwrap();
+        vm.load("block", "input.block('attack', true); input.block('Aim', true); input.block('aim', true)").unwrap();
+        assert_eq!(shared.borrow().blocked.get("editor").map(|b| b.len()), Some(2));
+        vm.load("give", "input.block('aim', false)").unwrap();
+        assert_eq!(shared.borrow().blocked.get("editor").unwrap().iter().copied().collect::<Vec<_>>(), vec![attack]);
+        assert!(vm.load("bad", "input.block('menu', true)").is_err());
+        assert!(shared.borrow().blocked.get("editor").unwrap().contains(&attack), "a refused name changes nothing");
+        shared.borrow_mut().release_input("editor");
+        assert!(shared.borrow().blocked.is_empty());
+        // Giving back what was never taken leaves nothing behind.
+        vm.load("none", "input.block('jump', false)").unwrap();
+        assert!(shared.borrow().blocked.is_empty());
+    }
+
+    #[test]
+    fn input_block_accepts_open_names_and_hashes_without_growing_past_its_budget() {
+        let (vm, shared) = editor();
+        vm.load("block", r#"
+            for i = 1, 16 do input.block(i, true) end
+            input.block(1, true)
+            assert(not pcall(input.block, 17, true))
+            input.block(1, false)
+            input.block("INPUT_DUCK", true)
+        "#).unwrap();
+        let actions = super::blocked_actions(&shared.borrow());
+        assert_eq!(actions.len(), 16);
+        assert!(actions.contains(&crate::control_actions::action("INPUT_DUCK").unwrap()));
+        for i in 0..3 {
+            let other = Vm::new(&format!("other{i}"), Limits::CLIENT, |_| {}).unwrap();
+            input_claims(&other, &shared).unwrap();
+            other.load("block", &format!("for i = 1, 16 do input.block({} + i, true) end", (i + 1) * 100)).unwrap();
+        }
+        let other = Vm::new("last", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&other, &shared).unwrap();
+        other.load("limit", "input.block(2, true); assert(not pcall(input.block, 999, true))").unwrap();
+        assert_eq!(super::blocked_actions(&shared.borrow()).len(), 64);
+    }
+
+    /// Two resources block apart: one stopping keeps the other's.
+    #[test]
+    fn one_resource_stopping_keeps_anothers_blocks() {
+        let (vm, shared) = editor();
+        let other = Vm::new("other", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&other, &shared).unwrap();
+        vm.load("a", "input.block('jump', true)").unwrap();
+        other.load("b", "input.block('jump', true); input.block('wheel', true)").unwrap();
+        shared.borrow_mut().release_failed_start("editor");
+        let s = shared.borrow();
+        assert!(s.blocked.get("editor").is_none());
+        assert_eq!(s.blocked.get("other").map(|b| b.len()), Some(2));
+    }
+
+    /// The union of every resource's blocks: an action stays blocked while
+    /// any resource still holds it.
+    #[test]
+    fn the_blocked_actions_are_the_union_of_every_resource() {
+        let (vm, shared) = editor();
+        let other = Vm::new("other", Limits::CLIENT, |_| {}).unwrap();
+        input_claims(&other, &shared).unwrap();
+        let id = |n: &str| crate::control_actions::action(n).unwrap();
+        assert!(super::blocked_actions(&shared.borrow()).is_empty());
+        vm.load("a", "input.block('jump', true); input.block('aim', true)").unwrap();
+        other.load("b", "input.block('jump', true); input.block('wheel', true)").unwrap();
+        let both: std::collections::BTreeSet<u32> = [id("jump"), id("aim"), id("wheel")].into();
+        assert_eq!(super::blocked_actions(&shared.borrow()), both);
+        // One lets go of `jump`: the other still has it.
+        vm.load("give", "input.block('jump', false)").unwrap();
+        assert!(super::blocked_actions(&shared.borrow()).contains(&id("jump")));
+        // The one that stops takes only its own.
+        shared.borrow_mut().release_input("other");
+        assert_eq!(super::blocked_actions(&shared.borrow()), [id("aim")].into());
+        shared.borrow_mut().release_input("editor");
+        assert!(super::blocked_actions(&shared.borrow()).is_empty());
+    }
+
+    /// A host that writes down every native it is asked for and every log
+    /// line, per thread (each test runs on its own), and answers as told.
+    mod recording_host {
+        use larp_mod_api::{Api, CommandFn, RawPad, RawRow, ScriptStartFn, TickFn, VERSION};
+        use std::cell::{Cell, RefCell};
+        use std::ffi::{c_char, c_void, CStr};
+
+        thread_local! {
+            /// `(native hash, argument slots)` in call order.
+            pub static CALLS: RefCell<Vec<(u64, Vec<u64>)>> = const { RefCell::new(Vec::new()) };
+            pub static LOGS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            /// Whether the game knows the native.
+            pub static KNOWN: Cell<bool> = const { Cell::new(true) };
+        }
+
+        pub fn calls() -> Vec<(u64, Vec<u64>)> {
+            CALLS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+        }
+        pub fn logs() -> Vec<String> {
+            LOGS.with(|l| std::mem::take(&mut *l.borrow_mut()))
+        }
+
+        extern "C" fn invoke(hash: u64, args: *const u64, n: u32, _: *mut u64) -> bool {
+            // SAFETY: `Mod::call` passes a slice of `n` slots.
+            let slots = if n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(args, n as usize) }.to_vec() };
+            CALLS.with(|c| c.borrow_mut().push((hash, slots)));
+            KNOWN.with(Cell::get)
+        }
+        extern "C" fn log(_: *const c_char, text: *const c_char) {
+            // SAFETY: `Mod::log` passes a NUL-ended string.
+            let text = unsafe { CStr::from_ptr(text) }.to_string_lossy().into_owned();
+            LOGS.with(|l| l.borrow_mut().push(text));
+        }
+        extern "C" fn register(_: TickFn, _: *mut c_void) {}
+        extern "C" fn key(_: u32) -> bool {
+            false
+        }
+        extern "C" fn exists(_: u64) -> bool {
+            false
+        }
+        extern "C" fn ticks() -> u64 {
+            0
+        }
+        extern "C" fn command(_: *const c_char, _: CommandFn, _: *mut c_void) {}
+        extern "C" fn reply(_: *const c_char) {}
+        extern "C" fn panel(_: u32, _: u16, _: *const RawRow, _: u32) -> bool {
+            false
+        }
+        extern "C" fn hide(_: u32) {}
+        extern "C" fn notify(_: *const c_char, _: u32) {}
+        extern "C" fn toggle(_: bool) {}
+        extern "C" fn pad(_: *mut RawPad) -> bool {
+            false
+        }
+        extern "C" fn data() -> *const c_char {
+            c"".as_ptr()
+        }
+        extern "C" fn seconds() -> f64 {
+            0.0
+        }
+        extern "C" fn script(_: ScriptStartFn, _: *mut c_void) {}
+        extern "C" fn typed(_: *mut u32, _: u32) -> u32 {
+            0
+        }
+        pub static API: Api = Api {
+            size: std::mem::size_of::<Api>() as u32,
+            version: VERSION,
+            log,
+            on_tick: register,
+            invoke,
+            key_pressed: key,
+            key_down: key,
+            native_exists: exists,
+            tick_count: ticks,
+            on_command: command,
+            reply,
+            show_panel: panel,
+            hide_panel: hide,
+            notify,
+            capture_input: toggle,
+            pad,
+            pad_pressed: key,
+            data_dir: data,
+            on_unload: register,
+            seconds,
+            on_script_start: script,
+            bare_content: toggle,
+            want_text: toggle,
+            typed,
+        };
+    }
+
+    /// What the tick asks the game: `DISABLE_CONTROL_ACTION(0, id, false)`
+    /// once per blocked action, nothing when none is blocked, and the log
+    /// line once per change.
+    #[test]
+    fn each_tick_disables_every_blocked_action_once_in_control_group_0() {
+        use super::Runtime;
+        let m = larp_mod_api::Mod::new(&recording_host::API, "block-tick-test").unwrap();
+        let mut rt = Runtime::default();
+        let id = |n: &str| crate::control_actions::action(n).unwrap();
+        let native = larp_mod_api::natives::DISABLE_CONTROL_ACTION;
+        // Nothing blocked: the game is not asked.
+        rt.block_controls(&m);
+        assert!(recording_host::calls().is_empty());
+        assert!(recording_host::logs().is_empty());
+
+        // Two resources, `jump` in both: one call each, control 0, not "related".
+        rt.shared.borrow_mut().blocked.insert("a".into(), [id("jump"), id("aim")].into());
+        rt.shared.borrow_mut().blocked.insert("b".into(), [id("jump")].into());
+        rt.block_controls(&m);
+        let mut want = vec![(native, vec![0, u64::from(id("aim")), 0]), (native, vec![0, u64::from(id("jump")), 0])];
+        want.sort();
+        let mut got = recording_host::calls();
+        got.sort();
+        assert_eq!(got, want);
+        assert_eq!(recording_host::logs(), ["input: game controls kept from the game"]);
+        // The next tick asks again (the game forgets at the frame's end) but
+        // does not log again.
+        rt.block_controls(&m);
+        assert_eq!(recording_host::calls().len(), 2);
+        assert!(recording_host::logs().is_empty());
+
+        // All given back: no call, and a later block logs again.
+        rt.shared.borrow_mut().blocked.clear();
+        rt.block_controls(&m);
+        assert!(recording_host::calls().is_empty());
+        rt.shared.borrow_mut().blocked.insert("a".into(), [id("attack")].into());
+        recording_host::KNOWN.with(|k| k.set(false));
+        rt.block_controls(&m);
+        assert_eq!(recording_host::calls(), [(native, vec![0, u64::from(id("attack")), 0])]);
+        assert_eq!(recording_host::logs(), ["input: cannot keep game controls from the game"]);
+        rt.block_controls(&m);
+        assert!(recording_host::logs().is_empty(), "once per change");
+    }
+
+    /// `Runtime::start` reads the game's mode (`story::active`), which is kept
+    /// in statics the car tests share: hold their lock, and make the mode be
+    /// read again on the way in and out.
+    struct ModeTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+    impl ModeTurn {
+        fn take() -> ModeTurn {
+            let turn = crate::story::MODE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+            crate::story::read_again();
+            ModeTurn(turn)
+        }
+    }
+    impl Drop for ModeTurn {
+        fn drop(&mut self) {
+            crate::story::read_again();
+        }
+    }
+
+    fn block_bundle(name: &str, script: &str) -> larp_net::Bundle {
+        let files = [("main.luau".to_owned(), script.to_owned())].into();
+        larp_net::Bundle::new(name, vec!["main.luau".into()], files)
+    }
+
+    /// The wiring, not the sets: a resource started the real way, then
+    /// stopped through `Runtime::stop`, leaves nothing blocked, and the next
+    /// tick does not ask the game.
+    #[test]
+    fn stopping_a_resource_ends_its_blocks_and_the_next_tick_asks_nothing() {
+        use super::Runtime;
+        let _mode = ModeTurn::take();
+        let m = larp_mod_api::Mod::new(&recording_host::API, "block-stop-test").unwrap();
+        let mut rt = Runtime::default();
+        rt.start(&m, block_bundle("block-stop", "input.block('attack', true); input.block('jump', true)"));
+        assert!(rt.running.contains_key("block-stop"));
+        assert_eq!(rt.shared.borrow().blocked.get("block-stop").map(|b| b.len()), Some(2));
+        rt.block_controls(&m);
+        assert_eq!(recording_host::calls().len(), 2);
+        recording_host::logs();
+        rt.stop(&m, "block-stop");
+        assert!(rt.shared.borrow().blocked.is_empty());
+        rt.block_controls(&m);
+        assert!(recording_host::calls().is_empty(), "after the stop the game is not asked");
+    }
+
+    /// A script that blocks and then fails to load never runs, so `stop`
+    /// never sees it: `start`'s failure path has to give the blocks back.
+    #[test]
+    fn a_failed_start_ends_its_blocks() {
+        use super::Runtime;
+        let _mode = ModeTurn::take();
+        let m = larp_mod_api::Mod::new(&recording_host::API, "block-fail-test").unwrap();
+        let mut rt = Runtime::default();
+        // Another resource's block stays through the failure.
+        rt.start(&m, block_bundle("block-keeps", "input.block('wheel', true)"));
+        rt.start(&m, block_bundle("block-fails", "input.block('attack', true); error('does not load')"));
+        assert!(!rt.running.contains_key("block-fails"));
+        let s = rt.shared.borrow();
+        assert!(s.blocked.get("block-fails").is_none());
+        assert_eq!(s.blocked.get("block-keeps").map(|b| b.len()), Some(1));
+        drop(s);
+        rt.block_controls(&m);
+        assert_eq!(recording_host::calls().len(), 1);
+        rt.stop(&m, "block-keeps");
+        assert!(rt.shared.borrow().blocked.is_empty());
     }
 
     /// A panel of `text`, as the chat (its lines or box) or the spawn menu

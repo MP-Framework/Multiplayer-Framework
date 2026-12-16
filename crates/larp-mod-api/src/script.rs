@@ -3377,9 +3377,11 @@ pub mod pad {
     pub fn disable_all_control_actions(m: &Mod, control: i32) -> Option<()> {
         m.call(crate::natives::pad::DISABLE_ALL_CONTROL_ACTIONS, &Args::new().int(control)).map(|_| ())
     }
-    /// `void DISABLE_CONTROL_ACTION(int p0, int p1, bool p2)`
-    pub fn disable_control_action(m: &Mod, p0: i32, p1: i32, p2: bool) -> Option<()> {
-        m.call(crate::natives::pad::DISABLE_CONTROL_ACTION, &Args::new().int(p0).int(p1).bool(p2)).map(|_| ())
+    /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn disable_control_action(m: &Mod, control: i32, action: i32, disablerelatedactions: bool) -> Option<()> {
+        m.call(crate::natives::pad::DISABLE_CONTROL_ACTION, &Args::new().int(control).int(action).bool(disablerelatedactions)).map(|_| ())
     }
     /// `void ENABLE_CONTROL_ACTION(int p0, int p1, Any p2)`
     pub fn enable_control_action(m: &Mod, p0: i32, p1: i32, p2: u64) -> Option<()> {
@@ -7802,6 +7804,8 @@ pub mod draw {
         m.call(crate::natives::draw::DISABLE_ALL_CONTROL_ACTIONS, &Args::new().int(control)).map(|_| ())
     }
     /// `void DISABLE_CONTROL_ACTION(int control, int action, bool disableRelatedActions)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn disable_control_action(m: &Mod, control: i32, action: i32, disablerelatedactions: bool) -> Option<()> {
         m.call(crate::natives::draw::DISABLE_CONTROL_ACTION, &Args::new().int(control).int(action).bool(disablerelatedactions)).map(|_| ())
     }
