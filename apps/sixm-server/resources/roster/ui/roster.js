@@ -56,7 +56,8 @@ function draw(){
   $('matches').textContent=query?found.length+' found':'';
   $('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
   // The key that opened the list closes it: the bound one, else the backtick.
-  $('close-key').textContent=typeof model.closeKey==='string'&&model.closeKey?model.closeKey:'`';
+  const key=typeof model.closeKey==='string'&&model.closeKey?model.closeKey:'`';
+  $('close-key').textContent=key;$('close-key').classList.toggle('grave',key==='`');
   $('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
   $('empty').hidden=found.length>0;
   list.hidden=found.length===0;

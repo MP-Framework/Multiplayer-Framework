@@ -41,10 +41,18 @@ li[aria-current=true]{background:#18181b}
 footer{justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 14px;border-top:1px solid var(--border);color:var(--muted);font-size:12px}
 .keys{display:flex;align-items:center;gap:4px;white-space:nowrap}
 kbd{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border:1px solid var(--border);border-radius:4px;background:#18181b;color:var(--fg);font:500 11px/1 ui-monospace,Consolas,monospace}
-#close-key{min-width:22px;font-size:13px;font-weight:700}
+/* A backtick is a speck in any font: drawn instead, a slanted bar in the
+   middle of the key. The text stays "`" for screen readers. */
+#close-key.grave{position:relative;min-width:22px;color:transparent}
+#close-key.grave::after{content:"";position:absolute;left:50%;top:50%;width:2.5px;height:8px;border-radius:2px;background:var(--fg);transform:translate(-50%,-50%) rotate(-40deg)}
 kbd.pad{padding:0;border-radius:999px}
 :focus-visible,:root[data-sixm-input=pad] :is(input,button,ul):focus{outline:2px solid #d4d4d8;outline-offset:-2px}
 :root[data-sixm-input=pad] .tools input:focus{outline-offset:1px}
 .sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+/* Larger screens: grow with them, as the F3 menu does. */
+@media(min-width:1600px){main{zoom:1.1}}
+@media(min-width:1920px){main{zoom:1.2}}
+@media(min-width:2560px){main{zoom:1.5}}
+@media(min-width:3840px){main{zoom:2.25}}
 @media(prefers-reduced-motion:reduce){main{animation:none}}
 @media(max-height:410px){main{top:10px;max-height:calc(100vh - 20px)}header{padding-block:6px}.tools{padding-block:6px}}
