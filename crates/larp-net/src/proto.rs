@@ -864,8 +864,14 @@ pub enum ClientMsg {
     EnrollStreet { session:u64, request:u32, model:u64, pos:[f32;3], heading:f32 },
     VehiclePaint { object: u32, epoch: u64, model: u64, paint: VehiclePaint },
     VehicleLooks { object: u32, looks: VehicleLooks },
-    /// Our object goes, for everyone.
-    Remove { object: u32 },
+    /// Our object goes, for everyone. `culled`: our game took it away
+    /// itself (an NPC it no longer keeps), not we: the server may hand it to
+    /// another player who sees it instead. Older servers ignore it.
+    Remove {
+        object: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        culled: Option<bool>,
+    },
     /// Leaving: `code` is the game's exit code when the game itself is ending
     /// (0: closed), none when only leaving the server. Older clients send no
     /// code and older servers ignore it.
@@ -2589,6 +2595,21 @@ mod vehicle_paint_tests {
             worn.set_looks(set(5, vec![(1, 2)])),
             Err("looks can not change again")
         );
+    }
+
+    #[test]
+    fn a_culled_remove_reads_as_a_plain_one_for_old_servers_and_back() {
+        // Old clients send no flag; new ones only add it for a cull.
+        let old: ClientMsg = serde_json::from_str(r#"{"t":"remove","object":7}"#).unwrap();
+        assert_eq!(old, ClientMsg::Remove { object: 7, culled: None });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"t":"remove","object":7}"#);
+        let culled = serde_json::to_string(&ClientMsg::Remove { object: 7, culled: Some(true) }).unwrap();
+        assert_eq!(culled, r#"{"t":"remove","object":7,"culled":true}"#);
+        // An older server's enum, without the field, still takes it.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum Old { Remove { object: u32 } }
+        assert_eq!(serde_json::from_str::<Old>(&culled).unwrap(), Old::Remove { object: 7 });
     }
 
     #[test]

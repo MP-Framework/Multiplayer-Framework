@@ -23,16 +23,20 @@ function microphone(){
   return svg;
 }
 function build(id){
-  const label=make('span','label'),you=make('span','you','You'),session=make('span','session-id','#'+id),mic=make('button','mic',microphone());
+  const label=make('span','label'),level=make('span','level'),you=make('span','you','You'),session=make('span','session-id','#'+id),mic=make('button','mic',microphone());
   mic.type='button';
   mic.addEventListener('click',()=>mute(id));
-  return {label,you,mic,item:make('li','',make('span','name',label,you),make('span','side',mic,session))};
+  return {label,level,you,mic,item:make('li','',make('span','name',label,level,you),make('span','side',mic,session))};
 }
 function row(r){
   let k=kept.get(r.id);
   if(!k)kept.set(r.id,k=build(r.id));
   k.label.textContent=r.name;
   k.you.hidden=!r.self;
+  // The server's level for them (its `online` game mode); none without it.
+  k.level.hidden=!r.level;
+  k.level.textContent=r.level?'Lv '+r.level:'';
+  k.level.title=r.level?'Level '+r.level:'';
   if(r.self)k.item.setAttribute('aria-current','true');else k.item.removeAttribute('aria-current');
   // Only others: what this player says is turned on and off in Settings.
   k.mic.hidden=!model.voice||r.self;
@@ -87,7 +91,7 @@ function accept(data){
       if(!pending||data.id!==pending.id||data.first!==pending.rows.length+1||!Array.isArray(data.rows)||pending.rows.length+data.rows.length>pending.total)return;
       for(const r of data.rows){
         if(!r||!Number.isSafeInteger(r.id)||r.id<1||typeof r.name!=='string'||r.name.length>80)return;
-        pending.rows.push({id:r.id,name:r.name||'Player',self:r.self===true,muted:r.muted===true});
+        pending.rows.push({id:r.id,name:r.name||'Player',self:r.self===true,muted:r.muted===true,level:Number.isSafeInteger(r.level)&&r.level>=1&&r.level<=9999?r.level:null});
       }
       return;
     case 'sixm-roster-commit':

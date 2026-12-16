@@ -100,6 +100,23 @@ pub fn clearing() -> bool {
     CLEARING.load(Ordering::Relaxed)
 }
 
+/// Ghost cars are taken away (`crate::ghost_cars`) unless turned off.
+static GHOSTS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_ghosts(on: bool) -> String {
+    GHOSTS.store(on, Ordering::Relaxed);
+    format!("taking away ghost cars (empty, moving near us): {on}")
+}
+
+/// An NPC our game culled is offered to another game that sees it, unless
+/// turned off (then it goes for everyone, as before).
+static HANDOVER: AtomicBool = AtomicBool::new(true);
+
+pub fn set_handover(on: bool) -> String {
+    HANDOVER.store(on, Ordering::Relaxed);
+    format!("NPCs our game culls go on in another game that sees them: {on}")
+}
+
 pub fn set_traffic(on: bool) {
     TRAFFIC.store(on, Ordering::Relaxed);
 }
@@ -151,6 +168,11 @@ struct Npcs {
     coverage: Option<Coverage>,
     vehicle_source: Option<u32>,
     last_coverage_report: Option<Instant>,
+    /// Empty cars moving near us, and when they were last looked at.
+    ghosts: crate::ghost_cars::Watch,
+    ghosts_looked: Option<Instant>,
+    /// Ghost cars taken away since the start.
+    ghosts_gone: u32,
 }
 
 static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
@@ -612,6 +634,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
     crate::parked::note_used(m, player);
+    take_ghosts(m, player, here);
     // The server groups players near enough to see each other's world; alone
     // (or where it keeps worlds apart) ours is left as it is.
     // A race without traffic, or a server without ambient life, shares none
@@ -671,8 +694,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         // Handed to us (its owner left): our clone is the real one now.
         let (ped, made) = puppets::take_npc(m, *id);
-        match ped {
-            Some(guid) if world::exists(m, guid) => {
+        let clone = ped.filter(|&guid| world::exists(m, guid));
+        match (handed(clone.is_some(), HANDOVER.load(Ordering::Relaxed)), clone) {
+            (Handed::Keep, Some(guid)) => {
                 world::block_events(m, guid, false);
                 world::end_tasks(m, guid);
                 match world::vehicle_of(m, guid) {
@@ -695,11 +719,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 });
                 m.log(&format!("npcs: object {id} handed to us; its clone runs on its own now"));
             }
-            _ => {
+            (what, _) => {
                 if let Some(car) = made {
                     puppets::retire_car(m, car);
                 }
-                client.remove_object(*id);
+                if what == Handed::Decline { client.culled_object(*id) } else { client.remove_object(*id) }
             }
         }
     }
@@ -721,7 +745,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         match world::existence(m, g) {
             Some(false) => {
-                request_remove(id);
+                // Gone without us: our game culled it. Alive, someone who
+                // still sees it may keep it (the server decides).
+                if HANDOVER.load(Ordering::Relaxed) && dead_since.is_none()
+                    && with(|s| s.mine.get_mut(&id).is_some_and(|mine| mine.ask_remove(now)))
+                {
+                    client.culled_object(id);
+                } else {
+                    request_remove(id);
+                }
                 continue;
             }
             None => continue,
@@ -935,6 +967,118 @@ fn traffic_driver(m: &Mod, car: Guid, player: Guid) -> Option<Guid> {
     (!claimed).then_some(driver)
 }
 
+/// A car of the game's own that nothing of ours claims, our player hasn't
+/// used and nobody is in (every seat read as empty), moving.
+fn empty_moving(m: &Mod, car: Guid, player: Guid) -> bool {
+    if puppets::is_puppet(car) || crate::objects::is_object(car) || crate::is_ours(car)
+        || world::vehicle_of(m, player) == Some(car) || crate::parked::protected_car(car)
+        || !world::exists(m, car)
+    {
+        return false;
+    }
+    // Read in order, cheapest first, and stop at the first read that rules
+    // the car out: most cars near us are parked, and cost two calls, as
+    // before. What was read goes to the pure check all the same.
+    use crate::ghost_cars::{Reads, eligible};
+    let mut r = Reads { mission: None, speed: None, seats: None, driver_free: None };
+    r.mission = m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).map(|v| v.bool());
+    if r.mission != Some(false) { return false; }
+    r.speed = m.call(n::GET_ENTITY_SPEED, &Args::new().guid(car)).map(|v| v.float());
+    if !r.speed.is_some_and(crate::ghost_cars::moving) { return false; }
+    let Some(passengers) = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car))
+        .and_then(|v| world::capped_passengers(v.int())) else { return false };
+    let mut seats = Vec::new();
+    for seat in -1..passengers {
+        let empty = world::seat_occupant(m, car, seat).map(|who| who.is_none());
+        seats.push(empty);
+        if empty != Some(true) { return false; }
+    }
+    r.seats = Some(seats);
+    r.driver_free = m.call(n::IS_VEHICLE_SEAT_FREE, &Args::new().guid(car).int(-1)).map(|v| v.bool());
+    eligible(&r)
+}
+
+/// What we do with an NPC the server handed to us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handed {
+    /// Our clone of it is the real one now.
+    Keep,
+    /// No copy here (not made yet, or waiting for a place): pass it on. Said
+    /// as a cull, the server offers it to the next game that sees it, never
+    /// to us again for 30 s, and removes it with nobody left. Older servers
+    /// remove it, as before.
+    Decline,
+    /// Gone for everyone (hand-over off: as before it).
+    Remove,
+}
+
+fn handed(clone: bool, handover: bool) -> Handed {
+    match (clone, handover) {
+        (true, _) => Handed::Keep,
+        (false, true) => Handed::Decline,
+        (false, false) => Handed::Remove,
+    }
+}
+
+/// Takes away ghost cars near us (`crate::ghost_cars`), twice a second.
+fn take_ghosts(m: &Mod, player: Guid, here: Vector3) {
+    if !GHOSTS.load(Ordering::Relaxed) {
+        // Off forgets what it saw: turned on again, every car starts at 0.
+        with(|s| { s.ghosts = Default::default(); s.ghosts_looked = None; });
+        return;
+    }
+    let now = Instant::now();
+    if with(|s| s.ghosts_looked.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(500))) {
+        return;
+    }
+    let near: Vec<Guid> = crate::pool::vehicles().unwrap_or_default().into_iter()
+        .filter(|&car| game::coords(m, car).is_some_and(|c| c.distance(here) <= crate::ghost_cars::NEAR))
+        .filter(|&car| empty_moving(m, car, player))
+        .collect();
+    let gone = with(|s| {
+        s.ghosts_looked = Some(now);
+        s.ghosts.look(near, now)
+    });
+    for car in gone {
+        let model = world::model_of(m, car).map_or_else(|| "?".into(), |v| format!("{v:016x}"));
+        m.log(&format!("npcs: ghost car {car} ({model}): empty and moving near us for {}s, taken away", crate::ghost_cars::FOR.as_secs()));
+        delete_car(m, car);
+        with(|s| s.ghosts_gone += 1);
+    }
+}
+
+/// For `mod sixm traffic`: the game's vehicles by distance (under 100 m,
+/// 100-250, beyond), how many are empty and how many of those move, and the
+/// drivers' population types, with `m` for a mission entity.
+pub fn traffic_report(m: &Mod) -> String {
+    let Some(player) = game::player_ped(m) else { return "no player".into() };
+    let Some(here) = game::coords(m, player) else { return "no position".into() };
+    let mut bands = [[0u32; 3]; 3];
+    let mut drivers: BTreeMap<String, u32> = BTreeMap::new();
+    for car in crate::pool::vehicles().unwrap_or_default() {
+        let Some(c) = game::coords(m, car) else { continue };
+        let d = c.distance(here);
+        let band = if d < 100.0 { 0 } else if d < 250.0 { 1 } else { 2 };
+        bands[band][0] += 1;
+        match world::ped_in_seat(m, car, -1) {
+            None => {
+                bands[band][1] += 1;
+                if world::speed(m, car) > crate::ghost_cars::MOVING { bands[band][2] += 1; }
+            }
+            Some(driver) => {
+                let pop = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(driver)).map_or(-1, |r| r.int());
+                let mission = if is(m, n::IS_ENTITY_A_MISSION_ENTITY, driver) { "m" } else { "" };
+                let model = world::model_of(m, car).map_or_else(|| "?".into(), |v| format!("{v:016x}"));
+                let key = if mission.is_empty() { format!("pop{pop}") } else { format!("pop{pop}m {model}") };
+                *drivers.entry(key).or_default() += 1;
+            }
+        }
+    }
+    let band = |b: [u32; 3], name: &str| format!("{name}: {} cars, {} empty, {} of those moving", b[0], b[1], b[2]);
+    format!("{}; {}; {}; drivers {:?}; ghost cars taken away {}",
+        band(bands[0], "under 100 m"), band(bands[1], "100-250 m"), band(bands[2], "beyond"), drivers, with(|s| s.ghosts_gone))
+}
+
 /// Lets a driver handed to us carry on down the road.
 fn drive_on(m: &Mod, driver: Guid, car: Guid) {
     m.call(n::TASK_VEHICLE_DRIVE_WANDER, &Args::new().guid(driver).guid(car).float(12.0).int(786_603).int(0));
@@ -983,6 +1127,16 @@ pub fn report(view: Option<&View>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_handed_npc_is_kept_with_a_clone_else_passed_on_or_removed_when_off() {
+        use super::{Handed, handed};
+        assert_eq!(handed(true, true), Handed::Keep);
+        assert_eq!(handed(true, false), Handed::Keep);
+        // No clone yet: the server can still give it to a third game.
+        assert_eq!(handed(false, true), Handed::Decline);
+        assert_eq!(handed(false, false), Handed::Remove);
+    }
+
     use super::*;
 
     #[test]
