@@ -1,3 +1,6 @@
 description = "XP, levels and three daily tasks for what players do: /level, /daily, /top"
-version = "1.0"
+version = "1.1"
 server_scripts = ["config.luau", "server.luau"]
+client_scripts = ["client.luau"]
+ui_page = "ui/index.html"
+files = ["ui/index.html", "ui/rank.css", "ui/rank.js"]

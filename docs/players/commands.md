@@ -62,6 +62,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/level` | | Your level and XP. Jobs, races, sprints, turfs, bounties and time in the game earn XP; each level pays money. |
 | `/daily` | | Today's three tasks (new each day at 00:00 UTC). Each pays money and XP; all three a bonus that grows with your streak. |
 | `/top` | | The ten players with the most XP. |
+| `/rank` | | Shows your rank bar at the top of the screen for a few seconds. |
 | `/passive` | `[on/off]` | You can't hurt players and they can't hurt you. Goes on after 10 s; refused within 60 s of hitting a player. Off at once. |
 | `/safezone` | `add <metres> <name>`, `remove <name>` or `list` | **Admin:** zones around where you stand where no player can hurt another, marked on everyone's map. |
 | `/pvp` | `[on/off]` | **Admin:** whether players can hurt each other on this server. |

@@ -1,0 +1,62 @@
+/* MP Framework rank HUD: GTA Online's rank bar in Vice City neon. */
+:root{--pink:#ff3fa4;--hot:#ff6ec7;--cyan:#33e6ff;--sun:#ffb347;--ink:#fff6f0;--night:#120a24e6;--line:#ffffff22}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:transparent;color:var(--ink);font:600 14px/1.2 "Bahnschrift","Segoe UI",sans-serif;overflow:hidden}
+
+/* The rank bar, top centre. */
+.bar{position:fixed;top:clamp(10px,3vh,32px);left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;
+  width:min(560px,80vw);animation:drop .35s cubic-bezier(.2,1.3,.4,1)}
+.bar.out{animation:lift .4s ease-in forwards}
+@keyframes drop{from{opacity:0;transform:translate(-50%,-24px)}}
+@keyframes lift{to{opacity:0;transform:translate(-50%,-24px)}}
+.badge{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;font:800 17px "Bahnschrift",sans-serif;
+  background:radial-gradient(circle at 35% 30%,#2a1450,#0d0620);border:2px solid var(--cyan);
+  box-shadow:0 0 10px #33e6ff99,inset 0 0 8px #33e6ff55;text-shadow:0 0 6px var(--cyan)}
+.badge.next{border-color:var(--pink);box-shadow:0 0 10px #ff3fa499,inset 0 0 8px #ff3fa455;text-shadow:0 0 6px var(--pink)}
+.track{position:relative;flex:1;height:12px;border-radius:6px;background:#0c0618cc;border:1px solid var(--line);overflow:visible}
+.fill,.gain{position:absolute;left:0;top:0;bottom:0;border-radius:6px;width:0}
+.fill{background:linear-gradient(90deg,var(--cyan),#7a8cff);box-shadow:0 0 8px #33e6ffaa;z-index:2;transition:width 1.1s cubic-bezier(.3,.8,.3,1)}
+.gain{background:linear-gradient(90deg,var(--hot),var(--sun));box-shadow:0 0 10px #ff6ec7cc;z-index:1;transition:width .35s ease-out}
+.nums{position:absolute;top:16px;left:0;right:0;display:flex;justify-content:space-between;font-size:12px;letter-spacing:.04em;
+  text-shadow:0 1px 3px #000c}
+.nums b{font-variant-numeric:tabular-nums;color:#fff}
+.nums span{color:var(--hot);text-transform:uppercase}
+.plus{position:absolute;left:calc(100% + 8px);top:12px;white-space:nowrap;font:800 18px "Bahnschrift",sans-serif;color:var(--sun);
+  text-shadow:0 0 8px #ffb347,0 1px 2px #000;opacity:0}
+.plus.go{animation:plus 1.6s ease-out}
+@keyframes plus{0%{opacity:0;transform:translateY(8px)}15%{opacity:1;transform:none}75%{opacity:1}100%{opacity:0;transform:translateY(-10px)}}
+
+/* Rank up: the big moment. */
+.up{position:fixed;top:24vh;left:0;right:0;text-align:center;pointer-events:none;animation:upin .5s cubic-bezier(.2,1.4,.4,1)}
+.up.out{animation:upout .5s ease-in forwards}
+@keyframes upin{from{opacity:0;transform:scale(1.6)}}
+@keyframes upout{to{opacity:0;transform:scale(.9)}}
+.up .kicker{margin:0;font:italic 700 16px Georgia,serif;color:var(--cyan);text-shadow:0 0 10px var(--cyan)}
+.up h1{margin:2px 0 0;font:900 italic clamp(44px,7vw,84px)/1 "Bahnschrift",sans-serif;letter-spacing:-.02em;text-transform:uppercase;
+  background:linear-gradient(180deg,#fff 0%,var(--hot) 55%,var(--sun) 100%);-webkit-background-clip:text;background-clip:text;color:transparent;
+  filter:drop-shadow(0 0 14px #ff3fa4aa) drop-shadow(0 3px 0 #3a0b45)}
+.up .big{display:inline-grid;place-items:center;margin-top:10px;width:96px;height:96px;border-radius:50%;
+  font:900 40px "Bahnschrift",sans-serif;border:3px solid var(--pink);background:radial-gradient(circle at 35% 30%,#3a1660,#0d0620);
+  box-shadow:0 0 24px #ff3fa4,inset 0 0 14px #ff3fa477;text-shadow:0 0 10px var(--pink)}
+
+/* Daily card, top right. */
+.daily{position:fixed;right:clamp(12px,3vw,40px);top:clamp(70px,14vh,140px);width:min(330px,40vw);background:var(--night);
+  border:1px solid #ff6ec755;border-radius:10px;overflow:hidden;box-shadow:0 0 26px #ff3fa433,0 12px 40px #000a;animation:slide .3s ease-out}
+.daily.out{animation:slideout .35s ease-in forwards}
+@keyframes slide{from{opacity:0;transform:translateX(24px)}}
+@keyframes slideout{to{opacity:0;transform:translateX(24px)}}
+.daily header{display:flex;align-items:baseline;gap:8px;padding:10px 14px;
+  background:linear-gradient(100deg,var(--pink),#a54bff 55%,var(--cyan));color:#1a0828}
+.daily header b{font:900 italic 22px "Bahnschrift",sans-serif;text-transform:uppercase}
+.daily header i{font:italic 700 14px Georgia,serif}
+.daily header span{margin-left:auto;font-size:12px}
+.daily ul{list-style:none;margin:0;padding:6px 0}
+.daily li{display:grid;grid-template-columns:20px 1fr auto;gap:8px;align-items:center;padding:7px 14px}
+.daily li .tick{width:16px;height:16px;border-radius:50%;border:2px solid var(--cyan)}
+.daily li.done .tick{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+.daily li.done .text{color:#ffffff88;text-decoration:line-through}
+.daily li .n{font-variant-numeric:tabular-nums;color:var(--hot)}
+.daily li .meter{grid-column:2/4;height:4px;border-radius:2px;background:#ffffff14;overflow:hidden}
+.daily li .meter i{display:block;height:100%;background:linear-gradient(90deg,var(--hot),var(--sun))}
+.daily footer{padding:8px 14px 11px;font-size:12px;color:#ffd9ec;border-top:1px solid var(--line)}

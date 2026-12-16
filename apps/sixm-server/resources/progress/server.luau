@@ -69,6 +69,14 @@ local function pay(id, amount, why)
 	if amount > 0 then pcall(call, "jobs", "pay", id, amount, why) end
 end
 
+-- The rank bar in the player's game (client.luau): level, XP into it, XP
+-- for the next, what was just gained and why, and whether it was a rank up.
+local function show(id, s, gained, why, up)
+	local l, into = level_of(s.xp)
+	net.emit(id, "progress:rank", {level=l, into=into, need=step_of(l), total=s.xp,
+		gained=gained or 0, why=why, up=up or false, top=l >= C.max_level})
+end
+
 -- Adds XP, telling the player, and handles a level up.
 local function give(id, k, s, xp, why)
 	if xp <= 0 then return end
@@ -76,6 +84,7 @@ local function give(id, k, s, xp, why)
 	s.xp += xp
 	local now_l, into = level_of(s.xp)
 	if why then say(id, string.format("+%d XP %s (level %d: %d/%d).", xp, why, now_l, into, step_of(now_l))) end
+	show(id, s, xp, why, now_l > was)
 	if now_l > was then
 		local p = player(id)
 		shout(string.format("%s reached level %d!", if p then p.name else "Someone", now_l))
@@ -118,6 +127,21 @@ local function did(id, what, n)
 	note_top(k, if p then p.name else "?", s.xp)
 	return true
 end
+
+local function daily_card(id, s)
+	local list = {}
+	for i, t in tasks_of(s.day) do
+		table.insert(list, {text=string.format(t.text, t.count), have=math.min(s.counts[i] or 0, t.count), count=t.count, done=s.done[i] == true})
+	end
+	net.emit(id, "progress:daily", {tasks=list, left=86400 - os.time() % 86400, cash=C.daily_cash, xp=C.daily_xp,
+		streak=if s.last_all and s.last_all >= s.day - 1 then s.streak else 0})
+end
+
+-- A game's rank bar asks for the player's rank when it starts.
+net.on("progress:hello", function(src)
+	local k = key_of(src)
+	if k then show(src, load(k)) end
+end)
 
 provide("did", function(id, what, n) return type(what) == "string" and did(id, what, n) end)
 provide("level", function(id)
@@ -163,6 +187,7 @@ register_command("daily", function(src)
 	if not k then return end
 	local s = load(k)
 	local left = 86400 - os.time() % 86400
+	daily_card(src, s)
 	say(src, string.format("Today's tasks (new ones in %dh %dm), $%d and %d XP each:", left // 3600, left % 3600 // 60, C.daily_cash, C.daily_xp))
 	for i, t in tasks_of(s.day) do
 		say(src, string.format("%s %s: %d/%d", if s.done[i] then "[done]" else "[ ]", string.format(t.text, t.count),
