@@ -221,7 +221,7 @@ function showPopular(step){
     popTimer(next,list.length>1);
     if(step&&old&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
       old.classList.add('leave');next.classList.add('enter');stage.append(next);
-      setTimeout(()=>old.remove(),520);
+      setTimeout(()=>old.remove(),560);
     }else stage.replaceChildren(next);
   }
   $('popularDots').replaceChildren(...list.map((_,i)=>el('i',i===pop.at?'on':'')));
