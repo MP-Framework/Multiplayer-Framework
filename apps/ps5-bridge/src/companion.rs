@@ -12,7 +12,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the page sent.
 #[derive(Debug, Clone)]
@@ -27,8 +27,32 @@ pub enum Input {
     Join(String, Option<String>),
     /// Fetch the public server list again.
     Browse,
-    /// Push-to-talk held (true) or let go.
+    /// Push-to-talk held (true, sent again while held) or let go.
     Talk(bool),
+}
+
+/// The page's push-to-talk: held only while the page keeps saying so. The
+/// page sends "held" every [`TALK_RENEW`]; a page that closes, sleeps or loses
+/// the network stops, and the hold runs out by itself after [`TALK_LEASE`],
+/// so the microphone never stays open on a let-go that never arrived.
+pub const TALK_LEASE: Duration = Duration::from_millis(500);
+pub const TALK_RENEW: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TalkLease(Option<Instant>);
+
+impl TalkLease {
+    /// The page said held (`true`) or let go.
+    pub fn said(&mut self, held: bool, now: Instant) {
+        self.0 = held.then_some(now + TALK_LEASE);
+    }
+    /// Let go now (another server, or the page gone).
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+    pub fn held(&self, now: Instant) -> bool {
+        self.0.is_some_and(|until| now < until)
+    }
 }
 
 #[derive(Default)]
@@ -208,7 +232,8 @@ setInterval(tick,300);tick();
 document.getElementById("f").onsubmit=e=>{e.preventDefault();const l=document.getElementById("line");if(l.value){post("/command",l.value)};l.value=""};
 document.getElementById("j").onsubmit=e=>{e.preventDefault();post("/join",document.getElementById("addr").value)};
 document.getElementById("browse").onclick=()=>post("/browse","");
-const tb=document.getElementById("talk"),talk=on=>{tb.classList.toggle("on",on);post("/talk",on?"1":"0")};
+const tb=document.getElementById("talk");let renew=null;const talk=on=>{tb.classList.toggle("on",on);post("/talk",on?"1":"0");clearInterval(renew);renew=on?setInterval(()=>post("/talk","1"),150):null};
+for(const ev of ["pagehide","blur"])addEventListener(ev,()=>{if(tb.classList.contains("on"))talk(false)});document.addEventListener("visibilitychange",()=>{if(document.hidden&&tb.classList.contains("on"))talk(false)});
 for(const [a,b] of [["pointerdown",1],["pointerup",0],["pointerleave",0]])tb.addEventListener(a,e=>{e.preventDefault();if(b||tb.classList.contains("on"))talk(!!b)});
 </script></body></html>
 "##;
@@ -216,6 +241,27 @@ for(const [a,b] of [["pointerdown",1],["pointerup",0],["pointerleave",0]])tb.add
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hold_runs_out_when_the_page_stops_renewing_it() {
+        let t = Instant::now();
+        let mut l = TalkLease::default();
+        assert!(!l.held(t));
+        l.said(true, t);
+        assert!(l.held(t + TALK_RENEW));
+        // Renewed: still held past the first lease.
+        l.said(true, t + TALK_RENEW * 3);
+        assert!(l.held(t + TALK_LEASE + TALK_RENEW));
+        // The page closed without letting go: it runs out by itself.
+        assert!(!l.held(t + TALK_RENEW * 3 + TALK_LEASE));
+        // A let-go, and another server, end it at once.
+        l.said(true, t);
+        l.said(false, t);
+        assert!(!l.held(t));
+        l.said(true, t);
+        l.clear();
+        assert!(!l.held(t));
+    }
 
     #[test]
     fn the_token_is_long_random_and_compared_whole() {

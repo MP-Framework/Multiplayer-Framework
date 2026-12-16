@@ -305,7 +305,7 @@ fn main() {
     let mut hits_out = 0u64;
     // voice: push-to-talk is the PS5 touchpad held (see PROTOCOL.md), or the companion page button
     let mut voice = voice::Voice::new();
-    let mut page_talk = false;
+    let mut page_talk = companion::TalkLease::default();
 
     let mut ps5: Option<SocketAddr> = None;
     let mut ps5_seen = Instant::now() - Duration::from_secs(60);
@@ -459,6 +459,7 @@ fn main() {
             sent_to_ps5.clear();
             host.stop_all();
             client = join(&a, &server, server_fp.as_deref());
+            page_talk.clear();
         }
 
         stage(5);
@@ -538,6 +539,7 @@ fn main() {
                                 known.clear();
                                 sent_to_ps5.clear();
                                 std::mem::replace(&mut client, c).close();
+                                page_talk.clear();
                                 server = addr;
                                 server_fp = fp;
                                 rejoin_at = None;
@@ -551,7 +553,7 @@ fn main() {
                         let (tx, list) = (list_tx.clone(), a.list.clone());
                         std::thread::spawn(move || { let _ = tx.send(larp_net::list::fetch(&list).map_err(|e| e.to_string())); });
                     }
-                    companion::Input::Talk(on) => page_talk = on,
+                    companion::Input::Talk(on) => page_talk.said(on, Instant::now()),
                 }
             }
             if let Ok(r) = list_rx.try_recv() {
@@ -561,7 +563,7 @@ fn main() {
                 }
             }
             // push-to-talk: the companion page's button, or the PS5's touchpad held
-            let talk = page_talk || a.open_mic || (ps5_live && pad_held & host::pad::TOUCHPAD != 0 && !host.capturing());
+            let talk = page_talk.held(Instant::now()) || a.open_mic || (ps5_live && pad_held & host::pad::TOUCHPAD != 0 && !host.capturing());
             voice.tick(&client, host.running().iter().any(|r| r == "voice"), talk);
             let edges = std::mem::take(&mut pad_edges);
             let out = host.tick(&client, &client.view(), &a.name, edges, pad_held);
