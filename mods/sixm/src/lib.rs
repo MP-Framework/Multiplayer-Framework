@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use larp_mod_api::{Guid, Mod, Vector3, game};
 
 mod anim;
+mod car_keys;
 mod car_lights;
 mod entry_hook;
 mod game_home;
@@ -424,6 +425,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "held", || held::tick(&ticker));
         timed(&ticker, "anim", || anim::tick_own(&ticker));
         timed(&ticker, "car lights", || car_lights::tick(&ticker));
+        timed(&ticker, "car keys", || car_keys::tick(&ticker));
         timed(&ticker, "phone", || game_phone::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);

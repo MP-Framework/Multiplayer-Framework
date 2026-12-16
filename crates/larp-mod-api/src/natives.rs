@@ -4250,6 +4250,31 @@ pub mod vehicle {
     /// nobody in the car, and make no sound; the siren sound comes only from the game's own siren button.
     /// State 0 turns the lights off and leaves a sound the button started.
     pub const _SET_EMERGENCY_VEHICLE_SIREN_STATE: u64 = 0x23e82748bcee97b8;
+    /// `bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle)`
+    ///
+    /// title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see
+    /// _SET_VEHICLE_NEEDS_KEYS and _SET_VEHICLE_NEVER_UNLOCKS). The name is a community guess for this
+    /// hash. Not yet called through SixM's car.key_locked in the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _VEHICLE_IS_KEY_LOCKED: u64 = 0x4ed3fb8c7eaa94af;
+    /// `void _SET_VEHICLE_NEEDS_KEYS(Vehicle vehicle, bool toggle)`
+    ///
+    /// title+0x4a93ea0. Sets bit 13 of the car's key lock flag word. A modern car with it set shows the
+    /// game's key offer and will not start; the game clears it on a car that has run. The name is a
+    /// community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in
+    /// the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_VEHICLE_NEEDS_KEYS: u64 = 0xe0ef4ffb6a7c23c7;
+    /// `void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle)`
+    ///
+    /// title+0x4a93f00. Sets bit 12 of the car's key lock flag word. With it set the lock holds on a car
+    /// that has run. The name is a community guess for this hash. Not yet called through SixM's
+    /// car.unlock_keys and car.lock_keys in the game.
+    ///
+    /// **Not live-tested**: named and laid out from IDA only.
+    pub const _SET_VEHICLE_NEVER_UNLOCKS: u64 = 0xef7185cf3b34c7c6;
 }
 
 /// The `VOLUME` namespace.
@@ -6291,6 +6316,8 @@ pub use vehicle::_SET_TRAIN_LEAVE_STATION;
 pub use vehicle::_SET_TRAIN_STOPS_FOR_STATIONS;
 pub use vehicle::_SET_VEHICLE_DENSITY_MULTIPLIER_CAP;
 pub use vehicle::_SET_VEHICLE_MUD_LEVEL;
+pub use vehicle::_SET_VEHICLE_NEEDS_KEYS;
+pub use vehicle::_SET_VEHICLE_NEVER_UNLOCKS;
 pub use vehicle::_SET_VEHICLE_ROAD_LINK_FORCED;
 pub use vehicle::_SET_VEHICLE_WET_LEVEL;
 pub use misc::_SET_WEATHER_TYPE_FROZEN;
@@ -6377,6 +6404,7 @@ pub use unlock::_UNLOCK_IS_NEW;
 pub use entity::_UNPIN_MAP_ENTITY;
 pub use ped::_UNRESERVE_AMBIENT_PEDS;
 pub use ped::_UPDATE_PED_WOUND_EFFECT;
+pub use vehicle::_VEHICLE_IS_KEY_LOCKED;
 pub use ped::_WARP_PED_OUT_OF_VEHICLE;
 
 /// Every native, as `(namespace, name, hash)`.
@@ -8150,6 +8178,9 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_VEHICLE_SIREN_ON", 0x2bd8340a7e0612f6),
     ("VEHICLE", "SET_VEHICLE_SIREN", 0xbf8db1700ae93dc1),
     ("VEHICLE", "_SET_EMERGENCY_VEHICLE_SIREN_STATE", 0x23e82748bcee97b8),
+    ("VEHICLE", "_VEHICLE_IS_KEY_LOCKED", 0x4ed3fb8c7eaa94af),
+    ("VEHICLE", "_SET_VEHICLE_NEEDS_KEYS", 0xe0ef4ffb6a7c23c7),
+    ("VEHICLE", "_SET_VEHICLE_NEVER_UNLOCKS", 0xef7185cf3b34c7c6),
     ("VOLUME", "CREATE_VOLUME_AGGREGATE", 0x2ed60ef9a6090a3e),
     ("VOLUME", "DELETE_VOLUME", 0xa3b9c5acbc079810),
     ("VOLUME", "DOES_VOLUME_EXIST", 0x124ccd5c6d5872f4),

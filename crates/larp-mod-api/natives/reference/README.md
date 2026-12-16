@@ -50,12 +50,12 @@ Unnamed natives are listed under the block they lie in, which is a guess.
 | [SHAPETEST](SHAPETEST.md) | 41 | 6 | 0 | 0 |
 | [STATS](STATS.md) | 211 | 10 | 0 | 2 |
 | [STREAMING](STREAMING.md) | 101 | 36 | 2 | 1 |
-| [TASK](TASK.md) | 566 | 238 | 10 | 2 |
+| [TASK](TASK.md) | 565 | 238 | 10 | 2 |
 | [UIAPPS](UIAPPS.md) | 3 | 1 | 0 | 0 |
 | [UIEVENTS](UIEVENTS.md) | 19 | 3 | 0 | 0 |
 | [UILOG](UILOG.md) | 6 | 2 | 0 | 0 |
 | [UNLOCK](UNLOCK.md) | 6 | 4 | 0 | 0 |
-| [VEHICLE](VEHICLE.md) | 622 | 151 | 24 | 4 |
+| [VEHICLE](VEHICLE.md) | 623 | 154 | 27 | 4 |
 | [VOLUME](VOLUME.md) | 98 | 19 | 0 | 1 |
 | [WATER](WATER.md) | 10 | 3 | 0 | 0 |
 | [WEAPON](WEAPON.md) | 215 | 64 | 8 | 0 |

@@ -6,6 +6,21 @@ use larp_net::{ObjectKind, View};
 struct Driver(Guid, Guid, u64, Option<(u32, u32)>);
 
 fn driver(m: &Mod, v: &View) -> Option<Driver> {
+    let who = own_seat(m, v)?;
+    if with(|c| c.get(&who.1).is_some_and(|c| c.broken & EXPLODED != 0)) { return None; }
+    Some(who)
+}
+
+/// The car we drive, when it is ours to change: `driver` without its damage
+/// rule. `car.unlock_keys` and `car.lock_keys` ask this too.
+pub(crate) fn own_car(m: &Mod, v: &View) -> Option<Guid> {
+    own_seat(m, v).map(|who| who.1)
+}
+
+/// Free roam, our player alive at the wheel, nobody else driving, not a
+/// mission's car, and ours: a shared car the server says is ours, or a car
+/// that is not a copy, a shared NPC's or a street car still to be granted.
+fn own_seat(m: &Mod, v: &View) -> Option<Driver> {
     let id = v.id?;
     if crate::story::must_switch(m, false) || crate::tp::pending() || crate::combat::dead() { return None; }
     let me = game::player_ped(m)?;
@@ -13,8 +28,7 @@ fn driver(m: &Mod, v: &View) -> Option<Driver> {
     let model = world::model_of(m, car).filter(|n| *n != 0)?;
     let bound = objects::object_id_for_vehicle(car);
     if !alive(m, me) || !alive(m, car) || world::seat_occupant(m, car, -1) != Some(Some(me))
-        || crate::ride::is_remotely_driven(m, v, car, bound)
-        || with(|c| c.get(&car).is_some_and(|c| c.broken & EXPLODED != 0)) { return None; }
+        || crate::ride::is_remotely_driven(m, v, car, bound) { return None; }
     if m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car))?.bool()
         && !m.call(n::DOES_ENTITY_BELONG_TO_THIS_SCRIPT, &Args::new().guid(car).bool(false))?.bool() { return None; }
     let grant = if let Some(key) = bound {

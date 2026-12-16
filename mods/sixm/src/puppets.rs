@@ -1961,6 +1961,16 @@ pub(crate) fn verifying_car(g: Guid) -> bool {
     found
 }
 
+/// For tests elsewhere: `car` is one of our copies on its way out, or not.
+#[cfg(test)]
+pub(crate) fn copy_for_test(car: Guid, copy: bool) {
+    let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    retired.retain(|r| r.0 != car);
+    if copy {
+        retired.push((car, None, false, None));
+    }
+}
+
 pub fn is_puppet(g: Guid) -> bool {
     if retired(g) {
         return true;

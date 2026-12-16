@@ -68,6 +68,30 @@ pub(crate) fn test_free_roam(run: impl FnOnce()) {
     run();
 }
 
+/// The mode held at free roam, or the story, until this is dropped: what
+/// `test_free_roam` does, for a test that asks in both.
+#[cfg(test)]
+pub(crate) struct TestMode {
+    was: u8,
+    _alone: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl TestMode {
+    pub(crate) fn new(story: bool) -> TestMode {
+        let _alone = MODE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let was = OWN.swap(if story { STORY } else { FREE }, Ordering::Relaxed);
+        TestMode { was, _alone }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestMode {
+    fn drop(&mut self) {
+        OWN.store(self.was, Ordering::Relaxed);
+    }
+}
+
 /// Whether the free-roam mod was there when the switch under way began.
 static OTHER: AtomicBool = AtomicBool::new(false);
 /// Its note then.

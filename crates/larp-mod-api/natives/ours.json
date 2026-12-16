@@ -723,7 +723,10 @@
    ],
    "comment": "title+0x4A8F360 -> worker +0x4AA26A0 (IDA on 1.0.2.1). Sets the emergency light pattern, state 0 (off) to 5. GotTwoApples calls the worker with (state, 0, 0); a lightbar fitted after the state was set can reset it. Tested in the game: states 1 to 5 each switch the emergency lights on, also with nobody in the car, and make no sound; the siren sound comes only from the game's own siren button. State 0 turns the lights off and leaves a sound the button started.",
    "tested": true
-  }
+  },
+  {"name": "_VEHICLE_IS_KEY_LOCKED", "hash": "0x4ed3fb8c7eaa94af", "return_type": "bool", "params": [{"type": "Vehicle", "name": "vehicle"}], "comment": "title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see _SET_VEHICLE_NEEDS_KEYS and _SET_VEHICLE_NEVER_UNLOCKS). The name is a community guess for this hash. Not yet called through SixM's car.key_locked in the game.", "tested": false},
+  {"name": "_SET_VEHICLE_NEEDS_KEYS", "hash": "0xe0ef4ffb6a7c23c7", "return_type": "void", "params": [{"type": "Vehicle", "name": "vehicle"}, {"type": "bool", "name": "toggle"}], "comment": "title+0x4a93ea0. Sets bit 13 of the car's key lock flag word. A modern car with it set shows the game's key offer and will not start; the game clears it on a car that has run. The name is a community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in the game.", "tested": false},
+  {"name": "_SET_VEHICLE_NEVER_UNLOCKS", "hash": "0xef7185cf3b34c7c6", "return_type": "void", "params": [{"type": "Vehicle", "name": "vehicle"}, {"type": "bool", "name": "toggle"}], "comment": "title+0x4a93f00. Sets bit 12 of the car's key lock flag word. With it set the lock holds on a car that has run. The name is a community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in the game.", "tested": false}
  ],
  "OBJECT": [
   {

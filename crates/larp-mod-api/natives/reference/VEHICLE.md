@@ -547,8 +547,8 @@
 | AD1695F626AD9EE8 |  | slots `v i i` -> `-` |  | title+0x4a93d90 |
 | 3A33F4F946FA55EE |  | slots `v i` -> `-` |  | title+0x4a93df0 |
 | 7991D342A806DA20 |  | slots `q i` -> `-` |  | title+0x4a93e50 |
-| E0EF4FFB6A7C23C7 |  | slots `v i` -> `-` |  | title+0x4a93ea0 |
-| EF7185CF3B34C7C6 |  | slots `v i` -> `-` |  | title+0x4a93f00 |
+| E0EF4FFB6A7C23C7 | _SET_VEHICLE_NEEDS_KEYS | void _SET_VEHICLE_NEEDS_KEYS(Vehicle vehicle, bool toggle) | untested | title+0x4a93ea0. Sets bit 13 of the car's key lock flag word. A modern car with it set shows the game's key offer and will not start; the game clears it on a car that has run. The name is a community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in the game. |
+| EF7185CF3B34C7C6 | _SET_VEHICLE_NEVER_UNLOCKS | void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle) | untested | title+0x4a93f00. Sets bit 12 of the car's key lock flag word. With it set the lock holds on a car that has run. The name is a community guess for this hash. Not yet called through SixM's car.unlock_keys and car.lock_keys in the game. |
 | B7820AED37E20D40 |  | slots `v i` -> `-` |  | title+0x4a93f60 |
 | A654094DF6368F51 | SET_VEHICLE_NOT_STEALABLE_AMBIENTLY | void SET_VEHICLE_NOT_STEALABLE_AMBIENTLY(Vehicle p0, bool p1) | db | title+0x4a93fc0 |
 | FE1F80AD8D9CCCDA | SET_VEHICLE_ON_GROUND_PROPERLY | bool SET_VEHICLE_ON_GROUND_PROPERLY(Vehicle p0, bool p1, int p2, bool p3) | db | title+0x4a94020 |
@@ -624,3 +624,4 @@
 | 13271B19192BEE83 |  | slots `v f` -> `-` |  | title+0x4a96ba0 |
 | 2D38D84FA78DE555 |  | slots `v i i` -> `q` |  | title+0x4a96c00 |
 | 2018D503E01EC7B9 |  | slots `v v` -> `-` |  | title+0x4a96c70 |
+| 4ED3FB8C7EAA94AF | _VEHICLE_IS_KEY_LOCKED | bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle) | untested | title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see _SET_VEHICLE_NEEDS_KEYS and _SET_VEHICLE_NEVER_UNLOCKS). The name is a community guess for this hash. Not yet called through SixM's car.key_locked in the game. |

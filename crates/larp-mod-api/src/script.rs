@@ -7366,6 +7366,24 @@ pub mod vehicle {
     pub fn set_emergency_vehicle_siren_state(m: &Mod, vehicle: Guid, state: i32, p2: i32, p3: i32) -> Option<()> {
         m.call(crate::natives::vehicle::_SET_EMERGENCY_VEHICLE_SIREN_STATE, &Args::new().guid(vehicle).int(state).int(p2).int(p3)).map(|_| ())
     }
+    /// `bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn vehicle_is_key_locked(m: &Mod, vehicle: Guid) -> Option<bool> {
+        m.call(crate::natives::vehicle::_VEHICLE_IS_KEY_LOCKED, &Args::new().guid(vehicle)).map(|r| r.bool())
+    }
+    /// `void _SET_VEHICLE_NEEDS_KEYS(Vehicle vehicle, bool toggle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_vehicle_needs_keys(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_VEHICLE_NEEDS_KEYS, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
+    }
+    /// `void _SET_VEHICLE_NEVER_UNLOCKS(Vehicle vehicle, bool toggle)`
+    ///
+    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
+    pub fn set_vehicle_never_unlocks(m: &Mod, vehicle: Guid, toggle: bool) -> Option<()> {
+        m.call(crate::natives::vehicle::_SET_VEHICLE_NEVER_UNLOCKS, &Args::new().guid(vehicle).bool(toggle)).map(|_| ())
+    }
 }
 
 /// The `VOLUME` namespace.
