@@ -1234,6 +1234,53 @@ fn pad_button(name: &str) -> Option<u32> {
     })
 }
 
+/// Why our own player is not asked out of a car now, if anything holds them.
+/// `in_car` is what the game reads (none: no answer); `task` is why the ped
+/// takes no task now ([`crate::world::task_block`]).
+fn leave_refusal(
+    in_car: Option<bool>,
+    moving: bool,
+    racing: bool,
+    task: Option<&str>,
+) -> Option<&str> {
+    match in_car {
+        None => Some("no native"),
+        Some(false) => Some("not in a vehicle"),
+        Some(true) if moving => Some("moving"),
+        Some(true) if racing => Some("racing"),
+        Some(true) => task,
+    }
+}
+
+/// `seat.leave()`: our own player gets out of the car they sit in, the
+/// way the game does it (`TASK_LEAVE_VEHICLE`, as rides take a passenger out), and
+/// the car stays where it is. True once the game took the task, or false and
+/// why. Nothing is kept: the script reads `car.health()` (nil on foot) to see
+/// them out, which takes a moment.
+fn seat_leave(vm: &Vm, m: &Mod) -> Result<(), String> {
+    use larp_mod_api::{Args, Guid, natives as n};
+    let m = m.clone();
+    vm.function("seat", "leave", move |_, ()| {
+        let Some(me) = game::player_ped(&m) else {
+            return Ok((false, Some("no player")));
+        };
+        let in_car = game::in_any_vehicle(&m, me);
+        let task = if in_car == Some(true) { crate::world::task_block(&m, me) } else { None };
+        let racing = crate::race::current_lock().is_some();
+        if let Some(why) = leave_refusal(in_car, crate::tp::pending(), racing, task) {
+            return Ok((false, Some(why)));
+        }
+        let Some(car) = crate::world::vehicle_of(&m, me) else {
+            return Ok((false, Some("not in a vehicle")));
+        };
+        let args = Args::new().guid(me).guid(car).int(0).guid(Guid::NONE).u64(0).int(0);
+        Ok(match m.call(n::TASK_LEAVE_VEHICLE, &args) {
+            Some(_) => (true, None),
+            None => (false, Some("no native")),
+        })
+    })
+}
+
 /// `ped.ragdoll(ms, {push = {x, y, z}}?)`: knocks our own player over for
 /// `ms`, with a push. True, or false and why. It starts a fall and nothing
 /// else: no request is kept, so there is nothing to give back when the
@@ -3035,6 +3082,7 @@ impl Runtime {
         ped_calls(vm, m)?;
 
         seat_api(vm, &self.shared)?;
+        seat_leave(vm, m)?;
 
         let clock = m.clone();
         screen_fade(vm, &self.shared, Rc::new(move || clock.seconds()), crate::ui::can_fade)?;
@@ -3841,6 +3889,23 @@ mod car_tests;
 
 #[cfg(test)]
 mod ragdoll_tests;
+
+#[cfg(test)]
+mod seat_leave_tests {
+    use super::leave_refusal;
+
+    #[test]
+    fn only_a_seated_player_free_to_move_is_asked_out() {
+        assert_eq!(leave_refusal(Some(true), false, false, None), None);
+        assert_eq!(leave_refusal(Some(false), false, false, None), Some("not in a vehicle"));
+        assert_eq!(leave_refusal(None, false, false, None), Some("no native"));
+        assert_eq!(leave_refusal(Some(true), true, false, None), Some("moving"));
+        assert_eq!(leave_refusal(Some(true), false, true, None), Some("racing"));
+        assert_eq!(leave_refusal(Some(true), false, false, Some("dead")), Some("dead"));
+        // On foot says so, whatever else holds.
+        assert_eq!(leave_refusal(Some(false), true, true, Some("dead")), Some("not in a vehicle"));
+    }
+}
 
 #[cfg(test)]
 
