@@ -232,6 +232,10 @@ assert(!document.body.classList.contains('closing'),'Opening again shows it at o
 assert(document.querySelector('.headright #fluxerCard')&&!document.querySelector('.side #fluxerCard'),'Join us on Fluxer sits in the header');
 `,'directory-close-fade');
 check('mods/sixm/src/directory/index.html',`
+post({type:'sixm-directory',mode:'free',total:3,servers:[{id:'a',name:'A',mode:'free',tags:[],players:1200,capacity:2000,compatible:true},{id:'b',name:'B',mode:'free',tags:[],players:34,capacity:64,compatible:true},{id:'c',name:'C',mode:'free',tags:[],players:0,capacity:8,compatible:false}]});
+assert(by('status').textContent==='3 servers · 1,234 playing','The footer counts servers and everyone playing: '+by('status').textContent);
+`,'directory-footer-count');
+check('mods/sixm/src/directory/index.html',`
 const model={type:'sixm-directory',mode:'free',switches:{story:true,free:false},servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
 post(model);
 pad('accept');

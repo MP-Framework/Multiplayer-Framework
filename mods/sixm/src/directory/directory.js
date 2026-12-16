@@ -266,6 +266,13 @@ function setTab(tab){
   render();
   if(tab==='direct')$('address').focus({preventScroll:true});
 }
+// The footer: every listed server, and everyone playing on them.
+function footerCount(m){
+  const servers=m.total ?? m.servers.length;
+  const players=m.servers.reduce((n,x)=>n+(Number.isFinite(x.players)&&x.players>0?x.players:0),0);
+  const count=(n,one,many)=>n.toLocaleString('en-GB')+' '+(n===1?one:many);
+  return count(servers,'server','servers')+' · '+players.toLocaleString('en-GB')+' playing';
+}
 function render() {
   const m = ui.model; if (!m) return;
   ui.visible = ui.tab==='direct'?[]:items();
@@ -296,7 +303,7 @@ function render() {
   renderSelection();
   header(m);
   document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
-  txt('status',m.note || (m.error?'Couldn’t refresh the server list. Showing the last one.':m.reading?'Refreshing the server list…':(m.total ?? m.servers.length)+' servers'));
+  txt('status',m.note || (m.error?'Couldn’t refresh the server list. Showing the last one.':m.reading?'Refreshing the server list…':footerCount(m)));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');
   const readingGuide=shell.current()==='guide';
