@@ -168,6 +168,10 @@ window.SixMPad?.bind(root,{
       tabs[(tabs.indexOf(active)+(action==='right'?1:tabs.length-1))%tabs.length]?.focus();
       return true;
     }
+    // LB and RB, as the browser's tabs: Voice and Controls.
+    if((action==='page_up'||action==='page_down')&&!$('voiceTab').disabled){
+      const next=section==='voice'?'controls':'voice';selectSection(next);$(next+'Tab').focus();return true;
+    }
     if(section==='voice'){
       const fields=[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
       if(action==='up'||action==='down'){
@@ -206,5 +210,7 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     $(section==='voice'?'voiceTab':'controlsTab').focus();
   },
   hide(){listen(null);model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
+  // From Settings to the browser ('browser') or Classic view ('classic'): the menu stays open.
+  leave(route){if(!model||root.hidden)return;listen(null);void request(route);},
 })});
 })();

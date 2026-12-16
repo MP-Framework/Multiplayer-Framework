@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const TABS=['servers','favourites','history','direct'];
-const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', pending: false, visible: [], setupKey: null, nameError: '' };
+const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
@@ -174,11 +174,15 @@ function items(){
   if(ui.tab==='history')return history().map(visitItem).filter(match);
   return m.servers.filter(s=>(ui.filter==='all'||s.mode===ui.filter)&&(ui.tab!=='favourites'||s.favourite)).map(serverItem).filter(match);
 }
+// Settings is the game's own screen: the browser comes back when the game sends it.
+const inSettings=()=>shell.current()==='rebinds';
+function leaveSettings(then){ui.after=then||null;window.SixMRebinds?.leave('browser');}
 function setTab(tab){
   if(!TABS.includes(tab))return;
   if(shell.current()==='guide')shell.back();
   ui.tab=tab;
   document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===tab)));
+  if(inSettings())return leaveSettings(tab==='direct'?'direct':null);
   render();
   if(tab==='direct')$('address').focus({preventScroll:true});
 }
@@ -252,7 +256,7 @@ window.addEventListener('message',({data})=>{
     window.SixMRebinds?.hide();
     window.SixMPad?.dismiss(false,false);
     hide('app',true);shell.reset();actions.reset();ui.pending=false;
-    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers';
+    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers'; ui.after=null;
     document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab==='servers')));
     txt('directError','');
     return;
@@ -263,12 +267,18 @@ window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-part') {
     if(!ui.building || !Array.isArray(data.servers)) return;
     ui.building.servers.push(...data.servers);
-    if(data.done){ ui.model=ui.building; ui.building=null; hide('app',false); render(); }
+    if(data.done){ ui.model=ui.building; ui.building=null; hide('app',false); render(); afterSettings(); }
     return;
   }
   if(data?.type!=='sixm-directory' || !Array.isArray(data.servers))return;
-  ui.model=data; hide('app',false);render();
+  ui.model=data; hide('app',false);render();afterSettings();
 });
+// What was asked for from Settings, once the browser is back.
+function afterSettings(){
+  const then=ui.after;ui.after=null;
+  if(then==='guide'&&shell.current()!=='guide')guide(true);
+  else if(then==='direct')$('address').focus({preventScroll:true});
+}
 document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
   ui.filter=b.dataset.filter;
   document.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
@@ -276,10 +286,10 @@ document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
 });
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 $('search').oninput=render;
-$('refresh').onclick=()=>action('refresh');$('native').onclick=()=>action('classic');
+$('refresh').onclick=()=>action('refresh');$('native').onclick=()=>inSettings()?window.SixMRebinds?.leave('classic'):action('classic');
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
-$('guideOpen').onclick=()=>guide(shell.current()!=='guide');
-$('settingsOpen').onclick=()=>action('settings');
+$('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.current()!=='guide');
+$('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
 $('guideBack').onclick=()=>guide(false);
 $('join').onclick=join;
 $('favourite').onclick=favourite;

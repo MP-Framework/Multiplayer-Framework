@@ -774,11 +774,17 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "binding-set"=>crate::keys::set_one(m,&data),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
-                "close"|"back"=>Ok(json!({"ok":true})),
+                "close"|"back"|"browser"|"classic"=>Ok(json!({"ok":true})),
                 _=>Err("Not available in SixM controls.".into()),
             };
             crate::nui::reply(crate::directory::OWNER,token,result);
-            if matches!(route.as_str(),"close"|"back"){set_open(m,false);}
+            match route.as_str() {
+                "close"|"back"=>set_open(m,false),
+                // The page's own tabs: from Settings back to the browser, still open.
+                "browser"=>with(|s| {s.rebinds=false;s.settings_note=None;}),
+                "classic"=>{with(|s| {s.rebinds=false;s.settings_note=None;});choose_classic(m);}
+                _=>{}
+            }
             continue;
         }
         let result = match route.as_str() {

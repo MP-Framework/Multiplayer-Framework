@@ -254,6 +254,16 @@ assert(sent.at(-1)[0]==='/direct'&&sent.at(-1)[1].address==='192.0.2.9:7777','Di
 pad('page_up');assert(by('listName').textContent==='History','LB goes back');
 by('native').click();await new Promise(r=>setTimeout(r,10));
 assert(sent.at(-1)[0]==='/classic','Classic view is one click');
+const settings={type:'sixm-rebinds',rows:[{id:'menu',label:'Server browser',group:'Shortcuts',key:119,pad:0,defaultKey:119,defaultPad:0}],keys:[[0,'Unbound'],[119,'F8']],pads:[[0,'Unbound']]};
+post(settings);
+assert(!by('rebinds').hidden&&!document.querySelector('.mast').hidden&&getComputedStyle(document.querySelector('.mast')).display!=='none','Settings keeps the browser header and its tabs');
+document.querySelector('[data-tab=favourites]').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/browser','A header tab leaves Settings for the browser: '+sent.at(-1)[0]);
+post(model);
+assert(by('rebinds').hidden&&!by('directory').hidden&&by('listName').textContent==='Favourites','The browser comes back on the tab picked');
+post(settings);by('guideOpen').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/browser','Guide also leaves Settings first');
+post(model);assert(!by('guide').hidden,'and opens once the browser is back');
 post({type:'sixm-directory-park'});post({...model,history:[],news:[]});
 assert(by('newsBox').hidden&&by('recentBox').hidden&&by('listName').textContent==='All servers','No history or news: nothing empty is shown, and F8 opens on Servers');
 `,'directory-launcher');
