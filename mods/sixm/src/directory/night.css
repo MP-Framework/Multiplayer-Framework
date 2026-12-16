@@ -57,6 +57,27 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 /* Recently played */
 .side{width:clamp(300px,29vw,560px);flex:none;align-self:stretch;display:flex;flex-direction:column;justify-content:space-between;gap:clamp(14px,2.2vh,24px)}
 .recent{width:100%}
+/* Most popular: one card at a time, sliding up to the next every 5 seconds */
+.popular{width:100%}
+.side-head{display:flex;align-items:center;justify-content:space-between}
+.side-head h2,.popular h2{margin:0;font:700 15px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+.dots{display:flex;gap:6px}
+.dots i{width:6px;height:6px;border-radius:3px;background:var(--line2);transition:width .3s,background .3s}
+.dots i.on{width:18px;background:var(--lime)}
+.popular-stage{position:relative;margin-top:12px;height:clamp(56px,6.6vh,72px);overflow:hidden;border-radius:10px}
+.popular-stage .pop{position:absolute;inset:0;height:100%;overflow:hidden}
+.pop .rank{font:italic 800 clamp(20px,1.3vw,26px)/1 var(--display);color:var(--lime);width:34px;flex:none}
+.pop .pop-time{position:absolute;left:0;bottom:0;height:2px;width:100%;background:var(--lime);opacity:.55;transform-origin:left;transform:scaleX(0);animation:popTime 5s linear forwards}
+.pop.enter{animation:popIn .5s cubic-bezier(.2,.8,.2,1) both}
+.pop.leave{animation:popOut .5s cubic-bezier(.6,0,.8,.2) both;pointer-events:none}
+.pop.enter .rank,.pop.enter .tile{animation:popPunch .6s .12s cubic-bezier(.2,.9,.3,1.4) both}
+.popular-stage:hover .pop-time,.popular-stage:focus-within .pop-time{animation-play-state:paused}
+@keyframes popIn{from{transform:translateY(105%);opacity:0;filter:blur(3px)}to{transform:none;opacity:1;filter:none}}
+@keyframes popOut{from{transform:none;opacity:1}to{transform:translateY(-70%);opacity:0;filter:blur(3px)}}
+@keyframes popPunch{from{transform:scale(.6);opacity:0}to{transform:none;opacity:1}}
+@keyframes popTime{to{transform:scaleX(1)}}
+@media(max-width:1400px){.pop .tile{display:none}.pop .rank{width:auto}}
+@media(prefers-reduced-motion:reduce){.pop.enter,.pop.leave,.pop.enter .rank,.pop.enter .tile{animation:none}}
 /* Project support, above Recently played */
 .fluxer-card{display:flex;align-items:center;gap:14px;width:100%;padding:clamp(10px,1.6vh,16px) 16px;border:1px solid #48f4dc40;border-radius:var(--r2);background:linear-gradient(90deg,#48f4dc14,#48f4dc05);text-align:left}
 .fluxer-card:hover{border-color:var(--lime);background:linear-gradient(90deg,#48f4dc22,#48f4dc0a)}

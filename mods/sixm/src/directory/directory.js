@@ -132,7 +132,7 @@ function kicker(it){
 }
 function renderSelection() {
   const m=ui.model; if(!m)return;
-  for(const row of [...$('list').children,...$('recent').children]){
+  for(const row of [...$('list').children,...$('recent').children,...$('popular').children]){
     const selected=(row.dataset.server||row.dataset.pick)===ui.selected;
     row.classList.toggle('selected',selected);
     row.setAttribute('aria-pressed',String(selected));
@@ -184,6 +184,54 @@ function card(it){
   btn.onclick=()=>{ui.selected=it.key;renderSelection();};
   return btn;
 }
+// Most popular: the three listed servers with the most players right now, one at a time.
+// The line along the card's foot fills over 5 seconds, then the next slides in; it waits
+// while the pointer or the pad is on the card.
+const pop={keys:[],at:0};
+const POP_TIME=5000;
+function popCard(s,rank){
+  const it=serverItem(s), btn=el('button','card pop');
+  btn.type='button';btn.dataset.pick=it.key;
+  const what=el('span','what');what.append(el('strong','',it.name),el('small','',s.players+' playing'+(it.tags?.length?' · '+it.tags.slice(0,2).join(' · '):'')));
+  const p=ping(s.ping);
+  btn.append(el('span','rank','#'+rank),tile(it.name),what,el('span','ping '+p.cls,p.text),el('span','players',s.players+' / '+s.capacity));
+  btn.onclick=()=>{ui.selected=it.key;renderSelection();};
+  btn.classList.toggle('selected',ui.selected===it.key);
+  return btn;
+}
+function popTimer(card,many){
+  const bar=el('span','pop-time');card.append(bar);
+  if(!many){bar.hidden=true;return;}
+  bar.style.animationDuration=POP_TIME+'ms';
+  bar.addEventListener('animationend',()=>{if(!$('app').hidden&&card.isConnected&&!card.classList.contains('leave'))showPopular(1);});
+}
+function showPopular(step){
+  const stage=$('popular'), list=pop.keys.map(listed).filter(Boolean);
+  if(!list.length){stage.replaceChildren();$('popularDots').replaceChildren();return;}
+  pop.at=((pop.at+(step||0))%list.length+list.length)%list.length;
+  const next=popCard(list[pop.at],pop.at+1), old=stage.querySelector('.pop:not(.leave)');
+  if(!step&&old&&old.dataset.pick===next.dataset.pick){
+    // The same server with fresh numbers: keep its card, and its timer running.
+    const bar=old.querySelector('.pop-time');
+    for(const n of [...old.childNodes])if(n!==bar)n.remove();
+    for(const n of [...next.childNodes])old.insertBefore(n,bar);
+    old.classList.toggle('selected',next.classList.contains('selected'));
+    if(bar)bar.hidden=list.length<2;
+  }else{
+    popTimer(next,list.length>1);
+    if(step&&old&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+      old.classList.add('leave');next.classList.add('enter');stage.append(next);
+      setTimeout(()=>old.remove(),520);
+    }else stage.replaceChildren(next);
+  }
+  $('popularDots').replaceChildren(...list.map((_,i)=>el('i',i===pop.at?'on':'')));
+}
+function renderPopular(){
+  const top=(ui.model?.servers||[]).filter(s=>s.players>0&&s.compatible!==false).sort((a,b)=>b.players-a.players||a.name.localeCompare(b.name)).slice(0,3).map(s=>s.id);
+  hide('popularBox',!top.length);
+  const cur=pop.keys[pop.at];pop.keys=top;pop.at=Math.max(0,top.indexOf(cur));
+  showPopular(0);
+}
 function renderNews(){
   const news=Array.isArray(ui.model.news)?ui.model.news:[];
   hide('newsBox',!news.length);
@@ -222,7 +270,8 @@ function render() {
   list.replaceChildren(...ui.visible.map(row));
   list.scrollTop=prev;
   if (focus) Array.from(list.children).find(b=>b.dataset.server===focus)?.focus({preventScroll:true});
-  const recent=history().slice(0,3);
+  renderPopular();
+  const recent=history().slice(0,1);
   hide('recentBox',!recent.length);
   $('recent').replaceChildren(...recent.map(v=>card(visitItem(v))));
   renderNews();
@@ -284,7 +333,7 @@ window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-park') {
     window.SixMRebinds?.hide();
     window.SixMPad?.dismiss(false,false);
-    hide('app',true);shell.reset();actions.reset();ui.pending=false;
+    hide('app',true);shell.reset();actions.reset();ui.pending=false;pop.keys=[];pop.at=0;$('popular').replaceChildren();
     ui.model=null; ui.building=null; ui.visible=[]; ui.picture=''; ui.header=null; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers'; ui.after=null;
     document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab==='servers')));
     txt('directError','');
@@ -322,7 +371,9 @@ $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.curre
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
 // Your name and Fluxer live in Settings, under General.
 $('account').onclick=()=>inSettings()?window.SixMRebinds?.section('general'):action('settings');
-$('fluxerLink').onclick=$('guideFluxer').onclick=$('fluxerCard').onclick=()=>void community();
+$('guideFluxer').onclick=$('fluxerCard').onclick=()=>void community();
+// A picture that won't load shows the initial instead.
+$('accountPicture').onerror=()=>{hide('accountPicture',true);hide('accountInitial',false);};
 document.querySelectorAll('[data-topic]').forEach(b=>b.onclick=()=>topic(b.dataset.topic));
 $('guideBack').onclick=()=>guide(false);
 $('join').onclick=join;
