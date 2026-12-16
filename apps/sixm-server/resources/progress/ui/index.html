@@ -2,28 +2,14 @@
 <html lang="en">
 <head><meta charset="utf-8"><link rel="stylesheet" href="rank.css"></head>
 <body>
-  <section id="bar" class="bar" hidden aria-live="polite">
-    <div class="badge" id="from"><span>1</span></div>
-    <div class="track">
-      <div class="fill" id="fill"></div>
-      <div class="gain" id="gainfill"></div>
-      <div class="nums"><span id="why"></span><b id="nums">0 / 500</b></div>
+  <div id="bar" class="bar" hidden>
+    <div class="rank" id="from">1</div>
+    <div class="middle">
+      <div class="track" id="track"></div>
+      <div class="nums" id="nums">0 / 500</div>
     </div>
-    <div class="badge next" id="to"><span>2</span></div>
-    <div class="plus" id="plus"></div>
-  </section>
-
-  <section id="up" class="up" hidden>
-    <p class="kicker">MP Framework</p>
-    <h1>Rank up</h1>
-    <div class="big" id="upnum">2</div>
-  </section>
-
-  <section id="daily" class="daily" hidden>
-    <header><b>Daily</b><i>Vice City</i><span id="left"></span></header>
-    <ul id="tasks"></ul>
-    <footer id="dfoot"></footer>
-  </section>
+    <div class="rank" id="to">2</div>
+  </div>
   <script src="rank.js"></script>
 </body>
 </html>

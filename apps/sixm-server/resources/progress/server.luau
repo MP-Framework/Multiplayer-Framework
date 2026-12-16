@@ -107,6 +107,7 @@ local function did(id, what, n)
 			if s.counts[i] >= t.count then
 				s.done[i] = true
 				say(id, string.format("Daily task done: %s.", string.format(t.text, t.count)))
+				net.emit(id, "progress:task", {text=string.format(t.text, t.count)})
 				give(id, k, s, C.daily_xp, "for a daily task")
 				pay(id, C.daily_cash, "for a daily task")
 				local all = true
