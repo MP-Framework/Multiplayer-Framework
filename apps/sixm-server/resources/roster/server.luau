@@ -33,11 +33,15 @@ set_interval(EVERY, function()
         here[p.id] = true
         local level = level_of(p.id)
         if levels[p.id] ~= level then
-            levels[p.id] = level
             table.insert(changed, {id=p.id, level=level})
         end
     end
-    if #changed > 0 then net.emit(-1, "roster:changed", changed) end
+    -- Stored only once sent: a pass cut short (an error, the time limit)
+    -- stores nothing, so the next one finds the same changes and sends them.
+    if #changed > 0 then
+        net.emit(-1, "roster:changed", changed)
+        for _, c in changed do levels[c.id] = c.level end
+    end
     -- Left: nothing to send, their row goes with them.
     for id in levels do
         if not here[id] then levels[id] = nil; gone[id] = true end
