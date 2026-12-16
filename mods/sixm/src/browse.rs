@@ -260,17 +260,30 @@ fn name_on_list(servers: &[Listed], address: &str, pin: Option<&str>) -> Option<
     (!name.is_empty()).then_some(name)
 }
 
-/// Notes the current server's name; call outside the resources' tick.
-pub fn note_current() {
+/// Notes the current server's name; call outside the resources' tick. A
+/// server joined without the browser (the launcher, `connect`) isn't on a
+/// list read yet: the list is read for it once, quietly.
+pub fn note_current(m: &Mod) {
     {
         let c = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
         if c.0.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
             return;
         }
     }
-    let name = net::destination().and_then(|(address, pin)| name_on_list(&browse().servers, &address, pin.as_deref()));
+    let at = net::destination();
+    let name = at.as_ref().and_then(|(address, pin)| name_on_list(&browse().servers, address, pin.as_deref()));
+    if let Some((address, _)) = at.as_ref().filter(|_| name.is_none()) {
+        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        if asked.as_deref() != Some(address.as_str()) {
+            *asked = Some(address.clone());
+            refresh(m);
+        }
+    }
     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), name);
 }
+
+/// The server the list was last read for by [`note_current`].
+static ASKED: Mutex<Option<String>> = Mutex::new(None);
 
 /// The current server's name, as last noted; None off the list or in none.
 pub fn current_name() -> Option<String> {
