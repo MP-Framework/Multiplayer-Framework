@@ -1,10 +1,42 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
-const ui = { building: null, model: null, selected: null, filter: 'all', pending: false, visible: [], setupKey: null, nameError: '' };
+const TABS=['servers','favourites','history','direct'];
+const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
+const el = (tag,cls,text) => { const e=document.createElement(tag); if(cls)e.className=cls; if(text!=null)e.textContent=text; return e; };
+const STAR='M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z';
+function icon(path,cls){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');if(cls)svg.setAttribute('class',cls);
+  p.setAttribute('d',path);svg.append(p);return svg;
+}
+// Listings carry no picture: a flat tile in a colour picked from the name, with its initials.
+const TILE=['#c2456f','#c9733f','#2f8f82','#5b55c9','#9a4a86','#3b7fb8','#6b7d3a','#4f4859'];
+function tile(name,cls){
+  let h=0;for(const c of name||'')h=(h*31+c.charCodeAt(0))>>>0;
+  const words=(name||'?').replace(/[^\p{L}\p{N} ]/gu,' ').split(/\s+/).filter(Boolean);
+  const t=el('span','tile '+(cls||''),(words.length>1?words[0][0]+words[1][0]:(words[0]||'?').slice(0,2)).toUpperCase());
+  t.style.background=TILE[h%TILE.length];t.setAttribute('aria-hidden','true');return t;
+}
+function ping(ms){
+  if(typeof ms!=='number')return {text:'—',cls:'none'};
+  return {text:ms+' ms',cls:ms<60?'good':ms<120?'fair':'poor'};
+}
+function ago(at){
+  if(!at)return '';
+  const s=Math.max(0,Date.now()/1000-at);
+  if(s<90)return 'just now';
+  if(s<3600)return Math.round(s/60)+' minutes ago';
+  if(s<5400)return 'an hour ago';
+  if(s<86400)return Math.round(s/3600)+' hours ago';
+  const d=Math.round(s/86400);
+  if(d===1)return 'yesterday';
+  if(d<30)return d+' days ago';
+  return 'on '+new Date(at*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short'});
+}
 function validCharacterName(raw) {
   const value=raw.trim();
   return /^[A-Za-z0-9][A-Za-z0-9 _-]{1,14}[A-Za-z0-9]$/.test(value) && !value.includes('  ') && !/^(player|unnamed)$/i.test(value);
@@ -18,6 +50,7 @@ const actions=SixMMenu.createActions({
   onBusy(value){ui.pending=value;buttons();},
   onError(route,message){
     if(route==='name' && ui.model?.setup){ui.nameError=message;nameFeedback();}
+    else if(route==='direct')txt('directError',message);
     else txt('status',message);
   },
 });
@@ -34,74 +67,150 @@ function back() {
   if(shell.current()==='guide'){guide(false);return;}
   void action(ui.model?.setup?'back':'close');
 }
-function active() { return ui.visible.find(s => s.id === ui.selected); }
+// Servers and the history in one shape: `key` is a listed server's id, or `h<n>` for a visit
+// to a server that is no longer listed (an address typed in, mostly).
+const history = () => ui.model?.history || [];
+const listed = id => ui.model?.servers.find(s=>s.id===id);
+function visitItem(v){
+  const s=v.id&&listed(v.id);
+  return s?{...serverItem(s),visit:v}:{key:'h'+v.index,name:v.name,description:v.direct?'Joined by address':'No longer listed',tags:[],visit:v};
+}
+function serverItem(s){
+  return {key:s.id,server:s,name:s.name,description:s.description,tags:s.tags,visit:history().find(v=>v.id===s.id)};
+}
+function find(key){
+  if(!key)return null;
+  const s=listed(key);if(s)return serverItem(s);
+  const v=history().find(v=>'h'+v.index===key);return v?visitItem(v):null;
+}
+function active() { return find(ui.selected); }
 function buttons() {
-  const s = active(), m = ui.model;
+  const it = active(), s = it?.server, m = ui.model;
   // The server the game is in can always be left.
-  $('join').disabled = ui.pending || !s || !s.connected && (!s.compatible || m.joining);
+  $('join').disabled = ui.pending || !it || (s ? !s.connected && (!s.compatible || m.joining) : m.joining);
   $('switchMode').disabled = ui.pending;
+  $('favourite').disabled = ui.pending || !s;
   $('refresh').disabled = ui.pending || !m || m.reading;
+  $('directJoin').disabled = ui.pending || !!m?.joining;
   $('saveName').disabled = ui.pending || !!m?.joining;
   $('character').readOnly = !!m?.joining;
 }
+function kicker(it){
+  const s=it?.server, first=history()[0];
+  if(s?.connected)return ui.model.joining?'Joining':'You are here';
+  if(it?.visit&&first&&it.visit.index===first.index)return 'Continue · '+ago(first.at);
+  if(it?.visit)return 'Played '+ago(it.visit.at);
+  return s?modeName(s.mode)+(s.compatible?'':' · Needs another MP Framework version'):'';
+}
 function renderSelection() {
   const m=ui.model; if(!m)return;
-  for(const row of $('list').children){
-    const selected=row.dataset.server===ui.selected;
+  for(const row of [...$('list').children,...$('recent').children]){
+    const selected=(row.dataset.server||row.dataset.pick)===ui.selected;
     row.classList.toggle('selected',selected);
     row.setAttribute('aria-pressed',String(selected));
   }
-  const s=active();
-  txt('serverMode',s?modeName(s.mode):'The directory');
-  txt('serverName',s?.name||'Select a server');
-  txt('serverDescription',s?.description|| (s?'Choose Join server to see the next step.':'See who’s online, check the mode and choose where to play.'));
-  txt('serverStatus',s ? (s.compatible?'Compatible':'Different protocol') : '');
-  txt('population',s ? s.players+' / '+s.capacity+' players listed' : '');
-  $('fill').style.width=(s&&s.capacity>0?Math.min(100,100*s.players/s.capacity):0)+'%';
-  const tags=$('tags');tags.replaceChildren();for(const tag of s?.tags||[]){const t=document.createElement('span');t.textContent=tag;tags.append(t);}
+  const it=active(), s=it?.server;
+  txt('serverKicker',kicker(it));
+  txt('serverName',it?.name||'Select a server');
+  txt('serverDescription',it?.description||'');
+  const tags=$('tags');tags.replaceChildren();
+  if(s)tags.append(el('span','',modeName(s.mode)));
+  for(const tag of it?.tags||[])tags.append(el('span','',tag));
+  txt('population',s ? s.players+' / '+s.capacity+' players' : '');
+  const p=s?ping(s.ping):null;
+  txt('serverPing',p?.text);$('serverPing').className='ping '+(p?.cls||'');
+  const fav=!!s?.favourite;
+  $('favourite').setAttribute('aria-pressed',String(fav));
+  $('favourite').setAttribute('aria-label',fav?'Remove from favourites':'Add to favourites');
   const switchNeeded = !!(s && m.switches?.[s.mode]);
   const showSwitch=switchNeeded && m.confirm===s.id && !s.connected;
   hide('switchMode', !showSwitch);
   hide('switchHint', !switchNeeded);
-  $('join').firstChild.nodeValue=s?.connected?(m.joining?'Cancel join ':'Disconnect '):m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':'Join server ';
+  hide('fluxerHint', !(s?.fluxer && !s.connected));
+  $('join').firstChild.nodeValue=s?.connected?(m.joining?'Cancel join ':'Disconnect '):m.joining?'Connecting… ':showSwitch?'Mode switch required ':switchNeeded?'Review mode switch ':s?.fluxer?'Join with Fluxer ':'Join ';
   hide('join', !!showSwitch);
   buttons();
 }
+function row(it){
+  const s=it.server, btn=el('button','row'+(s&&!s.compatible?' old':''));
+  btn.type='button';btn.dataset.server=it.key;
+  const what=el('span','what');
+  if(s?.favourite)what.append(icon(STAR,'fav'));
+  what.append(el('strong','',it.name),el('small','',it.visit&&ui.tab==='history'?(it.description?ago(it.visit.at)+' · '+it.description:ago(it.visit.at)):s?(s.compatible?it.description:'Needs another MP Framework version'):it.description));
+  const tags=el('span','row-tags');for(const t of (it.tags||[]).slice(0,2))tags.append(el('span','',t));
+  const p=s?ping(s.ping):{text:'',cls:''};
+  btn.append(tile(it.name),what,tags,el('span','ping '+p.cls,p.text),el('span','players',s?s.players+' / '+s.capacity:''));
+  btn.onclick=()=>{ui.selected=it.key;renderSelection();};
+  btn.onfocus=()=>{
+    if(document.documentElement.dataset.sixmInput!=='pad'||ui.selected===it.key)return;
+    ui.selected=it.key;renderSelection();
+  };
+  return btn;
+}
+function card(it){
+  const s=it.server, btn=el('button','card');
+  btn.type='button';btn.dataset.pick=it.key;
+  const what=el('span','what');what.append(el('strong','',it.name),el('small','',(it.visit.direct?'Joined by address · ':'Played ')+ago(it.visit.at)));
+  const p=s?ping(s.ping):{text:'',cls:''};
+  btn.append(tile(it.name),what,el('span','ping '+p.cls,p.text),el('span','players',s?s.players+' / '+s.capacity:''));
+  btn.onclick=()=>{ui.selected=it.key;renderSelection();};
+  return btn;
+}
+function renderNews(){
+  const news=Array.isArray(ui.model.news)?ui.model.news:[];
+  hide('newsBox',!news.length);
+  const box=$('news');box.replaceChildren();
+  for(const n of news){
+    const a=el('article'),date=el('div','date'),d=new Date((n.date||'')+'T12:00:00Z'),body=el('div');
+    if(!isNaN(d)){date.append(el('div','day',String(d.getUTCDate()).padStart(2,'0')),el('div','month',d.toLocaleDateString('en-GB',{month:'short',timeZone:'UTC'})));}
+    body.append(el('h3','',n.title));if(n.body)body.append(el('p','',n.body));
+    a.append(date,body);box.append(a);
+  }
+}
+function items(){
+  const m=ui.model, q=$('search').value.trim().toLocaleLowerCase();
+  const match=it=>!q||[it.name,it.description,...(it.tags||[]),it.server?modeName(it.server.mode):''].join(' ').toLocaleLowerCase().includes(q);
+  if(ui.tab==='history')return history().map(visitItem).filter(match);
+  return m.servers.filter(s=>(ui.filter==='all'||s.mode===ui.filter)&&(ui.tab!=='favourites'||s.favourite)).map(serverItem).filter(match);
+}
+function setTab(tab){
+  if(!TABS.includes(tab))return;
+  if(shell.current()==='guide')shell.back();
+  ui.tab=tab;
+  document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===tab)));
+  render();
+  if(tab==='direct')$('address').focus({preventScroll:true});
+}
 function render() {
   const m = ui.model; if (!m) return;
-  const q = $('search').value.trim().toLocaleLowerCase();
-  ui.visible = m.servers.filter(s => (ui.filter === 'all' || s.mode === ui.filter) &&
-    (!q || [s.name, s.description, ...s.tags, modeName(s.mode)].join(' ').toLocaleLowerCase().includes(q)));
-  const sort = $('sort').value;
-  if (sort === 'name') ui.visible.sort((a,b) => a.name.localeCompare(b.name));
-  if (sort === 'players') ui.visible.sort((a,b) => b.players - a.players || a.name.localeCompare(b.name));
-  if (!active()) ui.selected = ui.visible[0]?.id || null;
+  ui.visible = ui.tab==='direct'?[]:items();
+  // First the server to continue on, if it is still listed; then the first one shown.
+  if (!active()) ui.selected = (history()[0] && visitItem(history()[0]).key) || ui.visible[0]?.key || m.servers[0]?.id || null;
   const list = $('list'), prev = list.scrollTop, focus = document.activeElement?.dataset?.server;
-  list.replaceChildren();
-  for (const s of ui.visible) {
-    const btn = document.createElement('button'); btn.type='button'; btn.dataset.server=s.id;
-    btn.className='row' + (s.id===ui.selected?' selected':''); btn.setAttribute('aria-pressed',String(s.id===ui.selected));
-    const icon=document.createElement('span'); icon.className='type '+s.mode;icon.textContent=s.mode==='story'?'◇':'◈'; icon.setAttribute('aria-hidden','true');
-    const meta=document.createElement('span'), title=document.createElement('strong'), mode=document.createElement('small');
-    title.textContent=s.name; mode.textContent=s.compatible?modeName(s.mode):'Different protocol';meta.append(title,mode);
-    const count=document.createElement('span');count.className='occupancy';count.textContent=s.players+' / '+s.capacity;
-    btn.append(icon,meta,count);
-    btn.onclick=()=> {ui.selected=s.id;renderSelection();};
-    btn.onfocus=()=>{
-      if(document.documentElement.dataset.sixmInput!=='pad'||ui.selected===s.id)return;
-      ui.selected=s.id;renderSelection();
-    };
-    list.append(btn);
-  }
+  list.replaceChildren(...ui.visible.map(row));
   list.scrollTop=prev;
   if (focus) Array.from(list.children).find(b=>b.dataset.server===focus)?.focus({preventScroll:true});
-  hide('empty', ui.visible.length!==0);
-  txt('emptyTitle',m.reading?'Checking the directory…':m.error&&!m.servers.length?'Directory unavailable':m.servers.length?'No matching servers':'No servers listed');
-  txt('emptyCopy',m.reading?'The server list will appear here.':m.error&&!m.servers.length?'Refresh to try again.':m.servers.length?'Try another mode or clear your search.':'Try refreshing in a moment.');
+  const recent=history().slice(0,3);
+  hide('recentBox',!recent.length);
+  $('recent').replaceChildren(...recent.map(v=>card(visitItem(v))));
+  renderNews();
+  const direct=ui.tab==='direct';
+  hide('directForm',!direct);hide('list',direct);hide('listLabel',direct);
+  hide('empty', direct || ui.visible.length!==0);
+  txt('listName',{servers:'All servers',favourites:'Favourites',history:'History',direct:'Direct connect'}[ui.tab]);
+  txt('listCount',direct?'':String(ui.visible.length));
+  $('directory').querySelector('.query').hidden=direct;
+  const q=$('search').value.trim();
+  const [title,copy]=m.reading&&!m.servers.length?['Checking the server list…','The servers will appear here.']:
+    ui.tab==='favourites'&&!q?(m.servers.some(s=>s.favourite)?['None in this mode','Try another mode.']:['No favourites yet','Star a server to keep it here.']):
+    ui.tab==='history'&&!q?['Nothing played yet','The servers you join show up here.']:
+    m.error&&!m.servers.length?['Server list unavailable','Refresh to try again.']:
+    m.servers.length?['No matching servers','Try another mode or clear your search.']:['No servers listed','Try refreshing in a moment.'];
+  txt('emptyTitle',title);txt('emptyCopy',copy);
   renderSelection();
-  txt('modeNow',modeName(m.mode));
+  txt('modeNow',modeName(m.mode));txt('playerName',m.player);
   document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
-  txt('status',m.note || (m.error?'Couldn’t refresh the directory. Showing the last list.':m.reading?'Refreshing directory…':ui.visible.length+' of '+(m.total ?? m.servers.length)+' servers'));
+  txt('status',m.note || (m.error?'Couldn’t refresh the server list. Showing the last one.':m.reading?'Refreshing the server list…':(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');
   const readingGuide=shell.current()==='guide';
@@ -109,8 +218,8 @@ function render() {
   $('app').classList.toggle('is-welcome',welcome&&!readingGuide);
   if (welcome) {
     const setup=m.setup,target=setup.target || '',key=target || 'startup';
-    txt('welcomeTitle',target?'Choose a character name':'Welcome to SixM');
-    txt('welcomeCopy',target?'Pick the name other players will see in '+target+'.':'Pick the name other players will see. SixM remembers it on this installation.');
+    txt('welcomeTitle',target?'Choose a character name':'Welcome to MP Framework');
+    txt('welcomeCopy',target?'Pick the name other players will see in '+target+'.':'Pick the name other players will see. MP Framework remembers it on this installation.');
     $('saveName').firstChild.nodeValue=m.joining?'Joining... ':target?'Save name and join ':'Save name and browse ';
     txt('cancelName',target?'Back':'Not now');
     txt('status',m.joining?'Connecting to the server...':'Your name is saved here. Servers check availability when you join.');
@@ -122,6 +231,18 @@ function render() {
   } else {ui.setupKey=null;ui.nameError='';}
   buttons();
 }
+function join(){
+  const it=active();if(!it||ui.pending)return;
+  const s=it.server;
+  if(!s){void action('rejoin',{index:it.visit.index});return;}
+  if(s.connected){void action('disconnect',{id:s.id});return;}
+  void action('join',s.fluxer?{id:s.id,fluxer:true}:{id:s.id});
+}
+function favourite(){
+  const s=active()?.server;if(!s||ui.pending)return;
+  s.favourite=!s.favourite;render();
+  void action('favourite',{id:s.id,on:s.favourite});
+}
 window.addEventListener('message',({data})=>{
   if(data?.type==='sixm-rebinds'){
     hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);return;
@@ -130,7 +251,9 @@ window.addEventListener('message',({data})=>{
     window.SixMRebinds?.hide();
     window.SixMPad?.dismiss(false,false);
     hide('app',true);shell.reset();actions.reset();ui.pending=false;
-    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError='';
+    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers';
+    document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab==='servers')));
+    txt('directError','');
     return;
   }
   if (data?.type === 'sixm-directory-start') {
@@ -150,14 +273,28 @@ document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
   render();
 });
-$('search').oninput=render;$('sort').onchange=render;
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+$('search').oninput=render;
 $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>action('classic');
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>guide(shell.current()!=='guide');
 $('settingsOpen').onclick=()=>action('settings');
 $('guideBack').onclick=()=>guide(false);
-$('join').onclick=()=>{const s=active();if(s)void action(s.connected?'disconnect':'join',{id:s.id});};
-$('switchMode').onclick=()=>{const s=active();if(s)void action('switch',{id:s.id});};
+$('join').onclick=join;
+$('favourite').onclick=favourite;
+$('switchMode').onclick=()=>{const s=active()?.server;if(s)void action('switch',{id:s.id});};
+function direct(){
+  if(ui.pending||ui.model?.joining)return;
+  const address=$('address').value.trim();
+  if(!/^.+:\d{1,5}$/.test(address)){txt('directError','Enter the address as host:port.');$('address').focus();return;}
+  txt('directError','');
+  void action('direct',{address,fingerprint:$('fingerprint').value.trim()});
+}
+$('directJoin').onclick=direct;
+$('directForm').onsubmit=e=>{e.preventDefault();direct();};
+for(const id of ['address','fingerprint'])$(id).addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)direct();}
+});
 $('character').oninput=()=>{
   ui.nameError='';
   $('character').setAttribute('aria-invalid','false');
@@ -178,17 +315,19 @@ $('saveName').onclick=submitName;
 $('character').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)submitName();}
 });
+function step(down){
+  if(!ui.visible.length)return;
+  const i=ui.visible.findIndex(s=>s.key===ui.selected);
+  ui.selected=ui.visible[i<0?0:(i+(down?1:-1)+ui.visible.length)%ui.visible.length].key;renderSelection();
+  Array.from($('list').children).find(b=>b.dataset.server===ui.selected)?.scrollIntoView({block:'nearest'});
+}
 window.addEventListener('keydown',e=>{
   if(!ui.model||e.repeat||shell.current()==='rebinds')return;
   if(e.key==='Escape'){e.preventDefault();back();return;}
   if(e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action('close');return;}
   if(shell.current()==='guide'||ui.model.setup||SixMMenu.editable(e.target))return;
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
-    if(!ui.visible.length)return;
-    e.preventDefault();
-    const i=ui.visible.findIndex(s=>s.id===ui.selected);
-    ui.selected=ui.visible[(i+(e.key==='ArrowDown'?1:-1)+ui.visible.length)%ui.visible.length].id;render();
-    Array.from($('list').children).find(b=>b.dataset.server===ui.selected)?.scrollIntoView({block:'nearest'});
+    e.preventDefault();step(e.key==='ArrowDown');
   } else if(e.key==='Enter' && e.target.tagName!=='BUTTON' && !$('join').disabled && !$('join').hidden) {
     e.preventDefault();$('join').click();
   }
@@ -196,7 +335,7 @@ window.addEventListener('keydown',e=>{
 
 
 window.SixMPad?.bind($('app'),{
-  preferred:()=>ui.model?.setup?$('character'):$('list').querySelector('.selected'),
+  preferred:()=>ui.model?.setup?$('character'):ui.tab==='direct'?$('address'):$('list').querySelector('.selected'),
   keyboard:el=>({nameOnly:el===$('character')}),
   back,
   handle(control,active){
@@ -208,7 +347,12 @@ window.SixMPad?.bind($('app'),{
       return true;
     }
     if(control==='secondary'&&!ui.model.setup){$('settingsOpen').click();return true;}
-    if(!ui.model.setup&&(control==='up'||control==='down')&&
+    if((control==='page_up'||control==='page_down')&&!ui.model.setup){
+      setTab(TABS[(TABS.indexOf(ui.tab)+(control==='page_down'?1:TABS.length-1))%TABS.length]);
+      if(ui.tab!=='direct')$('list').querySelector('.selected')?.focus({preventScroll:true});
+      return true;
+    }
+    if(!ui.model.setup&&ui.tab!=='direct'&&(control==='up'||control==='down')&&
         (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
       const rows=Array.from($('list').children);
       const index=rows.findIndex(row=>row.dataset.server===(active?.dataset?.server||ui.selected));
@@ -219,7 +363,7 @@ window.SixMPad?.bind($('app'),{
       }
       return true;
     }
-    if(control==='accept'&&!ui.model.setup&&
+    if(control==='accept'&&!ui.model.setup&&ui.tab!=='direct'&&
         (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
       if(ui.pending)return true;
       if(active?.dataset?.server){ui.selected=active.dataset.server;renderSelection();}

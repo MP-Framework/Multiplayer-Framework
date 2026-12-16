@@ -221,6 +221,42 @@ pad('up');
 assert(document.activeElement.dataset.server==='city'&&by('serverName').textContent==='City','Up moves back to the previous server and updates details');
 pad('accept');assert(sent[0]?.[1]?.id==='city','The selected server and joined server must match');
 `,'directory-directions');
+check('mods/sixm/src/directory/index.html',`
+const now=Math.floor(Date.now()/1000);
+const model={type:'sixm-directory',mode:'free',player:'Pilot',servers:[
+  {id:'city',name:'City',mode:'free',tags:['Roleplay'],players:2,capacity:10,compatible:true,ping:42,favourite:false},
+  {id:'shore',name:'Shore',mode:'free',tags:[],players:1,capacity:10,compatible:true,ping:null,favourite:true,fluxer:true}],
+  history:[{index:0,name:'Shore',at:now-720,id:'shore',direct:false},{index:1,name:'192.0.2.7:7777',at:now-90000,id:null,direct:true}],
+  news:[{title:'A new server browser',body:'F8',date:'2026-12-16'}]};
+post(model);
+assert(by('serverName').textContent==='Shore'&&by('serverKicker').textContent.startsWith('Continue'),'The last server played is picked first: '+by('serverKicker').textContent);
+assert(by('join').textContent.trim()==='Join with Fluxer'&&!by('fluxerHint').hidden,'A Fluxer server says so before its join');
+assert(!by('newsBox').hidden&&by('news').textContent.includes('A new server browser'),'The news is shown');
+assert(by('recent').children.length===2&&!by('recentBox').hidden,'Recently played lists the history');
+by('join').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/join'&&sent.at(-1)[1].id==='shore'&&sent.at(-1)[1].fluxer===true,'Join with Fluxer says so: '+JSON.stringify(sent.at(-1)));
+by('recent').children[1].click();
+assert(by('serverName').textContent==='192.0.2.7:7777'&&by('serverKicker').textContent.startsWith('Played'),'A card picks its server');
+by('join').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/rejoin'&&sent.at(-1)[1].index===1,'A server joined by address is joined again by its place');
+[...by('list').children].find(r=>r.dataset.server==='city').click();
+by('favourite').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/favourite'&&sent.at(-1)[1].id==='city'&&sent.at(-1)[1].on===true,'The star saves the favourite');
+assert(by('favourite').getAttribute('aria-pressed')==='true','The star shows it at once');
+pad('page_down');
+assert(by('listName').textContent==='Favourites'&&by('list').children.length===2,'RB goes to Favourites, which lists both now');
+pad('page_down');assert(by('listName').textContent==='History'&&by('list').children.length===2,'Then History');
+pad('page_down');assert(!by('directForm').hidden&&by('list').hidden,'Then Direct connect');
+by('address').value='not an address';by('directJoin').click();
+assert(by('directError').textContent.includes('host:port')&&sent.at(-1)[0]!=='/direct','A bad address is caught on the page');
+by('address').value='192.0.2.9:7777';by('directJoin').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/direct'&&sent.at(-1)[1].address==='192.0.2.9:7777','Direct connect sends the address');
+pad('page_up');assert(by('listName').textContent==='History','LB goes back');
+by('native').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/classic','Classic view is one click');
+post({type:'sixm-directory-park'});post({...model,history:[],news:[]});
+assert(by('newsBox').hidden&&by('recentBox').hidden&&by('listName').textContent==='All servers','No history or news: nothing empty is shown, and F8 opens on Servers');
+`,'directory-launcher');
 check('apps/sixm-server/resources/chat/ui/index.html',`
 post({type:'sixm-server-chat',open:true,lines:[],initial:'Keyboard test',history:[]});
 const enter=(opts={})=>new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',...opts});

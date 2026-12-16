@@ -443,9 +443,10 @@ fn plates_alone() -> bool {
 }
 
 /// A server joined: it goes first in the browser's history.
-pub fn joined(m: &Mod, visit: store::Visit) {
+/// Favourites and history read again, after the F8 page changed them.
+pub fn reload_store(m: &Mod) {
     if let Some(u) = ui().as_mut() {
-        u.browser.joined(&m.data_dir(), visit);
+        u.browser.reload(&m.data_dir());
     }
 }
 

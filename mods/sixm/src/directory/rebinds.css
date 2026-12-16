@@ -1,14 +1,14 @@
 /* A full-height console sheet within the SixM browser, not a second window. */
 .shell[data-menu-route=rebinds]>.mast,.shell[data-menu-route=rebinds]>.bar{display:none}
-.shell[data-menu-route=rebinds]{padding:clamp(8px,3vh,34px) max(10px,5vw);background:#11101bc9}
-.binds{align-self:center;width:min(900px,100%);min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden;border:1px solid #d8aebb55;border-radius:13px;background:#171522;box-shadow:0 24px 66px #0d091299}
-.bindHero{position:relative;isolation:isolate;overflow:hidden;display:flex;flex:none;background:linear-gradient(108deg,#ffd2aa,#f6a3a9 63%,#d693b6);color:#291a2b;padding:clamp(12px,3vh,27px) clamp(13px,3vw,30px)}
-.bindHero h1{font:850 clamp(32px,7vh,70px)/.95 var(--display);letter-spacing:-.035em;margin:.13em 0}
-.bindHero p{margin:5px 0 0;font-weight:580}
-.bindBrand{font-weight:730;font-size:.84rem}
-.bindMotif{position:absolute;right:0;inset-block:0;width:45%;z-index:-1;background:linear-gradient(137deg,#ffffff20 14%,transparent 14% 33%,#38214516 33% 48%,transparent 48% 66%,#ffffff2d 66% 68%,transparent 68%)}
+.shell[data-menu-route=rebinds]{padding:clamp(8px,3vh,34px) max(10px,5vw);background:var(--base)}
+.binds{align-self:center;width:min(900px,100%);min-height:0;flex:1;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--line);background:var(--base)}
+.bindHero{position:relative;isolation:isolate;overflow:hidden;display:flex;flex:none;background:var(--panel);color:var(--ink);border-bottom:1px solid var(--line);padding:clamp(12px,3vh,27px) clamp(13px,3vw,30px)}
+.bindHero h1{font:800 clamp(32px,7vh,70px)/.95 var(--display);text-transform:uppercase;margin:.13em 0}
+.bindHero p{margin:5px 0 0;color:var(--dim)}
+.bindBrand{font:700 .95rem/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--rose)}
+.bindMotif{display:none;position:absolute;right:0;inset-block:0;width:45%;z-index:-1;background:linear-gradient(137deg,#ffffff20 14%,transparent 14% 33%,#38214516 33% 48%,transparent 48% 66%,#ffffff2d 66% 68%,transparent 68%)}
 .bindHead,.bindRow{display:grid;grid-template-columns:minmax(100px,1.3fr) minmax(76px,1fr) minmax(87px,1.25fr);gap:clamp(5px,1.5vw,21px);align-items:center}
-.bindHead{flex:none;padding:9px 20px;color:#f5bdab;background:#ffffff0a;font-weight:650;font-size:.82rem;border-bottom:1px solid #ffffff20}
+.bindHead{flex:none;padding:9px 20px;color:var(--mute);font-weight:650;font-size:.82rem;border-bottom:1px solid var(--line)}
 .bindRows{overflow:auto;min-height:0;flex:1;padding:0 20px;scrollbar-width:thin;scroll-padding:12px}
 .bindRows h2{margin:12px 0 4px;color:#f2bbad;font-size:.80rem;font-weight:700}
 .bindRow{min-height:42px;border-bottom:1px solid #ffffff12}

@@ -30,6 +30,7 @@ pub mod list;
 pub mod names;
 pub mod meet;
 pub mod nearby;
+pub mod ping;
 mod outbox;
 pub mod portmap;
 pub mod socket;

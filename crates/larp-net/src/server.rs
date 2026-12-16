@@ -2006,7 +2006,11 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await {
+                        let seen = conn.clone();
+                        // A browser's ping closes before its hello: not worth a line.
+                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await
+                            && !crate::ping::was_ping(&seen)
+                        {
                             log(format!("{from}: {e}"));
                         }
                     }

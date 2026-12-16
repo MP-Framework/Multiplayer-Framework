@@ -1,27 +1,64 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>SixM • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MP Framework • Server browser</title><link rel="stylesheet" href="menu-kit.css"><link rel="stylesheet" href="night.css"><script defer src="menu-kit.js"></script><link rel="stylesheet" href="rebinds.css"><script defer src="directory.js"></script><script defer src="rebinds.js"></script></head>
 <body><div id="app" class="shell" hidden>
-  <header class="mast"><div class="brand"><b>Six<span>M</span></b><i></i><span>Multiplayer</span></div><div class="headright"><span class="session"><i></i><span id="modeNow">Online</span></span><button id="settingsOpen" class="quiet" type="button">Settings</button><button id="guideOpen" class="quiet" type="button" aria-expanded="false" aria-controls="guide">Guide</button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser">×</button></div></header>
-  <section class="intro" id="directoryIntro" data-menu-screen="directory"><div><p class="eyebrow">SixM / Online</p><h1>Server browser<span>.</span></h1><p class="tagline">Pick a server and make the city yours.</p></div><span class="coordinate">25° 46′ N <span> / </span> 80° 12′ W</span></section>
-  <main class="split" id="directory" data-menu-screen="directory">
-    <section class="catalog" aria-label="Server directory">
-      <div class="tools"><div class="tabs" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All servers</button><button type="button" data-filter="free" aria-pressed="false">Online</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><button class="refresh quiet" id="refresh" type="button">↻ <span>Refresh</span></button></div>
-      <div class="query"><label class="search"><span aria-hidden="true">⌕</span><input type="search" id="search" placeholder="Search servers or tags" aria-label="Search servers or tags"></label><label class="sort"><span class="sr">Sort servers</span><select id="sort"><option value="recommended">Recommended</option><option value="players">Most players</option><option value="name">Name A–Z</option></select></label></div>
-      <div class="list-label" aria-hidden="true"><span>Server</span><span>Players</span></div>
-      <div id="list" class="list" aria-label="Servers"></div><div id="empty" class="empty" hidden><strong id="emptyTitle"></strong><p id="emptyCopy"></p></div>
+  <header class="mast">
+    <div class="brand" aria-label="MP Framework">MP <span>Framework</span></div>
+    <nav class="sections" aria-label="Browser sections"><button type="button" data-tab="servers" aria-pressed="true">Servers</button><button type="button" data-tab="favourites" aria-pressed="false">Favourites</button><button type="button" data-tab="history" aria-pressed="false">History</button><button type="button" data-tab="direct" aria-pressed="false">Direct</button><button id="settingsOpen" type="button">Settings</button><button id="guideOpen" type="button" aria-expanded="false" aria-controls="guide">Guide</button></nav>
+    <div class="headright"><span class="session"><span id="playerName"></span><span id="modeNow">Online</span></span><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  </header>
+  <main id="directory" class="browser" data-menu-screen="directory">
+    <section class="hero" aria-label="Selected server">
+      <div class="pick">
+        <p class="kicker" id="serverKicker"></p>
+        <h1 id="serverName">Select a server</h1>
+        <p id="serverDescription"></p>
+        <div class="pick-actions">
+          <button class="primary" id="join" type="button" disabled>Join <svg viewBox="0 0 16 18" aria-hidden="true"><path d="M0 0l16 9-16 9z"/></svg></button>
+          <button class="primary" id="switchMode" type="button" hidden>Switch and join</button>
+          <button class="star" id="favourite" type="button" aria-pressed="false" aria-label="Add to favourites" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg></button>
+          <span id="tags" class="tags"></span>
+          <span id="population" class="population"></span>
+          <span id="serverPing" class="ping"></span>
+        </div>
+        <p class="hint" id="switchHint" hidden>The game loads your last save in the new mode, then joins. Unsaved progress is lost.</p>
+        <p class="hint" id="fluxerHint" hidden>This server and its players see your Fluxer name and profile.</p>
+      </div>
+      <aside class="recent" id="recentBox" aria-labelledby="recentTitle" hidden>
+        <h2 id="recentTitle">Recently played</h2>
+        <div id="recent" class="recent-list"></div>
+      </aside>
     </section>
-    <aside class="detail" aria-label="Selected server">
-      <div class="postcard"><div class="postcard-title"><span>SixM</span><p>After dark</p></div></div>
-      <div class="detail-body"><div class="detail-top"><span class="chip" id="serverMode">The directory</span><span class="connection" id="serverStatus"></span></div><h2 id="serverName">Select a server</h2><p id="serverDescription">See who’s online, check the mode and choose where to play.</p>
-      <div class="pop"><span id="population"></span><div class="meter"><div id="fill"></div></div></div><div id="tags" class="tags"></div>
-      <div class="actions"><button class="primary" id="join" type="button" disabled>Join server <span aria-hidden="true">↗</span></button><button class="secondary" id="switchMode" type="button" hidden>Switch and join</button><p class="switch-hint" id="switchHint" hidden>The game loads your last save in the new mode, then joins. Unsaved progress is lost.</p></div></div>
-    </aside>
+    <div class="lower">
+      <section class="catalog" aria-labelledby="listTitle">
+        <div class="tools">
+          <h2 id="listTitle"><span id="listName">All servers</span> <span id="listCount" class="count"></span></h2>
+          <div class="query"><div class="modes" role="group" aria-label="Game mode"><button type="button" data-filter="all" aria-pressed="true">All</button><button type="button" data-filter="free" aria-pressed="false">Online</button><button type="button" data-filter="story" aria-pressed="false">Story</button></div><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input type="search" id="search" placeholder="Search servers or tags" aria-label="Search servers or tags"></label><button class="quiet refresh" id="refresh" type="button" aria-label="Refresh the list"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg></button></div>
+        </div>
+        <div class="list-label" id="listLabel" aria-hidden="true"><span></span><span>Server</span><span>Tags</span><span>Ping</span><span>Players</span></div>
+        <div id="list" class="list" aria-label="Servers"></div>
+        <div id="empty" class="empty" hidden><strong id="emptyTitle"></strong><p id="emptyCopy"></p></div>
+        <form id="directForm" class="direct" novalidate hidden>
+          <p>Join a server by its address, for one that isn&rsquo;t listed or is on your own network.</p>
+          <label for="address">Address</label>
+          <input id="address" autocomplete="off" spellcheck="false" maxlength="300" placeholder="host:port, e.g. 192.168.1.20:30120">
+          <label for="fingerprint">Fingerprint <small>(optional)</small></label>
+          <input id="fingerprint" autocomplete="off" spellcheck="false" maxlength="100" placeholder="64 letters and digits, from the server&rsquo;s owner">
+          <small>With a fingerprint, the game checks it is the server you meant.</small>
+          <p id="directError" class="direct-error" role="status" aria-live="polite"></p>
+          <div><button class="primary" id="directJoin" type="button">Join <svg viewBox="0 0 16 18" aria-hidden="true"><path d="M0 0l16 9-16 9z"/></svg></button></div>
+        </form>
+      </section>
+      <aside class="news" id="newsBox" aria-labelledby="newsTitle" hidden>
+        <h2 id="newsTitle">News</h2>
+        <div id="news" class="news-list"></div>
+      </aside>
+    </div>
   </main>
   <section class="welcome" id="welcome" data-menu-screen="welcome" aria-labelledby="welcomeTitle" hidden>
     <div class="welcome-form">
-      <p class="welcome-kicker">SixM &middot; First time here</p>
-      <h2 id="welcomeTitle">Welcome to SixM</h2>
-      <p id="welcomeCopy">Pick the name other players will see. SixM remembers it on this installation.</p>
+      <p class="welcome-kicker">MP Framework &middot; First time here</p>
+      <h2 id="welcomeTitle">Welcome to MP Framework</h2>
+      <p id="welcomeCopy">Pick the name other players will see. MP Framework remembers it on this installation.</p>
       <ol class="setup-steps" aria-label="First-join steps"><li aria-current="step">Choose a name</li><li>Pick a server</li></ol>
       <form id="nameForm" novalidate>
         <label for="character">Character name</label>
@@ -48,17 +85,17 @@
       <section><h2>Getting online</h2><p>Choose a character name, then pick a server. Online is one shared city. Story Mode uses your story session. Choose the server that matches your current mode.</p>
       <h2>What you share</h2><p>Players, outfits, traffic, people, fights, time and weather. Police, car damage, explosions and fires still run separately in each player&rsquo;s game.</p>
       <h2>Voice</h2><p>Hold <kbd data-talk-key>N</kbd> to talk. Hot mic is optional and off by default. <code>/voicerange</code> sets whisper, normal or shout. Volume and noise suppression are in Settings.</p>
-      <h2>Updates</h2><p>SixM updates itself when you leave a server or next start the game, never while you&rsquo;re connected.</p>
+      <h2>Updates</h2><p>MP Framework updates itself when you leave a server or next start the game, never while you&rsquo;re connected.</p>
       <h2>House rules</h2><p>Respect other players. No harassment, griefing, cheats or exploits. Check the rules on the server you join.</p>
       <h2>Community</h2><p>Support: <strong>fluxer.gg/5G405E0X</strong></p></section>
-      <section><h2>Controls</h2><dl><dt><kbd>F8</kbd></dt><dd>Server browser <small>RB + D-pad Up</small></dd><dt><kbd>F3</kbd></dt><dd>Spawn menu <small>LB + D-pad Left</small></dd><dt><kbd>T</kbd></dt><dd>Open chat (default) <small>LB + D-pad Right</small></dd><dt><kbd>`</kbd></dt><dd>Player list (Backtick) <small>RB + D-pad Down</small></dd><dt><kbd>H</kbd></dt><dd>Enter passenger seat <small>RB + D-pad Right</small></dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk</dd><dt><kbd>F9</kbd></dt><dd>SixM console</dd></dl>
+      <section><h2>Controls</h2><dl><dt><kbd>F8</kbd></dt><dd>Server browser <small>RB + D-pad Up</small></dd><dt><kbd>F3</kbd></dt><dd>Spawn menu <small>LB + D-pad Left</small></dd><dt><kbd>T</kbd></dt><dd>Open chat (default) <small>LB + D-pad Right</small></dd><dt><kbd>`</kbd></dt><dd>Player list (Backtick) <small>RB + D-pad Down</small></dd><dt><kbd>H</kbd></dt><dd>Enter passenger seat <small>RB + D-pad Right</small></dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk</dd><dt><kbd>F9</kbd></dt><dd>Console</dd></dl>
       <p>These are the defaults. Change most of them in Settings, under Controls.</p>
       <h2>Chat commands</h2><dl><dt><code>/help</code></dt><dd>List available commands</dd><dt><code>/l</code></dt><dd>Talk nearby</dd><dt><code>/w</code></dt><dd>Whisper to a player</dd><dt><code>/r</code></dt><dd>Reply to a whisper</dd><dt><code>/me</code></dt><dd>Describe an action</dd><dt><code>/car</code></dt><dd>Spawn a car. <code>/dv</code> removes it</dd><dt><code>/ped</code></dt><dd>Open the spawn menu. <code>/ped reset</code> restores your character</dd><dt><code>/blips</code></dt><dd>Show or hide player markers</dd><dt><code>/bug</code></dt><dd>Report a bug to the server</dd></dl>
       <p>Each server chooses its own commands, so some may be missing.</p></section>
     </div>
   </main>
   <section id="rebinds" class="binds" data-menu-screen="rebinds" aria-labelledby="bindTitle" hidden>
-    <header class="bindHero"><div><span class="bindBrand">SixM</span><h1 id="bindTitle">Settings</h1><p>Set how you sound and how you play. Changes stay on this PC.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
+    <header class="bindHero"><div><span class="bindBrand">MP Framework</span><h1 id="bindTitle">Settings</h1><p>Set how you sound and how you play. Changes stay on this PC.</p></div><div class="bindMotif" aria-hidden="true"></div></header>
     <div class="settingsNav" role="group" aria-label="Settings section"><button id="voiceTab" type="button" aria-pressed="true" aria-controls="voicePanel">Voice</button><button id="controlsTab" type="button" aria-pressed="false" aria-controls="controlsPanel">Controls</button><button id="settingsClose" class="quiet" type="button">Close <kbd>Esc</kbd></button></div>
     <section id="voicePanel" class="settingsVoice" aria-label="Voice settings">
       <p class="voiceLead">Hold <kbd data-talk-key>N</kbd> to talk to players within 30 m. Hot mic needs the in-game indicator.</p>
@@ -78,5 +115,5 @@
     <div id="bindStatus" class="bindStatus" role="status">Changes to your controls are saved at once.</div>
     <p class="bindRecovery">Esc closes Settings. Ctrl + Shift + F8 releases a stuck overlay.</p>
   </section>
-  <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>X</kbd> Settings</span><span><kbd>Y</kbd> Guide</span></div></footer>
+  <footer class="bar"><div id="status" role="status" aria-live="polite">Finding servers…</div><div class="keyboard"><span><kbd>D-pad</kbd> Move</span><span><kbd>A</kbd> Select</span><span><kbd>B</kbd> Back</span><span><kbd>X</kbd> Settings</span><span><kbd>Y</kbd> Guide</span><span><kbd>LB</kbd> <kbd>RB</kbd> Tabs</span></div></footer>
 </div></body></html>
