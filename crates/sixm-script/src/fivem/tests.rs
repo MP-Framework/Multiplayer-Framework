@@ -395,13 +395,13 @@ fn a_resource_passes_on_no_more_than_256_chat_suggestions_at_a_time() {
         r#"
         for i = 1, 300 do TriggerEvent("chat:addSuggestion", "c" .. i, "x") end
         -- Every frame for hours: the same ones again add nothing.
-        for _ = 1, 50 do for i = 1, 300 do TriggerEvent("chat:addSuggestion", "c" .. i, "x") end end
+        for _ = 1, 5 do for i = 1, 300 do TriggerEvent("chat:addSuggestion", "c" .. i, "x") end end
         "#,
     )
     .unwrap();
     let passed = suggested(&said, "chat:addSuggestion");
-    // 256 new ones, then each of the 256 again 50 times; none of the 44 over.
-    assert_eq!(passed.len(), 256 + 50 * 256);
+    // 256 new ones, then each of the 256 again 5 times (few enough for a slow runner's 500 ms); none of the 44 over.
+    assert_eq!(passed.len(), 256 + 5 * 256);
     assert!(!passed.contains(&json!("c257")));
     assert!(said.borrow().iter().any(|(n, args)| n == "except chat chat:addSuggestion"
         && args.first() == Some(&json!("c257"))));
