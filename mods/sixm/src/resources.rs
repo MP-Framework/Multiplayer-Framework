@@ -4279,7 +4279,7 @@ mod input_tests {
         rt.running.insert(
             name.into(),
             super::Running {
-                vm,
+                vm: vm.into(),
                 hash: "same".into(),
             },
         );
