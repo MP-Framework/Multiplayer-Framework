@@ -55,6 +55,8 @@ function draw(){
   $('story-hint').hidden=!(model.mode==='story'&&model.rows.length===1&&model.rows[0].self);
   $('matches').textContent=query?found.length+' found':'';
   $('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
+  // The key that opened the list closes it: the bound one, else the backtick.
+  $('close-key').textContent=typeof model.closeKey==='string'&&model.closeKey?model.closeKey:'`';
   $('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
   $('empty').hidden=found.length>0;
   list.hidden=found.length===0;
@@ -104,7 +106,6 @@ window.addEventListener('keydown',e=>{
   if(root.hidden||e.isComposing||e.repeat)return;
   if((model?.closeKey==null?e.code==='Backquote':e.key.toUpperCase()===model.closeKey)||e.key==='Escape'){e.preventDefault();close();}
 });
-$('close').addEventListener('click',close);
 search.addEventListener('input',()=>{list.scrollTop=0;draw();});
 // A controller goes from one microphone to the next; without voice there are
 // none, and it scrolls.

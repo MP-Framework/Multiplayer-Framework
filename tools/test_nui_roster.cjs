@@ -43,6 +43,8 @@ assert(!by('roster').hidden,'Roster opens when a complete snapshot arrives');
 assert(by('members').children.length===500,'500 members rendered');
 assert(by('total').textContent==='500','Count reflects all members');
 assert(by('latency').textContent==='Server ping: 25 ms','Real RTT exposed');
+assert(!by('close'),'No close button: the key that opened the list, Esc or B closes it');
+assert(by('close-key').textContent===String.fromCharCode(96),'The close hint shows the backtick by default');
 assert(by('members').querySelector('[aria-current=true] .label').textContent==='Self <img src=x>','Own name displayed literally');
 assert(!by('members').querySelector('img'),'Names do not create markup');
 by('search').value='#500';by('search').dispatchEvent(new Event('input'));
@@ -89,5 +91,7 @@ pad('accept');await Promise.resolve();
 assert(sent.length===4&&sent[3][1].id===2&&sent[3][1].muted===false,'A unmutes');
 show(6,[fake[0],fake[2]],true);
 assert(by('members').children.length===2&&document.activeElement===by('members'),'The focus stays in the list when its player leaves');
+post({type:'sixm-roster-start',id:7,total:1,closeKey:'F6'});part(7,1,fake.slice(0,1));post({type:'sixm-roster-commit',id:7});
+assert(by('close-key').textContent==='F6','The close hint shows the bound key');
 `,'roster');
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}
