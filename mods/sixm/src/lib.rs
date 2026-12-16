@@ -78,6 +78,7 @@ mod nui_browser;
 mod nui_frames;
 mod nui_input;
 mod objects;
+mod moves;
 mod outfit;
 mod fivem;
 mod far_cars;

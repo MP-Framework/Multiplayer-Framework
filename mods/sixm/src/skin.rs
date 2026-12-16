@@ -151,6 +151,13 @@ fn own_style(m: &Mod, g: Guid) -> Option<i32> {
     if living(m, g) && ped::is_ped_human(m, g) == Some(true) { style(m, g) } else { None }
 }
 
+// The story character's style for this model's sex (`moves`), the one the
+// copy in other games gets too; our own character's when that's unknown (sex
+// unread, or not human).
+fn style_for(human: Option<bool>, model: Option<i32>, own: Option<i32>) -> Option<i32> {
+    if human == Some(true) { model.or(own) } else { own }
+}
+
 // None: no event (animal, or ordinary successful maintenance).
 fn verify(human: Option<bool>, wanted: Option<i32>, initial: bool,
     mut read: impl FnMut() -> Option<i32>, write: impl FnOnce(i32) -> bool) -> Option<bool>
@@ -164,6 +171,12 @@ fn verify(human: Option<bool>, wanted: Option<i32>, initial: bool,
 
 fn apply_style(m: &Mod, g: Guid, wanted: Option<i32>, initial: bool) {
     let human = if game::player_ped(m) == Some(g) && living(m, g) { ped::is_ped_human(m, g) } else { None };
+    // Aiming and the first move need the personalities too: once a second,
+    // as a respawn can put the model's back. The writers skip a value already set.
+    if human == Some(true) && !crate::moves::apply_player(m, g) && initial {
+        crate::stats::event("ev=skin_moves failed".into());
+    }
+    let wanted = style_for(human, crate::moves::brawl(m, g), wanted);
     if let Some(ok) = verify(human, wanted, initial, || style(m, g), |v| ped::set_ped_brawling_style(m, g, v).is_some()) {
         crate::stats::event(if ok { "ev=skin_style ok" } else { "ev=skin_style failed" }.into());
     }
@@ -452,6 +465,18 @@ mod tests {
             assert_eq!(hidden, [own, borrowed]);
             assert_eq!(deleted, [borrowed]);
         }
+    }
+
+    #[test]
+    fn an_unread_sex_keeps_our_own_style() {
+        use crate::moves::{JASON, LUCIA, pick};
+        let own = Some(0x1234);
+        let model = |male| pick(Some(true), male).map(|m| m.brawl as i32);
+        assert_eq!(style_for(Some(true), model(Some(true)), own), Some(JASON.brawl as i32));
+        assert_eq!(style_for(Some(true), model(Some(false)), own), Some(LUCIA.brawl as i32));
+        // Sex unread: no story style, so our own, never a guess.
+        assert_eq!(style_for(Some(true), model(None), own), own);
+        assert_eq!(style_for(None, Some(JASON.brawl as i32), own), own);
     }
 
     #[test]
