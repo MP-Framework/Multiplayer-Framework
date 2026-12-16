@@ -509,8 +509,8 @@ impl own::Game for OwnGame<'_> {
         );
     }
 
-    fn strip(&mut self, ped: Guid) -> Result<usize, String> {
-        strip::strip(ped)
+    fn strip(&mut self, ped: Guid, may_go: &[u32]) -> Result<strip::Stripped, String> {
+        strip::strip(ped, Some(may_go))
     }
 
     fn enqueue(
@@ -579,7 +579,7 @@ pub(crate) fn script_read(m: &Mod) -> Result<own::Look, String> {
 /// person), never its body, face or hair: how many categories came off, or why
 /// none did.
 pub(crate) fn strip_ped(ped: Guid) -> Result<usize, String> {
-    strip::strip(ped)
+    strip::strip(ped, None).map(|s| s.off)
 }
 
 /// `skin.outfit_done()`: items on, and items asked for.
