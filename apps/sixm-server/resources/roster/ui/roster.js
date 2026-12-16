@@ -1,5 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id);
+// The header and footer parts, or a stand-in when the page has no such part:
+// a server keeps a host's edited files one by one, so this script can come
+// with an older page (1.1 had no #server or #close-key).
+const part=id=>$(id)||{classList:{toggle(){}}};
 const root=$('roster'),list=$('members'),search=$('search');
 const MAX=1024;
 const SVG='http://www.w3.org/2000/svg';
@@ -49,17 +53,17 @@ function draw(){
   const query=search.value.trim().toLowerCase().replace(/^#/, '');
   const found=model.rows.filter(r=>!query||r.name.toLowerCase().includes(query)||String(r.id).includes(query));
   const previous=list.scrollTop;
-  $('total').textContent=model.rows.length;
-  $('story-hint').hidden=!(model.mode==='story'&&model.rows.length===1&&model.rows[0].self);
-  $('matches').textContent=query?found.length+' found':'';
+  part('total').textContent=model.rows.length;
+  part('story-hint').hidden=!(model.mode==='story'&&model.rows.length===1&&model.rows[0].self);
+  part('matches').textContent=query?found.length+' found':'';
   // The server's name as the server list shows it; SixM where it isn't known.
-  $('server').textContent=model.server||'SixM';
-  $('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
+  part('server').textContent=model.server||'SixM';
+  part('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
   // The key that opened the list closes it: the bound one, else the backtick.
   const key=typeof model.closeKey==='string'&&model.closeKey?model.closeKey:'`';
-  $('close-key').textContent=key;$('close-key').classList.toggle('grave',key==='`');
-  $('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
-  $('empty').hidden=found.length>0;
+  const cap=part('close-key');cap.textContent=key;cap.classList.toggle('grave',key==='`');
+  part('latency').textContent=Number.isInteger(model.latency)?'Server ping: '+model.latency+' ms':'Live session';
+  part('empty').hidden=found.length>0;
   list.hidden=found.length===0;
   const here=new Set(model.rows.map(r=>r.id));
   for(const id of kept.keys())if(!here.has(id))kept.delete(id);

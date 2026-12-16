@@ -15,6 +15,9 @@
 <div class="columns" aria-hidden="true"><span>Player</span><span>Session ID</span></div>
 <ul id="members" tabindex="0" aria-label="Players in this session" data-pad-focus></ul>
 <p id="empty" hidden>No players match that search.</p>
+<!-- No close button. 1.1's script wires #close as it loads, and a host's
+edited roster.js stays when the rest updates: this keeps it working. -->
+<span id="close" hidden></span>
 <footer><span id="latency">Live session</span><span class="keys"><kbd id="close-key" class="grave">`</kbd><kbd class="pad">B</kbd> Close</span></footer>
 </main>
 </body></html>
