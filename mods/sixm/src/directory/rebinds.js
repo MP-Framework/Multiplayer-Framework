@@ -81,7 +81,7 @@ function chooseMode(story){
   if(askMode!=null)$('genModeNo').focus();
 }
 function text(message){status.textContent=message;}
-const generalFields=['genRename','genTags','genRange','genAutojoin','genDiscord','genOnline','genStory','genUpdates','genCheck','genCommunity'];
+const generalFields=['genRename','genTags','genRange','genAutojoin','genDiscord','genOnline','genStory','genUpdates','genCheck','genCommunity','genClassic'];
 function buttons(){ for(const id of generalFields)$(id).disabled=pending||!model?.general;
   $('genRange').disabled ||= !$('genTags').checked;$('genCheck').disabled ||= !$('genUpdates').checked;
   $('genOnline').disabled ||= !!model?.general?.switching;$('genStory').disabled ||= !!model?.general?.switching;
@@ -171,6 +171,7 @@ for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['g
 $('genRange').oninput=()=>{$('genRangeOut').textContent=$('genRange').value+' m';};
 $('genRange').onchange=()=>void say('nameplate-range',{metres:Number($('genRange').value)});
 $('genCheck').onclick=()=>void say('check-updates');
+$('genClassic').onclick=()=>{listen(null);void request('classic');};
 $('genOnline').onclick=()=>chooseMode(false);$('genStory').onclick=()=>chooseMode(true);
 $('genModeNo').onclick=()=>{askMode=null;general();$('genOnline').focus();};
 $('genModeYes').onclick=()=>{const story=askMode;askMode=null;if(story!=null)void say('mode',{story});};

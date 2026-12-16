@@ -391,7 +391,7 @@ document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
 });
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
 $('search').oninput=render;
-$('refresh').onclick=()=>action('refresh');$('native').onclick=()=>inSettings()?window.SixMRebinds?.leave('classic'):action('classic');
+$('refresh').onclick=()=>action('refresh');
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.current()!=='guide');
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
