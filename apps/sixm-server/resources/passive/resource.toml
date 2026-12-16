@@ -1,0 +1,4 @@
+description = "Passive mode, safe zones and a PvP switch: /passive, /safezone, /pvp"
+version = "1.0"
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
