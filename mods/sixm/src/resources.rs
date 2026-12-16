@@ -28,7 +28,8 @@
 //! - `commands()`: the running resources' own commands here (`{name, help,
 //!   usage, details, resource}`), for the chat's suggestions and help;
 //! - `skin.set(hex)`, `skin.reset()`, `skin.current()`, `teleport.to(x, y, z)`: play as another ped, and be yourself
-//!   again; `teleport.player(who)`: go to a player, as `/tp who` does. A
+//!   again; `skin.outfit(look?)` and `skin.outfit_done()`: read what your character wears, and put clothes on it (the
+//!   ones it had go back when the resource lets go); `teleport.player(who)`: go to a player, as `/tp who` does. A
 //!   resource that registers `tp` gets every `/tp`, the console's too;
 //! - `files.read(path)`: a file the resource sent;
 //! - events `tick` (each frame), `player_joined(p)`, `player_left(p)`,
@@ -368,6 +369,7 @@ impl Shared {
 
         self.markers.release(owner);
         crate::combat::release_hold(owner);
+        crate::outfit::script_release(owner);
         self.seat.forget(owner);
         self.fades.release(owner);
     }
@@ -1016,6 +1018,106 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// A hash a script gives: a whole number from 1, or hex text (`"0x"` first or
+/// not) of up to 8 digits.
+fn hash_of(v: &Value) -> Result<u32, String> {
+    let n = match v {
+        Value::Integer(n) => u32::try_from(*n).ok(),
+        Value::String(s) => {
+            let s = s.to_string_lossy();
+            let digits = s.trim_start_matches("0x");
+            (digits.len() <= 8)
+                .then(|| u32::from_str_radix(digits, 16).ok())
+                .flatten()
+        }
+        _ => None,
+    };
+    n.filter(|&n| n != 0)
+        .ok_or_else(|| "skin.outfit: an item is a whole number or hex text, not 0".to_owned())
+}
+
+/// `skin.outfit`'s argument, `{items = {...}, variants = {{item, variant}...}}`,
+/// as the items and the pairs. A wrong kind of value is an error; how many
+/// there may be is for `Look::asked`.
+fn look_of(t: &Table) -> Result<(Vec<u32>, Vec<(u32, u32)>), String> {
+    let cap = crate::outfit::MOST_ITEMS + 1;
+    let list = |name: &str| -> Result<Vec<Value>, String> {
+        match t.get::<Value>(name).map_err(|e| e.to_string())? {
+            Value::Nil => Ok(Vec::new()),
+            Value::Table(list) => list
+                .sequence_values::<Value>()
+                .take(cap)
+                .collect::<mlua::Result<_>>()
+                .map_err(|e| e.to_string()),
+            _ => Err(format!("skin.outfit: {name} is a list")),
+        }
+    };
+    let items = list("items")?
+        .iter()
+        .map(hash_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut variants = Vec::new();
+    for pair in list("variants")? {
+        let Value::Table(pair) = pair else {
+            return Err("skin.outfit: a variant is {item, variant}".into());
+        };
+        let (item, variant): (Value, Value) = (
+            pair.get(1).map_err(|e| e.to_string())?,
+            pair.get(2).map_err(|e| e.to_string())?,
+        );
+        variants.push((hash_of(&item)?, hash_of(&variant)?));
+    }
+    Ok((items, variants))
+}
+
+/// A look as a script reads it: hex text, as `skin.current` gives a model.
+fn look_table(lua: &Lua, look: &crate::outfit::Look) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let items = lua.create_table()?;
+    for &item in &look.items {
+        items.push(format!("{item:08x}"))?;
+    }
+    let variants = lua.create_table()?;
+    for &(item, variant) in &look.variants {
+        variants
+            .push(lua.create_sequence_from([format!("{item:08x}"), format!("{variant:08x}")])?)?;
+    }
+    t.set("items", items)?;
+    t.set("variants", variants)?;
+    Ok(t)
+}
+
+/// `skin.outfit()`, `skin.outfit(look)` and `skin.outfit_done()`: a script
+/// putting clothes on the player's own character. The first reads what the
+/// player wears; the second puts the look on (items are put on, never taken
+/// off, and only clothing) and returns true, or false and why; the third
+/// says how many are on and how many were asked for. The player's own clothes
+/// go back when the resource stops, fails to start or the connection ends.
+fn outfit_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    use mlua::IntoLuaMulti;
+    let mm = m.clone();
+    let owner = vm.name().to_owned();
+    vm.function("skin", "outfit", move |lua: &Lua, look: Option<Table>| {
+        let Some(look) = look else {
+            return match crate::outfit::script_read(&mm) {
+                Ok(read) => (look_table(lua, &read)?,).into_lua_multi(lua),
+                Err(why) => (Value::Nil, why).into_lua_multi(lua),
+            };
+        };
+        let (items, variants) = look_of(&look).map_err(mlua::Error::runtime)?;
+        let asked = crate::outfit::Look::asked(items, variants)
+            .and_then(|look| crate::outfit::script_ask(&mm, &owner, look));
+        match asked {
+            Ok(()) => (true,).into_lua_multi(lua),
+            Err(why) => (false, why).into_lua_multi(lua),
+        }
+    })?;
+    vm.function("skin", "outfit_done", move |_, ()| {
+        let (on, asked) = crate::outfit::script_done();
+        Ok((on as i64, asked as i64))
+    })
+}
+
 /// `seat.put(car, seat?)`: the player in a seat of a shared car, once it is
 /// here. `seat` is -1 for the driver's, 0 and up for the passengers' (as
 /// FiveM numbers them); none asks for the first free passenger seat. True when
@@ -1399,6 +1501,8 @@ fn say(m: &Mod, text: &str, tone: Tone) {
 /// Once a tick, after the network's: takes the queued events, the keys and
 /// the typed text, runs the scripts, sends what they asked to.
 pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
+    // Clothes a script put on go on, or back, with or without a connection.
+    crate::outfit::script_tick(m, client.is_some());
     with_rt(|rt| {
         rt.finish_change(|rt, name| rt.stop(m, name));
         {
@@ -2091,6 +2195,8 @@ impl Runtime {
         s.markers.release(name);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
+        // And the clothes it put on the player: their own go back.
+        crate::outfit::script_release(name);
         // And a seat it asked for that has not landed.
         s.seat.forget(name);
 
@@ -2850,6 +2956,7 @@ impl Runtime {
 
         ground_markers(vm, &self.shared, crate::script_markers::supported(m))?;
         health_calls(vm, m)?;
+        outfit_calls(vm, m)?;
         ped_calls(vm, m)?;
 
         seat_api(vm, &self.shared)?;
@@ -3984,6 +4091,128 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    /// The one look a client may want is global, so the tests that use it
+    /// take turns.
+    fn dressing_resource(owner: &str) -> std::sync::MutexGuard<'static, ()> {
+        let turn = crate::outfit::OWN_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::outfit::script_reset_for_test();
+        crate::outfit::script_want_for_test(owner);
+        assert!(crate::outfit::script_wants(owner));
+        turn
+    }
+
+    fn running(rt: &mut super::Runtime, name: &str) {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        rt.running.insert(
+            name.into(),
+            super::Running {
+                vm,
+                hash: "same".into(),
+            },
+        );
+    }
+
+    #[test]
+    fn stopping_a_resource_lets_go_of_the_look_it_dressed_the_player_in() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "outfit-stop-test").unwrap();
+        let mut rt = super::Runtime::default();
+        let _turn = dressing_resource("outfit-shop");
+        running(&mut rt, "outfit-shop");
+        running(&mut rt, "outfit-other");
+        // Another resource stopping leaves it alone.
+        rt.stop(&m, "outfit-other");
+        assert!(crate::outfit::script_wants("outfit-shop"));
+        rt.stop(&m, "outfit-shop");
+        assert!(!crate::outfit::script_wants("outfit-shop"));
+        assert!(crate::outfit::script_putting_back());
+        crate::outfit::script_reset_for_test();
+    }
+
+    #[test]
+    fn a_start_that_failed_after_dressing_the_player_lets_go_of_the_look() {
+        let _turn = dressing_resource("outfit-failed");
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        super::drop_claims(&shared, "outfit-other");
+        assert!(crate::outfit::script_wants("outfit-failed"));
+        super::drop_claims(&shared, "outfit-failed");
+        assert!(!crate::outfit::script_wants("outfit-failed"));
+        assert!(crate::outfit::script_putting_back());
+        crate::outfit::script_reset_for_test();
+    }
+
+    #[test]
+    fn ending_the_connection_lets_go_of_every_look_a_resource_dressed() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "outfit-leave-test").unwrap();
+        let mut rt = super::Runtime::default();
+        let _turn = dressing_resource("outfit-leave");
+        running(&mut rt, "outfit-leave");
+        rt.event(&m, None, super::Event::Disconnected("left".into()));
+        assert!(rt.running.is_empty());
+        assert!(!crate::outfit::script_wants("outfit-leave"));
+        assert!(crate::outfit::script_putting_back());
+        crate::outfit::script_reset_for_test();
+    }
+
+    #[test]
+    fn a_script_that_errors_after_asking_keeps_its_look_only_until_the_resource_stops() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "outfit-error-test").unwrap();
+        let mut rt = super::Runtime::default();
+        let _turn = dressing_resource("outfit-crashy");
+        running(&mut rt, "outfit-crashy");
+        // A handler that raises does not stop the resource, and does not
+        // leave a look behind that nothing can end.
+        assert!(
+            rt.running["outfit-crashy"]
+                .vm
+                .load("boom", "error('boom')")
+                .is_err()
+        );
+        assert!(crate::outfit::script_wants("outfit-crashy"));
+        rt.stop(&m, "outfit-crashy");
+        assert!(!crate::outfit::script_wants("outfit-crashy"));
+        crate::outfit::script_reset_for_test();
+    }
+
+    #[test]
+    fn skin_outfit_answers_false_with_a_reason_and_raises_on_the_wrong_kind_of_value() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "outfit-lua-test").unwrap();
+        let vm = Vm::new("outfit-lua", Limits::CLIENT, |_| {}).unwrap();
+        super::outfit_calls(&vm, &m).unwrap();
+        let _turn = crate::outfit::OWN_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::outfit::script_reset_for_test();
+        vm.load(
+            "looks",
+            r#"
+            local big = {}
+            for i = 1, 40 do big[i] = i end
+            local ok, why = skin.outfit({items = big})
+            assert(ok == false and why:find("at most 32"), why)
+            ok, why = skin.outfit({items = {}})
+            assert(ok == false and why:find("no items"), why)
+            ok, why = skin.outfit({items = {"0x11"}, variants = {{"0x12", 5}}})
+            assert(ok == false and why:find("not in the items"), why)
+            -- Fine to ask, nothing to dress on a game with no player.
+            ok, why = skin.outfit({items = {"0x11", 18, "00000013"}, variants = {{"0x11", "0x5"}}})
+            assert(ok == false and type(why) == "string", why)
+            local look, again = skin.outfit()
+            assert(look == nil and type(again) == "string")
+            local on, asked = skin.outfit_done()
+            assert(on == 0 and asked == 0)
+            for _, bad in ipairs({"x", 5, {items = {0}}, {items = {{}}}, {items = {"zz"}},
+                    {items = {"123456789"}}, {items = {-1}}, {items = 5}, {items = {1.5}},
+                    {items = {1}, variants = {{1}}}, {items = {1}, variants = {5}}}) do
+                assert(not pcall(skin.outfit, bad), tostring(bad))
+            end
+        "#,
+        )
+        .unwrap();
+        crate::outfit::script_reset_for_test();
     }
 
     fn people_vm(name: &str, supported: bool) -> (Vm, Rc<RefCell<Shared>>) {

@@ -14,6 +14,10 @@ pub(crate) mod hair;
 const APPEARANCE: usize = 0x50a16e0;
 const CONTEXT: usize = 0x2799490;
 const VALID: usize = 0x3e47940;
+/// The two catalogue lookups that say whether the game knows an item as a
+/// wearable for a model's context, and the bytes they start with.
+const CATALOG: [usize; 2] = [0x3e479a0, 0x65fb0];
+const CATALOG_START: [u8; 8] = [0x0f, 0xb6, 0xc1, 0x48, 0x8d, 0x0c, 0x40, 0xc1];
 const GUARDS: [(usize, [u8; 8]); 4] = [
     (APPEARANCE, [0x89,0xc8,0x25,0,0,0x3e,0,0x3d]),
     (CONTEXT, [0x56,0x48,0x83,0xec,0x20,0x31,0xd2,0x45]),
@@ -75,9 +79,9 @@ pub(super) fn checked_wearing(ped:Guid, expected_model:u64, item:u32) -> Option<
     with_ped(ped, |b,obj,ctx| {
         let model=read::<usize>(obj.checked_add(0x20)?)?;
         if model==0 || read::<u64>(model.checked_add(0x60)?)?!=expected_model {return None;}
-        const A:usize=0x3e479a0;
-        const B:usize=0x65fb0;
-        let sig=[0x0f,0xb6,0xc1,0x48,0x8d,0x0c,0x40,0xc1];
+        const A:usize=CATALOG[0];
+        const B:usize=CATALOG[1];
+        let sig=CATALOG_START;
         if read::<[u8;8]>(b+A)?!=sig || read::<[u8;8]>(b+B)?!=sig {return None;}
         let handle=read::<u32>(obj.checked_add(0x9c)?)?;
         let app=unsafe{
@@ -113,6 +117,35 @@ pub(super) fn checked_wearing(ped:Guid, expected_model:u64, item:u32) -> Option<
             }
         }
         Some(false)
+    })
+}
+
+/// Whether the game knows `item` as clothing for `ped`'s model: it is in the
+/// ordinary wearable catalogue, the same one `checked_wearing` and the
+/// ordinary records need before they count anything as worn. None when the
+/// model is not the one expected, or the lookups cannot be trusted.
+pub(super) fn known_wearable(ped: Guid, expected_model: u64, item: u32) -> Option<bool> {
+    if item == 0 || expected_model == 0 {
+        return None;
+    }
+    with_ped(ped, |b, obj, ctx| {
+        let model = read::<usize>(obj.checked_add(0x20)?)?;
+        if model == 0 || read::<u64>(model.checked_add(0x60)?)? != expected_model {
+            return None;
+        }
+        if CATALOG
+            .iter()
+            .any(|&rva| read::<[u8; 8]>(b + rva) != Some(CATALOG_START))
+        {
+            return None;
+        }
+        let known = CATALOG.iter().any(|&rva| {
+            // SAFETY: the same lookups as `checked_wearing`, their first bytes just checked.
+            let lookup: extern "system" fn(u32, u32) -> usize =
+                unsafe { std::mem::transmute(b + rva) };
+            lookup(ctx, item) != 0
+        });
+        Some(known)
     })
 }
 

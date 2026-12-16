@@ -6,6 +6,8 @@
 //! native, so this works on the one build they were found in and does
 //! nothing on another.
 
+#[path = "outfit_own.rs"]
+mod own;
 #[path = "outfit_queue.rs"]
 mod queue;
 #[path = "outfit_variants.rs"]
@@ -16,6 +18,7 @@ mod hat;
 mod barber;
 #[allow(unused_imports)]
 pub use variants::{active_variants, variant_context};
+pub(crate) use own::{Look, MOST_ITEMS};
 
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -304,6 +307,14 @@ impl queue::MetaPedOps for GameMetaPedOps<'_> {
         crate::world::existence(self.m, ped) == Some(true)
     }
 
+    fn is_dead(&mut self, ped: Guid) -> bool {
+        crate::world::is_dead(self.m, ped)
+    }
+
+    fn model_changing(&mut self) -> bool {
+        crate::skin::changing()
+    }
+
     fn ped_model(&mut self, ped: Guid) -> Option<u64> {
         crate::world::model_of(self.m, ped)
     }
@@ -328,6 +339,184 @@ pub(crate) fn step_queue(m: &Mod) {
     let tick = state.tick;
     let mut ops = GameMetaPedOps { m, base };
     let _ = state.queue.step(tick, &mut ops);
+}
+
+/// What a script on this game wants its own player to wear, and what the
+/// player wore before (`outfit_own.rs`). Taken before the queue's lock, never
+/// inside it.
+static OWN: LazyLock<Mutex<own::Own>> = LazyLock::new(|| Mutex::new(own::Own::default()));
+
+struct OwnGame<'a> {
+    m: &'a Mod,
+}
+
+impl own::Game for OwnGame<'_> {
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+
+    fn player(&mut self) -> Option<(Guid, u64)> {
+        let ped = game::player_ped(self.m)?;
+        crate::world::model_of(self.m, ped).map(|model| (ped, model))
+    }
+
+    fn gone(&mut self, ped: Guid) -> bool {
+        crate::world::existence(self.m, ped) == Some(false)
+    }
+
+    fn dead(&mut self, ped: Guid) -> bool {
+        crate::world::is_dead(self.m, ped)
+    }
+
+    fn changing(&mut self) -> bool {
+        crate::skin::changing()
+    }
+
+    fn read_look(&mut self, ped: Guid) -> Option<own::Look> {
+        let items = worn(self.m, ped)?;
+        let variants = active_variants(ped, &items)?;
+        Some(own::Look { items, variants })
+    }
+
+    fn is_clothing(&mut self, ped: Guid, model: u64, item: u32) -> Option<bool> {
+        variants::known_wearable(ped, model, item)
+    }
+
+    fn wearing(&mut self, ped: Guid, item: u32) -> Option<bool> {
+        wearing(self.m, ped, item)
+    }
+
+    fn colours_now(&mut self, ped: Guid, items: &[u32]) -> Option<Vec<(u32, u32)>> {
+        active_variants(ped, items)
+    }
+
+    fn context(&mut self, ped: Guid, item: u32, variant: u32) -> Option<u32> {
+        variant_context(ped, item, variant)
+    }
+
+    fn take_off(&mut self, ped: Guid, item: u32) {
+        self.m.call(
+            n::_REMOVE_CLOTHING_ITEM_FROM_PED,
+            &Args::new().guid(ped).hash(item),
+        );
+    }
+
+    fn enqueue(
+        &mut self,
+        ped: Guid,
+        model: u64,
+        item: u32,
+        keyed: Option<(u32, u32)>,
+    ) -> queue::EnqueueResult {
+        QUEUE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queue
+            .enqueue_own(ped, model, item, keyed)
+    }
+
+    fn in_flight(&mut self, ped: Guid, item: u32) -> bool {
+        in_flight(ped, item)
+    }
+
+    fn take_rejected(&mut self, ped: Guid) -> usize {
+        take_rejected(ped)
+    }
+
+    fn keep_only(&mut self, ped: Guid, look: &own::Look) {
+        reconcile_queue(
+            &mut QUEUE.lock().unwrap_or_else(|e| e.into_inner()).queue,
+            ped,
+            &look.items,
+            &look.variants,
+        );
+    }
+
+    fn drop_queued(&mut self, ped: Guid) {
+        cancel_ped(ped);
+    }
+
+    fn say(&mut self, line: String) {
+        self.m.log(&format!("outfit: {line}"));
+        crate::stats::event(line);
+    }
+}
+
+fn own_state() -> std::sync::MutexGuard<'static, own::Own> {
+    OWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `skin.outfit(look)` from the script of `owner`: put these clothes on the
+/// player. Whether the build can do it is checked here, the rest in `own`.
+pub(crate) fn script_ask(m: &Mod, owner: &str, look: own::Look) -> Result<(), String> {
+    if base().is_none() {
+        return Err("clothes cannot be changed on this game build".into());
+    }
+    own_state().ask(&mut OwnGame { m }, owner, look)
+}
+
+/// `skin.outfit()`: what the player wears now.
+pub(crate) fn script_read(m: &Mod) -> Result<own::Look, String> {
+    if base().is_none() {
+        return Err("clothes cannot be read on this game build".into());
+    }
+    own_state().read(&mut OwnGame { m })
+}
+
+/// `skin.outfit_done()`: items on, and items asked for.
+pub(crate) fn script_done() -> (usize, usize) {
+    own_state().done()
+}
+
+/// A resource stopped, failed to start, or its connection ended: its look is
+/// no longer wanted and the player's own clothes go back.
+pub(crate) fn script_release(owner: &str) {
+    own_state().release(owner, cancel_ped);
+}
+
+/// Whether `owner` wants a look on the player now.
+#[cfg(test)]
+pub(crate) fn script_wants(owner: &str) -> bool {
+    own_state().wants(owner)
+}
+
+/// Whether the player's own clothes are being put back.
+#[cfg(test)]
+pub(crate) fn script_putting_back() -> bool {
+    own_state().putting_back()
+}
+
+/// Makes `owner` the one who wants a look, as a successful ask does.
+#[cfg(test)]
+pub(crate) fn script_want_for_test(owner: &str) {
+    own_state().want_for_test(owner);
+}
+
+#[cfg(test)]
+pub(crate) fn script_reset_for_test() {
+    *own_state() = own::Own::default();
+}
+
+/// The look is one for the whole client: the tests that set it take turns.
+#[cfg(test)]
+pub(crate) static OWN_TESTS: Mutex<()> = Mutex::new(());
+
+/// One frame of what a script's look needs: the clothes going on, or back.
+/// Run every frame, connected or not: the player's own clothes go back after
+/// the connection ended too. With no connection the puppets' tick, which
+/// steps the queue, does not run, so it is stepped here (only the player's
+/// own items can be in it then). Takes the look's lock, and the queue's only
+/// inside it, never the other way round.
+pub(crate) fn script_tick(m: &Mod, connected: bool) {
+    let mut own = own_state();
+    if !own.busy() {
+        return;
+    }
+    own.tick(&mut OwnGame { m });
+    drop(own);
+    if !connected {
+        step_queue(m);
+    }
 }
 
 /// What a puppet was last dressed in.
@@ -931,6 +1120,8 @@ mod tests {
         fn is_local_player(&mut self, _: Guid) -> bool { false }
         fn is_active_puppet(&mut self, _: Guid, model: u64) -> bool { model == self.0 }
         fn is_ped_live(&mut self, _: Guid) -> bool { true }
+        fn is_dead(&mut self, _: Guid) -> bool { false }
+        fn model_changing(&mut self) -> bool { false }
         fn ped_model(&mut self, _: Guid) -> Option<u64> { Some(self.0) }
         fn put_on(&mut self, ped: Guid, item: u32, keyed: Option<(u32,u32)>) -> bool { self.1.push((ped, item, keyed)); true }
     }

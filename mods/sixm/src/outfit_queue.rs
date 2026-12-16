@@ -7,6 +7,12 @@
 //! one item per tick, enforces a `4`-tick cooldown between consecutive commits
 //! on the same ped, and re-verifies puppet identity and model at commit time so
 //! recycled GUIDs are never dressed with stale items.
+//!
+//! An entry has a [`Source`]. Looks from the network are `Network` entries and
+//! never dress the local player. The one other kind, `Script`, is made only by
+//! [`MetaPedItemQueue::enqueue_own`], for a script on this game dressing its
+//! own player; it shares the pacing and the caps, and has its own commit-time
+//! check (the player's ped, same model, alive, no model change under way).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -28,7 +34,17 @@ pub(crate) const APPLY_COOLDOWN_TICKS: u64 = 4;
 /// in after the call). Until then it still counts as in flight.
 pub(crate) const LANDING_TICKS: u64 = 90;
 
+/// Who asked for a queued item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// A look received from another player: never for the local player.
+    Network,
+    /// A script on this game, dressing its own player.
+    Script,
+}
+
 /// Result of calling [`MetaPedItemQueue::enqueue`].
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EnqueueResult {
     Queued,
@@ -46,6 +62,10 @@ pub(crate) enum ApplyOutcome {
     PedGone,
     LocalPlayerBlocked,
     IdentityMismatch,
+    /// A script's item for the local player, who is dead.
+    NotAlive,
+    /// A script's item for the local player, whose model is being changed.
+    ModelChanging,
 }
 
 /// Completed item step returned by [`MetaPedItemQueue::step`].
@@ -65,6 +85,10 @@ pub(crate) trait MetaPedOps {
     fn is_active_puppet(&mut self, ped: Guid, expected_model: u64) -> bool;
     /// Returns `true` if `ped` still exists in the world.
     fn is_ped_live(&mut self, ped: Guid) -> bool;
+    /// Returns `true` if `ped` is dead or dying.
+    fn is_dead(&mut self, ped: Guid) -> bool;
+    /// Returns `true` while the local player's model is being changed.
+    fn model_changing(&mut self) -> bool;
     /// Returns the live model hash currently reported for `ped`.
     fn ped_model(&mut self, ped: Guid) -> Option<u64>;
     /// Submits `(item, keyed)` onto `ped` via the title's `PUT_ON` path.
@@ -73,6 +97,7 @@ pub(crate) trait MetaPedOps {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct QueuedItem {
+    source: Source,
     ped: Guid,
     model: u64,
     item: u32,
@@ -161,9 +186,35 @@ impl MetaPedItemQueue {
         self.entries.is_empty()
     }
 
-    /// Enqueues `(item, keyed)` for `(ped, model)`, enforcing deduplication and per-ped/global caps.
+    /// Enqueues a look received from the network, enforcing deduplication and
+    /// per-ped/global caps. Never dresses the local player.
     pub(crate) fn enqueue(
         &mut self,
+        ped: Guid,
+        model: u64,
+        item: u32,
+        keyed: Option<(u32, u32)>,
+    ) -> EnqueueResult {
+        self.enqueue_from(Source::Network, ped, model, item, keyed)
+    }
+
+    /// Enqueues an item for a script on this game dressing its own player. The
+    /// only caller is the script API's own-outfit path (`outfit_own.rs`); a
+    /// look from the network goes through [`Self::enqueue`] and cannot make
+    /// this kind. Same caps and pacing as every other entry.
+    pub(crate) fn enqueue_own(
+        &mut self,
+        ped: Guid,
+        model: u64,
+        item: u32,
+        keyed: Option<(u32, u32)>,
+    ) -> EnqueueResult {
+        self.enqueue_from(Source::Script, ped, model, item, keyed)
+    }
+
+    fn enqueue_from(
+        &mut self,
+        source: Source,
         ped: Guid,
         model: u64,
         item: u32,
@@ -172,11 +223,13 @@ impl MetaPedItemQueue {
         if ped == Guid::NONE || model == 0 || item == 0 {
             return EnqueueResult::Invalid;
         }
-        if self
-            .entries
-            .iter()
-            .any(|e| e.ped == ped && e.model == model && e.item == item && e.keyed == keyed)
-        {
+        if self.entries.iter().any(|e| {
+            e.source == source
+                && e.ped == ped
+                && e.model == model
+                && e.item == item
+                && e.keyed == keyed
+        }) {
             return EnqueueResult::Duplicate;
         }
         if self.pending_for_ped(ped) >= self.max_per_ped {
@@ -186,6 +239,7 @@ impl MetaPedItemQueue {
             return EnqueueResult::GlobalLimitReached;
         }
         self.entries.push_back(QueuedItem {
+            source,
             ped,
             model,
             item,
@@ -259,15 +313,45 @@ impl MetaPedItemQueue {
         })?;
         let item = self.entries.remove(ready_idx)?;
 
-        if ops.is_local_player(item.ped) {
-            self.cancel_ped(item.ped);
-            return Some(ApplyStep {
+        let step = |outcome| {
+            Some(ApplyStep {
                 ped: item.ped,
                 item: item.item,
-                outcome: ApplyOutcome::LocalPlayerBlocked,
-            });
+                outcome,
+            })
+        };
+        let local = ops.is_local_player(item.ped);
+        match item.source {
+            Source::Network if local => {
+                // Only the network's own entries go: a script's items for the
+                // same ped are not the network's to cancel.
+                self.entries
+                    .retain(|e| e.ped != item.ped || e.source == Source::Script);
+                self.rejected_by_ped.remove(&item.ped);
+                return step(ApplyOutcome::LocalPlayerBlocked);
+            }
+            Source::Network => {}
+            Source::Script => {
+                // Still the player's ped, the same model, alive, and no model
+                // change under way: otherwise what is left is dropped.
+                let outcome = if !local || ops.ped_model(item.ped) != Some(item.model) {
+                    Some(ApplyOutcome::IdentityMismatch)
+                } else if ops.model_changing() {
+                    Some(ApplyOutcome::ModelChanging)
+                } else if !ops.is_ped_live(item.ped) {
+                    Some(ApplyOutcome::PedGone)
+                } else if ops.is_dead(item.ped) {
+                    Some(ApplyOutcome::NotAlive)
+                } else {
+                    None
+                };
+                if let Some(outcome) = outcome {
+                    self.cancel_ped(item.ped);
+                    return step(outcome);
+                }
+            }
         }
-        if !ops.is_active_puppet(item.ped, item.model) {
+        if item.source == Source::Network && !ops.is_active_puppet(item.ped, item.model) {
             self.cancel_ped(item.ped);
             return Some(ApplyStep {
                 ped: item.ped,
@@ -330,6 +414,8 @@ mod tests {
         live_models: HashMap<Guid, Option<u64>>,
         refuse: Vec<u32>,
         applied: Vec<(Guid, u32, Option<(u32, u32)>)>,
+        dead: Vec<Guid>,
+        changing: bool,
     }
 
     impl FakeOps {
@@ -346,6 +432,8 @@ mod tests {
                 live_models,
                 refuse: Vec::new(),
                 applied: Vec::new(),
+                dead: Vec::new(),
+                changing: false,
             }
         }
     }
@@ -359,6 +447,12 @@ mod tests {
         }
         fn is_ped_live(&mut self, ped: Guid) -> bool {
             self.live_models.contains_key(&ped)
+        }
+        fn is_dead(&mut self, ped: Guid) -> bool {
+            self.dead.contains(&ped)
+        }
+        fn model_changing(&mut self) -> bool {
+            self.changing
         }
         fn ped_model(&mut self, ped: Guid) -> Option<u64> {
             self.live_models.get(&ped).copied().flatten()
@@ -701,5 +795,209 @@ mod tests {
         assert_eq!(ops.applied.len(), MAX_LOOKS_ITEMS);
         let applied_ids: Vec<u32> = ops.applied.iter().map(|(_, id, _)| *id).collect();
         assert_eq!(applied_ids, wardrobe);
+    }
+
+    /// The player's ped for the script tests: local, and live in `MODEL_A`.
+    fn player_ops() -> (Guid, FakeOps) {
+        let mut ops = FakeOps::new(&[]);
+        let me = ops.local;
+        ops.live_models.insert(me, Some(MODEL_A));
+        (me, ops)
+    }
+
+    fn step_of(q: &mut MetaPedItemQueue, tick: u64, ops: &mut FakeOps) -> Option<ApplyOutcome> {
+        q.step(tick, ops).map(|s| s.outcome)
+    }
+
+    #[test]
+    fn a_look_from_the_network_never_dresses_the_local_player() {
+        let (me, mut ops) = player_ops();
+        // Even when the ped looks like an active puppet of the right model.
+        ops.puppets.insert(me, MODEL_A);
+        let mut q = MetaPedItemQueue::default();
+        assert_eq!(q.enqueue(me, MODEL_A, 0x31, None), EnqueueResult::Queued);
+        assert_eq!(q.enqueue(me, MODEL_A, 0x32, None), EnqueueResult::Queued);
+        assert_eq!(
+            step_of(&mut q, 1, &mut ops),
+            Some(ApplyOutcome::LocalPlayerBlocked)
+        );
+        assert!(q.is_empty());
+        assert!(ops.applied.is_empty());
+    }
+
+    #[test]
+    fn a_blocked_network_look_leaves_the_scripts_items_for_the_same_ped() {
+        let (me, mut ops) = player_ops();
+        let mut q = MetaPedItemQueue::default();
+        assert_eq!(q.enqueue(me, MODEL_A, 0x31, None), EnqueueResult::Queued);
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x41, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(
+            step_of(&mut q, 1, &mut ops),
+            Some(ApplyOutcome::LocalPlayerBlocked)
+        );
+        assert_eq!(q.pending_for_ped(me), 1);
+        assert_eq!(step_of(&mut q, 2, &mut ops), Some(ApplyOutcome::Applied));
+        assert_eq!(ops.applied, vec![(me, 0x41, None)]);
+    }
+
+    #[test]
+    fn a_scripts_item_dresses_only_the_local_player_in_the_model_it_was_made_for() {
+        let (me, mut ops) = player_ops();
+        let other = guid(5);
+        ops.puppets.insert(other, MODEL_A);
+        ops.live_models.insert(other, Some(MODEL_A));
+        let mut q = MetaPedItemQueue::default();
+
+        // The player's ped: dressed, with the variant key it was asked with.
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x41, Some((1, 0x55))),
+            EnqueueResult::Queued
+        );
+        assert_eq!(step_of(&mut q, 1, &mut ops), Some(ApplyOutcome::Applied));
+        assert_eq!(ops.applied, vec![(me, 0x41, Some((1, 0x55)))]);
+
+        // Someone else's ped is never dressed by a script entry, even an
+        // active puppet of that model.
+        assert_eq!(
+            q.enqueue_own(other, MODEL_A, 0x42, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(
+            step_of(&mut q, 2, &mut ops),
+            Some(ApplyOutcome::IdentityMismatch)
+        );
+        assert!(q.is_empty());
+
+        // The model changed since the item was asked for: dropped, with the
+        // rest of the player's items.
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x43, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x44, None),
+            EnqueueResult::Queued
+        );
+        ops.live_models.insert(me, Some(MODEL_B));
+        assert_eq!(
+            step_of(&mut q, 9, &mut ops),
+            Some(ApplyOutcome::IdentityMismatch)
+        );
+        assert!(!q.has_pending_for(me));
+        assert_eq!(ops.applied.len(), 1);
+    }
+
+    #[test]
+    fn a_scripts_items_are_dropped_on_death_a_model_change_and_a_missing_ped() {
+        let (me, mut ops) = player_ops();
+        let mut q = MetaPedItemQueue::default();
+        let both = |q: &mut MetaPedItemQueue| {
+            assert_eq!(
+                q.enqueue_own(me, MODEL_A, 0x41, None),
+                EnqueueResult::Queued
+            );
+            assert_eq!(
+                q.enqueue_own(me, MODEL_A, 0x42, None),
+                EnqueueResult::Queued
+            );
+        };
+
+        both(&mut q);
+        ops.dead.push(me);
+        assert_eq!(step_of(&mut q, 1, &mut ops), Some(ApplyOutcome::NotAlive));
+        assert!(!q.has_pending_for(me));
+        ops.dead.clear();
+
+        both(&mut q);
+        ops.changing = true;
+        assert_eq!(
+            step_of(&mut q, 10, &mut ops),
+            Some(ApplyOutcome::ModelChanging)
+        );
+        assert!(!q.has_pending_for(me));
+        ops.changing = false;
+
+        both(&mut q);
+        ops.live_models.remove(&me);
+        assert_eq!(
+            step_of(&mut q, 20, &mut ops),
+            Some(ApplyOutcome::IdentityMismatch)
+        );
+        assert!(!q.has_pending_for(me));
+        ops.live_models.insert(me, Some(MODEL_A));
+
+        // Nothing was put on by any of those, and a fresh request works.
+        assert!(ops.applied.is_empty());
+        both(&mut q);
+        assert_eq!(step_of(&mut q, 30, &mut ops), Some(ApplyOutcome::Applied));
+    }
+
+    #[test]
+    fn a_scripts_items_share_the_pacing_and_the_caps_of_every_other_ped() {
+        let (me, mut ops) = player_ops();
+        let mut q = MetaPedItemQueue::default();
+
+        // Pacing: one commit per tick, four ticks apart on the same ped.
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x41, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x42, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(step_of(&mut q, 1, &mut ops), Some(ApplyOutcome::Applied));
+        for tick in 2..5 {
+            assert_eq!(step_of(&mut q, tick, &mut ops), None);
+        }
+        assert_eq!(step_of(&mut q, 5, &mut ops), Some(ApplyOutcome::Applied));
+
+        // The same item asked twice is one entry.
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x51, None),
+            EnqueueResult::Queued
+        );
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x51, None),
+            EnqueueResult::Duplicate
+        );
+        q.cancel_ped(me);
+
+        // The per-ped cap counts the script's items.
+        for i in 0..MAX_PENDING_PER_PED as u32 {
+            assert_eq!(
+                q.enqueue_own(me, MODEL_A, 0x100 + i, None),
+                EnqueueResult::Queued
+            );
+        }
+        assert_eq!(
+            q.enqueue_own(me, MODEL_A, 0x200, None),
+            EnqueueResult::PedLimitReached
+        );
+
+        // The global cap counts them with everyone else's.
+        let mut global = MetaPedItemQueue::default();
+        for p in 1..=6u64 {
+            for i in 1..=MAX_PENDING_PER_PED as u32 {
+                assert_eq!(
+                    global.enqueue(guid(p), MODEL_A, i, None),
+                    EnqueueResult::Queued
+                );
+            }
+        }
+        for i in 1..=8u32 {
+            assert_eq!(
+                global.enqueue_own(me, MODEL_A, i, None),
+                EnqueueResult::Queued
+            );
+        }
+        assert_eq!(global.total_pending(), MAX_PENDING_GLOBAL);
+        assert_eq!(
+            global.enqueue_own(me, MODEL_A, 9, None),
+            EnqueueResult::GlobalLimitReached
+        );
     }
 }

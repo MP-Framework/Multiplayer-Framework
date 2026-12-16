@@ -94,6 +94,12 @@ pub fn back() {
     state().asked = Some(Ask::Back);
 }
 
+/// Whether a change of the model we play as is asked for or under way.
+pub(crate) fn changing() -> bool {
+    let s = state();
+    s.asked.is_some() || s.pending.is_some()
+}
+
 /// The model we play as; `None` as ourselves.
 pub fn current() -> Option<u64> {
     state().active.map(|s| s.model)
