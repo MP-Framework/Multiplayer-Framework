@@ -3514,6 +3514,8 @@ impl Runtime {
         car_api(vm, m)?;
         phone_api(vm)?;
         text_api(vm)?;
+        #[cfg(windows)]
+        radio_api(vm)?;
         let mm = m.clone();
         vm.function("", "waypoint", move |lua, ()| {
             use mlua::IntoLuaMulti;
@@ -4008,6 +4010,16 @@ fn car_lights_from(t: &Table) -> Result<crate::car_lights::Lights, String> {
 }
 
 const INDICATORS: &str = "car.lights: indicators is \"off\", \"left\", \"right\" or \"hazard\"";
+
+/// `voice.radio_held()`, for every resource: true while this player talks on
+/// the radio, that is while the frames being taken go out as radio. A read
+/// only: it takes no input and cannot open the microphone, which only the held
+/// Radio key does. False with voice off or no `voice` resource, and with a
+/// server that never armed the key.
+#[cfg(windows)]
+fn radio_api(vm: &Vm) -> Result<(), String> {
+    vm.function("voice", "radio_held", |_, ()| Ok(voice_running() && crate::voice::radio_open()))
+}
 
 /// `phone.available()`, `phone.take(app, on)` and `phone.events()`: the
 /// game's own phone. A resource takes a stock app (its tile id as 8 hex
@@ -5587,6 +5599,20 @@ mod input_tests {
         assert!(!ask_lights(&m, "car-race-test", pattern));
         assert!(!ask_engine(&m, "car-race-test", Some(false)));
         assert!(!holding("car-race-test"));
+    }
+
+    /// `voice.radio_held` is a client function for any resource, not only
+    /// `voice`, and reads false while nothing is on the radio.
+    #[cfg(windows)]
+    #[test]
+    fn the_radio_read_exists_for_any_resource_and_is_false_without_voice() {
+        let vm = Vm::new("radio-read", Limits::CLIENT, |_| {}).unwrap();
+        super::radio_api(&vm).unwrap();
+        vm.load("radio", r#"
+            assert(type(voice.radio_held) == "function")
+            assert(voice.radio_held() == false)
+            assert(voice.radio_held(true) == false, "extra arguments are ignored")
+        "#).unwrap();
     }
 
     #[test]

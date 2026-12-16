@@ -250,6 +250,22 @@ pub fn set_radio_armed(on: bool) {
     RADIO_ARMED.store(on, Ordering::Release);
 }
 
+/// Whether the frames being taken now go out as radio, as `voice_tick` last
+/// left it. It only reports the mode the key and the other inputs already
+/// gave: nothing reads it back into [`radio_mode`], and there is no setter
+/// outside this file.
+static RADIO_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Whether a capture taken in `mode` is sent as radio (the bit the send tests).
+fn sends_as_radio(mode: u32) -> bool {
+    mode & RADIO != 0
+}
+
+/// True while this player talks on the radio. Read-only for scripts.
+pub fn radio_open() -> bool {
+    RADIO_OPEN.load(Ordering::Acquire)
+}
+
 #[derive(Default)]
 struct SpeechGate {
     pending: VecDeque<(Instant, Pcm)>,
@@ -879,6 +895,7 @@ pub fn start(m: &Mod) {
 pub fn stop() {
     clear_badge();
     SENDING.store(false, Ordering::Release);
+    RADIO_OPEN.store(false, Ordering::Release);
     let old = AUDIO.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(a) = old {
         a.capture.store(0, Ordering::Release);
@@ -978,7 +995,12 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
     if lock.is_none() {
         match Audio::new() {
             Ok(a) => *lock = Some(a),
-            Err(_) => { ENABLED.store(false, Ordering::Release); m.log("SixM voice: no audio worker available"); return 2; }
+            Err(_) => {
+                ENABLED.store(false, Ordering::Release);
+                RADIO_OPEN.store(false, Ordering::Release);
+                m.log("SixM voice: no audio worker available");
+                return 2;
+            }
         }
     }
     let Some(a) = lock.as_mut() else { return 0 };
@@ -1007,8 +1029,10 @@ fn voice_tick(m: &Mod, client: Option<&Client>, mut counts: Option<&mut TickCoun
             },
             Ordering::Release,
         );
+        RADIO_OPEN.store(want && sends_as_radio(mode), Ordering::Release);
     } else {
         a.capture.store(0, Ordering::Release);
+        RADIO_OPEN.store(false, Ordering::Release);
         return 0;
     }
     for (epoch, at, frame) in a.heard.try_iter().take(8) {
@@ -1133,6 +1157,38 @@ mod tests {
             // Hot mic, the talk key and everything else `want` weighs cannot open the radio.
             assert_eq!(want(b(0), b(1), b(2), b(3), b(4)) & !(AUTO | PUSH), 0);
         }
+    }
+
+    /// `voice.radio_held()` is true exactly when the frames taken now go out as
+    /// radio: over every input of `radio_mode`, plus the Talk key and hot mic,
+    /// the read follows the `RADIO` bit and nothing else.
+    #[test]
+    fn the_radio_read_is_true_only_while_frames_go_as_radio() {
+        for bits in 0..128 {
+            let b = |n: i32| bits & (1 << n) != 0;
+            let (radio_key, ui, armed, front, enabled) = (b(0), b(1), b(2), b(3), b(4));
+            let (talk_key, hot) = (b(5), b(6));
+            let mode = want(talk_key, hot, ui, front, enabled)
+                | radio_mode(radio_key, ui, armed, front, enabled);
+            let open = radio_key && !ui && armed && front && enabled;
+            assert_eq!(sends_as_radio(mode), open, "{bits:07b}");
+            assert_eq!(sends_as_radio(mode), mode & RADIO != 0, "{bits:07b}");
+            // Not armed, a key held over a menu, the window behind, voice off: false.
+            if !armed || ui || !front || !enabled {
+                assert!(!sends_as_radio(mode), "{bits:07b}");
+            }
+            // The Talk key and hot mic alone never read as radio.
+            assert!(!sends_as_radio(want(talk_key, hot, ui, front, enabled)));
+        }
+    }
+
+    #[test]
+    fn the_radio_read_clears_when_voice_stops() {
+        RADIO_OPEN.store(true, Ordering::Release);
+        assert!(radio_open());
+        // `voice_tick` calls `stop` when voice is off, not joined or `voice` is not running.
+        stop();
+        assert!(!radio_open());
     }
 
     #[test]
