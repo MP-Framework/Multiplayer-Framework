@@ -20,8 +20,11 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `sixm-list/routes/`: Heartbeat, listing and sign-in HTTP handlers.
 - `sixm-list/lib/`: Listing logic and request limits.
 - `sixm-list/lib/store.js`: Storage backend implementations.
+- `sixm-list/lib/moderation.js`: Checks and applies moderation.json.
+- `sixm-list/moderation.json`: Maintainers' blocked addresses and listing rules.
 - `sixm-list/test/`: Node API and backend tests.
 - `sixm-list/test/limits.test.js`: Limit tests.
+- `sixm-list/test/moderation.test.js`: Blocking and listing-rule tests.
 - `sixm-list/test/upstash.test.js`: Redis HTTP integration tests.
 - `sixm-server/docker/`: Image, entrypoint and Compose configuration.
 - `sixm-server/src/main.rs`: Server loop, console, listing and headless bot.

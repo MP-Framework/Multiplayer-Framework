@@ -4,6 +4,7 @@
 import * as store from "../lib/store.js";
 import { fromAddress } from "../lib/listing.js";
 import { readLimits } from "../lib/limits.js";
+import { current, moderate } from "../lib/moderation.js";
 
 const occupancy = (s) => s.player_count ?? s.players.length;
 
@@ -29,8 +30,9 @@ export async function GET(request) {
   const probe = request && (request.headers.has("x-sixm-seed") ||
     new URL(request.url, "http://list").searchParams.has("seed"));
   const { servers: rows, cacheable } = await store.display(probe);
-  const servers = rows
-    .map(({ time, owner, ...s }) => s)
+  // Moderated first: rules can match the address a listing's heartbeats come from.
+  const servers = moderate(current(), rows)
+    .map(({ time, owner, from, ...s }) => s)
     .sort((a, b) => occupancy(b) - occupancy(a) || a.name.localeCompare(b.name));
   return new Response(JSON.stringify({ servers, store: store.kind }), {
     headers: {

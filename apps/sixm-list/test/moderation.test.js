@@ -1,0 +1,167 @@
+// moderation.json: blocked servers and edited listings. Documentation
+// addresses only (192.0.2.x, 198.51.100.x, 203.0.113.x).
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+import { POST } from "../routes/heartbeat.js";
+import { GET } from "../routes/servers.js";
+import { REFUSED, compile, moderate, setModeration, verdict } from "../lib/moderation.js";
+import { createMemoryStore, setStore } from "../lib/store.js";
+
+function server() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const key = publicKey.export({ format: "der", type: "spki" }).subarray(12).toString("hex");
+  return { key, privateKey };
+}
+
+function beat(s, fields, from = "203.0.113.7", time = Math.floor(Date.now() / 1000)) {
+  const payload = JSON.stringify({ key: s.key, time, ...fields });
+  const sig = sign(null, Buffer.from(payload), s.privateKey).toString("hex");
+  return new Request("http://list/api/heartbeat", {
+    method: "POST",
+    headers: { "x-forwarded-for": from },
+    body: JSON.stringify({ payload, sig }),
+  });
+}
+
+const listing = { name: "Beach brawl", description: "fists only", tags: ["fight", "eu"], port: 30120, players: [], max_players: 16, fingerprint: "ab".repeat(32), version: 6 };
+const list = async () => (await (await GET()).json()).servers;
+
+// Each test starts with an empty list and its own rules.
+function fresh(rules) {
+  setStore(createMemoryStore());
+  const mod = setModeration(rules);
+  assert.deepEqual(mod.problems, []);
+  return mod;
+}
+
+function done() {
+  setStore(null);
+  setModeration(null);
+}
+
+test("the moderation.json in the repo is valid", () => {
+  const raw = JSON.parse(readFileSync(new URL("../moderation.json", import.meta.url), "utf8"));
+  assert.deepEqual(compile(raw).problems, []);
+});
+
+test("a heartbeat from a blocked IP or range is refused, saying no more than that", async (t) => {
+  t.after(done);
+  fresh({ blocked_ips: ["192.0.2.10", "198.51.100.0/24", "2001:db8::/32"] });
+  for (const from of ["192.0.2.10", "198.51.100.77", "::ffff:198.51.100.5", "2001:db8::1"]) {
+    const r = await POST(beat(server(), listing, from));
+    assert.equal(r.status, 403, from);
+    assert.deepEqual(await r.json(), { error: REFUSED });
+  }
+  const ok = server();
+  assert.equal((await POST(beat(ok, listing, "192.0.2.11"))).status, 200);
+  const rows = await list();
+  assert.deepEqual(rows.map((s) => s.key), [ok.key]);
+  assert.equal(rows[0].from, undefined, "the sender's address is never shown");
+});
+
+test("a blocked host can't list itself through another address with --public", async (t) => {
+  t.after(done);
+  fresh({ blocked_ips: ["192.0.2.10"], rules: [{ match: { host: "*.example.net" }, block: true }] });
+  assert.equal((await POST(beat(server(), { ...listing, address: "192.0.2.10" }, "203.0.113.9"))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, address: "play.example.net" }))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, address: "example.net" }))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, address: "example.org" }))).status, 200);
+  assert.deepEqual((await list()).map((s) => s.join), ["example.org:30120"]);
+});
+
+test("rules added after a server is listed hide it at once; players can still join it directly", async (t) => {
+  t.after(done);
+  fresh({});
+  const s = server();
+  assert.equal((await POST(beat(s, listing, "192.0.2.10"))).status, 200);
+  assert.equal((await list()).length, 1);
+  setModeration({ blocked_ips: ["192.0.2.0/24"] });
+  assert.deepEqual(await list(), [], "hidden before its next heartbeat");
+  setModeration({ rules: [{ match: { key: s.key.toUpperCase() }, block: true }] });
+  assert.deepEqual(await list(), [], "a key works too, in either case");
+});
+
+test("a server key, a name or a tag can be blocked", async (t) => {
+  t.after(done);
+  const bad = server();
+  fresh({
+    rules: [
+      { match: { key: bad.key }, block: true, note: "spam, every address it tried" },
+      { match: { name: "free money" }, block: true },
+      { match: { tag: "/^casino$/" }, block: true },
+    ],
+  });
+  assert.equal((await POST(beat(bad, listing))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, name: "FREE  Money here" }))).status, 403);
+  // Look-alike letters and hidden characters don't get around a text rule.
+  assert.equal((await POST(beat(server(), { ...listing, name: "ｆｒｅｅ mon​ey" }))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, tags: ["eu", "Casino"] }))).status, 403);
+  assert.equal((await POST(beat(server(), { ...listing, tags: ["casinos"] }))).status, 200);
+  assert.equal((await list()).length, 1);
+});
+
+test("a rule can show another name, description or tags; the host's own text is kept", async (t) => {
+  t.after(done);
+  const s = server();
+  fresh({
+    rules: [
+      { match: { key: s.key }, set: { name: "Renamed by the list", tags: ["moderated"] } },
+      { match: { description: "/https?:\\/\\//i" }, set: { description: "" } },
+    ],
+  });
+  assert.equal((await POST(beat(s, { ...listing, description: "join http://example.com" }))).status, 200);
+  const other = server();
+  assert.equal((await POST(beat(other, listing))).status, 200);
+  const rows = await list();
+  const got = rows.find((r) => r.key === s.key);
+  assert.equal(got.name, "Renamed by the list");
+  assert.equal(got.description, "");
+  assert.deepEqual(got.tags, ["moderated"]);
+  assert.equal(rows.find((r) => r.key === other.key).name, "Beach brawl", "others untouched");
+  setModeration(null);
+  assert.equal((await list()).find((r) => r.key === s.key).name, "Beach brawl", "nothing stored was changed");
+});
+
+test("every part of a match must hold, and block wins over set", () => {
+  const mod = compile({
+    rules: [
+      { match: { ip: "198.51.100.0/24", name: "brawl" }, set: { name: "A" } },
+      { match: { name: "brawl" }, set: { description: "B" } },
+      { match: { ip: "192.0.2.1" }, block: true },
+    ],
+  });
+  assert.deepEqual(mod.problems, []);
+  const row = { ...listing, key: "cd".repeat(32), from: "198.51.100.3" };
+  assert.deepEqual(verdict(mod, row), { block: false, set: { name: "A", description: "B" } });
+  assert.deepEqual(verdict(mod, { ...row, from: "203.0.113.1" }), { block: false, set: { description: "B" } });
+  assert.deepEqual(verdict(mod, { ...row, from: "192.0.2.1" }), { block: true, set: null });
+  assert.deepEqual(moderate(mod, [{ ...row, from: "192.0.2.1" }]), []);
+});
+
+test("a wrong entry is skipped and named; the rest still apply", () => {
+  const mod = compile({
+    blocked_ips: ["192.0.2.1", "not an ip", "198.51.100.0/40"],
+    rules: [
+      { match: { name: "/[/" }, block: true },
+      { match: {}, block: true },
+      { match: { colour: "red" }, block: true },
+      { match: { key: "nope" }, block: true },
+      { match: { name: "x" } },
+      { match: { name: "x" }, set: { name: "y".repeat(49) } },
+      { match: { name: "x" }, block: "yes" },
+      { match: { tag: "spam" }, block: true, why: "a typo" },
+      { match: { tag: "spam" }, block: true },
+    ],
+    extra: 1,
+  });
+  assert.equal(mod.problems.length, 11, mod.problems.join("\n"));
+  assert.equal(mod.rules.length, 3, "192.0.2.1, the rule with a typo'd field, and the good one");
+  assert.ok(verdict(mod, { ...listing, from: "192.0.2.1" }).block);
+  assert.ok(verdict(mod, { ...listing, tags: ["spam"] }).block);
+  assert.deepEqual(compile(null).problems, ["the file is not a JSON object"]);
+  assert.deepEqual(compile([]).rules, []);
+});
