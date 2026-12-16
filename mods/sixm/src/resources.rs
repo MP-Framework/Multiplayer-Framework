@@ -775,7 +775,7 @@ enum Out {
     /// A command line, to run once the calls are done.
     Execute(String),
     /// A script's event for the other resources: whose, its name, its values.
-    Others(String, String, Vec<Json>),
+    Others(String, Option<String>, String, Vec<Json>),
 }
 
 struct Running {
@@ -1944,8 +1944,8 @@ impl Runtime {
                         None => say(m, "not connected", Tone::Warn),
                     },
                     Out::Execute(line) => self.execute(m, &line),
-                    Out::Others(from, event, args) => {
-                        for (name, r) in self.running.iter().filter(|(n, _)| **n != from) {
+                    Out::Others(from, except, event, args) => {
+                        for (name, r) in self.running.iter().filter(|(n, _)| **n != from && Some(n.as_str()) != except.as_deref()) {
                             for e in r.vm.fire(&event, &args) {
                                 say(m, &format!("[{name}] {e}"), Tone::Warn);
                             }
@@ -2010,7 +2010,12 @@ impl Runtime {
         let info = serde_json::from_str(info).map_err(|_| "its FiveM manifest can't be read")?;
         let (shared, owner) = (self.shared.clone(), b.name.clone());
         vm.function("__fivem", "others", move |lua, (event, args): (String, Variadic<Value>)| {
-            shared.borrow_mut().out.push(Out::Others(owner.clone(), event, to_json(lua, args)?));
+            shared.borrow_mut().out.push(Out::Others(owner.clone(), None, event, to_json(lua, args)?));
+            Ok(())
+        })?;
+        let (shared, owner) = (self.shared.clone(), b.name.clone());
+        vm.function("__fivem", "others_except", move |lua, (except, event, args): (String, String, Variadic<Value>)| {
+            shared.borrow_mut().out.push(Out::Others(owner.clone(), Some(except), event, to_json(lua, args)?));
             Ok(())
         })?;
         vm.fivem_kvp(kept_file(&m.data_dir(), self.server.as_deref(), &b.name)?)?;

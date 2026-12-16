@@ -281,6 +281,16 @@ impl Vm {
     fn builtins(&self) -> mlua::Result<()> {
         let lua = &self.lua;
         self.env.raw_set("resource", self.name.clone())?;
+        // Internal to bundled chat and the FiveM compatibility bridge:
+        // validate and canonicalise before counting the same name.
+        self.env.raw_set("__chat_suggestion_name", lua.create_function(|_, value: Value| {
+            let Value::String(value) = value else { return Ok(None) };
+            let Ok(value) = value.to_str() else { return Ok(None) };
+            let name = value.strip_prefix('/').unwrap_or(&value);
+            Ok((!name.is_empty() && name.len() <= 48
+                && !name.bytes().any(|c| c.is_ascii_whitespace() || c.is_ascii_control()))
+                .then(|| name.to_ascii_lowercase()))
+        })?)?;
         let (log, name) = (self.log.clone(), self.name.clone());
         self.env.raw_set(
             "print",
