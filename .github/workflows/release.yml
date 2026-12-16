@@ -50,7 +50,9 @@ jobs:
 
   release:
     needs: ps5
-    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    # Goes on when the PS5 build failed (the PC release goes out without it), never when the run
+    # was cancelled.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     runs-on: windows-latest
     environment: release
     timeout-minutes: 90
@@ -109,13 +111,28 @@ jobs:
           python tools/verify_client_host.py release-out/sixm.dll release-out/sixm_host.dll apps/sixm-launcher/host.sha256
           if ($LASTEXITCODE) { throw 'Client helper verification failed.' }
 
-      - name: Take the PS5 bridge built beside this job
+      - name: Fetch the PS5 bridge built beside this job
+        id: ps5_fetch
         if: ${{ needs.ps5.result == 'success' }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: ps5-bridge
-          path: release-out
+          path: ${{ runner.temp }}\ps5-in
+
+      # Into the release only whole and checked: a fetch that failed leaves nothing to sign, and
+      # only these two files are taken, never anything else from the PS5 job.
+      - name: Take the PS5 bridge if it arrived whole
+        if: ${{ steps.ps5_fetch.outcome == 'success' }}
+        run: |
+          $in = Join-Path $env:RUNNER_TEMP 'ps5-in'
+          $elf = Join-Path $in 'sixm-bridge-ps5.elf'
+          $sum = Join-Path $in 'sixm-bridge-ps5.elf.sha256'
+          if (-not ((Test-Path $elf -PathType Leaf) -and (Test-Path $sum -PathType Leaf))) { Write-Host 'No PS5 bridge: the release goes out without it.'; exit 0 }
+          $want = ((Get-Content -Raw $sum).Trim() -split '\s+')[0].ToLower()
+          $have = (Get-FileHash -Algorithm SHA256 $elf).Hash.ToLower()
+          if ($want -ne $have) { Write-Host "The PS5 bridge doesn't match its checksum: the release goes out without it."; exit 0 }
+          Copy-Item -LiteralPath $elf, $sum -Destination release-out
 
       - name: Sign the update
         env:
