@@ -1,5 +1,5 @@
 // Portions ported from GotTwoApples (https://github.com/TideOPL/GotTwoApples), crates/gottwoapples-game/src/vehicle/read.rs, crates/gottwoapples-game/src/vehicle/apply.rs, and mp/src/sync/vehicles.rs, by TideOPL, GPL-3.0-or-later.
-//! Full vehicle appearance synchronization: mod kit, preset, and up to 64
+//! Full vehicle appearance synchronization: mod kit, preset, and up to 256
 //! fitted `(slot_hash, item_hash)` mod items (paint, liveries, lightbars, and
 //! body mods) for manually spawned, street-enrolled, parked, and traffic
 //! vehicles.

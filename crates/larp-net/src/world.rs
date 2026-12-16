@@ -11,7 +11,10 @@ pub const COMPACT_STATE: u32 = 16;
 pub const CAR_LOOKS: u32 = 64;
 /// Wanted levels between occupants of an admitted shared vehicle.
 pub const SHARED_WANTED: u32 = 32;
-const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS; // MAP stays off
+/// Both endpoints accept up to 256 fitted parts per vehicle look
+/// ([`crate::proto::MAX_VEHICLE_LOOKS_PARTS`]); without it, 64.
+pub const LARGE_LOOKS: u32 = 128;
+const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS; // MAP stays off
 fn negotiate(local: u32, peer: Option<u32>) -> Option<u32> {
     let bits = local & peer.unwrap_or(0) & (MAP | ENABLED);
     (bits != 0).then_some(bits)
@@ -88,7 +91,7 @@ mod tests {
         assert_eq!(negotiate(0, Some(MAP)), None);
         assert_eq!(negotiate(MAP, Some(2)), None);
         assert_eq!(negotiate(MAP, Some(u32::MAX)), Some(MAP));
-        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS));
+        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS));
         let old = COMPACT_POSE | COMPACT_STATE;
         assert_eq!(accepted(Some(old)), Some(old));
         assert_eq!(negotiate(old, offer()), Some(old));
@@ -119,7 +122,7 @@ mod tests {
         // answer has no car looks, so the new client sees it was not agreed.
         assert_eq!(offer().unwrap() & before, before);
         assert_eq!(offer_for(true), offer());
-        assert_eq!(offer_for(false), Some(before | SHARED_WANTED | SHOVE));
+        assert_eq!(offer_for(false), Some(before | SHARED_WANTED | SHOVE | LARGE_LOOKS));
     }
     #[test]
     fn snapshot_checks() {

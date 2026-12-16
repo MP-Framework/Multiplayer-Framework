@@ -718,9 +718,12 @@ impl Client {
     /// Sends a versioned full [`crate::VehicleLooks`] baseline or revision for `object`.
     /// Silently ignored when connected to an older server that did not advertise support.
     pub fn vehicle_looks(&self, object: u32, looks: crate::VehicleLooks) {
-        if !lock(&self.view).vehicle_looks {
-            return;
-        }
+        let view = lock(&self.view);
+        if !view.vehicle_looks { return; }
+        let bits = view.mod_bits;
+        drop(view);
+        let mut looks = looks.canonicalized();
+        looks.for_peer(bits);
         let _ = self.cmd.send(Cmd::Msg(ClientMsg::VehicleLooks { object, looks }));
     }
 

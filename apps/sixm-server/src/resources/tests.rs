@@ -1655,7 +1655,7 @@ fn a_resource_sets_a_cars_looks_and_reads_them_back() {
             elseif how == "empty" then looks = {}
             elseif how == "many" then
                 looks.parts = {}
-                for i = 1, 65 do looks.parts[i] = { string.format("%x", i), string.format("%x", i) } end
+                for i = 1, 257 do looks.parts[i] = { string.format("%x", i), string.format("%x", i) } end
             end
             print("paint", set_car_looks(tonumber(args[1]), looks))
         end)
