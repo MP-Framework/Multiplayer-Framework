@@ -94,7 +94,8 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .card .what{flex:1;min-width:0}
 .card strong{display:block;font:700 clamp(19px,1.25vw,24px)/1.05 var(--display);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card small{display:block;font-size:.8rem;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card .players{width:56px;text-align:right}
+.card .players{min-width:56px;flex:none;text-align:right;white-space:nowrap}
+.card .ping{flex:none;white-space:nowrap}
 .tile{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:var(--r);font:italic 800 19px/1 var(--display);color:#fff}
 
 /* Lists and news */
@@ -108,7 +109,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .modes{padding:3px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
 .modes button{height:30px;padding:0 12px;border:0;border-radius:5px;background:none;color:var(--dim);font:italic 700 16px/1 var(--display);letter-spacing:.05em;text-transform:uppercase}
 .modes button:hover{color:var(--ink)}
-.modes button[aria-pressed=true]{background:var(--lime);color:var(--on-lime)}
+.modes button[aria-pressed=true],.modes button[aria-pressed=true]:hover{background:var(--lime);color:var(--on-lime)}
 .search{display:flex;align-items:center;gap:10px;width:clamp(170px,13.5vw,260px);height:38px;padding:0 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);color:var(--mute)}
 .search input{flex:1;min-width:0;border:0;background:none;padding:0;outline:none;font-size:.9rem;color:var(--ink)}
 .search input::placeholder{color:var(--mute)}
@@ -129,7 +130,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .row .what small{min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:.88rem;color:var(--mute)}
 .row .what .fav{flex:none;align-self:center;width:14px;height:14px;fill:var(--lime);stroke:none}
 .row-tags{display:flex;gap:6px;overflow:hidden}.row-tags span{padding:3px 8px;border:1px solid var(--line);border-radius:5px;font-size:.78rem;color:var(--dim);white-space:nowrap}
-.row .ping,.row .players{text-align:right}
+.row .ping,.row .players{text-align:right;white-space:nowrap}
 .empty{padding:28px 12px;color:var(--dim)}.empty strong{color:var(--ink)}.empty p{margin:.3em 0}
 .direct{max-width:560px;display:grid;gap:8px;padding-top:18px;color:var(--dim)}
 .direct p{margin:0 0 6px}.direct label{margin-top:6px;font-weight:600;color:var(--ink)}.direct small{color:var(--mute)}

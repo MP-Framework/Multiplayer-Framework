@@ -230,7 +230,9 @@ window.SixMPad?.bind(root,{
       tabs[(tabs.indexOf(active)+(action==='right'?1:tabs.length-1))%tabs.length]?.focus();
       return true;
     }
-    // LB and RB, as the browser's tabs: the sections in turn.
+    // LB and RB: the header's tabs, as in the browser (the sections are on the row above,
+    // left and right). Without the browser, the sections in turn.
+    if((action==='page_up'||action==='page_down')&&window.SixMHeaderStep){window.SixMHeaderStep(action==='page_down'?1:-1);return true;}
     if(action==='page_up'||action==='page_down'){
       const open=SECTIONS.filter(k=>!$(k+'Tab').disabled),i=open.indexOf(section);
       const next=open[(i+(action==='page_down'?1:open.length-1))%open.length];selectSection(next);$(next+'Tab').focus();return true;

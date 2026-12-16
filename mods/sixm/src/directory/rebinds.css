@@ -15,7 +15,7 @@
 .settingsNav{display:flex;margin-left:clamp(8px,1.5vw,28px);padding:3px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel)}
 .settingsNav button{height:34px;padding:0 16px;border:0;border-radius:5px;background:none;color:var(--dim);font:italic 700 17px/1 var(--display);letter-spacing:.05em;text-transform:uppercase}
 .settingsNav button:hover:not(:disabled){color:var(--ink)}
-.settingsNav [aria-pressed=true]{background:var(--lime);color:var(--on-lime)}
+.settingsNav [aria-pressed=true],.settingsNav [aria-pressed=true]:hover:not(:disabled){background:var(--lime);color:var(--on-lime)}
 .settingsNav button:disabled{opacity:.45}
 #settingsClose{margin-left:auto}
 
@@ -59,7 +59,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:20px;height:20px;m
 input[type=range]:disabled{opacity:.4;cursor:default}
 .segment{display:flex;padding:3px;border:1px solid var(--line);border-radius:var(--r);background:var(--base)}
 .segment button{height:32px;padding:0 14px;border:0;border-radius:5px;background:none;color:var(--dim);font-weight:650;font-size:.88rem;white-space:nowrap}
-.segment [aria-pressed=true]{background:var(--lime);color:var(--on-lime)}
+.segment [aria-pressed=true],.segment [aria-pressed=true]:hover:not(:disabled){background:var(--lime);color:var(--on-lime)}
 .segment button:disabled{opacity:.5}
 .voiceSetting.confirm{background:#f5c45110;box-shadow:inset 3px 0 0 var(--amber)}
 .voiceSetting.confirm[hidden]{display:none}

@@ -2,6 +2,8 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const TABS=['servers','favourites','history','direct'];
+// Every tab along the header, in order, for LB and RB.
+const HEADER=[...TABS,'settings','guide'];
 const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, topic: 'start', picture: '', header: null, pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
@@ -80,6 +82,7 @@ function header(d){
   const f=d?.fluxer;
   txt('fluxerState',f?.account?(f.account===name?'Signed in with Fluxer':'Fluxer: '+f.account):f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
   $('account').classList.toggle('signed',!!f?.account);
+  $('account').title=f?.account?'Use your Fluxer name as your player name':f?.waiting||f?.finishing?'Finish signing in in your web browser':'Sign in with Fluxer: your Fluxer name becomes your player name';
   // The Fluxer profile picture, once the game has it (a data: URL; the page loads no other images).
   const pic=f?.account&&/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(ui.picture)?ui.picture:'';
   if($('accountPicture').getAttribute('src')!==pic){if(pic)$('accountPicture').src=pic;else $('accountPicture').removeAttribute('src');}
@@ -369,8 +372,24 @@ $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>inSettings()?
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.current()!=='guide');
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
-// Your name and Fluxer live in Settings, under General.
-$('account').onclick=()=>inSettings()?window.SixMRebinds?.section('general'):action('settings');
+// The account button signs in with Fluxer, and the Fluxer name becomes the player's.
+// Another name is changed in Settings, under General.
+$('account').onclick=async()=>{
+  const f=ui.header?.fluxer;if(f?.waiting||f?.finishing)return;
+  if(inSettings())return window.SixMRebinds?.fluxer('fluxer-account');
+  const reply=await action('fluxer-account');
+  if(reply?.note)txt('status',reply.note);
+};
+// LB and RB: the next tab along the header, Settings and the Guide included.
+function headerStep(dir){
+  const here=inSettings()?'settings':shell.current()==='guide'?'guide':ui.tab;
+  const next=HEADER[(HEADER.indexOf(here)+dir+HEADER.length)%HEADER.length];
+  if(next==='settings'){if(shell.current()==='guide')guide(false);$('settingsOpen').click();return;}
+  if(next==='guide'){if(inSettings())leaveSettings('guide');else if(shell.current()!=='guide')guide(true);return;}
+  setTab(next);
+  if(next!=='direct')$('list').querySelector('.selected')?.focus({preventScroll:true});
+}
+window.SixMHeaderStep=headerStep;
 $('guideFluxer').onclick=$('fluxerCard').onclick=()=>void community();
 // A picture that won't load shows the initial instead.
 $('accountPicture').onerror=()=>{hide('accountPicture',true);hide('accountInitial',false);};
@@ -437,6 +456,7 @@ window.SixMPad?.bind($('app'),{
   handle(control,active){
     if(!ui.model||shell.current()==='rebinds')return true;if(control==='back')return false;
     if(control==='tertiary'){guide(shell.current()!=='guide');return true;}
+    if((control==='page_up'||control==='page_down')&&!ui.model.setup){headerStep(control==='page_down'?1:-1);return true;}
     if(shell.current()==='guide'){
       // Up and down go through the topics; Accept presses a button on the page.
       if(control==='up'||control==='down'){
@@ -448,11 +468,6 @@ window.SixMPad?.bind($('app'),{
       return true;
     }
     if(control==='secondary'&&!ui.model.setup){$('settingsOpen').click();return true;}
-    if((control==='page_up'||control==='page_down')&&!ui.model.setup){
-      setTab(TABS[(TABS.indexOf(ui.tab)+(control==='page_down'?1:TABS.length-1))%TABS.length]);
-      if(ui.tab!=='direct')$('list').querySelector('.selected')?.focus({preventScroll:true});
-      return true;
-    }
     if(!ui.model.setup&&ui.tab!=='direct'&&(control==='up'||control==='down')&&
         (active?.dataset?.server||!$('app').contains(active)||active.closest('[hidden]'))){
       const rows=Array.from($('list').children);

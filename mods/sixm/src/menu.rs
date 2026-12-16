@@ -161,6 +161,9 @@ struct State {
     /// Classic's Settings, opened from the page's on this category (the wheel
     /// setup, or the players on a server): its Back goes back to the page's.
     settings_classic: Option<crate::ui::settings::Category>,
+    /// A Fluxer sign-in from the page's account button: once it is done,
+    /// its name becomes the player's.
+    fluxer_then_name: bool,
     /// The page is not used this time: it failed, or Classic was asked for.
     classic: bool,
     /// The player chose the classic browser ([`CLASSIC_FILE`]), read when F8 opens.
@@ -709,6 +712,17 @@ fn fluxer_route(m: &Mod, route: &str) -> Option<Result<serde_json::Value, String
             crate::fluxer::sign_in(m, None);
             Ok(json!({"ok":true,"note":"Finish signing in in your web browser."}))
         }
+        // The account button: sign in, then take the Fluxer name. Signed in
+        // already, only the name.
+        "fluxer-account" => {
+            if crate::fluxer::view().account.is_some() {
+                fluxer_name(m);
+                return Some(Ok(json!({"ok":true,"note":note()})));
+            }
+            crate::fluxer::sign_in(m, None);
+            with(|s| s.fluxer_then_name = true);
+            Ok(json!({"ok":true,"note":"Finish signing in in your web browser."}))
+        }
         "fluxer-cancel" => {
             crate::fluxer::cancel();
             Ok(json!({"ok":true}))
@@ -1173,6 +1187,15 @@ fn launch_row(servers: &[Listed], choice: &crate::launch::Choice) -> Option<usiz
 pub fn tick(m: &Mod) {
     if let Some(note) = crate::directory::watch(&m.data_dir()) {
         m.log(note);
+    }
+    if with(|s| s.fluxer_then_name) {
+        let f = crate::fluxer::view();
+        if f.account.is_some() {
+            with(|s| s.fluxer_then_name = false);
+            fluxer_name(m);
+        } else if !f.waiting && !f.finishing {
+            with(|s| s.fluxer_then_name = false);
+        }
     }
     // Start the hidden helper while the game is loading, not on F8. It has
     // no focus or visible pane until a directory snapshot is ready to show.
