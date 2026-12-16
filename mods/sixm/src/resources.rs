@@ -3606,7 +3606,8 @@ impl Runtime {
 const STREET_REACH: f64 = 100.0;
 
 /// `car.repair()` and `car.flip()` for the car you drive, and `car.health()`
-/// for the car you are in. A call that cannot be done answers false and why.
+/// and `car.handling()` for the car you are in. A call that cannot be done
+/// answers false and why.
 /// No request is kept, so nothing is given back when the resource stops or
 /// fails to start.
 fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
@@ -3644,6 +3645,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         })
     })?;
     car_door_functions(vm, shared, m)?;
+    let handling_m = m.clone();
     {
         let (shared, m) = (shared.clone(), m.clone());
         // `car.fit(looks [, remove])`: true and how many items (removals and
@@ -3688,6 +3690,15 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         t.set("body", body)?;
         t.set("parts", parts)?;
         Ok(Some(t))
+    })?;
+    vm.function("car", "handling", move |lua, ()| {
+        Ok(match crate::car_handling_read::current(&handling_m) {
+            Ok((reading, model)) => (
+                mlua::Value::Table(handling_table(lua, &reading, model)?),
+                None,
+            ),
+            Err(why) => (mlua::Value::Boolean(false), Some(why)),
+        })
     })
 }
 
@@ -3720,6 +3731,63 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
         }
         Ok(Some(t))
     })
+}
+
+/// What `car.handling()` gives for one read: a table per section, each field a
+/// plain number (a vector is `{x, y, z}`). `missing` lists sections this car's
+/// map did not give, only when there are some. `probe` (addresses, as hex
+/// strings) is there only when `SIXM_HANDLING_TRACE=1` was set at game start.
+fn handling_table(
+    lua: &mlua::Lua,
+    r: &crate::car_handling_read::Reading,
+    model: Option<u64>,
+) -> mlua::Result<Table> {
+    use crate::car_handling_read::Val;
+    let out = lua.create_table()?;
+    for (name, fields) in &r.sections {
+        let section = lua.create_table()?;
+        for (field, v) in fields {
+            match v {
+                Val::Num(n) => section.set(*field, f64::from(*n))?,
+                Val::Whole(n) => section.set(*field, i64::from(*n))?,
+                Val::Vec3([x, y, z]) => {
+                    let t = lua.create_table()?;
+                    t.set("x", f64::from(*x))?;
+                    t.set("y", f64::from(*y))?;
+                    t.set("z", f64::from(*z))?;
+                    section.set(*field, t)?;
+                }
+            }
+        }
+        out.set(*name, section)?;
+    }
+    if !r.missing.is_empty() {
+        out.set("missing", lua.create_sequence_from(r.missing.iter().copied())?)?;
+    }
+    if crate::car_handling_read::trace_on() {
+        let p = &r.probe;
+        let probe = lua.create_table()?;
+        probe.set("model", model.map(|m| format!("{m:#x}")))?;
+        probe.set("c17", format!("{:#x}", p.c17))?;
+        probe.set("list", format!("{:#x}", p.list))?;
+        probe.set("c10_is_drivetrain", p.c10_is_drivetrain)?;
+        if let Some(words) = p.gear_words {
+            probe.set("gear_words", lua.create_sequence_from(words.map(|w| format!("{w:#x}")))?)?;
+        }
+        probe.set("suspension_box", p.box_slot.map(|a| format!("{a:#x}")))?;
+        if let Some(words) = p.box_array_words {
+            let words = words.map(|w| format!("{w:#x}"));
+            probe.set("box_array_words", lua.create_sequence_from(words)?)?;
+        }
+        probe.set("axle_word", p.axle_word.map(|w| format!("{w:#x}")))?;
+        let slots = lua.create_table()?;
+        for (name, at) in &p.slots {
+            slots.set(*name, format!("{at:#x}"))?;
+        }
+        probe.set("slots", slots)?;
+        out.set("probe", probe)?;
+    }
+    Ok(out)
 }
 
 /// What a script receives from `car.fit`: `true` and how many items were sent,

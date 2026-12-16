@@ -48,6 +48,7 @@ mod car_doors;
 mod damage;
 mod discord;
 mod paint_factory;
+mod car_handling_read;
 mod vehicle_lights;
 mod vehicle_looks;
 mod vehicle_paint;
