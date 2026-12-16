@@ -53,6 +53,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::{Arc, RwLock};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -144,49 +145,215 @@ fn yes() -> bool {
     true
 }
 
+/// Player-originated work retained for the resource thread, including a
+/// fixed charge for each queue entry's allocation and channel bookkeeping.
+const PLAYER_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+const PLAYER_QUEUE_ITEM_BYTES: usize = 256;
+
+// Verified players keep their numeric id across reconnects. A guest can
+// get a new number, so also bound all guest work together. Never refund
+// on leave: the channel can still own items from the old connection.
+const PLAYER_SHARE: usize = 256 * 1024;
+const GUEST_QUEUE_BYTES: usize = PLAYER_QUEUE_BYTES / 2;
+// Keep the final 256 KiB (128 KiB in the guest pool) for small first
+// items from players with no pending work. This is admission, not priority.
+const FIRST_ITEM: usize = 1024;
+const FIRST_RESERVE: usize = 256 * 1024;
+
+#[derive(Default)]
+struct Charges {
+    total: usize,
+    guests: HashSet<u32>,
+    guest_bytes: usize,
+    players: BTreeMap<u32, usize>,
+    warned: BTreeMap<u32, Instant>,
+}
+
+struct PlayerQueueBudget {
+    charges: Mutex<Charges>,
+    warnings: mpsc::SyncSender<u32>,
+}
+
+impl PlayerQueueBudget {
+    fn new() -> (Arc<Self>, mpsc::Receiver<u32>) {
+        let (warnings, rx) = mpsc::sync_channel(256);
+        (Arc::new(Self { charges: Mutex::default(), warnings }), rx)
+    }
+
+    fn charges(&self) -> std::sync::MutexGuard<'_, Charges> {
+        self.charges.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn reserve(self: &Arc<Self>, from: u32, bytes: usize) -> Option<PlayerQueuePermit> {
+        let bytes = bytes.max(PLAYER_QUEUE_ITEM_BYTES);
+        let mut c = self.charges();
+        let used = c.players.get(&from).copied().unwrap_or_default();
+        let guest = c.guests.contains(&from);
+        let spare = if used == 0 && bytes <= FIRST_ITEM { 0 } else { FIRST_RESERVE };
+        if bytes > PLAYER_SHARE - used || bytes > (PLAYER_QUEUE_BYTES - spare).saturating_sub(c.total)
+            || (guest && bytes > (GUEST_QUEUE_BYTES - spare / 2).saturating_sub(c.guest_bytes))
+        {
+            let now = Instant::now();
+            if c.warned.get(&from).is_none_or(|at| now.duration_since(*at) >= UNKNOWN_EVENT_LOG_WINDOW) {
+                // Never let diagnostic traffic build another unbounded queue.
+                if c.warned.len() >= 1024 {
+                    c.warned.retain(|_, at| now.duration_since(*at) < UNKNOWN_EVENT_LOG_WINDOW);
+                }
+                if c.warned.len() < 1024 {
+                    c.warned.insert(from, now);
+                    let _ = self.warnings.try_send(from);
+                }
+            }
+            return None;
+        }
+        c.total += bytes;
+        if guest { c.guest_bytes += bytes; }
+        c.players.insert(from, used + bytes);
+        Some(PlayerQueuePermit { budget: self.clone(), from, guest, bytes })
+    }
+}
+
+struct PlayerQueuePermit {
+    budget: Arc<PlayerQueueBudget>,
+    from: u32,
+    guest: bool,
+    bytes: usize,
+}
+
+impl Drop for PlayerQueuePermit {
+    fn drop(&mut self) {
+        let mut c = self.budget.charges();
+        c.total -= self.bytes;
+        if self.guest { c.guest_bytes -= self.bytes; }
+        if let Some(used) = c.players.get_mut(&self.from) {
+            *used -= self.bytes;
+            if *used == 0 { c.players.remove(&self.from); }
+        }
+    }
+}
+
+fn event_queue_bytes(name: &str, args: &[Json]) -> usize {
+    PLAYER_QUEUE_ITEM_BYTES
+        .saturating_add(name.len())
+        .saturating_add(serde_json::to_vec(args).map_or(PLAYER_QUEUE_BYTES, |body| body.len()))
+}
+
+const UNKNOWN_EVENT_LOG_BURST: u8 = 3;
+const UNKNOWN_EVENT_LOG_WINDOW: Duration = Duration::from_secs(5);
+
+struct UnknownEventLog {
+    at: Instant,
+    left: u8,
+    dropped: u32,
+}
+
+impl UnknownEventLog {
+    fn new(now: Instant) -> Self {
+        Self { at: now, left: UNKNOWN_EVENT_LOG_BURST, dropped: 0 }
+    }
+
+    /// Whether to log this name, and how many names the previous window omitted.
+    fn sample(&mut self, now: Instant) -> (bool, Option<u32>) {
+        let summary = if now.duration_since(self.at) >= UNKNOWN_EVENT_LOG_WINDOW {
+            let dropped = (self.dropped > 0).then_some(self.dropped);
+            self.at = now;
+            self.left = UNKNOWN_EVENT_LOG_BURST;
+            self.dropped = 0;
+            dropped
+        } else {
+            None
+        };
+        if self.left > 0 {
+            self.left -= 1;
+            (true, summary)
+        } else {
+            self.dropped = self.dropped.saturating_add(1);
+            (false, summary)
+        }
+    }
+}
+
+fn log_event_name(name: &str) -> String {
+    format!("{name:?}")
+}
+
 /// What reaches the scripts' thread.
 enum In {
     Joined(PlayerInfo),
     Left(PlayerInfo),
     Died { player: PlayerInfo, killer: Option<u32>, weapon: u64 },
     Respawned(PlayerInfo),
-    Event { from: u32, name: String, args: Vec<Json> },
-    Command { from: u32, session: u64, queued: Instant, line: String },
+    Event {
+        from: u32,
+        name: String,
+        args: Vec<Json>,
+        _queued: PlayerQueuePermit,
+    },
+    Command {
+        from: u32,
+        session: u64,
+        queued: Instant,
+        line: String,
+        _queued: PlayerQueuePermit,
+    },
     /// A console line, and where its answer goes.
     Console(String, Instant, mpsc::Sender<String>),
     /// Answered once everything sent before it has been handled.
     Settle(mpsc::Sender<()>),
     /// An impact for the resources to pass or cancel, and where the verdict goes.
-    Impact { from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool> },
+    Impact {
+        from: u32,
+        impact: Impact,
+        verdict: tokio::sync::oneshot::Sender<bool>,
+        _queued: PlayerQueuePermit,
+    },
 }
 
 /// The server's side of [`Scripts`]: hands everything to the scripts'
 /// thread.
-struct ToThread(mpsc::Sender<In>);
+struct ToThread {
+    tx: mpsc::Sender<In>,
+    player_queue: Arc<PlayerQueueBudget>,
+}
 
 impl Scripts for ToThread {
     fn joined(&self, player: &PlayerInfo) {
-        let _ = self.0.send(In::Joined(player.clone()));
+        if player.is_guest() { self.player_queue.charges().guests.insert(player.id); }
+        let _ = self.tx.send(In::Joined(player.clone()));
     }
     fn left(&self, player: &PlayerInfo) {
-        let _ = self.0.send(In::Left(player.clone()));
+        self.player_queue.charges().guests.remove(&player.id);
+        let _ = self.tx.send(In::Left(player.clone()));
     }
     fn died(&self, player: &PlayerInfo, killer: Option<u32>, weapon: u64) {
-        let _ = self.0.send(In::Died { player: player.clone(), killer, weapon });
+        let _ = self.tx.send(In::Died { player: player.clone(), killer, weapon });
     }
     fn respawned(&self, player: &PlayerInfo) {
-        let _ = self.0.send(In::Respawned(player.clone()));
+        let _ = self.tx.send(In::Respawned(player.clone()));
     }
     fn event(&self, from: u32, name: String, args: Vec<Json>) {
-        let _ = self.0.send(In::Event { from, name, args });
+        let Some(queued) = self.player_queue.reserve(from, event_queue_bytes(&name, &args)) else {
+            return;
+        };
+        let _ = self.tx.send(In::Event { from, name, args, _queued: queued });
     }
     fn command(&self, _from: u32, _line: String) {} // Require a connection on player commands.
     fn session_command(&self, from: u32, session: u64, line: String) {
-        let _ = self.0.send(In::Command { from, session, queued: Instant::now(), line });
+        let Some(queued) = self
+            .player_queue
+            .reserve(from, PLAYER_QUEUE_ITEM_BYTES.saturating_add(line.len()))
+        else {
+            return;
+        };
+        let _ = self.tx.send(In::Command { from, session, queued: Instant::now(), line, _queued: queued });
     }
     fn impact(&self, from: u32, impact: Impact, verdict: tokio::sync::oneshot::Sender<bool>) {
-        // A send that fails drops the verdict's sender: the server lets the impact go on.
-        let _ = self.0.send(In::Impact { from, impact, verdict });
+        // A full queue is not a vote to allow the impact.
+        let Some(queued) = self.player_queue.reserve(from, PLAYER_QUEUE_ITEM_BYTES) else {
+            let _ = verdict.send(false);
+            return;
+        };
+        let _ = self.tx.send(In::Impact { from, impact, verdict, _queued: queued });
     }
 }
 
@@ -227,11 +394,15 @@ impl Resources {
         log: impl Fn(String) + Send + 'static,
     ) -> Resources {
         let (tx, rx) = mpsc::channel();
-        server.set_scripts(Arc::new(ToThread(tx.clone())));
+        let (player_queue, warnings) = PlayerQueueBudget::new();
+        server.set_scripts(Arc::new(ToThread {
+            tx: tx.clone(),
+            player_queue,
+        }));
         let handle = server.handle();
         std::thread::Builder::new()
             .name("sixm-resources".into())
-            .spawn(move || Host::new(db, handle, dir, admins, admin_tag, Box::new(log)).run(rx))
+            .spawn(move || Host::new(db, handle, dir, admins, admin_tag, Box::new(log)).run(rx, warnings))
             .expect("the resources' thread");
         Resources { tx }
     }
@@ -290,6 +461,7 @@ struct Host {
     projection: projection::Projection,
     places: places::Sampler,
     running: BTreeMap<String, Running>,
+    unknown_events: BTreeMap<u32, UnknownEventLog>,
     /// The running resources, for `call` between them.
     calls: sixm_script::Calls,
     later: std::rc::Rc<std::cell::RefCell<Vec<Later>>>,
@@ -566,7 +738,7 @@ impl Host {
             projection: Default::default(),
             places: Default::default(),
             running: BTreeMap::new(),
-            calls: Default::default(),
+            calls: Default::default(), unknown_events: BTreeMap::new(),
             later: Default::default(),
             commands: Default::default(),
             refusal_log: Default::default(),
@@ -596,7 +768,7 @@ impl Host {
         out
     }
 
-    fn run(mut self, rx: mpsc::Receiver<In>) {
+    fn run(mut self, rx: mpsc::Receiver<In>, warnings: mpsc::Receiver<u32>) {
         let found = self.found();
         if found.is_empty() {
             self.say(format!("resources: none in {} (a folder per resource, with a resource.toml or a FiveM fxmanifest.lua)", self.dir.display()));
@@ -609,6 +781,9 @@ impl Host {
         }
         let mut next_database = 0usize;
         loop {
+            for id in warnings.try_iter().take(8) {
+                (self.log)(format!("#{id} exceeded a resource queue budget: dropping work"));
+            }
             match rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(i @ In::Settle(_)) => {
                     self.take(i);
@@ -660,6 +835,7 @@ impl Host {
             In::Left(p) => {
                 let player = player_json(&p, None, self.handle.zone(p.id), None, None);
                 self.fire_all("player_left", &[player]);
+                let _ = self.unknown_events.remove(&p.id);
             }
             In::Died { player, killer, weapon } => {
                 let p = player_json(&player, None, self.handle.zone(player.id), None, None);
@@ -673,7 +849,7 @@ impl Host {
                 let p = player_json(&player, None, self.handle.zone(player.id), None, None);
                 self.fire_all("player_respawned", &[p]);
             }
-            In::Event { from, name, args } => {
+            In::Event { from, name, args, .. } => {
                 let mut heard = false;
                 for (rname, r) in &self.running {
                     if r.vm.listens(&name) {
@@ -684,10 +860,24 @@ impl Host {
                     }
                 }
                 if !heard {
-                    (self.log)(format!("#{from} sent event `{name}`, which no resource listens for: dropped"));
+                    let now = Instant::now();
+                    let (log_name, dropped) = self
+                        .unknown_events
+                        .entry(from)
+                        .or_insert_with(|| UnknownEventLog::new(now))
+                        .sample(now);
+                    if let Some(dropped) = dropped {
+                        (self.log)(format!("#{from} sent {dropped} more unknown events: dropped"));
+                    }
+                    if log_name {
+                        let name = log_event_name(&name);
+                        (self.log)(format!(
+                            "#{from} sent event {name}, which no resource listens for: dropped"
+                        ));
+                    }
                 }
             }
-            In::Command { from, session, queued, line } => {
+            In::Command { from, session, queued, line, .. } => {
                 if !self.handle.current_command(from, session) { return }
                 self.session.set(Some((Some(session), queued)));
                 if let Err(e) = self.command(from, &line) {
@@ -701,7 +891,7 @@ impl Host {
                 self.session.set(None);
                 let _ = reply.send(said);
             }
-            In::Impact { from, impact, verdict } => {
+            In::Impact { from, impact, verdict, .. } => {
                 let _ = verdict.send(self.impact(from, &impact));
             }
         }

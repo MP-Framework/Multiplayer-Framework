@@ -13,6 +13,79 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn player_queue_budget_is_bounded_and_released() {
+    let (budget, _) = PlayerQueueBudget::new();
+    assert!(budget.reserve(0, usize::MAX).is_none());
+    let permits: Vec<_> = (0..15).map(|id| budget.reserve(id, PLAYER_SHARE).unwrap()).collect();
+    assert!(budget.reserve(17, FIRST_ITEM + 1).is_none());
+    let first: Vec<_> = (100..356).map(|id| budget.reserve(id, FIRST_ITEM).unwrap()).collect();
+    assert_eq!(budget.charges().total, PLAYER_QUEUE_BYTES);
+    assert!(budget.reserve(17, 1).is_none());
+    drop(first);
+    drop(permits);
+    assert_eq!(budget.charges().total, 0);
+    assert!(budget.charges().players.is_empty());
+    assert!(budget.reserve(17, 1).is_some());
+}
+
+#[test]
+fn one_players_full_queue_still_serves_another() {
+    let (player_queue, warnings) = PlayerQueueBudget::new();
+    let (tx, rx) = mpsc::channel();
+    let scripts = ToThread { tx, player_queue };
+    let name = "chat:message";
+    let args = vec![json!("hello")];
+    let charge = event_queue_bytes(name, &args);
+    let held = scripts.player_queue.reserve(1, PLAYER_SHARE - charge).unwrap();
+    scripts.event(1, name.into(), args.clone());
+    scripts.session_command(1, 1, "first".into());
+    scripts.session_command(1, 2, "reconnect".into());
+    scripts.event(2, name.into(), args);
+    scripts.session_command(2, 3, "normal".into());
+    assert_eq!(warnings.try_iter().collect::<Vec<_>>(), [1]);
+    assert!(matches!(rx.try_recv(), Ok(In::Event { from: 1, .. })));
+    assert!(matches!(rx.try_recv(), Ok(In::Event { from: 2, .. })));
+    assert!(matches!(rx.try_recv(), Ok(In::Command { from: 2, .. })));
+    assert!(rx.try_recv().is_err());
+    drop(held);
+    assert_eq!(scripts.player_queue.charges().total, 0);
+    drop(rx);
+    scripts.session_command(2, 3, "closed".into());
+    assert_eq!(scripts.player_queue.charges().total, 0);
+}
+
+#[test]
+fn retired_guest_work_stays_charged_until_dropped() {
+    let (budget, _) = PlayerQueueBudget::new();
+    let mut held = Vec::new();
+    for id in 0..7 {
+        budget.charges().guests.insert(id);
+        held.push(budget.reserve(id, PLAYER_SHARE).unwrap());
+        budget.charges().guests.remove(&id);
+    }
+    budget.charges().guests.insert(8);
+    held.push(budget.reserve(8, PLAYER_SHARE / 2).unwrap());
+    budget.charges().guests.insert(9);
+    assert!(budget.reserve(9, FIRST_ITEM + 1).is_none());
+    assert!(budget.reserve(9, 1).is_some());
+    assert!(budget.reserve(10, 1).is_some());
+    drop(held);
+    assert!(budget.reserve(9, 1).is_some());
+}
+
+#[test]
+fn unknown_event_logs_are_escaped_and_sampled() {
+    assert_eq!(log_event_name("forged\nline"), "\"forged\\nline\"");
+    let now = Instant::now();
+    let mut sample = UnknownEventLog::new(now);
+    for _ in 0..UNKNOWN_EVENT_LOG_BURST {
+        assert_eq!(sample.sample(now), (true, None));
+    }
+    assert_eq!(sample.sample(now), (false, None));
+    assert_eq!(sample.sample(now + UNKNOWN_EVENT_LOG_WINDOW), (true, Some(1)));
+}
+
 fn shipped() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources")
 }
@@ -209,7 +282,7 @@ fn another_resource_joins_players_to_voice_channels() {
 
     // A player's client cannot put itself on a channel: only scripts' `emit` reaches the handler.
     far.emit("voice:join", vec![json!(id(&far)), json!(1)]);
-    until("the event is dropped", || log.lock().unwrap().iter().any(|l| l.contains("sent event `voice:join`")));
+    until("the event is dropped", || log.lock().unwrap().iter().any(|l| l.contains("sent event \"voice:join\"")));
     talker.command("tune 1");
     heard_by_near(1);
     assert!(far.take_voice().is_empty(), "the client's own join did nothing");

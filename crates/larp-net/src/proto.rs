@@ -1616,12 +1616,6 @@ fn within_looks_budget(msg: &ClientMsg, bytes: usize, bits: u32) -> bool {
     }
 }
 
-pub(crate) fn client_reader(recv: quinn::RecvStream, bits: u32)
-    -> tokio::sync::mpsc::UnboundedReceiver<Result<Option<ClientMsg>, crate::Error>>
-{
-    filtered_reader(recv, move |msg, bytes| within_looks_budget(msg, bytes, bits))
-}
-
 fn filtered_reader<T: for<'de> Deserialize<'de> + Send + 'static>(
     mut recv: quinn::RecvStream, accept: impl Fn(&T, usize) -> bool + Send + 'static,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Result<Option<T>, crate::Error>> {
@@ -1634,6 +1628,37 @@ fn filtered_reader<T: for<'de> Deserialize<'de> + Send + 'static>(
             };
             let last = !matches!(msg, Ok(Some(_)));
             if tx.send(msg).is_err() || last {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// A reliable reader of a client's messages with bounded decoded read-ahead,
+/// dropping car looks beyond what was agreed (`bits`).
+pub(crate) fn bounded_client_reader(
+    recv: quinn::RecvStream,
+    bits: u32,
+    capacity: usize,
+) -> tokio::sync::mpsc::Receiver<Result<Option<ClientMsg>, crate::Error>> {
+    bounded_filtered_reader(recv, capacity, move |msg, bytes| within_looks_budget(msg, bytes, bits))
+}
+
+fn bounded_filtered_reader<T: for<'de> Deserialize<'de> + Send + 'static>(
+    mut recv: quinn::RecvStream,
+    capacity: usize,
+    accept: impl Fn(&T, usize) -> bool + Send + 'static,
+) -> tokio::sync::mpsc::Receiver<Result<Option<T>, crate::Error>> {
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    tokio::spawn(async move {
+        loop {
+            let msg = match read_sized::<T>(&mut recv, MAX_MESSAGE).await {
+                Ok(Some((m, bytes))) if !accept(&m, bytes) => continue,
+                other => other.map(|m| m.map(|(value, _)| value)),
+            };
+            let last = !matches!(msg, Ok(Some(_)));
+            if tx.send(msg).await.is_err() || last {
                 break;
             }
         }

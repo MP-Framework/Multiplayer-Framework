@@ -125,16 +125,25 @@ pub struct FluxerOptions {
     pub required: bool,
 }
 
-/// How many messages a player may send in a burst, and how often the
-/// allowance grows by one: past it, they are dropped (the player is told).
+/// How many message units a player may spend in a burst, and how often
+/// one unit comes back. Larger script events and commands spend more units.
 #[derive(Clone, Copy, Debug)]
 pub struct Limit {
     pub burst: f32,
     pub every: Duration,
 }
 
+/// Longest event name accepted from a player. Event arguments carry data;
+/// names are only identifiers and must stay cheap to route and report.
+pub const MAX_EVENT_NAME_BYTES: usize = 128;
+
+/// Larger events and commands spend more of the existing per-player
+/// allowance instead of receiving the same cost as a tiny message.
+const SCRIPT_MESSAGE_BYTES_PER_TOKEN: usize = 16 * 1024;
+const CLIENT_MESSAGE_READ_AHEAD: usize = 8;
+
 impl Default for Limit {
-    /// 60 at once, then 20 a second.
+    /// 60 small messages at once, then 20 a second.
     fn default() -> Self {
         Limit { burst: 60.0, every: Duration::from_millis(50) }
     }
@@ -255,7 +264,7 @@ fn lost(error: &str, still: Option<Duration>) -> String {
 
 /// What a client whose connection just went had still said: a goodbye and the
 /// end of the connection can come together, and either may be seen first.
-async fn last_words(incoming: &mut mpsc::UnboundedReceiver<Result<Option<ClientMsg>, Error>>) -> Option<String> {
+async fn last_words(incoming: &mut mpsc::Receiver<Result<Option<ClientMsg>, Error>>) -> Option<String> {
     let words = async {
         while let Some(Ok(Some(msg))) = incoming.recv().await {
             match msg {
@@ -1942,13 +1951,21 @@ impl Allowance {
 
     /// Takes one message's worth, if there is one.
     fn take(&mut self) -> bool {
+        self.take_many(1.0)
+    }
+
+    /// Takes `amount` message units, if they are available.
+    fn take_many(&mut self, amount: f32) -> bool {
         let Some(limit) = self.limit else { return true };
         let now = Instant::now();
         let grown = now.duration_since(self.at).as_secs_f32() / limit.every.as_secs_f32().max(0.001);
         self.left = (self.left + grown).min(limit.burst);
         self.at = now;
-        if self.left >= 1.0 {
-            self.left -= 1.0;
+        // Spending a full burst must remain possible with a small custom limit.
+        if limit.burst <= 0.0 { return false; }
+        let amount = amount.min(limit.burst);
+        if self.left >= amount {
+            self.left -= amount;
             true
         } else {
             false
@@ -1962,6 +1979,54 @@ impl Allowance {
             self.told = Some(Instant::now());
         }
         tell
+    }
+}
+
+fn valid_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_EVENT_NAME_BYTES
+        && name.chars().all(|c| !c.is_control())
+}
+
+// Leave room for the resource queue entry and channel bookkeeping in
+// one 256 KiB share. Waiting cannot make an oversized item fit.
+const MAX_SCRIPT_BODY: usize = 255 * 1024;
+fn script_message_tokens(message: &ClientMsg) -> Option<f32> {
+    let bytes = serde_json::to_vec(message).map_or(crate::proto::MAX_MESSAGE, |body| body.len());
+    (bytes <= MAX_SCRIPT_BODY).then(|| bytes.div_ceil(SCRIPT_MESSAGE_BYTES_PER_TOKEN).max(1) as f32)
+}
+
+#[cfg(test)]
+mod script_admission_tests {
+    use super::*;
+
+    #[test]
+    fn player_events_have_bounded_names_and_byte_costs() {
+        assert!(valid_event_name("chat:message"));
+        assert!(valid_event_name(&"x".repeat(MAX_EVENT_NAME_BYTES)));
+        assert!(!valid_event_name(""));
+        assert!(!valid_event_name("forged\nline"));
+        assert!(!valid_event_name(&"x".repeat(MAX_EVENT_NAME_BYTES + 1)));
+
+        let small = ClientMsg::Event {
+            name: "chat:message".into(),
+            args: vec!["hello".into()],
+        };
+        let large = ClientMsg::Event {
+            name: "chat:message".into(),
+            args: vec!["x".repeat(SCRIPT_MESSAGE_BYTES_PER_TOKEN).into()],
+        };
+        assert_eq!(script_message_tokens(&small), Some(1.0));
+        assert!(script_message_tokens(&large).unwrap() > 1.0);
+    }
+
+    #[test]
+    fn scripts_can_spend_a_small_burst_but_cannot_exceed_the_queue_share() {
+        let mut a = Allowance::new(Some(Limit { burst: 2., every: Duration::from_secs(60) }));
+        assert!(a.take_many(16.));
+        assert!(!a.take_many(16.));
+        let large = ClientMsg::Event { name: "example".into(), args: vec!["x".repeat(MAX_SCRIPT_BODY).into()] };
+        assert_eq!(script_message_tokens(&large), None);
     }
 }
 
@@ -2852,7 +2917,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             }
         }
     });
-    let mut incoming = crate::proto::client_reader(recv, negotiated);
+    let mut incoming = crate::proto::bounded_client_reader(recv, negotiated, CLIENT_MESSAGE_READ_AHEAD);
     let mut allowance = Allowance::new(hub(&shared).event_limit);
     let mut last_shove: Option<std::time::Instant> = None;
     let mut impacts = Allowance::new(Some(IMPACT_LIMIT));
@@ -2893,10 +2958,25 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         if let Some(peer) = hub(&shared).peers.get_mut(&id) { peer.voice_wideband = true; }
                     }
                     m @ (ClientMsg::Event { .. } | ClientMsg::Command { .. }) => {
-                        if !allowance.take() {
+                        let valid_name =
+                            !matches!(&m, ClientMsg::Event { name, .. } if !valid_event_name(name));
+                        let Some(cost) = script_message_tokens(&m) else {
+                            // Account for rejected bytes as well, but give the permanent reason.
+                            let _ = allowance.take_many(f32::MAX);
+                            if allowance.tell() {
+                                send_to(&shared, id, ServerMsg::Notice { text: "script message too large: maximum 255 KiB encoded".into() });
+                            }
+                            continue;
+                        };
+                        if !allowance.take_many(cost) {
                             if allowance.tell() {
                                 log(format!("#{id} is sending too much: dropping"));
                                 send_to(&shared, id, ServerMsg::Notice { text: "you are sending too much: wait a moment".into() });
+                            }
+                        } else if !valid_name {
+                            if allowance.tell() {
+                                log(format!("#{id} sent an invalid event name: dropping"));
+                                send_to(&shared, id, ServerMsg::Notice { text: "invalid event name: dropping".into() });
                             }
                         } else if let Some(s) = scripts() {
                             match m {
@@ -3604,9 +3684,9 @@ mod last_words_tests {
     fn a_goodbye_still_waiting_is_heard_when_the_connection_goes() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let after = |said: Vec<Result<Option<ClientMsg>, Error>>| {
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = mpsc::channel(16);
             for s in said {
-                tx.send(s).unwrap();
+                tx.try_send(s).unwrap();
             }
             drop(tx);
             rt.block_on(last_words(&mut rx))
