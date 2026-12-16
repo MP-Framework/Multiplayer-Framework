@@ -242,7 +242,7 @@ fn plan_with_claims(me: Guid, want: Option<i32>, seats: &[(i32, Option<Option<Gu
         .find(|(seat, who)| {
             *who == Some(None) && want.map_or(*seat >= 0, |n| n == *seat)
                 && claimed & seat_bit(*seat) == 0
-                && (*seat >= 0 || ours || (claimed == 0 && seats.iter().all(|(_, occ)| *occ == Some(None))))
+                && (*seat >= 0 || ours || (claimed == 0 && seats.iter().all(|(_, occ)| *occ == Some(None) || *occ == Some(Some(me)))))
         })
     {
         return Plan::Free(*seat);
@@ -326,6 +326,21 @@ mod tests {
         assert_eq!(plan_with_claims(ME, Some(-1), &empty, seat_bit(0), false), Plan::Taken);
         assert_eq!(plan_with_claims(ME, None, &empty, seat_bit(0), false), Plan::Free(1));
         assert_eq!(plan_with_claims(ME, Some(-1), &empty, 0, false), Plan::Free(-1));
+    }
+
+    #[test]
+    fn a_passenger_may_take_the_wheel_of_a_car_only_they_sit_in() {
+        let me_in_front = [(-1, Some(None)), (0, Some(Some(ME))), (1, Some(None))];
+        assert_eq!(plan_with_claims(ME, Some(-1), &me_in_front, 0, false), Plan::Free(-1));
+        // A remote driver, or another player in the back, still blocks.
+        assert_eq!(plan_with_claims(ME, Some(-1), &me_in_front, seat_bit(-1), false), Plan::Taken);
+        assert_eq!(plan_with_claims(ME, Some(-1), &me_in_front, seat_bit(1), false), Plan::Taken);
+        let other_in_back = [(-1, Some(None)), (0, Some(Some(ME))), (1, Some(Some(OTHER)))];
+        assert_eq!(plan_with_claims(ME, Some(-1), &other_in_back, 0, false), Plan::Taken);
+        let unreadable = [(-1, Some(None)), (0, Some(Some(ME))), (1, None)];
+        assert_eq!(plan_with_claims(ME, Some(-1), &unreadable, 0, false), Plan::NotYet);
+        let at_the_wheel = [(-1, Some(Some(ME))), (0, Some(None))];
+        assert_eq!(plan_with_claims(ME, Some(-1), &at_the_wheel, 0, false), Plan::InPlace);
     }
 
     #[test]
