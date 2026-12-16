@@ -65,6 +65,8 @@ pub(super) struct Check {
     actor: Guid,
     from: u32,
     cue: Instant,
+    /// When the swing or the last blow of its combo came: what must be recent.
+    alive: Instant,
     received: Instant,
     contact: Vector3,
     delta: [f32;3],
@@ -80,10 +82,32 @@ struct Gate {
     since: Option<Instant>,
     last: Option<Instant>,
     senders: BTreeMap<u32,Instant>,
-    swings: BTreeMap<u32,(Guid,Instant)>,
+    /// A swing aimed at us: its player's copy, when it came, and when it or
+    /// the last blow of its combo did.
+    swings: BTreeMap<u32,(Guid,Instant,Instant)>,
 }
 
 impl Gate {
+    /// The cue for a blow from `from` by `source`: the swing's copy, when the
+    /// swing came, and when it or its last blow did. One swing is told for a
+    /// whole combo, so a blow that hurts and knocks nobody over keeps the cue
+    /// for the next (no longer than [`CUE`] apart); a fall takes it. Before,
+    /// the first blow took it, and a fall on a later blow of a combo was
+    /// always refused.
+    fn cue(&mut self, from:u32, source:Option<Guid>, hurt:bool, fall:bool, now:Instant) -> Option<(Guid,Instant,Instant)> {
+        let (actor,cue,last) = self.swings.remove(&from)?;
+        if now.saturating_duration_since(last) > CUE { return None; }
+        if hurt && !fall && source == Some(actor) { self.swings.insert(from,(actor,cue,now)); }
+        Some((actor,cue,last))
+    }
+    // Validate the same cue we saw before calling into the game. A shove
+    // consumes it once; zero damage never extends a combo.
+    fn take_shove(&mut self, c: &Check, now: Instant) -> bool {
+        if self.body != Some(c.ped) || self.swings.get(&c.from) != Some(&(c.actor,c.cue,c.alive))
+            || c.fresh(now).is_err() || !self.reserve(c.from,now) { return false; }
+        self.swings.remove(&c.from);
+        true
+    }
     fn ready(&self, from:u32, now:Instant) -> bool {
         self.limit(from, now).is_ok()
     }
@@ -134,11 +158,11 @@ pub(crate) fn reset(body: Option<Guid>) { gate().rearm(body, Instant::now()); }
 pub(crate) fn swing(from:u32, actor:Option<Guid>) {
     let now = Instant::now();
     let mut g=gate();
-    g.swings.retain(|_,(_,t)| now.saturating_duration_since(*t) <= CUE);
+    g.swings.retain(|_,(_,_,t)| now.saturating_duration_since(*t) <= CUE);
     g.swings.remove(&from);
     let cancelled = g.pending.is_some_and(|c| c.from == from);
     if cancelled { g.pending = None; g.later_frame = false; }
-    if let Some(ped)=actor { g.swings.insert(from,(ped,now)); }
+    if let Some(ped)=actor { g.swings.insert(from,(ped,now,now)); }
     drop(g);
     if cancelled { crate::stats::event("ev=fall refused reason=cue-invalidated".to_owned()); }
 }
@@ -158,7 +182,7 @@ fn local(m: &Mod, player: Guid) -> Result<(), Reason> {
 
 impl Check {
     fn fresh(&self, now: Instant) -> Result<(), Reason> {
-        if now.saturating_duration_since(self.cue) > CUE { return Err("cue-age"); }
+        if now.saturating_duration_since(self.alive) > CUE { return Err("cue-age"); }
         if now.saturating_duration_since(self.received) > WAIT { return Err("deadline"); }
         Ok(())
     }
@@ -207,22 +231,17 @@ fn shove_requires_live_free_roam_on_foot_outside_scenes_and_grid() {
 
 pub(super) fn shove(m:&Mod, ped:Guid, actor:Guid, from:u32, hit:&Impact) {
     let now = Instant::now();
-    let Some((who,cue)) = gate().swings.get(&from).copied() else { return };
+    let Some((who,cue,alive)) = gate().swings.get(&from).copied() else { return };
     if who != actor || actor == ped || !shove_allowed(crate::story::free(m),crate::resources::race_grid_busy(),
         crate::tp::busy(),world::can_take_task(m,ped),life_sample(m,ped,game::health(m,ped)) == Some(false),
         game::in_any_vehicle(m,ped) == Some(false),crate::scene::alone()) { return; }
-    let check = Check {ped,actor,from,cue,received:now,contact:Vector3::new(hit.at[0],hit.at[1],hit.at[2]),
+    let check = Check {ped,actor,from,cue,alive,received:now,contact:Vector3::new(hit.at[0],hit.at[1],hit.at[2]),
         delta:hit.impulse,hp:0};
     if check.validate(m).is_err() { return; }
     let (Some(a),Some(b),Some(v)) = (game::coords(m,actor),game::coords(m,ped),world::velocity_read(m,ped)) else { return };
     let Some([x,y]) = knockback(a,b,hit) else { return };
     if !v.z.is_finite() || !(v.x.hypot(v.y) <= 7.) { return; }
-    {
-        let mut g = gate();
-        if g.body != Some(ped) || g.swings.get(&from) != Some(&(actor,cue))
-            || !g.reserve(from,Instant::now()) { return; }
-        g.swings.remove(&from);
-    }
+    if !gate().take_shove(&check, Instant::now()) { return; }
     if hit.ragdoll && !world::trigger_nm_ragdoll(m,ped,crate::takeoff::RAGDOLL_INITIAL_MIN_MS,crate::takeoff::RAGDOLL_INITIAL_MAX_MS) { return; }
     if world::set_velocity(m,ped,Vector3::new(v.x+x,v.y+y,v.z))
         && let Some(contact)=hit.shove_id {
@@ -258,12 +277,13 @@ fn shove_is_planar_points_away_and_refuses_damage() {
 
 pub(super) fn before(m:&Mod, ped:Guid, from:u32, source:Option<Guid>, hit:&Impact) -> Result<Check, Reason> {
     if hit.kind != ImpactKind::Melee { return Err("kind"); }
-    let (actor,cue) = gate().swings.remove(&from).ok_or("no-cue")?;
-    if !hit.ragdoll || hit.damage <= 0 { return Err("proposal"); }
+    let fall = hit.ragdoll && hit.damage > 0;
+    let (actor,cue,alive) = gate().cue(from, source, hit.damage > 0, fall, Instant::now()).ok_or("no-cue")?;
+    if !fall { return Err("proposal"); }
     if source != Some(actor) { return Err("source"); }
     if !hit.at.iter().all(|x| x.is_finite()) { return Err("coordinates"); }
     if hit.impulse[2] != 0.0 || !(hit.impulse[0].hypot(hit.impulse[1]) <= 2.001) { return Err("motion"); }
-    let mut check = Check { actor, cue, from, ped, received: Instant::now(),
+    let mut check = Check { actor, cue, alive, from, ped, received: Instant::now(),
         contact: Vector3::new(hit.at[0],hit.at[1],hit.at[2]),
         delta: push(hit.impulse).ok_or("motion")?, hp: 0 };
     check.hp = check.validate(m)?;
@@ -308,10 +328,12 @@ fn decide(m: &Mod, c: Check, later: bool) -> Result<Reason, Reason> {
 }
 
 fn report_result(m:&Mod, result:Result<Reason,Reason>) {
-    match result {
-        Ok(line) => m.log(line),
-        Err(reason) => m.log(&format!("ev=fall refused reason={reason}")),
-    }
+    let line = match result {
+        Ok(line) => line.to_owned(),
+        Err(reason) => format!("ev=fall refused reason={reason}"),
+    };
+    crate::pvplog::line("fall_rx", &line);
+    m.log(&line);
 }
 
 pub(super) fn after(m:&Mod, baseline:Result<Check, Reason>) {
@@ -338,6 +360,59 @@ pub(crate) fn finish(m:&Mod, view:&View) {
         decide(m,c,true)
     })();
     report_result(m,result);
+}
+
+#[test]
+fn a_shove_consumes_the_checked_combo_without_refreshing_it() {
+    let mut g = Gate::default();
+    let ped = Guid { low: 1, high: 2 };
+    let actor = Guid { low: 3, high: 4 };
+    let start = Instant::now();
+    g.rearm(Some(ped), start);
+    let cue = start + Duration::from_secs(3);
+    let alive = cue + Duration::from_secs(1);
+    let now = alive + Duration::from_secs(1);
+    g.swings.insert(7, (actor,cue,cue));
+    assert!(g.cue(7, Some(actor), true, false, alive).is_some());
+    let c = Check { ped, actor, from: 7, cue, alive, received: now,
+        contact: Vector3::new(0.,0.,0.), delta: [0.;3], hp: 0 };
+    // A changed third field invalidates a snapshot, not the newer cue.
+    assert!(!g.take_shove(&Check { alive: cue, ..c }, alive));
+    assert_eq!(g.swings.get(&7), Some(&(actor,cue,alive)));
+    assert!(g.take_shove(&c, now));
+    assert!(g.cue(7, Some(actor), true, true, now).is_none());
+    assert!(!g.take_shove(&c, now));
+}
+
+#[test]
+fn a_swings_cue_stands_for_the_blows_of_its_combo() {
+    let t = Instant::now();
+    let ms = Duration::from_millis;
+    let a = Guid { low: 4, high: 1 };
+    let b = Guid { low: 5, high: 1 };
+    let swung = |g: &mut Gate| { g.swings.insert(1,(a,t,t)); };
+    let mut g = Gate::default();
+    // No swing told: no cue.
+    assert_eq!(g.cue(1,Some(a),true,true,t),None);
+    // Two blows that only hurt, then one with a fall, 1.3 s and 0.7 s apart:
+    // the fall has the swing's time and the blow before it.
+    swung(&mut g);
+    assert_eq!(g.cue(1,Some(a),true,false,t+ms(800)),Some((a,t,t)));
+    assert_eq!(g.cue(1,Some(a),true,false,t+ms(2100)),Some((a,t,t+ms(800))));
+    assert_eq!(g.cue(1,Some(a),true,true,t+ms(2800)),Some((a,t,t+ms(2100))));
+    // The fall took it.
+    assert_eq!(g.cue(1,Some(a),true,true,t+ms(2900)),None);
+    // A pause longer than a combo's ends it.
+    swung(&mut g);
+    assert!(g.cue(1,Some(a),true,false,t+ms(1500)).is_some());
+    assert_eq!(g.cue(1,Some(a),true,true,t+ms(3001)),None);
+    // A blow that hurt nothing, or from another body, does not keep it.
+    swung(&mut g);
+    assert!(g.cue(1,Some(a),false,false,t+ms(100)).is_some());
+    assert_eq!(g.cue(1,Some(a),true,true,t+ms(200)),None);
+    swung(&mut g);
+    assert!(g.cue(1,Some(b),true,false,t+ms(100)).is_some());
+    assert_eq!(g.cue(1,Some(a),true,true,t+ms(200)),None);
 }
 
 #[test]
@@ -411,7 +486,7 @@ fn one_later_decision_has_two_independent_deadlines() {
     let t = Instant::now();
     let ms = Duration::from_millis;
     let ped = Guid { low: 3, high: 1 };
-    let c = Check { ped, actor: Guid {low:4,high:1}, from:1, cue:t,
+    let c = Check { ped, actor: Guid {low:4,high:1}, from:1, cue:t, alive:t,
         received:t+ms(1350), contact:Vector3::new(0.,0.,0.), delta:[0.;3], hp:30 };
     let mut g = Gate { pending:Some(c), ..Default::default() };
     assert!(g.take_later().is_none());

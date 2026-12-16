@@ -1343,6 +1343,7 @@ pub fn tick(m: &Mod) {
     }
     let firing = connected && game::player_ped(m).is_some_and(|p| world::shooting(m, p));
     if firing {
+        crate::pvplog::line("shot", "");
         SHOT.store(true, Ordering::Relaxed);
         let n = SHOTS.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 10 || n % 50 == 0 {
@@ -1396,6 +1397,7 @@ pub fn tick(m: &Mod) {
                 m.log(&format!("net: sending our position, number {sent}: ({:.1}, {:.1}, {:.1})", state.pos[0], state.pos[1], state.pos[2]));
             }
             c.send_state(state);
+            crate::pvplog::sent(&state, takeoff_bypass && !due);
         }
         if let Some((file, began, points, _)) = n.record.as_mut() {
             let s = state;
@@ -1450,6 +1452,7 @@ pub fn tick(m: &Mod) {
     puppets::unseen::flush(client);
     crate::nameplates::pick(&view);
     crate::recorder::sample(m, &view);
+    pvp_frame(m, &view, body, action, aimed);
     crate::timed(m, "net/vehtrace", crate::vehtrace::report);
     if view.id.is_some() {
         if !crate::story::active(m) {
@@ -1473,6 +1476,44 @@ pub fn tick(m: &Mod) {
         }
         combat::fall::finish(m, &view);
     }
+}
+
+/// The fight log's lines of our own body: each frame while another player is
+/// near (`me`), and the round trips once a second (`net`).
+fn pvp_frame(m: &Mod, view: &larp_net::View, body: Option<larp_mod_api::Guid>, action: Option<u64>, aimed: Option<larp_mod_api::Guid>) {
+    if !crate::pvplog::on() {
+        return;
+    }
+    crate::pvplog::second(|| {
+        let mut text = format!("srv_rtt={} players={}", view.server_rtt.map_or(-1, |r| r.as_millis() as i64), view.players.len());
+        for (id, rtt) in &view.player_rtt {
+            text.push_str(&format!(" rtt{id}={}", rtt.as_millis()));
+        }
+        text
+    });
+    let Some(me) = body else { return };
+    if !crate::pvplog::me_due() {
+        return;
+    }
+    let Some(at) = game::coords(m, me) else { return };
+    let mut text = format!(
+        "pos={:.2},{:.2},{:.2} hd={:.1} spd={:.2} hp={} mel={} rag={}",
+        at.x, at.y, at.z,
+        world::heading(m, me).unwrap_or(-1.0),
+        world::speed(m, me),
+        game::health(m, me).unwrap_or(-1),
+        action.map_or("0".to_owned(), |serial| format!("{serial}")),
+        u8::from(world::is_ragdoll(m, me)),
+    );
+    // Whom the game has our blow aimed at, and where their copy stands here.
+    if let Some(target) = aimed {
+        let who = puppets::player_of(target).map_or("npc".to_owned(), |id| id.to_string());
+        text.push_str(&format!(" aimed={who}"));
+        if let Some(c) = game::coords(m, target) {
+            text.push_str(&format!(" aimed_at={:.2},{:.2},{:.2} aimed_m={:.2}", c.x, c.y, c.z, c.distance(at)));
+        }
+    }
+    crate::pvplog::line("me", &text);
 }
 
 /// Starts (`name`) or stops (`stop`) recording the player's path.

@@ -11,8 +11,8 @@
 //! seconds and, with `--walk`, sends a state 20 times a second walking a
 //! circle around `--at x,y,z`. With `--path <csv>` it plays a recorded path
 //! instead, over and over: what `mod sixm record <name>` writes in the
-//! game (lines `ms,x,y,z,heading,speed,flags,vehicle[,pitch,roll,seat[,vx,vy,vz]]`, ms
-//! since the start). `--seat N` plays a vehicle path from passenger seat N
+//! game (lines `ms,x,y,z,heading,speed,flags,vehicle[,pitch,roll,seat[,vx,vy,vz[,aimx,aimy,aimz,weapon]]]`, ms
+//! since the start; `tools/pvplog.py --path` writes one from a fight log, with the aim and the weapon). `--seat N` plays a vehicle path from passenger seat N
 //! (a second bot on the same path as a driver gives a car with a
 //! passenger); `--jump-every S` jumps every S seconds and `--crouch-every S`
 //! crouches for S seconds out of every 2S, to test those on one machine.
@@ -1497,6 +1497,9 @@ fn read_path(file: &str) -> Result<Vec<PathPoint>, String> {
             // Paths recorded before seats were: in a vehicle, the driver.
             seat: opt(10).map_or(if in_vehicle { -1 } else { larp_net::NO_SEAT }, |v| v as i8),
             velocity: [opt(11).unwrap_or(0.0), opt(12).unwrap_or(0.0), opt(13).unwrap_or(0.0)],
+            // What `tools/pvplog.py --path` adds: where they aimed, and the weapon.
+            aim: [opt(14).unwrap_or(0.0), opt(15).unwrap_or(0.0), opt(16).unwrap_or(0.0)],
+            weapon: f.get(17).and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
             ..PlayerState::default()
         };
         recorded_velocity &= f.len() >= 14;

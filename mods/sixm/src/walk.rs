@@ -36,7 +36,13 @@ pub const CMD_ID_GO_STRAIGHT: u32 = 0x4E;
 pub const DIR_EMA_ALPHA: f32 = 0.4;
 /// Soft convergence bounds (m) and grounded vertical-speed ceiling (m/s).
 pub const CONVERGE_MIN_M: f32 = 0.05;
-pub const CONVERGE_MAX_STEP_M: f32 = 0.05;
+/// The most the trim may carry a copy (m/s). The game's own run is often
+/// slower than its owner's for a second or two (seen 2026-12-15: a copy asked
+/// to sprint jogs at 4.4 m/s while it turns or right after a new go-to), so
+/// the trim has to be able to make up a whole gait's difference.
+pub const CONVERGE_MAX_MPS: f32 = 12.0;
+/// The most the trim carries a copy whose owner stands still (m/s).
+pub const STAND_TRIM_MPS: f32 = 3.0;
 pub const CONVERGE_Z_DEADBAND_M: f32 = 0.25;
 /// Maximum vertical gap (m) soft convergence may trim; matches sixm's 0.75 m
 /// stacked-surface / ledge guard so convergence never lifts or drops across floors.
@@ -72,6 +78,20 @@ pub const TURN_STEP1_DEG: f32 = 15.0;
 pub const TURN_STEP2_FRAMES: u64 = 25;
 pub const TURN_RETRY_FRAMES: u64 = 30;
 pub const TURN_SLEW_RAD_PER_S: f32 = 4.0;
+/// A running copy is turned to its owner's facing by us, this fast at most
+/// (deg/s). Left to the game it turns toward its go-to at the game's pace and
+/// drops out of its sprint to do it: a copy of a player sprinting in a zigzag
+/// faced 23 degrees off (76 at worst) and ran at half its owner's speed.
+pub const FACE_DEG_PER_S: f32 = 720.0;
+pub const FACE_MIN_DEG: f32 = 2.0;
+/// An owner facing further than this from where they travel is strafing or
+/// backing up; the game's own facing is left alone then.
+pub const FACE_OFF_COURSE_DEG: f32 = 60.0;
+/// A copy's gait is the one its go-to was given with: asking for another each
+/// frame is read back but not run (seen 2026-12-15, a copy given a walk kept
+/// walking for 1.7 s while asked to sprint). So a change of gait is a new
+/// go-to. Going down a gait needs the speed this far under the way up.
+pub const GAIT_DOWN: f32 = 0.85;
 /// Go-straight's slide float at `+0x1C`.
 pub const SLIDE_M: f32 = 0.25;
 /// Default frame delta time (60 Hz).
@@ -129,7 +149,8 @@ pub struct LocoSettings {
     pub sprint_mps: f32,
     pub catchup: f32,
     pub converge_gain: f32,
-    pub converge_base_m: f32,
+    /// The most the trim carries a copy (m/s).
+    pub converge_mps: f32,
     pub sprint_rate_max: f32,
     pub game_blend: bool,
 }
@@ -138,18 +159,18 @@ impl LocoSettings {
     pub const DEFAULT: Self = Self {
         lead_ms: 120,
         lead_speed_ms: 25,
-        horizon_s: 2.0,
-        horizon_min_m: 8.0,
+        horizon_s: 6.0,
+        horizon_min_m: 40.0,
         renew_m: 1.5,
-        renew_deg: 20.0,
+        renew_deg: 10.0,
         min_frames: 8,
         turn_deg: 12.0,
         walk_mps: 1.5,
         run_mps: 4.0,
         sprint_mps: 7.0,
         catchup: 0.6,
-        converge_gain: 0.05,
-        converge_base_m: 0.04,
+        converge_gain: 0.14,
+        converge_mps: 8.0,
         sprint_rate_max: SPRINT_RATE_ENGINE_MAX,
         game_blend: true,
     };
@@ -166,8 +187,8 @@ impl LocoSettings {
         Self {
             lead_ms: self.lead_ms.min(1000),
             lead_speed_ms: self.lead_speed_ms.min(500),
-            horizon_s: f(self.horizon_s, 0.8, 4.0, d.horizon_s),
-            horizon_min_m: f(self.horizon_min_m, 3.0, 16.0, d.horizon_min_m),
+            horizon_s: f(self.horizon_s, 0.8, 10.0, d.horizon_s),
+            horizon_min_m: f(self.horizon_min_m, 3.0, 60.0, d.horizon_min_m),
             renew_m: f(self.renew_m, 0.25, 10.0, d.renew_m),
             renew_deg: f(self.renew_deg, 2.0, 90.0, d.renew_deg),
             min_frames: self.min_frames.clamp(1, 60),
@@ -176,13 +197,8 @@ impl LocoSettings {
             run_mps,
             sprint_mps,
             catchup: f(self.catchup, 0.0, 1.5, d.catchup),
-            converge_gain: f(self.converge_gain, 0.0, 0.15, d.converge_gain),
-            converge_base_m: f(
-                self.converge_base_m,
-                0.0,
-                CONVERGE_MAX_STEP_M,
-                d.converge_base_m,
-            ),
+            converge_gain: f(self.converge_gain, 0.0, 0.3, d.converge_gain),
+            converge_mps: f(self.converge_mps, 0.0, CONVERGE_MAX_MPS, d.converge_mps),
             sprint_rate_max: f(
                 self.sprint_rate_max,
                 1.0,
@@ -528,14 +544,15 @@ pub struct ConvergeStep {
     pub step_m: f32,
 }
 
-/// Computes a bounded per-frame soft position trim (`<= 0.05 m/f`).
+/// Computes a bounded per-frame soft position trim: a share of the error each
+/// frame, never faster than `converge_mps`.
 pub fn soft_converge(
     s: &LocoSettings,
     here: [f32; 3],
     pos: [f32; 3],
     dt_s: f32,
 ) -> Option<ConvergeStep> {
-    if s.converge_gain <= 0.0 || s.converge_base_m <= 0.0 {
+    if s.converge_gain <= 0.0 || s.converge_mps <= 0.0 {
         return None;
     }
     let err = [pos[0] - here[0], pos[1] - here[1], pos[2] - here[2]];
@@ -551,8 +568,9 @@ pub fn soft_converge(
     if eff_err <= CONVERGE_MIN_M {
         return None;
     }
-    let dt_scale = (sanitize_dt(dt_s) * 60.0).clamp(0.25, 2.0);
-    let max_step = s.converge_base_m.min(CONVERGE_MAX_STEP_M);
+    let dt = sanitize_dt(dt_s);
+    let dt_scale = (dt * 60.0).clamp(0.25, 2.0);
+    let max_step = s.converge_mps.min(CONVERGE_MAX_MPS) * dt;
     let step = (eff_err * s.converge_gain * dt_scale)
         .min(max_step)
         .min(eff_err * 0.5);
@@ -568,6 +586,49 @@ pub fn soft_converge(
         ],
         step_m: step,
     })
+}
+
+/// The heading to give a running copy this frame: a step from where it faces
+/// toward where its owner faces. None when it is there, or its owner faces
+/// away from where they travel.
+pub fn face_step(here_deg: f32, owner_deg: f32, course_deg: f32, dt_s: f32) -> Option<f32> {
+    if !(here_deg.is_finite() && owner_deg.is_finite() && course_deg.is_finite()) {
+        return None;
+    }
+    if heading_delta_deg(course_deg, owner_deg).abs() > FACE_OFF_COURSE_DEG {
+        return None;
+    }
+    let off = heading_delta_deg(here_deg, owner_deg);
+    if off.abs() <= FACE_MIN_DEG {
+        return None;
+    }
+    let most = FACE_DEG_PER_S * sanitize_dt(dt_s);
+    Some((here_deg + off.clamp(-most, most)).rem_euclid(360.0))
+}
+
+/// The gait a go-to is given: 1 walk, 2 run, 3 sprint. The owner's own word
+/// (`remote_mbr`) when there is one, else by speed; `was` is the gait of the
+/// go-to in force, kept until the speed is clearly in another.
+pub fn gait_for(s: &LocoSettings, speed: f32, remote_mbr: Option<f32>, was: Option<u8>) -> u8 {
+    if let Some(m) = remote_mbr.filter(|m| m.is_finite() && *m >= 0.5) {
+        return if m >= 2.5 { 3 } else if m >= 1.5 { 2 } else { 1 };
+    }
+    let at = |k: f32| {
+        if speed >= s.sprint_mps * 0.8 * k {
+            3
+        } else if speed >= s.run_mps * 0.7 * k {
+            2
+        } else {
+            1
+        }
+    };
+    let (up, down) = (at(1.0), at(GAIT_DOWN));
+    match was {
+        Some(was) if up > was => up,
+        Some(was) if down < was => down,
+        Some(was) => was,
+        None => up,
+    }
 }
 
 /// Piecewise linear MoveBlendRatio (`0..=3`) for a given speed in m/s.
@@ -643,6 +704,10 @@ pub struct LocoInput {
     pub task_ended: bool,
     pub actual_speed_mps: Option<f32>,
     pub actual_mbr: Option<f32>,
+    /// The game has this copy in a fight of its own (it was hit, and its AI
+    /// answers): it is kept to its owner's place and facing at once, whatever
+    /// the game's fight would have it do.
+    pub hold: bool,
 }
 
 impl Default for LocoInput {
@@ -659,6 +724,7 @@ impl Default for LocoInput {
             task_ended: false,
             actual_speed_mps: None,
             actual_mbr: None,
+            hold: false,
         }
     }
 }
@@ -687,6 +753,8 @@ pub struct LocoPlan {
     pub deferred: bool,
     pub err_m: f32,
     pub task_restarted: bool,
+    /// The heading to set on the copy this frame (degrees), while it runs.
+    pub face: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -697,6 +765,8 @@ struct ActiveOrder {
     dir: [f32; 2],
     dir_deg: f32,
     moving: bool,
+    /// The gait it was given with: 1 walk, 2 run, 3 sprint.
+    gait: u8,
 }
 
 /// Per-copy on-foot movement planner.
@@ -877,7 +947,7 @@ impl Walker {
         let free = self
             .last_task
             .is_none_or(|f| i.frame.saturating_sub(f) >= u64::from(s.min_frames));
-        let copy_animating = is_copy_animating(i.actual_speed_mps, i.actual_mbr);
+        let copy_animating = i.hold || is_copy_animating(i.actual_speed_mps, i.actual_mbr);
         let grounded_vz = i.vel[2].is_finite() && i.vel[2].abs() <= CONVERGE_MAX_VZ_MPS;
 
         if self.moving && v > 1e-3 {
@@ -902,11 +972,18 @@ impl Walker {
             };
             plan.move_rate = sprint_move_rate(s, rate_speed, along);
 
+            let gait = gait_for(
+                s,
+                v,
+                i.remote_mbr,
+                self.order.filter(|o| o.moving).map(|o| o.gait),
+            );
             let lead = lead_point(s, i.pos, i.vel);
             let horiz = horizon_m(s, v);
             let renew = match self.order {
                 None => true,
                 Some(o) if !o.moving => true,
+                Some(o) if o.gait != gait => true,
                 Some(o) => {
                     let turned = heading_delta_deg(o.dir_deg, dir_deg).abs() > s.renew_deg;
                     let remaining_proj =
@@ -935,6 +1012,7 @@ impl Walker {
                         dir: dir_xy,
                         dir_deg,
                         moving: true,
+                        gait,
                     });
                     self.last_task = Some(i.frame);
                     self.task_ended_streak = 0;
@@ -945,6 +1023,9 @@ impl Walker {
                 } else {
                     plan.deferred = true;
                 }
+            }
+            if self.is_moving_order() {
+                plan.face = face_step(i.here_heading_deg, i.heading_deg, heading_of(raw_dir), dt_s);
             }
             let settled_order = self
                 .order
@@ -973,6 +1054,8 @@ impl Walker {
                 self.turn_since = None;
                 self.turn_achieve = None;
                 plan.speed = Some(0.0);
+            } else if i.hold && grounded_vz {
+                plan.converge = soft_converge(s, i.here, i.pos, dt_s);
             }
         } else {
             let stop_speed = if off_xy > RUN_TO_STAND_M {
@@ -1019,6 +1102,7 @@ impl Walker {
                         dir,
                         dir_deg: i.heading_deg,
                         moving: false,
+                        gait: 0,
                     });
                     self.last_task = Some(i.frame);
                     self.task_ended_streak = 0;
@@ -1043,10 +1127,30 @@ impl Walker {
                 && !plan.task_restarted
                 && !i.task_ended
             {
-                plan.converge = soft_converge(s, i.here, i.pos, dt_s);
+                // Its owner stands: a copy a step or two off (a blow moved it,
+                // or it stopped late) is walked there, not whisked.
+                let slow = LocoSettings {
+                    converge_mps: s.converge_mps.min(STAND_TRIM_MPS),
+                    ..*s
+                };
+                plan.converge = soft_converge(&slow, i.here, i.pos, dt_s);
             }
         }
 
+        if i.hold {
+            // The game's fight turns the copy to whoever hit it: its owner's
+            // facing is put back each frame, with no turn of the game's own.
+            self.turn_since = None;
+            self.turn_achieve = None;
+            let off = heading_delta_deg(i.here_heading_deg, i.heading_deg);
+            if off.abs() > FACE_MIN_DEG {
+                let most = FACE_DEG_PER_S * dt_s;
+                plan.turn = Some(TurnOrder::Slew(
+                    (i.here_heading_deg + off.clamp(-most, most)).rem_euclid(360.0),
+                ));
+            }
+            return plan;
+        }
         // Standing 3-step heading escalation.
         if off_xy <= ARRIVE_M + 0.4 {
             let delta_deg = heading_delta_deg(i.here_heading_deg, i.heading_deg);
@@ -1139,11 +1243,75 @@ pub(crate) struct WalkState {
     loco_boosted: bool,
     last_tick: Option<Instant>,
     last_ped: Option<Guid>,
+    /// What the last steering tick decided and read, for the fight log.
+    trace: WalkTrace,
+}
+
+/// One steering tick, as the fight log tells it.
+#[derive(Clone, Copy, Debug, Default)]
+struct WalkTrace {
+    frame: u64,
+    /// Go-to orders given since the copy was made.
+    orders: u32,
+    speed: Option<f32>,
+    mbr: Option<f32>,
+    game_mbr: bool,
+    actual_mbr: Option<f32>,
+    actual_speed: Option<f32>,
+    task_ended: bool,
+    restarted: bool,
+    converge: f32,
+    rate: Option<f32>,
+    deferred: bool,
 }
 
 impl WalkState {
     pub(crate) fn forget(&mut self) {
         self.walker.forget();
+    }
+
+    /// The last steering tick for the fight log: how many frames ago, the
+    /// go-to orders so far, the speed and gait asked for, the gait and speed
+    /// the game reads, and what else the tick did.
+    pub(crate) fn trace_text(&self, frame: u64) -> String {
+        let t = &self.trace;
+        let f = |v: Option<f32>| v.map_or("-".to_owned(), |v| format!("{v:.2}"));
+        format!(
+            "wf={} go={} ws={} mbr={}{} ambr={} av={} te={} rs={} cv={:.3} rate={} df={}",
+            frame.saturating_sub(t.frame).min(999),
+            t.orders,
+            f(t.speed),
+            f(t.mbr),
+            if t.game_mbr { "g" } else { "" },
+            f(t.actual_mbr),
+            f(t.actual_speed),
+            u8::from(t.task_ended),
+            u8::from(t.restarted),
+            t.converge,
+            f(t.rate),
+            u8::from(t.deferred),
+        )
+    }
+
+    /// The place trim alone, for a copy another task moves (walking while it
+    /// aims): the same pull toward its owner's place the walker gives.
+    pub(crate) fn trim(&mut self, m: &Mod, ped: Guid, at: Vector3, s: &PlayerState) {
+        let now = Instant::now();
+        let dt_s = self.last_tick.replace(now).map_or(DEFAULT_DT_S, |prev| {
+            sanitize_dt(now.saturating_duration_since(prev).as_secs_f32())
+        });
+        let moving = world::velocity_read(m, ped).map(|v| v.x.hypot(v.y));
+        let grounded = s.velocity[2].is_finite() && s.velocity[2].abs() <= CONVERGE_MAX_VZ_MPS;
+        self.trace.frame = m.tick_count();
+        self.trace.converge = 0.0;
+        if !grounded || !is_copy_animating(moving, read_current_mbr(ped)) {
+            return;
+        }
+        if let Some(conv) = soft_converge(&LocoSettings::DEFAULT, [at.x, at.y, at.z], s.pos, dt_s)
+            && set_position_light(ped, conv.pos)
+        {
+            self.trace.converge = conv.step_m;
+        }
     }
 
     pub(crate) fn clear_boost(&mut self, m: &Mod, ped: Guid) {
@@ -1176,6 +1344,7 @@ pub(crate) fn steer(
     s: &PlayerState,
     player_replica: bool,
     allow_placement: bool,
+    hold: bool,
 ) -> &'static str {
     if state.last_ped != Some(ped) {
         state.walker.reset_handback();
@@ -1229,12 +1398,13 @@ pub(crate) fn steer(
         pos: s.pos,
         vel: s.velocity,
         heading_deg: s.heading,
-        remote_mbr: None,
+        remote_mbr: said_gait(s.flags),
         here,
         here_heading_deg,
         task_ended,
         actual_speed_mps,
         actual_mbr,
+        hold,
     };
 
     let settings = LocoSettings::DEFAULT;
@@ -1246,6 +1416,21 @@ pub(crate) fn steer(
     let plan = {
         let mut budget = ORDER_BUDGET.lock().unwrap_or_else(|e| e.into_inner());
         state.walker.plan(&settings, &input, &mut budget, tier)
+    };
+
+    state.trace = WalkTrace {
+        frame,
+        orders: state.trace.orders + u32::from(plan.go.is_some()),
+        speed: plan.speed,
+        mbr: None,
+        game_mbr: false,
+        actual_mbr,
+        actual_speed: actual_speed_mps,
+        task_ended,
+        restarted: plan.task_restarted,
+        converge: plan.converge.map_or(0.0, |c| c.step_m),
+        rate: plan.move_rate,
+        deferred: plan.deferred,
     };
 
     // 1. Go-straight order.
@@ -1290,9 +1475,16 @@ pub(crate) fn steer(
         }
     }
 
+    // 3b. A running copy faces as its owner does.
+    if let Some(deg) = plan.face {
+        world::set_heading(m, ped, deg);
+    }
+
     // 4. Per-frame analog pace update via `SET_PED_DESIRED_MOVE_BLEND_RATIO`.
     if let Some(v) = plan.speed {
-        let (mbr, _) = resolve_mbr(m, ped, &settings, v, plan.remote_mbr);
+        let (mbr, from_game) = resolve_mbr(m, ped, &settings, v, plan.remote_mbr);
+        state.trace.mbr = Some(mbr);
+        state.trace.game_mbr = from_game;
         let _ = set_desired_mbr(m, ped, mbr.clamp(0.0, 3.0));
     }
 
@@ -1342,6 +1534,21 @@ pub(crate) fn steer(
         "closing in"
     } else {
         "standing"
+    }
+}
+
+/// The gait the owner's game said it is in, as a blend ratio; None standing or
+/// in no gait it names.
+fn said_gait(flags: u16) -> Option<f32> {
+    use larp_net::flags as f;
+    if flags & f::SPRINTING != 0 {
+        Some(3.0)
+    } else if flags & f::RUNNING != 0 {
+        Some(2.0)
+    } else if flags & f::WALKING != 0 {
+        Some(1.0)
+    } else {
+        None
     }
 }
 
@@ -1667,7 +1874,7 @@ mod tests {
             go.heading_deg, None,
             "moving orders must not pass final_heading"
         );
-        // Horizon at 6 m/s is 12 m (>= 8 m).
+        // The go-to is given far ahead (40 m at least), so a straight run is one order.
         assert!(
             go.target[1] - 1.0 >= 12.0,
             "target {:?} must be far horizon",
@@ -1765,7 +1972,7 @@ mod tests {
         let conv = anim_plan
             .converge
             .expect("animating settled copy converges");
-        assert!(conv.step_m > 0.0 && conv.step_m <= CONVERGE_MAX_STEP_M + 1e-6);
+        assert!(conv.step_m > 0.0 && conv.step_m <= s.converge_mps * DEFAULT_DT_S + 1e-6);
         // Z diff (0.1 m) is inside the 0.25 m deadband so Z is untouched.
         assert_eq!(conv.pos[2], 0.0);
         let rate = anim_plan
@@ -1866,7 +2073,7 @@ mod tests {
         let conv = p1
             .converge
             .expect("settled animating sprinter soft-converges");
-        assert!(conv.step_m <= CONVERGE_MAX_STEP_M + 1e-6);
+        assert!(conv.step_m <= s.converge_mps * DEFAULT_DT_S + 1e-6);
 
         // Scenario 2: player walks off a 5 m ledge — airborne vertical velocity suppresses
         // soft convergence, and even when grounded a > 0.75 m Z drop is never trimmed in Z.
@@ -1997,7 +2204,7 @@ mod tests {
             conv.pos[2], 0.0,
             "soft_converge must never lift an NPC across a 3 m stair gap"
         );
-        assert!(conv.step_m <= CONVERGE_MAX_STEP_M + 1e-6);
+        assert!(conv.step_m <= s.converge_mps * DEFAULT_DT_S + 1e-6);
     }
 
     #[test]
@@ -2133,7 +2340,7 @@ mod tests {
             walk_mps: f32::NAN,
             run_mps: 1.0,
             sprint_mps: 1.0,
-            converge_base_m: 5.0,
+            converge_mps: 500.0,
             sprint_rate_max: 2.5,
             horizon_s: -1.0,
             horizon_min_m: 0.5,
@@ -2141,7 +2348,7 @@ mod tests {
         }
         .clamped();
         assert!(clamped.walk_mps < clamped.run_mps && clamped.run_mps < clamped.sprint_mps);
-        assert!(clamped.converge_base_m <= CONVERGE_MAX_STEP_M);
+        assert!(clamped.converge_mps <= CONVERGE_MAX_MPS);
         assert!(clamped.sprint_rate_max <= SPRINT_RATE_ENGINE_MAX);
         assert!(clamped.horizon_s >= 0.8 && clamped.horizon_min_m >= 3.0);
     }
@@ -2317,5 +2524,105 @@ mod tests {
         let closing = |f: u64| [0.0, (3.0 - 0.02 * (f - 10) as f32).max(0.3), 0.0];
         let (issued, _) = drive_standing(&mut w, 10..400, target, closing, None);
         assert_eq!(issued, vec![10]);
+    }
+
+    #[test]
+    fn the_trim_closes_a_lag_at_a_speed_not_a_step_a_frame() {
+        let s = LocoSettings::DEFAULT;
+        let at = |dt: f32| soft_converge(&s, [0.0; 3], [2.0, 0.0, 0.0], dt).expect("a trim").step_m / dt;
+        // Two metres behind: the cap, whatever the frame rate.
+        assert!((at(1.0 / 60.0) - s.converge_mps).abs() < 0.01);
+        assert!((at(1.0 / 30.0) - s.converge_mps).abs() < 0.01);
+        // Close by it is a share of what is left, so it settles without a step.
+        let near = soft_converge(&s, [0.0; 3], [0.2, 0.0, 0.0], 1.0 / 60.0).expect("a trim");
+        assert!((near.step_m - 0.2 * s.converge_gain).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_running_copy_is_turned_to_its_owners_facing() {
+        let dt = 1.0 / 60.0;
+        let most = FACE_DEG_PER_S * dt;
+        assert_eq!(face_step(0.0, 90.0, 90.0, dt), Some(most));
+        assert_eq!(face_step(350.0, 10.0, 10.0, dt), Some((350.0 + most) % 360.0));
+        assert_eq!(face_step(89.0, 90.0, 90.0, dt), None, "there already");
+        assert_eq!(face_step(0.0, 180.0, 90.0, dt), None, "its owner backs up or strafes");
+
+        let s = LocoSettings::DEFAULT;
+        let mut w = Walker::default();
+        let mut budget = PedOrderBudget::default();
+        let run = |frame, here_heading_deg| LocoInput {
+            frame,
+            dt_s: dt,
+            pos: [0.0, 1.0, 0.0],
+            vel: [0.0, 6.0, 0.0],
+            heading_deg: 0.0,
+            here: [0.0, 0.8, 0.0],
+            here_heading_deg,
+            actual_speed_mps: Some(5.5),
+            ..Default::default()
+        };
+        assert!(w.plan(&s, &run(1, 40.0), &mut budget, PedOrderTier::Friend).go.is_some());
+        let p = w.plan(&s, &run(2, 40.0), &mut budget, PedOrderTier::Friend);
+        assert_eq!(p.face, Some(40.0 - most));
+        let p = w.plan(&s, &run(3, 1.0), &mut budget, PedOrderTier::Friend);
+        assert_eq!(p.face, None);
+    }
+
+    #[test]
+    fn a_change_of_gait_is_a_new_go_to() {
+        let s = LocoSettings::DEFAULT;
+        // The gait by speed holds until the speed is clearly in another.
+        assert_eq!(gait_for(&s, 6.0, None, None), 3);
+        assert_eq!(gait_for(&s, 5.0, None, Some(3)), 3);
+        assert_eq!(gait_for(&s, 4.5, None, Some(3)), 2);
+        assert_eq!(gait_for(&s, 5.0, None, Some(2)), 2);
+        assert_eq!(gait_for(&s, 1.2, None, Some(2)), 1);
+        // The owner's own word wins over the speed.
+        assert_eq!(gait_for(&s, 2.0, Some(3.0), Some(1)), 3);
+        assert_eq!(gait_for(&s, 6.5, Some(2.0), Some(3)), 2);
+
+        let mut w = Walker::default();
+        let mut budget = PedOrderBudget::default();
+        let step = |frame, y: f32, v: f32, said| LocoInput {
+            frame,
+            pos: [0.0, y, 0.0],
+            vel: [0.0, v, 0.0],
+            here: [0.0, y - 0.2, 0.0],
+            remote_mbr: Some(said),
+            actual_speed_mps: Some(v),
+            ..Default::default()
+        };
+        assert!(w.plan(&s, &step(1, 1.0, 1.4, 1.0), &mut budget, PedOrderTier::Friend).go.is_some());
+        // Walking on along the same line: the order stands.
+        assert!(w.plan(&s, &step(30, 2.0, 1.4, 1.0), &mut budget, PedOrderTier::Friend).go.is_none());
+        // Its owner breaks into a sprint: the game keeps the gait a go-to was
+        // given with, so it is given again.
+        assert!(w.plan(&s, &step(60, 3.0, 3.5, 3.0), &mut budget, PedOrderTier::Friend).go.is_some());
+        assert!(w.plan(&s, &step(90, 6.0, 7.0, 3.0), &mut budget, PedOrderTier::Friend).go.is_none());
+    }
+
+    #[test]
+    fn a_copy_the_game_has_in_a_fight_keeps_its_owners_place_and_facing() {
+        let s = LocoSettings::DEFAULT;
+        let dt = 1.0 / 60.0;
+        let stand = |frame, hold| LocoInput {
+            frame,
+            dt_s: dt,
+            pos: [0.0, 0.0, 0.0],
+            heading_deg: 90.0,
+            here: [0.3, 0.0, 0.0],
+            here_heading_deg: 170.0,
+            hold,
+            ..Default::default()
+        };
+        let mut budget = PedOrderBudget::default();
+        let p = Walker::default().plan(&s, &stand(1, true), &mut budget, PedOrderTier::Friend);
+        assert_eq!(p.turn, Some(TurnOrder::Slew(170.0 - FACE_DEG_PER_S * dt)));
+        assert!(p.converge.is_some(), "pulled back the step the fight moved it");
+        // Left to itself, a copy this near its place is not moved and turns
+        // as the game turns it.
+        let p = Walker::default().plan(&s, &stand(1, false), &mut budget, PedOrderTier::Friend);
+        assert!(p.converge.is_none());
+        assert!(!matches!(p.turn, Some(TurnOrder::Slew(_))));
     }
 }

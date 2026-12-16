@@ -1488,6 +1488,27 @@ pub fn is_ragdoll(m: &Mod, ped: Guid) -> bool {
     m.call(n::IS_PED_RAGDOLL, &Args::new().guid(ped)).is_some_and(|r| r.bool())
 }
 
+/// Whether `ped` is getting up from the ground (`IS_PED_GETTING_UP`).
+pub fn getting_up(m: &Mod, ped: Guid) -> bool {
+    m.call(n::IS_PED_GETTING_UP, &Args::new().guid(ped)).is_some_and(|r| r.bool())
+}
+
+/// How `ped`'s body is, for the fight log: `dead`, `rag` (ragdolled), `up`
+/// (getting up), `fall`, or `ok`.
+pub fn body(m: &Mod, ped: Guid) -> &'static str {
+    if is_dead(m, ped) {
+        "dead"
+    } else if is_ragdoll(m, ped) {
+        "rag"
+    } else if getting_up(m, ped) {
+        "up"
+    } else if is_falling(m, ped) {
+        "fall"
+    } else {
+        "ok"
+    }
+}
+
 /// Triggers Euphoria ragdoll (`CTaskNMRelax`) on `ped` via `GIVE_PED_NM_MESSAGE`
 /// (title+0x04BE4600), after verifying its 16-byte entry signature and ensuring
 /// `SET_PED_CAN_RAGDOLL(ped, 1)`.
