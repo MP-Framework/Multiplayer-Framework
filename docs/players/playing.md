@@ -177,11 +177,14 @@ connected controllers. The wheel and pedals can use different USB ports.
 Keep the game window in front. The settings load automatically, but the
 preview starts only when you ask. Closing the page stops it.
 
-Centre the wheel and release all pedals. Choose **Start guide**. Hold
-each position and select **Next**: left, right, centre, gas, brake, clutch.
-Release the previous pedal first. If two bars move together, choose the one
-that follows your pedal. A sleeping, unused controller will not reset you. Skip the clutch if you do not have one.
-Enter the rotation shown by your wheel software. **Finish and save** keeps
+Centre the wheel and release all pedals. Choose **Start guide**, then just
+move: turn the wheel all the way left, then all the way right, then centre it
+and let go. Press the gas all the way down and let go, then the brake as hard
+as you brake when driving, then the clutch. Each step moves on by itself when
+you let go, taking the farthest point you reached, so nothing has to be held.
+**Next** still works if you prefer it. If two bars move together, choose the
+one that follows your pedal. A sleeping, unused controller will not reset you. Skip the clutch if you do not have one.
+Check the rotation (900 unless your wheel software says otherwise). **Finish and save** keeps
 these settings on this PC. Practice edits are discarded when you leave.
 
 Under **More**, adjust the steering range, dead zone and curve, check every
@@ -191,7 +194,9 @@ use one resting position and opposite ends. Use **Save changes** after
 manual edits.
 
 To drive, tick **Drive with the wheel (early version)**, close settings, get
-into a car on a server, press gas and brake once and release both. Keyboard
+into a car on a server, press gas and brake once and release both. That is
+needed once after setup; after that, getting into a car, a menu or switching
+windows only waits for both pedals to be released. Keyboard
 and controller keep working. Under **More**, a wheel button can be given a
 controller button; each is off until you choose one. There are no gear
 changes yet.

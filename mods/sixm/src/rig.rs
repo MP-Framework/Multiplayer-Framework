@@ -299,6 +299,11 @@ impl Binding {
     }
 }
 
+/// A pedal this close to its rest (part of its travel), and this low after
+/// the dead zone, is released. Load-cell brakes rarely read exactly zero.
+const RELEASED: f32 = 0.05;
+const RELEASED_LEVEL: f32 = 0.03;
+
 #[derive(Default, PartialEq, Debug)]
 enum Stage {
     #[default]
@@ -346,7 +351,7 @@ impl Preview {
         if action == 0 || b.button {
             return Some(y);
         }
-        let resting = (x - b.curve.rest?).abs() <= 0.015 && y <= 0.03;
+        let resting = (x - b.curve.rest?).abs() <= RELEASED && y <= RELEASED_LEVEL;
         match self.stage {
             Stage::WaitRest if resting => self.stage = Stage::Travel,
             Stage::Travel
