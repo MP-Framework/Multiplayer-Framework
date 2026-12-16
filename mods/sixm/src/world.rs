@@ -1043,6 +1043,32 @@ pub fn give_weapon(m: &Mod, ped: Guid, weapon: u32) {
     m.call(n::_GIVE_WEAPON_TO_PED_BY_DESCRIPTOR, &args);
 }
 
+/// Raises the ammo for `weapon`'s ammo type to `amount`, or with none to the
+/// most the ped may carry (the game never lowers it this way). From Kerosene's `fillAmmo` (docs/CREDITS.md):
+/// 9999, which the game cuts to its own limit, when that can't be read.
+/// False for a weapon that takes no ammo (a knife, a bat), and when the count
+/// didn't change (it already had that much or more).
+pub fn fill_ammo(m: &Mod, ped: Guid, weapon: u32, amount: Option<i32>) -> bool {
+    let Some(kind) = m.call(n::GET_PED_AMMO_TYPE_FROM_WEAPON, &Args::new().guid(ped).uint(weapon)).map(|r| r.uint()) else { return false };
+    if kind == 0 { return false; }
+    let amount = amount.unwrap_or_else(|| {
+        let mut most = 0i32;
+        m.call(n::GET_MAX_AMMO, &Args::new().guid(ped).ptr(&raw mut most).uint(weapon));
+        if most > 0 { most } else { 9999 }
+    });
+    // The game only ever raises the count this way (80 stays 80 when 5 is asked), so
+    // true means it changed: read before and after where the count can be read.
+    let count = || m.call(n::GET_PED_AMMO_BY_TYPE, &Args::new().guid(ped).uint(kind)).map(|r| r.int());
+    let before = count();
+    if m.call(n::SET_PED_AMMO_BY_TYPE, &Args::new().guid(ped).uint(kind).int(amount).int(0)).is_none() {
+        return false;
+    }
+    match (before, count()) {
+        (Some(was), Some(now)) => now != was,
+        _ => true,
+    }
+}
+
 /// How far along the camera's view the aim point is taken to be (m).
 const AIM_REACH: f32 = 60.0;
 

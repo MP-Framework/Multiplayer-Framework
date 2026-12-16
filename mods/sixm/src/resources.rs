@@ -951,6 +951,8 @@ fn screen_fade(
 const HEALTH_LIMIT: f64 = 100_000.0;
 /// The farthest from the origin on any axis `health.revive` takes a point.
 const REVIVE_RANGE: f64 = 100_000.0;
+/// The most ammo `ammo.fill` takes; the game cuts it to the weapon's own limit.
+const AMMO_MOST: i64 = 9999;
 
 /// `health.set`'s number as a whole health: finite, from 0 to the limit. A
 /// number above 0 is at least 1, so only 0 itself kills.
@@ -3049,6 +3051,21 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        // Ammo is the server's to hand out: a weapon arrives as the game gives
+        // it, and a script fills the one in the player's hands when it wants
+        // (a free-roam menu at once, a roleplay shop when ammo is bought).
+        let mm = m.clone();
+        vm.function("ammo", "fill", move |_, amount: Option<i64>| {
+            let amount = match amount {
+                None => None,
+                Some(a) if (0..=AMMO_MOST).contains(&a) => Some(a as i32),
+                Some(_) => return Err(mlua::Error::runtime("ammo is 0 to 9999")),
+            };
+            let Some(ped) = game::player_ped(&mm) else { return Ok(false) };
+            let held = crate::world::weapon(&mm, ped);
+            Ok(held != 0 && crate::world::fill_ammo(&mm, ped, held as u32, amount))
+        })?;
+
         // What this player holds. Read from the game each call; nothing is kept.
         let mm = m.clone();
         vm.function("weapon", "current", move |_, ()| {

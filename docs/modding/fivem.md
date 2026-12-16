@@ -61,6 +61,7 @@ nothing: use a page or a notice.
 | `SetPedIntoVehicle(PlayerPedId(), vehicle, seat)` | `seat.put(car, seat)` in the game: seats are numbered as in FiveM (`-1` the driver), it waits for the car and tries for 20 s |
 | `DeleteEntity(vehicle)` | `remove_object(car)` on the server |
 | `SetPlayerModel` | `skin.set(model)` in the game |
+| `SetPedAmmo`, `AddAmmoToPed` | `ammo.fill(amount)` in the game, for the weapon in the player's hands |
 | `SetPlayerRoutingBucket` | `set_zone(player, n)` on the server |
 | `weaponDamageEvent` + `CancelEvent` | `on("impact", ...)` and return `false` |
 | `IsControlJustPressed` | `input.pressed("e")` in the game, or `RegisterKeyMapping` |

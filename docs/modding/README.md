@@ -61,13 +61,14 @@ The [script reference](../../apps/sixm-server/resources/README.md) has every fun
 | Cars | `spawn_car`, `remove_object` | |
 | Places | `set_zone` (a separate copy of the world) | `teleport.to` |
 | Looks | | `skin.set`, `skin.reset` |
+| Ammo | | `ammo.fill`: weapons arrive as the game gives them; the server decides when ammo comes |
 | Screen and keys | | `ui.show`, `ui.notify`, `input` |
 | Web pages | | an HTML page over the game: [NUI](../../NUI.md) |
 | The game's phone | | apps of your own in it: [phone](game-phone.md) |
 | Saved data | `store.get`, `store.set` | |
 | Fights | the `impact` event; return `false` to cancel a hit | |
 
-Not there yet: ammunition, setting health, changing clothes, markers on
+Not there yet: setting health, changing clothes, markers on
 the map, and making people or props.
 
 ## Good to know
