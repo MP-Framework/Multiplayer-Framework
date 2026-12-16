@@ -5,8 +5,14 @@
 //! deaf to the world, and made again if the game takes it away. Once held,
 //! each has the game's own interaction with the script's words
 //! (`race.organizer_prompt`), shown by the game as on its own people.
+//!
+//! Any other resource can stand people the same way (`peds.place`), each in
+//! its own set of organizers ([`Placed`]), without the prompts. The sets
+//! share the game's one count of 64 and take care not to take each other's
+//! people: only one of them asks the game for a person at a time, and none
+//! looks at, or removes, a person another holds.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
@@ -18,8 +24,16 @@ use crate::world;
 /// A raceway visitor (`a_m_x_aa_racewayambrosia_sport_mixed_mid_00`), when
 /// the script names no model.
 pub(crate) const DEFAULT_MODEL: u64 = 0x0c61_2b03_bf8b_de40;
-/// The most organizers asked for at once.
-const MOST: usize = 64;
+/// The most organizers asked for at once, all resources together.
+pub(crate) const MOST: usize = 64;
+/// Cap for the new general API. The original race API keeps its historical
+/// allowance so existing courses are not truncated; it still takes from the
+/// same shared 64, with no separate pool or privileged allocation.
+pub(crate) const PER_RESOURCE: usize = 16;
+/// How often one resource may change what it places: a person is made and
+/// removed with each change, so this bounds native creation and retirement
+/// work instead of letting a script move its set every frame.
+pub(crate) const CHANGE_EVERY: Duration = Duration::from_secs(1);
 /// Made within this many metres of the player, taken away past `FAR`.
 const NEAR: f32 = 120.0;
 const FAR: f32 = 160.0;
@@ -44,7 +58,29 @@ pub(crate) struct Want {
 }
 
 /// `race.organizers({{x=, y=, z=, heading=, model="hex"}, ...})`.
-pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Want>> {
+/// At most `room` of them are kept: the game's 64 are shared with the people
+/// other resources placed.
+pub(crate) fn parse(list: &Table, room: usize) -> mlua::Result<Vec<Want>> {
+    parse_within(list, room, Some(DEFAULT_MODEL))
+}
+
+/// `peds.place({{x=, y=, z=, heading=, model="hex"}, ...})`: the model is
+/// asked for, and a long list is refused rather than cut.
+pub(crate) fn parse_placed(list: &Table) -> mlua::Result<Vec<Want>> {
+    let want = parse_within(list, PER_RESOURCE + 1, None)?;
+    if want.len() > PER_RESOURCE {
+        return Err(mlua::Error::runtime(format!("peds.place takes at most {PER_RESOURCE} people")));
+    }
+    Ok(want)
+}
+
+/// The list as a script gave it, up to `most` of it (the rest is left out);
+/// a person with no `model` has `default`, or the list is refused.
+fn parse_within(
+    list: &Table,
+    most: usize,
+    default: Option<u64>,
+) -> mlua::Result<Vec<Want>> {
     let mut out = Vec::new();
     for item in list.sequence_values::<Table>() {
         let t = item?;
@@ -69,14 +105,28 @@ pub(crate) fn parse(list: &Table) -> mlua::Result<Vec<Want>> {
                 u64::from_str_radix(s.trim_start_matches("0x"), 16)
                     .map_err(|_| mlua::Error::runtime(format!("model {s} is not a hex hash")))?
             }
-            Value::Nil => DEFAULT_MODEL,
+            Value::Nil => {
+                default.ok_or_else(|| mlua::Error::runtime("a person needs a model (a hex hash)"))?
+            }
             _ => return Err(mlua::Error::runtime("an organizer's model is a hex string")),
         };
-        if out.len() < MOST {
+        if out.len() < most {
             out.push(Want { at, heading: heading.rem_euclid(360.0), model });
         }
     }
     Ok(out)
+}
+
+/// Whether `asked` more people fit with those already asked for by the race
+/// (`race`) and by other resources (`others`): the game's 64 are shared.
+pub(crate) fn fits(race: usize, others: usize, asked: usize) -> bool {
+    race + others + asked <= MOST
+}
+
+/// Whether a resource whose list last changed at `last` may change it at
+/// `now`. A first change always may.
+pub(crate) fn may_change(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= CHANGE_EVERY)
 }
 
 enum State {
@@ -104,11 +154,20 @@ struct Organizer {
     tried: Option<Instant>,
     /// The last try at its interaction failed (until one works).
     prompt_failed: bool,
+    /// Why it could not be asked for has been logged: once is enough.
+    told: bool,
 }
 
 impl Organizer {
     fn new(want: Want) -> Self {
-        Organizer { want, state: State::Away, prompt: None, tried: None, prompt_failed: false }
+        Organizer {
+            want,
+            state: State::Away,
+            prompt: None,
+            tried: None,
+            prompt_failed: false,
+            told: false,
+        }
     }
 
     /// Gone from the list: its person and interaction removed. A person
@@ -184,9 +243,19 @@ fn arrange(old: Vec<Organizer>, want: &[Want]) -> (Vec<Organizer>, Vec<Organizer
     (list, gone, changed)
 }
 
+/// What the other sets of organizers hold, as last seen: their people, which
+/// this set neither looks at nor removes, and whether one of them has a
+/// request with the game in flight (two at once could not be told apart).
+#[derive(Default, Clone, Debug, PartialEq)]
+pub(crate) struct Others {
+    held: HashSet<Guid>,
+    asking: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Organizers {
     list: Vec<Organizer>,
+    others: Others,
     /// People asked for whose organizer went before they came.
     orphans: Vec<Orphan>,
     made: u32,
@@ -227,9 +296,8 @@ impl Organizers {
         let Some(me) = game::player_ped(m).and_then(|p| game::coords(m, p)) else { return };
         // One request in flight at a time: two near each other could not be
         // told apart.
-        let mut asking = self.orphans.iter().any(|o| matches!(o, Orphan::Asked { .. }))
-            || self.list.iter().any(|o| matches!(o.state, State::Asked { .. }));
-        let held = self.held();
+        let mut asking = self.others.asking || self.asking();
+        let held = self.held_with_others();
         let mut leaving = Vec::new();
         for o in &mut self.list {
             let gap = distance(o.want.at, me);
@@ -257,11 +325,24 @@ impl Organizers {
                     State::Here { ped, since, held: held || since.elapsed() >= SETTLE }
                 }
                 State::Away if gap <= NEAR && !asking => match ask(m, &o.want) {
-                    Some(before) => {
+                    Ask::Asked(before) => {
                         asking = true;
                         State::Asked { before, since: Instant::now() }
                     }
-                    None => State::Away,
+                    Ask::Loading => State::Away,
+                    Ask::Refused(why) => {
+                        // Not asked again for a while: a script's model that
+                        // is not one, or a game with no room, is not a thing
+                        // to ask about every frame.
+                        self.failed += 1;
+                        if !std::mem::replace(&mut o.told, true) {
+                            m.log(&format!(
+                                "race: no person at {:?} (model {:016x}): {why}",
+                                o.want.at, o.want.model
+                            ));
+                        }
+                        State::Failed { since: Instant::now() }
+                    }
                 },
                 State::Asked { before, since } => match find(m, &o.want, &before, &held) {
                     Found::One(ped) => {
@@ -285,7 +366,7 @@ impl Organizers {
                     }
                     Found::None => State::Asked { before, since },
                 },
-                State::Failed { since } if since.elapsed() > RETRY_AFTER => State::Away,
+                State::Failed { since } if retry_due(since.elapsed()) => State::Away,
                 other => other,
             };
         }
@@ -294,8 +375,32 @@ impl Organizers {
     }
 
     /// The people standing as organizers now.
-    fn held(&self) -> HashSet<Guid> {
+    pub(crate) fn held(&self) -> HashSet<Guid> {
         self.list.iter().filter_map(|o| if let State::Here { ped, .. } = o.state { Some(ped) } else { None }).collect()
+    }
+
+    /// Those, and the other sets' people: none of them is looked for or
+    /// removed here.
+    fn held_with_others(&self) -> HashSet<Guid> {
+        let mut held = self.held();
+        held.extend(self.others.held.iter().copied());
+        held
+    }
+
+    /// Whether a person is being asked of the game for this set.
+    pub(crate) fn asking(&self) -> bool {
+        self.orphans.iter().any(|o| matches!(o, Orphan::Asked { .. }))
+            || self.list.iter().any(|o| matches!(o.state, State::Asked { .. }))
+    }
+
+    /// What the other sets hold, before this one's turn.
+    pub(crate) fn see(&mut self, others: Others) {
+        self.others = others;
+    }
+
+    /// Nothing asked for, nobody left to remove.
+    fn idle(&self) -> bool {
+        self.list.is_empty() && self.orphans.is_empty()
     }
 
     /// People asked for whose organizer went: removed as they come.
@@ -303,7 +408,7 @@ impl Organizers {
         if self.orphans.is_empty() {
             return;
         }
-        let held = self.held();
+        let held = self.held_with_others();
         for o in std::mem::take(&mut self.orphans) {
             let keep = match o {
                 Orphan::Asked { want, before, since } => match find(m, &want, &before, &held) {
@@ -475,15 +580,153 @@ impl Organizers {
     }
 }
 
-/// The model loaded, the peds here noted, and the ped asked for; the noted
-/// peds, or None to try again later.
-fn ask(m: &Mod, w: &Want) -> Option<HashSet<Guid>> {
-    if !world::load_model(m, w.model) {
-        return None;
+/// The people other resources placed (`peds.place`): a set of organizers for
+/// each resource, none with an interaction. They are the race's organizers
+/// by another name, so a resource that stops, fails to start or is left
+/// takes its people away the way the race does.
+#[derive(Default)]
+pub(crate) struct Placed {
+    by_owner: BTreeMap<String, Organizers>,
+}
+
+impl Placed {
+    /// What these sets hold, for the race's own set to keep away from.
+    pub(crate) fn others(&self) -> Others {
+        self.others_of(None)
     }
-    let before: HashSet<Guid> = crate::pool::ped_snapshot()?.into_iter().collect();
+
+    /// What every set but `except`'s holds.
+    fn others_of(&self, except: Option<&str>) -> Others {
+        let mut others = Others::default();
+        for (owner, set) in &self.by_owner {
+            if Some(owner.as_str()) != except {
+                others.held.extend(set.held());
+                others.asking |= set.asking();
+            }
+        }
+        others
+    }
+
+    /// One turn for every resource's set: those it asks for (`wants`, from
+    /// the resources `running`), and those it no longer does, whose people
+    /// are taken away.
+    pub(crate) fn tick(
+        &mut self,
+        m: &Mod,
+        race: &Organizers,
+        wants: &BTreeMap<String, Vec<Want>>,
+        running: impl Fn(&str) -> bool,
+    ) {
+        for owner in wants.keys() {
+            if !self.by_owner.contains_key(owner) && running(owner) {
+                self.by_owner.insert(owner.clone(), Organizers::default());
+            }
+        }
+        let owners: Vec<String> = self.by_owner.keys().cloned().collect();
+        for owner in owners {
+            let mut others = self.others_of(Some(&owner));
+            others.held.extend(race.held());
+            others.asking |= race.asking();
+            let want = wants.get(&owner).map(Vec::as_slice).unwrap_or(&[]);
+            let enabled = running(&owner) && !want.is_empty();
+            if let Some(set) = self.by_owner.get_mut(&owner) {
+                set.see(others);
+                set.tick(m, enabled, want, None);
+            }
+        }
+        self.by_owner.retain(|_, set| !set.idle());
+    }
+
+    /// `owner`'s people given up now, at once where they have stood their
+    /// time; the rest on the next turns.
+    pub(crate) fn clear_owner(&mut self, m: &Mod, owner: &str) {
+        if let Some(set) = self.by_owner.get_mut(owner) {
+            set.clear(m);
+        }
+    }
+
+    /// Everyone's people given up: a server left.
+    pub(crate) fn clear(&mut self, m: &Mod) {
+        for set in self.by_owner.values_mut() {
+            set.clear(m);
+        }
+    }
+
+    /// Sixm unloading: no turn comes after this.
+    pub(crate) fn unload(&mut self, m: &Mod) {
+        for set in self.by_owner.values_mut() {
+            set.unload(m);
+        }
+        self.by_owner.clear();
+    }
+
+    pub(crate) fn report(&self) -> String {
+        let here: usize = self.by_owner.values().map(|s| s.held().len()).sum();
+        format!("Placed people: resources {} | here {}", self.by_owner.len(), here)
+    }
+}
+
+/// What came of asking for a person.
+enum Ask {
+    /// Asked of the game; the peds there before.
+    Asked(HashSet<Guid>),
+    /// The model is still on its way: try again next frame.
+    Loading,
+    /// Not to be asked again for a while, and why.
+    Refused(&'static str),
+}
+
+/// The model loaded, the peds here noted, and the ped asked for. A model
+/// that is not one is refused before it is requested, so a script's wrong
+/// hash costs one call every few seconds, not every frame.
+fn ask(m: &Mod, w: &Want) -> Ask {
     let at = Vector3::new(w.at[0], w.at[1], w.at[2]);
-    world::request_ped(m, w.model, at, w.heading).then_some(before)
+    choose(
+        world::model_validity(m, w.model),
+        || m.call(larp_mod_api::natives::IS_MODEL_A_PED, &larp_mod_api::Args::new().u64(w.model)).map(|r| r.bool()),
+        || world::load_model(m, w.model),
+        crate::pool::ped_snapshot,
+        || world::request_ped(m, w.model, at, w.heading),
+    )
+}
+
+/// What to do about a person asked for, given the game's answers, each asked
+/// only when the one before allows it: a model the game says is not one is
+/// refused (`valid`), one still loading is waited for next frame (`load`), and
+/// a game that cannot list its people (`snapshot`) or make one (`request`) is
+/// refused.
+fn choose(
+    valid: Option<bool>,
+    is_ped: impl FnOnce() -> Option<bool>,
+    load: impl FnOnce() -> bool,
+    snapshot: impl FnOnce() -> Option<Vec<Guid>>,
+    request: impl FnOnce() -> bool,
+) -> Ask {
+    if valid == Some(false) {
+        return Ask::Refused("not a model");
+    }
+    match is_ped() {
+        Some(true) => (),
+        Some(false) => return Ask::Refused("not a person's model"),
+        None => return Ask::Refused("the model's kind could not be read"),
+    }
+    if !load() {
+        return Ask::Loading;
+    }
+    let Some(snapshot) = snapshot() else {
+        return Ask::Refused("the game's people could not be read");
+    };
+    let before: HashSet<Guid> = snapshot.into_iter().collect();
+    if request() {
+        Ask::Asked(before)
+    } else {
+        Ask::Refused("the game would not make one")
+    }
+}
+
+/// Whether a request the game refused, `since` ago, may be asked again.
+fn retry_due(since: Duration) -> bool {
+    since > RETRY_AFTER
 }
 
 fn state_name(state: &State, words: bool, prompted: bool, prompt_failed: bool) -> &'static str {
@@ -510,9 +753,8 @@ enum Found {
 /// never this script's, and two that could be are both left alone.
 fn find(m: &Mod, w: &Want, before: &HashSet<Guid>, held: &HashSet<Guid>) -> Found {
     let Some(now) = crate::pool::ped_snapshot() else { return Found::None };
-    let candidates: Vec<Guid> = now
+    let candidates: Vec<Guid> = fresh(now, before, held)
         .into_iter()
-        .filter(|g| !before.contains(g) && !held.contains(g))
         .filter(|&g| {
             world::model_of(m, g) == Some(w.model)
                 && game::coords(m, g).is_some_and(|c| distance(w.at, c) <= FOUND_WITHIN)
@@ -522,6 +764,12 @@ fn find(m: &Mod, w: &Want, before: &HashSet<Guid>, held: &HashSet<Guid>) -> Foun
         })
         .collect();
     pick(&candidates)
+}
+
+/// The people there now that were not there when the request was made and
+/// that no set of organizers holds already (this one's or another's).
+fn fresh(now: Vec<Guid>, before: &HashSet<Guid>, held: &HashSet<Guid>) -> Vec<Guid> {
+    now.into_iter().filter(|g| !before.contains(g) && !held.contains(g)).collect()
 }
 
 fn pick(candidates: &[Guid]) -> Found {
@@ -557,11 +805,161 @@ fn let_go(m: &Mod, ped: Guid) {
 }
 
 #[cfg(test)]
+impl Organizers {
+    /// An organizer standing and held, as if found.
+    pub(crate) fn stand(&mut self, want: Want, ped: Guid) {
+        let mut o = Organizer::new(want);
+        o.state = State::Here { ped, since: Instant::now(), held: true };
+        self.list.push(o);
+    }
+
+    /// An organizer whose person is being asked of the game.
+    pub(crate) fn ask_for_test(&mut self, want: Want) {
+        let mut o = Organizer::new(want);
+        o.state = State::Asked { before: HashSet::new(), since: Instant::now() };
+        self.list.push(o);
+    }
+}
+
+#[cfg(test)]
+impl Placed {
+    pub(crate) fn stand(&mut self, owner: &str, want: Want, ped: Guid) {
+        self.by_owner.entry(owner.to_owned()).or_default().stand(want, ped);
+    }
+
+    /// How many of `owner`'s people stand, and how many are on their way to
+    /// being removed.
+    pub(crate) fn counts(&self, owner: &str) -> (usize, usize) {
+        self.by_owner.get(owner).map_or((0, 0), |s| (s.held().len(), s.orphans.len()))
+    }
+
+    /// What `owner`'s set was last told the other sets hold (none when it
+    /// has no set).
+    pub(crate) fn told_of(&self, owner: &str) -> Option<(HashSet<Guid>, bool)> {
+        self.by_owner.get(owner).map(|s| (s.others.held.clone(), s.others.asking))
+    }
+
+    /// Whether `owner` has a set of its own.
+    pub(crate) fn has_set(&self, owner: &str) -> bool {
+        self.by_owner.contains_key(owner)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     fn spot(x: f32) -> Want {
         Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL }
+    }
+
+    fn lua_list(code: &str) -> mlua::Result<Vec<Want>> {
+        let lua = mlua::Lua::new();
+        let list: Table = lua.load(code).eval().unwrap();
+        parse_placed(&list)
+    }
+
+    #[test]
+    fn a_placed_person_needs_a_model_and_a_list_has_at_most_sixteen() {
+        let w = lua_list("return {{x=1, y=2, z=3, heading=-90, model='0c5b4035'}}").unwrap();
+        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035 }]);
+        assert!(lua_list("return {{x=1, y=2, z=3}}").is_err(), "no model is refused, not made a visitor");
+        assert!(lua_list("return {{x=1, y=2, z=3, model='zz'}}").is_err());
+        assert!(lua_list("return {{x=1, y=2, z=3, model=5}}").is_err());
+        assert!(lua_list("return {{x=1, y=2, z=0/0, model='1'}}").is_err());
+        assert!(lua_list("return {{x=1, y=2, model='1'}}").is_err());
+        let many = |n: usize| format!("local t = {{}} for i = 1, {n} do t[i] = {{x=i, y=0, z=0, model='1'}} end return t");
+        assert_eq!(lua_list(&many(PER_RESOURCE)).unwrap().len(), PER_RESOURCE);
+        // A list too long is refused whole, not cut to what fits.
+        assert!(lua_list(&many(PER_RESOURCE + 1)).is_err());
+        assert!(lua_list("return {}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_races_list_keeps_its_default_model_and_its_room() {
+        let lua = mlua::Lua::new();
+        let list: Table = lua.load("return {{x=1, y=0, z=0}, {x=2, y=0, z=0}, {x=3, y=0, z=0}}").eval().unwrap();
+        let w = parse(&list, 2).unwrap();
+        assert_eq!(w.iter().map(|w| w.at[0]).collect::<Vec<_>>(), [1.0, 2.0]);
+        assert!(w.iter().all(|w| w.model == DEFAULT_MODEL));
+        assert_eq!(parse(&list, MOST).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_games_sixty_four_are_shared_by_the_race_and_every_resource() {
+        assert!(fits(0, 0, 16));
+        assert!(fits(40, 8, 16));
+        assert!(!fits(40, 9, 16));
+        assert!(!fits(0, MOST, 1));
+        assert!(fits(MOST, 0, 0), "asking for none always fits");
+    }
+
+    #[test]
+    fn a_resource_may_change_its_people_once_a_second() {
+        let t = Instant::now();
+        assert!(may_change(None, t), "the first change");
+        assert!(!may_change(Some(t), t));
+        assert!(!may_change(Some(t), t + CHANGE_EVERY - Duration::from_millis(1)));
+        assert!(may_change(Some(t), t + CHANGE_EVERY));
+        // A clock that reads earlier than the change is not a way round it.
+        assert!(!may_change(Some(t + CHANGE_EVERY), t));
+    }
+
+    #[test]
+    fn two_resources_at_one_spot_never_take_each_others_people() {
+        let (a, b) = (Guid { low: 1, high: 0 }, Guid { low: 2, high: 0 });
+        let mut placed = Placed::default();
+        placed.stand("shop", spot(0.0), a);
+        placed.stand("guard", spot(0.0), b);
+        // Each set is told of the other's person, and of the race's.
+        let mut race = Organizers::default();
+        let c = Guid { low: 3, high: 0 };
+        race.stand(spot(0.0), c);
+        let for_shop = placed.others_of(Some("shop"));
+        assert_eq!(for_shop.held, HashSet::from([b]));
+        assert_eq!(placed.others().held, HashSet::from([a, b]));
+        let mut shop = Organizers::default();
+        shop.stand(spot(0.0), a);
+        shop.see(Others { held: HashSet::from([b, c]), asking: false });
+        assert_eq!(shop.held_with_others(), HashSet::from([a, b, c]));
+        // Two people made at the one spot: only a new one that nobody holds
+        // can be this set's.
+        let (new, before) = (Guid { low: 9, high: 0 }, HashSet::new());
+        let now = vec![a, b, c, new];
+        assert_eq!(fresh(now.clone(), &before, &shop.held_with_others()), [new]);
+        // Without the others' people, the other resource's would be taken.
+        assert_eq!(fresh(now, &before, &shop.held()), [b, c, new]);
+    }
+
+    #[test]
+    fn only_one_set_asks_the_game_for_a_person_at_a_time() {
+        let mut placed = Placed::default();
+        assert!(!placed.others().asking);
+        placed.by_owner.entry("shop".into()).or_default().ask_for_test(spot(0.0));
+        assert!(placed.others().asking);
+        assert!(!placed.others_of(Some("shop")).asking, "a set's own request is its own to follow");
+        // The race waiting on its own request holds the placed ones back, and
+        // a request left behind by a set that was given up counts too.
+        let mut race = Organizers::default();
+        race.ask_for_test(spot(1.0));
+        assert!(race.asking());
+        let mut gone = Organizers::default();
+        let since = Instant::now();
+        gone.orphans.push(Orphan::Asked { want: spot(2.0), before: HashSet::new(), since });
+        assert!(gone.asking());
+        assert!(!Organizers::default().asking());
+    }
+
+    #[test]
+    fn a_set_with_nobody_left_is_dropped() {
+        let mut set = Organizers::default();
+        assert!(set.idle());
+        set.stand(spot(0.0), Guid { low: 1, high: 0 });
+        assert!(!set.idle());
+        set.list.clear();
+        let ped = Guid { low: 1, high: 0 };
+        set.orphans.push(Orphan::Found { ped, found: Instant::now(), touched: true });
+        assert!(!set.idle(), "a person still to be removed keeps the set");
     }
 
     #[test]
@@ -626,18 +1024,66 @@ mod tests {
     }
 
     #[test]
+    fn a_model_that_is_not_one_or_a_refused_request_is_not_asked_again_for_a_while() {
+        use std::cell::Cell;
+        let guid = Guid { low: 1, high: 2 };
+        let people = || Some(vec![guid]);
+        // Not a model: refused at once, and the game is asked nothing more.
+        let calls = Cell::new(0);
+        let out = choose(
+            Some(false),
+            || panic!("a known invalid model is not classified"),
+            || {
+                calls.set(calls.get() + 1);
+                true
+            },
+            || {
+                calls.set(calls.get() + 1);
+                people()
+            },
+            || {
+                calls.set(calls.get() + 1);
+                true
+            },
+        );
+        assert!(matches!(out, Ask::Refused("not a model")));
+        assert_eq!(calls.get(), 0);
+        // Still loading: asked again next frame, so not a refusal.
+        assert!(matches!(choose(Some(true), || Some(true), || false, people, || true), Ask::Loading));
+        assert!(matches!(choose(None, || Some(true), || false, people, || true), Ask::Loading));
+        // Model validity cannot substitute for a positive ped classification.
+        for (kind, reason) in [(Some(false), "not a person's model"), (None, "the model's kind could not be read")] {
+            let out = choose(Some(true), || kind,
+                || panic!("refused model cannot load"),
+                || panic!("refused model cannot snapshot"),
+                || panic!("refused model cannot create"));
+            assert!(matches!(out, Ask::Refused(why) if why == reason));
+        }
+        // A game that cannot list its people, or will not make one: refused.
+        assert!(matches!(choose(Some(true), || Some(true), || true, || None, || true), Ask::Refused(_)));
+        assert!(matches!(choose(None, || Some(true), || true, people, || false), Ask::Refused("the game would not make one")));
+        // Loaded and made: asked, with the people there before.
+        let Ask::Asked(before) = choose(Some(true), || Some(true), || true, people, || true) else { panic!("not asked") };
+        assert_eq!(before, HashSet::from([guid]));
+        // A refused request waits out `RETRY_AFTER` and then is asked again.
+        assert!(!retry_due(Duration::ZERO));
+        assert!(!retry_due(RETRY_AFTER));
+        assert!(retry_due(RETRY_AFTER + Duration::from_millis(1)));
+    }
+
+    #[test]
     fn organizers_are_read_with_a_default_model_and_heading() {
         let lua = mlua::Lua::new();
         let list: Table = lua
             .load("return {{x=1, y=2, z=3}, {x=4, y=5, z=6, heading=-90, model='0c5b4035'}}")
             .eval()
             .unwrap();
-        let w = parse(&list).unwrap();
+        let w = parse(&list, MOST).unwrap();
         assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL });
         assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035 });
         let bad: Table = lua.load("return {{x=1, y=2}}").eval().unwrap();
-        assert!(parse(&bad).is_err());
+        assert!(parse(&bad, MOST).is_err());
         let bad: Table = lua.load("return {{x=1, y=2, z=3, model='zz'}}").eval().unwrap();
-        assert!(parse(&bad).is_err());
+        assert!(parse(&bad, MOST).is_err());
     }
 }

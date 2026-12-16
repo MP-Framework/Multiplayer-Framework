@@ -231,6 +231,10 @@ struct Shared {
     race_organizer_words: Option<String>,
     race_organizer_pressed: Option<usize>,
     race_organizer_states: Vec<&'static str>,
+    /// The people each other resource placed (`peds.place`), by resource
+    /// name, and when each last changed them.
+    placed_peds: BTreeMap<String, Vec<crate::race_organizers::Want>>,
+    placed_changed: BTreeMap<String, std::time::Instant>,
     /// `race.seat` and `race.ghost` since the last frame.
     race_seat: Option<Option<u32>>,
     race_ghost: Option<bool>,
@@ -353,11 +357,13 @@ impl Shared {
     }
 
     /// What a resource whose start failed may still hold: a script can ask
-    /// for input, map marks, labels or the respawn hold before a later load
-    /// fails, and with no running VM stop() never releases them.
+    /// for input, map marks, labels, people or the respawn hold before a later
+    /// load fails, and with no running VM stop() never releases them.
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        self.release_peds(owner);
+
         crate::labels::release(owner);
 
         self.markers.release(owner);
@@ -371,6 +377,24 @@ impl Shared {
     /// refused then, and what it kept is dropped.
     fn race_holds(&self) -> bool {
         self.race_seat.map_or(self.race_seated, |car| car.is_some())
+    }
+
+    /// The people `owner` placed are no longer asked for; the next turn
+    /// takes them away.
+    fn release_peds(&mut self, owner: &str) {
+        self.placed_peds.remove(owner);
+        self.placed_changed.remove(owner);
+    }
+
+    /// How many people the resources other than `owner` ask for.
+    fn peds_placed_besides(&self, owner: &str) -> usize {
+        self.placed_peds.iter().filter(|(o, _)| o.as_str() != owner).map(|(_, l)| l.len()).sum()
+    }
+
+    /// How many of the game's 64 the race's own list may use: what the
+    /// resources' people leave.
+    fn race_room(&self) -> usize {
+        crate::race_organizers::MOST.saturating_sub(self.peds_placed_besides(""))
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
@@ -595,6 +619,52 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
         } else {
             sh.map_marks.insert(owner.clone(), marks);
         }
+        Ok(true)
+    })
+}
+
+/// `peds.place(list)` and `peds.clear()`: standing people for this resource,
+/// as the race has for its organizers. `list` is up to
+/// [`PER_RESOURCE`](crate::race_organizers::PER_RESOURCE) of
+/// `{x, y, z, heading?, model}` (a hex hash); it replaces the last list, and
+/// the same list again does nothing. Each game makes its own people within
+/// 120 m of its player. Returns true, or false and why: the build cannot
+/// make them, the game's 64 are used up by the race and other resources, or
+/// the list changed less than a second ago. `peds.clear()` takes them all
+/// away, and is never refused.
+fn placed_peds(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(), String> {
+    use crate::race_organizers as org;
+    let (place_shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("peds", "place", move |_, list: Table| {
+        let want = org::parse_placed(&list)?;
+        if !supported {
+            return Ok((false, Some("this build cannot place people")));
+        }
+        let mut sh = place_shared.borrow_mut();
+        if sh.placed_peds.get(&owner).map_or(want.is_empty(), |old| *old == want) {
+            return Ok((true, None));
+        }
+        if !org::fits(sh.race_organizers.len(), sh.peds_placed_besides(&owner), want.len()) {
+            return Ok((
+                false,
+                Some("the game's 64 people are used up by the race and other resources"),
+            ));
+        }
+        let now = std::time::Instant::now();
+        if !org::may_change(sh.placed_changed.get(&owner).copied(), now) {
+            return Ok((false, Some("changed less than a second ago")));
+        }
+        sh.placed_changed.insert(owner.clone(), now);
+        if want.is_empty() {
+            sh.placed_peds.remove(&owner);
+        } else {
+            sh.placed_peds.insert(owner.clone(), want);
+        }
+        Ok((true, None))
+    })?;
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("peds", "clear", move |_, ()| {
+        shared.borrow_mut().placed_peds.remove(&owner);
         Ok(true)
     })
 }
@@ -1146,6 +1216,8 @@ struct Runtime {
     /// The game's ground markers for `marker.set`, all resources together.
     markers: crate::world_markers::Markers,
     race_organizers: crate::race_organizers::Organizers,
+    /// The people the other resources placed, a set for each.
+    placed_peds: crate::race_organizers::Placed,
     /// The game prompt shown for the race resource (handle, words), and how
     /// the focused organizer was last seen.
     race_prompt: Option<(i32, (String, u32))>,
@@ -1437,8 +1509,12 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.race_marks.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_marks);
             let mine = crate::race::merged(&s.map_marks);
             rt.map_marks.tick(m, !mine.is_empty(), &mine);
+            rt.race_organizers.see(rt.placed_peds.others());
+
             rt.markers.step(m, &s.markers);
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
+            let running = |owner: &str| rt.running.contains_key(owner);
+            rt.placed_peds.tick(m, &rt.race_organizers, &s.placed_peds, running);
         }
         {
             let mut s = rt.shared.borrow_mut();
@@ -1588,6 +1664,7 @@ pub fn stop_all(m: &Mod) {
         rt.shared.borrow_mut().markers.release_all();
         rt.markers.clear(m);
         rt.race_organizers.clear(m);
+        rt.placed_peds.clear(m);
         rt.race_car.clear(m);
         rt.shared.borrow_mut().seat.clear();
         rt.god.clear(m);
@@ -1615,12 +1692,15 @@ pub fn stop_all(m: &Mod) {
 /// Sixm unloading: every resource stopped, and nothing left for a next tick.
 pub fn unload(m: &Mod) {
     stop_all(m);
-    with_rt(|rt| rt.race_organizers.unload(m));
+    with_rt(|rt| {
+        rt.race_organizers.unload(m);
+        rt.placed_peds.unload(m);
+    });
 }
 
 /// What runs, for `mod sixm resources`.
 pub fn player_blips_report(m: &Mod) -> String {
-    with_rt(|rt| format!("{} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.markers.report(m, &rt.shared.borrow().markers), rt.race_organizers.report(), rt.race_car.report()))
+    with_rt(|rt| format!("{} | {} | {} | {} | {} | {}", rt.player_blips.report(m, rt.shared.borrow().player_blips), rt.race_marks.report(m), rt.markers.report(m, &rt.shared.borrow().markers), rt.race_organizers.report(), rt.placed_peds.report(), rt.race_car.report()))
 }
 
 pub fn report() -> String {
@@ -1976,6 +2056,11 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        // So do the people it placed: those that have stood their time at
+        // once, the rest as they come.
+        s.release_peds(name);
+        self.placed_peds.clear_owner(m, name);
+
         // So do its labels.
         crate::labels::release(name);
 
@@ -2506,7 +2591,10 @@ impl Runtime {
             // {x, y, z, heading, model} (a hex hash, else a raceway visitor).
             let shared = self.shared.clone();
             vm.function("race", "organizers", move |_, list: Table| {
-                let want = crate::race_organizers::parse(&list)?;
+                // The game's 64 are shared with the people other resources placed.
+                use crate::race_organizers as org;
+                let room = shared.borrow().race_room();
+                let want = org::parse(&list, room)?;
                 if !supported { return Ok(false); }
                 let mut sh = shared.borrow_mut();
                 // A press not yet read is the old list's number: dropped
@@ -2733,6 +2821,8 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        placed_peds(vm, &self.shared, crate::race::supported(m))?;
+
         label_calls(vm)?;
 
         ground_markers(vm, &self.shared, crate::script_markers::supported(m))?;
@@ -3554,7 +3644,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, label_calls, map_marks, revive_point, run_started, weapon_hex,
+        health_amount, input_claims, label_calls, map_marks, placed_peds, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3830,6 +3920,235 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    fn people_vm(name: &str, supported: bool) -> (Vm, Rc<RefCell<Shared>>) {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        placed_peds(&vm, &shared, supported).unwrap();
+        (vm, shared)
+    }
+
+    /// `n` people at `x`, 0, 0 as a Lua list.
+    fn people(n: usize, x: usize) -> String {
+        format!(
+            "(function() local t = {{}} for i = 1, {n} do t[i] = {{x={x} + i, y=0, z=0, model='0c5b4035'}} end return t end)()"
+        )
+    }
+
+    #[test]
+    fn peds_place_keeps_a_list_and_the_same_list_again_does_nothing() {
+        let (vm, shared) = people_vm("shop", true);
+        vm.load(
+            "first",
+            "assert(peds.place({{x=1, y=2, z=3, heading=90, model='0c5b4035'}}))",
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().placed_peds["shop"].len(), 1);
+        let stamp = shared.borrow().placed_changed["shop"];
+        // A script that says the same thing every frame costs the game
+        // nothing: no new list, no new stamp, and no refusal.
+        vm.load(
+            "again",
+            "for i = 1, 1000 do assert(peds.place({{x=1, y=2, z=3, heading=90, model='0c5b4035'}})) end",
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().placed_changed["shop"], stamp);
+        assert_eq!(shared.borrow().placed_peds["shop"].len(), 1);
+        // Clearing when nothing is placed is fine too.
+        let (other, other_shared) = people_vm("bus", true);
+        other.load("clear", "assert(peds.clear()); assert(peds.place({}))").unwrap();
+        assert!(other_shared.borrow().placed_peds.is_empty());
+        assert!(other_shared.borrow().placed_changed.is_empty());
+    }
+
+    #[test]
+    fn peds_place_refuses_a_change_made_again_within_a_second() {
+        let (vm, shared) = people_vm("shop", true);
+        vm.load("first", &format!("assert(peds.place({}))", people(2, 0))).unwrap();
+        // A different list a moment later: false, and why; the old list stays.
+        vm.load(
+            "second",
+            &format!(
+                "local ok, why = peds.place({}) assert(ok == false and why:find('second')) \
+                 local ok2 = peds.place({{}}) assert(ok2 == false)",
+                people(3, 10)
+            ),
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().placed_peds["shop"].len(), 2);
+        // Once it has aged a second, the change goes through.
+        let aged = std::time::Instant::now() - crate::race_organizers::CHANGE_EVERY;
+        shared.borrow_mut().placed_changed.insert("shop".into(), aged);
+        vm.load("third", &format!("assert(peds.place({}))", people(3, 10))).unwrap();
+        assert_eq!(shared.borrow().placed_peds["shop"].len(), 3);
+        // Taking them away is never refused, however soon it comes.
+        vm.load("clear", "assert(peds.clear())").unwrap();
+        assert!(!shared.borrow().placed_peds.contains_key("shop"));
+    }
+
+    #[test]
+    fn peds_place_refuses_a_bad_list_and_keeps_the_old_one() {
+        let (vm, shared) = people_vm("shop", true);
+        vm.load("first", &format!("assert(peds.place({}))", people(1, 0))).unwrap();
+        let err = |code: &str| vm.load("bad", code).unwrap_err().to_string();
+        assert!(err(&format!("peds.place({})", people(17, 0))).contains("at most 16"));
+        assert!(err("peds.place({{x=1, y=2, z=3}})").contains("model"));
+        assert!(err("peds.place({{x=1, y=2, z=3, model='zz'}})").contains("hex"));
+        assert!(!err("peds.place('x')").is_empty());
+        assert_eq!(shared.borrow().placed_peds["shop"].len(), 1);
+    }
+
+    #[test]
+    fn peds_place_shares_the_games_sixty_four_with_the_race_and_other_resources() {
+        let (vm, shared) = people_vm("shop", true);
+        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1 };
+        let want = |n: usize| vec![one; n];
+        {
+            let mut s = shared.borrow_mut();
+            s.race_organizers = want(40);
+            s.placed_peds.insert("bus".into(), want(8));
+        }
+        // 40 + 8 + 16 is the 64: it fits.
+        vm.load("fits", &format!("assert(peds.place({}))", people(16, 0))).unwrap();
+        // Another resource, one more: refused, and why; nothing of its is kept.
+        let cab = Vm::new("cab", Limits::CLIENT, |_| {}).unwrap();
+        placed_peds(&cab, &shared, true).unwrap();
+        cab.load("full", &format!("local ok, why = peds.place({}) assert(ok == false and why:find('64'))", people(1, 100)))
+            .unwrap();
+        assert!(!shared.borrow().placed_peds.contains_key("cab"));
+        assert!(!shared.borrow().placed_changed.contains_key("cab"), "a refusal does not count as a change");
+        // The shop gives a person back: that one fits, and the one after not.
+        shared.borrow_mut().placed_changed.clear();
+        vm.load("fewer", &format!("assert(peds.place({}))", people(15, 0))).unwrap();
+        cab.load("one", &format!("assert(peds.place({}))", people(1, 100))).unwrap();
+        shared.borrow_mut().placed_changed.remove("cab");
+        cab.load("two", &format!("local ok = peds.place({}) assert(ok == false)", people(2, 100))).unwrap();
+        // The race's own list is cut to what is left, never the other way.
+        assert_eq!(shared.borrow().race_room(), 64 - 15 - 1 - 8);
+    }
+
+    #[test]
+    fn the_race_has_the_games_sixty_four_less_what_resources_placed() {
+        let mut shared = Shared::default();
+        assert_eq!(shared.race_room(), 64);
+        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1 };
+        shared.placed_peds.insert("shop".into(), vec![one; 30]);
+        assert_eq!(shared.race_room(), 34);
+        shared.placed_peds.insert("bus".into(), vec![one; 16]);
+        assert_eq!(shared.race_room(), 18);
+        // More than the game has (never placed, as `fits` refuses it) is no room, not a wrap.
+        shared.placed_peds.insert("cab".into(), vec![one; 60]);
+        assert_eq!(shared.race_room(), 0);
+    }
+
+    #[test]
+    fn peds_place_without_the_natives_keeps_nothing() {
+        let (vm, shared) = people_vm("shop", false);
+        vm.load("first", &format!("local ok, why = peds.place({}) assert(ok == false and why)", people(2, 0))).unwrap();
+        assert!(shared.borrow().placed_peds.is_empty());
+        assert!(shared.borrow().placed_changed.is_empty());
+    }
+
+    #[test]
+    fn a_failed_start_takes_its_people_away_and_leaves_the_others() {
+        let (vm, shared) = people_vm("taxi", true);
+        let other = crate::race_organizers::Want { at: [1.0; 3], heading: 0.0, model: 2 };
+        shared.borrow_mut().placed_peds.insert("bus".into(), vec![other]);
+        // The first script places people; a later one fails to load.
+        vm.load("first", &format!("assert(peds.place({}))", people(2, 0))).unwrap();
+        assert!(vm.load("second", "error('bad')").is_err());
+        assert!(shared.borrow().placed_peds.contains_key("taxi"));
+        shared.borrow_mut().release_failed_start("taxi");
+        let s = shared.borrow();
+        assert!(!s.placed_peds.contains_key("taxi") && !s.placed_changed.contains_key("taxi"));
+        assert_eq!(s.placed_peds["bus"], [other]);
+    }
+
+    #[test]
+    fn stopping_a_resource_takes_its_people_away_and_leaves_the_others() {
+        use super::{Running, Runtime};
+        use crate::race_organizers::Want;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-people-test").unwrap();
+        let mut rt = Runtime::default();
+        let taxi = larp_mod_api::Guid { low: 7, high: 1 };
+        let bus = larp_mod_api::Guid { low: 8, high: 1 };
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1 };
+        for (name, ped) in [("people-stop-taxi", taxi), ("people-stop-bus", bus)] {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            placed_peds(&vm, &rt.shared, true).unwrap();
+            vm.load("place", &format!("assert(peds.place({}))", people(1, 0))).unwrap();
+            rt.running.insert(name.into(), Running { vm, hash: "same".into() });
+            rt.placed_peds.stand(name, want, ped);
+        }
+        assert_eq!(rt.shared.borrow().placed_peds.len(), 2);
+        rt.stop(&m, "people-stop-taxi");
+        assert!(!rt.running.contains_key("people-stop-taxi"));
+        {
+            let s = rt.shared.borrow();
+            assert!(!s.placed_peds.contains_key("people-stop-taxi"));
+            assert!(!s.placed_changed.contains_key("people-stop-taxi"));
+            assert!(s.placed_peds.contains_key("people-stop-bus"));
+        }
+        // Its person no longer stands for it: waiting to be removed, which
+        // only happens to one that nothing else of sixm has.
+        assert_eq!(rt.placed_peds.counts("people-stop-taxi"), (0, 1));
+        assert_eq!(rt.placed_peds.counts("people-stop-bus"), (1, 0));
+        // Leaving the server: every set is given up.
+        rt.stop(&m, "people-stop-bus");
+        rt.placed_peds.clear(&m);
+        assert_eq!(rt.placed_peds.counts("people-stop-bus"), (0, 1));
+        assert!(rt.shared.borrow().placed_peds.is_empty());
+        // Sixm unloading: nothing is left for a next turn.
+        rt.placed_peds.unload(&m);
+        assert_eq!(rt.placed_peds.counts("people-stop-taxi"), (0, 0));
+    }
+
+    #[test]
+    fn each_set_is_told_of_the_races_people_and_request_every_turn() {
+        use crate::race_organizers::{Organizers, Placed, Want};
+        use std::collections::BTreeMap;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "tick-told-test").unwrap();
+        let (race_ped, shop_ped) = (larp_mod_api::Guid { low: 21, high: 1 }, larp_mod_api::Guid { low: 22, high: 1 });
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1 };
+        let mut placed = Placed::default();
+        placed.stand("shop", want, shop_ped);
+        let wants = BTreeMap::from([("shop".to_owned(), vec![want])]);
+        let mut race = Organizers::default();
+        race.stand(want, race_ped);
+        placed.tick(&m, &race, &wants, |_| true);
+        let (held, asking) = placed.told_of("shop").unwrap();
+        assert_eq!(held, std::collections::HashSet::from([race_ped]), "the race's person, not its own");
+        assert!(!asking);
+        // The race waiting on the game for a person holds the set back.
+        race.ask_for_test(Want { at: [5.0; 3], ..want });
+        placed.tick(&m, &race, &wants, |_| true);
+        assert!(placed.told_of("shop").unwrap().1, "the race's request in flight");
+        // Both stay as they were: the set's person is still standing.
+        assert_eq!(placed.counts("shop"), (1, 0));
+    }
+
+    #[test]
+    fn a_resource_that_is_not_running_has_no_set_and_its_people_are_taken_down() {
+        use crate::race_organizers::{Organizers, Placed, Want};
+        use std::collections::BTreeMap;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "tick-running-test").unwrap();
+        let ped = larp_mod_api::Guid { low: 23, high: 1 };
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1 };
+        let race = Organizers::default();
+        let mut placed = Placed::default();
+        // A list left behind by a resource that is not running makes no set.
+        let wants = BTreeMap::from([("ghost".to_owned(), vec![want])]);
+        placed.tick(&m, &race, &wants, |_| false);
+        assert!(!placed.has_set("ghost"));
+        // A running resource gets one, and keeps its person while it runs.
+        placed.stand("shop", want, ped);
+        let wants = BTreeMap::from([("shop".to_owned(), vec![want])]);
+        placed.tick(&m, &race, &wants, |_| true);
+        assert_eq!(placed.counts("shop"), (1, 0));
+        // It stops with its list still there: its person is let go of, not kept.
+        placed.tick(&m, &race, &wants, |_| false);
+        assert_eq!(placed.counts("shop"), (0, 1));
     }
 
     /// A VM named `name` with `label.*`, as a resource has them.
