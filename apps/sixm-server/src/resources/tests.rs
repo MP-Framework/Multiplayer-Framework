@@ -2397,6 +2397,78 @@ fn refusal_audit_is_bounded_and_strips_control_characters() {
     assert_eq!(super::refusal_text(" hi\nthere\x07 ", 20), "hithere");
 }
 
+/// A lobby resource starts every new player in a zone of their own, so
+/// nobody in zone 0 sees them, and moves them to zone 0 when it chooses. The
+/// setting is the resource's: a restart keeps it, a stop gives it up.
+#[test]
+fn a_resource_chooses_where_new_players_start() {
+    let root = std::env::temp_dir().join(format!("sixm-lobby-{}", std::process::id()));
+    let dir = root.join("lobby");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("resource.toml"),
+        "server_scripts = [\"server.luau\"]\n",
+    )
+    .unwrap();
+    let script = "assert(set_join_zone(500, true) == true)\n\
+        assert(set_join_zone(4294967295, true) == false)\n\
+        on(\"player_joined\", function(p)\n\
+        net.emit(p.id, \"lobby:in\", {zone = p.zone})\n\
+        if p.name == \"chosen\" then set_zone(p.id, 0) end\nend)\n";
+    std::fs::write(dir.join("server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_players: 8,
+        ..Default::default()
+    };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let resources = Resources::start(&server, root.clone(), Admins::default(), |l| {
+        eprintln!("{l}")
+    });
+    let addr = server.addr.to_string();
+    let join = |name: &str| {
+        let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        (c.view().id.unwrap(), c)
+    };
+    // In zone 0 before the lobby asked (the resource starts with the server,
+    // so stop it, as a server without one would be).
+    assert!(resources.console("stop lobby").contains("stopped"));
+    let (i0, a) = join("early");
+    assert_eq!(server.zone(i0), Some(0));
+    assert!(resources.console("start lobby").contains("started"));
+
+    let (ib, b) = join("visitor");
+    assert_eq!(server.zone(ib), Some(500 + ib));
+    assert!(
+        b.view().players.is_empty(),
+        "the visitor's Welcome holds nobody from zone 0"
+    );
+    until("told its zone", || {
+        b.events().iter().any(|e| {
+            matches!(e,
+        Event::Script { name, args } if name == "lobby:in" && args[0]["zone"] == json!(500 + ib))
+        })
+    });
+    // Their join was not announced in zone 0.
+    assert!(!a.view().players.contains_key(&ib));
+    // A script moves a player on from player_joined, as it can today.
+    let (ic, c) = join("chosen");
+    until("moved to zone 0", || server.zone(ic) == Some(0));
+    until("seen in zone 0", || a.view().players.contains_key(&ic));
+    until("sees zone 0", || c.view().players.contains_key(&i0));
+    // A restart holds it; a stop gives it up.
+    assert!(resources.console("restart lobby").contains("restarted"));
+    let (id, _d) = join("again");
+    assert_eq!(server.zone(id), Some(500 + id));
+    assert!(resources.console("stop lobby").contains("stopped"));
+    let (ie, _e) = join("last");
+    assert_eq!(server.zone(ie), Some(0));
+    drop((a, b, c, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     let root = std::env::temp_dir().join(format!("sixm-preflight-{}", Identity::generate().unwrap().public_hex()));

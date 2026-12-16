@@ -696,6 +696,16 @@ struct Hub {
     /// Zones whose games share none of their own people, traffic and parked
     /// cars: only what players and scripts put there is seen in one.
     quiet_zones: std::collections::BTreeSet<u32>,
+    /// Where a new player starts, as the last script to set it asked.
+    start_zone: Option<StartZone>,
+}
+
+/// A server script's choice of the zone new players start in. `holder` is
+/// the resource's token: only it takes the choice back.
+struct StartZone {
+    holder: Arc<()>,
+    zone: u32,
+    own: bool,
 }
 
 impl Hub {
@@ -1654,6 +1664,46 @@ impl Handle {
         moved
     }
 
+    /// Sets the zone new players start in (`zone`, or `zone` + their ID
+    /// with `own`) for the resource `holder`; the last to set it holds it.
+    /// 0 without `own` is the default: everyone starts in zone 0. False,
+    /// and nothing changed, when `own` could not give the next player a zone.
+    pub fn set_join_zone(&self, holder: &Arc<()>, zone: u32, own: bool) -> bool {
+        let mut h = hub(&self.hub);
+        if own && zone.checked_add(h.next_id).is_none() {
+            return false;
+        }
+        let before = h.start_zone.as_ref().map(|s| (s.zone, s.own));
+        h.start_zone = (zone != 0 || own).then(|| StartZone {
+            holder: holder.clone(),
+            zone,
+            own,
+        });
+        drop(h);
+        // A script may call this often: only a change is worth a log line.
+        if before != (zone != 0 || own).then_some((zone, own)) {
+            (self.log)(format!(
+                "new players start in zone {zone}{}",
+                if own { " + their number" } else { "" }
+            ));
+        }
+        true
+    }
+
+    /// Takes back `holder`'s choice of the zone new players start in, if it
+    /// still holds it (a later resource's stays).
+    pub fn stop_join_zone(&self, holder: &Arc<()>) {
+        let mut h = hub(&self.hub);
+        if h.start_zone
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(&s.holder, holder))
+        {
+            h.start_zone = None;
+            drop(h);
+            (self.log)("new players start in zone 0 again".to_owned());
+        }
+    }
+
     /// Whether the games in `zone` share their own people, traffic and
     /// parked cars with each other (they do until told otherwise). Off, a
     /// zone shows only what players and scripts put there: a race's track
@@ -1815,6 +1865,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         script_looks: VecDeque::new(),
         script_looks_sent: Instant::now(),
         quiet_zones: Default::default(),
+        start_zone: None,
         event_limit: options.event_limit,
         character_names,
         fluxer: options.fluxer.clone().map(Arc::new),
@@ -3073,8 +3124,18 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         // claiming a name, allocating an ID or disturbing a reconnect.
         // Only a still-held peer can pass its zone to its replacement.
         // The numeric ID outlives a real departure; the zone must not.
+        // The ID comes first: a zone of their own is built from it. It is
+        // only taken (below) once nothing can refuse the player any more.
+        let next_id = h.ids.get(&key).copied().unwrap_or(h.next_id);
         let held = h.ids.get(&key).and_then(|id| h.peers.get(id));
-        let zone = join_zone(&key, held.map(|p| (p.info.key.as_str(), p.zone)));
+        let start = h.start_zone.as_ref().map(|s| (s.zone, s.own));
+        let zone = join_zone(
+            &key,
+            held.map(|p| (p.info.key.as_str(), p.zone)),
+            start,
+            next_id,
+        )
+        .ok_or("there is no zone left to start you in")?;
         let others: Vec<PlayerInfo> = h.peers.values().filter(|p| p.announced && p.info.key != key && p.zone == zone).map(|p| p.info.clone()).collect();
         let count = others.len() + 1;
         let resources = h.resources.values().map(Bundle::reference).collect::<Vec<_>>();
@@ -3083,7 +3144,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let console = h.console.bits(console_admin);
         let mut welcome = ServerMsg::Welcome {
             console: Some(console),
-            id: h.ids.get(&key).copied().unwrap_or(h.next_id), players: others, world: h.world_now(),
+            id: next_id, players: others, world: h.world_now(),
             objects: Vec::new(), resources, street_session, things, mod_v1: bits, vehicle_looks: Some(true),
             same_build: builds.same.then_some(crate::BUILD),
         };
@@ -3867,10 +3928,20 @@ fn welcome_bits(offered: Option<u32>, wanted: bool, compact_voice: bool) -> Opti
     (bits != 0).then_some(bits)
 }
 
-fn join_zone(key: &str, held: Option<(&str, u32)>) -> u32 {
-    match held {
-        Some((owner, zone)) if owner == key => zone,
-        _ => 0,
+/// The zone a connection starts in: the one a still-held connection with the
+/// same key is in, else the server's `start` choice (`n`, or `n + id` for a
+/// zone of their own), else 0. None when `n + id` does not fit.
+fn join_zone(
+    key: &str,
+    held: Option<(&str, u32)>,
+    start: Option<(u32, bool)>,
+    id: u32,
+) -> Option<u32> {
+    match (held, start) {
+        (Some((owner, zone)), _) if owner == key => Some(zone),
+        (_, Some((zone, true))) => zone.checked_add(id),
+        (_, Some((zone, false))) => Some(zone),
+        _ => Some(0),
     }
 }
 
@@ -4145,9 +4216,31 @@ mod object_window_tests {
 #[test]
 fn reusing_the_same_id_cannot_pass_a_scene_to_another_identity() {
     let held = Some(("original", 1007));
-    assert_eq!(join_zone("original", held), 1007);
-    assert_eq!(join_zone("replacement", held), 0);
-    assert_eq!(join_zone("original", None), 0);
+    assert_eq!(join_zone("original", held, None, 4), Some(1007));
+    assert_eq!(join_zone("replacement", held, None, 4), Some(0));
+    assert_eq!(join_zone("original", None, None, 4), Some(0));
+}
+
+#[test]
+fn a_chosen_start_zone_is_for_new_connections_only() {
+    let held = Some(("original", 1007));
+    // A still-held connection keeps its zone, whatever the server chose since.
+    assert_eq!(join_zone("original", held, Some((50, true)), 4), Some(1007));
+    assert_eq!(
+        join_zone("replacement", held, Some((50, false)), 4),
+        Some(50)
+    );
+    assert_eq!(
+        join_zone("replacement", held, Some((50, true)), 4),
+        Some(54)
+    );
+    assert_eq!(join_zone("new", None, Some((0, true)), 9), Some(9));
+    // `n + id` that does not fit gives no zone.
+    assert_eq!(join_zone("new", None, Some((u32::MAX, true)), 1), None);
+    assert_eq!(
+        join_zone("new", None, Some((u32::MAX, false)), 1),
+        Some(u32::MAX)
+    );
 }
 
 #[cfg(test)]

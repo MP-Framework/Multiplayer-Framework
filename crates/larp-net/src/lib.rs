@@ -67,6 +67,7 @@ pub enum Error {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -2947,4 +2948,156 @@ mod tests {
         }
         drop(a);
     }
+
+    /// A server that has chosen a start zone keeps new players out of zone 0:
+    /// nobody there is told they joined, and their own Welcome holds nobody
+    /// from there. Zone 0 is back with `set_join_zone(0)`, and a script's
+    /// `set_zone` moves them in as before.
+    #[test]
+    fn a_chosen_start_zone_keeps_new_players_out_of_zone_0() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        a.spawn_object(ObjectKind::Vehicle, 7, [0.0; 3], 0.0);
+        wait_for(&a, |v| v.objects.len() == 1);
+
+        assert!(h.set_join_zone(&holder, 50, false));
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let vb = wait_for(&b, |v| v.id.is_some());
+        let ib = vb.id.unwrap();
+        assert_eq!(h.zone(ib), Some(50));
+        assert!(
+            vb.players.is_empty() && vb.objects.is_empty(),
+            "b's Welcome holds nobody from zone 0: {vb:?}"
+        );
+
+        // Zone 0 again: the next player is told about alice only, and alice,
+        // who hears of them, never heard of bob (the same stream, in order).
+        h.stop_join_zone(&holder);
+        let c = Client::connect(&addr, "cara", Identity::generate().unwrap()).unwrap();
+        let vc = wait_for(&c, |v| v.id.is_some());
+        let ic = vc.id.unwrap();
+        assert_eq!(h.zone(ic), Some(0));
+        assert_eq!(
+            vc.players.keys().copied().collect::<Vec<_>>(),
+            vec![ia],
+            "{vc:?}"
+        );
+        let va = wait_for(&a, |v| v.players.contains_key(&ic));
+        assert!(!va.players.contains_key(&ib), "a never heard of b: {va:?}");
+        assert!(
+            b.view().players.is_empty(),
+            "b, in zone 50, sees nobody from zone 0"
+        );
+
+        // The script that placed them moves them on, as it does today.
+        assert!(h.set_zone(ib, 0));
+        assert!(
+            wait_for(&a, |v| v.players.contains_key(&ib))
+                .players
+                .contains_key(&ib)
+        );
+        let vb = wait_for(&b, |v| v.players.len() == 2 && v.objects.len() == 1);
+        assert_eq!((vb.players.len(), vb.objects.len()), (2, 1), "{vb:?}");
+    }
+
+    /// `own`: each new player gets a zone of their own, `n` + their number,
+    /// and one that would not fit is refused.
+    #[test]
+    fn a_start_zone_of_their_own_is_the_number_plus_the_id() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        assert!(
+            !h.set_join_zone(&holder, u32::MAX, true),
+            "n + id overflows"
+        );
+        assert!(h.set_join_zone(&holder, 1000, true));
+        let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+        let ia = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+        let vb = wait_for(&b, |v| v.id.is_some());
+        let ib = vb.id.unwrap();
+        assert_eq!((h.zone(ia), h.zone(ib)), (Some(1000 + ia), Some(1000 + ib)));
+        assert!(
+            vb.players.is_empty(),
+            "alone in a zone of their own: {vb:?}"
+        );
+        // 0 is today's behaviour, also without own.
+        assert!(h.set_join_zone(&holder, 0, false));
+        let c = Client::connect(&addr, "cara", Identity::generate().unwrap()).unwrap();
+        let ic = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+        assert_eq!(h.zone(ic), Some(0));
+    }
+
+    /// A player who comes back while their place is held keeps the zone
+    /// they were in, not the start zone; one who left for good is new.
+    #[test]
+    fn a_reconnect_keeps_its_zone_whatever_the_start_zone_is() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let holder = Arc::new(());
+        assert!(h.set_join_zone(&holder, 2000, true));
+        let key = Identity::generate().unwrap();
+        let join = || {
+            Client::connect(
+                &addr,
+                "returning",
+                Identity::from_pkcs8(key.pkcs8()).unwrap(),
+            )
+            .unwrap()
+        };
+        let a = join();
+        let id = wait_for(&a, |v| v.id.is_some()).id.unwrap();
+        assert_eq!(h.zone(id), Some(2000 + id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !h.set_zone(id, 5) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(h.set_join_zone(&holder, 3000, false));
+        a.close_for_now();
+        let b = join();
+        assert_eq!(wait_for(&b, |v| v.id.is_some()).id, Some(id));
+        assert_eq!(h.zone(id), Some(5), "held: the zone it was in");
+        b.close();
+        let end = Instant::now() + Duration::from_secs(5);
+        while h.zone(id).is_some() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let c = join();
+        assert_eq!(wait_for(&c, |v| v.id.is_some()).id, Some(id));
+        assert_eq!(h.zone(id), Some(3000), "gone for good: new");
+    }
+
+    /// The last resource to set the start zone holds it; one that did not
+    /// set it last cannot take it back, and it is 0 again when the holder does.
+    #[test]
+    fn only_the_last_to_set_the_start_zone_gives_it_up() {
+        let (_rt, server, addr) = serve();
+        let h = server.handle();
+        let (first, second) = (Arc::new(()), Arc::new(()));
+        let zone_of_next = |name: &str| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            let id = wait_for(&c, |v| v.id.is_some()).id.unwrap();
+            (h.zone(id), c)
+        };
+        assert!(h.set_join_zone(&first, 10, false));
+        assert!(h.set_join_zone(&second, 20, false));
+        h.stop_join_zone(&first);
+        let (zone, _a) = zone_of_next("alice");
+        assert_eq!(zone, Some(20), "the first stopping leaves the second's");
+        h.stop_join_zone(&second);
+        let (zone, _b) = zone_of_next("bob");
+        assert_eq!(zone, Some(0));
+        // Setting 0 gives up what another held.
+        assert!(h.set_join_zone(&first, 10, false));
+        assert!(h.set_join_zone(&second, 0, false));
+        let (zone, _c) = zone_of_next("cara");
+        assert_eq!(zone, Some(0));
+    }
+
 }
