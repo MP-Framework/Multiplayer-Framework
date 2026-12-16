@@ -34,6 +34,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Contributing](../CONTRIBUTING.md): Repository workflow and contribution expectations.
 - [Architecture](dev/architecture.md): Components, threads and how updates reach another client.
 - [Network](dev/network.md): Protocol, transport, zones, ownership and limits.
+- [Friend presence proposal](dev/friend-presence.md) for optional sharing on public servers.
 - [Building](dev/building.md): Build and test locally.
 - [Code map](dev/code-map.md): Find the source for a subsystem.
 - [Races](dev/races.md): How car races use the game's markers and stay in sync.
