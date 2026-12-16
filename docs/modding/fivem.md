@@ -59,6 +59,7 @@ nothing: use a page or a notice.
 | FiveM | SixM |
 |---|---|
 | `SetEntityCoords(PlayerPedId(), ...)` | `teleport.to(x, y, z)` in the game |
+| `RequestIpl`, `RemoveIpl`, `IsIplActive` | `map.load(name)`, `map.unload(name)`, `map.loaded(name)` in the game |
 | `CreateVehicle` + `TaskWarpPedIntoVehicle` | `spawn_car(player, model)` on the server: it comes in front of them, and everyone sees it |
 | `SetPedIntoVehicle(PlayerPedId(), vehicle, seat)` | `seat.put(car, seat)` in the game: seats are numbered as in FiveM (`-1` the driver), it waits for the car and tries for 20 s |
 | `TaskLeaveVehicle(PlayerPedId(), vehicle, 0)` | `seat.leave()` in the game: your own player, out of the car they sit in, the game's own way |

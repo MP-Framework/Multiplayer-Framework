@@ -1074,6 +1074,20 @@ fn revive_point(x: Option<f64>, y: Option<f64>, z: Option<f64>) -> Result<Option
     Ok(Some(Vector3::new(x as f32, y as f32, z as f32)))
 }
 
+/// A map part's key: the game keys them by the 64-bit hash of the part's
+/// name (the same MurmurHash3 as game pictures), so a name is hashed and 16
+/// hex digits are taken as the key itself.
+fn map_part(what: &str, name: &str) -> Result<u64, String> {
+    let hex = name.strip_prefix("0x").unwrap_or(name);
+    if hex.len() == 16 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return u64::from_str_radix(hex, 16).map_err(|e| format!("{what}: {e}"));
+    }
+    if name.is_empty() || name.len() > 128 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return Err(format!("{what}: not a map part name or 16 hex digits"));
+    }
+    Ok(crate::game_picture::key_for(name))
+}
+
 /// `health.set(n)`, `health.revive(x?, y?, z?)` and `health.hold(on)`: the
 /// player's own health, from a script. `set` caps `n` at the ped's maximum
 /// and returns the health it reads back (0 kills); `revive` brings the
@@ -3528,6 +3542,7 @@ impl Runtime {
                 None => (false, Some("not carried")),
             })
         })?;
+        map_api(vm, &m)?;
         anim_api(vm)?;
         car_api(vm, m)?;
         phone_api(vm)?;
@@ -3924,6 +3939,32 @@ fn a_script_gets_false_and_why_when_car_fit_could_send_nothing() {
         ok, why = fit({"zz"}, nil, "all")
         assert(ok == false and type(why) == "string", "bad looks are still false and why")
     "#).exec().unwrap();
+}
+
+/// `map.load(name)`, `map.unload(name)` and `map.loaded(name)`: map parts
+/// the game ships but keeps hidden until a mission asks for them. The game
+/// looks them up by a 64-bit key (REQUEST_IPL_HASH and IS_IPL_ACTIVE_HASH
+/// take a qword), not by a 32-bit name hash. A part stays as it is after the
+/// resource stops: unload it yourself.
+fn map_api(vm: &Vm, m: &Mod) -> Result<(), String> {
+    use larp_mod_api::{Args, natives as n};
+    let key = |what: &'static str, s: String| map_part(what, &s).map_err(mlua::Error::runtime);
+    let mm = m.clone();
+    vm.function("map", "load", move |_, part: String| {
+        let k = key("map.load", part)?;
+        Ok(mm.call(n::REQUEST_IPL_HASH, &Args::new().u64(k)).is_some())
+    })?;
+    let mm = m.clone();
+    vm.function("map", "unload", move |_, part: String| {
+        let k = key("map.unload", part)?;
+        Ok(mm.call(n::REMOVE_IPL_HASH, &Args::new().u64(k)).is_some())
+    })?;
+    let mm = m.clone();
+    vm.function("map", "loaded", move |_, part: String| {
+        let k = key("map.loaded", part)?;
+        Ok(mm.call(n::IS_IPL_ACTIVE_HASH, &Args::new().u64(k)).is_some_and(|r| r.bool()))
+    })?;
+    Ok(())
 }
 
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
@@ -4413,7 +4454,7 @@ mod input_tests {
     }
 
     use super::{
-        Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
+        Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, map_part, Rc, RefCell, Shared, Vm, from_page,
         health_amount, input_claims, label_calls, map_marks, placed_peds, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
@@ -4574,6 +4615,16 @@ mod input_tests {
                 let point = revive_point(Some(at.0), Some(at.1), Some(at.2));
                 assert!(point.is_err(), "{at:?}");
             }
+        }
+    }
+
+    #[test]
+    fn map_parts_are_named_or_keyed() {
+        assert_eq!(map_part("map.load", "d2ac78ddcc22801d"), Ok(0xd2ac_78dd_cc22_801d));
+        assert_eq!(map_part("map.load", "0xD2AC78DDCC22801D"), Ok(0xd2ac_78dd_cc22_801d));
+        assert_eq!(map_part("map.load", "int_ufo_1"), Ok(crate::game_picture::key_for("int_ufo_1")));
+        for bad in ["", "two words", "x".repeat(129).as_str()] {
+            assert!(map_part("map.unload", bad).is_err(), "{bad:?}");
         }
     }
 

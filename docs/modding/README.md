@@ -62,6 +62,7 @@ The [script reference](../../apps/sixm-server/resources/README.md) has every fun
 | Places | `set_zone` (a separate copy of the world) | `teleport.to`, `ped.face` |
 | Looks | | `skin.set`, `skin.reset`, `skin.preset` |
 | Ammo | | `ammo.count`, `ammo.fill`: weapons arrive as the game gives them; the server decides when ammo comes |
+| Map parts | | `map.load`, `map.unload`, `map.loaded` |
 | Screen and keys | | `ui.show`, `ui.notify`, `input`, `screen.fade` |
 | Camera | | `camera.set` (a still camera), `camera.clear` |
 | Web pages | | an HTML page over the game: [NUI](../../NUI.md) |
