@@ -63,7 +63,7 @@ nothing: use a page or a notice.
 | `SetPedIntoVehicle(PlayerPedId(), vehicle, seat)` | `seat.put(car, seat)` in the game: seats are numbered as in FiveM (`-1` the driver), it waits for the car and tries for 20 s |
 | `TaskLeaveVehicle(PlayerPedId(), vehicle, 0)` | `seat.leave()` in the game: your own player, out of the car they sit in, the game's own way |
 | `DeleteEntity(vehicle)` | `remove_object(car)` on the server |
-| `RemoveWeaponFromPed(PlayerPedId(), weapon)` | `weapon.remove(hash)` in the game, for your own player, on foot |
+| `RemoveWeaponFromPed(PlayerPedId(), weapon)` | `weapon.remove(hash)` in the game, for your own player, on foot; `take_weapon(id, hash)` on the server, for any player, with the bundled weapons resource |
 | `SetPlayerModel` | `skin.set(model)` in the game |
 | `SetPedAmmo`, `AddAmmoToPed` | `ammo.fill(amount)` in the game, for the weapon in the player's hands |
 | `GetAmmoInPedWeapon` | `ammo.count()` in the game, for the weapon in the player's hands |
