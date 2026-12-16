@@ -118,10 +118,10 @@ fn put_name(b: &mut Vec<u8>, name: &str, max: usize) {
     b.extend_from_slice(n);
 }
 
-struct Args { exit_after: Option<Duration>, feed: bool, open_mic: bool, server: String, name: String, key: PathBuf, listen: String, fp: Option<String>, build: Option<u32>, ps5: Option<SocketAddr>, companion: Option<String>, list: String, cache: PathBuf }
+struct Args { loader: Option<String>, update: bool, exit_after: Option<Duration>, feed: bool, open_mic: bool, server: String, name: String, key: PathBuf, listen: String, fp: Option<String>, build: Option<u32>, ps5: Option<SocketAddr>, companion: Option<String>, list: String, cache: PathBuf }
 
 fn args() -> Result<Args, String> {
-    let mut a = Args { exit_after: None, feed: true, open_mic: false, server: String::new(), name: "PS5".into(), key: "ps5.key".into(), listen: "0.0.0.0:30180".into(), fp: None, build: Some(larp_net::BUILD), ps5: None,
+    let mut a = Args { loader: if cfg!(feature = "ps5") { Some("127.0.0.1:9021".into()) } else { None }, update: true, exit_after: None, feed: true, open_mic: false, server: String::new(), name: "PS5".into(), key: "ps5.key".into(), listen: "0.0.0.0:30180".into(), fp: None, build: Some(larp_net::BUILD), ps5: None,
         companion: Some("0.0.0.0:30182".into()), list: larp_net::list::DEFAULT_LIST.into(), cache: "resources-cache".into() };
     let mut it = arg_list().into_iter();
     while let Some(x) = it.next() {
@@ -139,6 +139,8 @@ fn args() -> Result<Args, String> {
             "--open-mic" => a.open_mic = true,
             "--list" => a.list = val()?,
             "--cache" => a.cache = val()?.into(),
+            "--loader" => a.loader = Some(val()?),
+            "--no-update" => a.update = false,
             "--exit-after" => a.exit_after = Some(Duration::from_secs(val()?.parse().map_err(|_| "bad --exit-after")?)),
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
@@ -191,6 +193,8 @@ fn own_ip() -> Option<std::net::IpAddr> {
     let ip = u.local_addr().ok()?.ip();
     (!ip.is_unspecified()).then_some(ip)
 }
+
+mod self_update;
 
 /// What to tell a PS5 player whose bridge a server turned away for its build
 /// (`ours`), or None for any other refusal. The server's own text is for PC
@@ -270,7 +274,9 @@ fn main() {
         libc::signal(libc::SIGINT, on_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGTERM, on_signal as *const () as libc::sighandler_t);
     }
-    let sock = UdpSocket::bind(&a.listen).unwrap_or_else(|e| { eprintln!("can't listen on {}: {e}", a.listen); std::process::exit(1) });
+    // Retried: a bridge that just handed over to this one may hold it a moment longer.
+    let sock = self_update::retry(|| UdpSocket::bind(&a.listen))
+        .unwrap_or_else(|e| { eprintln!("can't listen on {}: {e}", a.listen); std::process::exit(1) });
     #[cfg(not(feature = "ps5"))]
     sock.set_read_timeout(Some(Duration::from_millis(5))).ok();
     // PS5: non-blocking and polled. The first payload run's main loop stopped ~30 s in with the game linked;
@@ -299,7 +305,7 @@ fn main() {
     // M15: the server's client scripts run here (host.rs); the companion page
     // (companion.rs) gives the player a keyboard, the server browser and the log.
     let mut host = host::Host::new(a.cache.clone());
-    let page = a.companion.as_deref().and_then(|addr| match companion::start(addr) {
+    let page = a.companion.as_deref().and_then(|addr| match self_update::retry(|| companion::start(addr)) {
         Ok((p, tok)) => {
             // the address the PS5's network reaches this laptop on (no packet is sent: a UDP connect only picks a route)
             let here = UdpSocket::bind("0.0.0.0:0").ok().and_then(|u| { u.connect(a.ps5.unwrap_or_else(|| "192.0.2.1:9".parse().unwrap())).ok()?; u.local_addr().ok() })
@@ -352,6 +358,30 @@ fn main() {
         if a.exit_after.is_some_and(|d| started.elapsed() >= d) && !STOP.load(Ordering::SeqCst) {
             log!("--exit-after reached: leaving the server");
             STOP.store(true, Ordering::SeqCst);
+        }
+        if let Some(update) = self_update::ready() {
+            match update {
+                Ok((build, elf)) => {
+                    log!("bridge build {build} downloaded and checked against the signed release: handing over");
+                    let _ = client.farewell().say(None, Duration::from_millis(1500));
+                    if let Some(to) = ps5 {
+                        let _ = sock.send_to(&wire::notify(&format!("Bridge updated to build {build}: starting it."), 8000), to);
+                    }
+                    let _ = std::fs::write("sixm-bridge-ps5.elf", &elf);
+                    match self_update::hand_over(a.loader.as_deref().unwrap_or_default(), &elf) {
+                        Ok(()) => { log!("handed to the loader: this bridge stops, build {build} starts"); std::process::exit(0); }
+                        Err(e) => {
+                            log!("the loader didn't take the new bridge ({e}); send sixm-bridge-ps5.elf by hand");
+                            notices.push_back(format!("Update to build {build} couldn't start: {e}. Send the new bridge by hand."));
+                            rejoin_at = Some(Instant::now() + Duration::from_secs(3));
+                        }
+                    }
+                }
+                Err(e) => {
+                    log!("bridge update failed: {e}");
+                    notices.push_back(format!("Bridge update failed: {e}. Download the new sixm-bridge-ps5.elf from the release."));
+                }
+            }
         }
         if STOP.load(Ordering::SeqCst) {
             let said = client.farewell().say(None, Duration::from_millis(1500));
@@ -471,6 +501,16 @@ fn main() {
             if let Event::Refused(reason) = &e
                 && let Some(text) = out_of_date(reason, a.build.unwrap_or(larp_net::BUILD))
             {
+                // A newer server: fetch its bridge, signed, and hand over to it.
+                if let Some(want) = larp_net::same_build::wanted(reason)
+                    && a.update && a.loader.is_some() && want > a.build.unwrap_or(larp_net::BUILD)
+                    && self_update::start(a.build.unwrap_or(larp_net::BUILD), want)
+                {
+                    let note = format!("Updating this bridge to build {want} by itself: about a minute.");
+                    log!("{note}");
+                    notices.push_back(note.clone());
+                    if let Some(to) = ps5 { let _ = sock.send_to(&wire::notify(&note, 15_000), to); }
+                }
                 log!("{text}");
                 notices.push_back(text.clone());
                 while notices.len() > 30 { notices.pop_front(); }
