@@ -214,6 +214,15 @@ fn first_owner(ours: bool, epoch: u32, prior_pose: bool) -> bool {
     ours && epoch == 0 && !prior_pose
 }
 
+/// Someone else's car, new here and not moving: its copy is set down on the
+/// ground once, as its owner's own car was. Made at the spawn height, an
+/// empty copy that nobody drives was otherwise left hanging above the
+/// ground on every screen but its owner's (#387): steering corrects only
+/// large gaps, and a resting body isn't moved by the game.
+fn copy_settles(ours: bool, owner_speed: Option<f32>) -> bool {
+    !ours && owner_speed.is_none_or(|v| v.is_finite() && v.abs() < 0.3)
+}
+
 // Keep the first pose back only while ground placement is pending.
 // Safety checks run every tick, including between native attempts.
 fn settling(m: &Mod, veh: Guid, model: u64, remote: bool, pending: &mut Option<Settle>, now: Instant) -> bool {
@@ -275,6 +284,15 @@ fn settling(m: &Mod, veh: Guid, model: u64, remote: bool, pending: &mut Option<S
         crate::ui::notify(m, "Car not ready. Wait for it to settle before driving or using /tp.", 5000);
     }
     false
+}
+
+#[test]
+fn a_new_still_copy_of_someone_elses_car_is_set_down_once() {
+    assert!(copy_settles(false, None));
+    assert!(copy_settles(false, Some(0.1)));
+    assert!(!copy_settles(false, Some(5.0)));
+    assert!(!copy_settles(false, Some(f32::NAN)));
+    assert!(!copy_settles(true, None), "the owner's own car has first_owner");
 }
 
 #[test]
@@ -1174,7 +1192,8 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
             // flight::kind falls back to Ground on an unanswered query.
             // Require all three negatives before touching a newly bound model.
             use larp_mod_api::{Args, natives as n};
-            if first_owner(net.owner == me, net.owner_epoch, state.is_some())
+            if (first_owner(net.owner == me, net.owner_epoch, state.is_some())
+                    || copy_settles(net.owner == me, state.as_ref().map(|s| s.speed)))
                 && net.street.is_none() && net.model != 0
                 && [n::IS_THIS_MODEL_A_HELI, n::IS_THIS_MODEL_A_PLANE, n::IS_THIS_MODEL_A_BOAT]
                     .iter().all(|&q| m.call(q, &Args::new().u64(net.model)).is_some_and(|r| !r.bool()))
@@ -1303,6 +1322,22 @@ fn run(m: &Mod, client: &Client, view: &View, only: Option<u32>) {
                 l.last_sent = Some(if on_time { sent_at(l.last_sent, now, every) } else { now });
             }
         } else {
+            // A new copy is set down on the ground before it follows its
+            // owner (see `copy_settles`). Someone boarding or the owner
+            // moving it ends that at once, as for the owner's own car.
+            if l.settle.is_some() {
+                let moving = state.as_ref().is_some_and(|s| !s.speed.is_finite() || s.speed.abs() >= 0.3);
+                let rider = view.states.values().any(|(s, seen)| {
+                    seen.elapsed() <= Duration::from_secs(2) && s.seat_parent == *id
+                        && s.flags & larp_net::flags::IN_VEHICLE != 0
+                });
+                if moving { l.settle = None; }
+                if crate::low_fps::span("car_settle", || settling(m, veh, net.model, rider, &mut l.settle, Instant::now())) {
+                    l.doing = "copy: setting down on the ground";
+                    objects().by_id.insert(*id, l);
+                    continue;
+                }
+            }
             if let Some(looks) = net.looks.as_ref() {
                 let priority = manual(net) || net.street.is_some();
                 let _ = crate::vehicle_looks::drive_remote(
