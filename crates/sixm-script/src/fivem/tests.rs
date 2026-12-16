@@ -31,7 +31,23 @@ type Said = Rc<RefCell<Vec<(String, Vec<Json>)>>>;
 
 /// A VM with FiveM's side on, its messages kept.
 fn vm(server: bool, info: &Info) -> (Vm, Said) {
-    let vm = Vm::new("radar", Limits { memory: 64 << 20, per_call: Duration::from_millis(500) }, |_| {}).unwrap();
+    vm_named("radar", server, info, None)
+}
+
+/// The same, a resource of another name, found by the others in `calls`.
+fn vm_named(name: &str, server: bool, info: &Info, calls: Option<&crate::Calls>) -> (Vm, Said) {
+    let vm = Vm::new(
+        name,
+        Limits {
+            memory: 64 << 20,
+            per_call: Duration::from_millis(500),
+        },
+        |_| {},
+    )
+    .unwrap();
+    if let Some(calls) = calls {
+        vm.join(calls);
+    }
     let said: Said = Default::default();
     let s = said.clone();
     if server {
@@ -347,6 +363,105 @@ fn a_caught_time_limit_gives_no_more_time() {
     let start = Instant::now();
     assert!(vm.load("t", "while true do pcall(function() while true do end end) end").is_err());
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+/// A FiveM resource of the server, running: its scripts loaded, then published.
+fn running(calls: &crate::Calls, name: &str, exports: &[&str], script: &str) -> Rc<Vm> {
+    let info = Info {
+        meta: Default::default(),
+        exports: exports.iter().map(|e| e.to_string()).collect(),
+    };
+    let (vm, _) = vm_named(name, true, &info, Some(calls));
+    vm.load_fivem("s.lua", script).unwrap();
+    let vm = Rc::new(vm);
+    calls.publish(&vm);
+    vm
+}
+
+#[test]
+fn exports_reach_the_other_resources_of_the_side() {
+    let calls = crate::Calls::default();
+    let garage = running(
+        &calls,
+        "garage",
+        &["Lock"],
+        r#"
+        function Lock(plate) return "locked " .. plate end
+        exports("count", function(n) return n + 1, "cars" end)
+        exports("fails", function() error("no room") end)
+        exports("two words", function() return 1 end)
+        "#,
+    );
+    let radar = running(
+        &calls,
+        "radar",
+        &[],
+        "exports('mine', function() return 'own' end) early = exports.radar:mine()",
+    );
+    // Its own, before anything else is published.
+    assert_eq!(radar.eval("return early").unwrap(), json!("own"));
+    // An export of another resource: set with `exports(name, fn)`, or declared in its manifest.
+    assert_eq!(
+        radar.eval("return { exports.garage:count(4) }").unwrap(),
+        json!([5, "cars"])
+    );
+    assert_eq!(
+        radar.eval("return exports.garage:Lock('ab')").unwrap(),
+        json!("locked ab")
+    );
+    assert_eq!(
+        radar
+            .eval("return exports['garage'].count(exports.garage, 1)")
+            .unwrap(),
+        json!(2)
+    );
+    // As in FiveM, what can't be answered is an error in the caller.
+    let e = radar.eval("return exports.ghost:count(1)").unwrap_err();
+    assert!(e.contains("ghost is not running"), "{e}");
+    let e = radar.eval("return exports.garage:nothing()").unwrap_err();
+    assert!(e.contains("garage provides no nothing"), "{e}");
+    let e = radar.eval("return exports.garage:fails()").unwrap_err();
+    assert!(e.contains("no room"), "{e}");
+    assert_eq!(
+        radar
+            .eval("return pcall(function() return exports.garage:fails() end)")
+            .unwrap(),
+        json!(false)
+    );
+    // A name the others can't be given stays the resource's own, and it is said.
+    assert_eq!(
+        garage.eval("return exports.garage['two words']()").unwrap(),
+        json!(1)
+    );
+    let said = garage.take_errors();
+    assert!(
+        said.iter()
+            .any(|e| e.contains("two words") && e.contains("this resource only")),
+        "{said:?}"
+    );
+    assert!(radar.eval("return exports.garage['two words']()").is_err());
+    // A stopped resource is not called.
+    calls.withdraw("garage");
+    assert!(
+        radar
+            .eval("return exports.garage:count(1)")
+            .unwrap_err()
+            .contains("garage is not running")
+    );
+    // The plain names are not in a FiveM resource's globals: it has `exports`.
+    assert_eq!(
+        radar.eval("return provide == nil and call == nil").unwrap(),
+        json!(true)
+    );
+}
+
+#[test]
+fn an_export_that_is_declared_but_not_defined_is_an_error_for_its_caller() {
+    let calls = crate::Calls::default();
+    let _garage = running(&calls, "garage", &["Lock"], "-- Lock is never defined");
+    let radar = running(&calls, "radar", &[], "");
+    let e = radar.eval("return exports.garage:Lock()").unwrap_err();
+    assert!(e.contains("Lock is not defined"), "{e}");
 }
 
 /// The chat suggestions a resource passed on, in order, of `said`.

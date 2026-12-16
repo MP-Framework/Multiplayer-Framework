@@ -1835,6 +1835,146 @@ fn resources_hear_deaths_and_respawns() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Resources call each other's functions through the server: what a
+/// resource provides is reachable once it has started well, and not after it
+/// stops, restarts badly-or-well, or when its start failed.
+#[test]
+fn resources_call_each_other_while_they_run() {
+    let root = std::env::temp_dir().join(format!("sixm-calls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |name: &str, manifest: &str, file: &str, script: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(manifest),
+            if manifest == "resource.toml" {
+                format!("server_scripts = [\"{file}\"]\n")
+            } else {
+                "fx_version 'cerulean'\ngame 'gta5'\nserver_scripts { 'g.lua' }".into()
+            },
+        )
+        .unwrap();
+        std::fs::write(dir.join(file), script).unwrap();
+    };
+    write(
+        "bank",
+        "resource.toml",
+        "s.luau",
+        "provide('balance', function(who) return 40, who end)\non('resource_stopping', function() print('stopping:', call('shop', 'peek')) end)",
+    );
+    write(
+        "garage",
+        "fxmanifest.lua",
+        "g.lua",
+        "exports('count', function(n) return n + 1 end)",
+    );
+    write(
+        "shop",
+        "resource.toml",
+        "s.luau",
+        r#"
+        local function ask(name, res, fn, arg)
+            register_command(name, function()
+                local a, b = call(res, fn, arg)
+                print(name .. ":", a, b)
+            end)
+        end
+        ask("ask", "bank", "balance", "ann")
+        ask("askgarage", "garage", "count", 4)
+        ask("asklate", "late", "hi")
+        -- What a stopping resource sees of itself from another: it is not there to be called.
+        provide("peek", function() local _, why = call("bank", "balance") return why or "answered" end)
+    "#,
+    );
+    write(
+        "late",
+        "resource.toml",
+        "s.luau",
+        "provide('hi', function() return 1 end)\nerror('not today')",
+    );
+    std::fs::write(
+        root.join("late/resource.toml"),
+        "autostart = false\nserver_scripts = [\"s.luau\"]\n",
+    )
+    .unwrap();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_players: 4,
+        ..Default::default()
+    };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| {
+        l.lock().unwrap().push(line)
+    });
+    let ask = |command: &str| -> String {
+        lines.lock().unwrap().clear();
+        r.console(command);
+        lines.lock().unwrap().join("\n")
+    };
+    // They start in name order: when the last has, all have.
+    until("the resources start", || {
+        lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("shop ") && l.contains("started"))
+    });
+
+    // A native resource and a FiveM one are both reachable.
+    assert!(
+        ask("ask").contains("ask: 40 ann"),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    assert!(
+        ask("askgarage").contains("askgarage: 5 nil"),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    // A resource whose start failed was never reachable, though it provided before it failed.
+    assert!(r.console("start late").contains("late not started"));
+    assert!(
+        ask("asklate").contains("asklate: nil late is not running"),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    // Stopped: not reachable. Started again: reachable.
+    assert!(
+        ask("stop bank").contains("stopping: bank is not running"),
+        "not called, not even while it stops: {:?}",
+        lines.lock().unwrap()
+    );
+    assert!(
+        ask("ask").contains("ask: nil bank is not running"),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    r.console("start bank");
+    assert!(ask("ask").contains("ask: 40 ann"));
+    // A restart is the new code, at once.
+    std::fs::write(
+        root.join("bank/s.luau"),
+        "provide('balance', function(who) return 41, who end)",
+    )
+    .unwrap();
+    assert!(r.console("restart bank").contains("restarted"));
+    assert!(ask("ask").contains("ask: 41 ann"));
+    // A restart that fails leaves the one that runs.
+    std::fs::write(root.join("bank/s.luau"), "this is not a script").unwrap();
+    assert!(r.console("restart bank").contains("not started"));
+    assert!(
+        ask("ask").contains("ask: 41 ann"),
+        "{:?}",
+        lines.lock().unwrap()
+    );
+    drop((r, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// What `c` is sent until `done` says it has all it needs (or 10 s), in order: script events as
 /// (name, first argument), notices as ("notice", text). A batch is kept whole.
 fn collect(c: &Client, done: impl Fn(&[(String, serde_json::Value)]) -> bool) -> Vec<(String, serde_json::Value)> {

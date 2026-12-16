@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use mlua::{Table, Value};
+use mlua::{Table, Value, Variadic};
 use serde::{Deserialize, Serialize};
 
 use crate::{Json, Limits, Vm, err, to_lua};
@@ -282,6 +282,16 @@ impl Vm {
                 Ok(())
             })?)
         })().map_err(err)?;
+        // `exports[res]:name(...)`: `call`, but a refusal is an error, as in FiveM.
+        let (calls, deadline) = (self.calls.clone(), self.deadline.clone());
+        let call = lua.create_function(
+            move |lua, (resource, name, args): (String, String, Variadic<Value>)| {
+                let hub = calls.borrow().clone();
+                hub.call(lua, deadline.get(), &resource, &name, args)
+                    .map_err(mlua::Error::runtime)
+            },
+        );
+        host.raw_set("call", call.map_err(err)?).map_err(err)?;
         self.load("sixm-fivem", PRELUDE)
     }
 

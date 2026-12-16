@@ -27,7 +27,9 @@
 //! - `register_command(name, fn, {help = "...", restricted = false})`:
 //!   `/name` typed in chat or a console runs `fn(source, args, raw)`;
 //! - `set_timeout(ms, fn)`, `set_interval(ms, fn)`, `clear_timer(id)`;
-//! - `json.encode(v)`, `json.decode(s)`.
+//! - `json.encode(v)`, `json.decode(s)`;
+//! - `provide(name, fn)` and `call(resource, name, ...)`: a resource's
+//!   functions for the other resources on the same side ([`Calls`]).
 //!
 //! Values cross between scripts, sides and the host as JSON
 //! ([`serde_json::Value`]); JSON's null is Lua's nil.
@@ -156,6 +158,10 @@ pub struct Vm {
     commands: Table,
     /// Its timers: id -> { at, every, fn } (at: seconds on its clock).
     timers: Table,
+    /// What it provides to the other resources: name -> function.
+    provided: Table,
+    /// Where the other resources are found, and who is asking for what.
+    calls: Rc<RefCell<Calls>>,
     next_timer: Rc<Cell<i64>>,
     /// How many of its timers are live, so one more can be refused without
     /// counting the table (cleared ones leave holes).
@@ -223,6 +229,8 @@ impl Vm {
             net_handlers: lua.create_table().map_err(err)?,
             commands: lua.create_table().map_err(err)?,
             timers: lua.create_table().map_err(err)?,
+            provided: lua.create_table().map_err(err)?,
+            calls: Rc::new(RefCell::new(Calls::default())),
             next_timer: Rc::new(Cell::new(1)),
             live_timers: Rc::new(Cell::new(0)),
             deadline,
@@ -404,7 +412,100 @@ impl Vm {
             })?,
         )?;
         self.env.raw_set("json", json)?;
+
+        let provided = self.provided.clone();
+        self.env.raw_set(
+            "provide",
+            lua.create_function(move |_, (name, f): (String, Function)| {
+                if !good_provided_name(&name) {
+                    return Err(mlua::Error::runtime(format!(
+                        "a provided name is 1 to {PROVIDED_NAME_MAX} characters, with no spaces"
+                    )));
+                }
+                // A name given again takes the new function; only a new name counts.
+                let known = !matches!(provided.raw_get::<Value>(name.as_str())?, Value::Nil);
+                if !known
+                    && provided
+                        .clone()
+                        .pairs::<Value, Value>()
+                        .take(PROVIDED_MAX)
+                        .count()
+                        >= PROVIDED_MAX
+                {
+                    return Err(mlua::Error::runtime(format!(
+                        "a resource provides at most {PROVIDED_MAX} functions"
+                    )));
+                }
+                provided.raw_set(name, f)
+            })?,
+        )?;
+        let (calls, deadline) = (self.calls.clone(), self.deadline.clone());
+        self.env.raw_set(
+            "call",
+            lua.create_function(
+                move |lua, (resource, name, args): (String, String, Variadic<Value>)| {
+                    let hub = calls.borrow().clone();
+                    Ok(
+                        match hub.call(lua, deadline.get(), &resource, &name, args) {
+                            Ok(results) => results,
+                            // Not an error in the caller: it asks what it has no say over.
+                            Err(why) => MultiValue::from_iter([
+                                Value::Nil,
+                                Value::String(lua.create_string(why)?),
+                            ]),
+                        },
+                    )
+                },
+            )?,
+        )?;
         Ok(())
+    }
+
+    /// Lets this resource's `call` find the resources `calls` holds. A host
+    /// gives every resource on its side the same [`Calls`].
+    pub fn join(&self, calls: &Calls) {
+        *self.calls.borrow_mut() = calls.clone();
+    }
+
+    /// Runs the function this resource provides as `name` for another
+    /// resource's `call`. It gets what time is left of the caller's, if that
+    /// is less than its own: a call may shorten the time of a callee, never
+    /// extend it. Errors come back as text for the caller.
+    fn call_provided(
+        &self,
+        name: &str,
+        args: &[Json],
+        until: Option<Instant>,
+    ) -> Result<Vec<Json>, String> {
+        let Ok(Value::Function(f)) = self.provided.raw_get::<Value>(name) else {
+            return Err(format!(
+                "{} provides no {}",
+                self.name,
+                clip(name, PROVIDED_NAME_MAX)
+            ));
+        };
+        let args = self.args(None, args)?;
+        let outer = self.deadline.get();
+        let own = outer.unwrap_or_else(|| Instant::now() + self.limits.per_call);
+        self.deadline.set(Some(until.map_or(own, |at| at.min(own))));
+        let results = f.call::<MultiValue>(args).and_then(|r| {
+            within_call(r.iter()).map_err(mlua::Error::runtime)?;
+            to_json(&self.lua, r.into_iter().collect())
+        });
+        self.deadline.set(outer);
+        results.map_err(|e| {
+            let mut why = first_line(&err(e));
+            // Luau's own words say nothing a script author can act on.
+            if why.contains("attempt to yield") {
+                why = "a provided function can't wait (Wait, an await or any yield)".into();
+            }
+            format!(
+                "{}.{}: {}",
+                self.name,
+                clip(name, PROVIDED_NAME_MAX),
+                why
+            )
+        })
     }
 
     /// Runs `f` with the time limit armed.
@@ -678,6 +779,123 @@ impl Vm {
     /// Bytes its scripts hold now.
     pub fn memory(&self) -> usize {
         self.lua.used_memory()
+    }
+}
+
+/// The longest name a resource may provide, and how many.
+const PROVIDED_NAME_MAX: usize = 64;
+const PROVIDED_MAX: usize = 256;
+/// How many calls between resources may wait on each other at once (`a`
+/// calls `b` calls `a` is 2). One more is refused.
+pub const CALL_DEPTH_MAX: u32 = 8;
+/// The longest reason a refused call gives.
+const WHY_MAX: usize = 200;
+/// How many values a call passes each way (a table and each value in it
+/// count one). Turning values into JSON and back is not stopped by the time
+/// limit, so a script that calls every frame pays at most for this many.
+pub const CALL_VALUES_MAX: usize = 4096;
+
+/// Whether `values` are few enough, and shallow enough, to pass in a call.
+fn within_call<'a>(values: impl IntoIterator<Item = &'a Value>) -> Result<(), String> {
+    let mut left = CALL_VALUES_MAX;
+    for v in values {
+        nested(v, 0, &mut left).map_err(|e| {
+            format!(
+                "{} (a call passes at most {CALL_VALUES_MAX} values, {MOST_DEPTH} levels deep)",
+                first_line(&err(e))
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn good_provided_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= PROVIDED_NAME_MAX
+        && !name.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+fn first_line(text: &str) -> String {
+    clip(text.lines().next().unwrap_or_default(), WHY_MAX)
+}
+
+/// The resources of one side that can be called, for their `call`. The host
+/// makes one, gives it to every VM ([`Vm::join`]), and [`publish`]es a VM
+/// once it has started well and [`withdraw`]s it when it stops. It holds no
+/// VM alive: a resource that is gone cannot be called, whatever is left here.
+///
+/// [`publish`]: Calls::publish
+/// [`withdraw`]: Calls::withdraw
+#[derive(Clone, Default)]
+pub struct Calls(Rc<CallsState>);
+
+#[derive(Default)]
+struct CallsState {
+    running: RefCell<std::collections::BTreeMap<String, std::rc::Weak<Vm>>>,
+    /// Calls between resources now waiting for their answer.
+    depth: Cell<u32>,
+}
+
+/// One call's place in [`CallsState::depth`], given back however it ends.
+struct InCall<'a>(&'a Cell<u32>);
+
+impl Drop for InCall<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+impl Calls {
+    /// Makes `vm` callable under its name, in place of any before it.
+    pub fn publish(&self, vm: &Rc<Vm>) {
+        self.0
+            .running
+            .borrow_mut()
+            .insert(vm.name.clone(), Rc::downgrade(vm));
+    }
+
+    /// Makes the resource `name` not callable.
+    pub fn withdraw(&self, name: &str) {
+        self.0.running.borrow_mut().remove(name);
+    }
+
+    /// `resource`'s function `name` called with `args` (the values of the
+    /// caller's `lua`), for a caller whose time ends at `until`. The values
+    /// cross as JSON. The answer, or why not.
+    fn call(
+        &self,
+        lua: &Lua,
+        until: Option<Instant>,
+        resource: &str,
+        name: &str,
+        args: Variadic<Value>,
+    ) -> Result<MultiValue, String> {
+        let cant = |e: String| format!("these values can't be passed: {e}");
+        within_call(args.iter()).map_err(cant)?;
+        let args = to_json(lua, args).map_err(|e| cant(first_line(&err(e))))?;
+        let callee = self
+            .0
+            .running
+            .borrow()
+            .get(resource)
+            .and_then(std::rc::Weak::upgrade);
+        let Some(callee) = callee else {
+            return Err(format!("{} is not running", clip(resource, 64)));
+        };
+        let depth = &self.0.depth;
+        if depth.get() >= CALL_DEPTH_MAX {
+            return Err(format!(
+                "calls between resources are nested too deeply (at most {CALL_DEPTH_MAX})"
+            ));
+        }
+        depth.set(depth.get() + 1);
+        let _in_call = InCall(depth);
+        let results = callee.call_provided(name, &args, until)?;
+        let mut out = MultiValue::new();
+        for r in &results {
+            out.push_back(to_lua(lua, r).map_err(|e| first_line(&err(e)))?);
+        }
+        Ok(out)
     }
 }
 

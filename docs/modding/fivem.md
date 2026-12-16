@@ -26,7 +26,7 @@ Before you start, some scripts won't work whatever you do:
 
 | It needs | Today |
 |---|---|
-| ESX, QBCore, ox_lib, or `exports` of another resource | not possible |
+| ESX, QBCore, ox_lib | not possible |
 | A database (oxmysql, mysql-async) | not possible; small data can go in `SetResourceKvp` |
 | `PerformHttpRequest`, so Discord webhooks | always fails |
 | JavaScript or C# scripts | not run, only Lua |
@@ -43,6 +43,7 @@ Before you start, some scripts won't work whatever you do:
 | Events | `AddEventHandler`, `RegisterNetEvent`, `TriggerEvent`, `TriggerServerEvent`, `TriggerClientEvent`, `CancelEvent` |
 | Commands and keys | `RegisterCommand`, `ExecuteCommand`, `RegisterKeyMapping` (keyboard) |
 | Players | `GetPlayers`, `GetPlayerName`, `GetPlayerIdentifiers` (only `license:`), `DropPlayer`, `IsPlayerAceAllowed` (true for SixM admins) |
+| Exports | `exports("name", fn)` and `exports.other:name(...)` between resources on the same side: server to server, and game to game. Never across the network. See `exports` in the [reference](reference.md) |
 | Saved data | `SetResourceKvp` and the rest of it, `LoadResourceFile`, `SaveResourceFile` on the server |
 | Pages | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, jQuery |
 | Text | `chat:addMessage`; `chat:addSuggestion`, `chat:removeSuggestion` and `chat:clear` for the chat box ([reference](reference.md#bundled-resource-events)); help text and notifications come as SixM notices |

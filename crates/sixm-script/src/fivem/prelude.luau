@@ -8,6 +8,7 @@ local SIDE_SERVER = SERVER == true
 local sixm_on, sixm_net, sixm_register = on, net, register_command
 local set_timeout, clear_timer, sixm_print = set_timeout, clear_timer, print
 local sixm_json, sixm_now, me_name = json, now, resource
+local sixm_provide = provide
 local sixm_execute, sixm_input, sixm_ui, sixm_files = execute, input, ui, files
 local raw_type = type
 local create, resume, status, yield, running =
@@ -19,7 +20,7 @@ for _, name in { "table", "math", "string", "os", "coroutine", "bit32", "utf8" }
 end
 host.string_methods(string)
 _G = host.env
-on, emit, net, register_command = nil, nil, nil, nil
+on, emit, net, register_command, provide, call = nil, nil, nil, nil, nil, nil
 
 function math.tointeger(v)
     v = tonumber(v)
@@ -553,20 +554,39 @@ function PerformHttpRequest(_, cb)
     if cb then Citizen.SetTimeout(0, function() cb(0, nil, {}) end) end
 end
 
--- exports: this resource's own. Another resource's are not there yet.
+-- exports: this resource's own are also provided to the other resources of
+-- its side, which reach them with `exports[res]:name(...)`. A name sixm does
+-- not provide (too long, or past the most) stays this resource's own.
 local mine = {}
 local function own_export(name)
     return mine[name] or (table.find(host.exports, name) and host.env[name]) or nil
 end
+local function offer(name, f)
+    local ok, why = pcall(sixm_provide, name, f)
+    if not ok then host.report(`export {name} is for this resource only: {why}`) end
+end
+for _, name in host.exports do
+    offer(name, function(...)
+        local f = host.env[name]
+        if not f then error(`export {name} is not defined`, 2) end
+        return f(...)
+    end)
+end
 exports = setmetatable({}, {
-    __call = function(_, name, f) mine[name] = f end,
+    __call = function(_, name, f)
+        mine[name] = f
+        offer(name, f)
+    end,
     __index = function(_, res)
         return setmetatable({}, {
             __index = function(_, name)
                 return function(_, ...)
-                    local f = res == me_name and own_export(name)
-                    if not f then error(`no export {name} in resource {res} (sixm has no exports between resources yet)`, 2) end
-                    return f(...)
+                    if res == me_name then
+                        local f = own_export(name)
+                        if not f then error(`no export {name} in resource {res}`, 2) end
+                        return f(...)
+                    end
+                    return host.call(res, name, ...)
                 end
             end,
         })

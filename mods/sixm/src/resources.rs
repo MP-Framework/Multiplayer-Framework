@@ -1300,7 +1300,7 @@ enum Out {
 }
 
 struct Running {
-    vm: Vm,
+    vm: Rc<Vm>,
     hash: String,
 }
 
@@ -1321,6 +1321,8 @@ struct Runtime {
     intent: Option<(u32, String, std::time::Instant, larp_mod_api::Guid)>,
     visit: Option<(u32,u32,[Option<(u32,u32)>;3],Option<GroupSpot>)>,
     running: BTreeMap<String, Running>,
+    /// The running resources, for `call` between them.
+    calls: sixm_script::Calls,
     /// Resources asked for: name -> the hash expected.
     wanted: BTreeMap<String, String>,
     /// The network's events for resources, until the next tick.
@@ -2159,6 +2161,8 @@ impl Runtime {
     fn stop(&mut self, m: &Mod, name: &str) {
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
+        // Not called from here on, not even by its own `resource_stopping`.
+        self.calls.withdraw(name);
         self.refresh_commands();
         if name == larp_net::server::VOICE_RESOURCE {
             VOICE_RUNNING.store(false, std::sync::atomic::Ordering::Release);
@@ -2261,6 +2265,7 @@ impl Runtime {
                 log_m.log(&l);
                 console::line_from(&log_m, &channel, &l, Tone::Text);
             })?;
+            vm.join(&self.calls);
             self.api(m, &vm, &b)?;
             if name.eq_ignore_ascii_case(crate::directory::OWNER) || name.eq_ignore_ascii_case(crate::console_ui::OWNER) {
                 return Err("Reserved SixM system UI resource name".into());
@@ -2350,6 +2355,9 @@ impl Runtime {
         })();
         match made {
             Ok(vm) => {
+                // Only now: a resource that failed to start was never callable.
+                let vm = Rc::new(vm);
+                self.calls.publish(&vm);
                 let errors = run_started(&self.shared, &vm);
                 for e in errors {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
@@ -3796,7 +3804,13 @@ mod input_tests {
         let mut rt = Runtime::default();
         rt.wanted.insert("chat".into(), "same".into());
         let (vm, _) = editor();
-        rt.running.insert("chat".into(), super::Running { vm, hash: "same".into() });
+        rt.running.insert(
+            "chat".into(),
+            super::Running {
+                vm: Rc::new(vm),
+                hash: "same".into(),
+            },
+        );
         rt.queue.push(Event::Notice("old".into()));
         rt.shared.borrow_mut().out.push(Out::Command("old".into()));
         rt.change_server();
@@ -3995,6 +4009,100 @@ mod input_tests {
         assert!(!crate::combat::holding("health-test-bus"));
     }
 
+    /// Resources in the game call each other's functions once they run, and
+    /// not before they have started well or after they stop.
+    #[test]
+    fn resources_call_each_other_while_they_run() {
+        use super::Runtime;
+        use serde_json::json;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "calls-test").unwrap();
+        let mut rt = Runtime::default();
+        let bundle = |name: &str, script: &str| {
+            larp_net::Bundle::new(
+                name,
+                vec!["main.luau".into()],
+                [("main.luau".to_owned(), script.to_owned())].into(),
+            )
+        };
+        let ask = |rt: &Runtime, who: &str, what: &str| {
+            rt.running[who]
+                .vm
+                .eval(&format!("local r, why = {what} return {{ r, why }}"))
+                .unwrap()
+        };
+        rt.start(
+            &m,
+            bundle(
+                "calls-bank",
+                "provide('balance', function(who) return 40 end)",
+            ),
+        );
+        rt.start(
+            &m,
+            bundle("calls-shop", "provide('hello', function() return 'hi' end)"),
+        );
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-bank', 'balance')"),
+            json!([40])
+        );
+        assert_eq!(
+            ask(&rt, "calls-bank", "call('calls-shop', 'hello')"),
+            json!(["hi"])
+        );
+        // A resource that provided before its start failed is not reachable.
+        rt.start(
+            &m,
+            bundle(
+                "calls-late",
+                "provide('hi', function() return 1 end)\nerror('not today')",
+            ),
+        );
+        assert!(!rt.running.contains_key("calls-late"));
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-late', 'hi')"),
+            json!([null, "calls-late is not running"])
+        );
+        // Stopped: not reachable. Started again: reachable.
+        rt.stop(&m, "calls-bank");
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-bank', 'balance')"),
+            json!([null, "calls-bank is not running"])
+        );
+        rt.start(
+            &m,
+            bundle(
+                "calls-bank",
+                "provide('balance', function(who) return 40 end)",
+            ),
+        );
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-bank', 'balance')"),
+            json!([40])
+        );
+        // A restart is the new code. A restart that fails leaves nothing running in the game (it stops the old first).
+        rt.start(
+            &m,
+            bundle(
+                "calls-bank",
+                "provide('balance', function(who) return 41 end)",
+            ),
+        );
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-bank', 'balance')"),
+            json!([41])
+        );
+        rt.start(&m, bundle("calls-bank", "this is not a script"));
+        assert_eq!(
+            ask(&rt, "calls-shop", "call('calls-bank', 'balance')"),
+            json!([null, "calls-bank is not running"])
+        );
+        // Every resource stopping, as when the game leaves a server.
+        for name in ["calls-shop"] {
+            rt.stop(&m, name);
+        }
+        assert!(rt.running.is_empty());
+    }
+
     /// A host that answers nothing: enough for `Runtime::stop`, which only
     /// asks the game to take down what a resource showed.
     mod bare_host {
@@ -4077,7 +4185,7 @@ mod input_tests {
             rt.running.insert(
                 name.into(),
                 Running {
-                    vm,
+                    vm: Rc::new(vm),
                     hash: "same".into(),
                 },
             );
@@ -4371,7 +4479,7 @@ mod input_tests {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
             placed_peds(&vm, &rt.shared, true).unwrap();
             vm.load("place", &format!("assert(peds.place({}))", people(1, 0))).unwrap();
-            rt.running.insert(name.into(), Running { vm, hash: "same".into() });
+            rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
             rt.placed_peds.stand(name, want, ped);
         }
         assert_eq!(rt.shared.borrow().placed_peds.len(), 2);
@@ -4575,7 +4683,7 @@ mod input_tests {
             rt.running.insert(
                 name.into(),
                 Running {
-                    vm,
+                    vm: vm.into(),
                     hash: "same".into(),
                 },
             );
@@ -4685,7 +4793,7 @@ mod input_tests {
             let vm = seat_vm(name, &rt.shared);
             asked.push(seat_put(&vm, car));
             let hash = "same".into();
-            rt.running.insert(name.into(), Running { vm, hash });
+            rt.running.insert(name.into(), Running { vm: vm.into(), hash });
         }
         // The first is kept; the second is refused while it is.
         let refused = "false/another resource is seating the player";
@@ -4876,7 +4984,7 @@ mod input_tests {
             if name == "fade-other" {
                 vm.load("held", "screen.fade(0.4, 0)").unwrap();
             }
-            rt.running.insert(name.into(), Running { vm, hash: "same".into() });
+            rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
         }
         rt.shared.borrow_mut().fades.ask("fade-scene", 1.0, 0.0, 0.0, 0);
         assert_eq!(dark(&rt.shared, 0.0), 1.0);
@@ -5022,7 +5130,7 @@ mod input_tests {
         let spec = Spec::new([1.0, 2.0, 3.0], Shape::Cylinder, Colour::Red, 1.0).unwrap();
         for name in ["marker-stop-shop", "marker-stop-garage"] {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
-            rt.running.insert(name.into(), Running { vm, hash: "same".into() });
+            rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
             rt.shared.borrow_mut().markers.set(name, IdRef::Name("door"), spec).unwrap();
         }
         rt.stop(&m, "marker-stop-shop");

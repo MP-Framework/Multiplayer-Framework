@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -380,6 +380,471 @@ fn every_script_we_ship_loads() {
             panic!("{}: {e}", path.display());
         }
     }
+}
+
+// Calls between resources: `provide` and `call`.
+
+fn quick() -> Limits {
+    Limits {
+        memory: 16 << 20,
+        per_call: Duration::from_millis(200),
+    }
+}
+
+/// A resource as a host makes it: joined to the side's `Calls` when it is made.
+fn resource(calls: &Calls, name: &str, limits: Limits) -> Rc<Vm> {
+    let vm = Vm::new(name, limits, |_| {}).unwrap();
+    vm.join(calls);
+    Rc::new(vm)
+}
+
+/// Two running resources: `bank` and `shop`.
+fn bank_and_shop(bank_limits: Limits, shop_limits: Limits) -> (Calls, Rc<Vm>, Rc<Vm>) {
+    let calls = Calls::default();
+    let (bank, shop) = (
+        resource(&calls, "bank", bank_limits),
+        resource(&calls, "shop", shop_limits),
+    );
+    calls.publish(&bank);
+    calls.publish(&shop);
+    (calls, bank, shop)
+}
+
+/// What `call(...)` in `vm` says when it fails: `[true, why]`; the text.
+fn refused(vm: &Vm, call: &str) -> String {
+    let said = vm
+        .eval(&format!("local r, why = {call} return {{ r == nil, why }}"))
+        .unwrap();
+    assert_eq!(said[0], json!(true), "{call} was not refused: {said}");
+    said[1].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_resource_calls_what_another_provides() {
+    let (_calls, bank, shop) = bank_and_shop(quick(), quick());
+    bank.load(
+        "t",
+        "local cash = { ann = 40 }
+         provide('balance', function(who) return cash[who], who end)
+         provide('nothing', function() end)
+         provide('echo', function(...) return ... end)",
+    )
+    .unwrap();
+    // The function's results come back, all of them.
+    assert_eq!(
+        shop.eval("return { call('bank', 'balance', 'ann') }")
+            .unwrap(),
+        json!([40, "ann"])
+    );
+    assert_eq!(
+        shop.eval("return select('#', call('bank', 'nothing'))")
+            .unwrap(),
+        json!(0)
+    );
+    // Values cross as JSON: tables are copies, null is nil.
+    assert_eq!(
+        shop.eval("return (call('bank', 'echo', { a = { 1, 2 }, b = 'x' }))")
+            .unwrap(),
+        json!({"a": [1, 2], "b": "x"})
+    );
+    shop.load(
+        "t",
+        "local t = { n = 1 } local back = call('bank', 'echo', t) back.n = 2 same = t.n == 1",
+    )
+    .unwrap();
+    assert_eq!(shop.eval("return same").unwrap(), json!(true));
+    // Either way round, and a resource may call itself once it is running.
+    shop.load(
+        "t",
+        "provide('hello', function(who) return 'hello ' .. who end)",
+    )
+    .unwrap();
+    assert_eq!(
+        bank.eval("return call('shop', 'hello', 'bank')").unwrap(),
+        json!("hello bank")
+    );
+    assert_eq!(
+        shop.eval("return call('shop', 'hello', 'me')").unwrap(),
+        json!("hello me")
+    );
+}
+
+#[test]
+fn a_call_that_cannot_be_answered_says_why() {
+    let calls = Calls::default();
+    let bank = resource(&calls, "bank", quick());
+    let shop = resource(&calls, "shop", quick());
+    let late = resource(&calls, "late", quick());
+    late.load("t", "provide('hi', function() return 1 end)")
+        .unwrap();
+    bank.load(
+        "t",
+        "provide('boom', function() error('no money') end)
+         provide('long', function() error(string.rep('x', 5000)) end)
+         provide('ok', function() return 1 end)
+         provide('waits', function() coroutine.yield() return 1 end)",
+    )
+    .unwrap();
+    calls.publish(&bank);
+    calls.publish(&shop);
+
+    assert_eq!(
+        refused(&shop, "call('ghost', 'ok')"),
+        "ghost is not running"
+    );
+    // A resource that has not started well is not published: nothing reaches it.
+    assert_eq!(refused(&shop, "call('late', 'hi')"), "late is not running");
+    assert_eq!(
+        refused(&shop, "call('bank', 'missing')"),
+        "bank provides no missing"
+    );
+    let boom = refused(&shop, "call('bank', 'boom')");
+    assert!(
+        boom.starts_with("bank.boom: ") && boom.contains("no money") && !boom.contains('\n'),
+        "{boom}"
+    );
+    // A provided function can't wait: said in words a script author can act on.
+    assert_eq!(
+        refused(&shop, "call('bank', 'waits')"),
+        "bank.waits: a provided function can't wait (Wait, an await or any yield)"
+    );
+    // The same when the caller itself runs in a coroutine (a FiveM thread).
+    assert_eq!(
+        shop.eval(
+            "local co = coroutine.create(function() return call('bank', 'waits') end)
+             local _, r, why = coroutine.resume(co) return { r == nil, why }"
+        )
+        .unwrap(),
+        json!([true, "bank.waits: a provided function can't wait (Wait, an await or any yield)"])
+    );
+    assert!(
+        refused(&shop, "call('bank', 'long')").len() < 300,
+        "an error's text is cut"
+    );
+    let name = "n".repeat(5000);
+    assert!(
+        refused(&shop, &format!("call('bank', '{name}')")).len() < 300,
+        "so is a name's"
+    );
+    // The caller is not stopped, and nothing is left to report.
+    assert_eq!(shop.eval("return 1 + 1").unwrap(), json!(2));
+    assert!(shop.take_errors().is_empty() && bank.take_errors().is_empty());
+
+    // Once it is published it answers; once it is withdrawn (stopped) it does not.
+    calls.publish(&late);
+    assert_eq!(shop.eval("return call('late', 'hi')").unwrap(), json!(1));
+    calls.withdraw("late");
+    assert_eq!(refused(&shop, "call('late', 'hi')"), "late is not running");
+    // A resource that is gone without being withdrawn is not called either.
+    calls.publish(&late);
+    drop(late);
+    assert_eq!(refused(&shop, "call('late', 'hi')"), "late is not running");
+    // A restart takes the place of the one before it.
+    let again = resource(&calls, "bank", quick());
+    again
+        .load("t", "provide('ok', function() return 2 end)")
+        .unwrap();
+    calls.publish(&again);
+    assert_eq!(shop.eval("return call('bank', 'ok')").unwrap(), json!(2));
+    drop(bank);
+    assert_eq!(shop.eval("return call('bank', 'ok')").unwrap(), json!(2));
+}
+
+#[test]
+fn only_what_is_data_crosses() {
+    let (_calls, bank, shop) = bank_and_shop(quick(), quick());
+    bank.load(
+        "t",
+        "provide('echo', function(...) return ... end)
+         provide('gives_function', function() return function() end end)
+         provide('gives_loop', function() local t = {} t.t = t return t end)",
+    )
+    .unwrap();
+    for (what, setup) in [
+        ("a function", "local v = function() end"),
+        ("a coroutine", "local v = coroutine.create(function() end)"),
+        ("a table that holds itself", "local v = {} v.v = v"),
+        ("a buffer", "local v = buffer.create(4)"),
+    ] {
+        let why = refused(
+            &shop,
+            &format!("(function() {setup} return call('bank', 'echo', v) end)()"),
+        );
+        assert!(why.contains("can't be passed"), "{what}: {why}");
+        // Nor inside a table.
+        let why = refused(
+            &shop,
+            &format!(
+                "(function() {setup} return call('bank', 'echo', {{ list = {{ v }} }}) end)()"
+            ),
+        );
+        assert!(why.contains("can't be passed"), "{what} in a table: {why}");
+    }
+    // What the callee answers is held to the same.
+    assert!(refused(&shop, "call('bank', 'gives_function')").starts_with("bank.gives_function: "));
+    assert!(refused(&shop, "call('bank', 'gives_loop')").starts_with("bank.gives_loop: "));
+    // Both go on working after the refusals.
+    assert_eq!(
+        shop.eval("return call('bank', 'echo', 7)").unwrap(),
+        json!(7)
+    );
+}
+
+#[test]
+fn what_a_resource_may_provide_is_limited() {
+    let (_calls, bank, shop) = bank_and_shop(quick(), quick());
+    for bad in [
+        "''",
+        "string.rep('n', 65)",
+        "'two words'",
+        "'tab\\there'",
+        "'line\\nbreak'",
+    ] {
+        let e = bank
+            .load("t", &format!("provide({bad}, function() end)"))
+            .unwrap_err();
+        assert!(
+            e.contains("a provided name is 1 to 64 characters"),
+            "{bad}: {e}"
+        );
+    }
+    let e = bank.load("t", "provide('x', 5)").unwrap_err();
+    assert!(e.contains("to function"), "a function is needed: {e}");
+    bank.load("t", "provide(string.rep('n', 64), function() end)")
+        .unwrap();
+    // 256 names, no more. The 64-character one above is the first.
+    bank.load(
+        "t",
+        "for i = 2, 256 do provide('f' .. i, function() return i end) end",
+    )
+    .unwrap();
+    let e = bank
+        .load("t", "provide('one_more', function() end)")
+        .unwrap_err();
+    assert!(e.contains("at most 256"), "{e}");
+    // A name given again takes the new function, also when the resource is full.
+    assert_eq!(shop.eval("return call('bank', 'f2')").unwrap(), json!(2));
+    bank.load("t", "provide('f2', function() return 'new' end)")
+        .unwrap();
+    assert_eq!(
+        shop.eval("return call('bank', 'f2')").unwrap(),
+        json!("new")
+    );
+}
+
+#[test]
+fn a_provided_function_can_call_back_but_only_so_deep() {
+    let (calls, a, b) = bank_and_shop(quick(), quick());
+    // `a` is `bank` and `b` is `shop`: each hands the count on to the other.
+    a.load("t", "provide('ping', function(n) if n == 0 then return 'done' end return call('shop', 'pong', n - 1) end)").unwrap();
+    b.load(
+        "t",
+        "provide('pong', function(n) return call('bank', 'ping', n) end)",
+    )
+    .unwrap();
+    // a -> b -> a -> b -> ...: exactly 8 calls waiting on each other.
+    assert_eq!(
+        a.eval("return call('shop', 'pong', 3)").unwrap(),
+        json!("done")
+    );
+    // One more is refused, at the call that would be the ninth, and the answer comes back up.
+    let why = refused(&a, "call('shop', 'pong', 4)");
+    assert!(
+        why.contains("nested too deeply") && why.contains("at most 8"),
+        "{why}"
+    );
+    // From the other side the same chain is one call shorter at the top: the ninth is refused
+    // here too, so a cap of 9 would not pass, while `ping 3` (exactly 8) still does.
+    let why = refused(&b, "call('bank', 'ping', 4)");
+    assert!(why.contains("nested too deeply"), "{why}");
+    assert_eq!(
+        b.eval("return call('bank', 'ping', 3)").unwrap(),
+        json!("done")
+    );
+    assert_eq!(calls.0.depth.get(), 0, "every call gave its place back");
+    // The chain can go again, and the count was not left raised by the refusal or by an error.
+    assert_eq!(
+        a.eval("return call('shop', 'pong', 3)").unwrap(),
+        json!("done")
+    );
+    a.load(
+        "t",
+        "provide('fail', function() call('shop', 'pong', 2) error('late') end)",
+    )
+    .unwrap();
+    assert!(refused(&b, "call('bank', 'fail')").contains("late"));
+    assert_eq!(calls.0.depth.get(), 0);
+    assert_eq!(
+        a.eval("return call('shop', 'pong', 3)").unwrap(),
+        json!("done")
+    );
+}
+
+#[test]
+fn the_callee_runs_on_the_callers_time_if_that_is_less() {
+    // The caller has 100 ms, the callee 3 s: the callee stops when the caller's time does.
+    let (_calls, bank, shop) = bank_and_shop(
+        Limits {
+            memory: 16 << 20,
+            per_call: Duration::from_secs(3),
+        },
+        Limits {
+            memory: 16 << 20,
+            per_call: Duration::from_millis(100),
+        },
+    );
+    bank.load("t", "provide('spin', function() while true do end end) provide('quick', function() return 1 end)").unwrap();
+    let start = Instant::now();
+    let e = shop.eval("return call('bank', 'spin')").unwrap_err();
+    assert!(
+        e.contains("took longer than 100 ms"),
+        "the caller is out of time too: {e}"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "the callee did not get its own 3 s: {:?}",
+        start.elapsed()
+    );
+    // Each has its time back for the next call, and neither is left with the limit raised.
+    assert!(bank.deadline.get().is_none() && shop.deadline.get().is_none());
+    assert_eq!(shop.eval("return call('bank', 'quick')").unwrap(), json!(1));
+
+    // The callee's own limit is not extended by a caller that has more: 3 s for the caller, 50 ms for the callee.
+    let (_calls, bank, shop) = bank_and_shop(
+        Limits {
+            memory: 16 << 20,
+            per_call: Duration::from_millis(50),
+        },
+        Limits {
+            memory: 16 << 20,
+            per_call: Duration::from_secs(3),
+        },
+    );
+    bank.load("t", "provide('spin', function() while true do end end)")
+        .unwrap();
+    let start = Instant::now();
+    let why = refused(&shop, "call('bank', 'spin')");
+    assert!(why.contains("took longer than 50 ms"), "{why}");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+    // The caller's time was not touched: it goes on.
+    assert_eq!(shop.eval("return 1").unwrap(), json!(1));
+    assert!(bank.deadline.get().is_none());
+}
+
+#[test]
+fn a_script_that_calls_every_frame_for_hours_costs_nothing_that_stays() {
+    let big = Limits {
+        memory: 16 << 20,
+        per_call: Duration::from_secs(5),
+    };
+    let (calls, bank, shop) = bank_and_shop(big, big);
+    bank.load(
+        "t",
+        "provide('add', function(a, b) return a + b end)
+         provide('boom', function() error('no') end)
+         provide('list', function() local t = {} for i = 1, 50 do t[i] = { n = i, s = 'x' } end return t end)",
+    )
+    .unwrap();
+    // One frame: answered calls, refused calls, a call that errors, big values, and a script that provides again.
+    shop.load(
+        "t",
+        "function frame(i)
+             call('bank', 'add', i, 1)
+             call('bank', 'list')
+             call('bank', 'boom')
+             call('bank', 'missing')
+             call('ghost', 'x')
+             call('bank', 'add', function() end, 1)
+             provide('tick', function() return i end)
+         end
+         function frames(n) for i = 1, n do frame(i) end end",
+    )
+    .unwrap();
+    let run = |n: u32| shop.eval(&format!("frames({n}) return true")).unwrap();
+    for _ in 0..2 {
+        run(500);
+    }
+    let (shop_before, bank_before) = (shop.memory(), bank.memory());
+    // 60 000 calls more: a leak of even 100 bytes in each would show.
+    for _ in 0..20 {
+        run(500);
+    }
+    let (shop_after, bank_after) = (shop.memory(), bank.memory());
+    let grew = |before: usize, after: usize| after.saturating_sub(before);
+    assert!(
+        grew(shop_before, shop_after) < 256 << 10,
+        "the caller grew by {} bytes",
+        grew(shop_before, shop_after)
+    );
+    assert!(
+        grew(bank_before, bank_after) < 256 << 10,
+        "the callee grew by {} bytes",
+        grew(bank_before, bank_after)
+    );
+    // No error was queued for the host to carry, no place was left taken, no entry was added.
+    assert!(shop.take_errors().is_empty() && bank.take_errors().is_empty());
+    assert_eq!(calls.0.depth.get(), 0);
+    assert_eq!(calls.0.running.borrow().len(), 2);
+    assert_eq!(
+        shop.provided.clone().pairs::<Value, Value>().count(),
+        1,
+        "providing a name again is one name"
+    );
+}
+
+#[test]
+fn a_call_passes_a_bounded_amount_each_way() {
+    let (_calls, bank, shop) = bank_and_shop(quick(), quick());
+    bank.load(
+        "t",
+        "provide('echo', function(t) return t end)
+         provide('grow', function(n) local t = {} for i = 1, n do t[i] = i end return t end)",
+    )
+    .unwrap();
+    // A table counts one and each value in it one: 4095 numbers is 4096.
+    assert_eq!(
+        shop.eval("local t = {} for i = 1, 4095 do t[i] = i end return #call('bank', 'echo', t)")
+            .unwrap(),
+        json!(4095)
+    );
+    let why = refused(
+        &shop,
+        "(function() local t = {} for i = 1, 4096 do t[i] = i end return call('bank', 'echo', t) end)()",
+    );
+    assert!(
+        why.contains("can't be passed") && why.contains("at most 4096 values"),
+        "{why}"
+    );
+    // Together, not each: two tables of 2048 are too many.
+    let why = refused(
+        &shop,
+        "(function() local t = {} for i = 1, 2048 do t[i] = i end return call('bank', 'echo', t, t) end)()",
+    );
+    assert!(why.contains("at most 4096 values"), "{why}");
+    // The same going back.
+    assert_eq!(
+        shop.eval("return #call('bank', 'grow', 4095)").unwrap(),
+        json!(4095)
+    );
+    let why = refused(&shop, "call('bank', 'grow', 4096)");
+    assert!(
+        why.starts_with("bank.grow: ") && why.contains("at most 4096 values"),
+        "{why}"
+    );
+    // A table that holds the same table many times is counted each time.
+    let why = refused(
+        &shop,
+        "(function() local one = { 1, 2, 3 } local t = {} for i = 1, 2000 do t[i] = one end return call('bank', 'echo', t) end)()",
+    );
+    assert!(why.contains("at most 4096 values"), "{why}");
+    assert_eq!(
+        shop.eval("return call('bank', 'echo', 1)").unwrap(),
+        json!(1)
+    );
 }
 
 #[test]
