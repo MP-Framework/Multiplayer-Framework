@@ -1398,7 +1398,8 @@ fn ped_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
 }
 
 /// `camera.set(at, look, fov?, ms?)`, `camera.clear(ms?)`, `camera.held()`:
-/// a still camera for this resource ([`crate::script_cam`]).
+/// a still camera for this resource ([`crate::script_cam`]); and
+/// `camera.get()`, where the rendered camera is and which way it looks.
 fn camera_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     fn point(t: &Table, what: &str) -> mlua::Result<[f32; 3]> {
         let get = |k: &str| t.get::<Option<f32>>(k).ok().flatten();
@@ -1428,7 +1429,24 @@ fn camera_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     vm.function("camera", "clear", move |_, ms: Option<f64>| Ok(crate::script_cam::clear(&owner, ease(ms)?)))?;
     let owner = vm.name().to_owned();
     vm.function("camera", "held", move |_, ()| Ok(crate::script_cam::owner().is_some_and(|o| o == owner)))?;
+    // Three native reads (place, rotation, field of view) and a table: cheap, and safe to call every frame.
+    let mm = m.clone();
+    vm.function("camera", "get", move |lua: &Lua, ()| match crate::world::camera(&mm) {
+        Some(c) => to_lua(lua, &camera_json(&c)),
+        None => Ok(Value::Nil),
+    })?;
     Ok(())
+}
+
+/// What `camera.get()` gives: the place, then pitch and heading in degrees
+/// (heading 0 to 360, as `player(me).heading`) and the field of view.
+fn camera_json(c: &crate::world::Camera) -> Json {
+    serde_json::json!({
+        "x": c.at.x, "y": c.at.y, "z": c.at.z,
+        "pitch": c.pitch.to_degrees(),
+        "heading": c.heading.to_degrees().rem_euclid(360.0),
+        "fov": c.fov,
+    })
 }
 
 /// A resource's scripts end: `resource_stopping` runs first, then the clip
@@ -4506,6 +4524,40 @@ mod input_tests {
         assert!(crate::combat::holding("health-test-bus"));
         crate::combat::release_hold("health-test-bus");
         assert!(!crate::combat::holding("health-test-bus"));
+    }
+
+    /// `camera.get()` gives degrees, with the heading turned into 0 to 360.
+    #[test]
+    fn the_camera_is_given_in_degrees() {
+        use crate::world::Camera;
+        let j = super::camera_json(&Camera {
+            at: larp_mod_api::Vector3::new(1.0, 2.0, 3.0),
+            pitch: -std::f32::consts::FRAC_PI_4,
+            heading: -std::f32::consts::FRAC_PI_2,
+            fov: 50.0,
+        });
+        let near = |k: &str, want: f64| assert!((j[k].as_f64().unwrap() - want).abs() < 1e-4, "{k}: {j}");
+        near("x", 1.0);
+        near("y", 2.0);
+        near("z", 3.0);
+        near("pitch", -45.0);
+        near("heading", 270.0);
+        near("fov", 50.0);
+    }
+
+    /// With no game to ask, `camera.get()` is nil and does not error.
+    #[test]
+    fn camera_get_is_nil_without_a_game() {
+        use super::Runtime;
+        let m = larp_mod_api::Mod::new(&bare_host::API, "camera-get-test").unwrap();
+        let mut rt = Runtime::default();
+        let bundle = larp_net::Bundle::new(
+            "camera-get",
+            vec!["main.luau".into()],
+            [("main.luau".to_owned(), "seen = camera.get() == nil".to_owned())].into(),
+        );
+        rt.start(&m, bundle);
+        assert_eq!(rt.running["camera-get"].vm.eval("return { seen }").unwrap(), serde_json::json!([true]));
     }
 
     /// Resources in the game call each other's functions once they run, and

@@ -1140,16 +1140,37 @@ pub fn aim_state(m: &Mod, ped: Guid, shot: bool) -> (u16, [f32; 3]) {
     if bits & (f::AIMING | f::SHOOTING) == 0 {
         return (bits, [0.0; 3]);
     }
-    let (Some(from), Some(rot)) = (
-        m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new()).map(|r| r.vector()),
-        m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2)).map(|r| r.vector()),
-    ) else {
-        return (bits, [0.0; 3]);
-    };
-    // Rotations are radians in this build (x pitch, z heading).
-    let (pitch, heading) = (rot.x, rot.z);
-    let reach = AIM_REACH * pitch.cos();
-    (bits, [from.x - heading.sin() * reach, from.y + heading.cos() * reach, from.z + AIM_REACH * pitch.sin()])
+    let Some((from, pitch, heading)) = view(m) else { return (bits, [0.0; 3]) };
+    let ahead = forward(pitch, heading);
+    (bits, [from.x + ahead[0] * AIM_REACH, from.y + ahead[1] * AIM_REACH, from.z + ahead[2] * AIM_REACH])
+}
+
+/// Where the rendered camera is and which way it looks: radians (x pitch, z
+/// heading, as the game gives them), and the field of view in degrees.
+pub struct Camera {
+    pub at: Vector3,
+    pub pitch: f32,
+    pub heading: f32,
+    pub fov: f32,
+}
+
+/// The rendered camera's place, pitch and heading (radians), or None before the game answers.
+fn view(m: &Mod) -> Option<(Vector3, f32, f32)> {
+    let at = m.call(n::GET_FINAL_RENDERED_CAM_COORD, &Args::new())?.vector();
+    let rot = m.call(n::GET_FINAL_RENDERED_CAM_ROT, &Args::new().int(2))?.vector();
+    Some((at, rot.x, rot.z))
+}
+
+/// The rendered camera ([`Camera`]), or None before the game answers.
+pub fn camera(m: &Mod) -> Option<Camera> {
+    let (at, pitch, heading) = view(m)?;
+    let fov = m.call(n::GET_FINAL_RENDERED_CAM_FOV, &Args::new())?.float();
+    Some(Camera { at, pitch, heading, fov })
+}
+
+/// The unit vector a camera with this pitch and heading (radians) looks along.
+pub fn forward(pitch: f32, heading: f32) -> [f32; 3] {
+    [-heading.sin() * pitch.cos(), heading.cos() * pitch.cos(), pitch.sin()]
 }
 
 /// Whether `ped` fires this frame (true only on the frames a shot leaves).
@@ -1567,6 +1588,24 @@ pub fn last_damage_bone(m: &Mod, ped: Guid) -> Option<i32> {
 /// blocked, it does not react to threats, but not to being hit either.
 pub fn block_events(m: &Mod, ped: Guid, block: bool) {
     m.call(n::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, &Args::new().guid(ped).bool(block));
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::forward;
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn the_camera_looks_along_its_heading_and_pitch() {
+        // Heading 0 looks north (+y), 90 degrees to the west (-x); pitch tips it up.
+        assert!(close(forward(0.0, 0.0), [0.0, 1.0, 0.0]));
+        assert!(close(forward(0.0, 90f32.to_radians()), [-1.0, 0.0, 0.0]));
+        assert!(close(forward(90f32.to_radians(), 0.0), [0.0, 0.0, 1.0]));
+        assert!(close(forward(-30f32.to_radians(), 180f32.to_radians()), [0.0, -0.866_025_4, -0.5]));
+    }
 }
 
 #[cfg(test)]

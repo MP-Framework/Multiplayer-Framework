@@ -187,6 +187,7 @@ net.on("screen:chosen", function(src) set_zone(src, 0) end)  -- then into the sh
 | `camera.set` | `at, look, fov?, ms?` | Client. A still camera at `at` looking at `look` (both `{x, y, z}`, at most 500 m apart), for a character screen, a mirror or a scene. `fov` 5 to 130 (default 50). `ms` 0 to 10000: it eases there from where the view is, or from where this camera was. One at a time: a resource's call takes it over from another's. While it is held a teleport goes without the sky camera and the killer camera stays off; one already up finishes first. The world loads around the player, not the camera: keep it near them. `true`, or `false` and why (no camera on this game build, a place it can't aim from). It goes when the resource stops. | `camera.set({x=1,y=2,z=31}, {x=1,y=5,z=30.6}, 40, 800)` |
 | `camera.clear` | `ms?` | Client. Back to the game's camera, eased over `ms` (0 to 10000). `true`, or `false` when this resource held none. | `camera.clear(500)` |
 | `camera.held` | none | Client. Boolean: this resource holds the camera. | `camera.held()` |
+| `camera.get` | none | Client. Where the camera the player sees through is and which way it looks: `{x, y, z, pitch, heading, fov}`, degrees, `heading` 0 to 360 as `player(me).heading` (0 looks north, 90 west), `pitch` up is positive. nil before the game is up. Three native reads (place, rotation, field of view) and one table: safe to call every frame. | `local c = camera.get()` |
 | `car.lights` | `opts?` | Client. `car.lights({headlights?, high_beams?, indicators?, siren?})` holds those lights of the car you drive: `headlights` and `high_beams` are separate true/false options; an omitted high-beam request does not write that channel. Releasing a high-beam hold restores its prior value only if the held value is still readable and unchanged; `indicators` `"off"`, `"left"`, `"right"` or `"hazard"`; `siren` 0 to 5, the emergency light pattern (0 is off: it ends a pattern this resource set and leaves one the driver's own button made). **This sets the lights only. The siren sound stays the driver's own siren button; nothing here starts or stops it, and a pattern of 1 to 5 is silent until the driver presses that button.** A part you leave out is not yours and stays the game's; `car.lights({})` lets go of all lights you hold. Returns true, or false when you do not drive a car (on foot or in another seat), or a race has the car. A hold of a part replaces another resource's hold of the same part. Unknown or bad options raise. Your game reads the lights back as it always does, so other players see the same lights and nothing new is sent; a scripted horn is not part of this. If the driver or the game moves a part you hold (the headlight key, steering cancelling an indicator), it is checked within 250 ms for beams and indicators, or within a second for a siren pattern (up to five seconds after repeated failed reads). The hold ends when the resource stops, when its start fails, and when you leave the driver's seat or change character: the lights go back to the game's, and the pattern goes off only while it is still the one the script set (a pattern the driver's own siren button made stays). **Safe to call every frame.** A call only records the request: the game is written at most every 100 ms with the latest request, then checked at those intervals, so a call every frame for hours costs no more than one call. With no argument, `car.lights()` returns `{headlights, high_beams, indicators, siren}` for the car you drive (`siren` is the pattern, never the sound; a part the game cannot say yet is left out), or nil; the answer may be up to 200 ms old. | `car.lights({siren = 2, indicators = "hazard"})` |
 | `car.engine` | `on?` | Client. Switches the engine of the car you drive on or off; `true` or `false` holds that state, while nil or no argument releases your hold without starting it. Other values raise. Off also asks the game not to let the driver start it again. Returns true, or false when you do not drive a car or a race has the car. The engine is written once, then left alone: a call every frame does nothing more. When the resource stops, its start fails, or you leave the driver's seat, an engine it switched off stays off but the driver may start it again; one it switched on is left running. | `car.engine(false)` |
 | `ui.notify` | `text, ms?` | Void. First 300 characters, 500–15000 ms, default 4000. | `ui.notify("Ready", 2000)` |
@@ -621,6 +622,12 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetEntityCoords` | `e, ignored?` | World position vector3. | `GetEntityCoords(e,false)` |
 | `GetEntityHeading` | `e` | Heading degrees in [0,360). | `GetEntityHeading(e)` |
 | `GetEntityRotation` | `e, ignored?` | Degree vector3, fixed rotation order 2. | `GetEntityRotation(e,2)` |
+| `GetGameplayCamCoord` | none | World position vector3 of the gameplay camera, or `0,0,0` before the game answers. | `GetGameplayCamCoord()` |
+| `GetGameplayCamRot` | `ignored?` | Degree vector3 (pitch, roll, yaw) of the gameplay camera, fixed rotation order 2. | `GetGameplayCamRot(2)` |
+| `GetGameplayCamFov` | none | Field of view in degrees of the gameplay camera. | `GetGameplayCamFov()` |
+| `GetFinalRenderedCamCoord` | none | World position vector3 of the camera the player sees through (the gameplay camera, or a scripted one). | `GetFinalRenderedCamCoord()` |
+| `GetFinalRenderedCamRot` | `ignored?` | Degree vector3 (pitch, roll, yaw) of the rendered camera, fixed rotation order 2. | `GetFinalRenderedCamRot(2)` |
+| `GetFinalRenderedCamFov` | none | Field of view in degrees of the rendered camera. | `GetFinalRenderedCamFov()` |
 | `GetEntityPitch` | `e` | Rotation x in degrees. | `GetEntityPitch(e)` |
 | `GetEntityRoll` | `e` | Rotation y in degrees. | `GetEntityRoll(e)` |
 | `GetEntitySpeed` | `e` | Scalar game speed. | `GetEntitySpeed(e)` |
@@ -671,6 +678,20 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `EndFindVehicle` | `h` | Void. Discard cursor. | `EndFindVehicle(h)` |
 | `EndFindPed` | `h` | Void. Discard cursor. | `EndFindPed(h)` |
 | `EndFindObject` | `h` | Void. Discard cursor. | `EndFindObject(h)` |
+
+What you look at, as a ray from the camera 3 m along its direction (the heading turns left of north, as `GetEntityHeading`):
+
+```lua
+local c = camera.get()
+if c then
+  local p, h = math.rad(c.pitch), math.rad(c.heading)
+  local at = {
+    x = c.x - math.sin(h) * math.cos(p) * 3,
+    y = c.y + math.cos(h) * math.cos(p) * 3,
+    z = c.z + math.sin(p) * 3,
+  }
+end
+```
 
 All five shape calls use the same approximate search, **including the radius slot**. Maximum segment length 1000; radius clamped 0–50 plus 1 unit tolerance. Mask bit 2 selects vehicles, 4 or 8 peds, −1 both. Optional requesting entity is excluded and adds a visibility check. Only the first eight candidates along the segment are considered. Not terrain collision. Read results promptly: adding a test when 64 are pending clears them.
 
