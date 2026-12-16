@@ -30,6 +30,7 @@ without a file asks for visibility and name, then writes the setup.
 | `minute_ms` | integer | 2000 | 0–4294967295 real milliseconds per game minute; 0 freezes time. | `3000` |
 | `weather` | string | cycle | Blank or `"cycle"` for shared changes; `"none"` for local weather. Otherwise a name or `0x` hex value up to FFFFFFFF. Names are hashed, not checked against a list. | `"rain"` |
 | `ambient` | boolean | true | true/false: game pedestrians and traffic. With `false`, parked cars already there are cleared too, and in free roam the games share none of their own people, traffic and parked cars. | `false` |
+| `empty_world` | boolean | false | Free Roam for a custom gamemode. Skips installing default resources and hides built-in map icons for clients that support it. See [Empty world](#empty-world-for-custom-gamemodes). | `true` |
 | `wanted` | boolean | true | true/false: free roam wanted levels and police (`--no-wanted` turns them off). Players in one shared car share their stars. Never during races. With `false`, or with games and servers from before wanted levels, the police never come. | `false` |
 | `compact_voice` | boolean | true | true/false: send games that decode Opus and agree to it only the Opus part of each voice frame, about a quarter of the voice bytes (`--no-compact-voice` turns it off). With `false`, or with games and servers from before it, wideband games get each frame whole (8 kHz and Opus), as before. Games without Opus get the 8 kHz part either way. | `false` |
 | `traffic` | number | 0.6 | Free roam traffic cap, 0 to 1 (`--traffic`). | `0.5` |
@@ -46,6 +47,37 @@ that address, and a join by address alone trusts only an answer from `127.0.0.1`
 the join goes out through the router, which often can't lead it back in. Join it from the list,
 by invite code, or at the address it's bound to instead. The default bind, all interfaces,
 isn't affected.
+
+## Empty world for custom gamemodes
+
+Set `empty_world = true` at the top level. Use the usual `resources/` folder or
+point `resources` to an empty folder when enabling this on an existing server.
+Init and startup skip installing or updating bundled defaults in this mode.
+Resources already in the selected folder still load under the usual rules,
+and an explicitly configured optional resource still works.
+The `ambient`, `traffic`, `people` and `wanted` settings work as usual.
+
+Clients that support this mode must join in Free Roam. Free Roam ends the
+story's scripts after startup. On the supported title build SixM also hides
+the game's map icon records and their blips while connected. This mode also
+blocks the stock shop interaction script. The map keeps
+its Map tab and hides Jason & Lucia, Brief and Progress. BuckMe and cash are
+hidden on the map and gameplay HUD. The stock phone and weapon wheel controls
+are blocked, and selected story notification feeds are hidden. Focus is disabled
+and stamina is unlimited by default. Resources can set their own stamina drain.
+
+Loaded registered doors default to unlocked where the title exposes its door
+physics. An empty-world server resource can set a per-door lock with
+`SixM.SetDoorLocked`. Higher game script overrides still take priority.
+Place [sixm-ipl](../../resources/sixm-ipl/README.md) in your server's resources
+to choose which IPLs to remove.
+
+Older clients
+can still join under the server's build policy and use their usual map.
+
+The `--empty-world` flag takes precedence over `SIXM_EMPTY_WORLD` (`1`/`true` to
+enable it, `0`/`false` to disable it). The environment variable takes precedence
+over the TOML setting. These choices also apply to `sixm-server init`.
 
 ## Listing
 

@@ -120,6 +120,16 @@ set_join_zone(1000, true)                    -- everyone starts alone, in 1000 +
 net.on("screen:chosen", function(src) set_zone(src, 0) end)  -- then into the shared world
 ```
 
+### Empty-world door policy
+
+The server keeps one policy per door. A resource owns its rules until it releases
+them or stops. For the ID, run `doorprobe` near a registered door.
+
+| Function | Arguments | Result and limits | Example |
+| --- | --- | --- | --- |
+| `SixM.SetDoorLocked` | `id, locked` | Empty-world server only. ID is a 16-digit hex string. True locks, false unlocks, nil releases the rule. Up to 256 explicit rules per server. | `SixM.SetDoorLocked("6812ab5a722ab8ad", true)` |
+| `SixM.IsDoorLocked` | `id` | Empty-world server only. Boolean for the server's lock policy. A closed door can be unlocked. | `SixM.IsDoorLocked("6812ab5a722ab8ad")` |
+
 ## Client
 
 | Function | Arguments | Result and limits | Example |
@@ -249,6 +259,12 @@ Actions: menu, console, ride, spawn, chat, command_chat, roster, talk, radio, up
 Pad: a, b, x, y, up, down, left, right, lb, rb, lb+left, lb+right, rb+up, rb+down.
 Keys (case-insensitive): ASCII letters and digits, f1–f12, enter/return, escape/esc, tab, space, backspace, up/down/left/right, pageup, pagedown, home, end, shift, ctrl, insert, delete, capital/capslock, lalt/alt, rshift, rcontrol, minus, equals, lbracket, rbracket, backslash, semicolon, apostrophe, comma, period, slash or /, grave/backquote or the backtick, numpad0–numpad9 and numpad followed by multiply, add, subtract, decimal or divide.
 
+### Empty-world stamina
+
+| Function | Arguments | Result and limits | Example |
+| --- | --- | --- | --- |
+| `SetStaminaDrainMultiplier` | `multiplier` | A finite nonnegative number, or nil to release the resource's override. Applies in empty worlds. The first active resource by name with an override wins. | `SetStaminaDrainMultiplier(0.5)` |
+
 ### Resource-specific bindings
 
 The functions down to `race.world` are limited to the named resources. The rest require a declared page. A Windows client needs the browser helper and WebView2 to display it. Page requests expire after 15 seconds. Use JSON up to 32 KiB, depth at most 32 and up to 8192 nodes. Invalid messages may raise before sending.
@@ -293,6 +309,21 @@ The functions down to `race.world` are limited to the named resources. The rest 
 | `SetNuiFocus` | `keyboard, cursor` | Success and nil, or false and error. Release with both false. | `SetNuiFocus(true, true)` |
 | `SetNuiFocusKeepInput` | `keep` | Success and nil, or false and error. True removes explicit blocking, not keyboard duplication. | `SetNuiFocusKeepInput(false)` |
 | `RegisterNUICallback` | `name, fn` | Void. Up to 128 distinct names; re-register replaces. Use 1–96 ASCII letters, digits, dots, underscores or hyphens, except `.` and `..`. Reply once with `cb(value)`. | `RegisterNUICallback("ok", function(data,cb) cb({ok=true}) end)` |
+
+### IPL controls
+
+These client functions are reserved for the [sixm-ipl resource](../../resources/sixm-ipl/README.md).
+An IPL hash is a 16-digit hex string.
+
+| Function | Arguments | Result and limits | Example |
+| --- | --- | --- | --- |
+| `ipl.ready` | none | True in an empty-world Free Roam session. | `ipl.ready()` |
+| `ipl.nearby_hash` | `index` | Hash string from the most recent local `iplnear` scan, or nil. | `ipl.nearby_hash(1)` |
+| `ipl.active` | `hash` | Boolean for a known IPL, or nil when unavailable. | `ipl.active("DCF8F998364AC4B7")` |
+| `ipl.remove_configured` | `hash` | Removes an active placement. True when first tracked. Up to 256 placements. | `ipl.remove_configured("DCF8F998364AC4B7")` |
+| `ipl.restore_configured` | none | Requests the placements the resource removed. Returns the number still pending. | `ipl.restore_configured()` |
+| `ipl.can_trial` | none | True when the server address is loopback. | `ipl.can_trial()` |
+| `ipl.change` | `hash, active` | Boolean. On loopback, starts or restores one manual trial. | `ipl.change("DCF8F998364AC4B7", false)` |
 
 ## Events
 

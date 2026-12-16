@@ -31,4 +31,4 @@ SixM isn't tied to one runner. It loads into any runner with a mod loader: Larp 
 
 ## Licence
 
-SixM is [GPL-3.0-or-later](LICENSE). Some of it is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. All [third-party notices](docs/dev/attribution.md).
+SixM is [GPL-3.0-or-later](LICENSE). Some of it is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. Empty-world HUD layouts also draw on [KeepMyHUD](https://github.com/neocromicon/KeepMyHUD) by neocromicon (MIT). See the [third-party notices](docs/dev/attribution.md).

@@ -126,6 +126,9 @@ struct Args {
     /// No game people or traffic.
     #[arg(long)]
     no_ambient: bool,
+    /// Start a Free Roam world for custom resources.
+    #[arg(long, global = true)]
+    empty_world: bool,
     /// No wanted levels in free roam: the police never come (as on servers before wanted levels).
     #[arg(long)]
     no_wanted: bool,
@@ -193,6 +196,15 @@ struct Args {
 }
 
 impl Args {
+    fn settle_empty_world(&mut self, given: &clap::ArgMatches, env: Option<bool>) {
+        if !matches!(given.value_source("empty_world"), Some(clap::parser::ValueSource::CommandLine)) {
+            self.empty_world = env.unwrap_or(self.empty_world);
+        }
+        if self.empty_world {
+            self.list_story = false;
+        }
+    }
+
     /// `who` and `list` say the same thing: each follows from the other.
     fn settle(&mut self) {
         use reach::Who;
@@ -346,7 +358,7 @@ fn stamp() -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Path) -> Vec<String> {
+fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Path, empty_override: Option<bool>) -> Vec<String> {
     let mut problems = Vec::new();
     match config::read(file, true) {
         Ok(Some(c)) => {
@@ -357,6 +369,7 @@ fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Pat
         Ok(None) => problems.push("missing server settings".into()),
         Err(e) => problems.push(e),
     }
+    args.settle_empty_world(given, empty_override);
     args.settle();
     if let Err(e) = set_time(&mut World::default(), &args.time) {
         problems.push(format!("--time: {e}"));
@@ -376,6 +389,24 @@ fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Pat
 }
 
 #[test]
+fn empty_world_setting_respects_flag_env_and_toml() {
+    for (tail, config, env, expected) in [
+        (&[][..], true, None, true),
+        (&[][..], true, Some(false), false),
+        (&[][..], false, Some(true), true),
+        (&["--empty-world"][..], false, Some(false), true),
+        (&["init", "--empty-world"][..], false, Some(false), true),
+    ] {
+        let given = Args::command().try_get_matches_from(["sixm-server"].into_iter().chain(tail.iter().copied())).unwrap();
+        let mut args = Args::from_arg_matches(&given).unwrap();
+        let settings = toml::from_str(&format!("empty_world = {config}\n[list]\nstory = true")).unwrap();
+        config::apply(&mut args, &given, settings);
+        args.settle_empty_world(&given, env);
+        assert_eq!((args.empty_world, args.list_story, args.no_ambient), (expected, !expected, false));
+    }
+}
+
+#[test]
 fn preflight_reports_multiple_problems_without_creating_files() {
     let root = std::env::temp_dir().join(format!("sixm-no-preflight-{}", std::process::id()));
     assert!(!root.exists());
@@ -385,7 +416,7 @@ fn preflight_reports_multiple_problems_without_creating_files() {
         "sixm-server", "--check-config", "--time", "26:61", "--resources", resources.to_str().unwrap()
     ]).unwrap();
     let mut args = Args::from_arg_matches(&matches).unwrap();
-    let problems = check_config(&mut args, &matches, &config);
+    let problems = check_config(&mut args, &matches, &config, None);
     assert!(problems.len() >= 3, "{problems:?}");
     assert!(!root.exists());
 }
@@ -402,8 +433,17 @@ fn main() {
             larp_net::BUILD, larp_net::proto::VERSION, env!("SIXM_SERVER_COMMIT"));
         return;
     }
+    let empty_override = match std::env::var("SIXM_EMPTY_WORLD") {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" => Some(true),
+            "0" | "false" => Some(false),
+            _ => return stop("SIXM_EMPTY_WORLD must be 1, 0, true, or false".into()),
+        },
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => return stop(format!("SIXM_EMPTY_WORLD: {e}")),
+    };
     if args.check_config {
-        let problems = check_config(&mut args, &given, &config_path);
+        let problems = check_config(&mut args, &given, &config_path, empty_override);
         for problem in &problems {
             eprintln!("{problem}");
         }
@@ -423,7 +463,7 @@ fn main() {
         if std::env::args_os().len() == 1 && !config_path.exists() && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             println!("Welcome: this sets up your sixm server.");
             let Some((who, name)) = reach::ask(&mut std::io::stdin().lock(), &mut std::io::stdout(), "my sixm server") else { return };
-            if let Err(e) = config::init(std::path::Path::new("."), true).and_then(|_| config::save(&config_path, who, Some(&name))) {
+            if let Err(e) = config::init(std::path::Path::new("."), true, empty_override == Some(true)).and_then(|_| config::save(&config_path, who, Some(&name))) {
                 return stop(e);
             }
         }
@@ -444,7 +484,16 @@ fn main() {
             Ok(None) => println!("{} no {} here: the defaults and flags (`sixm-server init` writes one)", stamp(), config_path.display()),
             Err(e) => return stop(e),
         }
+        args.settle_empty_world(&given, empty_override);
         args.settle();
+    } else if matches!(&args.command, Some(Command::Init)) {
+        let asked = given.value_source("config") == Some(clap::parser::ValueSource::CommandLine);
+        match config::read(&config_path, asked && config_path.exists()) {
+            Ok(Some(c)) => config::apply(&mut args, &given, c),
+            Ok(None) => {}
+            Err(e) => return stop(e),
+        }
+        args.settle_empty_world(&given, empty_override);
     }
     match args.command {
         Some(Command::New { name }) => {
@@ -461,7 +510,8 @@ fn main() {
         Some(Command::Init) => match config::init(
             std::path::Path::new("."),
             // `update_resources = false` holds for init too (the Docker entrypoint runs it).
-            !args.no_update_resources && config::read(&config_path, false).ok().flatten().is_none_or(|c| c.updates_resources()),
+            !args.no_update_resources,
+            args.empty_world,
         ) {
             Ok(did) => {
                 for d in did {
@@ -482,7 +532,7 @@ fn main() {
             }
         },
         None => {
-            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient,
+            let mut world = World { ms_per_minute: args.minute_ms, ambient: !args.no_ambient, empty_world: args.empty_world,
                 traffic: Some(args.traffic), people: Some(args.people), ..World::default() };
             if let Err(e) = set_time(&mut world, &args.time) {
                 return stop(format!("--time: {e}"));
@@ -516,17 +566,19 @@ fn main() {
             }
             if !dir.is_dir() {
                 println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
-            } else {
+            } else if !args.empty_world || args.online {
                 // A newer build brings its default resources up to date
                 // before they start (the Docker entrypoint's init did already).
-                restart::resources_at(&dir, args.online);
-                match bundled::update(&dir, larp_net::BUILD, config::bundled_files(), bundled::HISTORY, !args.no_update_resources, bundled::When::Start) {
-                    Ok(r) => {
-                        if let Some(said) = r.summary(&dir, larp_net::BUILD) {
-                            println!("{} {said}", stamp());
+                restart::resources_at(&dir, !args.empty_world, args.online);
+                if !args.empty_world {
+                    match bundled::update(&dir, larp_net::BUILD, config::bundled_files(), bundled::HISTORY, !args.no_update_resources, bundled::When::Start) {
+                        Ok(r) => {
+                            if let Some(said) = r.summary(&dir, larp_net::BUILD) {
+                                println!("{} {said}", stamp());
+                            }
                         }
+                        Err(e) => println!("{} resources: the default resources were not all updated: {e}", stamp()),
                     }
-                    Err(e) => println!("{} resources: the default resources were not all updated: {e}", stamp()),
                 }
                 if args.online {
                     match bundled::update(&dir, larp_net::BUILD, config::ONLINE, bundled::OPTIONAL_HISTORY, !args.no_update_resources, bundled::When::Optional) {
@@ -699,7 +751,8 @@ fn set_time(world: &mut World, t: &str) -> Result<(), String> {
 fn show(w: &World) -> String {
     let weather = if w.weather == 0 { "each game's own".to_owned() } else { format!("{:08x}", w.weather) };
     let clock = if w.ms_per_minute == 0 { "stopped".to_owned() } else { format!("{} ms a minute", w.ms_per_minute) };
-    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}, traffic {}, people {}",
+    let mode = if w.empty_world { ", empty world" } else { "" };
+    format!("{:02}:{:02} ({clock}), weather {weather}, ambient {}, traffic {}, people {}{mode}",
         w.hour, w.minute, if w.ambient { "on" } else { "off" },
         w.traffic.map_or(1.0, |v| v.value()), w.people.map_or(1.0, |v| v.value()))
 }

@@ -35,6 +35,19 @@ const STORY: u8 = 2;
 /// before 2026-12-07, which knows no modes.
 const UNKNOWN: u8 = 3;
 static ACTIVE: AtomicU8 = AtomicU8::new(UNREAD);
+static SHOPS_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+/// Stop a shop that was already open. Future starts are refused by the same
+/// filter as missions until the connection ends. The title starts shops itself.
+pub(crate) fn suppress_shops(m: &Mod, suppress: bool) {
+    if SHOPS_SUPPRESSED.swap(suppress, Ordering::AcqRel) == suppress {
+        return;
+    }
+    if suppress {
+        let threads = roam::end_world_shops(m);
+        m.log(&format!("empty world: stock shop starts blocked, {} active threads asked to exit", threads.len()));
+    }
+}
 
 /// The mode sixm keeps itself ([`FREE`] or [`STORY`]; 0: it doesn't).
 static OWN: AtomicU8 = AtomicU8::new(0);
@@ -162,7 +175,12 @@ fn note_own(m: &Mod, mode: u8, up: bool) -> Result<(), String> {
 /// was chosen), or this game's own, where no free-roam mod keeps it.
 pub fn start(m: &Mod) {
     let asker = m.clone();
-    m.on_script_start(move |hash| OWN.load(Ordering::Relaxed) != FREE || roam::may_start(&asker, hash));
+    m.on_script_start(move |hash| {
+        if hash == roam::WORLD_SHOPS && SHOPS_SUPPRESSED.load(Ordering::Acquire) {
+            return false;
+        }
+        OWN.load(Ordering::Relaxed) != FREE || roam::may_start(&asker, hash)
+    });
     let legacy =
         !ALONE.load(Ordering::Relaxed) && mods().is_some_and(|f| f.join(FREEMODE_FILE).is_file());
     let own = std::fs::read_to_string(own_file(m)).ok();

@@ -158,6 +158,7 @@ pub struct Config {
     minute_ms: Option<u32>,
     weather: Option<String>,
     ambient: Option<bool>,
+    empty_world: Option<bool>,
     wanted: Option<bool>,
     idle_heartbeat: Option<bool>,
     compact_voice: Option<bool>,
@@ -319,11 +320,6 @@ impl Config {
         Ok(tag)
     }
 
-    /// Whether a newer build may replace bundled resource files the host didn't change.
-    pub fn updates_resources(&self) -> bool {
-        self.update_resources.unwrap_or(true)
-    }
-
     pub fn rules(&self, path: &Path) -> Result<larp_net::server::HostRules, String> {
         use std::io::Read;
         let mut words = String::new();
@@ -381,6 +377,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     take!(time);
     take!(minute_ms);
     take!(resources);
+    take!(empty_world);
     take!(first_join);
     take!(introduce);
     take!(key);
@@ -604,7 +601,7 @@ pub fn remove_admin(path: &Path, key: &str) -> Result<(), String> {
 /// and the default resources. Leaves alone what is there, except bundled
 /// resource files a newer build may update ([`crate::bundled`], unless
 /// `update_resources` is off). Says what it did.
-pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
+pub fn init(dir: &Path, update_resources: bool, empty_world: bool) -> Result<Vec<String>, String> {
     let mut did = Vec::new();
     let mut write = |path: PathBuf, text: &str| -> Result<(), String> {
         if path.exists() {
@@ -621,6 +618,10 @@ pub fn init(dir: &Path, update_resources: bool) -> Result<Vec<String>, String> {
     write(dir.join("server.toml"), TEMPLATE)?;
     write(dir.join("admins.txt"), ADMINS_HEADER)?;
     let resources = dir.join("resources");
+    if empty_world {
+        std::fs::create_dir_all(&resources).map_err(|e| format!("resources: {e}"))?;
+        return Ok(did);
+    }
     // A resource update that can't be done is said, not a failed init: the
     // Docker entrypoint runs init before every start, and the server must
     // still start (the update left the folder as it was).
@@ -992,10 +993,32 @@ mod tests {
     }
 
     #[test]
+    fn empty_world_init_leaves_resources_under_owner_control() {
+        let dir = std::env::temp_dir().join(format!("sixm-init-empty-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        init(&dir, true, true).unwrap();
+        let resources = dir.join("resources");
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 0);
+        let custom = resources.join("custom");
+        std::fs::create_dir(&custom).unwrap();
+        let script = custom.join("server.luau");
+        std::fs::write(&script, "-- custom resource").unwrap();
+        init(&dir, true, true).unwrap();
+        assert_eq!(std::fs::read_dir(&resources).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "-- custom resource");
+        std::fs::remove_file(script).unwrap();
+        std::fs::remove_dir(custom).unwrap();
+        std::fs::remove_dir(resources).unwrap();
+        std::fs::remove_file(dir.join("server.toml")).unwrap();
+        std::fs::remove_file(dir.join("admins.txt")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn init_and_admins() {
         let dir = std::env::temp_dir().join(format!("sixm-init-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let did = init(&dir, true).unwrap();
+        let did = init(&dir, true, false).unwrap();
         assert!(did.iter().all(|d| d.starts_with("wrote")), "{did:?}");
         assert!(dir.join("resources/chat/client.luau").exists());
         assert!(dir.join("resources/voice/server.luau").exists());
@@ -1005,18 +1028,18 @@ mod tests {
         assert!(dir.join("resources/race/server.luau").exists());
         assert!(dir.join("resources/roster/client.luau").exists());
         assert!(dir.join("resources/roster/ui/roster.js").exists());
-        assert!(init(&dir, true).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
+        assert!(init(&dir, true, false).unwrap().iter().all(|d| d.starts_with("kept")), "a second init changes nothing");
         // The Docker entrypoint runs init on every start: a host's edits must survive it.
         let edited = "max_players = 5\n";
         std::fs::write(dir.join("server.toml"), edited).unwrap();
         std::fs::write(dir.join("resources/chat/client.luau"), "-- mine\n").unwrap();
-        init(&dir, true).unwrap();
+        init(&dir, true, false).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("server.toml")).unwrap(), edited);
         assert_eq!(std::fs::read_to_string(dir.join("resources/chat/client.luau")).unwrap(), "-- mine\n");
         // A resource update that can't be done doesn't fail init (Docker runs it before every start).
         std::fs::remove_file(dir.join("resources/chat/server.luau")).unwrap();
         std::fs::create_dir_all(dir.join("resources/chat/server.luau/x")).unwrap();
-        let did = init(&dir, true).unwrap();
+        let did = init(&dir, true, false).unwrap();
         assert!(did.iter().any(|d| d.contains("were not updated") && d.contains("can't read")), "{did:?}");
         std::fs::remove_dir_all(dir.join("resources/chat/server.luau")).unwrap();
 

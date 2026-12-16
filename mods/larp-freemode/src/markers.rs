@@ -15,6 +15,7 @@
 //! found by its PE header (this build's size and time stamp). On any other
 //! build it does nothing.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Marker ids of the story's missions (the first word of a map-icon
@@ -119,37 +120,122 @@ fn base() -> usize {
     b
 }
 
-/// Hides the markers in [`MARKERS`]: (records switched off, blips removed),
-/// or `None` if the title is not this build.
-pub fn hide() -> Option<(u32, u32)> {
-    let base = base();
-    if base <= 1 {
-        return None;
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Icon {
+    record: usize,
+    definition: usize,
+    id: u32,
+}
+
+impl Icon {
+    fn shown(self) -> *mut u16 {
+        (self.record + ICON_SHOWN_AT) as *mut u16
     }
-    let mut records = 0;
-    let mut blips = 0;
-    // SAFETY: the title's own structures, read and written on the game
-    // thread under the title's native lock, the way its natives do.
+}
+
+/// Remembers the visible records changed by an empty-world session.
+#[allow(dead_code)] // Called by SixM, which also includes this module.
+pub struct HiddenIcons {
+    shown: BTreeMap<Icon, u16>,
+}
+
+#[allow(dead_code)]
+impl HiddenIcons {
+    pub const fn new() -> Self {
+        Self { shown: BTreeMap::new() }
+    }
+
+    pub fn hide(&mut self) -> Option<(u32, u32)> {
+        hide_icons(Some(self))
+    }
+
+    pub fn restore(&mut self) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let mut shown = std::mem::take(&mut self.shown);
+        // Use the current lists. An old address alone does not identify a live record.
+        with_title(|base| unsafe {
+            visit_icons(base, |icon| {
+                if let Some(flags) = shown.remove(&icon) {
+                    let at = icon.shown();
+                    if at.read_unaligned() == 0 {
+                        at.write_unaligned(flags);
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// The caller holds the title's native lock for the traversal.
+unsafe fn visit_icons(base: usize, mut visit: impl FnMut(Icon)) {
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK);
-        lock(base + NATIVE_LOCK);
         for (head, next_at) in ICON_LISTS {
             let mut record = ((base + head) as *const usize).read();
             let mut steps = 0;
             while record != 0 && steps < 20_000 {
                 let definition = (record as *const usize).read();
-                if definition != 0 && MARKERS.contains(&(definition as *const u32).read()) {
-                    let shown = (record + ICON_SHOWN_AT) as *mut u16;
-                    if shown.read_unaligned() != 0 {
-                        shown.write_unaligned(0);
-                        records += 1;
-                    }
+                if definition != 0 {
+                    visit(Icon { record, definition, id: (definition as *const u32).read() });
                 }
                 record = ((record + next_at) as *const usize).read();
                 steps += 1;
             }
         }
+    }
+}
+
+fn with_title<T>(run: impl FnOnce(usize) -> T) -> Option<T> {
+    let base = base();
+    if base <= 1 {
+        return None;
+    }
+    // SAFETY: the title was checked by its PE header. These are the same
+    // game-thread lock calls the title uses when working on this data.
+    unsafe {
+        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK);
+        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK);
+        lock(base + NATIVE_LOCK);
+        let result = run(base);
+        unlock(base + NATIVE_LOCK);
+        Some(result)
+    }
+}
+
+/// Hides the markers in [`MARKERS`]: (records switched off, blips removed),
+/// or `None` if the title is not this build.
+pub fn hide() -> Option<(u32, u32)> {
+    hide_icons(None)
+}
+
+fn hide_icons(mut session: Option<&mut HiddenIcons>) -> Option<(u32, u32)> {
+    let mut records = 0;
+    let mut blips = 0;
+    let mut ids = BTreeSet::new();
+    let mut previous = session.as_mut().map(|s| std::mem::take(&mut s.shown));
+    // SAFETY: these are the title's icon lists and blip pool, under its lock.
+    with_title(|base| unsafe {
+        visit_icons(base, |icon| {
+            if session.is_some() && icon.id != 0 {
+                ids.insert(icon.id);
+            }
+            if !ids.contains(&icon.id) && !MARKERS.contains(&icon.id) {
+                return;
+            }
+            let at = icon.shown();
+            let shown = at.read_unaligned();
+            if let Some(s) = session.as_mut() {
+                let old = previous.as_mut().and_then(|p| p.remove(&icon)).unwrap_or(0);
+                if old != 0 || shown != 0 {
+                    s.shown.entry(icon).or_insert(if shown != 0 { shown } else { old });
+                }
+            }
+            if shown != 0 {
+                at.write_unaligned(0);
+                records += 1;
+            }
+        });
         let pool = ((base + BLIP_POOL) as *const usize).read();
         if pool != 0 {
             let items = (pool as *const usize).read();
@@ -162,7 +248,8 @@ pub fn hide() -> Option<(u32, u32)> {
                     continue;
                 }
                 let item = items + size * i;
-                if MARKERS.contains(&((item + BLIP_MARKER_AT) as *const u32).read()) {
+                let id = ((item + BLIP_MARKER_AT) as *const u32).read();
+                if MARKERS.contains(&id) || ids.contains(&id) {
                     let remove = (item + BLIP_REMOVE_AT) as *mut u8;
                     if remove.read() == 0 {
                         remove.write(1);
@@ -171,7 +258,6 @@ pub fn hide() -> Option<(u32, u32)> {
                 }
             }
         }
-        unlock(base + NATIVE_LOCK);
-    }
-    Some((records, blips))
+        (records, blips)
+    })
 }

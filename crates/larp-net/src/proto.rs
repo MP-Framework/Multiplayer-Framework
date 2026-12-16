@@ -205,6 +205,9 @@ pub struct World {
     pub weather: u32,
     /// The game's ambient peds and traffic: off, every client clears them.
     pub ambient: bool,
+    /// Free Roam with built-in map icons hidden, for peers that agreed to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub empty_world: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weather_segment: Option<WeatherSegment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,9 +216,11 @@ pub struct World {
     pub people: Option<Density>,
 }
 
+fn is_false(value: &bool) -> bool { !value }
+
 impl Default for World {
     fn default() -> Self {
-        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, weather_segment: None, traffic: None, people: None }
+        World { hour: 12, minute: 0, second: 0, ms_per_minute: 2000, weather: 0, ambient: true, empty_world: false, weather_segment: None, traffic: None, people: None }
     }
 }
 

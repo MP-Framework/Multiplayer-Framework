@@ -1,0 +1,361 @@
+//! Empty-world HUD visibility for the supported title.
+//! The cash, bank, stamina and focus layouts follow neocromicon's
+//! KeepMyHUD v1.0.1 (https://github.com/neocromicon/KeepMyHUD), MIT.
+//! See KEEPMYHUD-LICENSE for its notice.
+use larp_mod_api::Mod;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const DISPATCH: usize = 0x4dda160;
+const ENTRY: [u8; 32] = [
+    0x48, 0x8b, 0x01, 0x4c, 0x8d, 0x05, 0x36, 0, 0, 0, 0x48, 0x8b, 0x40, 0x38, 0x4c, 0x39, 0xc0,
+    0x0f, 0x84, 0x29, 0, 0, 0, 0x4c, 0x8d, 0x05, 0x12, 1, 0, 0, 0x4c, 0x39,
+];
+const STOLEN: usize = 17;
+const OR_VTABLE: usize = 0x61b0e60;
+const HUD_MANAGER: usize = 0x78aeed0;
+
+static HOOK: OnceLock<Option<(usize, &'static [AtomicUsize; 6])>> = OnceLock::new();
+
+fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    crate::pool::copy(at, &mut bytes).then_some(bytes)
+}
+
+fn ptr(at: usize) -> Option<usize> {
+    let pointer = usize::from_le_bytes(read(at)?);
+    (pointer > 0x10000).then_some(pointer)
+}
+
+fn predicate(
+    base: usize,
+    manager: usize,
+    slot: u32,
+    count: u16,
+    show: usize,
+    children: u16,
+) -> Option<usize> {
+    let node = ptr(manager + 0x20 + slot as usize * 8)?;
+    if u32::from_le_bytes(read(node + 8)?) != 8
+        || u32::from_le_bytes(read(node + 0xc)?) != slot
+        || u16::from_le_bytes(read(node + 0x18)?) != count
+    {
+        return None;
+    }
+    let rule = ptr(ptr(node + 0x10)? + show * 8)?;
+    let predicate = ptr(rule + 8)?;
+    (u32::from_le_bytes(read(rule)?) == 4
+        && ptr(predicate)? == base + OR_VTABLE
+        && u16::from_le_bytes(read(predicate + 0x10)?) == children)
+        .then_some(predicate)
+}
+
+const MAP_VTABLE: usize = 0x61a71e0;
+
+fn map_show(base: usize, manager: usize, slot: u32, count: u16) -> Option<usize> {
+    let node = ptr(manager + 0x20 + slot as usize * 8)?;
+    if u32::from_le_bytes(read(node + 8)?) != 2
+        || u32::from_le_bytes(read(node + 12)?) != slot
+        || u16::from_le_bytes(read(node + 24)?) != count
+    {
+        return None;
+    }
+    let rules = ptr(node + 16)?;
+    let rule = ptr(rules + (count as usize - 1) * 8)?;
+    let show = ptr(rule + 8)?;
+    (u32::from_le_bytes(read(rule)?) == 1 && ptr(show)? == base + MAP_VTABLE).then_some(show)
+}
+
+fn stub(base: usize, slots: usize) -> Vec<u8> {
+    let mut code = vec![0x48, 0x8b, 0x01]; // mov rax, [rcx]
+    for (index, table) in [OR_VTABLE, MAP_VTABLE, OR_VTABLE].into_iter().enumerate() {
+        code.extend([0x49, 0xb8]);
+        code.extend((base + table).to_le_bytes());
+        code.extend([0x4c, 0x39, 0xc0, 0x75, 24]); // skip this pair on vtable mismatch
+        code.extend([0x49, 0xb8]);
+        code.extend((slots + index * 16).to_le_bytes());
+        code.extend([0x49, 0x3b, 0x08, 0x74, 6]); // first pointer matches
+        code.extend([0x49, 0x3b, 0x48, 8, 0x75, 3]); // skip hide on second mismatch
+        code.extend([0x31, 0xc0, 0xc3]); // return false
+    }
+
+    // Reproduce the stolen instructions, relocating the RIP-relative LEA.
+    code.extend([0x49, 0xb8]); // original: mov r8, original LEA target
+    code.extend((base + DISPATCH + 10 + 0x36).to_le_bytes());
+    code.extend(&ENTRY[10..STOLEN]);
+    code.extend(crate::crashfix::jump(base + DISPATCH + STOLEN));
+    code
+}
+
+/// Reuse an earlier DLL's live state only when the whole guard is ours.
+fn previous_state<T>(
+    at: usize,
+    state_offset: usize,
+    build: impl FnOnce(usize) -> Vec<u8>,
+) -> Option<&'static T> {
+    let jump = read::<14>(at)?;
+    if jump[..6] != crate::crashfix::jump(0)[..6] {
+        return None;
+    }
+    let entry = usize::from_le_bytes(jump[6..].try_into().ok()?);
+    let state = ptr(entry.checked_add(state_offset)?)?;
+    let code = build(state);
+    let mut installed = vec![0; code.len()];
+    if !state.is_multiple_of(std::mem::align_of::<T>())
+        || !crate::pool::copy(entry, &mut installed)
+        || installed != code
+        || !crate::pool::readable(state, std::mem::size_of::<T>())
+    {
+        return None;
+    }
+    // SAFETY: our exact guard points to AtomicUsize storage leaked at installation.
+    Some(unsafe { &*(state as *const T) })
+}
+
+fn install(m: &Mod) -> Option<(usize, &'static [AtomicUsize; 6])> {
+    let base = crate::pool::title()?;
+    let at = base + DISPATCH;
+    // First predicate pair begins with an immediate pointer to slots[0].
+    if let Some(slots) = previous_state(at, 20, |slots| stub(base, slots)) {
+        return Some((base, slots));
+    }
+    if read::<32>(at)? != ENTRY {
+        m.log("empty world: money HUD dispatch does not match this title build");
+        return None;
+    }
+    // Process-lifetime storage, like the title guard that reads it.
+    let slots = Box::leak(Box::new([const { AtomicUsize::new(0) }; 6]));
+    let code = stub(base, slots.as_ptr() as usize);
+    let status = crate::crashfix::install("money HUD", at, &ENTRY[..STOLEN], STOLEN, &code);
+    m.log(&format!("empty world: money HUD: {status}"));
+    (status == "the guard is in").then_some((base, slots))
+}
+
+pub(crate) fn update(m: &Mod, enabled: bool, unlimited: bool) {
+    if !enabled {
+        clear();
+        return;
+    }
+    story_widgets::update(m);
+    let Some((base, slots)) = *HOOK.get_or_init(|| install(m)) else {
+        return;
+    };
+    let manager = ptr(base + HUD_MANAGER);
+    // KeepMyHUD v1.0.1's cash and bank node layouts on this title build.
+    let cash = manager.and_then(|manager| predicate(base, manager, 5, 1, 0, 14));
+    let bank = manager.and_then(|manager| predicate(base, manager, 7, 2, 1, 13));
+    slots[0].store(cash.unwrap_or(0), Ordering::Release);
+    slots[1].store(bank.unwrap_or(0), Ordering::Release);
+    let map_cash = manager.and_then(|manager| map_show(base, manager, 120, 1));
+    let map_bank = manager.and_then(|manager| map_show(base, manager, 121, 2));
+    slots[2].store(map_cash.unwrap_or(0), Ordering::Release);
+    slots[3].store(map_bank.unwrap_or(0), Ordering::Release);
+    let stamina = manager
+        .filter(|_| unlimited)
+        .and_then(|mgr| predicate(base, mgr, 63, 3, 2, 11));
+    let focus = manager.and_then(|mgr| predicate(base, mgr, 60, 3, 2, 9));
+    slots[4].store(stamina.unwrap_or(0), Ordering::Release);
+    slots[5].store(focus.unwrap_or(0), Ordering::Release);
+}
+
+pub(crate) fn clear() {
+    story_widgets::clear();
+    if let Some(Some((_, slots))) = HOOK.get() {
+        for slot in *slots {
+            slot.store(0, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_branches_to_hide_or_the_relocated_dispatch() {
+        let base = 0x1234_0000;
+        let code = stub(base, 0x4567_0000);
+        let target = |at: usize| at + 2 + code[at + 1] as usize;
+        for offset in [0, 39, 78] {
+            let hide = target(offset + 31);
+            assert_eq!(&code[hide..hide + 3], &[0x31, 0xc0, 0xc3]);
+            assert_eq!(target(offset + 16), hide + 3);
+            assert_eq!(target(offset + 37), hide + 3);
+        }
+        let original = target(78 + 16);
+        assert_eq!(
+            &code[original + 2..original + 10],
+            &(base + DISPATCH + 0x40).to_le_bytes()
+        );
+        assert_eq!(&code[original + 10..original + 17], &ENTRY[10..STOLEN]);
+        assert_eq!(
+            &code[original + 17..],
+            &crate::crashfix::jump(base + DISPATCH + STOLEN)
+        );
+    }
+}
+
+// Filter the map's tab items as the UI propagates effective visibility.
+// Never edit the tab list or change its indices (Map is index 1).
+mod story_widgets {
+    use super::*;
+
+    const SHOW: usize = 0x66a2e0;
+    const PROLOGUE: [u8; 14] = [
+        0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0xba, 1, 0, 0, 0, 0x48, 0x89, 0xce,
+    ];
+    const TAB_VTABLE: usize = 0x6314590;
+    const MAP: u32 = 0x8646b488;
+    // PRE_Tab_Characters, PRE_Tab_Brief, PRE_Tab_Progress
+    const STORY: [u32; 3] = [0xd2a7c3ca, 0xa31aca91, 0xe3d2ac98];
+    // Case-sensitive widget names from the title's HUD layouts.
+    const FEEDS: &[u32] = &[
+        0xc600e536, // GRD_Notification_Feed_Simple
+        0xe13eea0d, // PRE_NotificationBar
+        0x8283fafc, // PAN_Notification_Bar
+        0xb5bae680, // SP_Notification_Prompts
+        0x09f2acea, // STACK_ToastFeed
+        0xf16ea512, // PAN_HelpFeedChannel
+        0x4131888e, // PAN_MissionNameFeed
+        0x56e09b8f, // PAN_CentralFeedChannel
+        0xca87a4ac, // PRE_CinematicTickerFeed
+        0x32b03e86, // PRE_DefaultTickerFeed
+        0x212bf62d, // SP_TickerFeedChannel
+    ];
+    static STATE: OnceLock<Option<&'static AtomicUsize>> = OnceLock::new();
+
+    fn stub(base: usize, state: usize) -> Vec<u8> {
+        // RAX and RDX are overwritten by the original function.
+        let mut code = vec![0x48, 0xba]; // mov rdx, state
+        code.extend(state.to_le_bytes());
+        code.extend([0x48, 0xf7, 0x02, 1, 0, 0, 0, 0x0f, 0x84]);
+        let inactive = code.len();
+        code.extend([0; 4]);
+        // Compare only the native widget name. SixM NUI has a separate renderer.
+        code.extend([0x8b, 0x81, 0x34, 1, 0, 0]);
+        for name in FEEDS {
+            code.push(0x3d);
+            code.extend(name.to_le_bytes());
+            code.extend([0x75, 8, 0xf0, 0x48, 0x83, 0x0a, 16, 0x31, 0xc0, 0xc3]);
+        }
+        code.extend([0x48, 0xb8]);
+        code.extend((base + TAB_VTABLE).to_le_bytes());
+        code.extend([0x48, 0x39, 0x01, 0x75, 0]);
+        let other_class = code.len() - 1;
+        code.extend([0x81, 0xb9, 0x80, 0, 0, 0]);
+        code.extend(MAP.to_le_bytes());
+        code.extend([0x75, 0]);
+        let other_app = code.len() - 1;
+        code.extend([0x8b, 0x81, 0x34, 1, 0, 0]); // widget name
+        for (index, name) in STORY.into_iter().enumerate() {
+            code.push(0x3d);
+            code.extend(name.to_le_bytes());
+            code.extend([0x75, 8]); // skip this item's bit and return
+            code.extend([0xf0, 0x48, 0x83, 0x0a, 2 << index]); // lock or [rdx], bit
+            code.extend([0x31, 0xc0, 0xc3]);
+        }
+        let original = code.len();
+        code[inactive..inactive + 4]
+            .copy_from_slice(&((original - inactive - 4) as i32).to_le_bytes());
+        for branch in [other_class, other_app] {
+            code[branch] = i8::try_from(original - branch - 1).unwrap() as u8;
+        }
+        code.extend(PROLOGUE);
+        code.extend(crate::crashfix::jump(base + SHOW + PROLOGUE.len()));
+        code
+    }
+
+    fn install(m: &Mod) -> Option<&'static AtomicUsize> {
+        let base = crate::pool::title()?;
+        // The stub begins with mov rdx, state.
+        if let Some(state) = previous_state(base + SHOW, 2, |state| stub(base, state)) {
+            return Some(state);
+        }
+        if !crate::pool::matches_code(SHOW + PROLOGUE.len(), &[0xc6, 0x81, 0x55, 1, 0, 0, 1]) {
+            m.log("empty world: map tab visibility layout mismatch");
+            return None;
+        }
+        let state = Box::leak(Box::new(AtomicUsize::new(0)));
+        let code = stub(base, state as *const AtomicUsize as usize);
+        let status =
+            crate::crashfix::install("map tabs", base + SHOW, &PROLOGUE, PROLOGUE.len(), &code);
+        m.log(&format!("empty world: map tabs: {status}"));
+        (status == "the guard is in").then_some(state)
+    }
+
+    pub(super) fn update(m: &Mod) {
+        if let Some(state) = STATE.get_or_init(|| install(m)) {
+            let previous = state.fetch_or(1, Ordering::AcqRel);
+            static REPORTED: AtomicUsize = AtomicUsize::new(0);
+            if previous == 0 {
+                REPORTED.store(0, Ordering::Relaxed);
+            } else if previous != REPORTED.swap(previous, Ordering::Relaxed) && previous > 1 {
+                m.log(&format!(
+                    "empty world: map tabs suppressed mask={:03b}, notification feed suppressed={}",
+                    (previous >> 1) & 7,
+                    previous & 16 != 0
+                ));
+            }
+        }
+    }
+
+    pub(super) fn clear() {
+        if let Some(Some(state)) = STATE.get() {
+            state.store(0, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn only_story_items_in_the_active_map_are_filtered() {
+        use windows_sys::Win32::System::Memory::*;
+        let state = AtomicUsize::new(0);
+        let mut code = stub(0, &state as *const _ as usize);
+        let original = code
+            .windows(PROLOGUE.len())
+            .position(|w| w == PROLOGUE)
+            .unwrap();
+        code.truncate(original);
+        code.extend([0xb8, 1, 0, 0, 0, 0xc3]); // return true on normal dispatch
+        let mut widget = [0u8; 0x140];
+        widget[..8].copy_from_slice(&TAB_VTABLE.to_le_bytes());
+        widget[0x80..0x84].copy_from_slice(&MAP.to_le_bytes());
+        // SAFETY: the synthetic widget covers every read and the private
+        // test page returns before executing any title code.
+        unsafe {
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!page.is_null());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
+            let run: extern "system" fn(*const u8) -> u32 = std::mem::transmute(page);
+            for name in STORY {
+                widget[0x134..0x138].copy_from_slice(&name.to_le_bytes());
+                state.store(0, Ordering::Relaxed);
+                assert_eq!(run(widget.as_ptr()), 1);
+                state.store(1, Ordering::Relaxed);
+                assert_eq!(run(widget.as_ptr()), 0);
+                widget[0x80] ^= 1;
+                assert_eq!(run(widget.as_ptr()), 1);
+                widget[0x80] ^= 1;
+                widget[0] ^= 1;
+                assert_eq!(run(widget.as_ptr()), 1);
+                widget[0] ^= 1;
+            }
+            widget[0x134..0x138].copy_from_slice(&0xd156a1b4u32.to_le_bytes());
+            assert_eq!(run(widget.as_ptr()), 1);
+            widget[0] ^= 1;
+            for name in FEEDS {
+                widget[0x134..0x138].copy_from_slice(&name.to_le_bytes());
+                state.store(0, Ordering::Relaxed);
+                assert_eq!(run(widget.as_ptr()), 1);
+                state.store(1, Ordering::Relaxed);
+                assert_eq!(run(widget.as_ptr()), 0);
+                assert_eq!(state.load(Ordering::Relaxed), 17);
+            }
+            assert_eq!(VirtualFree(page, 0, MEM_RELEASE), 1);
+        }
+    }
+}

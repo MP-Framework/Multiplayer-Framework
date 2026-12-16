@@ -182,6 +182,7 @@ enum MenuAsk {
 
 #[derive(Default)]
 struct Shared {
+    local_server: bool,
     menu: MenuPages,
     /// This tick's typed text, for the resource that wants text.
     typed: String,
@@ -1757,9 +1758,58 @@ fn say(m: &Mod, text: &str, tone: Tone) {
     console::line_from(m, "resources", text, tone);
 }
 
+struct StaminaDrain(f32);
+
+#[test]
+fn stamina_override_is_local_to_the_vm_and_releasable() {
+    let vm = Vm::new("stamina", sixm_script::Limits::CLIENT, |_| {}).unwrap();
+    register_stamina(&vm).unwrap();
+    let lua = vm.lua();
+    vm.load("set", "SetStaminaDrainMultiplier(0.5)").unwrap();
+    assert!(vm.load("invalid", "SetStaminaDrainMultiplier(-1)").is_err());
+    assert_eq!(lua.app_data_ref::<StaminaDrain>().unwrap().0, 0.5);
+    vm.load("clear", "SetStaminaDrainMultiplier(nil)").unwrap();
+    assert!(lua.app_data_ref::<StaminaDrain>().is_none());
+}
+
+// Only live VMs participate. Stopping a script releases its override.
+pub(crate) fn stamina_drain() -> f32 {
+    with_rt(|rt| {
+        rt.running
+            .values()
+            .find_map(|running| {
+                running
+                    .vm
+                    .lua()
+                    .app_data_ref::<StaminaDrain>()
+                    .map(|rate| rate.0)
+            })
+            .unwrap_or(0.0)
+    })
+}
+
+fn register_stamina(vm: &Vm) -> Result<(), String> {
+    vm.function("", "SetStaminaDrainMultiplier", |lua, rate: Option<f32>| {
+        match rate {
+            Some(value) if value.is_finite() && value >= 0.0 => {
+                lua.set_app_data(StaminaDrain(value));
+            }
+            None => {
+                lua.remove_app_data::<StaminaDrain>();
+            }
+            _ => {
+                return Err(mlua::Error::runtime(
+                    "expected a finite non-negative stamina multiplier or nil",
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Once a tick, after the network's: takes the queued events, the keys and
 /// the typed text, runs the scripts, sends what they asked to.
-pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
+pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: bool) {
     // Clothes a script put on go on, or back, with or without a connection.
     crate::outfit::script_tick(m, client.is_some());
     with_rt(|rt| {
@@ -1776,6 +1826,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
             crate::script_map::refresh(client.and(view.as_ref()).filter(|v| v.id.is_some()));
             s.view = view;
+            s.local_server = local_server;
         }
         if rt.intent.is_some() {
             rt.check_intent(client.is_some_and(Client::joined).then(|| live_ped(m)).flatten());
@@ -2881,6 +2932,19 @@ impl Runtime {
 
     /// The game's functions for a resource's scripts.
     fn api(&self, m: &Mod, vm: &Vm, b: &Bundle) -> Result<(), String> {
+        register_stamina(vm)?;
+        if b.name == "sixm-ipl" {
+            let shared = self.shared.clone();
+            let connection = shared.clone();
+            let game = m.clone();
+            crate::ipl_test::bind(
+                vm,
+                m,
+                move || shared.borrow().view.as_ref().is_some_and(crate::net::empty_world)
+                    && crate::story::free(&game),
+                move || connection.borrow().local_server,
+            )?;
+        }
         let name = b.name.clone();
         // A named VM can only replace its own page. Only the stock F3 VM
         // sees the directory and queues a fixed, owner-local event.

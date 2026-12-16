@@ -799,7 +799,7 @@ impl Hub {
     /// world never arrives after a newer one.
     fn tell_world(&self, world: World) {
         for p in self.peers.values() {
-            let _ = p.tx.send(ServerMsg::World { world });
+            let _ = p.tx.send(ServerMsg::World { world: world_for_peer(world, p.mod_bits) });
         }
     }
 
@@ -1648,6 +1648,19 @@ impl Handle {
             Target::All => broadcast(&self.hub, 0, &msg),
             Target::Player(id) => {
                 send_to(&self.hub, id, msg);
+            }
+        }
+    }
+
+    /// Sends an event only to peers that negotiated the feature.
+    pub fn emit_for_feature(&self, to: Target, feature: u32, name: &str, args: Vec<serde_json::Value>) {
+        let message = ServerMsg::Event { name: name.to_owned(), args };
+        let h = hub(&self.hub);
+        for (&id, peer) in &h.peers {
+            if peer.mod_bits & feature == feature
+                && (matches!(to, Target::All) || matches!(to, Target::Player(target) if id == target))
+            {
+                let _ = peer.tx.send(message.clone());
             }
         }
     }
@@ -3228,7 +3241,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         let console = h.console.bits(console_admin);
         let mut welcome = ServerMsg::Welcome {
             console: Some(console),
-            id: next_id, players: others, world: h.world_now(),
+            id: next_id, players: others, world: world_for_peer(h.world_now(), bits.unwrap_or(0)),
             objects: Vec::new(), resources, street_session, things, mod_v1: bits, vehicle_looks: Some(true),
             same_build: builds.same.then_some(crate::BUILD),
         };
@@ -4008,6 +4021,30 @@ fn project_looks(msg: &mut ServerMsg, bits: u32) {
     }
 }
 
+fn world_for_peer(mut world: World, bits: u32) -> World {
+    world.empty_world &= bits & crate::world::EMPTY_WORLD != 0;
+    world
+}
+
+#[test]
+fn empty_world_requires_a_mutual_offer() {
+    use crate::world::{self, COMPACT_STATE, EMPTY_WORLD};
+    let world = World { empty_world: true, ..World::default() };
+    let new = welcome_bits(world::offer(), true, true).unwrap_or(0);
+    assert!(world_for_peer(world, new).empty_world);
+    assert!(!world_for_peer(World::default(), new).empty_world);
+    for old in [None, Some(COMPACT_STATE)] {
+        let old = welcome_bits(old, true, true).unwrap_or(0);
+        assert_eq!(old & EMPTY_WORLD, 0);
+        let wire = serde_json::to_value(world_for_peer(world, old)).unwrap();
+        assert!(wire.get("empty_world").is_none());
+        assert!(!serde_json::from_value::<World>(wire).unwrap().empty_world);
+    }
+    let wire = serde_json::to_value(world_for_peer(world, new)).unwrap();
+    assert_eq!(wire.get("empty_world"), Some(&serde_json::Value::Bool(true)));
+    assert!(serde_json::from_value::<World>(wire).unwrap().empty_world);
+}
+
 /// The optional features this server takes up with a game that offered
 /// `offered`. Without wanted levels it leaves out SHARED_WANTED: the game
 /// then keeps the police away, as on a server from before them. Without compact
@@ -4074,7 +4111,7 @@ fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
     let all = offer();
     assert_eq!(welcome_bits(all, true, true), all);
     assert_ne!(welcome_bits(all, true, true).unwrap() & SHARED_WANTED, 0);
-    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE));
+    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | crate::world::EMPTY_WORLD));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), true, true), Some(SHARED_WANTED));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), false, true), None, "nothing left: as an old server");
     assert_eq!(welcome_bits(None, true, true), None);

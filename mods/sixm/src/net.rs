@@ -738,6 +738,7 @@ pub fn disconnect_and_clear(m: &Mod) -> bool {
 /// anew), so keeping them left each car and person twice once it sent them
 /// again (2026-12-12).
 fn clear_replicas(m: &Mod) {
+    crate::story::suppress_shops(m, false);
     net().wanted.stop(m);
     crate::tp::disconnected(m);
     puppets::forget_far_bodies();
@@ -750,6 +751,7 @@ fn clear_replicas(m: &Mod) {
     combat::reset();
     crate::things::stop();
     combat::disconnected(m);
+    crate::ipl_probe::clear_scan();
     crate::ride::reset(m);
     crate::radio::reset();
 }
@@ -1176,6 +1178,18 @@ pub fn tick(m: &Mod) {
     if let Some(client) = n.client.as_ref() {
         let events = client.events();
         let view_now = client.view();
+        let empty_world = empty_world(&view_now);
+        if empty_world && crate::story::must_switch(m, false)
+        {
+            drop(n);
+            leave_for_good(m);
+            let hint = "This server requires Free Roam. Switch to Online and rejoin.";
+            crate::menu::refused(hint);
+            crate::ui::notify(m, hint, 8000);
+            console::line_from(m, "net", hint, larp_mod_api::Tone::Warn);
+            return;
+        }
+        crate::story::suppress_shops(m, empty_world);
         // Even a teleport or a missing body can skip the later NPC tick.
         if view_now.id.is_none() || !crate::story::free(m) { npcs::stock_tick(m); }
         crate::scene::tick(m, client);
@@ -1286,6 +1300,14 @@ pub fn tick(m: &Mod) {
                 // but not with the player's reports off.
                 let id = args.first().and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_i64().map(|n| n.to_string()))).unwrap_or_default();
                 let _ = send_flight(m, &format!("bug{id}"), crate::recorder::current(), "bug");
+            }
+            if let Event::Script { name, args } = &e
+                && name == "sixm:doors1"
+            {
+                if empty_world {
+                    crate::door_probe::snapshot(m, args);
+                }
+                continue;
             }
             resources::queue(&e);
             // Pings go every few seconds on their own: `players` shows them.
@@ -1661,6 +1683,21 @@ pub fn destination() -> Option<(String, Option<String>)> {
 pub(crate) fn sample_clock() -> u32 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+pub(crate) fn empty_world(view: &larp_net::View) -> bool {
+    view.id.is_some()
+        && view.mod_bits & larp_net::world::EMPTY_WORLD != 0
+        && view.world_now().is_some_and(|world| world.empty_world)
+}
+
+pub(crate) fn tick_resources(m: &Mod) {
+    let network = net();
+    let loopback = network.server.as_deref()
+        .and_then(|address| address.parse::<std::net::SocketAddr>().ok())
+        .is_some_and(|address| address.ip().is_loopback());
+    let client = network.client.as_ref();
+    resources::tick(m, client, client.map(Client::view), loopback);
 }
 
 pub fn view() -> Option<larp_net::View> {

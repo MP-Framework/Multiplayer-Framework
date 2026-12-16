@@ -75,6 +75,7 @@ mod registry;
 mod places;
 mod areas;
 mod projection;
+mod doors;
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -459,6 +460,7 @@ struct Running {
 }
 
 struct Host {
+    doors: std::rc::Rc<std::cell::RefCell<doors::Doors>>,
     online: bool,
     db: crate::database::Engine,
     session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
@@ -746,6 +748,7 @@ impl Host {
         log: Box<dyn Fn(String) + Send>,
     ) -> Host {
         Host {
+            doors: Default::default(),
             online,
             db,
             session: Default::default(),
@@ -835,12 +838,14 @@ impl Host {
             self.do_later();
             self.sample_places();
             self.projection.tick(&self.handle,&self.world);
+            self.doors.borrow_mut().send(&self.handle, None);
         }
     }
 
     fn take(&mut self, i: In) {
         match i {
             In::Joined(p) => {
+                self.doors.borrow_mut().send(&self.handle, Some(p.id));
                 let player = player_json(&p, None, self.handle.zone(p.id), self.handle.fluxer(p.id), None);
                 self.fire_all("player_joined", &[player]);
             }
@@ -1236,6 +1241,7 @@ impl Host {
 
     /// The server's functions for a resource's scripts.
     fn api(&self, vm: &Vm, instance: Arc<()>) -> Result<(), String> {
+        doors::bind(vm, self.doors.clone(), self.handle.world().empty_world)?;
         if vm.name() == VOICE_RESOURCE {
             let h = self.handle.clone();
             vm.function("voice", "set_mode", move |_, (id, mode): (u32, u8)| {
