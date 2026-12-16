@@ -9,11 +9,18 @@ fn optional_online_fixture() {
     let root = base.join("resources");
     let online = root.join("online");
     std::fs::create_dir_all(&online).unwrap();
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in std::fs::read_dir(&dir).unwrap() {
         let entry = entry.unwrap();
         if matches!(entry.path().extension().and_then(|s| s.to_str()), Some("toml" | "luau")) {
             std::fs::copy(entry.path(), online.join(entry.file_name())).unwrap();
         }
+    }
+    // The rank bar's page (ui/) is listed in resource.toml, so it has to be there.
+    let ui = online.join("ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    for entry in std::fs::read_dir(dir.join("ui")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), ui.join(entry.file_name())).unwrap();
     }
     let key = base.join("player.key");
     let owner = Identity::load_or_create(&key).unwrap().public_hex();

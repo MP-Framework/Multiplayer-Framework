@@ -1,0 +1,18 @@
+/* The rank bar: big rank numbers at each end, chevron segments between,
+   what you earned and how far under it. Flat and white like the game's HUD. */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:transparent;overflow:hidden;color:#fff;
+  font:600 13px/1 "Bahnschrift","Segoe UI",sans-serif;text-shadow:0 1px 2px #000c}
+.bar{position:fixed;top:2.4vh;left:50%;transform:translateX(-50%);width:min(480px,44vw);
+  display:grid;grid-template-columns:44px 1fr 44px;align-items:center;column-gap:12px;row-gap:5px;transition:opacity .3s}
+.bar.out{opacity:0}
+.num{font-size:30px;font-weight:800;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
+.num.next{color:#ffffff66}
+.chev{display:flex;gap:3px;height:8px}
+.chev i{flex:1;position:relative;overflow:hidden;background:#ffffff26;clip-path:polygon(0 0,85% 0,100% 50%,85% 100%,0 100%,15% 50%)}
+.chev i b,.chev i u{position:absolute;inset:0;width:0}
+.chev i u{background:#9fd3ff}
+.chev i b{background:#fff}
+.sub{grid-column:2;display:flex;justify-content:space-between;font-size:11px;font-variant-numeric:tabular-nums}
+.sub span:first-child{color:#cfe8ff}

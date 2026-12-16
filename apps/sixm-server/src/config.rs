@@ -111,6 +111,9 @@ pub fn bundled_files() -> &'static [(&'static str, &'static str)] {
 pub const ONLINE: &[(&str, &str)] = &[
     ("online/cars.luau", include_str!("../optional/online/cars.luau")),
     ("online/client.luau", include_str!("../optional/online/client.luau")),
+    ("online/ui/index.html", include_str!("../optional/online/ui/index.html")),
+    ("online/ui/rank.css", include_str!("../optional/online/ui/rank.css")),
+    ("online/ui/rank.js", include_str!("../optional/online/ui/rank.js")),
     ("online/config.luau", include_str!("../optional/online/config.luau")),
     ("online/garage.luau", include_str!("../optional/online/garage.luau")),
     ("online/jobs.luau", include_str!("../optional/online/jobs.luau")),

@@ -40,10 +40,11 @@ end
 
 local function report(id, s, old, why)
     if key_of(id) ~= s.owner then return end
-    local rank = level_of(s.xp)
+    local rank, into = level_of(s.xp)
     net.emit(id, "wallet:balance", s.cash)
     net.emit(id, "online:notice", {
         cash=s.cash, xp=s.xp, rank=rank, why=why,
+        into=into, need=step_of(rank), top=rank >= C.max_level,
         gained=old and s.cash ~= old.cash and s.cash - old.cash or nil,
         rp=old and s.xp ~= old.xp and s.xp - old.xp or nil,
         ranked=old ~= nil and rank > level_of(old.xp),
