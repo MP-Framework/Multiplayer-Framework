@@ -14,12 +14,13 @@ function icon(path,cls){
   p.setAttribute('d',path);svg.append(p);return svg;
 }
 // Listings carry no picture: a flat tile in a colour picked from the name, with its initials.
-const TILE=['#c2456f','#c9733f','#2f8f82','#5b55c9','#9a4a86','#3b7fb8','#6b7d3a','#4f4859'];
+// Dark tiles with a lighter letter of the same hue, beside the list site's lime.
+const TILE=[['#24331a','#48f4dc'],['#183033','#7fe0d2'],['#35281a','#f5c451'],['#2a2240','#b9a7ff'],['#3a1f27','#ff9bb0'],['#1a2a3d','#8fc3ff'],['#2f2f1c','#e3e07a'],['#23272d','#d6d9de']];
 function tile(name,cls){
   let h=0;for(const c of name||'')h=(h*31+c.charCodeAt(0))>>>0;
   const words=(name||'?').replace(/[^\p{L}\p{N} ]/gu,' ').split(/\s+/).filter(Boolean);
   const t=el('span','tile '+(cls||''),(words.length>1?words[0][0]+words[1][0]:(words[0]||'?').slice(0,2)).toUpperCase());
-  t.style.background=TILE[h%TILE.length];t.setAttribute('aria-hidden','true');return t;
+  [t.style.background,t.style.color]=TILE[h%TILE.length];t.setAttribute('aria-hidden','true');return t;
 }
 function ping(ms){
   if(typeof ms!=='number')return {text:'—',cls:'none'};
