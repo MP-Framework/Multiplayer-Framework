@@ -36,7 +36,8 @@ fn mount(s: &mut Screen) -> Result<(), String> {
     if s.mounted {
         return Ok(());
     }
-    let assets = menu_assets::bundle();
+    let mut assets = menu_assets::bundle();
+    dev::overlay(&mut assets);
     // The reserved system browser is mounted hidden at the IPC boundary.
     crate::nui::mount(OWNER, PAGE, assets)?;
     s.mounted = true;
@@ -191,9 +192,134 @@ pub fn calls() -> VecDeque<(String, u64, Value)> {
     std::mem::take(&mut state().calls)
 }
 
+/// For working on the page without a build: `directory-dev.txt` in the mod's
+/// data folder holds the absolute path of a folder to read the page from.
+/// Only the page's own file names are read there; a missing one stays built
+/// in. A change to any of them loads the page again, open or not.
+mod dev {
+    use std::{
+        path::{Path, PathBuf},
+        sync::Mutex,
+        time::{Duration, Instant, SystemTime},
+    };
+    pub const FILE: &str = "directory-dev.txt";
+    const EVERY: Duration = Duration::from_millis(500);
+    struct Watch {
+        folder: Option<PathBuf>,
+        seen: Vec<Option<(SystemTime, u64)>>,
+        at: Option<Instant>,
+    }
+    static WATCH: Mutex<Watch> = Mutex::new(Watch { folder: None, seen: Vec::new(), at: None });
+
+    fn folder_in(data: &Path) -> Option<PathBuf> {
+        let named = std::fs::read_to_string(data.join(FILE)).ok()?;
+        let folder = PathBuf::from(named.trim());
+        (folder.is_absolute() && folder.is_dir()).then_some(folder)
+    }
+    fn stamps(folder: &Path) -> Vec<Option<(SystemTime, u64)>> {
+        super::menu_assets::FILES
+            .iter()
+            .map(|(name, _, _)| {
+                let meta = std::fs::metadata(folder.join(name)).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            })
+            .collect()
+    }
+    /// True when the page should load again: the folder or a file in it changed.
+    pub fn changed(data: &Path) -> bool {
+        let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if w.at.is_some_and(|at| at.elapsed() < EVERY) {
+            return false;
+        }
+        w.at = Some(Instant::now());
+        let folder = folder_in(data);
+        let seen = folder.as_deref().map(stamps).unwrap_or_default();
+        if folder == w.folder && seen == w.seen {
+            return false;
+        }
+        w.folder = folder;
+        w.seen = seen;
+        true
+    }
+    #[cfg(test)]
+    pub fn reset_clock() {
+        WATCH.lock().unwrap_or_else(|e| e.into_inner()).at = None;
+    }
+    pub fn live() -> bool {
+        WATCH.lock().unwrap_or_else(|e| e.into_inner()).folder.is_some()
+    }
+    /// The built-in files, with those found in the folder in their place.
+    pub fn overlay(assets: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        let Some(folder) = WATCH.lock().unwrap_or_else(|e| e.into_inner()).folder.clone() else {
+            return;
+        };
+        for (name, bytes) in assets.iter_mut() {
+            if let Ok(found) = std::fs::read(folder.join(name)) {
+                *bytes = found;
+            }
+        }
+    }
+}
+
+/// Every tick: with a page folder named (see [`dev`]), a changed file loads
+/// the page again. Without one this only looks for the file twice a second.
+#[cfg(test)]
+fn dev_reset_clock() {
+    dev::reset_clock();
+}
+
+pub fn watch(data: &std::path::Path) -> Option<&'static str> {
+    if dev::changed(data) {
+        let note = if dev::live() {
+            "menu: F8 page loaded from the folder in directory-dev.txt"
+        } else {
+            "menu: F8 page back to the built-in files"
+        };
+        let mut s = state();
+        if s.mounted {
+            let warm = s.keep_warm;
+            retire(&mut s);
+            // A preloaded page is loaded again at once; an open one by the menu.
+            if warm && mount(&mut s).is_ok() {
+                s.parked = Some(Instant::now());
+            }
+        }
+        return Some(note);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_named_folder_replaces_only_the_page_files_it_has_and_a_change_is_seen() {
+        let data = tempfile::tempdir().unwrap();
+        let page = tempfile::tempdir().unwrap();
+        let wait = || dev_reset_clock();
+        assert!(!dev::changed(data.path()), "nothing named, nothing changes");
+        std::fs::write(page.path().join("night.css"), "body{}").unwrap();
+        std::fs::write(page.path().join("other.js"), "not ours").unwrap();
+        std::fs::write(data.path().join(dev::FILE), format!("{}\n", page.path().display())).unwrap();
+        wait();
+        assert!(dev::changed(data.path()), "the folder is picked up");
+        let mut files = menu_assets::bundle();
+        dev::overlay(&mut files);
+        assert_eq!(files["night.css"], b"body{}");
+        assert_eq!(files["index.html"], menu_assets::file("index.html").unwrap().0);
+        assert!(!files.contains_key("other.js"), "only the page's own names are read");
+        wait();
+        assert!(!dev::changed(data.path()));
+        std::fs::write(page.path().join("night.css"), "body{color:red}").unwrap();
+        wait();
+        assert!(dev::changed(data.path()), "an edit is seen");
+        std::fs::remove_file(data.path().join(dev::FILE)).unwrap();
+        wait();
+        assert!(dev::changed(data.path()), "and so is going back to the built-in page");
+        let mut files = menu_assets::bundle();
+        dev::overlay(&mut files);
+        assert_eq!(files["night.css"], menu_assets::file("night.css").unwrap().0);
+    }
     #[test]
     fn healthy_preload_survives_quiet_play_but_dead_page_never_lingers() {
         let elapsed = Duration::from_secs(90);

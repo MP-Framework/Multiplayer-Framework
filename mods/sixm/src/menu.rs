@@ -1012,6 +1012,9 @@ fn launch_row(servers: &[Listed], choice: &crate::launch::Choice) -> Option<usiz
 }
 
 pub fn tick(m: &Mod) {
+    if let Some(note) = crate::directory::watch(&m.data_dir()) {
+        m.log(note);
+    }
     // Start the hidden helper while the game is loading, not on F8. It has
     // no focus or visible pane until a directory snapshot is ready to show.
     if m.seconds() >= 0.8 && !with(|s| std::mem::replace(&mut s.prewarm_checked, true)) {
