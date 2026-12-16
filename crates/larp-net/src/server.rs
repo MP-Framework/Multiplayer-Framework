@@ -772,6 +772,8 @@ impl Hub {
         self.grants.remove(&id);
         self.object_relays.remove(&id);
         self.script_looks.retain(|queued| *queued != id);
+        // Every way an object goes ends its hand-over blocks too.
+        self.cull_blocks.remove(&id);
         self.objects.remove(&id)
     }
     fn world_now(&self) -> World {

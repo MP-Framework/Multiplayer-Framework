@@ -971,8 +971,11 @@ fn traffic_driver(m: &Mod, car: Guid, player: Guid) -> Option<Guid> {
 fn empty_moving(m: &Mod, car: Guid, player: Guid) -> bool {
     if puppets::is_puppet(car) || crate::objects::is_object(car) || crate::is_ours(car)
         || world::vehicle_of(m, player) == Some(car) || crate::parked::protected_car(car)
-        || !world::exists(m, car) || is(m, n::IS_ENTITY_A_MISSION_ENTITY, car)
-        || world::speed(m, car) <= crate::ghost_cars::MOVING
+        || !world::exists(m, car)
+        // Only a confirmed "not a mission car": an unanswered read is no proof.
+        || !m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).is_some_and(|r| !r.bool())
+        // A speed that isn't a number never counts as moving.
+        || { let speed = world::speed(m, car); !speed.is_finite() || speed <= crate::ghost_cars::MOVING }
     {
         return false;
     }
