@@ -757,6 +757,16 @@ impl Client {
 
     /// Takes our object `object` away for everyone.
     pub fn remove_object(&self, object: u32) {
+        self.remove(object, None);
+    }
+
+    /// Our NPC `object` went from our game by itself (the game culled it):
+    /// the server hands it to another player who sees it, or removes it.
+    pub fn culled_object(&self, object: u32) {
+        self.remove(object, Some(true));
+    }
+
+    fn remove(&self, object: u32, culled: Option<bool>) {
         let mut asked = self.removed.lock().unwrap();
         let now = std::time::Instant::now();
         asked.retain(|_, at| now.duration_since(*at) < std::time::Duration::from_secs(5));
@@ -765,7 +775,7 @@ impl Client {
         }
         asked.insert(object, now);
         drop(asked);
-        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Remove { object }));
+        let _ = self.cmd.send(Cmd::Msg(ClientMsg::Remove { object, culled }));
     }
 
     /// Our object `object`'s state, for everyone else's copy.

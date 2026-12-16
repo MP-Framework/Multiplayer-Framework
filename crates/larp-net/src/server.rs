@@ -17,7 +17,7 @@
 //! the pipes: resource bundles, events both ways (limited per player,
 //! [`Limit`]), command lines and notices.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -241,6 +241,24 @@ pub const PED_FAR: f32 = 280.0;
 /// An NPC goes on in a player's game within this (m) of it, when its owner
 /// leaves it behind or leaves.
 pub const PED_HANDOVER: f32 = 200.0;
+/// A game that culled an NPC isn't handed it back for this long.
+pub const CULL_BLOCK: Duration = Duration::from_secs(30);
+/// Players this close to a spot fill it: the lowest id of them (sixm's `npcs::CHARGE`).
+pub const CULL_FILL: f32 = 150.0;
+
+/// Of the players near a culled NPC (id, distance), the one that keeps it:
+/// the lowest id within [`CULL_FILL`], else the nearest.
+fn heir_of(near: &[(u32, f32)]) -> Option<u32> {
+    near.iter().filter(|(_, d)| *d <= CULL_FILL).map(|(id, _)| *id).min()
+        .or_else(|| near.iter().min_by(|a, b| a.1.total_cmp(&b.1)).map(|(id, _)| *id))
+}
+
+#[test]
+fn the_game_filling_the_spot_keeps_a_culled_npc_else_the_nearest() {
+    assert_eq!(heir_of(&[(5, 20.0), (3, 140.0)]), Some(3));
+    assert_eq!(heir_of(&[(5, 160.0), (3, 190.0)]), Some(5));
+    assert_eq!(heir_of(&[]), None);
+}
 /// An owner this far (m) from its object hands it to a player within
 /// [`HANDOVER_NEAR`] of it, if there is one.
 pub const HANDOVER_FAR: f32 = 250.0;
@@ -573,6 +591,8 @@ struct ObjectWindow {
     share_quiet_zone: [u64; 2],
     transferred: [u64; 2],
     removed: [u64; 2],
+    /// NPCs another game kept after their owner's game culled them.
+    culls_handed: u64,
     // Accepted object-state packets, not counts of unique entities.
     pedestrian_updates: u64,
     traffic_driver_updates: u64,
@@ -690,6 +710,9 @@ struct Hub {
     scripts: Option<Arc<dyn Scripts>>,
     grants: BTreeMap<u32, handoff::Grant>,
     objects: BTreeMap<u32, NetObject>,
+    /// Per NPC, the games that culled it lately, and until when they aren't
+    /// handed it back ([`CULL_BLOCK`]).
+    cull_blocks: HashMap<u32, Vec<(u32, Instant)>>,
     object_relays: BTreeMap<u32, ObjectRelay>,
     script_looks: VecDeque<u32>,
     script_looks_sent: Instant,
@@ -1085,6 +1108,26 @@ impl Hub {
     /// The player in `zone` nearest `at` other than `but`: the one with a
     /// known place nearest, else any.
     fn nearest(&self, at: [f32; 3], but: u32, zone: u32) -> Option<u32> {self.nearest_for(at,but,zone,false)}
+    /// Who keeps NPC `object` when its owner `culler`'s game culled it: a
+    /// player in the same zone within [`PED_HANDOVER`], not one that culled it
+    /// in the last [`CULL_BLOCK`] (two games would pass it back and forth).
+    /// First the one whose game fills that spot (the lowest id within
+    /// [`CULL_FILL`], as the games pick), then the nearest.
+    fn heir_for_cull(&mut self, object: u32, culler: u32) -> Option<u32> {
+        let o = self.objects.get(&object)?;
+        if o.kind != ObjectKind::Ped || o.street.is_some() || o.auto_place { return None; }
+        let (at, zone, now) = (o.pos, self.zone_of(culler), Instant::now());
+        let blocked = self.cull_blocks.entry(object).or_default();
+        blocked.retain(|(_, until)| *until > now);
+        let blocked: Vec<u32> = blocked.iter().map(|(p, _)| *p).collect();
+        let near: Vec<(u32, f32)> = self.peers.iter()
+            .filter(|(id, p)| **id != culler && p.zone == zone && p.announced && !blocked.contains(id))
+            .filter_map(|(id, p)| p.pos.map(|q| (*id, dist(q, at))))
+            .filter(|(_, d)| *d <= PED_HANDOVER)
+            .collect();
+        heir_of(&near)
+    }
+
     fn nearest_for(&self, at: [f32; 3], but: u32, zone: u32, street:bool) -> Option<u32> {
         let mut best: Option<(u32, f32)> = None;
         for (id, p) in &self.peers {
@@ -1869,6 +1912,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         next_object: 1,
         grants: BTreeMap::new(),
         objects: BTreeMap::new(),
+        cull_blocks: HashMap::new(),
         object_relays: BTreeMap::new(),
         script_looks: VecDeque::new(),
         script_looks_sent: Instant::now(),
@@ -2578,9 +2622,9 @@ fn console_refusal(shared: &Shared, roles: &Roles, id: u32, msg: &ClientMsg) -> 
     };
     match msg {
         ClientMsg::Spawn { .. } => closed(admin()).map(|tell| (format!("#{id} may not share a car here ([console] cars)"), tell)),
-        ClientMsg::Remove { object } if h.script_cars.contains(object) =>
+        ClientMsg::Remove { object, .. } if h.script_cars.contains(object) =>
             Some((format!("#{id} may not remove object {object}: a server script's car"), "A car a server script made can't be dropped.")),
-        ClientMsg::Remove { object } => {
+        ClientMsg::Remove { object, .. } => {
             let made = h.objects.get(object).is_some_and(|o| o.kind == ObjectKind::Vehicle
                 && o.street.is_none() && o.parked_source.is_none() && o.tag == 0);
             if !made { return None; }
@@ -2667,12 +2711,25 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
             bump(&mut h.object_window.transferred, updated.kind);
             (format!("object {object} taken by #{id}"), Some(ServerMsg::Object { object: updated }))
         }
-        ClientMsg::Remove { object } => {
+        ClientMsg::Remove { object, culled } => {
             if h.objects.get(&object).is_some_and(|o| o.owner == id && !occupied_parked(&h, o)) {
-                let o = h.remove_object(object).expect("object");
-                bump(&mut h.object_window.removed, o.kind);
-                let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
-                (said, Some(ServerMsg::Removed { object }))
+                // The owner's game culled an NPC: another game that sees it
+                // keeps it, and its copy there becomes the real one.
+                if culled == Some(true) && let Some(heir) = h.heir_for_cull(object, id) {
+                    h.cull_blocks.entry(object).or_default().push((id, Instant::now() + CULL_BLOCK));
+                    let o = h.objects.get_mut(&object).expect("object");
+                    o.assign_owner(heir);
+                    let o = o.clone();
+                    bump(&mut h.object_window.transferred, o.kind);
+                    h.object_window.culls_handed += 1;
+                    (format!("object {object} handed to #{heir} (#{id}'s game culled it)"), Some(ServerMsg::Object { object: o }))
+                } else {
+                    h.cull_blocks.remove(&object);
+                    let o = h.remove_object(object).expect("object");
+                    bump(&mut h.object_window.removed, o.kind);
+                    let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
+                    (said, Some(ServerMsg::Removed { object }))
+                }
             } else {
                 (format!("#{id} may not remove object {object}"), None)
             }

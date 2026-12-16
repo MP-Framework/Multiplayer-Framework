@@ -108,6 +108,15 @@ pub fn set_ghosts(on: bool) -> String {
     format!("taking away ghost cars (empty, moving near us): {on}")
 }
 
+/// An NPC our game culled is offered to another game that sees it, unless
+/// turned off (then it goes for everyone, as before).
+static HANDOVER: AtomicBool = AtomicBool::new(true);
+
+pub fn set_handover(on: bool) -> String {
+    HANDOVER.store(on, Ordering::Relaxed);
+    format!("NPCs our game culls go on in another game that sees them: {on}")
+}
+
 pub fn set_traffic(on: bool) {
     TRAFFIC.store(on, Ordering::Relaxed);
 }
@@ -735,7 +744,15 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         match world::existence(m, g) {
             Some(false) => {
-                request_remove(id);
+                // Gone without us: our game culled it. Alive, someone who
+                // still sees it may keep it (the server decides).
+                if HANDOVER.load(Ordering::Relaxed) && dead_since.is_none()
+                    && with(|s| s.mine.get_mut(&id).is_some_and(|mine| mine.ask_remove(now)))
+                {
+                    client.culled_object(id);
+                } else {
+                    request_remove(id);
+                }
                 continue;
             }
             None => continue,
