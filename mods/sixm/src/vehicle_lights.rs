@@ -79,7 +79,7 @@ pub const LIGHT_HASH_BRAKE_LIGHTS: u32 = 0x6D5B_C0DC;
 pub const VEH_SIREN_BITS: u8 = 0x38;
 /// Bit 6 (`0x40`) of `CVehicleLightsComponent + 0x60`: light-dirty flush flag (NOT a player toggle).
 pub const VEH_LIGHT_DIRTY_BIT: u8 = 0x40;
-/// Bitmask for the 6 standard vehicle doors (`0..=5`: FL, FR, RL, RR, Hood, Trunk).
+/// Bitmask for the 6 standard vehicle doors (`0..=5`: front left, rear left, front right, rear right, hood, boot, as this game numbers them).
 pub const STANDARD_DOORS_MASK: u8 = (1 << crate::world::DOORS) - 1;
 
 // ---------------------------------------------------------------------------

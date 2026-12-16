@@ -1,4 +1,4 @@
-# Eight small resources
+# Nine small resources
 
 Each example stands alone. Use one new folder per example in the server's resources directory. Copy the TOML into `resource.toml` and each block below it into the named file. In a test server console use `refresh` then `start <folder>`; after edits use `restart <folder>`. Type slash commands in chat. See the [reference](reference.md) for limits.
 
@@ -256,3 +256,34 @@ register_command("breaksoon", function()
     end
 end, {restricted=true, help="Announce a break"})
 ```
+
+
+## 9. Inspect the car you are driving
+
+In a private test resource, use /servicehood while driving your own parked,
+unlocked test car. The command checks what the game can read and opens or
+shuts the hood. The API will refuse resources that cannot write this car's
+state. A real service job must check the server's locks and permission
+rules before it asks; this example does not provide a public service job.
+
+~~~toml
+client_scripts = ["client.luau"]
+~~~
+
+`client.luau`
+
+~~~lua
+register_command("servicehood", function()
+    local doors = car.doors()
+    if doors == nil then
+        ui.notify("No readable car")
+        return
+    end
+    local open = false
+    for _, door in ipairs(doors) do
+        if door == "hood" then open = true end
+    end
+    local ok, why = car.door("hood", not open)
+    if not ok then ui.notify("Hood not changed: " .. (why or "unavailable")) end
+end)
+~~~

@@ -2600,6 +2600,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
     };
     vm.function("car", "repair", act("fix"))?;
     vm.function("car", "flip", act("flip"))?;
+    car_door_functions(vm, shared, m)?;
     let m = m.clone();
     vm.function("car", "health", move |lua, ()| {
         let Some((body, parts)) = crate::damage::tools::health(&m) else {
@@ -2608,6 +2609,37 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         let t = lua.create_table()?;
         t.set("body", body)?;
         t.set("parts", parts)?;
+        Ok(Some(t))
+    })
+}
+
+/// `car.door([car,] door, open)` and `car.doors([car])`: a door of a car whose
+/// state our game sends, and which doors are open (see `car_doors`). The
+/// first answers true, or false and why. Nothing is held, and a call for a
+/// door that is as asked costs the game nothing, so every frame is safe.
+fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let (sh, mm) = (shared.clone(), m.clone());
+    vm.function("car", "door", move |_, (a, b, c): (Value, Value, Value)| {
+        let (obj, door, open) =
+            crate::car_doors::parse_door(&a, &b, &c).map_err(mlua::Error::runtime)?;
+        let (view, now) = (sh.borrow(), std::time::Instant::now());
+        let done = crate::car_doors::set(&mm, view.view.as_ref(), obj, door, open, now);
+        Ok(match done {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why.why())),
+        })
+    })?;
+    let (sh, mm) = (shared.clone(), m.clone());
+    vm.function("car", "doors", move |lua, obj: Value| {
+        let obj = crate::car_doors::obj_id(&obj).map_err(mlua::Error::runtime)?;
+        let view = sh.borrow();
+        let Some(open) = crate::car_doors::read(&mm, view.view.as_ref(), obj) else {
+            return Ok(None);
+        };
+        let t = lua.create_table()?;
+        for (i, name) in crate::car_doors::names(open).into_iter().enumerate() {
+            t.set(i + 1, name)?;
+        }
         Ok(Some(t))
     })
 }
@@ -2979,6 +3011,9 @@ fn text_api(vm: &Vm) -> Result<(), String> {
 
 #[cfg(test)]
 mod car_tests;
+
+#[cfg(test)]
+mod door_tests;
 
 #[cfg(test)]
 mod input_tests {
