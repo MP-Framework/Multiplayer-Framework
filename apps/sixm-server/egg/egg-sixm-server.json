@@ -1,0 +1,96 @@
+{
+    "_comment": "SixM server egg. Calagopus imports this Pterodactyl egg as-is. The YAML beside it is the Calagopus-native copy.",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-15T23:55:00+00:00",
+    "name": "SixM",
+    "author": "egg@sixm.invalid",
+    "description": "SixM dedicated server (sixm-server). Players join from the game over UDP on the primary allocation. Linux is built from the sixm repository at install; GitHub Releases ship the Windows program only.",
+    "features": [],
+    "docker_images": {
+        "Debian": "ghcr.io/parkervcp/yolks:debian"
+    },
+    "file_denylist": [
+        "sixm-server.key",
+        "sixm-server.cert",
+        "sixm-server.story.key"
+    ],
+    "startup": "cd /home/container && chmod +x sixm-server && ./sixm-server init && exec ./sixm-server --config=server.toml --no-open-port --who \"{{WHO}}\" --bind \"0.0.0.0:{{SERVER_PORT}}\" --max-players {{MAX_PLAYERS}} --name=\"{{SERVER_NAME}}\" --description=\"{{LIST_DESCRIPTION}}\"",
+    "config": {
+        "files": "{}",
+        "startup": "{\"done\": \"sixm-server on \"}",
+        "logs": "{}",
+        "stop": "^C"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Embedded in egg-sixm-server.json and egg-sixm-server.yml. Those copies are what a panel runs.\n# Linux sixm-server, built from this repository. GitHub Releases ship the\n# Windows program only (HOSTING.md, section 10). The Docker image uses the\n# same Rust (rust:1.98.1-bookworm) and `cargo build --locked --release -p sixm-server`.\n# Reinstall runs this again and replaces the binary. server.toml, admins.txt,\n# resources/, and the key and certificate already in this directory are kept.\nset -euo pipefail\n\nprogress() {\n  if [ -n \"${INSTALL_PROGRESS_FILE:-}\" ]; then\n    printf '%s\\n' \"$1\" > \"$INSTALL_PROGRESS_FILE\"\n  fi\n}\n\ncleanup() {\n  rm -rf /mnt/server/.sixm-build\n}\ntrap cleanup EXIT\n\nprogress \"5 Preparing the build\"\nexport DEBIAN_FRONTEND=noninteractive\napt-get update\napt-get install -y --no-install-recommends git ca-certificates curl\n\nexport GIT_TERMINAL_PROMPT=0\nexport CARGO_TERM_COLOR=never\n\nBUILD_DIR=/mnt/server/.sixm-build\nrm -rf \"$BUILD_DIR\"\n\nprogress \"15 Cloning sixm\"\nREF=\"${GIT_REF:-}\"\nif [ -z \"$REF\" ]; then\n  # Empty: the latest release, so the server matches the game players have.\n  REF=$(curl -fsSL https://api.github.com/repos/traidy2222/sixm/releases/latest | sed -n 's/.*\"tag_name\": *\"\\([^\"]*\\)\".*/\\1/p' | head -n 1) || REF=\"\"\n  if [ -z \"$REF\" ]; then\n    echo \"Could not find the latest release. Set Git ref to a tag such as p11.197, or to main.\"\n    exit 1\n  fi\nfi\necho \"Building sixm-server from $REF\"\ngit clone --depth 1 --branch \"$REF\" https://github.com/traidy2222/sixm.git \"$BUILD_DIR\"\n\ncd \"$BUILD_DIR\"\n# The toolchain file also asks for the Windows target; this image's Rust is the same version.\nrm -f rust-toolchain.toml\n\nprogress \"30 Compiling sixm-server\"\ncargo build --locked --release -p sixm-server\n\ninstall -m 755 target/release/sixm-server /mnt/server/sixm-server\ncd /mnt/server\n\nprogress \"95 Writing default server files\"\n# Missing server.toml, admins.txt, and resources only. A reinstall keeps them.\n./sixm-server init\n# What was built (older releases have no --version).\n./sixm-server --version || true\n\nprogress \"100 Installed\"\n",
+            "container": "rust:1.98.1-bookworm",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Server name",
+            "description": "Name on the server list and under F8. A startup flag, so it wins over server.toml. No double quote, backslash, dollar sign or backtick.",
+            "env_variable": "SERVER_NAME",
+            "default_value": "my sixm server",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|max:48|regex:/^[^\"\\\\$`]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Who can join",
+            "description": "home: this machine and its LAN only. friends: private, not on the public list (invite in the console). everyone: public list. A panel host wants friends or everyone.",
+            "env_variable": "WHO",
+            "default_value": "friends",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:home,friends,everyone",
+            "field_type": "text"
+        },
+        {
+            "name": "Max players",
+            "description": "Player limit. A startup flag, so it wins over server.toml.",
+            "env_variable": "MAX_PLAYERS",
+            "default_value": "32",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|integer|between:1,1024",
+            "field_type": "text"
+        },
+        {
+            "name": "List description",
+            "description": "Optional text under the name on the server list. A startup flag, so it wins over server.toml. No double quote, backslash, dollar sign or backtick.",
+            "env_variable": "LIST_DESCRIPTION",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:200|regex:/^[^\"\\\\$`]*$/",
+            "field_type": "text"
+        },
+        {
+            "name": "Open port (UPnP)",
+            "description": "Fixed false. A panel or VPS has no router to ask; the allocation lets UDP in (HOSTING.md, section 9). The egg always passes --no-open-port.",
+            "env_variable": "OPEN_PORT",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": false,
+            "rules": "required|in:false",
+            "field_type": "text"
+        },
+        {
+            "name": "Git ref",
+            "description": "Branch or tag to compile. Empty builds the latest release, which matches the game players have. main builds unreleased code. Applied on install and reinstall: update the server with Reinstall.",
+            "env_variable": "GIT_REF",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:80|regex:/^[A-Za-z0-9._/-]*$/",
+            "field_type": "text"
+        }
+    ]
+}

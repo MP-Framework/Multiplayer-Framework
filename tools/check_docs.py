@@ -228,6 +228,7 @@ def main():
     guides = sorted((ROOT / "docs").rglob("*.md"))
     for name in ("README.md", "CONTRIBUTING.md", "NUI.md", "NUI-COMPOSITION.md",
                  "apps/sixm-server/HOSTING.md", "apps/sixm-server/resources/README.md",
+                 "apps/sixm-server/egg/README.md",
                  "mods/sixm/README.md", "mods/sixm/VOICE.md", "mods/sixm/REPLICATION.md",
                  "crates/larp-mod-api/README.md"):
         path = ROOT / name

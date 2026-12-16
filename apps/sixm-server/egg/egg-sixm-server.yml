@@ -1,0 +1,164 @@
+# Calagopus-native SixM egg. Same install, startup, variables, and denylist
+# as egg-sixm-server.json. No YAML aliases.
+name: "SixM"
+author: "egg@sixm.invalid"
+description: "SixM dedicated server (sixm-server). Players join from the game over UDP on the primary allocation. Linux is built from the sixm repository at install; GitHub Releases ship the Windows program only."
+features: []
+docker_images:
+  Debian: "ghcr.io/parkervcp/yolks:debian"
+file_denylist:
+  - "sixm-server.key"
+  - "sixm-server.cert"
+  - "sixm-server.story.key"
+force_outgoing_ip: false
+separate_port: true
+startup_commands:
+  Default: "cd /home/container && chmod +x sixm-server && ./sixm-server init && exec ./sixm-server --config=server.toml --no-open-port --who \"{{WHO}}\" --bind \"0.0.0.0:{{SERVER_PORT}}\" --max-players {{MAX_PLAYERS}} --name=\"{{SERVER_NAME}}\" --description=\"{{LIST_DESCRIPTION}}\""
+config:
+  startup:
+    done: ["sixm-server on "]
+    strip_ansi: false
+  stop:
+    type: signal
+    value: SIGINT
+scripts:
+  installation:
+    container: rust:1.98.1-bookworm
+    entrypoint: bash
+    content: |
+      #!/bin/bash
+      # Embedded in egg-sixm-server.json and egg-sixm-server.yml. Those copies are what a panel runs.
+      # Linux sixm-server, built from this repository. GitHub Releases ship the
+      # Windows program only (HOSTING.md, section 10). The Docker image uses the
+      # same Rust (rust:1.98.1-bookworm) and `cargo build --locked --release -p sixm-server`.
+      # Reinstall runs this again and replaces the binary. server.toml, admins.txt,
+      # resources/, and the key and certificate already in this directory are kept.
+      set -euo pipefail
+
+      progress() {
+        if [ -n "${INSTALL_PROGRESS_FILE:-}" ]; then
+          printf '%s\n' "$1" > "$INSTALL_PROGRESS_FILE"
+        fi
+      }
+
+      cleanup() {
+        rm -rf /mnt/server/.sixm-build
+      }
+      trap cleanup EXIT
+
+      progress "5 Preparing the build"
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y --no-install-recommends git ca-certificates curl
+
+      export GIT_TERMINAL_PROMPT=0
+      export CARGO_TERM_COLOR=never
+
+      BUILD_DIR=/mnt/server/.sixm-build
+      rm -rf "$BUILD_DIR"
+
+      progress "15 Cloning sixm"
+      REF="${GIT_REF:-}"
+      if [ -z "$REF" ]; then
+        # Empty: the latest release, so the server matches the game players have.
+        REF=$(curl -fsSL https://api.github.com/repos/traidy2222/sixm/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1) || REF=""
+        if [ -z "$REF" ]; then
+          echo "Could not find the latest release. Set Git ref to a tag such as p11.197, or to main."
+          exit 1
+        fi
+      fi
+      echo "Building sixm-server from $REF"
+      git clone --depth 1 --branch "$REF" https://github.com/traidy2222/sixm.git "$BUILD_DIR"
+
+      cd "$BUILD_DIR"
+      # The toolchain file also asks for the Windows target; this image's Rust is the same version.
+      rm -f rust-toolchain.toml
+
+      progress "30 Compiling sixm-server"
+      cargo build --locked --release -p sixm-server
+
+      install -m 755 target/release/sixm-server /mnt/server/sixm-server
+      cd /mnt/server
+
+      progress "95 Writing default server files"
+      # Missing server.toml, admins.txt, and resources only. A reinstall keeps them.
+      ./sixm-server init
+      # What was built (older releases have no --version).
+      ./sixm-server --version || true
+
+      progress "100 Installed"
+variables:
+  - name: "Server name"
+    description: "Name on the server list and under F8. A startup flag, so it wins over server.toml. No double quote, backslash, dollar sign or backtick."
+    env_variable: SERVER_NAME
+    default_value: "my sixm server"
+    user_viewable: true
+    user_editable: true
+    secret: false
+    order: 1
+    rules:
+      - "required"
+      - "string"
+      - "max:48"
+      - 'regex:/^[^"\\$`]*$/'
+  - name: "Who can join"
+    description: "home: this machine and its LAN only. friends: private, not on the public list (invite in the console). everyone: public list. A panel host wants friends or everyone."
+    env_variable: WHO
+    default_value: "friends"
+    user_viewable: true
+    user_editable: true
+    secret: false
+    order: 2
+    rules:
+      - "required"
+      - "string"
+      - "in:home,friends,everyone"
+  - name: "Max players"
+    description: "Player limit. A startup flag, so it wins over server.toml."
+    env_variable: MAX_PLAYERS
+    default_value: "32"
+    user_viewable: true
+    user_editable: true
+    secret: false
+    order: 3
+    rules:
+      - "required"
+      - "integer"
+      - "between:1,1024"
+  - name: "List description"
+    description: "Optional text under the name on the server list. A startup flag, so it wins over server.toml. No double quote, backslash, dollar sign or backtick."
+    env_variable: LIST_DESCRIPTION
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    secret: false
+    order: 4
+    rules:
+      - "nullable"
+      - "string"
+      - "max:200"
+      - 'regex:/^[^"\\$`]*$/'
+  - name: "Open port (UPnP)"
+    description: "Fixed false. A panel or VPS has no router to ask; the allocation lets UDP in (HOSTING.md, section 9). The egg always passes --no-open-port."
+    env_variable: OPEN_PORT
+    default_value: "false"
+    user_viewable: true
+    user_editable: false
+    secret: false
+    order: 5
+    rules:
+      - "required"
+      - "in:false"
+  - name: "Git ref"
+    description: "Branch or tag to compile. Empty builds the latest release, which matches the game players have. main builds unreleased code. Applied on install and reinstall: update the server with Reinstall."
+    env_variable: GIT_REF
+    default_value: ""
+    user_viewable: true
+    user_editable: true
+    secret: false
+    order: 6
+    rules:
+      - "nullable"
+      - "string"
+      - "max:80"
+      - "regex:/^[A-Za-z0-9._/-]*$/"
