@@ -3625,14 +3625,20 @@ impl Runtime {
         })?;
         // Going to a place (`crate::tp`, in stages when it is far).
         let from = b.name.clone();
-        vm.function("teleport", "to", move |_, (x, y, z, ground): (f32, f32, f32, Option<bool>)| {
+        type To = (f32, f32, f32, Option<bool>, Option<Table>);
+        vm.function("teleport", "to", move |_, (x, y, z, ground, opts): To| {
             if ![x, y, z].iter().all(|v| v.is_finite() && v.abs() < 100_000.0) {
                 return Err(mlua::Error::runtime("not a place"));
             }
+            // No sky camera, and no longer than finding the ground takes.
+            let direct = match opts {
+                Some(o) => o.get::<Option<bool>>("direct")?.unwrap_or(false),
+                None => false,
+            };
             if ground == Some(true) {
-                crate::tp::ask_ground(x, y, &from);
+                crate::tp::ask_ground(x, y, direct, &from);
             } else {
-                crate::tp::ask_at(x, y, z, &from);
+                crate::tp::ask_at(x, y, z, direct, &from);
             }
             Ok(())
         })?;
