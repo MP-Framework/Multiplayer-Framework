@@ -505,6 +505,12 @@ local function finish(id)
     if r.finished == 1 then r.firstAt = now() end
     for _, other in members() do net.emit(other, "race:finish", r.serial, id, clean(me.name), me.place, me.ms) end
     announce(string.format("%s finished %s in %s.", clean(me.name), ordinal(me.place), clock(me.ms)))
+    -- Prizes for the first three, through the jobs resource's wallet when it
+    -- runs: the server checked every checkpoint, so a place is earned.
+    local racers = #r.order
+    local prize = if racers < 2 then 0 elseif me.place == 1 then 300 + 100 * (racers - 1)
+        elseif me.place == 2 then 150 elseif me.place == 3 and racers >= 4 then 75 else 0
+    if prize > 0 then pcall(call, "jobs", "pay", id, prize, "for " .. ordinal(me.place) .. " place") end
     for _, other in members() do
         if not r.racers[other].done then return end
     end
