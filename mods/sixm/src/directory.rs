@@ -11,12 +11,17 @@ pub const OWNER: &str = "sixm-system-browser";
 mod menu_assets;
 const PAGE: &str = menu_assets::PAGE;
 const WARM_IDLE: Duration = Duration::from_secs(25);
+/// How long a closed page stays shown, fading out (`sixm-directory-closing`),
+/// before it is hidden. The game has the input back at once.
+const FADE: Duration = Duration::from_millis(170);
 #[derive(Default)]
 struct Screen {
     mounted: bool,
     activated: bool,
     keep_warm: bool,
     parked: Option<Instant>,
+    /// Closed, still shown while it fades out: hidden from then.
+    fading: Option<Instant>,
     last: Option<Value>,
     /// The Fluxer picture the page has: sent apart from the model, which
     /// it would push past a message's 32 KiB.
@@ -88,6 +93,7 @@ fn send_model(payload: &Value) -> Result<(), String> {
 
 pub fn present(payload: Value) -> Visible {
     let mut s = state();
+    s.fading = None;
     if s.parked.take().is_some() && !crate::nui::has_page(OWNER) {
         retire(&mut s);
     }
@@ -129,6 +135,7 @@ fn retire(s: &mut Screen) {
     s.mounted = false;
     s.activated = false;
     s.parked = None;
+    s.fading = None;
     s.last = None;
     s.picture = None;
     s.calls.clear();
@@ -162,13 +169,15 @@ pub fn close() {
         }
         return;
     }
+    // The input goes back to the game now; the page fades, and is hidden
+    // and parked once the fade is over (`finish_fade`).
     if crate::nui::page_ready(OWNER)
         && crate::nui::owns_focus(OWNER)
-        && crate::nui::visibility(OWNER, false).is_ok()
         && crate::nui::focus(OWNER, false, false).is_ok()
-        && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_ok()
+        && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-closing"})).is_ok()
     {
         s.activated = false;
+        s.fading = Some(Instant::now());
         s.parked = Some(Instant::now());
         s.last = None;
         s.picture = None;
@@ -182,6 +191,24 @@ fn retire_parked(keep_warm: bool, age: Duration, has_page: bool) -> bool {
 }
 
 /// Returns true only for a live, warmed page that is still hidden.
+/// Hides and parks a page whose fade is over; one that can't be is retired.
+fn finish_fade(s: &mut Screen) {
+    if s.fading.is_none_or(|at| at.elapsed() < FADE) {
+        return;
+    }
+    s.fading = None;
+    let hidden = crate::nui::visibility(OWNER, false).is_ok()
+        && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_ok();
+    if !hidden {
+        retire(s);
+    }
+}
+
+/// Each tick, whatever else the menu does: ends a fade that is over.
+pub fn fade_tick() {
+    finish_fade(&mut state());
+}
+
 pub fn idle() -> bool {
     let mut s = state();
     if let Some(at) = s.parked {

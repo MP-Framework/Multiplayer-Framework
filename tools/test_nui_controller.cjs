@@ -210,6 +210,17 @@ await new Promise(r=>setTimeout(r,10));
 assert(sent.some(([route])=>route==='/close-key')&&!sent.some(([route])=>route==='/close'),'The browser key asks for a key close, which the game drops when it saw that press itself');
 `,'directory-close-key');
 check('mods/sixm/src/directory/index.html',`
+const model={type:'sixm-directory',mode:'free',servers:[{id:'first',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true}]};
+post(model);
+post({type:'sixm-directory-closing'});
+assert(document.body.classList.contains('closing'),'Closing fades the page out');
+post({type:'sixm-directory-park'});
+assert(document.body.classList.contains('closing'),'Parking keeps it faded until it opens again');
+post(model);
+assert(!document.body.classList.contains('closing'),'Opening again shows it at once');
+assert(document.querySelector('.headright #fluxerCard')&&!document.querySelector('.side #fluxerCard'),'Join us on Fluxer sits in the header');
+`,'directory-close-fade');
+check('mods/sixm/src/directory/index.html',`
 const model={type:'sixm-directory',mode:'free',switches:{story:true,free:false},servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
 post(model);
 pad('accept');

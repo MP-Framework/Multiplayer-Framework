@@ -352,6 +352,9 @@ function favourite(){
   void action('favourite',{id:s.id,on:s.favourite});
 }
 window.addEventListener('message',({data})=>{
+  // The game hides the page a moment after this: it fades out meanwhile.
+  if (data?.type === 'sixm-directory-closing') { document.body.classList.add('closing'); return; }
+  if (typeof data?.type === 'string' && data.type !== 'sixm-directory-park' && data.type !== 'sixm-picture') document.body.classList.remove('closing');
   if(data?.type==='sixm-rebinds'){
     hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);header(data);return;
   }

@@ -1208,6 +1208,7 @@ fn launch_row(servers: &[Listed], choice: &crate::launch::Choice) -> Option<usiz
 }
 
 pub fn tick(m: &Mod) {
+    crate::directory::fade_tick();
     if let Some(note) = crate::directory::watch(&m.data_dir()) {
         m.log(note);
     }
