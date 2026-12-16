@@ -247,11 +247,34 @@ pub fn join(m: &Mod, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The name the server this game is in goes by on the list read (its mode's
-/// suffix left off), noted once a second for scripts (`roster_session`).
-/// Noted here and not asked by them: the resources' tick runs with the
-/// network locked.
-static CURRENT: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
+/// The name the server this game is in goes by on the list last read (its
+/// mode's suffix left off), for scripts (`roster_session`). Only a list
+/// already read: none is asked for here, so a server joined without the
+/// browser (the launcher, `connect`) goes by the default name until the list
+/// is read (F8). Noted here and not asked by scripts: the resources' tick runs
+/// with the network locked.
+static CURRENT: Mutex<Noted> = Mutex::new(Noted { from: None, name: None });
+
+/// The server joined (address and pinned fingerprint) and when the list was read.
+type Seen = (Option<(String, Option<String>)>, Option<Instant>);
+
+struct Noted {
+    /// What the name was found from: looked up again only when that changes.
+    from: Option<Seen>,
+    name: Option<String>,
+}
+
+impl Noted {
+    /// Looks the name up again if the server or the list changed; whether it did.
+    fn note(&mut self, seen: Seen, servers: &[Listed]) -> bool {
+        if self.from.as_ref() == Some(&seen) {
+            return false;
+        }
+        self.name = seen.0.as_ref().and_then(|(address, pin)| name_on_list(servers, address, pin.as_deref()));
+        self.from = Some(seen);
+        true
+    }
+}
 
 fn name_on_list(servers: &[Listed], address: &str, pin: Option<&str>) -> Option<String> {
     let here = crate::ui::list::Connected { address, pin };
@@ -260,34 +283,16 @@ fn name_on_list(servers: &[Listed], address: &str, pin: Option<&str>) -> Option<
     (!name.is_empty()).then_some(name)
 }
 
-/// Notes the current server's name; call outside the resources' tick. A
-/// server joined without the browser (the launcher, `connect`) isn't on a
-/// list read yet: the list is read for it once, quietly.
-pub fn note_current(m: &Mod) {
-    {
-        let c = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
-        if c.0.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
-            return;
-        }
-    }
+/// Notes the current server's name; call outside the resources' tick.
+pub fn note_current() {
     let at = net::destination();
-    let name = at.as_ref().and_then(|(address, pin)| name_on_list(&browse().servers, address, pin.as_deref()));
-    if let Some((address, _)) = at.as_ref().filter(|_| name.is_none()) {
-        let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
-        if asked.as_deref() != Some(address.as_str()) {
-            *asked = Some(address.clone());
-            refresh(m);
-        }
-    }
-    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), name);
+    let b = browse();
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).note((at, b.at), &b.servers);
 }
-
-/// The server the list was last read for by [`note_current`].
-static ASKED: Mutex<Option<String>> = Mutex::new(None);
 
 /// The current server's name, as last noted; None off the list or in none.
 pub fn current_name() -> Option<String> {
-    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).name.clone()
 }
 
 #[cfg(test)]
@@ -321,6 +326,32 @@ mod tests {
         assert_eq!(name_on_list(&[s("  ", &fp, "5.6.7.8:30120")], "5.6.7.8:30120", None), None);
         let long = "x".repeat(80);
         assert_eq!(name_on_list(&[s(&long, &fp, "5.6.7.8:30120")], "5.6.7.8:30120", None).map(|n| n.chars().count()), Some(48));
+    }
+
+    #[test]
+    fn the_name_is_looked_up_again_only_when_the_server_or_the_list_changes() {
+        let fp = "ab".repeat(32);
+        let list = [Listed {
+            key: fp.clone(),
+            join: "5.6.7.8:30120".into(),
+            listing: larp_net::list::Listing { name: "Tide's place (Free Roam)".into(), fingerprint: fp, ..Default::default() },
+            seen: 0,
+        }];
+        let mut c = Noted { from: None, name: None };
+        let there = || Some(("5.6.7.8:30120".to_string(), None));
+        let read = Some(Instant::now());
+        // Not on any list read: no name (the default shows), and nothing asked.
+        assert!(c.note((Some(("7.7.7.7:1".into(), None)), None), &[]));
+        assert_eq!(c.name, None);
+        // Nothing changed: no look-up.
+        assert!(!c.note((Some(("7.7.7.7:1".into(), None)), None), &[]));
+        // Another server, on the list read.
+        assert!(c.note((there(), read), &list));
+        assert_eq!(c.name.as_deref(), Some("Tide's place"));
+        assert!(!c.note((there(), read), &list));
+        // Left: no name.
+        assert!(c.note((None, read), &list));
+        assert_eq!(c.name, None);
     }
 
     #[test]
