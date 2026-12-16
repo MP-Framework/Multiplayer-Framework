@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use crate::feed::{Feed, Thing};
 use crate::identity;
 use crate::outbox::{GATHER, Kind, Lane, Outbox, Said, said};
+use crate::idle::{Go, Idle};
 use crate::proto::{Bundle, ClientMsg, Datagram, EntityRef, Impact, ImpactKind, NetObject, ObjectKind, PARKED_TAG, PlayerInfo, PlayerState, ResourceRef, ServerMsg, VERSION, World, write_msg};
 use crate::{Error, tls};
 
@@ -107,6 +108,10 @@ pub struct ServerOptions {
     /// Off: the welcome leaves out [`crate::world::SHARED_WANTED`], and the
     /// games keep the police away as on a server from before it.
     pub wanted: bool,
+    /// A still player's poses and states go 4-5 times a second, not 20
+    /// ([`crate::idle`]; `idle_heartbeat` in server.toml, on by default).
+    /// Off: every one goes, as before.
+    pub idle: bool,
     /// Opus-only voice for the games that agree to it (`compact_voice` in server.toml, on by
     /// default). Off: the welcome leaves out [`crate::world::COMPACT_VOICE`], and every
     /// wideband game gets each voice frame whole, as from a server from before it.
@@ -206,7 +211,7 @@ pub fn reach(kind: ImpactKind) -> f32 {
 
 impl Default for ServerOptions {
     fn default() -> Self {
-        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, compact_voice: true, fluxer: None }
+        ServerOptions { bind: SocketAddr::from(([0, 0, 0, 0], crate::proto::DEFAULT_PORT)), max_players: 64, builds: BuildPolicy::default(), world: World::default(), cert: None, event_limit: Some(Limit::default()), character_names: None, introduce: None, behind_router: false, held: false, wanted: true, compact_voice: true, idle: true, fluxer: None }
     }
 }
 
@@ -550,6 +555,8 @@ struct Hub {
     held: bool,
     /// [`ServerOptions::wanted`].
     wanted: bool,
+    /// [`ServerOptions::idle`].
+    idle: bool,
     /// [`ServerOptions::compact_voice`].
     compact_voice: bool,
     things: things::Ledger,
@@ -813,7 +820,8 @@ impl Hub {
 
     /// Who gets a body pose, come now, of `thing` at `at` (player `but`, or a
     /// ped they run).
-    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32) -> Vec<(Outbox, bool)> {
+    /// `beat`: a still player's heartbeat ([`crate::idle`]), not thinned again.
+    fn pose_audience(&mut self, thing: Thing, at: [f32; 3], but: u32, beat: bool) -> Vec<(Outbox, bool)> {
         let (zone, now) = (self.zone_of(but), Instant::now());
         self.rank_feeds(now);
         self.peers
@@ -821,7 +829,7 @@ impl Hub {
             .filter(|(id, p)| **id != but && p.zone == zone)
             .filter_map(|(_, p)| {
                 let d = p.pos.map(|q| dist(q, at));
-                p.feed.pose(thing, d, now).then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_POSE != 0))
+                p.feed.pose(thing, d, now, beat).then(|| (p.out.clone(), p.mod_bits & crate::world::COMPACT_POSE != 0))
             })
             .collect()
     }
@@ -942,8 +950,9 @@ impl Hub {
     }
 
     /// Who gets player `id`'s state: the [`Self::state_audience`], and once in
-    /// [`FAR_EVERY`] everyone in the zone.
-    fn hearing(&mut self, state: &PlayerState, id: u32) -> Vec<(Outbox, bool)> {
+    /// [`FAR_EVERY`] everyone in the zone. `beat`: a still player's heartbeat
+    /// ([`crate::idle`]), which the feeds do not thin again.
+    fn hearing(&mut self, state: &PlayerState, id: u32, beat: bool) -> Vec<(Outbox, bool)> {
         let Some(p) = self.peers.get_mut(&id) else { return Vec::new() };
         let everyone = p.far_sent.is_none_or(|t| t.elapsed() >= FAR_EVERY);
         if everyone {
@@ -952,7 +961,7 @@ impl Hub {
         }
         let says = Some(said(state));
         let changed = std::mem::replace(&mut p.said, says) != says;
-        self.state_audience(Thing::Player(id), state.pos, id, changed, everyone)
+        self.state_audience(Thing::Player(id), state.pos, id, changed || beat, everyone)
     }
 
     /// The player in `zone` nearest `at` other than `but`: the one with a
@@ -1643,6 +1652,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         resources: BTreeMap::new(),
         held: options.held,
         wanted: options.wanted,
+        idle: options.idle,
         compact_voice: options.compact_voice,
         things: Default::default(),
         voice_policy: None,
@@ -2938,6 +2948,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     // When their game last moved, and when anything last came: the network side
     // of a client runs on when its game hangs.
     let mut moved: Option<Instant> = None;
+    let mut idle = Idle::new(hub(&shared).idle);
     let mut heard = Instant::now();
     let ended = loop {
         tokio::select! {
@@ -3262,10 +3273,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                 }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
+                        // Standing still: one now and then (crate::idle).
+                        let beat = match idle.pose(&bytes, Instant::now()) {
+                            Go::Hold => continue,
+                            go => go == Go::Beat,
+                        };
                         let others = {
                             let mut h = hub(&shared);
                             let Some(at) = h.peers.get(&id).and_then(|p| p.pos) else { continue };
-                            h.pose_audience(Thing::Player(id), at, id)
+                            h.pose_audience(Thing::Player(id), at, id, beat)
                         };
                         if others.is_empty() { continue; }
                         let original = bytes::Bytes::from(crate::proto::encode_pose(id, seq, pose));
@@ -3287,7 +3303,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             }
                             let Some(at) = h.objects.get(&oid).filter(|o| o.kind == ObjectKind::Ped && o.owner == id).map(|o| o.pos)
                                 else { continue };
-                            h.pose_audience(Thing::Object(oid), at, id)
+                            h.pose_audience(Thing::Object(oid), at, id, false)
                         };
                         for (o, _) in others {
                             o.send(Kind::Pose(Thing::Object(oid)), bytes.clone());
@@ -3387,7 +3403,13 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                                 if peer.things_ready!=Some(true) { h.retire_things(id); }
                                 h.sync_things();
                             }
-                            h.hearing(&state,id)
+                            // Standing still: one now and then (crate::idle). The
+                            // server's own record above is kept up all the same.
+                            let beat = match idle.state(&state, Instant::now()) {
+                                Go::Hold => continue,
+                                go => go == Go::Beat,
+                            };
+                            h.hearing(&state,id,beat)
                         };
                         relay_to(others, || Datagram::State { from: id, state }.encode(),
                             |o, out| o.send(Kind::State(Thing::Player(id), said(&state)), out));

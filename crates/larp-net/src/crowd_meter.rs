@@ -165,7 +165,9 @@ fn speech() -> Vec<Vec<u8>> {
 
 fn run(n: usize, seconds: u32, spread: bool, talkers: usize, frames: &[Vec<u8>]) {
     println!("case n={n} spread={spread} talkers={talkers}");
-    let offset = |i: usize| if spread { 180. * (i % 6) as f32 } else { 0. };
+    // METER_SPREAD_M: how far apart the six groups stand when spread (180 m).
+    let apart = std::env::var("METER_SPREAD_M").ok().map_or(180., |s| s.parse::<f32>().unwrap());
+    let offset = |i: usize| if spread { apart * (i % 6) as f32 } else { 0. };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let mut server = rt
         .block_on(super::start(
@@ -453,6 +455,14 @@ fn crowd_meter() {
     let frames = speech();
     run(30, seconds, false, 3, &frames);
     if std::env::var_os("METER_TARGET_ONLY").is_some() { return; }
+    // METER_GRID: 10, 20 and 30 together and spread, with no talkers and three.
+    if std::env::var_os("METER_GRID").is_some() {
+        for (n, spread, talkers) in [10, 20, 30].into_iter().flat_map(|n| [(n, false), (n, true)])
+            .flat_map(|(n, spread)| [(n, spread, 0), (n, spread, 3)]) {
+            if (n, spread, talkers) != (30, false, 3) { run(n, seconds, spread, talkers, &frames); }
+        }
+        return;
+    }
     // METER_ONLY=10,20,30: those crowds packed together, and no spread case.
     let only: Option<Vec<usize>> = std::env::var("METER_ONLY").ok()
         .map(|s| s.split(',').map(|n| n.trim().parse().unwrap()).collect());

@@ -194,8 +194,10 @@ impl Feed {
     }
 
     /// Whether a body pose of `thing`, `d` m off (`None`: not known yet),
-    /// goes to this player now.
-    pub fn pose(&mut self, thing: Thing, d: Option<f32>, now: Instant) -> bool {
+    /// goes to this player now. `beat`: a still player's, which come seldom
+    /// already ([`crate::idle`]): it goes at any rate, or two such thinnings
+    /// would leave gaps too long for the games.
+    pub fn pose(&mut self, thing: Thing, d: Option<f32>, now: Instant, beat: bool) -> bool {
         if d.is_some_and(|d| d > POSE_FAR) {
             return false;
         }
@@ -203,7 +205,7 @@ impl Feed {
         let slot = self.slots.entry(thing).or_insert(Slot {
             pose: Some(POSE_EVERY_THIRD), state: EACH, pose_sent: None, state_sent: None, state_left: 0,
         });
-        slot.pose.is_some_and(|apart| due(&mut slot.pose_sent, apart, now))
+        slot.pose.is_some_and(|apart| due(&mut slot.pose_sent, if beat { EACH } else { apart }, now))
     }
 
     /// Whether a state of `thing` goes to this player now. `changed`: more
@@ -312,7 +314,7 @@ mod tests {
             }
             for i in 0..players {
                 let d = i as f32 * apart;
-                if ms % 45 == 0 && feed.pose(Thing::Player(i), Some(d), now) {
+                if ms % 45 == 0 && feed.pose(Thing::Player(i), Some(d), now, false) {
                     got[i as usize].0 += 1;
                 }
                 if ms % 50 == 0 && feed.state(Thing::Player(i), false, now) {
@@ -362,21 +364,42 @@ mod tests {
     }
 
     #[test]
+    fn a_still_players_heartbeat_is_not_thinned_again() {
+        // Every tier that gets poses at all gets each heartbeat, however
+        // soon after the last; those who get none, none.
+        let (mut feed, start) = (Feed::default(), Instant::now());
+        let row: Vec<(u32, f32)> = (0..30).map(|i| (i, 1.0 + i as f32 * 0.5)).collect();
+        feed.rank(start, row.clone(), Vec::new());
+        for i in 0..30 {
+            let apart = feed.slots[&Thing::Player(i)].pose;
+            for n in 0..8u64 {
+                let now = start + Duration::from_millis(n * 30);
+                let beat = n % 2 == 0;
+                let d = Some(row[i as usize].1);
+                let goes = feed.pose(Thing::Player(i), d, now, beat);
+                if beat {
+                    assert_eq!(goes, apart.is_some(), "{i} {n}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn one_at_the_end_of_the_order_does_not_flicker() {
         let (mut feed, now) = (Feed::default(), Instant::now());
         let row = |last: f32| (0..POSE_THIRD as u32 - 1).map(|i| (i, 1.0)).chain([(100, last), (101, 5.0)]).collect::<Vec<_>>();
         feed.rank(now, row(4.9), Vec::new());
-        assert!(feed.pose(Thing::Player(100), Some(4.9), now));
-        assert!(!feed.pose(Thing::Player(101), Some(5.0), now));
+        assert!(feed.pose(Thing::Player(100), Some(4.9), now, false));
+        assert!(!feed.pose(Thing::Player(101), Some(5.0), now, false));
         feed.rank(now, row(5.1), Vec::new());
-        assert!(feed.pose(Thing::Player(100), Some(5.1), now + Duration::from_secs(1)));
+        assert!(feed.pose(Thing::Player(100), Some(5.1), now + Duration::from_secs(1), false));
     }
 
     #[test]
     fn players_come_before_other_people() {
         let (mut feed, now) = (Feed::default(), Instant::now());
         let peds = |n: u32| (0..n).map(|i| (i, 1.0, true, false)).collect::<Vec<_>>();
-        let posed = |feed: &mut Feed| (0..30).filter(|&i| feed.pose(Thing::Object(i), Some(1.0), now)).count();
+        let posed = |feed: &mut Feed| (0..30).filter(|&i| feed.pose(Thing::Object(i), Some(1.0), now, false)).count();
         feed.rank(now, Vec::new(), peds(30));
         assert_eq!(posed(&mut feed), PED_POSE[2]);
         let mut feed = Feed::default();

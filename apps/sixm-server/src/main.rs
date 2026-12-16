@@ -129,6 +129,9 @@ struct Args {
     /// No wanted levels in free roam: the police never come (as on servers before wanted levels).
     #[arg(long)]
     no_wanted: bool,
+    /// Send a still player's poses and states 20 times a second, as before, not 4-5.
+    #[arg(long)]
+    no_idle_heartbeat: bool,
     /// Send every wideband game each voice frame whole (8 kHz and Opus), as servers before compact voice did.
     #[arg(long)]
     no_compact_voice: bool,
@@ -527,7 +530,7 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
-            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, (!args.no_wanted, !args.no_compact_voice), character_names, rules, fluxer) {
+            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, (!args.no_wanted, !args.no_compact_voice, !args.no_idle_heartbeat), character_names, rules, fluxer) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
         }
@@ -962,7 +965,7 @@ fn serve(
     (resource_dir, admins, admin_tag): (std::path::PathBuf, Admins, config::AdminTag),
     own_peds: bool,
     held: bool,
-    (wanted, compact_voice): (bool, bool),
+    (wanted, compact_voice, idle): (bool, bool, bool),
     character_names: Option<std::path::PathBuf>,
     rules: HostRules,
     fluxer: larp_net::server::FluxerOptions,
@@ -986,7 +989,7 @@ fn serve(
         // behind a router, unless we are the one everybody can reach.
         let test = !introduce && std::env::var_os("SIXM_INTRODUCER").is_some();
         let mut server = loop {
-            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, compact_voice, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
+            let options = ServerOptions { bind: at, max_players, builds, world, cert: Some(cert.clone()), character_names: character_names.clone(), introduce: introducer.clone(), behind_router: test, held, wanted, compact_voice, idle, fluxer: Some(fluxer.clone()), ..ServerOptions::default() };
             match start_with_rules(options, Some(admins.file.with_file_name("bans.json")), admins.keys.clone(), rules.clone(), |line| println!("{} {line}", stamp())).await {
                 Ok(s) => break s,
                 Err(_) if public.is_none() && at.port() != 0 && at.port() < bind.port().saturating_add(9) && std::net::UdpSocket::bind(at).is_err() => at.set_port(at.port() + 1),

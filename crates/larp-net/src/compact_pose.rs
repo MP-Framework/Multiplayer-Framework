@@ -5,7 +5,7 @@ use bytes::Bytes;
 pub(crate) const TAG: u8 = 0x81;
 const LIMIT: usize = 9 + MAX_POSE;
 
-fn layout(b: &[u8], compact: bool) -> Option<(usize, usize)> {
+pub(crate) fn layout(b: &[u8], compact: bool) -> Option<(usize, usize)> {
     if b.len() > LIMIT || b.get(9..13)? != b"SXR2" {
         return None;
     }
