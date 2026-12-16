@@ -73,6 +73,7 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("flight/resource.toml", include_str!("../resources/flight/resource.toml")),
     ("flight/server.luau", include_str!("../resources/flight/server.luau")),
     ("garage/resource.toml", include_str!("../resources/garage/resource.toml")),
+    ("garage/config.luau", include_str!("../resources/garage/config.luau")),
     ("garage/cars.luau", include_str!("../resources/garage/cars.luau")),
     ("garage/server.luau", include_str!("../resources/garage/server.luau")),
     ("garage/client.luau", include_str!("../resources/garage/client.luau")),

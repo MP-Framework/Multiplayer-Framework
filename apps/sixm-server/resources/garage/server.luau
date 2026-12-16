@@ -8,11 +8,13 @@
 -- /garage                your cars; /garage <name> brings one out
 -- /garage save           keeps the looks of the garage car you sit in
 -- /sell <name>           sells a car back for half
--- admins: /dealer add <name> (where you stand) | remove <name> | list
+-- admins: /dealer add <name> (where you stand) | remove <name> | list | reset
+--
+-- The dealers and where cars can be bought are set in config.luau.
 
 local SELL_BACK = 0.5
 local OUT_EVERY = 30          -- s between garage cars
-local AT_DEALER = 40          -- m from a dealer that counts as there
+local AT_DEALER = GARAGE.dealer_radius or 60   -- m from a dealer that counts as there
 local MAX_OWNED = 10
 local MAX_DEALERS = 10
 
@@ -28,7 +30,8 @@ for _, c in CARS do
 end
 -- A name as typed: every word after the command, in lower case.
 local function typed(args, from) return args[from] and string.lower(table.concat(args, " ", from)) end
-local dealers = store.get("dealers") or {}
+-- Admins' changes are kept in the store; without any, the config's list.
+local dealers = store.get("dealers") or table.clone(GARAGE.dealers or {})
 local out = {}                -- id -> {obj, name}
 local last_out = {}           -- id -> time
 
@@ -39,7 +42,7 @@ local function keep(id, list) local k = key_of(id) if k then store.set("cars:" .
 local function find(list, name) for i, c in list do if c.name == name then return i, c end end end
 
 local function at_dealer(id)
-	if #dealers == 0 then return true end
+	if GARAGE.buy_anywhere or #dealers == 0 then return true end
 	local p = player(id)
 	if not p or not p.pos then return false end
 	for _, d in dealers do
@@ -64,11 +67,19 @@ end
 register_command("dealer", function(src, args)
 	local tell = function(text) if src > 0 then say(src, text) else print(text) end end
 	local verb = args[1] and string.lower(args[1])
+	if verb == "reset" then
+		if src > 0 and not is_admin(src) then return tell("Admin access required.") end
+		store.set("dealers", nil)
+		dealers = table.clone(GARAGE.dealers or {})
+		net.emit(-1, "garage:dealers", dealers)
+		return tell(string.format("Dealers are config.luau's again (%d).", #dealers))
+	end
 	if verb == "add" or verb == "remove" or verb == "list" then
 		if src > 0 and not is_admin(src) then return tell("Admin access required.") end
 		local name = args[2] and table.concat(args, " ", 2)
 		if verb == "list" then
 			if #dealers == 0 then return tell("No dealers: cars can be bought anywhere.") end
+			if GARAGE.buy_anywhere then tell("buy_anywhere is on in config.luau: cars can be bought anywhere.") end
 			for _, d in dealers do tell(string.format("%s: %.0f, %.0f", d.name, d.x, d.y)) end
 			return
 		end
@@ -106,7 +117,7 @@ register_command("dealer", function(src, args)
 	end
 	if shown == 0 then tell("No such category: /dealer lists them.") end
 end, {help="The car dealer: /dealer [category]", usage="/dealer [category]",
-	details={"no value: the categories and their prices", "a category (bikes, coupes, vans, suvs, offroad, muscle, classics, sports, super): its cars", "admins: add <name>, remove <name>, list"}})
+	details={"no value: the categories and their prices", "a category (bikes, coupes, vans, suvs, offroad, muscle, classics, sports, super): its cars", "admins: add <name>, remove <name>, list, reset (back to config.luau's dealers)"}})
 
 register_command("buy", function(src, args)
 	if src <= 0 then return print("/buy is for players.") end
