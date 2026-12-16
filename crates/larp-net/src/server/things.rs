@@ -199,7 +199,7 @@ impl Hub {
         for p in self.peers.values() {
             if p.announced && p.alive && p.things_ready==Some(true) && p.things.as_ref().and_then(|v|v.get(&m.id))==Some(&m.rev)
                 && r.visible(p.zone,p.raw_pose.map(|v|v.0)) {
-                let _=p.conn.send_datagram(packet.clone());
+                p.out.direct(&p.conn, crate::outbox::Lane::Thing, packet.clone());
             }
         }
     }

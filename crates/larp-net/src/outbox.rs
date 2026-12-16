@@ -11,6 +11,43 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Accepted application datagrams, not retransmits, streams or transport overhead.
+#[derive(Clone, Copy)]
+pub(crate) enum Lane { Player, Object, Pose, NpcPose, Voice, Radio, Thing, Echo }
+pub(crate) const LANES: usize = Lane::Echo as usize + 1;
+
+#[derive(Default)]
+struct Traffic {
+    bytes: [AtomicU64; LANES],
+    previous: [AtomicU64; LANES],
+    udp: AtomicU64,
+}
+impl Traffic {
+    fn add(&self, lane: Lane, bytes: usize) {
+        self.bytes[lane as usize].fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+    fn snapshot(&self) -> [u64; LANES] {
+        std::array::from_fn(|i| self.bytes[i].load(Ordering::Relaxed))
+    }
+    fn interval(&self, udp: u64) -> (u64, [u64; LANES]) {
+        let now = self.snapshot();
+        (udp.wrapping_sub(self.udp.swap(udp, Ordering::Relaxed)),
+         std::array::from_fn(|i| now[i].wrapping_sub(self.previous[i].swap(now[i], Ordering::Relaxed))))
+    }
+}
+
+#[test]
+fn traffic_intervals_do_not_double_count() {
+    let t = Traffic::default();
+    t.add(Lane::Voice, 231);
+    t.add(Lane::Voice, 70);
+    t.add(Lane::NpcPose, 594);
+    assert_eq!(t.interval(960), (960, [0,0,0,594,301,0,0,0]));
+    assert_eq!(t.interval(973), (13, [0; LANES]));
+}
+
 use tokio::sync::Notify;
 
 use crate::feed::Thing;
@@ -88,13 +125,13 @@ impl Waiting {
         self.items.push_back((kind, bytes));
     }
 
-    fn take(&mut self) -> Option<Bytes> {
+    fn take(&mut self) -> Option<(Kind, Bytes)> {
         let (kind, bytes) = self.items.pop_front()?;
         if self.newest.get(&kind.slot()) == Some(&self.first) {
             self.newest.remove(&kind.slot());
         }
         self.first += 1;
-        Some(bytes)
+        Some((kind, bytes))
     }
 }
 
@@ -119,11 +156,23 @@ pub(crate) struct Outbox(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
+    traffic: Traffic,
     waiting: Mutex<Waiting>,
     wake: Notify,
 }
 
 impl Outbox {
+    pub(crate) fn interval(&self, udp: u64) -> (u64, [u64; LANES]) {
+        self.0.traffic.interval(udp)
+    }
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> [u64; LANES] { self.0.traffic.snapshot() }
+
+    pub(crate) fn direct(&self, conn: &quinn::Connection, lane: Lane, b: Bytes) {
+        let size = b.len();
+        if conn.send_datagram(b).is_ok() { self.0.traffic.add(lane, size); }
+    }
+
     /// `gather`: how long the first of some waits for others.
     pub(crate) fn new(conn: quinn::Connection, gather: Duration) -> Self {
         let shared = Arc::new(Shared::default());
@@ -150,12 +199,21 @@ impl Outbox {
                             left = true;
                             break;
                         }
-                        let Some(next) = s.waiting.lock().unwrap_or_else(PoisonError::into_inner).take() else { break };
+                        let Some((kind, next)) = s.waiting.lock().unwrap_or_else(PoisonError::into_inner).take() else { break };
                         allowed.bytes -= next.len() as f64 + 30.0;
                         held += next.len() + 32;
                         #[cfg(test)]
                         if gather == GATHER { crate::server::crowd_meter::note(None, &next); }
-                        let _ = conn.send_datagram(next);
+                        let size = next.len();
+                        if conn.send_datagram(next).is_ok() {
+                            let lane = match kind {
+                                Kind::State(Thing::Player(_), _) => Lane::Player,
+                                Kind::State(Thing::Object(_), _) => Lane::Object,
+                                Kind::Pose(Thing::Player(_)) => Lane::Pose,
+                                Kind::Pose(Thing::Object(_)) => Lane::NpcPose,
+                            };
+                            s.traffic.add(lane, size);
+                        }
                     }
                     left |= allowed.bytes <= 0.0 && !s.waiting.lock().unwrap_or_else(PoisonError::into_inner).items.is_empty();
                     if !left || conn.close_reason().is_some() {
@@ -190,10 +248,10 @@ mod tests {
         w.put(state(2, 100), Bytes::from_static(b"b"));
         w.put(Kind::Pose(Thing::Player(1)), Bytes::from_static(b"p"));
         w.put(state(1, 100), Bytes::from_static(b"c"));
-        assert_eq!(w.take().unwrap(), "c");
+        assert_eq!(w.take().unwrap().1, "c");
         w.put(state(1, 100), Bytes::from_static(b"d"));
         for want in ["b", "p", "d"] {
-            assert_eq!(w.take().unwrap(), want);
+            assert_eq!(w.take().unwrap().1, want);
         }
         assert!(w.take().is_none() && w.newest.is_empty());
     }
@@ -205,7 +263,7 @@ mod tests {
             w.put(state(1, health), Bytes::copy_from_slice(what.as_bytes()));
         }
         for want in ["a", "c", "d"] {
-            assert_eq!(w.take().unwrap(), want);
+            assert_eq!(w.take().unwrap().1, want);
         }
     }
 
@@ -223,7 +281,7 @@ mod tests {
         w.put(air, Bytes::from_static(b"air"));
         w.put(grounded, Bytes::from_static(b"land"));
         for want in ["run", "climb", "vault", "air", "land"] {
-            assert_eq!(w.take().unwrap(), want);
+            assert_eq!(w.take().unwrap().1, want);
         }
     }
 

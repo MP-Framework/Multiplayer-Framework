@@ -127,6 +127,7 @@ pub struct Config {
     weather: Option<String>,
     ambient: Option<bool>,
     wanted: Option<bool>,
+    compact_voice: Option<bool>,
     traffic: Option<larp_net::proto::Density>,
     people: Option<larp_net::proto::Density>,
     first_join: Option<bool>,
@@ -355,6 +356,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_wanted")
     {
         args.no_wanted = !w;
+    }
+    if let Some(v) = c.compact_voice
+        && !flag("no_compact_voice")
+    {
+        args.no_compact_voice = !v;
     }
     if let Some(u) = c.update_resources
         && !flag("no_update_resources")
@@ -704,6 +710,22 @@ mod tests {
         assert!(no_wanted(&server, "wanted = false"));
         assert!(no_wanted(&["sixm-server", "--no-wanted"], "wanted = true"), "the flag wins");
         assert!(toml::from_str::<Config>("wanted = 1").is_err());
+    }
+
+    #[test]
+    fn compact_voice_is_on_unless_the_file_or_a_flag_says_off() {
+        let off = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_compact_voice
+        };
+        let server = ["sixm-server"];
+        assert!(!off(&server, ""));
+        assert!(!off(&server, TEMPLATE));
+        assert!(!off(&server, "compact_voice = true"));
+        assert!(off(&server, "compact_voice = false"));
+        assert!(off(&["sixm-server", "--no-compact-voice"], "compact_voice = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("compact_voice = \"no\"").is_err());
     }
 
     #[test]

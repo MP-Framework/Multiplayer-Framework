@@ -28,5 +28,8 @@ thiserror.workspace = true
 # Keeps our port out of programs we start (`socket`); Quinn uses it already.
 socket2 = { version = "0.6", features = ["all"] }
 
+[dev-dependencies]
+opus-pure = "=0.2.4"
+
 [lints]
 workspace = true

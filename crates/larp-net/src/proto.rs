@@ -1370,6 +1370,14 @@ pub fn voice_extension(frame: &[u8]) -> Option<(&[u8], &[u8])> {
     (1..=MAX_OPUS_VOICE).contains(&opus.len()).then_some((&frame[..LEGACY_VOICE_LEN], opus))
 }
 
+/// The Opus packet of a compact voice frame: [`OPUS_VOICE_MARKER`] and the packet, without
+/// the 8 kHz prefix. Only a server sends one, to a game that agreed to
+/// [`crate::world::COMPACT_VOICE`]; it is the tail of a [`voice_extension`] frame.
+pub fn compact_voice(frame: &[u8]) -> Option<&[u8]> {
+    let opus = frame.strip_prefix(&[OPUS_VOICE_MARKER])?;
+    (1..=MAX_OPUS_VOICE).contains(&opus.len()).then_some(opus)
+}
+
 pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     let mut b = vec![VOICE];
     b.extend_from_slice(&from.to_le_bytes());
@@ -1739,6 +1747,23 @@ mod tests {
         assert!(decode_object_pose(&encode_pose(7, 9, b"pose")).is_none());
         let state = Datagram::Object { id: 7, state: PlayerState::default() };
         assert!(decode_object_pose(&state.encode()).is_none());
+    }
+
+    #[test]
+    fn compact_voice_is_the_tail_of_a_dual_frame() {
+        let mut dual = vec![128; LEGACY_VOICE_LEN];
+        dual[0] = LEGACY_VOICE_MARKER;
+        dual.extend([OPUS_VOICE_MARKER, 50, 60]);
+        let (_, opus) = voice_extension(&dual).unwrap();
+        assert_eq!(compact_voice(&dual[LEGACY_VOICE_LEN..]), Some(opus));
+        assert_eq!(compact_voice(&dual), None, "a dual frame is not compact");
+        assert_eq!(voice_extension(&dual[LEGACY_VOICE_LEN..]), None, "nor the other way");
+        assert_eq!(compact_voice(&[OPUS_VOICE_MARKER]), None, "no packet");
+        let mut long = vec![OPUS_VOICE_MARKER; 2 + MAX_OPUS_VOICE];
+        assert_eq!(compact_voice(&long), None);
+        long.pop();
+        assert_eq!(compact_voice(&long).map(<[u8]>::len), Some(MAX_OPUS_VOICE));
+        assert_eq!(compact_voice(&[]), None);
     }
 
     #[test]

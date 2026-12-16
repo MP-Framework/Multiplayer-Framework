@@ -612,8 +612,12 @@ mod tests {
             c
         };
         let (a, near, far) = (join("a", 0.0), join("near", 10.0), join("far", 100.0));
+        // A game from before compact voice.
+        let older = Client::connect_without_compact_voice(&addr, "older", Identity::generate().unwrap()).unwrap();
+        assert!(wait_for(&older, |v| v.id.is_some()).id.is_some(), "older got in");
+        older.send_state(PlayerState { seq: 1, pos: [20.0, 0.0, 0.0], ..PlayerState::default() });
         // Their places reach the server.
-        wait_for(&a, |v| v.states.len() == 2);
+        wait_for(&a, |v| v.states.len() == 3);
         let handle = server.handle();
         a.send_voice(900, vec![1, 2, 3]);
         std::thread::sleep(Duration::from_millis(200));
@@ -630,19 +634,35 @@ mod tests {
         assert_eq!(heard.voice.len(), 1);
         assert_eq!((heard.voice[0].0, heard.voice[0].1, &heard.voice[0].2[..]), (id_of(&a), 1, &[1u8, 2, 3][..]));
         assert_eq!(near.take_voice().len(), 1);
+        wait_for(&older, |v| !v.voice.is_empty());
+        older.take_voice();
         let mut dual = vec![128; proto::LEGACY_VOICE_LEN];
         dual[0] = proto::LEGACY_VOICE_MARKER;
         dual.extend([proto::OPUS_VOICE_MARKER, 50, 60]);
+        // Games that have not said they decode Opus get the 8 kHz part.
         a.send_voice(2001, dual.clone());
-        let heard = wait_for(&near, |v| !v.voice.is_empty());
-        assert_eq!(&heard.voice[0].2[..], &dual[..proto::LEGACY_VOICE_LEN]);
-        near.take_voice();
-        near.emit("sixm:voice:wideband", Vec::new());
+        for c in [&near, &older] {
+            let heard = wait_for(c, |v| !v.voice.is_empty());
+            assert_eq!(&heard.voice[0].2[..], &dual[..proto::LEGACY_VOICE_LEN]);
+            c.take_voice();
+            c.emit("sixm:voice:wideband", Vec::new());
+        }
         std::thread::sleep(Duration::from_millis(200));
+        // Then a game that agreed to compact voice gets only the Opus part, an older one all of it.
+        assert_ne!(near.view().mod_bits & world::COMPACT_VOICE, 0);
+        assert_eq!(older.view().mod_bits & world::COMPACT_VOICE, 0);
         a.send_voice(2002, dual.clone());
         let heard = wait_for(&near, |v| !v.voice.is_empty());
+        assert_eq!((heard.voice[0].1, &heard.voice[0].2[..]), (2002, &dual[proto::LEGACY_VOICE_LEN..]));
+        assert_eq!(proto::compact_voice(&heard.voice[0].2), Some(&[50, 60][..]));
+        let heard = wait_for(&older, |v| !v.voice.is_empty());
         assert_eq!(&heard.voice[0].2[..], dual.as_slice());
         near.take_voice();
+        older.take_voice();
+        // A game may not send a compact frame itself: it reaches no one.
+        a.send_voice(2003, dual[proto::LEGACY_VOICE_LEN..].to_vec());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(near.take_voice().is_empty() && older.take_voice().is_empty(), "compact from a game");
         std::thread::sleep(Duration::from_millis(1100));
         for seq in 2..202 {
             a.send_voice(seq, vec![0; 70]);
@@ -656,6 +676,35 @@ mod tests {
         a.send_voice(902, vec![1, 2, 3]);
         std::thread::sleep(Duration::from_millis(200));
         assert!(near.take_voice().is_empty(), "stop silences connected clients");
+        drop(server);
+    }
+
+    /// A server with compact voice off sends a wideband game each frame whole, as before it.
+    #[test]
+    fn a_server_without_compact_voice_sends_frames_whole() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let options = server::ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, compact_voice: false, ..Default::default() };
+        let server = rt.block_on(server::start(options, |l| eprintln!("server: {l}"))).unwrap();
+        let addr = server.addr.to_string();
+        let join = |name: &str, x: f32| {
+            let c = Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "{name} got in");
+            c.send_state(PlayerState { seq: 1, pos: [x, 0.0, 0.0], ..PlayerState::default() });
+            c
+        };
+        let (a, near) = (join("a", 0.0), join("near", 10.0));
+        wait_for(&a, |v| v.states.len() == 1);
+        assert_eq!(near.view().mod_bits & world::COMPACT_VOICE, 0, "not agreed");
+        assert_ne!(near.view().mod_bits & world::COMPACT_POSE, 0, "the rest is");
+        server.handle().set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        near.emit("sixm:voice:wideband", Vec::new());
+        std::thread::sleep(Duration::from_millis(200));
+        let mut dual = vec![128; proto::LEGACY_VOICE_LEN];
+        dual[0] = proto::LEGACY_VOICE_MARKER;
+        dual.extend([proto::OPUS_VOICE_MARKER, 50, 60]);
+        a.send_voice(1, dual.clone());
+        let heard = wait_for(&near, |v| !v.voice.is_empty());
+        assert_eq!(&heard.voice[0].2[..], dual.as_slice());
         drop(server);
     }
 
@@ -1964,7 +2013,7 @@ mod tests {
         let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
         let v = wait_for(&c, |v| v.id.is_some());
         assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS, "the other features stay");
+        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE, "the other features stay");
         // The default server takes it up.
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();

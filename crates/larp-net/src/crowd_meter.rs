@@ -8,12 +8,13 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 
+static CENTRE: AtomicU32 = AtomicU32::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static LOG: Mutex<Vec<Sample>> = Mutex::new(Vec::new());
 struct Sample {
@@ -28,7 +29,7 @@ struct Sample {
 // None = server handing to Quinn. Some = read by the receiving client.
 // No packet contents retained. Stream and echo traffic is in UDP totals only.
 pub(crate) fn note(receiver: Option<u32>, b: &[u8]) {
-    if !ON.load(Ordering::Relaxed) {
+    if !ON.load(Ordering::Acquire) || receiver.is_some_and(|id| id != CENTRE.load(Ordering::Relaxed)) {
         return;
     }
     let at = Instant::now();
@@ -47,7 +48,7 @@ pub(crate) fn note(receiver: Option<u32>, b: &[u8]) {
     } else {
         match Datagram::decode(crate::compact_state::unpack(b).as_deref().unwrap_or(b)) {
             Some(Datagram::State { from, state }) => ("state", from, state.time),
-            Some(Datagram::Object { id, state }) => ("car", id, state.time),
+            Some(Datagram::Object { id, state }) => ("object", id, state.time),
             _ => return,
         }
     };
@@ -71,15 +72,18 @@ fn stamp(b: &[u8]) -> Option<u32> {
 // pose.rs::encode: 80 of 560 joints, six-byte smallest-three (w biggest),
 // translations, playback stamp and optional clip. Synthetic, not a game rig.
 pub(crate) fn pose(ms: u32, fight: bool, car: bool) -> Vec<u8> {
+    fixture_pose(ms, fight, car, false, 80)
+}
+fn fixture_pose(ms: u32, fight: bool, car: bool, idle: bool, joints: usize) -> Vec<u8> {
     let mut b = b"SXR2".to_vec();
     b.extend(42u64.to_le_bytes());
     b.extend(560u16.to_le_bytes());
     b.extend(123u32.to_le_bytes());
     b.resize(88, 0);
     let bits = tag(ms);
-    for i in 0..80 {
+    for i in 0..joints {
         b[18 + i * 7 / 8] |= 1 << (i * 7 % 8);
-        let phase = ms as f32 * if fight { 0.016 } else { 0.006 } + i as f32;
+        let phase = (if idle { 0 } else { ms }) as f32 * if fight { 0.016 } else { 0.006 } + i as f32;
         let x = (16383. + if car { 300. } else { 9000. } * phase.sin()).round() as u64;
         let mut q = 3 | (x << 2) | (16383u64 << 17) | (16383u64 << 32);
         if i < 40 {
@@ -103,6 +107,9 @@ pub(crate) fn pose(ms: u32, fight: bool, car: bool) -> Vec<u8> {
 }
 #[test]
 fn meter_fixture() {
+    let npc = fixture_pose(23, false, false, false, 49);
+    assert_eq!(npc.len(), 399);
+    assert_eq!(stamp(&npc), Some(23));
     for (fight, len) in [(true, 636), (false, 585)] {
         let p = pose(0x87654321, fight, false);
         assert_eq!(p.len(), len);
@@ -112,15 +119,15 @@ fn meter_fixture() {
     }
 }
 
-fn udp(s: &super::Server) -> (u64, u64) {
+fn udp(s: &super::Server) -> (u64, u64, [u64; crate::outbox::LANES]) {
     super::hub(&s.hub)
         .peers
         .values()
         .map(|p| {
             let a = p.conn.stats();
-            (a.udp_tx.bytes, a.path.lost_packets)
+            (a.udp_tx.bytes, a.path.lost_packets, p.out.snapshot())
         })
-        .fold((0, 0), |(a, b), (x, y)| (a + x, b + y))
+        .fold((0, 0, [0; crate::outbox::LANES]), |(a, b, c), (x, y, z)| (a + x, b + y, std::array::from_fn(|i| c[i] + z[i])))
 }
 fn wait(mut ok: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(15);
@@ -130,7 +137,35 @@ fn wait(mut ok: impl FnMut() -> bool) {
     }
 }
 const WARM: u32 = 2000;
-fn run(n: usize, seconds: u32) {
+// Repeat a deterministic synthetic second, pre-encoded outside the timed path.
+// Mirror voice.rs: mono 16 kHz, 20 ms, 24 kbps VoIP and downsampled legacy prefix.
+fn speech() -> Vec<Vec<u8>> {
+    use opus_pure::{Application, OpusEncoder};
+    let mut codec = OpusEncoder::new(16000, 1, Application::Voip).unwrap();
+    codec.bitrate_bps = 24_000;
+    (0..50).map(|j| {
+        let pcm: [f32; 320] = std::array::from_fn(|i| {
+            let t = (320 * j + i) as f32 * std::f32::consts::TAU / 16000.;
+            let a = 172. * t + 4. * (3. * t).sin();
+            (0.3 + 0.1 * (7. * t).sin()) * (a.sin() + 0.45 * (3. * a).sin() + 0.2 * (8. * a).sin())
+        });
+        let mut b = vec![proto::LEGACY_VOICE_MARKER];
+        b.extend(pcm.chunks_exact(2).map(|v| {
+            let x = (v[0] + v[1]) * 0.5;
+            (128.0 + 127.0 * x.signum() * (255.0 * x.abs()).ln_1p() / 256.0_f32.ln()).round() as u8
+        }));
+        let mut packet = [0; proto::MAX_OPUS_VOICE];
+        let len = codec.encode(&pcm, pcm.len(), &mut packet).unwrap();
+        b.push(proto::OPUS_VOICE_MARKER);
+        b.extend_from_slice(&packet[..len]);
+        assert!(proto::voice_extension(&b).is_some());
+        b
+    }).collect()
+}
+
+fn run(n: usize, seconds: u32, spread: bool, talkers: usize, frames: &[Vec<u8>]) {
+    println!("case n={n} spread={spread} talkers={talkers}");
+    let offset = |i: usize| if spread { 180. * (i % 6) as f32 } else { 0. };
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let mut server = rt
         .block_on(super::start(
@@ -138,10 +173,10 @@ fn run(n: usize, seconds: u32) {
             |_| {},
         ))
         .unwrap();
+    // METER_DUAL_VOICE: games from before compact voice, sent each frame whole.
+    let connect = if std::env::var_os("METER_DUAL_VOICE").is_some() { Client::connect_without_compact_voice } else { Client::connect };
     let clients: Vec<_> = (0..n)
-        .map(|i| {
-            Client::connect(&server.addr.to_string(), &format!("meter{i}"), Identity::generate().unwrap()).unwrap()
-        })
+        .map(|i| connect(&server.addr.to_string(), &format!("meter{i}"), Identity::generate().unwrap()).unwrap())
         .collect();
     wait(|| {
         clients.iter().all(|c| {
@@ -151,28 +186,43 @@ fn run(n: usize, seconds: u32) {
     });
     let ids: Vec<_> = clients.iter().map(|c| c.view().id.unwrap()).collect();
     server.handle().set_voice_policy(super::VoicePolicy::new(8., 30., 60.));
-    for c in clients.iter().skip(4).step_by(5) {
-        c.spawn_object(ObjectKind::Vehicle, 99, [0.; 3], 0.);
+    for (i, c) in clients.iter().enumerate() {
+        c.emit("sixm:voice:wideband", Vec::new());
+        let pos = [offset(i), 0., 0.];
+        match i % 5 {
+            4 => c.spawn_object(ObjectKind::Vehicle, 99, pos, 0.),
+            2 => c.spawn_object(ObjectKind::Ped, 42, pos, 0.),
+            _ => {}
+        }
     }
-    wait(|| server.objects().len() == n / 5);
-    let cars: HashMap<_, _> = server.objects().into_iter().map(|o| (o.owner, o.id)).collect();
+    wait(|| server.objects().len() == 2 * (n / 5) && super::hub(&server.hub).peers.values().all(|p| p.voice_wideband));
+    let peds: HashMap<_, _> = server.objects().into_iter().filter(|o| o.kind == ObjectKind::Ped).map(|o| (o.owner, o.id)).collect();
+    assert_eq!(peds.len(), n / 5);
+    let cars: HashMap<_, _> = server.objects().into_iter().filter(|o| o.kind == ObjectKind::Vehicle).map(|o| (o.owner, o.id)).collect();
     assert_eq!(cars.len(), n / 5);
-    let mut due = vec![[0u32; 4]; n];
+    let mut due = vec![[0u32; 6]; n];
     for (i, d) in due.iter_mut().enumerate() {
         d.fill((i * 41 / n) as u32);
     }
     let mut offered = BTreeMap::new();
     let mut before = None;
+    let (mut last_ms, mut worst_ms, mut late) = (0u32, 0u32, 0u32);
     let end = WARM + seconds * 1000;
     LOG.lock().unwrap().clear();
     let mut melee_bytes = 0;
     let origin = Instant::now();
-    ON.store(true, Ordering::Relaxed);
+    CENTRE.store(ids[0], Ordering::Relaxed);
+    ON.store(true, Ordering::Release);
     loop {
         let ms = origin.elapsed().as_millis() as u32;
         if ms >= end {
             break;
         }
+        if ms >= WARM {
+            worst_ms = worst_ms.max(ms - last_ms);
+            late += u32::from(ms - last_ms >= 20);
+        }
+        last_ms = ms;
         if ms >= WARM && before.is_none() {
             before = Some(udp(&server));
         }
@@ -194,8 +244,9 @@ fn run(n: usize, seconds: u32) {
                 true
             };
             if send(0, 50, "state") {
-                let r = if i == 0 { 0. } else { 8. + (i * 13 % 48) as f32 };
-                let w = if car.is_some() { 0.25 } else { 0.073 };
+                let r = if i == 0 { 0. } else { 2. + (i * 13 % 12) as f32 };
+                let idle = matches!(i % 5, 0 | 3);
+                let w = if idle { 0. } else if car.is_some() { 0.25 } else { 0.073 };
                 let a = i as f32 * 2.4 + ms as f32 * w / 1000.;
                 let (sin, cos) = a.sin_cos();
                 let v = r * w;
@@ -207,8 +258,8 @@ fn run(n: usize, seconds: u32) {
                     heading: a.to_degrees().rem_euclid(360.),
                     speed: v,
                     velocity: [-sin * v, cos * v, 0.],
-                    pos: [cos * r, sin * r, 0.],
-                    flags: flags::RUNNING,
+                    pos: [offset(i) + cos * r, sin * r, 0.],
+                    flags: if idle { 0 } else { flags::RUNNING },
                     seat: crate::NO_SEAT,
                     ..Default::default()
                 };
@@ -222,14 +273,20 @@ fn run(n: usize, seconds: u32) {
                     s.lights = Some(Default::default());
                     c.send_object_state(oid, s);
                 }
+                if let Some(&oid) = peds.get(&ids[i]) && send(5, 100, "npc_state") {
+                    c.send_object_state(oid, s);
+                }
                 c.send_state(s);
             }
-            if send(1, 45, "pose") {
-                c.send_pose(ms + 1, pose(ms, fight, car.is_some()));
+            // 49 rotations, 2 placements: 399 B under pose.rs's 400 B NPC budget.
+            if let Some(&oid) = peds.get(&ids[i]) && send(4, 100, "npc_pose") {
+                c.send_object_pose(oid, ms + 1, fixture_pose(ms, false, false, false, 49));
             }
-            if i % 10 == 0 && send(2, 20, "voice") {
-                let mut frame = vec![0; proto::LEGACY_VOICE_LEN];
-                frame[0] = proto::LEGACY_VOICE_MARKER;
+            if send(1, 45, "pose") {
+                c.send_pose(ms + 1, fixture_pose(ms, fight, car.is_some(), matches!(i % 5, 0 | 3), 80));
+            }
+            if i < talkers && send(2, 20, "voice") {
+                let frame = frames[(ms as usize / 20 + i) % frames.len()].clone();
                 c.send_voice(ms, frame);
             }
             if fight && send(3, 900, "melee") {
@@ -244,12 +301,28 @@ fn run(n: usize, seconds: u32) {
         thread::sleep(Duration::from_millis(1));
     }
     let after = udp(&server);
+    println!("scheduler worst_ms={worst_ms} gaps_ge20ms={late} measured_end_ms={}", origin.elapsed().as_millis());
     // Drain delayed datagrams, but select only original sends inside the window.
     thread::sleep(Duration::from_millis(500));
     ON.store(false, Ordering::Relaxed);
     let mut log = std::mem::take(&mut *LOG.lock().unwrap());
     assert_eq!(server.players().len(), n);
     let before = before.unwrap();
+    // Report car and ped states separately by registered id (source-time window).
+    let mut object_states = [0usize; 2];
+    for e in &log {
+        if e.receiver.is_none() && e.kind == "object" && (WARM..end).contains(&e.ms) {
+            object_states[usize::from(peds.values().any(|&id| e.from == id))] += e.bytes;
+        }
+    }
+    println!("state_mix car_B={} npc_B={}", object_states[0], object_states[1]);
+    let scale = 8e-6 / (seconds as f64 * n as f64);
+    let kinds: [u64; crate::outbox::LANES] = std::array::from_fn(|i| after.2[i] - before.2[i]);
+    println!("METER n={n} spread={spread} talkers={talkers} seconds={seconds} udp={} lost={} app={kinds:?} Mbps={:.5}",
+        after.0 - before.0, after.1 - before.1, (after.0 - before.0) as f64 * scale);
+    // Player priority can fill the NPC pose budget before a single ped.
+    if n <= 20 || spread { assert!(kinds[3] > 0, "NPC poses missing"); }
+    assert_eq!(kinds[4] > 0, talkers > 0);
     println!(
         "visible_n={} total_n={n} UDP_Mbps={:.3} QUIC_lost={} offered_fanout={offered:?}",
         n - 1,
@@ -279,7 +352,7 @@ fn run(n: usize, seconds: u32) {
 
 fn report(log: &[Sample], ids: &[u32], cars: &HashMap<u32, u32>, origin: Instant, end: u32, seconds: f64) {
     let n = ids.len();
-    for kind in ["state", "pose", "car", "voice"] {
+    for kind in ["state", "pose", "object", "voice"] {
         let rows = log.iter().filter(|e| e.kind == kind && (WARM..end).contains(&e.ms));
         let (mut tx, mut bytes, mut rx, mut one) = (0, 0usize, 0usize, 0usize);
         let mut delay = Vec::new();
@@ -299,12 +372,11 @@ fn report(log: &[Sample], ids: &[u32], cars: &HashMap<u32, u32>, origin: Instant
         let p = |q: usize| delay.get(delay.len() * q / 100).copied().unwrap_or(f64::NAN);
         let rate = bytes as f64 / seconds;
         println!(
-            "{kind}: B/msg={:.1} tx/s={:.1} tx_B/s={rate:.0} mean_B/s={:.0} centre_rx_B/s={:.0} attempted={tx} received={rx} missing={} ms_p50/95/99={:.1}/{:.1}/{:.1} over100={}",
+            "{kind}: B/msg={:.1} tx/s={:.1} tx_B/s={rate:.0} mean_B/s={:.0} centre_rx_B/s={:.0} attempted={tx} centre_received={rx} centre_ms_p50/95/99={:.1}/{:.1}/{:.1} over100={}",
             bytes as f64 / tx.max(1) as f64,
             tx as f64 / seconds,
             rate / n as f64,
             one as f64 / seconds,
-            tx as i64 - rx as i64,
             p(50),
             p(95),
             p(99),
@@ -378,7 +450,17 @@ fn report(log: &[Sample], ids: &[u32], cars: &HashMap<u32, u32>, origin: Instant
 fn crowd_meter() {
     let seconds = std::env::var("METER_SECONDS").ok().map(|s| s.parse::<u32>().unwrap()).unwrap_or(10);
     assert!((3..=60).contains(&seconds));
-    for visible in [10, 20, 40] {
-        run(visible + 1, seconds);
+    let frames = speech();
+    run(30, seconds, false, 3, &frames);
+    if std::env::var_os("METER_TARGET_ONLY").is_some() { return; }
+    // METER_ONLY=10,20,30: those crowds packed together, and no spread case.
+    let only: Option<Vec<usize>> = std::env::var("METER_ONLY").ok()
+        .map(|s| s.split(',').map(|n| n.trim().parse().unwrap()).collect());
+    for (n, spread) in [(10, false), (20, false), (30, false), (40, false), (30, true)] {
+        if only.as_ref().is_some_and(|o| spread || !o.contains(&n)) { continue }
+        for talkers in [0, 3, 8] {
+            // The target case ran first.
+            if (n, spread, talkers) != (30, false, 3) { run(n, seconds, spread, talkers, &frames); }
+        }
     }
 }

@@ -1,7 +1,7 @@
 //! Nearby push-to-talk voice on Windows. Device I/O stays off the game thread.
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, traits::{DeviceTrait, HostTrait, StreamTrait}};
 use larp_mod_api::Mod;
-use larp_net::{Client, proto::{LEGACY_VOICE_LEN, MAX_OPUS_VOICE, OPUS_VOICE_MARKER, voice_extension}};
+use larp_net::{Client, proto::{LEGACY_VOICE_LEN, MAX_OPUS_VOICE, OPUS_VOICE_MARKER, compact_voice, voice_extension}};
 use opus_pure::{Application, OpusEncoder, OpusDecoder};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -510,10 +510,15 @@ fn legacy_pcm(frame: &[u8]) -> Pcm {
 struct Decoders(HashMap<u32, (OpusDecoder, Instant, Option<u32>)>);
 
 impl Decoders {
+    /// The audio of an 8 kHz frame, a dual one (8 kHz and Opus), or a compact one (Opus alone,
+    /// from a server that agreed to it). Opus that does not decode falls back to the 8 kHz part
+    /// when the frame has one, and is otherwise lost.
     fn frame(&mut self, id: u32, seq: u32, frame: &[u8], now: Instant) -> Option<Pcm> {
-        if frame.first() != Some(&MARKER) { return None; }
-        if frame.len() == WIRE { self.0.remove(&id); return Some(legacy_pcm(frame)); }
-        let (legacy, packet) = voice_extension(frame)?;
+        let (legacy, packet) = match frame.first() {
+            Some(&MARKER) if frame.len() == WIRE => { self.0.remove(&id); return Some(legacy_pcm(frame)); }
+            Some(&MARKER) => voice_extension(frame).map(|(legacy, packet)| (Some(legacy), packet))?,
+            _ => (None, compact_voice(frame)?),
+        };
         self.0.retain(|_, (_, last, _)| now.saturating_duration_since(*last) < Duration::from_millis(320));
         if !self.0.contains_key(&id) && self.0.len() < MAX_SPEAKERS && let Ok(codec) = OpusDecoder::new(RATE as i32, 1) {
             self.0.insert(id,(codec,now,None));
@@ -530,7 +535,7 @@ impl Decoders {
             }
             let _ = codec.reset_state();
         }
-        Some(legacy_pcm(legacy))
+        legacy.map(legacy_pcm)
     }
 }
 
@@ -1217,6 +1222,40 @@ mod tests {
         assert!(decoded.iter().any(|x| x.abs()>0.05));
         assert!(decoder.0[&1].2 == Some(5));
     }
+
+    #[test]
+    fn compact_frames_decode_and_a_bad_one_is_only_lost() {
+        let mut codec=OpusEncoder::new(RATE as i32,1,Application::Voip).unwrap();
+        codec.bitrate_bps=24_000;
+        let pcm:Pcm=std::array::from_fn(|i| 0.1*(i as f32*0.23).sin());
+        let (mut dual, mut compact)=(Decoders::default(), Decoders::default());
+        let now=Instant::now();
+        for seq in 1..6 {
+            let frame=encode_frame(&pcm,Some(&mut codec));
+            // What a server sends a game that agreed to compact voice: the same Opus.
+            let tail=&frame[WIRE..];
+            assert!(tail.len() < 100 && compact_voice(tail).is_some());
+            assert_eq!(compact.frame(1,seq,tail,now), dual.frame(1,seq,&frame,now));
+        }
+        assert!(compact.frame(1,5,&[OPUS_VOICE_MARKER,1],now).is_none(), "a repeat");
+        // Opus that does not decode (code 3 with no frame count) has no 8 kHz part to fall back on.
+        assert!(compact.frame(1,6,&[OPUS_VOICE_MARKER,0x03],now).is_none());
+        assert!(compact.frame(2,1,&[OPUS_VOICE_MARKER,0x03],now).is_none(), "nor from a new talker");
+        let mut bad=vec![MARKER; WIRE];
+        bad.extend([OPUS_VOICE_MARKER,0x03]);
+        assert!(dual.frame(1,6,&bad,now).is_some(), "a dual frame still has its 8 kHz part");
+        // No decoder left for a ninth talker: a compact frame is lost, a dual one is heard.
+        for id in 10..10+MAX_SPEAKERS as u32 { let _ = compact.frame(id,1,&frame_of(&mut codec,&pcm)[WIRE..],now); }
+        assert_eq!(compact.0.len(), MAX_SPEAKERS);
+        assert!(compact.frame(99,1,&frame_of(&mut codec,&pcm)[WIRE..],now).is_none());
+        assert!(compact.frame(99,1,&frame_of(&mut codec,&pcm),now).is_some());
+        // Neither marker, nor a bare marker: nothing.
+        assert!(compact.frame(1,7,&[0x63,1,2],now).is_none());
+        assert!(compact.frame(1,7,&[OPUS_VOICE_MARKER],now).is_none());
+        assert!(compact.frame(1,7,&[],now).is_none());
+    }
+
+    fn frame_of(codec: &mut OpusEncoder, pcm: &Pcm) -> Vec<u8> { encode_frame(pcm, Some(codec)) }
 
     #[test]
     fn receiver_levels_quiet_remote_voice_before_playback() {
