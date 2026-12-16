@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const TABS=['servers','favourites','history','direct'];
-const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, pending: false, visible: [], setupKey: null, nameError: '' };
+const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, topic: 'start', pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
@@ -58,11 +58,33 @@ const actions=SixMMenu.createActions({
 const action=(route,data)=>actions.run(route,data,{interrupt:route==="close"||route==="back"});
 function guide(open) {
   if(!ui.model)return;
-  if(open) shell.push('guide');
+  if(open){shell.push('guide');topic(ui.topic||'start');}
   else shell.back();
   render();
   // The page scrolls, not the guide: start each screen at its top.
   $('app').scrollTop=0;
+  if(open)document.querySelector('[data-topic][aria-pressed=true]')?.focus({preventScroll:true});
+}
+const TOPICS=[...document.querySelectorAll('[data-topic]')].map(b=>b.dataset.topic);
+function topic(name){
+  if(!TOPICS.includes(name))return;
+  ui.topic=name;
+  document.querySelectorAll('[data-topic]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.topic===name)));
+  document.querySelectorAll('[data-page]').forEach(p=>{p.hidden=p.dataset.page!==name;});
+}
+// The header's name and Fluxer state, from the browser's model or Settings'.
+function header(d){
+  const name=d?.player||'';
+  txt('playerName',name||'No name yet');txt('accountInitial',(name.trim()[0]||'?').toUpperCase());
+  const f=d?.fluxer;
+  txt('fluxerState',f?.account?'Fluxer · '+f.account:f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
+  $('account').classList.toggle('signed',!!f?.account);
+}
+// Project support on GitHub, from the header or the Guide: opens in the web browser.
+async function community(){
+  if(inSettings())return window.SixMRebinds?.fluxer('fluxer-community');
+  const reply=await action('fluxer-community');
+  if(reply?.note)txt('status',reply.note);
 }
 function back() {
   if(shell.current()==='guide'){guide(false);return;}
@@ -213,7 +235,7 @@ function render() {
     m.servers.length?['No matching servers','Try another mode or clear your search.']:['No servers listed','Try refreshing in a moment.'];
   txt('emptyTitle',title);txt('emptyCopy',copy);
   renderSelection();
-  txt('modeNow',modeName(m.mode));txt('playerName',m.player);
+  header(m);
   document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
   txt('status',m.note || (m.error?'Couldn’t refresh the server list. Showing the last one.':m.reading?'Refreshing the server list…':(m.total ?? m.servers.length)+' servers'));
   const welcome=!!m.setup;
@@ -250,7 +272,7 @@ function favourite(){
 }
 window.addEventListener('message',({data})=>{
   if(data?.type==='sixm-rebinds'){
-    hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);return;
+    hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);header(data);return;
   }
   if (data?.type === 'sixm-directory-park') {
     window.SixMRebinds?.hide();
@@ -267,11 +289,12 @@ window.addEventListener('message',({data})=>{
   if (data?.type === 'sixm-directory-part') {
     if(!ui.building || !Array.isArray(data.servers)) return;
     ui.building.servers.push(...data.servers);
-    if(data.done){ ui.model=ui.building; ui.building=null; hide('app',false); render(); afterSettings(); }
+    if(data.done){ ui.model=ui.building; ui.building=null; window.SixMRebinds?.hide(); hide('app',false); render(); afterSettings(); }
     return;
   }
   if(data?.type!=='sixm-directory' || !Array.isArray(data.servers))return;
-  ui.model=data; hide('app',false);render();afterSettings();
+  // The browser is back: Settings starts afresh next time it opens.
+  ui.model=data; window.SixMRebinds?.hide(); hide('app',false);render();afterSettings();
 });
 // What was asked for from Settings, once the browser is back.
 function afterSettings(){
@@ -290,6 +313,10 @@ $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>inSettings()?
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.current()!=='guide');
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
+// Your name and Fluxer live in Settings, under General.
+$('account').onclick=()=>inSettings()?window.SixMRebinds?.section('general'):action('settings');
+$('fluxerLink').onclick=$('guideFluxer').onclick=()=>void community();
+document.querySelectorAll('[data-topic]').forEach(b=>b.onclick=()=>topic(b.dataset.topic));
 $('guideBack').onclick=()=>guide(false);
 $('join').onclick=join;
 $('favourite').onclick=favourite;
@@ -353,8 +380,13 @@ window.SixMPad?.bind($('app'),{
     if(!ui.model||shell.current()==='rebinds')return true;if(control==='back')return false;
     if(control==='tertiary'){guide(shell.current()!=='guide');return true;}
     if(shell.current()==='guide'){
-      if(control==='up'||control==='down')$('app').scrollBy(0,control==='down'?78:-78);
-      else if(control==='accept')guide(false);
+      // Up and down go through the topics; Accept presses a button on the page.
+      if(control==='up'||control==='down'){
+        const i=TOPICS.indexOf(ui.topic),next=TOPICS[Math.max(0,Math.min(TOPICS.length-1,i+(control==='down'?1:-1)))];
+        topic(next);document.querySelector('[data-topic="'+next+'"]')?.focus({preventScroll:true});
+      } else if(control==='right')document.querySelector('[data-page]:not([hidden]) button')?.focus();
+      else if(control==='left')document.querySelector('[data-topic][aria-pressed=true]')?.focus();
+      else if(control==='accept'&&active?.tagName==='BUTTON'&&$('guide').contains(active))active.click();
       return true;
     }
     if(control==='secondary'&&!ui.model.setup){$('settingsOpen').click();return true;}

@@ -158,6 +158,9 @@ struct State {
     open: bool,
     rebinds: bool,
     settings_controls: bool,
+    /// Classic's Settings, opened from the page's on this category (the wheel
+    /// setup, or the players on a server): its Back goes back to the page's.
+    settings_classic: Option<crate::ui::settings::Category>,
     /// The page is not used this time: it failed, or Classic was asked for.
     classic: bool,
     /// The player chose the classic browser ([`CLASSIC_FILE`]), read when F8 opens.
@@ -439,7 +442,7 @@ pub fn choosing_keys() -> bool {
 
 pub fn open_rebinds(m:&Mod, controls:bool) {
     set_open(m,true);
-    with(|s| {s.rebinds=true;s.settings_controls=controls;s.setup=None;s.classic=false;});
+    with(|s| {s.rebinds=true;s.settings_controls=controls;s.settings_classic=None;s.setup=None;s.classic=false;});
 }
 
 fn set_open(m: &Mod, open: bool) {
@@ -455,6 +458,7 @@ fn set_open(m: &Mod, open: bool) {
             s.rebinds = false;
             s.egui = false;
             s.settings_note = None;
+            s.settings_classic = None;
         }
         s.offered = true;
         s.confirm = None;
@@ -602,7 +606,126 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
          "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m),
-         "player":player, "history":history, "news":news})
+         "player":player, "history":history, "news":news, "fluxer":fluxer_model(m)})
+}
+
+/// Signing in with Fluxer, for the page.
+fn fluxer_model(m: &Mod) -> serde_json::Value {
+    let f = crate::fluxer::view();
+    let name = net::name(m);
+    serde_json::json!({
+        "account": f.account, "waiting": f.waiting, "finishing": f.finishing, "failed": f.failed,
+        "nameFits": f.username.as_deref().is_some_and(|u| valid_name(u) && u != name),
+    })
+}
+
+/// General's settings, for the page's Settings.
+fn general_model(m: &Mod) -> serde_json::Value {
+    let name = net::name(m);
+    serde_json::json!({
+        "name": if unset_name(&name) { "" } else { &name },
+        "autojoin": net::autojoin_on(m),
+        "discord": crate::discord::preferences(),
+        "updates": crate::update::enabled(m),
+        "build": crate::update::BUILD,
+        "updateNote": crate::update::said(),
+        "nameplates": crate::nameplates::shown(),
+        "range": crate::nameplates::range(),
+        "ranges": [*crate::nameplates::RANGES.start(), *crate::nameplates::RANGES.end(),
+                   crate::nameplates::RANGE_STEP, crate::nameplates::DEFAULT_RANGE],
+        "story": story::active(m),
+        "switching": crate::modeswitch::busy(),
+        // Classic's screens the page hands over to: only where egui draws.
+        "classic": crate::ui::usable(m),
+        "onServer": server_players(m).is_some(),
+    })
+}
+
+/// One of General's settings, from either Settings: what was saved, read back.
+fn general_setting(m: &Mod, action: crate::ui::settings::Action) -> Result<String, String> {
+    use crate::ui::settings::Action;
+    match action {
+        Action::Autojoin(on) => net::keep_autojoin(m, on).map(|_| {
+            if net::autojoin_on(m) {
+                "The last server is joined when the game starts."
+            } else {
+                "No server is joined when the game starts."
+            }
+            .to_owned()
+        }),
+        Action::Discord(on) => crate::discord::save(m, on),
+        Action::Updates(on) => crate::update::set_enabled(m, on),
+        Action::CheckUpdates => Ok(crate::update::check_now(m)),
+        Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
+        Action::NameplateRange(metres) => crate::nameplates::set_range(m, metres),
+        _ => Err("That is not one of General's settings.".into()),
+    }
+}
+
+/// The game mode chosen in either Settings, and the one the game starts in.
+/// None: the switch began, and the menu closed for the game to load.
+fn choose_mode(m: &Mod, wants: bool) -> Result<Option<String>, String> {
+    story::prefer(m, wants)?;
+    if !story::must_switch(m, wants) {
+        return Ok(Some(if wants { "Already in story mode." } else { "Already online." }.to_owned()));
+    }
+    crate::modeswitch::begin(m, wants, None)?;
+    crate::ui::stop_choosing();
+    with(|s| {
+        s.rebinds = false;
+        s.settings_note = None;
+    });
+    set_open(m, false);
+    Ok(None)
+}
+
+/// Signs out of Fluxer. A server that requires Fluxer took this player for
+/// their account: signed out, they leave it.
+fn fluxer_sign_out(m: &Mod) {
+    if net::sharing_fluxer() && net::disconnect_and_clear(m) {
+        with(|s| s.note = Some(("Signed out of Fluxer, so you left the server: it requires Fluxer.".into(), Tone::Warn)));
+    }
+    crate::fluxer::sign_out(m);
+}
+
+/// Plays under the Fluxer username, if it makes a name.
+fn fluxer_name(m: &Mod) {
+    if let Some(username) = crate::fluxer::view().username.filter(|u| valid_name(u)) {
+        if with(|s| s.setup.is_some()) {
+            // The name box is open, and a join may wait on it: as if typed there.
+            submit_name(m, &username);
+        } else {
+            use_name(m, &username);
+        }
+    }
+}
+
+/// The page's Fluxer buttons, from the browser or its Settings. None: not one.
+fn fluxer_route(m: &Mod, route: &str) -> Option<Result<serde_json::Value, String>> {
+    use serde_json::json;
+    let note = || with(|s| s.note.as_ref().map(|n| n.0.clone()));
+    Some(match route {
+        "fluxer-sign-in" => {
+            crate::fluxer::sign_in(m, None);
+            Ok(json!({"ok":true,"note":"Finish signing in in your web browser."}))
+        }
+        "fluxer-cancel" => {
+            crate::fluxer::cancel();
+            Ok(json!({"ok":true}))
+        }
+        "fluxer-sign-out" => {
+            fluxer_sign_out(m);
+            Ok(json!({"ok":true,"note":note().unwrap_or_else(|| "Signed out of Fluxer.".into())}))
+        }
+        "fluxer-name" => {
+            fluxer_name(m);
+            Ok(json!({"ok":true,"note":note()}))
+        }
+        "fluxer-community" => crate::fluxer::open_browser(crate::fluxer::COMMUNITY)
+            .map(|()| json!({"ok":true,"note":"Opened MP Framework support in your web browser."}))
+            .map_err(|_| "Could not open your web browser.".to_owned()),
+        _ => return None,
+    })
 }
 /// The history for the page, newest first. One still listed points at its
 /// row; one joined by address has no key, and is joined again by its place.
@@ -770,12 +893,36 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 })
         };
         if with(|s|s.rebinds) {
+            use crate::ui::settings::{Action, Category};
+            let flag = |key: &str| data[key].as_bool().ok_or_else(|| "Missing on or off.".to_owned());
+            let saved = |r: Result<String, String>| r.map(|note| json!({"ok":true,"note":note}));
+            let classic = |c: Category| if crate::ui::usable(m) {
+                crate::ui::stop_choosing();
+                with(|s| s.settings_classic = Some(c));
+                Ok(json!({"ok":true}))
+            } else {
+                Err("This needs the classic menu, which can't show in this game.".to_owned())
+            };
             let result=match route.as_str() {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "binding-set"=>crate::keys::set_one(m,&data),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
-                "close"|"back"|"browser"|"classic"=>Ok(json!({"ok":true})),
-                _=>Err("Not available in SixM controls.".into()),
+                "close"|"back"|"browser"|"classic"|"rename"=>Ok(json!({"ok":true})),
+                "autojoin"=>flag("on").and_then(|on| saved(general_setting(m, Action::Autojoin(on)))),
+                "discord"=>flag("on").and_then(|on| saved(general_setting(m, Action::Discord(on)))),
+                "updates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Updates(on)))),
+                "nameplates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Nameplates(on)))),
+                "check-updates"=>saved(general_setting(m, Action::CheckUpdates)),
+                "nameplate-range"=>match data["metres"].as_u64().and_then(|v| u32::try_from(v).ok()) {
+                    Some(metres) if crate::nameplates::RANGES.contains(&metres) =>
+                        saved(general_setting(m, Action::NameplateRange(metres))),
+                    _ => Err("That distance is out of range.".into()),
+                },
+                "mode"=>flag("story").and_then(|story| choose_mode(m, story))
+                    .map(|note| json!({"ok":true,"note":note})),
+                "wheel"=>classic(Category::Wheel),
+                "players"=>classic(Category::Players),
+                other=>fluxer_route(m, other).unwrap_or_else(|| Err("Not available in SixM controls.".into())),
             };
             crate::nui::reply(crate::directory::OWNER,token,result);
             match route.as_str() {
@@ -783,8 +930,16 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 // The page's own tabs: from Settings back to the browser, still open.
                 "browser"=>with(|s| {s.rebinds=false;s.settings_note=None;}),
                 "classic"=>{with(|s| {s.rebinds=false;s.settings_note=None;});choose_classic(m);}
+                // The page's name box, as the browser's Change name.
+                "rename"=>{with(|s| {s.rebinds=false;s.settings_note=None;});set_setup(m, None, None);}
+                // Classic's wheel setup or players: the page steps aside for it.
+                "wheel"|"players" if with(|s| s.settings_classic.is_some()) => crate::directory::close(),
                 _=>{}
             }
+            continue;
+        }
+        if let Some(result) = fluxer_route(m, &route) {
+            crate::nui::reply(crate::directory::OWNER, token, result);
             continue;
         }
         let result = match route.as_str() {
@@ -830,6 +985,10 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
             }
             "back" => {
                 back(m);
+                Ok(())
+            }
+            "rename" if !wants_text() => {
+                set_setup(m, None, None);
                 Ok(())
             }
             "refresh" => {
@@ -1113,7 +1272,7 @@ pub fn tick(m: &Mod) {
 
     if with(|s|s.rebinds) {
         // Settings where the browser is: the page's own, or egui's beside Classic.
-        if crate::ui::usable(m) && !page_wanted(m) {
+        if crate::ui::usable(m) && (!page_wanted(m) || with(|s| s.settings_classic.is_some())) {
             with(|s| s.egui = true);
             return settings_tick(m);
         }
@@ -1123,6 +1282,9 @@ pub fn tick(m: &Mod) {
         if !is_open(){return;}
         let mut payload=keys::model(m);
         payload["controlsFirst"]=serde_json::Value::Bool(with(|s|s.settings_controls));
+        payload["general"]=general_model(m);
+        payload["fluxer"]=fluxer_model(m);
+        payload["player"]=Some(net::name(m)).filter(|n| !unset_name(n)).into();
         match crate::directory::present(payload) {
             crate::directory::Visible::Active => hide(m),
             crate::directory::Visible::Waiting => opening_directory(m),
@@ -1382,7 +1544,7 @@ fn settings_tick(m: &Mod) {
             || m.key_down(vk::ENTER)
             || m.key_down(vk::SPACE),
         tab_buttons: &tab_buttons,
-        keys_first: with(|s| s.settings_controls),
+        first: with(|s| s.settings_classic.or(s.settings_controls.then_some(crate::ui::settings::Category::Keybinds))),
         voice: Voice {
             now: crate::voice::preferences(),
             defaults: crate::voice::Preferences::default(),
@@ -1415,47 +1577,16 @@ fn settings_tick(m: &Mod) {
             Action::Microphone(chosen) => crate::microphones::choose(m, chosen)
                 .map(|()| "Microphone saved: it's used the next time you talk.".to_owned()),
             // What is said is what was saved, read back.
-            Action::Autojoin(on) => net::keep_autojoin(m, on).map(|_| {
-                if net::autojoin_on(m) {
-                    "The last server is joined when the game starts."
-                } else {
-                    "No server is joined when the game starts."
-                }
-                .to_owned()
-            }),
-            Action::Discord(on) => crate::discord::save(m, on),
-            Action::Updates(on) => crate::update::set_enabled(m, on),
-            Action::CheckUpdates => Ok(crate::update::check_now(m)),
-            Action::Nameplates(on) => crate::nameplates::set_shown(m, on),
-            Action::NameplateRange(metres) => crate::nameplates::set_range(m, metres),
+            a @ (Action::Autojoin(_) | Action::Discord(_) | Action::Updates(_) | Action::CheckUpdates
+                | Action::Nameplates(_) | Action::NameplateRange(_)) => general_setting(m, a),
             Action::ChatIds(on) => crate::chat_ids::set_shown(m, on),
             // The mode chosen here is the one the game starts in, too.
-            Action::Mode { story: wants } => {
-                if let Err(e) = story::prefer(m, wants) {
-                    Err(e)
-                } else if !story::must_switch(m, wants) {
-                    Ok(if wants {
-                        "Already in story mode."
-                    } else {
-                        "Already online."
-                    }
-                    .to_owned())
-                } else {
-                    match crate::modeswitch::begin(m, wants, None) {
-                        // The game loads the last save: the menu goes.
-                        Ok(_) => {
-                            crate::ui::stop_choosing();
-                            with(|s| {
-                                s.rebinds = false;
-                                s.settings_note = None;
-                            });
-                            set_open(m, false);
-                            return;
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-            }
+            Action::Mode { story: wants } => match choose_mode(m, wants) {
+                // The game loads the last save: the menu goes.
+                Ok(None) => return,
+                Ok(Some(note)) => Ok(note),
+                Err(e) => Err(e),
+            },
             Action::FluxerProfile(page) => crate::fluxer::open_browser(&page)
                 .map(|()| "Opened their Fluxer profile in your browser.".to_owned())
                 .map_err(|e| format!("Could not open the browser: {e}")),
@@ -1487,8 +1618,10 @@ fn settings_tick(m: &Mod) {
             Action::Back => {
                 crate::ui::stop_choosing();
                 with(|s| {
-                    s.rebinds = false;
+                    // Handed over from the page's Settings: back to them.
+                    s.rebinds = s.settings_classic.take().is_some();
                     s.settings_note = None;
+                    s.egui = false;
                 });
                 return;
             }
@@ -1625,25 +1758,8 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
                 }
             }
             Action::FluxerCancel => crate::fluxer::cancel(),
-            Action::FluxerSignOut => {
-                // A server that requires Fluxer took this player for their
-                // account: signed out, they leave it.
-                if net::sharing_fluxer() && net::disconnect_and_clear(m) {
-                    with(|s| s.note = Some(("Signed out of Fluxer, so you left the server: it requires Fluxer.".into(), Tone::Warn)));
-                }
-                crate::fluxer::sign_out(m);
-            }
-            Action::FluxerName => {
-                if let Some(username) = fluxer.username.as_deref().filter(|u| valid_name(u)) {
-                    if with(|s| s.setup.is_some()) {
-                        // The name box is open, and a join may wait on it:
-                        // as if typed there.
-                        submit_name(m, username);
-                    } else {
-                        use_name(m, username);
-                    }
-                }
-            }
+            Action::FluxerSignOut => fluxer_sign_out(m),
+            Action::FluxerName => fluxer_name(m),
             Action::FluxerCommunity => {
                 let note = match crate::fluxer::open_browser(crate::fluxer::COMMUNITY) {
                     Ok(()) => ("Opened SixM's Fluxer in your web browser.", Tone::Good),

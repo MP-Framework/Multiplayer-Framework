@@ -264,6 +264,30 @@ assert(by('rebinds').hidden&&!by('directory').hidden&&by('listName').textContent
 post(settings);by('guideOpen').click();await new Promise(r=>setTimeout(r,10));
 assert(sent.at(-1)[0]==='/browser','Guide also leaves Settings first');
 post(model);assert(!by('guide').hidden,'and opens once the browser is back');
+// The header's Fluxer button and name; the Guide's topics.
+post({...model,fluxer:{account:'alexr',waiting:false,finishing:false,failed:null,nameFits:true}});
+assert(by('fluxerState').textContent==='Fluxer · alexr'&&by('account').classList.contains('signed'),'The header shows the Fluxer account');
+by('fluxerLink').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/fluxer-community','The Fluxer button opens our community: '+sent.at(-1)[0]);
+by('account').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/settings','The name in the header opens Settings');
+if(!by('guide').hidden)by('guideBack').click();
+by('guideOpen').click();assert(!by('guide').hidden,'The Guide opens');document.querySelector('[data-topic=servers]').click();
+assert(!document.querySelector('[data-page=servers]').hidden&&document.querySelector('[data-page=start]').hidden,'A Guide topic shows its own page');
+pad('down');assert(!document.querySelector('[data-page=together]').hidden,'Down goes to the next topic');
+pad('back');assert(by('guide').hidden,'B leaves the Guide');
+// Settings > General: each change goes to the game as it is made.
+post({...settings,general:{name:'Alex',autojoin:false,discord:null,updates:true,build:193,updateNote:'',nameplates:true,range:120,ranges:[10,500,10,120],story:false,switching:false,classic:true,onServer:false},fluxer:{account:null}});
+assert(by('generalTab').getAttribute('aria-pressed')==='true'&&!by('generalPanel').hidden,'Settings opens on General');
+assert(by('genDiscordRow').hidden&&by('playersRow').hidden,'No Discord or Players row where there is none');
+by('genAutojoin').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/autojoin'&&sent.at(-1)[1].on===true,'A toggle saves at once');
+by('genStory').click();assert(!by('genModeAsk').hidden,'Story mode asks first');
+by('genModeNo').click();assert(by('genModeAsk').hidden,'and No leaves it');
+document.querySelector('#genFluxer button').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/fluxer-sign-in','Sign in with Fluxer from General');
+by('wheelTab').click();by('wheelOpen').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/wheel','Wheel setup hands over to the classic menu');
 post({type:'sixm-directory-park'});post({...model,history:[],news:[]});
 assert(by('newsBox').hidden&&by('recentBox').hidden&&by('listName').textContent==='All servers','No history or news: nothing empty is shown, and F8 opens on Servers');
 `,'directory-launcher');

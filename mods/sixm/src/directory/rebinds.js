@@ -1,7 +1,8 @@
 (() => {
 'use strict';
 const $=id=>document.getElementById(id), root=$('rebinds'), body=$('bindRows'), status=$('bindStatus');
-let model=null,draft=[],pending=false,epoch=0,voiceSaved=null,section='voice';
+let model=null,draft=[],pending=false,epoch=0,voiceSaved=null,section='general',askMode=null;
+const SECTIONS=['general','voice','controls','wheel'];
 // The row waiting for a key to be pressed.
 let listening=null,ctrl=0;
 // The talk key as shown in hints.
@@ -26,15 +27,65 @@ function loadVoice(p){
   $('voiceHot').checked=p.hotMic===true;$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
 }
 function selectSection(next){
-  listen(null);section=next;
-  for(const [key,button,panel] of [['voice','voiceTab','voicePanel'],['controls','controlsTab','controlsPanel']]){
-    $(button).setAttribute('aria-pressed',String(next===key));$(panel).hidden=next!==key;
+  if(!SECTIONS.includes(next))return;
+  listen(null);section=next;askMode=null;
+  for(const key of SECTIONS){$(key+'Tab').setAttribute('aria-pressed',String(next===key));$(key+'Panel').hidden=next!==key;}
+  text({general:'General settings are saved as you change them.',voice:'Voice settings are saved on this PC.',controls:'Click a key, then press the one you want. It is saved at once.',wheel:'Wheel setup opens in the classic menu.'}[next]);
+  general();buttons();
+}
+// General: what the game says is saved, drawn again whenever it sends it.
+function general(){
+  const g=model?.general,f=model?.fluxer;if(!g)return;
+  $('genName').textContent=g.name||'No name yet';
+  const box=$('genFluxer');box.replaceChildren();
+  const add=(label,route,cls)=>{const b=document.createElement('button');b.type='button';b.className=cls||'quiet';b.textContent=label;b.onclick=()=>void say(route);box.append(b);return b;};
+  if(f?.account){
+    const who=document.createElement('b');who.textContent=f.account;box.append(who);
+    if(f.nameFits)add('Use as name','fluxer-name');
+    add('Sign out','fluxer-sign-out');
+    $('genFluxerNote').textContent='Signed in. Servers that need Fluxer see this account when you join them.';
+  } else if(f?.waiting||f?.finishing){
+    const who=document.createElement('span');who.className='muted';who.textContent=f.waiting?'Finish in your browser…':'Signing in…';box.append(who);
+    add('Cancel','fluxer-cancel');
+    $('genFluxerNote').textContent='Your web browser opened Fluxer. Sign in there, then come back.';
+  } else {
+    add('Sign in with Fluxer','fluxer-sign-in','primary small');
+    $('genFluxerNote').textContent=f?.failed?'Sign-in failed: '+f.failed:'Some servers need it. Only servers you join with Fluxer get your account.';
   }
-  text(next==='voice'?'Voice settings are saved on this PC.':'Click a key, then press the one you want. It is saved at once.');
+  $('genTags').checked=!!g.nameplates;
+  const [min,max,step,def]=g.ranges||[10,500,10,120],range=$('genRange');
+  Object.assign(range,{min,max,step});
+  if(document.activeElement!==range)range.value=g.range;
+  $('genRangeOut').textContent=range.value+' m';
+  $('genRangeHint').textContent='How far away names show. Default '+def+' m.';
+  $('genAutojoin').checked=!!g.autojoin;
+  $('genDiscordRow').hidden=g.discord==null;$('genDiscord').checked=!!g.discord;
+  const story=askMode??!!g.story;
+  $('genOnline').setAttribute('aria-pressed',String(!story));$('genStory').setAttribute('aria-pressed',String(story));
+  $('genModeAsk').hidden=askMode==null||askMode===!!g.story;
+  $('genUpdates').checked=!!g.updates;
+  $('genBuild').textContent='Build '+g.build+(g.updateNote?' · '+g.updateNote:'');
+  $('wheelOpen').disabled=pending||!g.classic;$('playersRow').hidden=!g.onServer;$('playersOpen').disabled=pending||!g.classic;
+  if(!g.classic)$('wheelOpen').title='The classic menu can’t show in this game.';
   buttons();
 }
+// A setting or button the game answers with what it saved.
+async function say(route,data){
+  const reply=await request(route,data);
+  if(reply?.note)text(reply.note);
+  general();return reply;
+}
+function chooseMode(story){
+  if(pending||model?.general?.switching)return;
+  askMode=story===!!model.general.story?null:story;general();
+  if(askMode!=null)$('genModeNo').focus();
+}
 function text(message){status.textContent=message;}
-function buttons(){ $('bindReset').disabled=pending;$('voiceSave').disabled=pending||!voiceDirty();$('voiceReset').disabled=pending||!voiceSaved;$('voiceTab').disabled=!voiceSaved||pending;$('controlsTab').disabled=pending;for(const id of voiceFields)$(id).disabled=pending||!voiceSaved;
+const generalFields=['genRename','genTags','genRange','genAutojoin','genDiscord','genOnline','genStory','genUpdates','genCheck','genCommunity'];
+function buttons(){ for(const id of generalFields)$(id).disabled=pending||!model?.general;
+  $('genRange').disabled ||= !$('genTags').checked;$('genCheck').disabled ||= !$('genUpdates').checked;
+  $('genOnline').disabled ||= !!model?.general?.switching;$('genStory').disabled ||= !!model?.general?.switching;
+  $('bindReset').disabled=pending;$('voiceSave').disabled=pending||!voiceDirty();$('voiceReset').disabled=pending||!voiceSaved;$('voiceTab').disabled=!voiceSaved||pending;$('controlsTab').disabled=pending;for(const id of voiceFields)$(id).disabled=pending||!voiceSaved;
   $('voiceHot').disabled ||= $('voiceEnabled').value!=='on';
   $('voiceHint').textContent=$('voiceHot').checked&&$('voiceEnabled').value==='on'?'Hot mic is on: players near you hear you when you speak.':'Hold the talk key to speak.';
 }
@@ -112,7 +163,18 @@ $('bindReset').onclick=async()=>{
 };
 function close(){void request('close');}
 $('bindCancel').onclick=close;$('settingsClose').onclick=close;
-$('voiceTab').onclick=()=>selectSection('voice');$('controlsTab').onclick=()=>selectSection('controls');
+for(const key of SECTIONS)$(key+'Tab').onclick=()=>selectSection(key);
+$('genRename').onclick=()=>void request('rename');
+$('genCommunity').onclick=()=>void say('fluxer-community');
+for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['genDiscord','discord'],['genUpdates','updates']])
+  $(id).onchange=()=>void say(route,{on:$(id).checked});
+$('genRange').oninput=()=>{$('genRangeOut').textContent=$('genRange').value+' m';};
+$('genRange').onchange=()=>void say('nameplate-range',{metres:Number($('genRange').value)});
+$('genCheck').onclick=()=>void say('check-updates');
+$('genOnline').onclick=()=>chooseMode(false);$('genStory').onclick=()=>chooseMode(true);
+$('genModeNo').onclick=()=>{askMode=null;general();$('genOnline').focus();};
+$('genModeYes').onclick=()=>{const story=askMode;askMode=null;if(story!=null)void say('mode',{story});};
+$('wheelOpen').onclick=()=>void request('wheel');$('playersOpen').onclick=()=>void request('players');
 for(const id of voiceFields)$(id).onchange=()=>{text('Unsaved voice settings');buttons();};
 $('talkChange').onclick=()=>{
   selectSection('controls');
@@ -157,36 +219,49 @@ root.addEventListener('mousedown',e=>{
 for(const type of ['mouseup','auxclick'])root.addEventListener(type,e=>{if(e.button===3||e.button===4)e.preventDefault();},true);
 window.addEventListener('blur',()=>{if(listening){const was=listening;listen(null);text(was.label+' stays as it was.');}});
 window.SixMPad?.bind(root,{
-  preferred:()=>$(section==='voice'?'voiceTab':'controlsTab'),back:close,
+  preferred:()=>$(section+'Tab'),back:()=>{if(askMode!=null){askMode=null;general();return;}close();},
   handle(action,active){
     if(listening){
       if(action==='back'){const was=listening;listen(null);text(was.label+' stays as it was.');}
       return true;
     }
-    const tabs=[$('voiceTab'),$('controlsTab'),$('settingsClose')].filter(el=>!el.disabled);
+    const tabs=[...SECTIONS.map(k=>$(k+'Tab')),$('settingsClose')].filter(el=>!el.disabled);
     if(tabs.includes(active)&&(action==='left'||action==='right')){
       tabs[(tabs.indexOf(active)+(action==='right'?1:tabs.length-1))%tabs.length]?.focus();
       return true;
     }
-    // LB and RB, as the browser's tabs: Voice and Controls.
-    if((action==='page_up'||action==='page_down')&&!$('voiceTab').disabled){
-      const next=section==='voice'?'controls':'voice';selectSection(next);$(next+'Tab').focus();return true;
+    // LB and RB, as the browser's tabs: the sections in turn.
+    if(action==='page_up'||action==='page_down'){
+      const open=SECTIONS.filter(k=>!$(k+'Tab').disabled),i=open.indexOf(section);
+      const next=open[(i+(action==='page_down'?1:open.length-1))%open.length];selectSection(next);$(next+'Tab').focus();return true;
     }
-    if(section==='voice'){
-      const fields=[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')].filter(el=>!el.disabled);
+    if(section!=='controls'){
+      const panel=$(section+'Panel'),fields=section==='voice'?[$('talkChange'),...voiceFields.map($),$('voiceReset'),$('voiceSave')]:
+        [...panel.querySelectorAll('button,input,select')].filter(el=>!el.closest('[hidden]'));
+      const live=fields.filter(el=>!el.disabled);
       if(action==='up'||action==='down'){
-        const i=fields.indexOf(active);
-        if(i<0){if(action==='down')fields[0]?.focus();}
-        else if(i===0&&action==='up')$('voiceTab').focus();
-        else fields[i+(action==='down'?1:-1)]?.focus();
+        const i=live.indexOf(active);
+        if(i<0){if(action==='down')live[0]?.focus();}
+        else if(i===0&&action==='up')$(section+'Tab').focus();
+        else {const el=live[i+(action==='down'?1:-1)];el?.focus();el?.scrollIntoView({block:'nearest'});}
         return true;
+      }
+      if(active?.type==='range'&&(action==='left'||action==='right')){
+        active.stepUp?.(action==='right'?1:-1);active.dispatchEvent(new Event('input'));
+        clearTimeout(active._saving);active._saving=setTimeout(()=>active.dispatchEvent(new Event('change')),450);
+        return true;
+      }
+      // Buttons side by side in a row (Online / Story mode, Sign out): left and right.
+      if(active?.tagName==='BUTTON'&&active.closest('.setValue')&&(action==='left'||action==='right')){
+        const near=[...active.closest('.setValue').querySelectorAll('button:not(:disabled)')];
+        near[near.indexOf(active)+(action==='right'?1:-1)]?.focus();return true;
       }
       if(active?.tagName==='SELECT'&&(action==='left'||action==='right')){
         const i=Math.min(active.options.length-1,Math.max(0,active.selectedIndex+(action==='right'?1:-1)));
         if(i!==active.selectedIndex){active.selectedIndex=i;active.dispatchEvent(new Event('change'));}
         return true;
       }
-      if(action==='secondary'&&!$('voiceSave').disabled){$('voiceSave').click();return true;}
+      if(section==='voice'&&action==='secondary'&&!$('voiceSave').disabled){$('voiceSave').click();return true;}
       return false;
     }
     if(action==='up'||action==='down'){
@@ -201,16 +276,19 @@ window.SixMPad?.bind(root,{
 Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
   show(data){
     if(!Array.isArray(data.rows)||!Array.isArray(data.keys)||!Array.isArray(data.pads))return;
-    // The page has what it saved itself; an echo changes nothing.
-    if(model&&!root.hidden)return;
+    // The page has what it saved itself; an echo changes only what General shows.
+    if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;general();return;}
     model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
     voiceSaved=data.voice?.current||null;
     if(voiceSaved){fill('voiceMic',50,400,data.voice.defaults.mic);fill('voiceOutput',0,200,data.voice.defaults.output);loadVoice(voiceSaved);}
-    showTalk();draw();body.scrollTop=0;selectSection(voiceSaved&&!data.controlsFirst?'voice':'controls');
-    $(section==='voice'?'voiceTab':'controlsTab').focus();
+    showTalk();draw();body.scrollTop=0;selectSection(data.controlsFirst?'controls':data.general?'general':voiceSaved?'voice':'controls');
+    $(section+'Tab').focus();
   },
   hide(){listen(null);model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
   // From Settings to the browser ('browser') or Classic view ('classic'): the menu stays open.
   leave(route){if(!model||root.hidden)return;listen(null);void request(route);},
+  // The header's name and Fluxer: General, from the browser's header.
+  section(name){if(model&&!root.hidden){selectSection(name);$(name+'Tab').focus();}},
+  fluxer(route){if(model&&!root.hidden)void say(route);},
 })});
 })();
