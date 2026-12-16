@@ -1,0 +1,460 @@
+/* Landing page sections below the hero. */
+
+.hStrip {
+  margin-top: -1px;
+}
+.hStats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 1px solid var(--line);
+  border-top: none;
+  border-radius: 0 0 16px 16px;
+  background: #0d1013;
+}
+.hStats > div {
+  display: grid;
+  gap: 4px;
+  padding: 26px 28px;
+}
+.hStats > div + div {
+  border-left: 1px solid var(--line);
+}
+.hStats b {
+  font-size: clamp(28px, 2.6vw, 38px);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  color: white;
+  font-variant-numeric: tabular-nums;
+}
+.hStats span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.hSection {
+  padding: 96px 0 0;
+}
+.hHead {
+  max-width: 640px;
+  margin-bottom: 36px;
+}
+.hHead h2 {
+  margin: 18px 0 14px !important;
+}
+.hHead p,
+.hSplit p {
+  color: #b9bdc4;
+  font-size: 17px;
+  line-height: 1.65;
+  margin: 0;
+}
+
+.hFeatures {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.hFeature {
+  padding: 28px 26px 30px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: #0d1013;
+  transition: background 0.2s;
+}
+.hFeature:nth-child(4n) {
+  border-right: none;
+}
+.hFeature:nth-last-child(-n + 4) {
+  border-bottom: none;
+}
+.hFeature:hover {
+  background: #12161a;
+}
+.hFeature svg {
+  width: 26px;
+  height: 26px;
+  color: var(--accent);
+}
+.hFeature h3 {
+  font-size: 18px;
+  letter-spacing: -0.4px;
+  margin: 22px 0 8px;
+  color: white;
+}
+.hFeature p {
+  margin: 0;
+  color: #a9aeb6;
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+
+.hSection .sectionHead {
+  align-items: flex-end;
+  margin-bottom: 28px;
+}
+.hSection .sectionHead h2 {
+  margin-top: 18px;
+}
+.hServers {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.hServer {
+  display: grid !important;
+  gap: 10px;
+  align-content: start;
+  min-height: 150px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(140deg, #14181c, #0e1013);
+  transition:
+    border-color 0.2s,
+    transform 0.2s;
+}
+a.hServer:hover {
+  border-color: #48f4dc80;
+  transform: translateY(-2px);
+}
+.hServer.ghost {
+  background: linear-gradient(90deg, #111418, #171b20, #111418);
+  background-size: 200% 100%;
+  animation: hShimmer 1.4s linear infinite;
+}
+@keyframes hShimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+.hServerTop {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.hServerTop b {
+  color: white;
+  font-size: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hServerTop span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font:
+    600 13px/1 ui-monospace,
+    monospace;
+  white-space: nowrap;
+}
+.hServerTop svg {
+  width: 15px;
+  height: 15px;
+}
+.hServer p {
+  margin: 0;
+  color: #a9aeb6;
+  font-size: 14px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hBar {
+  height: 4px;
+  border-radius: 4px;
+  background: #23272d;
+  overflow: hidden;
+  margin-top: auto;
+}
+.hBar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 4px;
+}
+.hEmpty {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  padding: 28px;
+  border: 1px dashed #343941;
+  border-radius: 14px;
+  color: #b9bdc4;
+}
+.hEmpty p {
+  margin: 0;
+}
+.hEmpty a {
+  color: var(--accent);
+  gap: 8px;
+}
+
+.hBuild {
+  margin-top: 110px;
+  padding: 96px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background:
+    radial-gradient(ellipse at 85% 40%, #48f4dc12, transparent 55%), #0b0d10;
+}
+.hSplit {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 64px;
+  align-items: center;
+}
+.hSplit h2 {
+  margin: 18px 0 16px !important;
+}
+.hChecks {
+  list-style: none;
+  padding: 0;
+  margin: 26px 0 32px;
+  display: grid;
+  gap: 12px;
+}
+.hChecks li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  color: #d5d9dd;
+  font-size: 15.5px;
+  line-height: 1.5;
+}
+.hChecks svg {
+  color: var(--accent);
+  margin-top: 2px;
+}
+.hCode {
+  border: 1px solid #2c3137;
+  border-radius: 14px;
+  background: #0a0c0e;
+  box-shadow: 0 30px 80px -30px #000;
+  overflow: hidden;
+}
+.hCodeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px 0 0;
+  border-bottom: 1px solid #22262b;
+  background: #111418;
+}
+.hFile {
+  font:
+    500 12.5px/1 ui-monospace,
+    monospace;
+  color: #e5e8ec;
+  padding: 13px 16px 12px;
+  border-right: 1px solid #22262b;
+  border-bottom: 2px solid var(--accent);
+  margin-bottom: -1px;
+  background: #0a0c0e;
+}
+.hShips {
+  font-size: 12px;
+  color: #8f959e;
+  white-space: nowrap;
+}
+.hCode pre {
+  tab-size: 4;
+  margin: 0;
+  padding: 20px 22px;
+  font:
+    13.5px/1.7 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Consolas,
+    monospace;
+  color: #dfe3e7;
+  overflow-x: auto;
+}
+.hCode pre + pre {
+  border-top: 1px dashed #22262b;
+}
+.hCode .c {
+  color: #6c737c;
+  font-style: italic;
+}
+.hCode .s {
+  color: #48f4dc;
+}
+.hCode .n {
+  color: #ffc96b;
+}
+.hCode .k {
+  color: #ff8fa3;
+}
+.hCode .f {
+  color: #7cc7ff;
+}
+
+.hSteps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  counter-reset: none;
+}
+.hSteps li {
+  position: relative;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #0d1013;
+}
+.hNum {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: #48f4dc14;
+  border: 1px solid #48f4dc40;
+  color: var(--accent);
+  font-weight: 800;
+}
+.hSteps h3 {
+  color: white;
+  font-size: 19px;
+  letter-spacing: -0.4px;
+  margin: 20px 0 8px;
+}
+.hSteps p {
+  margin: 0;
+  color: #a9aeb6;
+  font-size: 14.5px;
+  line-height: 1.6;
+}
+.hSteps code {
+  color: #e1e7d8;
+  background: #20242a;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 13px;
+}
+.hHostActions {
+  margin-top: 28px;
+}
+
+.home .questions {
+  margin-top: 96px;
+}
+
+.hCta {
+  text-align: center;
+  padding: 20px 0 110px;
+}
+.hCta h2 {
+  font-size: clamp(40px, 5vw, 72px) !important;
+  font-weight: 850;
+  letter-spacing: -0.06em !important;
+}
+.hCta h2 span {
+  color: var(--accent);
+}
+.hCta p {
+  color: #b9bdc4;
+  font-size: 17px;
+  margin: 16px 0 30px;
+}
+.hCta .actions {
+  justify-content: center;
+}
+
+@media (max-width: 1000px) {
+  .hFeatures {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .hFeature:nth-child(4n) {
+    border-right: 1px solid var(--line);
+  }
+  .hFeature:nth-child(2n) {
+    border-right: none;
+  }
+  .hFeature:nth-last-child(-n + 4) {
+    border-bottom: 1px solid var(--line);
+  }
+  .hFeature:nth-last-child(-n + 2) {
+    border-bottom: none;
+  }
+  .hSplit {
+    grid-template-columns: 1fr;
+    gap: 44px;
+  }
+  .hServers,
+  .hSteps {
+    grid-template-columns: 1fr;
+  }
+  .hServer {
+    min-height: 0;
+  }
+}
+
+@media (max-width: 740px) {
+  .hStats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .hStats > div {
+    padding: 20px;
+  }
+  .hStats > div:nth-child(3) {
+    border-left: none;
+  }
+  .hStats > div:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+  .hSection {
+    padding-top: 64px;
+  }
+  .hFeatures {
+    grid-template-columns: 1fr;
+  }
+  .hFeature,
+  .hFeature:nth-child(n) {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+  }
+  .hFeature:last-child {
+    border-bottom: none;
+  }
+  .hBuild {
+    margin-top: 72px;
+    padding: 64px 0;
+  }
+  .hSection .sectionHead {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .home .questions {
+    margin-top: 64px;
+  }
+  .hCta {
+    padding-bottom: 72px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hServer.ghost {
+    animation: none;
+  }
+  a.hServer:hover {
+    transform: none;
+  }
+}

@@ -4,14 +4,19 @@ Live at **https://sixm-servers.vercel.app** (Vercel project `sixm-servers`, Upst
 listings). `sixm-server --list` and the game use it by default. Redeploy with `vercel deploy
 --prod` from this folder. `.env.local` here holds the project's tokens: never commit or show it.
 
-A website where sixm servers list themselves and players find and join them, plus the API both
-use. The [server browser](https://sixm-servers.vercel.app/) stays at the site root.
-The [landing page](https://sixm-servers.vercel.app/welcome.html) shows a live directory preview and covers installing SixM,
-finding servers, hosting and Fluxer.
+The MP Framework website: servers list themselves here and players find and join them, plus the API
+both use. It is a Next.js app (App Router, static pages):
 
-Plain files, no dependencies: `public/index.html` (the browser), `public/welcome.html`
-(the landing page), `routes/heartbeat.js` and
-`routes/servers.js` (Vercel functions, Web `Request`/`Response`), `lib/` (checks and storage).
+- `/`: the landing page, with live numbers and the busiest servers.
+- `/servers`: the server browser. `/index.html` and `/welcome.html` redirect to these.
+- `/docs`: playing, hosting and the scripting reference. The functions and events come from
+  `app/docs/scripting/reference.js`, which also feeds the searchable index at
+  `/docs/scripting/functions`; keep it in step with `docs/modding/reference.md`.
+- `routes/heartbeat.js`, `routes/servers.js` and `routes/fluxer.js`: the API handlers (Web
+  `Request`/`Response`), served by `app/api/[name]/route.js` and `app/api/fluxer/route.js`.
+  `lib/`: checks and storage.
+
+The site doesn't name the game it runs on or any other trademark; keep it that way.
 
 ## How it works
 
@@ -70,15 +75,17 @@ The Fluxer application has the redirect URIs `http://127.0.0.1:53682/fluxer`,
 ## Run it locally
 
 ```
-node dev.js            # http://127.0.0.1:3000, listings in memory
+npm ci
+node dev.js            # http://127.0.0.1:3000, the site and the API, listings in memory
 npm test               # the API's tests
+npm run build          # what Vercel runs
 ```
 
 In the game: `mod sixm site http://127.0.0.1:3000`, `mod sixm servers`, `mod sixm join 1`.
 
 
-The listings are answered from the function's memory (`api/[name].js` serves both `/api/servers` and
-`/api/heartbeat`, so that they share it). Rate limits are per instance. Active listing and per-address
+The listings are answered from the function's memory (`app/api/[name]/route.js` serves both
+`/api/servers` and `/api/heartbeat`, so that they share it). Rate limits are per instance. Active listing and per-address
 caps are enforced locally and again at the shared copy. Run the same limits on every instance.
 A request triggers a copy at most once a minute, except that a goodbye copies immediately.
 Each copy uses one EVAL with HGETALL and batched changes (internal commands also count).
@@ -92,7 +99,8 @@ stopping before a copy can lose a heartbeat; the next normally comes in 30 secon
 ## Deploy to Vercel
 
 1. Create a Vercel project from this folder (`apps/sixm-list` as the root directory), or run
-   `vercel deploy` here. There is no build step: `public/` is served and `api/` becomes functions.
+   `vercel deploy` here. `vercel.json` sets the framework to Next.js, which builds with
+   `npm run build`; the API routes become functions.
 2. Add a database: in the project's **Storage** tab, add **Upstash for Redis** (free plan) and
    connect it to the project. It sets `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or the
    `UPSTASH_REDIS_REST_*` pair); either works. Without it the list lives in memory, which Vercel

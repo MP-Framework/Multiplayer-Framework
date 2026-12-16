@@ -15,11 +15,11 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `sixm-launcher/`: Build script, host pin, packaging script and launch shortcuts.
 - `sixm-launcher/src/main.rs`: Launcher installation, update and startup flow.
 - `sixm-launcher/src/portable_host.rs`: Embedded host handling.
-- `sixm-list/`: Node app outside Cargo; local entry point in dev.js.
-- `sixm-list/api/`: Heartbeat and listing HTTP handlers.
+- `sixm-list/`: Next.js site outside Cargo; local entry point in dev.js.
+- `sixm-list/app/`: Landing page, server browser, docs and the API routes.
+- `sixm-list/routes/`: Heartbeat, listing and sign-in HTTP handlers.
 - `sixm-list/lib/`: Listing logic and request limits.
 - `sixm-list/lib/store.js`: Storage backend implementations.
-- `sixm-list/public/`: Browser landing page.
 - `sixm-list/test/`: Node API and backend tests.
 - `sixm-list/test/limits.test.js`: Limit tests.
 - `sixm-list/test/upstash.test.js`: Redis HTTP integration tests.
