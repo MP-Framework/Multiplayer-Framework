@@ -56,6 +56,32 @@ longer finds it there, because anyone on your network could answer in its
 place. Pick it in the list, use its invite code, give its fingerprint with
 the address, or use its address in your home network instead.
 
+## Joining from a launcher
+
+A launcher can ask SixM to choose one public listing on the next start.
+Only do this after the player selects Join. In SixM's mod data folder,
+write `launch-join.txt` atomically before starting the game. Set
+`SIXM_LAUNCH_JOIN=1` for that game process only. Leave it unset for normal
+starts. Older builds ignore the request.
+
+Write one short line (at most 512 bytes) with three space-separated fields:
+`<join address with port> <64 hex fingerprint> <free|story|any>`.
+Copy the address and certificate fingerprint from the same directory entry.
+Use `free` for a name ending in ` (free roam)`, `story` for ` (story mode)`,
+and `any` only for an entry without either suffix. Suffixes ignore ASCII case. It is not a wildcard.
+
+SixM consumes the file at load. A reload into an existing connection takes
+priority. A missing, invalid or expired request (over 15 minutes old)
+doesn't fall back to another remembered server on initial load. After a valid
+request is consumed, later reloads in the same process without a new request
+honor the usual autojoin setting. A new player confirms a name in SixM before
+joining the selected row. The normal startup browser
+must be enabled. It checks a fresh list for exactly one match and uses the
+usual Join action. The game may still ask for a mode switch, name or sign-in.
+No request grants permission to share a profile. No saved mode or autojoin
+preference is changed by the request.
+
+
 ## Connected but alone?
 
 With the supplied chat resource, **free roam** normally uses zone 0.

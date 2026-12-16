@@ -141,6 +141,9 @@ pub struct State {
     reset_click: bool,
     /// The key of the server picked in the list.
     picked: Option<String>,
+    /// The server the menu last asked to switch modes for: a new one moves the
+    /// pick to it, so the switch key and Enter act on that row.
+    confirm_seen: Option<String>,
     favourites: Vec<String>,
     history: Vec<Visit>,
     address: String,
@@ -719,6 +722,9 @@ impl State {
         if self.tab == Tab::Favourites {
             shown.retain(|&i| self.favourites.contains(&view.servers[i].key));
         }
+        follow_confirm(&mut self.picked, &mut self.confirm_seen, view.confirm, |k| {
+            shown.iter().any(|&i| view.servers[i].key == k)
+        });
         // The keys and the pad move the pick and join it.
         let at = self
             .picked
@@ -1482,5 +1488,38 @@ fn fluxer_status(ui: &mut egui::Ui, fluxer: &Fluxer, actions: &mut Vec<Action>) 
         .clicked()
     {
         actions.push(Action::FluxerSignIn);
+    }
+}
+
+/// A server newly marked for a mode switch becomes the pick (when it is in the
+/// list shown), once: the player can still move away from it afterwards.
+fn follow_confirm(picked: &mut Option<String>, seen: &mut Option<String>, confirm: Option<&str>, shown: impl Fn(&str) -> bool) {
+    if seen.as_deref() == confirm {
+        return;
+    }
+    *seen = confirm.map(str::to_owned);
+    if let Some(key) = confirm.filter(|k| shown(k)) {
+        *picked = Some(key.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod confirm_tests {
+    use super::follow_confirm;
+
+    #[test]
+    fn a_new_switch_prompt_moves_the_pick_to_its_row_once() {
+        let (mut picked, mut seen) = (Some("first".to_owned()), None);
+        let shown = |k: &str| k == "first" || k == "third";
+        follow_confirm(&mut picked, &mut seen, Some("third"), shown);
+        assert_eq!(picked.as_deref(), Some("third"), "the switch and Enter act on the launcher's row");
+        picked = Some("first".to_owned());
+        follow_confirm(&mut picked, &mut seen, Some("third"), shown);
+        assert_eq!(picked.as_deref(), Some("first"), "the player may move away afterwards");
+        follow_confirm(&mut picked, &mut seen, Some("hidden"), shown);
+        assert_eq!(picked.as_deref(), Some("first"), "a row not shown is not picked");
+        follow_confirm(&mut picked, &mut seen, None, shown);
+        follow_confirm(&mut picked, &mut seen, Some("third"), shown);
+        assert_eq!(picked.as_deref(), Some("third"), "a fresh prompt for it moves the pick again");
     }
 }

@@ -61,6 +61,7 @@ mod pad_source;
 mod hid_pad;
 mod gameinput_hold;
 mod focus_release;
+mod launch;
 mod control_actions;
 mod menu;
 mod modeswitch;

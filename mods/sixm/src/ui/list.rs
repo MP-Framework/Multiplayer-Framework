@@ -33,13 +33,15 @@ pub struct Filter {
 
 /// The mode a server's entry is for (`true`: story), and its name without that.
 pub fn mode(name: &str) -> (Option<bool>, &str) {
-    if let Some(n) = name.strip_suffix(" (story mode)") {
-        (Some(true), n)
-    } else if let Some(n) = name.strip_suffix(" (free roam)") {
-        (Some(false), n)
-    } else {
-        (None, name)
+    if let Some((base, suffix)) = name.rsplit_once(" (") {
+        if suffix.eq_ignore_ascii_case("story mode)") {
+            return (Some(true), base);
+        }
+        if suffix.eq_ignore_ascii_case("free roam)") {
+            return (Some(false), base);
+        }
     }
+    (None, name)
 }
 
 pub fn full(server: &Listed) -> bool {
@@ -178,6 +180,20 @@ mod tests {
             .into_iter()
             .map(|i| servers[i].listing.name.clone())
             .collect()
+    }
+
+    #[test]
+    fn mixed_case_modes_are_filtered_and_sorted_by_base_name() {
+        let servers = [
+            server("A ! (free roam)", 1, 8, 11, 1),
+            server("A (Free Roam)", 1, 8, 11, 1),
+            server("B (STORY Mode)", 1, 8, 11, 1),
+        ];
+        let mut filter = Filter { sort: Sort::Name, mode: Mode::Free, ..Filter::default() };
+        assert_eq!(names(&servers, &filter), ["A (Free Roam)", "A ! (free roam)"]);
+        filter.mode = Mode::Story;
+        assert_eq!(names(&servers, &filter), ["B (STORY Mode)"]);
+        assert_eq!(mode("C (Free Roam) EU"), (None, "C (Free Roam) EU"));
     }
 
     #[test]

@@ -137,6 +137,8 @@ struct Join {
 }
 
 struct Setup {
+    // Startup naming stays mandatory. Drop the pending row if setup is cancelled.
+    launcher: Option<Listed>,
     /// A specific server after a refusal, or none for startup setup.
     server: Option<Listed>,
     input: String,
@@ -149,6 +151,7 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 
 #[derive(Default)]
 struct State {
+    launch: Option<crate::launch::Choice>,
     open: bool,
     rebinds: bool,
     settings_controls: bool,
@@ -246,10 +249,24 @@ impl State {
         self.confirm = None;
     }
 
+    fn prepare_launch(&mut self, index: usize, server: &Listed, name: &str) -> bool {
+        self.at = index;
+        self.chosen = Some(server.key.clone());
+        if !unset_name(name) {
+            return true;
+        }
+        self.clear_for_name_setup();
+        if let Some(setup) = &mut self.setup {
+            setup.launcher = Some(server.clone());
+        }
+        false
+    }
+
     fn clear_for_name_setup(&mut self) {
         self.joining = None;
         self.refusal = None;
         self.setup = Some(Setup {
+            launcher: None,
             server: None,
             input: String::new(),
             cursor: 0,
@@ -417,7 +434,7 @@ pub fn open_rebinds(m:&Mod, controls:bool) {
 }
 
 fn set_open(m: &Mod, open: bool) {
-    with(|s| {
+    let dropped = with(|s| {
         if open && !s.open {
             s.classic = false;
             s.directory_opened = Some(Instant::now());
@@ -439,7 +456,13 @@ fn set_open(m: &Mod, open: bool) {
             s.read = None;
             s.note = None;
         }
+        s.launch.take().is_some()
     });
+    // The player took over before the launcher's choice was joined: a later
+    // reload must not join it behind their back.
+    if dropped {
+        crate::launch::handled(&m.data_dir());
+    }
     if !open {
         crate::directory::close();
         crate::ui::stop_choosing();
@@ -454,17 +477,7 @@ pub fn hide(m: &Mod) {
     }
 }
 
-/// The mode a split server's entry is for (`true`: story), and its name
-/// without that.
-fn mode(name: &str) -> (Option<bool>, &str) {
-    if let Some(n) = name.strip_suffix(" (story mode)") {
-        (Some(true), n)
-    } else if let Some(n) = name.strip_suffix(" (free roam)") {
-        (Some(false), n)
-    } else {
-        (None, name)
-    }
-}
+use crate::ui::list::mode;
 
 /// Servers that can be joined first, those for the mode we are in before
 /// the others (so the one highlighted at first is not a switch), then the
@@ -569,7 +582,12 @@ fn submit_name(m: &Mod, input: &str) {
         m.log(&format!("menu: could not save character name: {e}"));
         Some("Could not save that name on this PC.")
     } else {
-        if let Some(server) = server {
+        let pending = with(|s| s.setup.as_mut().and_then(|setup| setup.launcher.take()));
+        if let Some(row) = pending {
+            with(|s| s.setup = None);
+            // Keep the normal mode switch, protocol and profile-sharing checks.
+            choose(m, &row);
+        } else if let Some(server) = server {
             begin_join(m, &server);
         } else {
             with(|s| {
@@ -807,6 +825,20 @@ fn reopen(m: &Mod) {
     }
 }
 
+pub(crate) fn launch(choice: crate::launch::Choice) {
+    with(|s| s.launch = Some(choice));
+}
+
+fn launch_row(servers: &[Listed], choice: &crate::launch::Choice) -> Option<usize> {
+    let mut matches = servers.iter().enumerate().filter(|(_, s)| {
+        s.join == choice.address
+            && s.listing.fingerprint.eq_ignore_ascii_case(&choice.fingerprint)
+            && mode(&s.listing.name).0 == choice.story
+    });
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
 pub fn tick(m: &Mod) {
     // Start the hidden helper while the game is loading, not on F8. It has
     // no focus or visible pane until a directory snapshot is ready to show.
@@ -824,11 +856,47 @@ pub fn tick(m: &Mod) {
     // Offered once: when the world is first seen and no server is joined.
     if !with(|s| s.offered) {
         if connected || m.data_dir().join("no-browser.txt").exists() {
+            if with(|s| s.launch.take().is_some()) {
+                crate::launch::handled(&m.data_dir());
+                m.log("menu: launcher selection not used (already joined, or the startup browser is off)");
+            }
             with(|s| s.offered = true);
         } else if m.seconds() > 5.0
             && world::screen_faded_in(m)
             && larp_mod_api::game::player_ped(m).is_some()
         {
+            if with(|s| s.launch.is_some()) && !console::is_open()
+                && !keys::pressed(m, keys::Action::Menu) && !keys::pressed(m, keys::Action::Back)
+                && !m.key_pressed(vk::ESCAPE)
+            {
+                if crate::update::hold_autojoin(m) {
+                    return;
+                }
+                if with(|s| s.read.is_none()) {
+                    browse::refresh(m);
+                    with(|s| s.read = Some(Instant::now()));
+                    return;
+                }
+                let (servers, reading, error) = browse::now();
+                if reading && with(|s| s.read.is_some_and(|at| at.elapsed() < REFRESH)) {
+                    return;
+                }
+                let servers = sorted(servers, story::active(m));
+                if !reading && error.is_none()
+                    && let Some(choice) = with(|s| s.launch.take())
+                    && let Some(i) = launch_row(&servers, &choice)
+                {
+                    crate::launch::handled(&m.data_dir());
+                    set_open(m, true);
+                    let name = net::name(m);
+                    if with(|s| s.prepare_launch(i, &servers[i], &name)) {
+                        choose(m, &servers[i]);
+                    }
+                    return;
+                }
+                crate::launch::handled(&m.data_dir());
+                m.log("menu: launcher selection unavailable, opening the browser");
+            }
             set_open_for_name(m, true);
         }
     }
@@ -1461,6 +1529,7 @@ fn set_setup(m: &Mod, server: Option<&Listed>, note: Option<&'static str>) {
     with(|s| {
         s.note = None;
         s.setup = Some(Setup {
+            launcher: None,
             server: server.cloned(),
             cursor: input.len(),
             input,
@@ -1489,33 +1558,8 @@ fn setup_tick(m: &Mod) {
         });
     }
     if keys::pressed(m,keys::Action::Accept) {
-        if let Some((server, input)) = with(|s| {
-            s.setup
-                .as_ref()
-                .map(|e| (e.server.clone(), e.input.trim().to_owned()))
-        }) {
-            let note = if !valid_name(&input) {
-                Some(name_note(&input))
-            } else if let Err(e) = net::set_name(m, &input) {
-                m.log(&format!("menu: could not save character name: {e}"));
-                Some("Could not save that name on this PC.")
-            } else {
-                if let Some(server) = server {
-                    begin_join(m, &server);
-                } else {
-                    with(|s| {
-                        s.setup = None;
-                        s.note =
-                            Some(("Name saved. Pick Online or Story Mode.".into(), Tone::Good));
-                    });
-                }
-                return;
-            };
-            with(|s| {
-                if let Some(e) = s.setup.as_mut() {
-                    e.note = note;
-                }
-            });
+        if let Some(input) = with(|s| s.setup.as_ref().map(|e| e.input.clone())) {
+            submit_name(m, &input);
         }
     }
     let Some((entry, input, cursor, note)) = with(|s| {
@@ -1796,6 +1840,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launcher_waits_for_a_name_even_on_untagged_servers() {
+        let mut row = listed("Free Roam");
+        row.listing.tags.clear();
+        row.listing.fingerprint = "ab".repeat(32);
+        for name in ["", "player", "UNNAMED"] {
+            let mut s = State::default();
+            assert!(!s.prepare_launch(2, &row, name));
+            assert_eq!(s.at, 2);
+            assert_eq!(s.chosen.as_ref(), Some(&row.key));
+            let setup = s.setup.take().unwrap();
+            assert!(setup.server.is_none());
+            let pending = setup.launcher.unwrap();
+            assert_eq!(pending.join, row.join);
+            assert_eq!(pending.listing.fingerprint, row.listing.fingerprint);
+            assert_eq!(mode(&pending.listing.name).0, Some(false));
+        }
+        let mut s = State::default();
+        assert!(s.prepare_launch(2, &row, "Pilot"));
+        assert!(s.setup.is_none());
+    }
+
+    #[test]
+    fn launch_requires_one_row_with_the_selected_mode_address_and_pin() {
+        let mut free = listed("Free Roam");
+        free.listing.fingerprint = "ab".repeat(32);
+        let mut story = free.clone();
+        story.listing.name = "Test (Story Mode)".into();
+        let mut choice = crate::launch::Choice {
+            address: free.join.clone(),
+            fingerprint: free.listing.fingerprint.clone(),
+            story: Some(false),
+        };
+        let rows = [story, free.clone()];
+        assert_eq!(launch_row(&rows, &choice), Some(1));
+        assert_eq!(launch_row(&[free.clone(), free], &choice), None);
+        choice.story = Some(true);
+        assert_eq!(launch_row(&rows, &choice), Some(0));
+        choice.address.push('0');
+        assert_eq!(launch_row(&rows, &choice), None);
+        choice.address.pop();
+        choice.fingerprint = "cd".repeat(32);
+        assert_eq!(launch_row(&rows, &choice), None);
+    }
+
+    #[test]
     fn a_fluxer_sign_in_joins_only_the_server_it_was_for() {
         let mut server = listed("online");
         server.listing.fingerprint = "ab".repeat(32);
@@ -1853,6 +1942,7 @@ mod tests {
     #[test]
     fn typing_edits_setup_field_without_accepting_controls_or_unicode() {
         let mut field = Setup {
+            launcher: None,
             server: Some(listed("story mode")),
             input: String::new(),
             cursor: 0,

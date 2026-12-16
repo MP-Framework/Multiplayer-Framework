@@ -612,7 +612,24 @@ pub fn rejoin(m: &Mod) {
     let fresh = std::fs::metadata(&path).and_then(|md| md.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age < REJOIN_WITHIN);
     let note = std::fs::read_to_string(&path).ok().map(|a| a.trim().to_owned());
     let _ = std::fs::remove_file(&path);
-    if !fresh || note.as_ref().is_none_or(|a| a.is_empty()) {
+    let reload = fresh && note.as_ref().is_some_and(|a| !a.is_empty());
+    if std::env::var("SIXM_LAUNCH_JOIN").as_deref() == Ok("1") {
+        match crate::launch::at_start(&m.data_dir()) {
+            Ok(Some(choice)) if !reload => {
+                crate::menu::launch(choice);
+                return;
+            }
+            Err(()) if !reload => {
+                m.log("menu: invalid or expired launcher selection");
+                return;
+            }
+            // Back into the server the reload left: the choice is not joined
+            // later behind the player's back.
+            Ok(Some(_)) => crate::launch::handled(&m.data_dir()),
+            _ => {}
+        }
+    }
+    if !reload {
         let last = std::fs::read_to_string(m.data_dir().join(LAST_FILE)).ok().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
         // Story mode starts on your own, and online joins only a server it
         // joined online: a story server is joined from the list.
