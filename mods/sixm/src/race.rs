@@ -1422,6 +1422,7 @@ mod tests {
             assert!(crate::world::weather_index(crate::script_markers::joaat(w)).is_some(), "{w}");
         }
         let server = larp_net::World { hour: 9, minute: 5, second: 7, weather: 1, ambient: true, ..Default::default() };
+        let _serial = crate::car_lights::serial_for_test();
         set_lock(Some(l));
         let w = locked(server);
         set_lock(None);

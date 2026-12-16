@@ -180,6 +180,13 @@ pub fn set_engine(m: &Mod, vehicle: Guid, on: bool) {
     m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(!on));
 }
 
+/// Lets a seated driver start `vehicle` again after [`set_engine`] switched it off. The engine
+/// stays as it is now.
+pub fn allow_engine_start(m: &Mod, vehicle: Guid) {
+    let on = engine_running(m, vehicle);
+    m.call(n::SET_VEHICLE_ENGINE_ON, &Args::new().guid(vehicle).bool(on).bool(true).bool(false));
+}
+
 /// Keeps a copy of someone's car in one piece: what breaks off it is its
 /// owner's game's to say (only body health and broken parts are shared, in
 /// `damage`), and pieces broken off here only differ from theirs. Parts torn off copies also faulted the game.
