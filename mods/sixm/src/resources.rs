@@ -189,6 +189,8 @@ struct Shared {
     /// `input.hide_pad`: the gamepad buttons (GameInput's bits) each
     /// resource keeps from the game, until it gives them back or stops.
     pad_hidden: BTreeMap<String, u32>,
+    /// `screen.fade`: each resource's fade of the screen.
+    fades: crate::ui::fade::Fades,
     text_order: Vec<String>,
     text_switched: bool,
     start_epoch: u64,
@@ -351,6 +353,7 @@ impl Shared {
         self.release_input(owner);
         self.map_marks.remove(owner);
         crate::combat::release_hold(owner);
+        self.fades.release(owner);
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
@@ -579,6 +582,45 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
     })
 }
 
+/// `screen.fade`'s numbers: how dark (0 clear to 1 black) and how long.
+fn fade_args(to: f64, ms: f64) -> Result<(f32, f64), String> {
+    use crate::ui::fade::MAX_MS;
+    if !to.is_finite() || !(0.0..=1.0).contains(&to) {
+        return Err("screen.fade: `to` is a number from 0 (clear) to 1 (black)".into());
+    }
+    if !ms.is_finite() || !(0.0..=MAX_MS).contains(&ms) {
+        return Err(format!("screen.fade: `ms` is a number from 0 to {MAX_MS}"));
+    }
+    Ok((to as f32, ms))
+}
+
+/// `screen.fade(to, ms)`: this resource's cover over the screen, from where
+/// it is now to `to` (0 clear, 1 black) over `ms` milliseconds (0 to 10000).
+/// Drawn by sixm, not the game's fade, so the game and other players carry
+/// on behind it; menus and the console draw over it. True when this build
+/// can draw it; false: egui is not drawing, nothing is asked. Asking again
+/// for the same `to` changes nothing, so it is safe every frame. It goes when
+/// the resource stops, fails to start or the player leaves the server, and a
+/// black screen not asked clear lifts itself after a minute.
+fn screen_fade(
+    vm: &Vm,
+    shared: &Rc<RefCell<Shared>>,
+    now: Rc<dyn Fn() -> f64>,
+    can_draw: fn() -> bool,
+) -> Result<(), String> {
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("screen", "fade", move |_, (to, ms): (f64, f64)| {
+        let (to, ms) = fade_args(to, ms).map_err(mlua::Error::runtime)?;
+        if !can_draw() {
+            return Ok(false);
+        }
+        let mut s = shared.borrow_mut();
+        let epoch = s.start_epoch;
+        s.fades.ask(&owner, to, ms, now(), epoch);
+        Ok(true)
+    })
+}
+
 /// The most `health.set` takes before the ped's own maximum caps it.
 const HEALTH_LIMIT: f64 = 100_000.0;
 /// The farthest from the origin on any axis `health.revive` takes a point.
@@ -685,6 +727,14 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     errors
 }
 
+/// Hands the overlay the darkness of the fades still held at `now` (clear when
+/// none are). The client's tick and `stop_all` both end here, so a player is
+/// not left on a black screen once the fades are gone.
+fn show_fades(shared: &RefCell<Shared>, now: f64, set: impl FnOnce(f32)) {
+    let dark = shared.borrow_mut().fades.alpha(now);
+    set(dark);
+}
+
 /// A resource that never ran: what its scripts asked for while loading goes.
 fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     // input claims and map marks
@@ -713,6 +763,7 @@ fn run_started(shared: &RefCell<Shared>, vm: &Vm) -> Vec<String> {
                 }
             }
             s.route_text(None);
+            s.fades.roll_back(owner, epoch);
         }
     })
 }
@@ -1024,6 +1075,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
                 say(m, &format!("[{name}] {e}"), Tone::Warn);
             }
         }
+        // The screen's darkness from the fades still held; none once their
+        // resources are gone, so it is clear on the tick after a stop.
+        show_fades(&rt.shared, m.seconds(), crate::ui::set_fade);
         let selection = rt.shared.borrow_mut().menu.take();
         if let Some((owner, id)) = selection {
             if let Some(r) = rt.running.get(&owner) {
@@ -1206,6 +1260,8 @@ pub fn stop_all(m: &Mod) {
         }
         crate::ui::show_race_hud(m, None);
         crate::race::set_lock(None);
+        rt.shared.borrow_mut().fades.clear();
+        show_fades(&rt.shared, m.seconds(), crate::ui::set_fade);
         rt.wanted.clear();
         rt.queue.clear();
         crate::fivem::new_frame();
@@ -1585,6 +1641,9 @@ impl Runtime {
         s.map_marks.remove(name);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
+        // And its fade of the screen: after `resource_stopping`, so one asked
+        // for there goes too.
+        s.fades.release(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -2324,6 +2383,8 @@ impl Runtime {
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
         health_calls(vm, m)?;
+        let clock = m.clone();
+        screen_fade(vm, &self.shared, Rc::new(move || clock.seconds()), crate::ui::can_fade)?;
 
         // `ui.game_notice(kind, title, line?, seconds?)`: the game's own
         // notice (banner, big, tip, toast or card). True when this build has
@@ -3407,6 +3468,198 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    /// A resource's VM with `screen.fade`, a clock the test sets and egui
+    /// able to draw (or not).
+    fn fader(
+        name: &str,
+        shared: &Rc<RefCell<Shared>>,
+        can: fn() -> bool,
+    ) -> (Vm, Rc<std::cell::Cell<f64>>) {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        let clock = Rc::new(std::cell::Cell::new(0.0));
+        let now = clock.clone();
+        super::screen_fade(&vm, shared, Rc::new(move || now.get()), can).unwrap();
+        (vm, clock)
+    }
+
+    fn dark(shared: &Rc<RefCell<Shared>>, now: f64) -> f32 {
+        shared.borrow_mut().fades.alpha(now)
+    }
+
+    #[test]
+    fn screen_fade_refuses_what_is_not_a_fade() {
+        assert_eq!(super::fade_args(0.0, 0.0), Ok((0.0, 0.0)));
+        assert_eq!(super::fade_args(1.0, 10_000.0), Ok((1.0, 10_000.0)));
+        for to in [-0.1, 1.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(super::fade_args(to, 100.0).is_err(), "to {to}");
+        }
+        for ms in [-1.0, 10_000.5, f64::NAN, f64::INFINITY] {
+            assert!(super::fade_args(0.5, ms).is_err(), "ms {ms}");
+        }
+        // From a script: it raises, and nothing is kept.
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &shared, || true);
+        let bad = [
+            "2, 100", "-1, 100", "0.5, -5", "0.5, 60000", "0/0, 100", "0.5, 1/0", "'a', 100", "0.5", "",
+        ];
+        for args in bad {
+            let args = if args.is_empty() { String::new() } else { format!(", {args}") };
+            let code = format!("assert(not pcall(screen.fade{args}))");
+            vm.load("bad", &code).unwrap_or_else(|e| panic!("{args}: {e}"));
+        }
+        assert!(shared.borrow().fades.is_empty());
+    }
+
+    #[test]
+    fn screen_fade_is_asked_for_and_gives_the_cover_over_time() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, clock) = fader("scene", &shared, || true);
+        clock.set(5.0);
+        vm.load("a", "assert(screen.fade(1, 1000) == true)").unwrap();
+        assert!(shared.borrow().fades.has("scene"));
+        assert_eq!(dark(&shared, 5.0), 0.0);
+        assert!((dark(&shared, 5.5) - 0.5).abs() < 1e-4);
+        assert_eq!(dark(&shared, 6.0), 1.0);
+        // Back to clear from black.
+        clock.set(7.0);
+        vm.load("b", "assert(screen.fade(0, 2000))").unwrap();
+        assert!((dark(&shared, 8.0) - 0.5).abs() < 1e-4);
+        assert_eq!(dark(&shared, 9.0), 0.0);
+        assert!(shared.borrow().fades.is_empty(), "clear again keeps nothing");
+    }
+
+    #[test]
+    fn screen_fade_where_egui_does_not_draw_says_so_and_keeps_nothing() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &shared, || false);
+        vm.load("a", "assert(screen.fade(1, 500) == false)").unwrap();
+        assert!(shared.borrow().fades.is_empty());
+        // A bad number still raises there, as everywhere.
+        vm.load("b", "assert(not pcall(screen.fade, 5, 500))").unwrap();
+    }
+
+    #[test]
+    fn a_script_may_ask_every_frame_for_hours() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, clock) = fader("scene", &shared, || true);
+        vm.load("loop", "function frame() screen.fade(1, 1000) screen.fade(1, 1000) end").unwrap();
+        // Three hours of frames at 60 a second, by the clock the script is
+        // given. A resource's fade is one entry that is replaced, never added
+        // to, so there is nothing to grow; and the screen never stays black
+        // past the hold on the strength of the calls alone.
+        let mut longest_black = 0.0f64;
+        let mut black_since = None;
+        let mut covered_frames = 0;
+        for frame in 0..(60 * 60 * 3) {
+            let now = f64::from(frame) / 60.0;
+            clock.set(now);
+            vm.load("tick", "frame()").unwrap();
+            let alpha = dark(&shared, now);
+            if alpha > 0.0 {
+                covered_frames += 1;
+            }
+            if alpha >= 1.0 {
+                let since = *black_since.get_or_insert(now);
+                longest_black = longest_black.max(now - since);
+            } else {
+                black_since = None;
+            }
+        }
+        assert!(shared.borrow().fades.has("scene"));
+        assert!(longest_black <= crate::ui::fade::HOLD + 0.1, "black for {longest_black} s on end");
+        assert!(covered_frames <= 62 * 60, "cover returned without a clear request");
+        // And a script that asks for clear each frame keeps nothing.
+        let clear = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &clear, || true);
+        vm.load("loop", "for _ = 1, 10000 do screen.fade(0, 1000) end").unwrap();
+        assert!(clear.borrow().fades.is_empty());
+    }
+
+    /// What the overlay is given by `show_fades` at `now`.
+    fn shown(shared: &Rc<RefCell<Shared>>, now: f64) -> f32 {
+        let mut got = None;
+        super::show_fades(shared, now, |a| got = Some(a));
+        got.expect("the overlay is always told")
+    }
+
+    #[test]
+    fn the_overlay_is_told_to_clear_after_a_release_and_after_the_hold_lifts() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &shared, || true);
+        assert_eq!(shown(&shared, 0.0), 0.0, "nothing asked");
+        vm.load("a", "screen.fade(1, 0)").unwrap();
+        assert_eq!(shown(&shared, 1.0), 1.0, "black while held");
+        // A release: the next tick must hand the overlay 0.0, not leave 1.0.
+        super::drop_claims(&shared, "scene");
+        assert_eq!(shown(&shared, 2.0), 0.0, "after a release");
+        // The hold: black never faded back lifts by itself.
+        vm.load("b", "screen.fade(1, 0)").unwrap();
+        assert_eq!(shown(&shared, 3.0), 1.0);
+        let after = 3.0 + crate::ui::fade::HOLD + 2.0;
+        assert_eq!(shown(&shared, after), 0.0, "after the 60 s lift");
+        assert!(shared.borrow().fades.has("scene"), "one entry remembers the automatic lift");
+    }
+
+    #[test]
+    fn a_failed_start_takes_its_fade_off_and_leaves_the_others() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (scene, _) = fader("scene", &shared, || true);
+        let (other, _) = fader("other", &shared, || true);
+        other.load("o", "screen.fade(0.3, 0)").unwrap();
+        scene.load("first", "screen.fade(1, 0)").unwrap();
+        assert!(scene.load("second", "error('bad')").is_err());
+        assert!(shared.borrow().fades.has("scene"));
+        super::drop_claims(&shared, "scene");
+        assert!(!shared.borrow().fades.has("scene"));
+        assert!(shared.borrow().fades.has("other"));
+        assert!((dark(&shared, 0.0) - 0.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_start_handler_that_fails_takes_back_its_fade() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &shared, || true);
+        vm.load("handlers", r#"
+            on("resource_started", function() screen.fade(1, 0) error("bad") end)
+        "#).unwrap();
+        assert_eq!(run_started(&shared, &vm).len(), 1);
+        assert!(shared.borrow().fades.is_empty(), "a black screen from a handler that failed");
+        // A handler that went well keeps its fade, and a later one that fails
+        // without touching it takes nothing of it.
+        let kept = Rc::new(RefCell::new(Shared::default()));
+        let (vm, _) = fader("scene", &kept, || true);
+        vm.load("handlers", r#"
+            on("resource_started", function() screen.fade(1, 0) end)
+            on("resource_started", function() error("bad") end)
+        "#).unwrap();
+        assert_eq!(run_started(&kept, &vm).len(), 1);
+        assert!(kept.borrow().fades.has("scene"));
+    }
+
+    #[test]
+    fn stopping_a_resource_clears_its_fade_even_one_asked_while_stopping() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-fade-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        for name in ["fade-scene", "fade-other"] {
+            let (vm, _) = fader(name, &rt.shared, || true);
+            vm.load("on", r#"on("resource_stopping", function() screen.fade(1, 0) end)"#).unwrap();
+            if name == "fade-other" {
+                vm.load("held", "screen.fade(0.4, 0)").unwrap();
+            }
+            rt.running.insert(name.into(), Running { vm, hash: "same".into() });
+        }
+        rt.shared.borrow_mut().fades.ask("fade-scene", 1.0, 0.0, 0.0, 0);
+        assert_eq!(dark(&rt.shared, 0.0), 1.0);
+        rt.stop(&m, "fade-scene");
+        assert!(!rt.shared.borrow().fades.has("fade-scene"), "after its own stopping handler asked again");
+        assert!((dark(&rt.shared, 0.0) - 0.4).abs() < 1e-4, "another resource's stays");
+        // Every resource gone, as when the player leaves the server: clear.
+        rt.stop(&m, "fade-other");
+        assert_eq!(dark(&rt.shared, 0.0), 0.0);
+        assert!(rt.shared.borrow().fades.is_empty());
     }
 
     #[test]
