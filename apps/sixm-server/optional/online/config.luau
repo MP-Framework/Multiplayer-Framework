@@ -1,6 +1,4 @@
--- Settings for progress (XP, levels, daily tasks). Edit this file on your
--- server: a copy you have changed is kept when the server updates its
--- bundled resources (the new version goes to resources/.new to compare).
+-- Settings for MP Framework Online.
 
 PROGRESS = {
 	-- XP for each thing a player does. Other resources report them; a name
@@ -20,7 +18,7 @@ PROGRESS = {
 	level_base = 500,
 	level_step = 250,
 	max_level = 100,
-	-- Wallet money for reaching level L: level_cash * L (needs jobs).
+	-- Wallet money for reaching level L: level_cash * L.
 	level_cash = 100,
 
 	-- Daily tasks: three from this list each day (UTC), the same for
@@ -43,4 +41,19 @@ PROGRESS = {
 	all_cash = 2500,
 	streak_step = 250,
 	streak_max = 7,
+}
+
+-- Approximate, unverified XY adapted from GTA VI Landmarks Data (CC BY 4.0),
+-- gtadb.org and contributors, https://map.gtadb.org
+-- https://creativecommons.org/licenses/by/4.0/ . Z=0 is for map pins only.
+DEALER = {
+    buy_anywhere=false, dealer_radius=60,
+    locations={
+        {name="Ubermacht Dealership",x=-1606.4,y=-1873.5,z=0},
+        {name="Marlin Motors",x=-1631.7,y=-1750.6,z=0},
+        {name="Vapid Dealership",x=-1987.5,y=-2339.1,z=0},
+        {name="Status Auto Imports",x=-561.9,y=1467.3,z=0},
+        {name="VCA Motorsports",x=-1237.9,y=601.9,z=0},
+        {name="Fontana Motorsports",x=-6320.0,y=275.8,z=0},
+    },
 }

@@ -1,0 +1,4 @@
+description = "MP Framework Online: jobs, wallet, dealer, garage and daily progression"
+version = "1.0"
+server_scripts = ["config.luau", "cars.luau", "server.luau", "jobs.luau", "garage.luau"]
+client_scripts = ["client.luau"]

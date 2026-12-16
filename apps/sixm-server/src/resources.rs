@@ -387,6 +387,7 @@ impl Resources {
             dir,
             admins,
             Default::default(),
+            false,
             log,
         )
     }
@@ -396,6 +397,7 @@ impl Resources {
         dir: PathBuf,
         admins: Admins,
         admin_tag: crate::config::AdminTag,
+        online: bool,
         log: impl Fn(String) + Send + 'static,
     ) -> Resources {
         let (tx, rx) = mpsc::channel();
@@ -407,7 +409,7 @@ impl Resources {
         let handle = server.handle();
         std::thread::Builder::new()
             .name("sixm-resources".into())
-            .spawn(move || Host::new(db, handle, dir, admins, admin_tag, Box::new(log)).run(rx, warnings))
+            .spawn(move || Host::new(db, handle, dir, admins, admin_tag, online, Box::new(log)).run(rx, warnings))
             .expect("the resources' thread");
         Resources { tx }
     }
@@ -457,6 +459,7 @@ struct Running {
 }
 
 struct Host {
+    online: bool,
     db: crate::database::Engine,
     session: std::rc::Rc<std::cell::Cell<Option<(Option<u64>, Instant)>>>,
     handle: Handle,
@@ -568,7 +571,13 @@ fn client_bundle(name: &str, dir: &Path, manifest: &Manifest, fx: Option<&fivem:
     Ok(bundle)
 }
 
-pub(crate) fn check_declarations(root: &Path) -> Vec<String> {
+// One reserved name, even on case-insensitive filesystems. A stale folder
+// must not start on refresh, direct start/restart, or automatic discovery.
+fn enabled(name: &str, online: bool) -> bool {
+    !name.eq_ignore_ascii_case("online") || (online && name == "online")
+}
+
+pub(crate) fn check_declarations(root: &Path, online: bool) -> Vec<String> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(root) {
         Ok(entries) => entries,
@@ -589,6 +598,7 @@ pub(crate) fn check_declarations(root: &Path) -> Vec<String> {
     dirs.sort();
     for dir in dirs {
         let Some(name) = dir.file_name().and_then(|n| n.to_str()) else { continue };
+        if !enabled(name, online) { continue; }
         if !dir.canonicalize().is_ok_and(|path| path.starts_with(&real_root)) {
             out.push(format!("{name}: resource directory is outside the configured folder"));
             continue;
@@ -732,9 +742,11 @@ impl Host {
         dir: PathBuf,
         admins: Admins,
         admin_tag: crate::config::AdminTag,
+        online: bool,
         log: Box<dyn Fn(String) + Send>,
     ) -> Host {
         Host {
+            online,
             db,
             session: Default::default(),
             handle,
@@ -764,6 +776,7 @@ impl Host {
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return out };
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
+            if !enabled(&name, self.online) { continue; }
             let manifest = e.path().join("resource.toml");
             if good_name(&name) && manifest.is_file() {
                 let auto = std::fs::read_to_string(&manifest).ok().and_then(|t| toml::from_str::<Manifest>(&t).ok()).is_none_or(|m| m.autostart);
@@ -1103,6 +1116,9 @@ impl Host {
 
     /// Loads resource `name` (again, if running).
     fn start(&mut self, name: &str) -> String {
+        if !enabled(name, self.online) {
+            return "online is optional: enable it in server.toml and use its exact lowercase name".into();
+        }
         if !good_name(name) {
             return format!("`{name}` is no resource name (letters, digits, - and _)");
         }
@@ -1343,6 +1359,8 @@ impl Host {
                 None => Ok(Value::Nil),
             }
         })?;
+        let h = self.handle.clone();
+        vm.function("", "car_model", move |_, object: u32| Ok(h.car_model(object).map(|m| format!("{m:016x}"))))?;
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let h = self.handle.clone();

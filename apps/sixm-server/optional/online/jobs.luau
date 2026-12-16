@@ -9,9 +9,7 @@
 --
 -- The server checks each stop from where it sees the player, and a run done
 -- faster than any car could is not paid. Wallets are kept by player key in
--- this resource's store; other resources can use them:
---   call("jobs", "balance", id), call("jobs", "pay", id, amount, why),
---   call("jobs", "charge", id, amount, why) -> true, or false when short.
+-- the online database.
 
 local REACH = 15              -- m from a point that counts as there
 local MIN_TRIP = 300          -- m between pick-up and drop-off, at least
@@ -28,28 +26,7 @@ local runs = {}               -- id -> {kind, from, to, stage, started, ends, pa
 local last_run = {}           -- id -> time the last run ended
 
 local function say(id, text) net.emit(id, "chat:add", {kind="system", text=text}) end
-local function key_of(id) local p = player(id) return p and p.key end
 local function dist(a, b) local dx, dy = a.x - b.x, a.y - b.y return math.sqrt(dx * dx + dy * dy) end
-
-local function balance(id)
-	local k = key_of(id)
-	return if k then (store.get("wallet:" .. k) or 0) else 0
-end
-
-local function add(id, amount, why)
-	local k = key_of(id)
-	if not k or type(amount) ~= "number" or amount ~= amount then return false end
-	local now_has = (store.get("wallet:" .. k) or 0) + math.floor(amount)
-	if now_has < 0 then return false end
-	store.set("wallet:" .. k, now_has)
-	net.emit(id, "jobs:money", now_has)
-	if why then say(id, string.format("%s$%d %s. Wallet: $%d.", if amount >= 0 then "+" else "-", math.abs(math.floor(amount)), why, now_has)) end
-	return true
-end
-
-provide("balance", function(id) return balance(id) end)
-provide("pay", function(id, amount, why) return type(amount) == "number" and amount >= 0 and add(id, amount, why) end)
-provide("charge", function(id, amount, why) return type(amount) == "number" and amount >= 0 and add(id, -amount, why) end)
 
 local function mark(id)
 	local r = runs[id]
@@ -116,8 +93,7 @@ local function step()
 				else
 					local pay = r.pay
 					stop(id, nil)
-					add(id, pay, if r.kind == "taxi" then "taxi fare" else "delivery")
-					pcall(call, "progress", "did", id, r.kind)
+					Online.earn(id, pay, r.kind, r.kind)
 				end
 			end
 		end
@@ -127,11 +103,13 @@ end
 set_timeout(1000, step)
 
 on("player_left", function(p) runs[p.id], last_run[p.id] = nil, nil end)
-net.on("jobs:hello", function(src) mark(src); net.emit(src, "jobs:money", balance(src)) end)
+net.on("online:hello", function(src) mark(src); Online.hello(src) end)
 
 register_command("money", function(src)
 	if src <= 0 then return print("Use /money in the game.") end
-	say(src, string.format("Wallet: $%d.", balance(src)))
+	Online.hello(src)
+	local cash = Online.balance(src)
+	say(src, if cash then string.format("Wallet: $%d.", cash) else "Wallet unavailable.")
 end, {help="Your wallet: /money", usage="/money", details={"shows what your wallet holds: earn with /job taxi or /job delivery"}})
 
 register_command("job", function(src, args)
@@ -139,6 +117,7 @@ register_command("job", function(src, args)
 	local verb = args[1] and string.lower(args[1])
 	if verb == "taxi" or verb == "delivery" then
 		if src <= 0 then return tell("Jobs are for players in the game.") end
+		if not Online.balance(src) then return tell("Wallet unavailable.") end
 		return begin(src, verb)
 	end
 	if verb == "quit" then

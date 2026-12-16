@@ -1692,7 +1692,7 @@ fn admins_lines_carry_their_tag_and_each_admin_sets_their_own() {
         admins.write().unwrap().insert(id.public_hex());
         let db = crate::database::Engine::new(root.join("data"), Default::default());
         let resources =
-            Resources::configured(db, &server, dir.clone(), admins.clone(), tag, |_| {});
+            Resources::configured(db, &server, dir.clone(), admins.clone(), tag, false, |_| {});
         let addr = server.addr.to_string();
         let a = Client::connect(&addr, "Ann", id).unwrap();
         let b = Client::connect(&addr, "Bo", Identity::from_pkcs8(&bo_key).unwrap()).unwrap();
@@ -2725,11 +2725,136 @@ fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     for (path, bytes) in assets {
         std::fs::write(resource.join(path), bytes).unwrap();
     }
-    let errors = check_declarations(&root);
+    let errors = check_declarations(&root, false);
     for (path, _) in assets {
         std::fs::remove_file(resource.join(path)).unwrap();
     }
     std::fs::remove_dir(resource).unwrap();
     std::fs::remove_dir(root).unwrap();
     assert_eq!(errors, ["fixture: part.png: server source is not UTF-8"]);
+}
+
+mod online;
+
+/// The shipped `save` resource keeps a player's record in the database: the
+/// restored clothes survive a death until the game confirms re-dressing.
+#[test]
+fn the_save_resource_keeps_a_players_record() {
+    let base = std::env::temp_dir().join(format!("sixm-record-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("resources");
+    std::fs::create_dir_all(root.join("save")).unwrap();
+    for e in std::fs::read_dir(shipped().join("save")).unwrap().flatten() {
+        std::fs::copy(e.path(), root.join("save").join(e.file_name())).unwrap();
+    }
+    let key = base.join("player.key");
+    let owner = Identity::load_or_create(&key).unwrap().public_hex();
+    let old = json!({"x": 17, "y": 22, "z": 6, "ped": "abc"});
+    let store = root.join("save/store.json");
+    std::fs::write(&store, json!({(owner.clone()): old}).to_string()).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let join = || {
+        let c = Client::connect(&server.addr.to_string(), "racer", Identity::load_or_create(&key).unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c
+    };
+    // The next script event called `name` that `c` hears; what else it hears
+    // waits in `heard`.
+    let next = |c: &Client, heard: &mut Vec<Event>, name: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            heard.extend(c.events());
+            let at = heard.iter().position(|e| matches!(e, Event::Script { name: n, .. } if n == name));
+            if let Some(Event::Script { args, .. }) = at.map(|i| heard.remove(i)) {
+                return args[0].clone();
+            }
+            assert!(Instant::now() < end, "never: {name}\n{}", lines.lock().unwrap().join("\n"));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let outfit = json!({"items": ["1a2b3c4d", "5e6f7a8b"], "variants": [["1a2b3c4d", "2"]]});
+
+    let (mut ha, mut hb) = (Vec::new(), Vec::new());
+    let a = join();
+    a.emit("save:hello", vec![]);
+    let first = next(&a, &mut ha, "save:restore");
+    assert_eq!(first["x"].as_f64(), Some(17.0));
+    assert_eq!(first["ped"], "abc");
+    a.emit("save:look", vec![json!({"ped": false, "preset": false, "outfit": outfit})]);
+    // A death holds the clothes until the game says they are on again.
+    a.died(None, 0);
+    a.emit("save:look", vec![json!({"ped": false, "preset": false, "outfit": {"items": ["99"], "variants": []}})]);
+    a.respawned();
+    assert_eq!(next(&a, &mut ha, "save:dress"), outfit);
+    a.close();
+    until("left", || server.players().is_empty());
+
+    let b = join();
+    b.emit("save:hello", vec![]);
+    let back = next(&b, &mut hb, "save:restore");
+    assert_eq!(back["outfit"], outfit, "{back}");
+    assert_eq!(back["x"].as_f64(), Some(17.0));
+    assert!(base.join("data/db/save.db").is_file());
+    b.emit("save:look", vec![json!({"ped": "bb", "preset": "ff"})]);
+    b.close();
+    until("left again", || server.players().is_empty());
+    let c = join();
+    c.emit("save:hello", vec![]);
+    let ped = next(&c, &mut Vec::new(), "save:restore");
+    assert_eq!(ped["ped"], "bb");
+    assert_eq!(ped["preset"], "ff");
+    assert!(ped.get("outfit").is_none());
+    c.close();
+    drop((r, server));
+    // store.set writes on the store's own thread: wait for it before reading.
+    assert!(crate::store::flush(Duration::from_secs(10)));
+    let remaining: serde_json::Value = serde_json::from_slice(&std::fs::read(store).unwrap()).unwrap();
+    assert!(remaining.get(owner.as_str()).is_none());
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn retired_resources_remain_host_owned_and_keep_their_startup_policy() {
+    use crate::bundled::{HISTORY, When, update};
+    let base = std::env::temp_dir().join(format!("sixm-retired-{}", std::process::id()));
+    let root = base.join("resources");
+    let manifest = "version = '1'
+server_scripts = ['server.luau']
+";
+    let previous = [
+        ("jobs/resource.toml", manifest),
+        ("garage/resource.toml", manifest),
+        ("progress/resource.toml", "autostart = false
+"),
+        ("jobs/server.luau", "print('legacy')"),
+        ("garage/server.luau", "print('original')"),
+    ];
+    update(&root, 193, &previous, "", true, When::Init).unwrap();
+    std::fs::write(root.join("garage/server.luau"), "print('host')").unwrap();
+    std::fs::write(root.join("jobs/store.json"), "{}").unwrap();
+    for name in ["jobs/", "garage/", "progress/"] {
+        assert!(!crate::config::bundled_files().iter().any(|(p, _)| p.starts_with(name)));
+        assert!(!HISTORY.lines().any(|l| l.starts_with(name)));
+    }
+    update(&root, 194, &[("generic/resource.toml", "version = '1'")], HISTORY, true, When::Start).unwrap();
+    for (file, original) in previous {
+        let expected = if file == "garage/server.luau" { "print('host')" } else { original };
+        assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), expected);
+    }
+    assert_eq!(std::fs::read_to_string(root.join("jobs/store.json")).unwrap(), "{}");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let host = Resources::start(&server, root, Admins::default(), |_| {});
+    let list = host.console("resources");
+    for expected in ["jobs 1: running", "garage 1: running", "progress: stopped (autostart off)"] {
+        assert!(list.contains(expected), "{list}");
+    }
+    drop((host, server));
+    let _ = std::fs::remove_dir_all(base);
 }

@@ -17,7 +17,8 @@ problem happened elsewhere. Turning reports off is not an offline mode.
   information. A [server listing](../../apps/sixm-server/src/main.rs) can
   show your name publicly. A host can tie names and saved data to your
   key. For example, the stock [save script](../../apps/sixm-server/resources/save/server.luau)
-  saves your position and character model in zone 0 after setup.
+  keeps your free-roam position and character model with its preset or your
+  own character's clothing in the server database (or the resource store).
 - The server receives your mode, scene changes and gameplay updates:
   position, movement, character and clothes, animations, combat, vehicle
   and seat state, shared objects and related events. It relays information

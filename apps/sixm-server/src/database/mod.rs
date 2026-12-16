@@ -705,6 +705,7 @@ on("resource_stopping",function() db.run("INSERT INTO saves VALUES(8)") end)"#,
             folder,
             Default::default(),
             Default::default(),
+            false,
             |line| eprintln!("{line}"),
         );
         let _ = resources.console("resources");

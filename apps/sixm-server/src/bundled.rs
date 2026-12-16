@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 /// Every version of every bundled file in git history: `<path> <sha256>` lines
 /// (`tools/shipped_resources.py` makes it).
 pub const HISTORY: &str = include_str!("../shipped-resources.txt");
+pub const OPTIONAL_HISTORY: &str = include_str!("../optional-resources.txt");
 const RECORD: &str = ".bundled.json";
 const NEW: &str = ".new";
 const PREVIOUS: &str = ".previous";
@@ -125,6 +126,8 @@ pub enum When {
     /// a build shipped before that is gone now was removed by the host, so
     /// it stays gone.
     Start,
+    /// Explicitly selected at startup, independently of the default build.
+    Optional,
 }
 
 /// Whether `history` lists `hash` for `path`.
@@ -254,14 +257,17 @@ pub fn update(
     replace: bool,
     when: When,
 ) -> Result<Report, String> {
-    let record_path = dir.join(RECORD);
+    // A host can enable online long after init, even on the same build.
+    // Keep its upgrade/undo journal independent. Offers still go to .new/online.
+    let journal = if when == When::Optional { dir.join(".optional") } else { dir.to_owned() };
+    let record_path = journal.join(RECORD);
     let old_record = read_existing(&record_path)?
         .map(|b| serde_json::from_slice::<Record>(&b))
         .transpose()
         .map_err(|e| format!("{}: {e}", record_path.display()))?;
     let had_record = old_record.is_some();
     let record = old_record.unwrap_or_default();
-    settle_backup(dir, record.build)?;
+    settle_backup(&journal, record.build)?;
     let mut report = Report {
         from: record.build,
         ..Report::default()
@@ -269,7 +275,7 @@ pub fn update(
     if when == When::Start && (!replace || record.build == build) {
         return Ok(report);
     }
-    if when == When::Start && record.build > build {
+    if when != When::Init && record.build > build {
         report.newer = true;
         return Ok(report);
     }
@@ -339,7 +345,7 @@ pub fn update(
     }
 
     // 1. The backup, beside the last one.
-    let backup = dir.join(PREVIOUS_NEXT);
+    let backup = journal.join(PREVIOUS_NEXT);
     let backing_up = upgrade && !changing.is_empty();
     if backing_up {
         let mut about = About {
@@ -436,7 +442,7 @@ pub fn update(
         put(&record_path, &bytes)?;
     }
     if backing_up {
-        settle_backup(dir, next.build)?;
+        settle_backup(&journal, next.build)?;
     }
 
     Ok(report)
@@ -448,7 +454,15 @@ pub fn update(
 /// the previous program. Says what it did. What fails is said, and can be
 /// tried again (the next failed start does).
 pub fn restore(dir: &Path, build: u32) -> Option<String> {
-    let previous = dir.join(PREVIOUS);
+    restore_at(dir, dir, build)
+}
+
+pub fn restore_optional(dir: &Path, build: u32) -> Option<String> {
+    restore_at(dir, &dir.join(".optional"), build)
+}
+
+fn restore_at(dir: &Path, journal: &Path, build: u32) -> Option<String> {
+    let previous = journal.join(PREVIOUS);
     let about: About = serde_json::from_slice(&std::fs::read(previous.join(ABOUT)).ok()?).ok()?;
     if about.to != build {
         return None;
@@ -497,7 +511,7 @@ pub fn restore(dir: &Path, build: u32) -> Option<String> {
             Err(_) => failed.push(path.clone()),
         }
     }
-    let record = dir.join(RECORD);
+    let record = journal.join(RECORD);
     let record_back = if about.had_record {
         std::fs::read(previous.join(RECORD))
             .map_err(|_| ())
@@ -763,6 +777,9 @@ mod tests {
 
     #[test]
     fn history_has_this_builds_files() {
+        for (path, text) in crate::config::ONLINE {
+            assert!(in_history(OPTIONAL_HISTORY, path, &text_hash(text.as_bytes())), "stale optional hash for {path}");
+        }
         // A stale list can't recognise this build's versions on a folder
         // set up by it before it had a record: release it complete.
         let missing: Vec<_> = crate::config::bundled_files()

@@ -1,7 +1,6 @@
 -- Quick races anyone can start: from where the organizer stands to the
 -- marker on their map. Players near the organizer join; after a countdown
--- the first the server sees at the finish wins, and is paid through the
--- jobs resource's wallet when it runs.
+-- the first the server sees at the finish wins.
 --
 -- /sprint          start one to your map marker (players near you are asked)
 -- /sprint join     join the one asked of you
@@ -14,7 +13,6 @@ local REACH = 25              -- m from the finish that counts
 local MIN_TRIP, MAX_TRIP = 400, 8000
 local FASTEST = 75            -- m/s: a finish faster than this doesn't count
 local LIMIT = 600             -- s a sprint may run
-local PRIZE, PER_RACER = 150, 75
 local EVERY = 60              -- s between a player's sprints
 
 local sprint = nil            -- {by, start, finish, racers = {id=true}, state, at}
@@ -58,11 +56,12 @@ local function step()
 	if sprint then
 		local s = sprint
 		if s.state == "lobby" and t >= s.at then
-			local n = 0 for _ in s.racers do n += 1 end
-			s.state, s.at, s.count = "count", t + COUNT, n
+			s.state, s.at = "count", t + COUNT
 			each(function(id) net.emit(id, "sprint:go", COUNT) end)
 		elseif s.state == "count" and t >= s.at then
 			s.state, s.began = "running", t
+			s.token = string.format("sprint:%d:%.6f", os.time(), t)
+			s.count = 0 for _ in s.racers do s.count += 1 end
 			each(function(id) say(id, "Go!") end)
 		elseif s.state == "running" then
 			if t - s.began > LIMIT then return finish("Nobody finished in time: the sprint is off."), set_timeout(500, step) end
@@ -76,10 +75,8 @@ local function step()
 						net.emit(id, "sprint:end")
 						say(id, "That was faster than any car: you're out of this sprint.")
 					else
-						local prize = PRIZE + PER_RACER * math.max(0, s.count - 1)
 						local text = string.format("%s won the sprint in %d s!", p.name, math.floor(t - s.began))
-						pcall(call, "jobs", "pay", id, prize, "for winning a sprint")
-						pcall(call, "progress", "did", id, "sprint_win")
+						emit("sprint:finished", id, 1, s.count, s.trip, s.token)
 						return finish(text), set_timeout(500, step)
 					end
 				end

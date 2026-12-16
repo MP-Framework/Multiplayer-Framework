@@ -3,9 +3,8 @@
 -- A crew is a named group of players, kept by player key. Crew-mates can't
 -- hurt each other, talk on /c, and see each other on the map.
 -- Turf is an area an admin marks; a crew takes it by holding it: one of its
--- members inside, nobody from another crew inside, for HOLD seconds. Each
--- turf pays its crew's members who are on now and then (through the jobs
--- resource's wallet).
+-- members inside, nobody from another crew inside, for HOLD seconds. Report who
+-- took it and which members are online while their crew holds it.
 --
 -- /crew                         your crew
 -- /crew create <name>           a new crew, led by you
@@ -17,8 +16,7 @@
 -- admins: /turf add <metres> <name> | remove <name>
 
 local HOLD = 60               -- s to take a turf
-local PAY_EVERY = 600         -- s
-local PAY = 50                -- per turf, to each member on
+local REPORT_EVERY = 600         -- s
 local MAX_MEMBERS = 12
 local MAX_TURFS = 12
 local NAME_MAX = 20
@@ -27,7 +25,7 @@ local crews = store.get("crews") or {}       -- name -> {leader=key, members={ke
 local turfs = store.get("turfs") or {}       -- list of {name, x, y, z, r, owner}
 local invites = {}                           -- id -> crew name
 local taking = {}                            -- turf name -> {crew, since}
-local paid_at = now()
+local reported_at = now()
 
 local function say(id, text) net.emit(id, "chat:add", {kind="system", text=text}) end
 local function key_of(id) local p = player(id) return p and p.key end
@@ -112,7 +110,7 @@ local function step()
 				save_turfs()
 				net.emit(-1, "chat:add", {kind="system", text=string.format("%s took the turf %s%s.", only, t.name, if was then " from " .. was else "")})
 				for _, p in players() do
-					if inside(t, p) and crew_of(p.id) == only then pcall(call, "progress", "did", p.id, "turf_take") end
+					if inside(t, p) and crew_of(p.id) == only then emit("turf:taken", p.id) end
 				end
 			end
 		elseif k then
@@ -120,11 +118,11 @@ local function step()
 			if count == 0 or only == t.owner then tell_crew(k.crew, "You lost your hold on " .. t.name .. ".") end
 		end
 	end
-	if t0 - paid_at >= PAY_EVERY then
-		paid_at = t0
+	if t0 - reported_at >= REPORT_EVERY then
+		reported_at = t0
 		for _, t in turfs do
 			if t.owner then
-				for _, p in online(t.owner) do pcall(call, "jobs", "pay", p.id, PAY, "from the turf " .. t.name) end
+				for _, p in online(t.owner) do emit("turf:held", p.id, t.name) end
 			end
 		end
 	end
