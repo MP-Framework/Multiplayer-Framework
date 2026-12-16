@@ -2308,6 +2308,29 @@ fn relay_encodes_once_only_with_listeners() {
     });
 }
 
+/// The pattern the docs give for several radios on one Radio key: the chosen
+/// channel by `"radio"`, the rest by `"listen"`.
+#[test]
+fn one_radio_key_reaches_only_the_chosen_channel() {
+    use VoiceHow::{Listen, Radio, Talk};
+    let (police, ems) = (1, 2);
+    let officer = [(police, Radio), (ems, Listen)];
+    let on_police = [(police, Talk)];
+    let on_ems = [(ems, Talk)];
+    assert!(channel_carries(&officer, &on_police, true), "the key reaches the chosen net");
+    assert!(!channel_carries(&officer, &on_ems, true), "and not the one they only listen to");
+    assert!(!channel_carries(&officer, &on_police, false), "no key, no one");
+    assert!(!channel_carries(&officer, &on_ems, false));
+    // They still hear both: every word hears the whole channel.
+    assert!(channel_carries(&on_police, &officer, false));
+    assert!(channel_carries(&on_ems, &officer, false));
+    // Switching the choice is a join with the other words.
+    let switched = [(police, Listen), (ems, Radio)];
+    assert!(!channel_carries(&switched, &on_police, true));
+    assert!(channel_carries(&switched, &on_ems, true));
+    assert!(on_radio(&officer) && on_radio(&switched));
+}
+
 #[test]
 fn a_channel_carries_a_frame_by_the_talkers_word() {
     use VoiceHow::{Listen, Radio, Talk};

@@ -105,4 +105,27 @@ takes the same hold keys and mouse buttons as the talk key.
 - Channels end when the voice resource stops or restarts, and when the player leaves.
   A resource that stops does not take its players off their channels.
 
+### One Radio key, several radios
+
+There is one Radio key, but it does not mean one radio. The key reaches only the
+channels the player is on by the word `"radio"`, so a resource that wants a police
+net and an EMS net keeps the player on the one they have chosen as `"radio"` and
+on the rest as `"listen"`: the chosen channel radio, the rest listen.
+
+```lua
+-- the officer picks the police net (channel 1); they still hear EMS (channel 2)
+emit("voice:join", id, 1, "radio")
+emit("voice:join", id, 2, "listen")
+-- later they switch to EMS: join again with the other words
+emit("voice:join", id, 1, "listen")
+emit("voice:join", id, 2, "radio")
+```
+
+While they hold the key only the `"radio"` channel hears them. The `"listen"`
+channel never does, but the player still hears it. Without the key neither channel
+hears them. Every channel they are on by `"talk"` hears them whether or not the key
+is held, so use `"talk"` only for a channel that should always hear them (a phone
+call). Which channel is chosen, and who may change it, is the resource's rule: SixM
+keeps no "current radio".
+
 Reference: https://github.com/AvarianKnight/pma-voice
