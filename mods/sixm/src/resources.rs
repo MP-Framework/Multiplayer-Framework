@@ -1516,6 +1516,7 @@ fn camera_json(c: &crate::world::Camera) -> Json {
 fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     let errors = vm.fire("resource_stopping", &[]);
     crate::anim::release(name);
+    crate::noclip::release(name);
     crate::car_lights::release(name);
     crate::car_keys::release(name);
     crate::game_phone::release(name);
@@ -1544,6 +1545,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     // input claims and map marks
     shared.borrow_mut().release_failed_start(name);
     crate::anim::release(name);
+    crate::noclip::release(name);
     crate::car_lights::release(name);
     crate::car_keys::release(name);
     crate::game_phone::release(name);
@@ -3706,6 +3708,12 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("teleport", "busy", move |_, ()| Ok(crate::tp::pending()))?;
+        let owner = vm.name().to_owned();
+        vm.function("noclip", "set", move |_, on: bool| {
+            crate::noclip::set(&owner, on);
+            Ok(())
+        })?;
+        vm.function("noclip", "on", move |_, ()| Ok(crate::noclip::on()))?;
         // Whether this player may turn the sky camera off (`skycam off`): the
         // waypoint resource says so for the server's admins.
         vm.function("teleport", "sky_optional", move |_, may: bool| {
