@@ -242,6 +242,9 @@ struct Shared {
     placed_peds: BTreeMap<String, Vec<crate::race_organizers::Want>>,
     /// The look of each person a resource placed, in its order (`peds.presets`).
     placed_looks: BTreeMap<String, Vec<Option<u32>>>,
+    /// The clothes of each person a resource placed, in its order (`items`).
+    placed_clothes: BTreeMap<String, Vec<Option<crate::outfit::Look>>>,
+    placed_dressed: BTreeMap<String, std::time::Instant>,
     placed_changed: BTreeMap<String, std::time::Instant>,
     /// `race.seat` and `race.ghost` since the last frame.
     race_seat: Option<Option<u32>>,
@@ -394,6 +397,8 @@ impl Shared {
     fn release_peds(&mut self, owner: &str) {
         self.placed_peds.remove(owner);
         self.placed_changed.remove(owner);
+        self.placed_clothes.remove(owner);
+        self.placed_dressed.remove(owner);
     }
 
     /// How many people the resources other than `owner` ask for.
@@ -674,11 +679,23 @@ fn placed_peds(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result
     let (place_shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("peds", "place", move |_, list: Table| {
         let want = org::parse_placed(&list)?;
+        let clothes = placed_clothes(&list)?;
         if !supported {
             return Ok((false, Some("this build cannot place people")));
         }
         let mut sh = place_shared.borrow_mut();
+        let now = std::time::Instant::now();
         if sh.placed_peds.get(&owner).map_or(want.is_empty(), |old| *old == want) {
+            // The same people: only what they wear may have changed. They
+            // are dressed again, not made again, a few times a second at most.
+            if sh.placed_clothes.get(&owner).map_or(true, |old| *old == clothes) {
+                return Ok((true, None));
+            }
+            if sh.placed_dressed.get(&owner).is_some_and(|at| now.saturating_duration_since(*at) < org::DRESS_EVERY) {
+                return Ok((false, Some("dressed less than a quarter of a second ago")));
+            }
+            sh.placed_dressed.insert(owner.clone(), now);
+            sh.placed_clothes.insert(owner.clone(), clothes);
             return Ok((true, None));
         }
         if !org::fits(sh.race_organizers.len(), sh.peds_placed_besides(&owner), want.len()) {
@@ -687,15 +704,16 @@ fn placed_peds(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result
                 Some("the game's 64 people are used up by the race and other resources"),
             ));
         }
-        let now = std::time::Instant::now();
         if !org::may_change(sh.placed_changed.get(&owner).copied(), now) {
             return Ok((false, Some("changed less than a second ago")));
         }
         sh.placed_changed.insert(owner.clone(), now);
         if want.is_empty() {
             sh.placed_peds.remove(&owner);
+            sh.placed_clothes.remove(&owner);
         } else {
             sh.placed_peds.insert(owner.clone(), want);
+            sh.placed_clothes.insert(owner.clone(), clothes);
         }
         Ok((true, None))
     })?;
@@ -714,9 +732,32 @@ fn placed_peds(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result
     })?;
     let (shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("peds", "clear", move |_, ()| {
-        shared.borrow_mut().placed_peds.remove(&owner);
+        let mut sh = shared.borrow_mut();
+        sh.placed_peds.remove(&owner);
+        sh.placed_clothes.remove(&owner);
         Ok(true)
     })
+}
+
+/// The clothes of each person in a `peds.place` list, in its order: none for
+/// a person without `items`. Checked as `skin.outfit` checks a look.
+fn placed_clothes(list: &Table) -> mlua::Result<Vec<Option<crate::outfit::Look>>> {
+    let mut out = Vec::new();
+    for person in list.sequence_values::<Table>() {
+        let person = person?;
+        if matches!(person.get::<Value>("items")?, Value::Nil) {
+            out.push(None);
+            continue;
+        }
+        let (items, variants) = look_of(&person).map_err(|why| mlua::Error::runtime(why.replace("skin.outfit", "peds.place")))?;
+        let look = crate::outfit::Look::asked(items, variants)
+            .map_err(|why| mlua::Error::runtime(format!("peds.place: {why}")))?;
+        out.push(Some(look));
+        if out.len() > crate::race_organizers::PER_RESOURCE {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// A label's id as a script gave it: a string, or a whole number.
@@ -1834,7 +1875,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             rt.markers.step(m, &s.markers);
             rt.race_organizers.tick(m, rt.running.contains_key(crate::race::RESOURCE), &s.race_organizers, s.race_organizer_words.as_deref());
             let running = |owner: &str| rt.running.contains_key(owner);
-            rt.placed_peds.tick(m, &rt.race_organizers, &s.placed_peds, running);
+            rt.placed_peds.tick(m, &rt.race_organizers, &s.placed_peds, &s.placed_clothes, running);
         }
         let looks = rt.placed_peds.looks(crate::outfit::preset_of);
         {
@@ -4835,6 +4876,55 @@ mod input_tests {
     }
 
     #[test]
+    fn peds_place_dresses_its_people_and_new_clothes_dont_make_them_again() {
+        let (vm, shared) = people_vm("shop", true);
+        let one = |items: &str| format!("{{{{x=1, y=2, z=3, model='0c5b4035', items={{{items}}}, variants={{{{'0000001a', '000000c1'}}}}}}}}");
+        vm.load("first", &format!("assert(peds.place({}))", one("'0000001a', '0000002b'"))).unwrap();
+        {
+            let sh = shared.borrow();
+            assert!(sh.placed_peds["shop"][0].dressed);
+            let look = sh.placed_clothes["shop"][0].as_ref().unwrap();
+            assert_eq!(look.items, vec![0x1a, 0x2b]);
+            assert_eq!(look.variants, vec![(0x1a, 0xc1)]);
+        }
+        let stamp = shared.borrow().placed_changed["shop"];
+        // Other clothes at once: the person stays, refused only within a quarter of a second.
+        let aged = std::time::Instant::now() - crate::race_organizers::DRESS_EVERY;
+        shared.borrow_mut().placed_dressed.insert("shop".into(), aged);
+        vm.load("other", &format!("assert(peds.place({}))", one("'0000001a', '0000003c'"))).unwrap();
+        assert_eq!(shared.borrow().placed_changed["shop"], stamp, "not made again");
+        assert_eq!(shared.borrow().placed_clothes["shop"][0].as_ref().unwrap().items, vec![0x1a, 0x3c]);
+        vm.load(
+            "soon",
+            &format!("local ok, why = peds.place({}) assert(ok == false and why:find('quarter'))", one("'0000001a'")),
+        )
+        .unwrap();
+        assert_eq!(shared.borrow().placed_clothes["shop"][0].as_ref().unwrap().items, vec![0x1a, 0x3c]);
+        // The same clothes again every frame: nothing changes, nothing is refused.
+        vm.load("again", &format!("for i = 1, 100 do assert(peds.place({})) end", one("'0000001a', '0000003c'"))).unwrap();
+        // Without clothes it is another person: its own clothes don't come back.
+        let aged = std::time::Instant::now() - crate::race_organizers::CHANGE_EVERY;
+        shared.borrow_mut().placed_changed.insert("shop".into(), aged);
+        vm.load("bare", "assert(peds.place({{x=1, y=2, z=3, model='0c5b4035'}}))").unwrap();
+        assert!(!shared.borrow().placed_peds["shop"][0].dressed);
+        assert_ne!(shared.borrow().placed_changed["shop"], aged);
+        assert!(shared.borrow().placed_clothes["shop"][0].is_none());
+        vm.load("clear", "assert(peds.clear())").unwrap();
+        assert!(!shared.borrow().placed_clothes.contains_key("shop"));
+    }
+
+    #[test]
+    fn peds_place_refuses_clothes_skin_outfit_would() {
+        let (vm, shared) = people_vm("shop", true);
+        let err = |code: &str| vm.load("bad", code).unwrap_err().to_string();
+        assert!(err("peds.place({{x=1, y=2, z=3, model='0c5b4035', items={}}})").contains("no items"));
+        assert!(err("peds.place({{x=1, y=2, z=3, model='0c5b4035', items={'0000001a'}, variants={{'0000002b', '00000001'}}}})")
+            .contains("not in the items"));
+        assert!(err("peds.place({{x=1, y=2, z=3, model='0c5b4035', items='0000001a'}})").contains("list"));
+        assert!(!shared.borrow().placed_peds.contains_key("shop"));
+    }
+
+    #[test]
     fn peds_place_refuses_a_bad_list_and_keeps_the_old_one() {
         let (vm, shared) = people_vm("shop", true);
         vm.load("first", &format!("assert(peds.place({}))", people(1, 0))).unwrap();
@@ -4849,7 +4939,7 @@ mod input_tests {
     #[test]
     fn peds_place_shares_the_games_sixty_four_with_the_race_and_other_resources() {
         let (vm, shared) = people_vm("shop", true);
-        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None };
+        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None, dressed: false };
         let want = |n: usize| vec![one; n];
         {
             let mut s = shared.borrow_mut();
@@ -4879,7 +4969,7 @@ mod input_tests {
     fn the_race_has_the_games_sixty_four_less_what_resources_placed() {
         let mut shared = Shared::default();
         assert_eq!(shared.race_room(), 64);
-        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None };
+        let one = crate::race_organizers::Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None, dressed: false };
         shared.placed_peds.insert("shop".into(), vec![one; 30]);
         assert_eq!(shared.race_room(), 34);
         shared.placed_peds.insert("bus".into(), vec![one; 16]);
@@ -4900,7 +4990,7 @@ mod input_tests {
     #[test]
     fn a_failed_start_takes_its_people_away_and_leaves_the_others() {
         let (vm, shared) = people_vm("taxi", true);
-        let other = crate::race_organizers::Want { at: [1.0; 3], heading: 0.0, model: 2, preset: None };
+        let other = crate::race_organizers::Want { at: [1.0; 3], heading: 0.0, model: 2, preset: None, dressed: false };
         shared.borrow_mut().placed_peds.insert("bus".into(), vec![other]);
         // The first script places people; a later one fails to load.
         vm.load("first", &format!("assert(peds.place({}))", people(2, 0))).unwrap();
@@ -4920,7 +5010,7 @@ mod input_tests {
         let mut rt = Runtime::default();
         let taxi = larp_mod_api::Guid { low: 7, high: 1 };
         let bus = larp_mod_api::Guid { low: 8, high: 1 };
-        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None };
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None, dressed: false };
         for (name, ped) in [("people-stop-taxi", taxi), ("people-stop-bus", bus)] {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
             placed_peds(&vm, &rt.shared, true).unwrap();
@@ -4957,19 +5047,19 @@ mod input_tests {
         use std::collections::BTreeMap;
         let m = larp_mod_api::Mod::new(&bare_host::API, "tick-told-test").unwrap();
         let (race_ped, shop_ped) = (larp_mod_api::Guid { low: 21, high: 1 }, larp_mod_api::Guid { low: 22, high: 1 });
-        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None };
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None, dressed: false };
         let mut placed = Placed::default();
         placed.stand("shop", want, shop_ped);
         let wants = BTreeMap::from([("shop".to_owned(), vec![want])]);
         let mut race = Organizers::default();
         race.stand(want, race_ped);
-        placed.tick(&m, &race, &wants, |_| true);
+        placed.tick(&m, &race, &wants, &BTreeMap::new(), |_| true);
         let (held, asking) = placed.told_of("shop").unwrap();
         assert_eq!(held, std::collections::HashSet::from([race_ped]), "the race's person, not its own");
         assert!(!asking);
         // The race waiting on the game for a person holds the set back.
         race.ask_for_test(Want { at: [5.0; 3], ..want });
-        placed.tick(&m, &race, &wants, |_| true);
+        placed.tick(&m, &race, &wants, &BTreeMap::new(), |_| true);
         assert!(placed.told_of("shop").unwrap().1, "the race's request in flight");
         // Both stay as they were: the set's person is still standing.
         assert_eq!(placed.counts("shop"), (1, 0));
@@ -4981,20 +5071,20 @@ mod input_tests {
         use std::collections::BTreeMap;
         let m = larp_mod_api::Mod::new(&bare_host::API, "tick-running-test").unwrap();
         let ped = larp_mod_api::Guid { low: 23, high: 1 };
-        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None };
+        let want = Want { at: [0.0; 3], heading: 0.0, model: 1, preset: None, dressed: false };
         let race = Organizers::default();
         let mut placed = Placed::default();
         // A list left behind by a resource that is not running makes no set.
         let wants = BTreeMap::from([("ghost".to_owned(), vec![want])]);
-        placed.tick(&m, &race, &wants, |_| false);
+        placed.tick(&m, &race, &wants, &BTreeMap::new(), |_| false);
         assert!(!placed.has_set("ghost"));
         // A running resource gets one, and keeps its person while it runs.
         placed.stand("shop", want, ped);
         let wants = BTreeMap::from([("shop".to_owned(), vec![want])]);
-        placed.tick(&m, &race, &wants, |_| true);
+        placed.tick(&m, &race, &wants, &BTreeMap::new(), |_| true);
         assert_eq!(placed.counts("shop"), (1, 0));
         // It stops with its list still there: its person is let go of, not kept.
-        placed.tick(&m, &race, &wants, |_| false);
+        placed.tick(&m, &race, &wants, &BTreeMap::new(), |_| false);
         assert_eq!(placed.counts("shop"), (0, 1));
     }
 

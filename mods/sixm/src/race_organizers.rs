@@ -34,6 +34,9 @@ pub(crate) const PER_RESOURCE: usize = 16;
 /// removed with each change, so this bounds native creation and retirement
 /// work instead of letting a script move its set every frame.
 pub(crate) const CHANGE_EVERY: Duration = Duration::from_secs(1);
+/// How often one resource may change only what its people wear: they are
+/// dressed again, not made again.
+pub(crate) const DRESS_EVERY: Duration = Duration::from_millis(250);
 /// Made within this many metres of the player, taken away past `FAR`.
 const NEAR: f32 = 120.0;
 const FAR: f32 = 160.0;
@@ -58,6 +61,10 @@ pub(crate) struct Want {
     /// The key of its look (`skin.preset`): the same clothes and face. None:
     /// the game picks a look.
     pub preset: Option<u32>,
+    /// Dressed in clothes of the script's (`items`): its own come off. What
+    /// it is dressed in can change without it being made again; being
+    /// dressed or not can't, as its own clothes don't come back.
+    pub dressed: bool,
 }
 
 /// `race.organizers({{x=, y=, z=, heading=, model="hex"}, ...})`.
@@ -119,7 +126,8 @@ fn parse_within(
             _ => return Err(mlua::Error::runtime("a preset is 8 hex digits, as skin.preset gives it")),
         };
         if out.len() < most {
-            out.push(Want { at, heading: heading.rem_euclid(360.0), model, preset });
+            let dressed = !matches!(t.get::<Value>("items")?, Value::Nil);
+            out.push(Want { at, heading: heading.rem_euclid(360.0), model, preset, dressed });
         }
     }
     Ok(out)
@@ -613,6 +621,30 @@ pub(crate) struct Placed {
     /// The look read of each person here, once it could be read: a person
     /// just made may not have one yet, so a failed read is tried again.
     looks: HashMap<Guid, u32>,
+    /// What each person here who has clothes of the script's was dressed in.
+    dressing: HashMap<Guid, Dressing>,
+}
+
+/// One placed person's clothes: its own came off once (`stripped`), then
+/// the script's go on through the paced queue other players' copies use.
+#[derive(Default)]
+struct Dressing {
+    stripped: bool,
+    dressed: crate::outfit::Dressed,
+}
+
+/// Each person here, of those asked for, to dress: its ped, its model and
+/// the clothes asked for it (`clothes`, in the order of `want`).
+pub(crate) fn to_dress<'a>(
+    peds: &[Option<Guid>],
+    want: &[Want],
+    clothes: &'a [Option<crate::outfit::Look>],
+) -> Vec<(Guid, u64, &'a crate::outfit::Look)> {
+    peds.iter()
+        .zip(want)
+        .zip(clothes)
+        .filter_map(|((ped, w), look)| Some(((*ped)?, w.model, look.as_ref().filter(|_| w.dressed)?)))
+        .collect()
 }
 
 impl Placed {
@@ -641,6 +673,7 @@ impl Placed {
         m: &Mod,
         race: &Organizers,
         wants: &BTreeMap<String, Vec<Want>>,
+        clothes: &BTreeMap<String, Vec<Option<crate::outfit::Look>>>,
         running: impl Fn(&str) -> bool,
     ) {
         for owner in wants.keys() {
@@ -661,6 +694,43 @@ impl Placed {
             }
         }
         self.by_owner.retain(|_, set| !set.idle());
+        self.dress(m, wants, clothes);
+    }
+
+    /// Dresses each person here that has clothes of its script's, and
+    /// forgets those gone.
+    fn dress(
+        &mut self,
+        m: &Mod,
+        wants: &BTreeMap<String, Vec<Want>>,
+        clothes: &BTreeMap<String, Vec<Option<crate::outfit::Look>>>,
+    ) {
+        let mut here = HashSet::new();
+        for (owner, set) in &self.by_owner {
+            let (Some(want), Some(looks)) = (wants.get(owner), clothes.get(owner)) else { continue };
+            for (ped, model, look) in to_dress(&set.peds(), want, looks) {
+                here.insert(ped);
+                let d = self.dressing.entry(ped).or_default();
+                if !d.stripped {
+                    match crate::outfit::strip_ped(ped) {
+                        // Read again next turn: a person just made may not be drawn yet.
+                        Err(why) if why.contains("cannot be read now") => continue,
+                        Err(why) => m.log(&format!("people: clothes of a placed person not taken off: {why}")),
+                        Ok(_) => {}
+                    }
+                    d.stripped = true;
+                }
+                crate::outfit::dress_placed(m, &mut d.dressed, ped, model, &look.items, &look.variants);
+            }
+        }
+        self.dressing.retain(|ped, _| {
+            let keep = here.contains(ped);
+            if !keep {
+                crate::outfit::cancel_ped(*ped);
+            }
+            keep
+        });
+        crate::outfit::set_placed(here);
     }
 
     /// The look of each person every resource placed, in the order it asked
@@ -707,6 +777,15 @@ impl Placed {
         for set in self.by_owner.values_mut() {
             set.clear(m);
         }
+        self.undress();
+    }
+
+    /// Nothing more goes on the people that are going.
+    fn undress(&mut self) {
+        for ped in std::mem::take(&mut self.dressing).into_keys() {
+            crate::outfit::cancel_ped(ped);
+        }
+        crate::outfit::set_placed(HashSet::new());
     }
 
     /// Sixm unloading: no turn comes after this.
@@ -715,6 +794,7 @@ impl Placed {
             set.unload(m);
         }
         self.by_owner.clear();
+        self.undress();
     }
 
     pub(crate) fn report(&self) -> String {
@@ -907,6 +987,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_people_here_and_asked_to_be_dressed_are_dressed() {
+        let look = crate::outfit::Look::asked(vec![0x1a], vec![]).unwrap();
+        let (a, b, c) = (Guid { low: 1, high: 1 }, Guid { low: 2, high: 2 }, Guid { low: 3, high: 3 });
+        let dressed = |x| Want { dressed: true, model: 7, ..spot(x) };
+        let want = [dressed(0.0), spot(1.0), dressed(2.0), dressed(3.0)];
+        let clothes = [Some(look.clone()), None, Some(look.clone()), Some(look.clone())];
+        // The second has no clothes, the third isn't here yet.
+        let got = to_dress(&[Some(a), Some(b), None, Some(c)], &want, &clothes);
+        assert_eq!(got.iter().map(|(ped, model, _)| (*ped, *model)).collect::<Vec<_>>(), vec![(a, 7), (c, 7)]);
+        // Clothes for a person not asked to be dressed are never put on it.
+        assert!(to_dress(&[Some(b)], &[spot(1.0)], &[Some(look)]).is_empty());
+    }
+
+    #[test]
+    fn a_person_with_items_is_asked_to_be_dressed() {
+        let w = lua_list("return {{x=1, y=2, z=3, model='0c5b4035', items={'0000001a'}}, {x=4, y=5, z=6, model='0c5b4035'}}").unwrap();
+        assert!(w[0].dressed && !w[1].dressed);
+    }
+
+    #[test]
     fn the_look_of_each_placed_person_is_read_until_it_can_be_and_then_kept() {
         let ped = |low| Guid { low, high: 1 };
         let mut placed = Placed::default();
@@ -931,7 +1031,7 @@ mod tests {
     }
 
     fn spot(x: f32) -> Want {
-        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, preset: None }
+        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, preset: None, dressed: false }
     }
 
     fn lua_list(code: &str) -> mlua::Result<Vec<Want>> {
@@ -943,7 +1043,7 @@ mod tests {
     #[test]
     fn a_placed_person_needs_a_model_and_a_list_has_at_most_sixteen() {
         let w = lua_list("return {{x=1, y=2, z=3, heading=-90, model='0c5b4035'}}").unwrap();
-        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035, preset: None }]);
+        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035, preset: None, dressed: false }]);
         assert!(lua_list("return {{x=1, y=2, z=3}}").is_err(), "no model is refused, not made a visitor");
         assert!(lua_list("return {{x=1, y=2, z=3, model='zz'}}").is_err());
         assert!(lua_list("return {{x=1, y=2, z=3, model=5}}").is_err());
@@ -1173,8 +1273,8 @@ mod tests {
             .eval()
             .unwrap();
         let w = parse(&list, MOST).unwrap();
-        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL, preset: None });
-        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035, preset: None });
+        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL, preset: None, dressed: false });
+        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035, preset: None, dressed: false });
         let bad: Table = lua.load("return {{x=1, y=2}}").eval().unwrap();
         assert!(parse(&bad, MOST).is_err());
         let bad: Table = lua.load("return {{x=1, y=2, z=3, model='zz'}}").eval().unwrap();
