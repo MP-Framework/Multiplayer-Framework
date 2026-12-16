@@ -157,6 +157,7 @@ mod nameplates;
 mod chat_ids;
 mod playerblips;
 mod race;
+mod seat;
 mod race_organizers;
 mod list_menu;
 mod game_interaction;

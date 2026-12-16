@@ -58,6 +58,7 @@ nothing: use a page or a notice.
 |---|---|
 | `SetEntityCoords(PlayerPedId(), ...)` | `teleport.to(x, y, z)` in the game |
 | `CreateVehicle` + `TaskWarpPedIntoVehicle` | `spawn_car(player, model)` on the server: it comes in front of them, and everyone sees it |
+| `SetPedIntoVehicle(PlayerPedId(), vehicle, seat)` | `seat.put(car, seat)` in the game: seats are numbered as in FiveM (`-1` the driver), it waits for the car and tries for 20 s |
 | `DeleteEntity(vehicle)` | `remove_object(car)` on the server |
 | `SetPlayerModel` | `skin.set(model)` in the game |
 | `SetPlayerRoutingBucket` | `set_zone(player, n)` on the server |

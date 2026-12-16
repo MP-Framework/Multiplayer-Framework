@@ -235,6 +235,10 @@ struct Shared {
     /// `race.ghost_only` since the last frame: Some(None) clears it.
     race_ghost_only: Option<Option<Vec<u32>>>,
     race_hold: Option<bool>,
+    /// `seat.put`'s request, and whether the race had the player's seat
+    /// (`race.seat`) as of the last frame.
+    seat: crate::seat::Put,
+    race_seated: bool,
     /// `race.menu` calls since the last frame, and whether the last open failed.
     race_menu: Vec<MenuAsk>,
     race_menu_failed: bool,
@@ -353,7 +357,15 @@ impl Shared {
         self.release_input(owner);
         self.map_marks.remove(owner);
         crate::combat::release_hold(owner);
+        self.seat.forget(owner);
         self.fades.release(owner);
+    }
+
+    /// Whether the race has the player's seat: a `race.seat` this frame, or
+    /// the last frame's, unless this frame's forgets it. `seat.put` is
+    /// refused then, and what it kept is dropped.
+    fn race_holds(&self) -> bool {
+        self.race_seat.map_or(self.race_seated, |car| car.is_some())
     }
 
     fn expire_pages(&mut self, generation: impl Fn(&str) -> Option<u64>) {
@@ -686,6 +698,44 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     vm.function("health", "hold", move |_, on: bool| {
         Ok(crate::combat::hold(&mm, &owner, on))
     })
+}
+
+/// `seat.put(car, seat?)`: the player in a seat of a shared car, once it is
+/// here. `seat` is -1 for the driver's, 0 and up for the passengers' (as
+/// FiveM numbers them); none asks for the first free passenger seat. True when
+/// the request is kept, or false and why (a race has the player's seat, or
+/// another resource is seating them). `seat.put(nil)` forgets this resource's
+/// request. One request is kept for the player, never a list, so asking again
+/// every frame costs nothing more.
+fn seat_api(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function(
+        "seat",
+        "put",
+        move |_, (car, seat, seconds): (Option<u32>, Option<i32>, Option<f64>)| {
+            let mut s = shared.borrow_mut();
+            let Some(car) = car else {
+                s.seat.forget(&owner);
+                return Ok((true, None));
+            };
+            if seat.is_some_and(|n| !(-1..=crate::seat::LAST_SEAT).contains(&n)) {
+                return Err(mlua::Error::runtime(format!(
+                    "seat.put: seat is -1 (the driver) or 0 to {}",
+                    crate::seat::LAST_SEAT
+                )));
+            }
+            let seconds = seconds.unwrap_or(crate::seat::TRY_FOR.as_secs_f64());
+            if !(1.0..=60.0).contains(&seconds) {
+                return Err(mlua::Error::runtime("seat.put: retry window is 1 to 60 seconds"));
+            }
+            let race_has = s.race_holds();
+            let now = std::time::Instant::now();
+            Ok(match s.seat.ask_for(&owner, car, seat, race_has, now, std::time::Duration::from_secs_f64(seconds)) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            })
+        },
+    )
 }
 
 /// A weapon hash as `weapon.current` gives it: lower-case hex, no prefix, the
@@ -1119,6 +1169,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
                 if car.is_none() { crate::tp::drop_asked(crate::race::RESOURCE); }
                 rt.race_car.seat(car);
             }
+            s.race_seated = rt.race_car.has_car();
             if let Some(on) = s.race_ghost.take() { rt.race_car.ghost(on); }
             if let Some(cars) = s.race_ghost_only.take() { rt.race_car.ghost_only(cars); }
             if let Some(on) = s.race_hold.take() { rt.race_car.hold(on); }
@@ -1180,6 +1231,8 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             }
             if let Some((at, now)) = s.race_respawn.take() { rt.race_car.respawn(at, now); }
             rt.race_car.tick(m, s.view.as_ref());
+            let sh = &mut *s;
+            crate::seat::tick(m, &mut sh.seat, sh.view.as_ref(), sh.race_seated);
             s.race_resets = rt.race_car.resets();
             for (owner, kind, title, line, seconds) in std::mem::take(&mut s.game_notices) {
                 if let Some(old) = rt.notice_ids.remove(&(owner.clone(), kind.name)) {
@@ -1253,6 +1306,7 @@ pub fn stop_all(m: &Mod) {
         rt.map_marks.clear(m);
         rt.race_organizers.clear(m);
         rt.race_car.clear(m);
+        rt.shared.borrow_mut().seat.clear();
         rt.god.clear(m);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
@@ -1641,6 +1695,9 @@ impl Runtime {
         s.map_marks.remove(name);
         // So does its hold on the respawn: the normal respawn comes.
         crate::combat::release_hold(name);
+        // And a seat it asked for that has not landed.
+        s.seat.forget(name);
+
         // And its fade of the screen: after `resource_stopping`, so one asked
         // for there goes too.
         s.fades.release(name);
@@ -1652,6 +1709,7 @@ impl Runtime {
             s.race_organizer_states.clear();
             s.race_menu_pressed = None;
             s.race_seat = None;
+            s.race_seated = false;
             s.race_ghost = None;
             s.race_ghost_only = None;
             s.race_hold = None;
@@ -2388,6 +2446,8 @@ impl Runtime {
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
         health_calls(vm, m)?;
+        seat_api(vm, &self.shared)?;
+
         let clock = m.clone();
         screen_fade(vm, &self.shared, Rc::new(move || clock.seconds()), crate::ui::can_fade)?;
 
@@ -3473,6 +3533,113 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    fn seat_vm(name: &str, shared: &Rc<RefCell<Shared>>) -> Vm {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        super::seat_api(&vm, shared).unwrap();
+        vm
+    }
+
+    /// What `seat.put(args)` answers, as "true/nil" or "false/why".
+    fn seat_put(vm: &Vm, args: &str) -> String {
+        let lua = "(function() local ok, why = seat.put(ARGS) return tostring(ok) .. '/' .. tostring(why) end)()";
+        let said = vm.eval(&lua.replace("ARGS", args)).unwrap();
+        said.as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn seat_put_keeps_one_request_and_refuses_what_it_must() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let taxi = seat_vm("taxi", &shared);
+        let bus = seat_vm("bus", &shared);
+        assert_eq!(seat_put(&taxi, "7"), "true/nil");
+        // A new request from the same resource replaces the first.
+        assert_eq!(seat_put(&taxi, "7, -1"), "true/nil");
+        assert!(shared.borrow().seat.pending());
+        // Another resource is refused while this one's is kept.
+        let refused = "false/another resource is seating the player";
+        assert_eq!(seat_put(&bus, "8"), refused);
+        // Nil forgets only the asker's own.
+        assert_eq!(seat_put(&bus, "nil"), "true/nil");
+        assert!(shared.borrow().seat.pending());
+        assert_eq!(seat_put(&taxi, "nil"), "true/nil");
+        assert!(!shared.borrow().seat.pending());
+        // The seat is -1 (the driver's) to the last passenger seat, a whole number.
+        assert_eq!(seat_put(&taxi, "7, 14"), "true/nil");
+        for bad in ["7, 15", "7, -2", "7, 1.5", "7, 'front'", "-1", "'car'"] {
+            let code = format!("seat.put({bad})");
+            assert!(taxi.load("bad", &code).is_err(), "{bad}");
+        }
+        assert!(shared.borrow().seat.pending(), "a bad call changes nothing");
+    }
+
+    #[test]
+    fn seat_put_is_refused_while_the_race_has_the_seat_and_dropped_when_it_takes_it() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let taxi = seat_vm("taxi", &shared);
+        // `race.seat(7)` called this frame, not yet seen by the tick.
+        shared.borrow_mut().race_seat = Some(Some(7));
+        assert_eq!(seat_put(&taxi, "5"), "false/a race has the player's seat");
+        assert!(!shared.borrow().seat.pending());
+        // `race.seat(nil)` this frame frees it, whatever the last frame said.
+        {
+            let mut s = shared.borrow_mut();
+            s.race_seated = true;
+            s.race_seat = Some(None);
+        }
+        assert_eq!(seat_put(&taxi, "5"), "true/nil");
+        // Seen by the last frame's tick, nothing new this frame.
+        {
+            let mut s = shared.borrow_mut();
+            s.seat.clear();
+            s.race_seat = None;
+        }
+        assert_eq!(seat_put(&taxi, "5"), "false/a race has the player's seat");
+        // The race lets go: it can ask again.
+        shared.borrow_mut().race_seated = false;
+        assert_eq!(seat_put(&taxi, "5"), "true/nil");
+        // `race.seat(7)` this frame takes the request away on the tick, with no try.
+        let mut s = shared.borrow_mut();
+        s.race_seat = Some(Some(7));
+        let race = s.race_holds();
+        assert!(race);
+        let now = std::time::Instant::now();
+        let no_look = |_, _| unreachable!("no look while the race has it");
+        let act = s.seat.step(now, race, false, no_look);
+        assert_eq!(act, crate::seat::Act::Nothing);
+        assert!(!s.seat.pending());
+    }
+
+    #[test]
+    fn a_failed_start_or_a_stop_forgets_only_that_resources_seat() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let taxi = seat_vm("taxi", &shared);
+        assert_eq!(seat_put(&taxi, "7"), "true/nil");
+        shared.borrow_mut().release_failed_start("bus");
+        // Another resource's failed start leaves it.
+        assert!(shared.borrow().seat.pending());
+        shared.borrow_mut().release_failed_start("taxi");
+        assert!(!shared.borrow().seat.pending());
+        // A stop: the same, through the runtime.
+        let m = larp_mod_api::Mod::new(&bare_host::API, "seat-stop-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        let mut asked = Vec::new();
+        for (name, car) in [("seat-stop-taxi", "7"), ("seat-stop-bus", "8")] {
+            let vm = seat_vm(name, &rt.shared);
+            asked.push(seat_put(&vm, car));
+            let hash = "same".into();
+            rt.running.insert(name.into(), Running { vm, hash });
+        }
+        // The first is kept; the second is refused while it is.
+        let refused = "false/another resource is seating the player";
+        assert_eq!(asked, ["true/nil", refused]);
+        // Stopping the one that did not ask leaves the request.
+        rt.stop(&m, "seat-stop-bus");
+        assert!(rt.shared.borrow().seat.pending());
+        rt.stop(&m, "seat-stop-taxi");
+        assert!(!rt.shared.borrow().seat.pending());
     }
 
     /// A resource's VM with `screen.fade`, a clock the test sets and egui
