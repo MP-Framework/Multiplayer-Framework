@@ -192,6 +192,32 @@ fn own_ip() -> Option<std::net::IpAddr> {
     (!ip.is_unspecified()).then_some(ip)
 }
 
+/// What to tell a PS5 player whose bridge a server turned away for its build
+/// (`ours`), or None for any other refusal. The server's own text is for PC
+/// (F9, `update now`); a bridge is a file the player sends to the console.
+fn out_of_date(reason: &str, ours: u32) -> Option<String> {
+    let theirs = larp_net::same_build::wanted(reason).filter(|b| *b != ours)?;
+    let which = if theirs > ours { "a newer" } else { "an older" };
+    Some(format!(
+        "This bridge is for MP Framework build {ours}, but the server runs {which} build, {theirs}. \
+         Download sixm-bridge-ps5.elf from the MP Framework release for build {theirs} \
+         (github.com/MP-Framework/Multiplayer-Framework/releases) and send that one."
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn a_build_refusal_says_which_bridge_to_get() {
+    let refused = larp_net::same_build::refusal(195, Some(194));
+    let text = out_of_date(&refused, 194).unwrap();
+    assert!(text.contains("for MP Framework build 194") && text.contains("a newer build, 195") && text.contains("sixm-bridge-ps5.elf"), "{text}");
+    assert!(!text.contains("F9"), "no PC advice: {text}");
+    assert!(out_of_date(&larp_net::same_build::refusal(193, Some(194)), 194).unwrap().contains("an older build, 193"));
+    // Not a build refusal, or the same build: left as it was.
+    assert_eq!(out_of_date("banned", 194), None);
+    assert_eq!(out_of_date(&larp_net::same_build::refusal(194, None), 194), None);
+}
+
 /// The command line; on the PS5, which gives a payload none, BRIDGE_ARGS from the build, then the lines of
 /// /data/sixm-bridge/args.txt (one argument per line, # for comments).
 fn arg_list() -> Vec<String> {
@@ -439,7 +465,18 @@ fn main() {
                     }
                 }
             }
-            if let Event::Disconnected(_) | Event::Refused(_) = e {
+            // A server on another build turns this bridge away every time: say
+            // so where the player looks (TV, companion page), not in PC terms,
+            // and ask again only once a minute.
+            if let Event::Refused(reason) = &e
+                && let Some(text) = out_of_date(reason, a.build.unwrap_or(larp_net::BUILD))
+            {
+                log!("{text}");
+                notices.push_back(text.clone());
+                while notices.len() > 30 { notices.pop_front(); }
+                if let Some(to) = ps5 { let _ = sock.send_to(&wire::notify(&text, 15_000), to); }
+                rejoin_at = Some(Instant::now() + Duration::from_secs(60));
+            } else if let Event::Disconnected(_) | Event::Refused(_) = e {
                 log!("server link closed; rejoining in 3 s");
                 rejoin_at = Some(Instant::now() + Duration::from_secs(3));
             }
