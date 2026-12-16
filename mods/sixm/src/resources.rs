@@ -3326,7 +3326,7 @@ impl Runtime {
         vm.function("input", "pressed", move |_, k: String| {
             let vk = key(&k).ok_or_else(|| mlua::Error::runtime(format!("no key `{k}`")))?;
             Ok(!console::is_open() && !crate::menu::is_open() && !crate::nui::captures_game_input() && !busy() && !under()
-                && (mm.key_pressed(vk) || turned(&k)))
+                && (mm.key_pressed(crate::keys::on_layout(vk)) || turned(&k)))
         })?;
         let (mm, busy, under) = (m.clone(), others_typing, covered);
         vm.function("input", "down", move |_, k: String| {
@@ -3336,7 +3336,7 @@ impl Runtime {
                 && !crate::nui::captures_game_input()
                 && !busy()
                 && !under()
-                && mm.key_down(vk))
+                && mm.key_down(crate::keys::on_layout(vk)))
         })?;
 
         let shared = self.shared.clone();

@@ -287,7 +287,9 @@ pub fn pressed_key(m: &Mod, id: &str) -> Option<u32> {
         // Shift, Ctrl and Alt of either side, as some runners report them
         // beside the left or right one: that one is meant.
         .filter(|k| !(0x10..=0x12).contains(k))
-        .find(|&k| m.key_pressed(k))
+        .filter(|&k| m.key_pressed(k))
+        // The key under Esc is Backtick on any layout.
+        .find_map(crate::keys::from_layout)
 }
 
 impl State {
