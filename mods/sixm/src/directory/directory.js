@@ -82,7 +82,7 @@ function header(d){
   const f=d?.fluxer;
   txt('fluxerState',f?.account?(f.account===name?'Signed in with Fluxer':'Fluxer: '+f.account):f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
   $('account').classList.toggle('signed',!!f?.account);
-  $('account').title=f?.account?'Use your Fluxer name as your player name':f?.waiting||f?.finishing?'Finish signing in in your web browser':'Sign in with Fluxer: your Fluxer name becomes your player name';
+  $('account').title=f?.account?'Your name and Fluxer account, in Settings':f?.waiting||f?.finishing?'Finish signing in in your web browser':'Sign in with Fluxer: your Fluxer name becomes your player name';
   // The Fluxer profile picture, once the game has it (a data: URL; the page loads no other images).
   const pic=f?.account&&/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(ui.picture)?ui.picture:'';
   if($('accountPicture').getAttribute('src')!==pic){if(pic)$('accountPicture').src=pic;else $('accountPicture').removeAttribute('src');}
@@ -372,10 +372,11 @@ $('refresh').onclick=()=>action('refresh');$('native').onclick=()=>inSettings()?
 $('close').onclick=()=>action('close');$('cancelName').onclick=back;
 $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.current()!=='guide');
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
-// The account button signs in with Fluxer, and the Fluxer name becomes the player's.
-// Another name is changed in Settings, under General.
+// The account button: signed out, it signs in with Fluxer and the Fluxer name becomes
+// the player's. Signed in, it opens Settings on General, where the name is changed.
 $('account').onclick=async()=>{
   const f=ui.header?.fluxer;if(f?.waiting||f?.finishing)return;
+  if(f?.account)return inSettings()?window.SixMRebinds?.section('general'):void action('settings');
   if(inSettings())return window.SixMRebinds?.fluxer('fluxer-account');
   const reply=await action('fluxer-account');
   if(reply?.note)txt('status',reply.note);

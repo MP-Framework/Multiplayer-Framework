@@ -292,7 +292,10 @@ assert(!by('accountPicture').hidden&&by('accountInitial').hidden&&by('fluxerStat
 post({type:'sixm-picture',picture:'https://example.com/x.png'});
 assert(by('accountPicture').hidden,'Only a picture the game passed as data is shown');
 by('account').click();await new Promise(r=>setTimeout(r,10));
-assert(sent.at(-1)[0]==='/fluxer-account','The account button signs in with Fluxer (or takes its name)');
+assert(sent.at(-1)[0]==='/settings','Signed in, the account button opens Settings');
+post({...model,player:'Andy',fluxer:{account:null}});
+by('account').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/fluxer-account','Signed out, it signs in with Fluxer');
 const before=sent.length;post({...model,player:'Andy',fluxer:{account:null,waiting:true}});
 by('account').click();await new Promise(r=>setTimeout(r,10));
 assert(sent.length===before&&by('fluxerState').textContent==='Signing in to Fluxer…','While signing in, the button waits');
