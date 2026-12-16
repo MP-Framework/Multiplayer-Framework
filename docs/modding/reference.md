@@ -584,7 +584,7 @@ With a page, native NUI limits and focus calls apply. Without one, message sends
 
 ### Client game queries
 
-Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned local handles, not server object IDs. `e` is an entity, `p` a ped, `v` a vehicle, `m` a model token. No more than 4096 entity handles at once. Missing handles generally yield zero, false or zero vectors. Check existence before interpreting a result.
+Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned local handles, not server object IDs, except where a row below turns one into the other. `e` is an entity, `p` a ped, `v` a vehicle, `m` a model token. No more than 4096 entity handles at once. Missing handles generally yield zero, false or zero vectors. Check existence before interpreting a result.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -592,6 +592,10 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetPlayerPed` | `id` | Ped handle or 0; negative ID means self. | `GetPlayerPed(id)` |
 | `IsPedAPlayer` | `p` | Boolean, recognised player ped. | `IsPedAPlayer(p)` |
 | `NetworkGetPlayerIndexFromPed` | `p` | Player ID or −1. | `NetworkGetPlayerIndexFromPed(p)` |
+| `NetworkGetNetworkIdFromEntity` | `v` | The shared car's object ID, the one the server and `player(id).car` use, or 0. Only a car this game has bound to one shared car gives an ID. A street or private car, a ped, an object, a missing handle and a car of the same model standing nearby give 0. Read only; cheap enough to call every frame. | `local id = NetworkGetNetworkIdFromEntity(v)` |
+| `VehToNet` | `v` | Same as `NetworkGetNetworkIdFromEntity`. | `TriggerServerEvent("lock", VehToNet(v))` |
+| `NetworkGetEntityFromNetworkId` | `id` | The local handle of the car this game has bound to shared car `id`, or 0 (an unknown ID, a car not bound here yet, a handle that is gone). Read only; cheap enough to call every frame. | `local v = NetworkGetEntityFromNetworkId(id)` |
+| `NetToVeh` | `id` | Same as `NetworkGetEntityFromNetworkId`. | `local v = NetToVeh(id)` |
 | `DoesEntityExist` | `e` | Boolean local handle valid. | `DoesEntityExist(e)` |
 | `IsEntityAVehicle` | `e` | Boolean test for named entity type. | `IsEntityAVehicle(e)` |
 | `IsEntityAPed` | `e` | Boolean test for named entity type. | `IsEntityAPed(e)` |
