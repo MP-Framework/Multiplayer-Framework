@@ -203,6 +203,13 @@ pad('back');
 assert(sent.filter(([route])=>route==='/close').length===1,'B closes the directory once');
 `,'directory-a-b');
 check('mods/sixm/src/directory/index.html',`
+const press=(code,keyCode,key)=>document.body.dispatchEvent(new KeyboardEvent('keydown',{code,key,keyCode,bubbles:true,cancelable:true}));
+post({type:'sixm-directory',mode:'free',closeKey:'F8',servers:[{id:'first',name:'City',mode:'free',tags:[],players:1,capacity:10,compatible:true}]});
+press('F8',119,'F8');
+await new Promise(r=>setTimeout(r,10));
+assert(sent.some(([route])=>route==='/close-key')&&!sent.some(([route])=>route==='/close'),'The browser key asks for a key close, which the game drops when it saw that press itself');
+`,'directory-close-key');
+check('mods/sixm/src/directory/index.html',`
 const model={type:'sixm-directory',mode:'free',switches:{story:true,free:false},servers:[{id:'story',name:'Story',mode:'story',tags:[],players:1,capacity:10,compatible:true}]};
 post(model);
 pad('accept');

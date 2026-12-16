@@ -466,7 +466,7 @@ function step(down){
 window.addEventListener('keydown',e=>{
   if(!ui.model||e.repeat||shell.current()==='rebinds')return;
   if(e.key==='Escape'){e.preventDefault();back();return;}
-  if(e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action('close');return;}
+  if(e.key.toUpperCase()===(ui.model.closeKey || 'F7').toUpperCase()){e.preventDefault();void action('close-key');return;}
   if(shell.current()==='guide'||ui.model.setup||SixMMenu.editable(e.target))return;
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
     e.preventDefault();step(e.key==='ArrowDown');

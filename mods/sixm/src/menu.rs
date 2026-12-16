@@ -152,6 +152,13 @@ struct Setup {
 const PINK: Tone = Tone::Rgb(255, 105, 180);
 const STORY: Tone = Tone::Rgb(190, 140, 255);
 
+/// How long after the game saw the browser's key a close the page asks for
+/// on that key is the same press. The game reads keys from the keyboard's
+/// state, the page from the window's messages, which can come a frame or a
+/// slow frame later: the press that opened the browser then reached the page
+/// once it held the focus, and closed it again.
+const MENU_KEY_ECHO: Duration = Duration::from_millis(1500);
+
 #[derive(Default)]
 struct State {
     launch: Option<crate::launch::Choice>,
@@ -164,6 +171,8 @@ struct State {
     /// A Fluxer sign-in from the page's account button: once it is done,
     /// its name becomes the player's.
     fluxer_then_name: bool,
+    /// When the game last saw the browser's key itself (see [`State::page_key_closes`]).
+    menu_key_at: Option<Instant>,
     /// The page is not used this time: it failed, or Classic was asked for.
     classic: bool,
     /// The player chose the classic browser ([`CLASSIC_FILE`]), read when F8 opens.
@@ -255,6 +264,13 @@ impl Setup {
 }
 
 impl State {
+    /// Whether the page closes on its own sight of the browser's key: only
+    /// when the game did not see that press (the browser's window held the
+    /// focus), as the game already opened or closed it on one it saw.
+    fn page_key_closes(&self, now: Instant) -> bool {
+        self.menu_key_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= MENU_KEY_ECHO)
+    }
     fn forget_join(&mut self) {
         if self.joining.take().is_some() {
             self.note = None;
@@ -921,7 +937,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "binding-set"=>crate::keys::set_one(m,&data),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
-                "close"|"back"|"browser"|"classic"|"rename"=>Ok(json!({"ok":true})),
+                "close"|"close-key"|"back"|"browser"|"classic"|"rename"=>Ok(json!({"ok":true})),
                 "autojoin"=>flag("on").and_then(|on| saved(general_setting(m, Action::Autojoin(on)))),
                 "discord"=>flag("on").and_then(|on| saved(general_setting(m, Action::Discord(on)))),
                 "updates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Updates(on)))),
@@ -941,6 +957,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
             crate::nui::reply(crate::directory::OWNER,token,result);
             match route.as_str() {
                 "close"|"back"=>set_open(m,false),
+                "close-key" if with(|s| s.page_key_closes(Instant::now())) => set_open(m, false),
                 // The page's own tabs: from Settings back to the browser, still open.
                 "browser"=>with(|s| {s.rebinds=false;s.settings_note=None;}),
                 "classic"=>{with(|s| {s.rebinds=false;s.settings_note=None;});choose_classic(m);}
@@ -959,6 +976,12 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
         let result = match route.as_str() {
             "close" => {
                 set_open(m, false);
+                Ok(())
+            }
+            "close-key" => {
+                if with(|s| s.page_key_closes(Instant::now())) {
+                    set_open(m, false);
+                }
                 Ok(())
             }
             "settings" if !wants_text() => {
@@ -1258,6 +1281,9 @@ pub fn tick(m: &Mod) {
         }
     }
     let chord = keys::pad_pressed(m,keys::Action::Menu);
+    if keys::pressed(m, keys::Action::Menu) {
+        with(|s| s.menu_key_at = Some(Instant::now()));
+    }
     // The name asked for at first stays until one is saved.
     let naming = is_open() && with(|s| s.egui && s.setup.as_ref().is_some_and(|p| p.server.is_none())) && unset_name(&net::name(m));
     // Ctrl+Shift+F8 is the console's recovery key, not the browser's.
@@ -2164,6 +2190,17 @@ fn draw(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_closes_on_the_key_only_when_the_game_did_not_see_that_press() {
+        let now = Instant::now();
+        let mut s = State::default();
+        assert!(s.page_key_closes(now), "the browser's window had the keys");
+        s.menu_key_at = Some(now);
+        assert!(!s.page_key_closes(now), "the press that opened it, echoed");
+        assert!(!s.page_key_closes(now + Duration::from_millis(700)), "echoed after a slow frame");
+        assert!(s.page_key_closes(now + MENU_KEY_ECHO), "a later press the game did not see");
+    }
 
     #[test]
     fn a_star_turns_over_or_is_set_once() {
