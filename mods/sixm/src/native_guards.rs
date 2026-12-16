@@ -159,6 +159,48 @@ pub(super) fn link(resume: usize, gone: usize) -> Vec<u8> {
     code
 }
 
+/// A check of a person against another entity (title+625430) takes, on one
+/// path, the entity linked at its +8 to be a person and reads that person's
+/// record without looking: a read of 15h at title+62569D (5 times in 20 h by
+/// 2026-12-16, on three runners, on foot and in cars). The record lookup
+/// (title+4EF6280) has none when the handle at +9Ch is not a live person's
+/// (kind bits 0x3E0000 not 0x60000, or an empty slot); the same function
+/// checks that lookup's answer for its other entity. With no record, the
+/// guard takes the way the title takes when neither of the record's two
+/// flags is set.
+pub(super) const PERSON_RECORD_AT: usize = 0x62_568F;
+pub(super) const PERSON_RECORD_BYTES: [u8; 14] = [
+    0x48, 0x89, 0xCB, // mov rbx,rcx
+    0x8B, 0x89, 0x9C, 0, 0, 0, // mov ecx,[rcx+9Ch]
+    0xE8, 0xE3, 0x0B, 0x8D, 0x04, // call 4EF6280
+];
+pub(super) const PERSON_RECORD_LOOKUP: usize = 0x4EF_6280;
+/// What follows: both flag tests, then the flags-clear way on, which the
+/// guard's way out stands in for.
+pub(super) const PERSON_RECORD_REST: [u8; 34] = [
+    0xF6, 0x40, 0x15, 0x20, // test byte [rax+15h],20h
+    0x40, 0xB5, 1, // mov bpl,1
+    0x0F, 0x85, 0x14, 0xFF, 0xFF, 0xFF, // jne 6255BE
+    0xF6, 0x80, 0xA1, 0, 0, 0, 0x20, // test byte [rax+A1h],20h
+    0x48, 0x89, 0xD9, // mov rcx,rbx
+    0x0F, 0x85, 0x04, 0xFF, 0xFF, 0xFF, // jne 6255BE
+    0xE9, 0x13, 0xFE, 0xFF, 0xFF, // jmp 6254D2
+];
+pub(super) const PERSON_RECORD_CLEAR: usize = 0x62_54D2;
+pub(super) fn person_record(resume: usize, clear: usize, lookup: usize) -> Vec<u8> {
+    let mut code = PERSON_RECORD_BYTES[..9].to_vec();
+    code.extend_from_slice(&call(lookup));
+    code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax,rax
+    let none = conditional(&mut code, 0x84);
+    code.extend_from_slice(&jump(resume));
+    let out = code.len();
+    near_target(&mut code, none, out);
+    code.extend_from_slice(&PERSON_RECORD_REST[4..7]); // mov bpl,1
+    code.extend_from_slice(&PERSON_RECORD_REST[20..23]); // mov rcx,rbx
+    code.extend_from_slice(&jump(clear));
+    code
+}
+
 /// Unloading the world (a save loaded, or the mode changed) destroys a list
 /// of objects one by one. Destroying one can take others on the list with
 /// it, and the title stops (`int3` at title+810BC2) when it reaches one that
@@ -805,6 +847,41 @@ mod tests {
             update.as_mut_ptr().add(0x780 / 8).write_volatile(0);
             assert_eq!(h.call(update.as_mut_ptr() as usize, 0), 0);
             assert_eq!(update.as_ptr().add(0x800 / 8).read_volatile(), 0x01 << 32);
+        }
+    }
+
+    static PERSON_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static PERSON_RECORD: [u8; 0xA2] = {
+        let mut r = [0; 0xA2];
+        r[0x15] = 0x20;
+        r
+    };
+    extern "system" fn person_lookup(handle: u32) -> usize {
+        PERSON_HANDLE.store(handle as usize, Ordering::SeqCst);
+        if handle == 0x6_0001 { PERSON_RECORD.as_ptr() as usize } else { 0 }
+    }
+
+    #[test]
+    fn a_linked_entity_that_is_no_person_takes_the_flags_clear_way() {
+        // RBX and RBP as the title's frame has them; RBP's low byte zeroed
+        // to see the guard set it.
+        let wrapper = [0x53, 0x55, 0x48, 0x83, 0xEC, 0x28, 0x31, 0xED];
+        let end = [0x48, 0x83, 0xC4, 0x28, 0x5D, 0x5B, 0xC3];
+        // On: the record's flag byte at +15h.
+        let on = [&[0x0F, 0xB6, 0x40, 0x15][..], &end].concat();
+        // Flags clear: RCX (the linked entity again) with BPL in its low bits.
+        let clear = [&[0x48, 0x89, 0xC8, 0x40, 0x08, 0xE8][..], &end].concat();
+        let stub = |resume, clear| person_record(resume, clear, person_lookup as *const () as usize);
+        let h = Harness::new(&wrapper, &on, &clear, stub);
+        let mut linked = [0u32; 0x28];
+        let at = linked.as_ptr() as usize;
+        linked[0x9C / 4] = 0x6_0001;
+        assert_eq!(unsafe { h.call(at, 0) }, 0x20, "a person: its record read as before");
+        assert_eq!(PERSON_HANDLE.load(Ordering::SeqCst), 0x6_0001);
+        for handle in [0xBAE, 0x6_0002, 0x4_0001] {
+            linked[0x9C / 4] = handle;
+            assert_eq!(unsafe { h.call(at, 0) }, at as u64 | 1, "no record for {handle:#x}");
+            assert_eq!(PERSON_HANDLE.load(Ordering::SeqCst), handle as usize);
         }
     }
 

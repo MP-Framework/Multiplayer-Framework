@@ -164,6 +164,17 @@ pub fn apply(m: &Mod) {
     } else {
         m.log("crashfix: linked object: the way out changed; no guard");
     }
+    let record_rest = unsafe { std::slice::from_raw_parts(
+        (base + guards::PERSON_RECORD_AT + guards::PERSON_RECORD_BYTES.len()) as *const u8,
+        guards::PERSON_RECORD_REST.len()) };
+    if record_rest == guards::PERSON_RECORD_REST {
+        patch(m, "person record", base + guards::PERSON_RECORD_AT, &guards::PERSON_RECORD_BYTES,
+            guards::PERSON_RECORD_BYTES.len(),
+            &guards::person_record(base + guards::PERSON_RECORD_AT + guards::PERSON_RECORD_BYTES.len(),
+                base + guards::PERSON_RECORD_CLEAR, base + guards::PERSON_RECORD_LOOKUP));
+    } else {
+        m.log("crashfix: person record: the code after it changed; no guard");
+    }
     let no_ground = unsafe { std::slice::from_raw_parts((base + guards::GROUND_NONE) as *const u8, guards::GROUND_NONE_BYTES.len()) };
     if no_ground == guards::GROUND_NONE_BYTES {
         patch(m, "ground check", base + guards::GROUND_AT, &guards::GROUND_BYTES, guards::GROUND_BYTES.len(),
@@ -356,6 +367,7 @@ pub(crate) fn install(what: &str, at: usize, expect: &[u8], len: usize, stub: &[
             "vehicle collision target" => "guard_collision",
             "vehicle part physics" => "guard_steer",
             "linked object" => "guard_link",
+            "person record" => "guard_person",
             "ground check" => "guard_ground",
             "world unload" => "guard_destroy",
             "vehicle contact surface" => "guard_contact",
@@ -530,6 +542,23 @@ mod tests {
                 let car = [0, 0, 0, 0, 0, 0, model];
                 assert_eq!(run(&frame, guards::MODEL_PART_AT, car.as_ptr() as usize), part);
             }
+            // A linked entity that is no person: the title's own lookup has no
+            // record, and the flags-clear way gets it back with BPL set.
+            let at = guards::PERSON_RECORD_AT;
+            let rest = std::slice::from_raw_parts(p.add(at + 14), guards::PERSON_RECORD_REST.len());
+            assert_eq!(rest, guards::PERSON_RECORD_REST);
+            let stub = guards::person_record(base + at + 14, base + guards::PERSON_RECORD_CLEAR,
+                base + guards::PERSON_RECORD_LOOKUP);
+            assert_eq!(install("person record", base + at, &guards::PERSON_RECORD_BYTES, 14, &stub), "the guard is in");
+            // mov rax,rcx; or al,bpl; add rsp,28h; pop rbp; pop rbx; ret
+            let clear = [0x48, 0x89, 0xC8, 0x40, 0x08, 0xE8, 0x48, 0x83, 0xC4, 0x28, 0x5D, 0x5B, 0xC3];
+            p.add(guards::PERSON_RECORD_CLEAR).copy_from_nonoverlapping(clear.as_ptr(), clear.len());
+            // push rbx; push rbp; sub rsp,28h; xor ebp,ebp
+            let frame = [0x53, 0x55, 0x48, 0x83, 0xEC, 0x28, 0x31, 0xED];
+            let mut linked = [0u32; 0x28];
+            linked[0x9C / 4] = 0xBAE;
+            let l = linked.as_ptr() as usize;
+            assert_eq!(run(&frame, at, l), l | 1);
         }
     }
 }
