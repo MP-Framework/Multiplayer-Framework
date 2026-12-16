@@ -451,7 +451,8 @@ pub fn event(m: &Mod, client: &Client, view: &View, e: &Event) {
             if combat().dead.is_some() {
                 return;
             }
-            // God mode (an admin's, see `crate::god`): other players can't hurt us.
+            // Hurt-proof (an admin's /god, or any resource's `ped.set`, see
+            // `crate::god`): other players can't hurt us.
             if crate::god::on() {
                 return;
             }

@@ -3929,7 +3929,11 @@ pub mod vehicle {
     pub const IS_VEHICLE_STUCK_TIMER_UP: u64 = 0x6c6afc3ae54568ac;
     /// `bool IS_VEHICLE_WINDOW_INTACT(Vehicle p0, int p1)`
     pub const IS_VEHICLE_WINDOW_INTACT: u64 = 0xc1fa4ed3f186ef59;
-    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle p0, float p1)`
+    /// `void MODIFY_VEHICLE_TOP_SPEED(Vehicle vehicle, float percent)`
+    ///
+    /// title+0x4A8BE20. Top speed of that one car as a relative percent, the game using 1 + 0.01 * percent:
+    /// -50 took one car from 140 to 89 km/h, and 0 put it back. It holds after one call (a whole 25 s run),
+    /// and it is a set, not an add: the same number again changes nothing.
     pub const MODIFY_VEHICLE_TOP_SPEED: u64 = 0x8b353295ca526c73;
     /// `void REMOVE_VEHICLE_ASSET(Any p0)`
     pub const REMOVE_VEHICLE_ASSET: u64 = 0xa4c70a527775b198;
@@ -4250,6 +4254,13 @@ pub mod vehicle {
     /// nobody in the car, and make no sound; the siren sound comes only from the game's own siren button.
     /// State 0 turns the lights off and leaves a sound the button started.
     pub const _SET_EMERGENCY_VEHICLE_SIREN_STATE: u64 = 0x23e82748bcee97b8;
+    /// `void SET_VEHICLE_CHEAT_POWER_INCREASE(Vehicle vehicle, float value)`
+    ///
+    /// title+0x4A92630. Stores value on the car's control part; the game drives with 1 + value, so 0.0 is
+    /// normal (a fresh car stores 0), 1.0 is double, 2.0 is triple and -0.5 is half. Tested in the game on
+    /// one car, 0 to 100 km/h: no call 5.04 s, 0.0 5.03 s, 1.0 2.97 s. Called every frame, 2.0 pulled
+    /// harder with the top speed unchanged.
+    pub const SET_VEHICLE_CHEAT_POWER_INCREASE: u64 = 0xad41e5e73182066b;
     /// `bool _VEHICLE_IS_KEY_LOCKED(Vehicle vehicle)`
     ///
     /// title+0x4a96d60. Whether the car's key lock is on: bit 12 or bit 13 of one flag word (see
@@ -5547,6 +5558,7 @@ pub use vehicle::SET_VEHICLE_BODY_HEALTH;
 pub use vehicle::SET_VEHICLE_CAN_BE_TARGETTED;
 pub use vehicle::SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED;
 pub use vehicle::SET_VEHICLE_CAN_BREAK;
+pub use vehicle::SET_VEHICLE_CHEAT_POWER_INCREASE;
 pub use audio::SET_VEHICLE_CONVERSATIONS_PERSIST;
 pub use vehicle::SET_VEHICLE_DENSITY_MULTIPLIER_THIS_FRAME;
 pub use vehicle::SET_VEHICLE_DIRT_LEVEL;
@@ -8178,6 +8190,7 @@ pub const ALL: &[(&str, &str, u64)] = &[
     ("VEHICLE", "IS_VEHICLE_SIREN_ON", 0x2bd8340a7e0612f6),
     ("VEHICLE", "SET_VEHICLE_SIREN", 0xbf8db1700ae93dc1),
     ("VEHICLE", "_SET_EMERGENCY_VEHICLE_SIREN_STATE", 0x23e82748bcee97b8),
+    ("VEHICLE", "SET_VEHICLE_CHEAT_POWER_INCREASE", 0xad41e5e73182066b),
     ("VEHICLE", "_VEHICLE_IS_KEY_LOCKED", 0x4ed3fb8c7eaa94af),
     ("VEHICLE", "_SET_VEHICLE_NEEDS_KEYS", 0xe0ef4ffb6a7c23c7),
     ("VEHICLE", "_SET_VEHICLE_NEVER_UNLOCKS", 0xef7185cf3b34c7c6),

@@ -5,6 +5,8 @@ let model=null,draft=[],pending=false,epoch=0,voiceSaved=null,section='general',
 const SECTIONS=['general','voice','controls','wheel'];
 // The row waiting for a key to be pressed.
 let listening=null,ctrl=0;
+// The row waiting for a press on a wheel or joystick.
+let wheelWait=null;
 // The talk key as shown in hints.
 function showTalk(){
   const row=draft.find(r=>r.id==='talk');if(!row)return;
@@ -108,6 +110,15 @@ function draw(){
     for(const [id,name] of model.pads){const option=document.createElement('option');option.value=id;option.textContent=name;picker.append(option);}
     picker.value=row.pad;picker.onchange=()=>void assign(row,'pad',Number(picker.value));
     line.append(picker);
+    const wcell=document.createElement('div');wcell.className='bindKey';
+    const wheel=document.createElement('button');wheel.type='button';wheel.id='wheel-'+row.id;wheel.className='bindPick';
+    wheel.textContent=wheelWait===row?'Press it on the wheel…':(row.wheel||'None');wheel.classList.toggle('listening',wheelWait===row);
+    wheel.setAttribute('aria-label',row.label+' (Wheel or joystick): '+wheel.textContent);
+    wheel.onclick=()=>{if(wheelWait===row)wheelStop();else if(!pending&&!wheelWait)void wheelListen(row);};
+    const wclear=document.createElement('button');wclear.type='button';wclear.className='bindClear';wclear.textContent='×';
+    wclear.title='No wheel input';wclear.setAttribute('aria-label',row.label+': no wheel input');wclear.tabIndex=-1;wclear.hidden=!row.wheel||row.wheel==='None';
+    wclear.onclick=()=>{wheelStop(true);void assign(row,'wheel',0);};
+    wcell.append(wheel,wclear);line.append(wcell);
     body.append(line);
   }
   buttons();
@@ -136,9 +147,37 @@ async function assign(row,field,value){
   if(row[field]===value){text(row.label+' stays as it was.');return;}
   const reply=await request('binding-set',{id:row.id,field,value});
   if(!model)return;
-  if(reply)for(const now of reply.rows||[]){const r=draft.find(x=>x.id===now.id);if(r){r.key=now.key;r.pad=now.pad;}}
+  if(reply)takeRows(reply);
   redraw(field+'-'+row.id);
   if(reply){showTalk();text(reply.note||'Saved.');}
+}
+function takeRows(reply){for(const now of reply.rows||[]){const r=draft.find(x=>x.id===now.id);if(r){r.key=now.key;r.pad=now.pad;r.wheel=now.wheel;}}}
+// Waits for a press on a wheel or joystick for `row`: SixM hears it, binds
+// and saves it, and is asked every so often whether it has.
+async function wheelListen(row){
+  listen(null);
+  if(!await request('wheel-listen',{id:row.id}))return;
+  wheelWait=row;redraw('wheel-'+row.id);
+  text(row.label+': press a button or a hat, or push a stick, on your wheel or joystick. Esc keeps the one it has.');
+  while(wheelWait===row&&model){
+    await new Promise(done=>setTimeout(done,150));
+    if(wheelWait!==row||!model)return;
+    if(pending)continue;
+    const reply=await request('wheel-heard');
+    if(wheelWait!==row)return;
+    if(reply&&reply.waiting)continue;
+    wheelWait=null;
+    if(reply)takeRows(reply);
+    redraw('wheel-'+row.id);
+    if(reply){showTalk();text(reply.note||'Saved.');}
+    return;
+  }
+}
+// `quiet`: something else is said instead.
+function wheelStop(quiet){
+  const row=wheelWait;if(!row)return;
+  wheelWait=null;void fetch('/wheel-stop',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});
+  redraw('wheel-'+row.id);if(!quiet)text(row.label+' stays as it was.');
 }
 function redraw(focus){const top=body.scrollTop;draw();body.scrollTop=top;$(focus)?.focus({preventScroll:true});}
 async function request(route,data={}){
@@ -190,6 +229,7 @@ $('voiceSave').onclick=async()=>{
 $('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('Defaults selected. Save to apply them.');buttons();};
 window.addEventListener('keydown',e=>{
   if(root.hidden)return;
+  if(wheelWait&&e.code==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)wheelStop();return;}
   if(listening){
     e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
     if(e.code==='Escape'&&listening.id!=='back'){const was=listening;listen(null);text(was.label+' stays as it was.');return;}
@@ -226,6 +266,7 @@ window.SixMPad?.bind(root,{
       if(action==='back'){const was=listening;listen(null);text(was.label+' stays as it was.');}
       return true;
     }
+    if(wheelWait){if(action==='back')wheelStop();return true;}
     const tabs=[...SECTIONS.map(k=>$(k+'Tab')),$('settingsClose')].filter(el=>!el.disabled);
     if(tabs.includes(active)&&(action==='left'||action==='right')){
       tabs[(tabs.indexOf(active)+(action==='right'?1:tabs.length-1))%tabs.length]?.focus();
@@ -269,8 +310,9 @@ window.SixMPad?.bind(root,{
     }
     if(action==='up'||action==='down'){
       const select=[...body.querySelectorAll('.bindPick')],i=select.indexOf(active);
-      if(i<0){if(action==='down')select[0]?.focus();}else if(i<2&&action==='up')$('controlsTab').focus();else if(i+(action==='down'?2:-2)>=select.length)$('bindCancel').focus();
-      else {const el=select[Math.max(i%2,i+(action==='down'?2:-2))];el?.focus();el?.scrollIntoView({block:'nearest'});}
+      // Three a row: the key, the controller's and the wheel's.
+      if(i<0){if(action==='down')select[0]?.focus();}else if(i<3&&action==='up')$('controlsTab').focus();else if(i+(action==='down'?3:-3)>=select.length)$('bindCancel').focus();
+      else {const el=select[Math.max(i%3,i+(action==='down'?3:-3))];el?.focus();el?.scrollIntoView({block:'nearest'});}
       return true;
     }
     return false;
@@ -289,9 +331,9 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     showTalk();draw();body.scrollTop=0;selectSection(data.controlsFirst?'controls':data.general?'general':voiceSaved?'voice':'controls');
     $(section+'Tab').focus();
   },
-  hide(){listen(null);model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
+  hide(){listen(null);wheelWait=null;model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
   // From Settings to the browser ('browser') or Classic view ('classic'): the menu stays open.
-  leave(route){if(!model||root.hidden)return;listen(null);void request(route);},
+  leave(route){if(!model||root.hidden)return;listen(null);wheelWait=null;void request(route);},
   // The header's name and Fluxer: General, from the browser's header.
   section(name){if(model&&!root.hidden){selectSection(name);$(name+'Tab').focus();}},
   fluxer(route){if(model&&!root.hidden)void say(route);},

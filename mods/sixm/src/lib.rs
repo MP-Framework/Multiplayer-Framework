@@ -46,6 +46,7 @@ mod native_guards;
 mod limp_guard;
 mod native_task_order;
 mod car_doors;
+mod car_tune;
 mod door_probe;
 mod ipl_probe;
 mod ipl_test;
@@ -75,6 +76,7 @@ mod control_actions;
 mod menu;
 mod modeswitch;
 mod net;
+mod noclip;
 mod arrival;
 mod npcs;
 mod map_visibility;
@@ -155,6 +157,7 @@ mod markers;
 mod roam;
 mod resources;
 mod god;
+mod ped_flags;
 mod ragdoll;
 mod script_map;
 mod tp;
@@ -170,6 +173,7 @@ mod walk;
 mod wanted;
 mod world;
 mod labels;
+mod stream_mount;
 mod nameplates;
 mod chat_ids;
 mod playerblips;
@@ -258,7 +262,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | name [n] | rules | players | things [watch 1..60] | anim play <dict> <clip> [flags] [ms <n>] [move]|stop|clear|state|keys (a clip on your own ped) | gamephone [status|home|grid|add <name> <words>|remove <name>|hide <app>|show <app>|log on|off|events|take <app>|give <app>] (the game phone's home screen) | gametext [status|get <label>|set <label> <words>|clear <label>] (the game's texts) | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | streams [download CODE|without CODE|cancel] | name [n] | rules | players | things [watch 1..60] | anim play <dict> <clip> [flags] [ms <n>] [move]|stop|clear|state|keys (a clip on your own ped) | gamephone [status|home|grid|add <name> <words>|remove <name>|hide <app>|show <app>|log on|off|events|take <app>|give <app>] (the game phone's home screen) | gametext [status|get <label>|set <label> <words>|clear <label>] (the game's texts) | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | nameplates [perf] (names shown, and what they cost) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | handover [off] (NPCs your game culls go on in another game that sees them) | traffic (cars by distance, empty ones, drivers, ghost cars taken away) | ghosts [off] (take away empty cars moving near you) | doorprobe [metres] | dooropen [ratio] | iplnear [metres] | crashcam (the crash camera, kept off online) | slowtime (menus, scripts, focus and Wasted don't slow time online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause) | skycam [on|off|test|sound|clear|stop] (the sky camera for long teleports and server switches) | killcam [on|off|status|test] (the view turns to whoever killed you) | fxtrace start|stop (records the natives the game calls, for developers)";
@@ -326,6 +330,8 @@ fn main(m: Mod, provider: *const ()) {
     limp_guard::init_trace();
     #[cfg(windows)]
     m.on_unload(rig::drive::unload);
+    #[cfg(windows)]
+    m.on_unload(rig::buttons::unload);
     pad_source::start();
     m.on_unload(pad_source::stop);
     microphones::start(&m);
@@ -396,6 +402,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "net", || net::tick(&ticker));
         if discord::available() { discord::sample(net::joined(), story::active(&ticker)); }
         timed(&ticker, "tp", || tp::tick(&ticker));
+        noclip::tick(&ticker);
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
         script_cam::tick(&ticker);
@@ -439,6 +446,8 @@ fn main(m: Mod, provider: *const ()) {
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
+        #[cfg(windows)]
+        low_fps::part(frame, "wheel binds", || rig::buttons::tick(keys::wheel_bound(&ticker)));
         low_fps::end(frame);
     });
     update::start(&m, provider);
@@ -477,6 +486,8 @@ fn main(m: Mod, provider: *const ()) {
         protection::drain(&unloader);
         skin::stop(&unloader);
         resources::unload(&unloader);
+        // After the resources: noclip they leave puts the body back now.
+        noclip::stop(&unloader);
         // After the resources: a clip they leave is stopped now, with no tick to come.
         anim::unload(&unloader);
         directory::hide();
@@ -765,6 +776,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         },
         "servers" => Ok(browse::servers(m)),
         "join" => browse::join(m, &w.collect::<Vec<_>>()),
+        "streams" => net::streams(w.next(),w.next()),
         "disconnect" => Ok(if net::disconnect_and_clear(m) { "disconnected".into() } else { "was not connected".into() }),
         "players" => Ok(net::players()),
         "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),

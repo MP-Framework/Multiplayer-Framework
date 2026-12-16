@@ -117,6 +117,13 @@ def check(tag, build):
     pin = open(os.path.join(ROOT, 'apps/sixm-launcher/host.sha256'), encoding='ascii').read().strip()
     ok('the host is the pinned one', sha(data['sixm_host.dll']) == pin)
     ok('the manifest covers this helper', manifest.get('host_sha256') == pin)
+    elf = os.path.join(OUT, 'sixm-bridge-ps5.elf')
+    if os.path.exists(elf):
+        # A PS5 bridge updates itself only to a bridge whose hash the release key signed.
+        ok('the manifest covers the PS5 bridge',
+           manifest.get('servers', {}).get('sixm-bridge-ps5.elf') == sha(open(elf, 'rb').read()), 'sign with the bridge')
+    else:
+        print('note  no PS5 bridge in this release (its build failed or was skipped)')
 
     def packed(zipname, end):
         z = zipfile.ZipFile(io.BytesIO(data[zipname]))
@@ -137,7 +144,11 @@ def check(tag, build):
     sums_path = os.path.join(OUT, 'SHA256SUMS.txt')
     sums = dict(reversed(line.split(' *')) for line in open(sums_path, encoding='ascii').read().splitlines() if ' *' in line) \
         if os.path.exists(sums_path) else {}
-    ok('the checksum list is right', sums == {f: sha(b) for f, b in data.items()})
+    # The PS5 bridge is in the list too when this release has one.
+    want = {f: sha(b) for f, b in data.items()}
+    if os.path.exists(elf):
+        want['sixm-bridge-ps5.elf'] = sha(open(elf, 'rb').read())
+    ok('the checksum list is right', sums == want, ', '.join(sorted(set(sums) ^ set(want))) or 'a hash differs')
     if bad:
         fail(f'NOT READY: {len(bad)} wrong')
     print(f'PASS: ready to publish as {tag}')

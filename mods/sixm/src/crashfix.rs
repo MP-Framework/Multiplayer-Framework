@@ -263,6 +263,13 @@ fn later_guards(base: usize, put: &dyn Fn(&str, usize, &[u8], &[u8])) {
         &guards::nothing(&guards::CONTROL_BYTES, after(guards::CONTROL_AT, &guards::CONTROL_BYTES)));
     put("blip lookup", base + guards::BLIP_AT, &guards::BLIP_BYTES,
         &guards::nothing(&guards::BLIP_BYTES, after(guards::BLIP_AT, &guards::BLIP_BYTES)));
+    // SAFETY: inside the title's code, mapped and readable.
+    let none = unsafe { std::slice::from_raw_parts((base + guards::MODEL_FLAGS_NONE) as *const u8, guards::MODEL_FLAGS_NONE_BYTES.len()) };
+    if none == guards::MODEL_FLAGS_NONE_BYTES {
+        put("missing model info", base + guards::MODEL_FLAGS_AT, &guards::MODEL_FLAGS_BYTES,
+            &guards::model_flags(after(guards::MODEL_FLAGS_AT, &guards::MODEL_FLAGS_BYTES),
+                base + guards::MODEL_FLAGS_NONE, base + guards::MODEL_INFO));
+    }
 }
 
 /// A stub for a function at `at` that returns 0 when its part has no pointer
@@ -369,6 +376,7 @@ pub(crate) fn install(what: &str, at: usize, expect: &[u8], len: usize, stub: &[
             "handbrake" => "guard_brake",
             "vehicle controls" => "guard_control",
             "blip lookup" => "guard_blip",
+            "missing model info" => "guard_modelinfo",
             "pause" => "guard_pause",
             "crash camera" => "guard_crashcam",
             _ => "guard",

@@ -37,6 +37,8 @@ pub struct View<'a> {
     /// The category shown first: Keybinds when opened for the keys
     /// (`rebinds`), or the one the page's Settings handed over to.
     pub first: Option<Category>,
+    /// The action waiting for a press on a wheel or joystick.
+    pub wheel_waiting: Option<&'static str>,
     pub voice: Voice,
     pub general: General<'a>,
     /// Everyone on the server joined, this player first; none off a server.
@@ -154,6 +156,12 @@ pub enum Action {
     },
     /// Every binding back to its default.
     Reset,
+    /// Wait for a press on a wheel or joystick for the action with this id.
+    WheelListen(&'static str),
+    /// Stop waiting, keeping what it had.
+    WheelStop,
+    /// No wheel input for the action with this id.
+    WheelClear(&'static str),
     /// Voice chat's settings changed to these.
     Voice(Preferences),
     /// Talk through this microphone, or Windows' default.
@@ -578,7 +586,7 @@ impl State {
         } else if self.waiting.is_none()
             && (view.back || ui.input(|i| i.key_pressed(egui::Key::Escape)))
         {
-            actions.push(Action::Back);
+            actions.push(if view.wheel_waiting.is_some() { Action::WheelStop } else { Action::Back });
         }
         // A controller moves the focus with up and down and presses what
         // has it with accept, as Tab and Enter do. egui may lay a frame out
@@ -744,6 +752,11 @@ impl State {
                             PINK,
                             "Press the key to use, or Escape to keep the one it has.",
                         );
+                    } else if view.wheel_waiting.is_some() {
+                        ui.colored_label(
+                            PINK,
+                            "Press a button or a hat, or push a stick, on the wheel or joystick. Escape keeps the one it has.",
+                        );
                     } else if let Some((note, ok)) = view.note {
                         ui.colored_label(if ok { GOOD } else { RED }, note);
                     } else {
@@ -772,7 +785,7 @@ impl State {
             );
             ui.add_space(2.0);
             egui::Grid::new(title)
-                .num_columns(4)
+                .num_columns(5)
                 .spacing([18.0, 6.0])
                 .min_col_width(80.0)
                 .striped(true)
@@ -780,10 +793,11 @@ impl State {
                     ui.label(RichText::new("Action").color(DIM));
                     ui.label(RichText::new("Keyboard").color(DIM));
                     ui.label(RichText::new("Controller").color(DIM));
+                    ui.label(RichText::new("Wheel or joystick").color(DIM));
                     ui.label("");
                     ui.end_row();
                     for row in view.rows.iter().filter(|r| r.menu_control == menu_control) {
-                        self.row(ui, row, view.pads, now, actions);
+                        self.row(ui, row, view.pads, view.wheel_waiting, now, actions);
                         ui.end_row();
                     }
                 });
@@ -796,6 +810,7 @@ impl State {
         ui: &mut egui::Ui,
         row: &Setting,
         pads: &[(u32, String)],
+        wheel_waiting: Option<&str>,
         now: f64,
         actions: &mut Vec<Action>,
     ) {
@@ -833,6 +848,26 @@ impl State {
                 value: pad,
             });
         }
+        let listening = wheel_waiting == Some(row.id);
+        ui.horizontal(|ui| {
+            let text = if listening {
+                RichText::new("Press it on the wheel...").color(PINK)
+            } else {
+                RichText::new(&row.wheel)
+            };
+            let button = ui
+                .add(egui::Button::new(text).min_size(egui::vec2(150.0, 0.0)).selected(listening))
+                .on_hover_text("Click, then press a button or a hat, or push a stick, on your wheel or joystick");
+            if button.clicked() {
+                self.waiting = None;
+                actions.push(if listening { Action::WheelStop } else { Action::WheelListen(row.id) });
+            }
+            if row.wheel != "None"
+                && ui.small_button("x").on_hover_text("No wheel or joystick input for this").clicked()
+            {
+                actions.push(Action::WheelClear(row.id));
+            }
+        });
         ui.horizontal(|ui| {
             if !row.default {
                 ui.label(RichText::new("changed").small().color(DIM));
@@ -986,7 +1021,7 @@ mod tests {
     use super::*;
 
     fn row(id: &'static str, key: &str) -> Setting {
-        Setting { id, label: "An action", menu_control: false, key: key.into(), pad: 0, pad_name: "Unbound".into(), default: true }
+        Setting { id, label: "An action", menu_control: false, key: key.into(), pad: 0, pad_name: "Unbound".into(), wheel: "None".into(), default: true }
     }
 
     /// The page as `ui::settings` runs it: frame by frame, with a click at
@@ -1067,7 +1102,7 @@ mod tests {
             let on = Preferences { enabled: true, hot_mic: false, noise_suppression: true, mic: 250, output: 150 };
             let voice = Voice { now: self.voice.unwrap_or(on), defaults: on, running: true, microphone: self.microphone.clone(), microphones: Some(self.microphones.clone()) };
             let general = General { discord: None, name: "Player", autojoin: true, updates: self.updates, build: 184, update_note: "", nameplates: true, nameplate_range: crate::nameplates::DEFAULT_RANGE, story: self.story, switching: false };
-            let view = View { rows: &rows, pads: &pads, note: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", first: self.keys_first.then_some(Category::Keybinds), voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref(), chat_ids: self.chat_ids };
+            let view = View { rows: &rows, pads: &pads, note: None, wheel_waiting: None, back: false, tab: std::mem::take(&mut self.tab), tab_buttons: "LB / RB", first: self.keys_first.then_some(Category::Keybinds), voice, general, step: std::mem::take(&mut self.step), accept: std::mem::take(&mut self.accept), accept_held: self.accept_held, players: self.players.as_deref(), chat_ids: self.chat_ids };
             let mut actions = Vec::new();
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0))),

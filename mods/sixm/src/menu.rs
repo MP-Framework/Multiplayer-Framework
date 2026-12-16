@@ -937,7 +937,12 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 "voice-save"=>crate::voice::save_settings(m,&data).map(|()|json!({"ok":true})),
                 "binding-set"=>crate::keys::set_one(m,&data),
                 "bindings-save"=>crate::keys::save_model(m,&data).map(|()|json!({"ok":true})),
-                "close"|"close-key"|"back"|"browser"|"classic"|"rename"=>Ok(json!({"ok":true})),
+                "wheel-listen"=>crate::keys::wheel_listen(data["id"].as_str().unwrap_or_default()).map(|()|json!({"ok":true})),
+                "wheel-heard"=>crate::keys::wheel_heard(m).unwrap_or_else(||Ok(json!({"ok":true,"waiting":true}))),
+                "wheel-stop"=>{crate::keys::wheel_stop();Ok(json!({"ok":true}))},
+                // Leaving Settings: a wheel or joystick still waited for stops.
+                "close"|"back"|"browser"|"classic"|"rename"=>{crate::keys::wheel_stop();Ok(json!({"ok":true}))},
+                "close-key"=>{if with(|s| s.page_key_closes(Instant::now())) {crate::keys::wheel_stop();} Ok(json!({"ok":true}))},
                 "autojoin"=>flag("on").and_then(|on| saved(general_setting(m, Action::Autojoin(on)))),
                 "discord"=>flag("on").and_then(|on| saved(general_setting(m, Action::Discord(on)))),
                 "updates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Updates(on)))),
@@ -1152,10 +1157,19 @@ fn follow_join(m: &Mod) -> bool {
         join_failed(m, &server, &why);
     }
     let connected = net::joined();
-    if let Some((join, accepted)) = with(|s| s.join_result(connected, Instant::now())) {
+    let required = !connected && net::with_client(|c| c.downloads.as_ref().is_some_and(|d| d.waiting_to_join())).unwrap_or(false);
+    let now = Instant::now();
+    if let Some((join, accepted)) = with(|s| {
+        // Keep polling errors, disconnects and input while a real mandatory
+        // download progresses. Optional downloads never extend the deadline.
+        if required && let Some(join) = s.joining.as_mut() {
+            join.since = now;
+        }
+        s.join_result(connected, now)
+    }) {
         let (_, name) = mode(&join.server.listing.name);
         if accepted {
-            crate::ui::notify(&m, 
+            crate::ui::notify(&m,
                 &format!(
                     "sixm: you are in {name}  ({}: servers)",
                     keys::name(m, keys::Action::Menu)
@@ -1573,6 +1587,12 @@ fn settings_tick(m: &Mod) {
     let name = net::name(m);
     let update_note = crate::update::said();
     let pads = keys::pad_choices();
+    if let Some(heard) = keys::wheel_heard(m) {
+        with(|s| s.settings_note = Some(match heard {
+            Ok(answer) => (answer["note"].as_str().unwrap_or("Saved.").to_owned(), true),
+            Err(why) => (why, false),
+        }));
+    }
     let note = with(|s| s.settings_note.clone());
     let tab_buttons = match (
         keys::pad_name(m, keys::Action::PageUp),
@@ -1596,6 +1616,7 @@ fn settings_tick(m: &Mod) {
             || m.key_down(vk::SPACE),
         tab_buttons: &tab_buttons,
         first: with(|s| s.settings_classic.or(s.settings_controls.then_some(crate::ui::settings::Category::Keybinds))),
+        wheel_waiting: keys::wheel_waiting(),
         voice: Voice {
             now: crate::voice::preferences(),
             defaults: crate::voice::Preferences::default(),
@@ -1622,6 +1643,14 @@ fn settings_tick(m: &Mod) {
         let said = match action {
             Action::Set { id, pad, value } => keys::set(m, id, pad, value).map_err(|e| e.to_string()),
             Action::Reset => keys::reset(m).map(|()| "Every key and button is back to its default.".to_owned()),
+            Action::WheelListen(id) => keys::wheel_listen(id)
+                .map(|()| "Press a button or a hat, or push a stick, on the wheel or joystick.".to_owned()),
+            Action::WheelStop => {
+                keys::wheel_stop();
+                Ok("The wheel input stays as it was.".to_owned())
+            }
+            Action::WheelClear(id) => keys::set_one(m, &serde_json::json!({"id": id, "field": "wheel", "value": 0}))
+                .map(|answer| answer["note"].as_str().unwrap_or("Saved.").to_owned()),
             Action::Voice(p) => crate::voice::set_preferences(m, p).map(|()| {
                 if p.enabled { "Voice chat settings saved." } else { "Voice chat is off: you won't hear or be heard." }.to_owned()
             }),
@@ -1668,6 +1697,7 @@ fn settings_tick(m: &Mod) {
             }
             Action::Back => {
                 crate::ui::stop_choosing();
+                keys::wheel_stop();
                 with(|s| {
                     // Handed over from the page's Settings: back to them.
                     s.rebinds = s.settings_classic.take().is_some();

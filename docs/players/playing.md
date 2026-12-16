@@ -177,11 +177,14 @@ connected controllers. The wheel and pedals can use different USB ports.
 Keep the game window in front. The settings load automatically, but the
 preview starts only when you ask. Closing the page stops it.
 
-Centre the wheel and release all pedals. Choose **Start guide**. Hold
-each position and select **Next**: left, right, centre, gas, brake, clutch.
-Release the previous pedal first. If two bars move together, choose the one
-that follows your pedal. A sleeping, unused controller will not reset you. Skip the clutch if you do not have one.
-Enter the rotation shown by your wheel software. **Finish and save** keeps
+Centre the wheel and release all pedals. Choose **Start guide**, then just
+move: turn the wheel all the way left, then all the way right, then centre it
+and let go. Press the gas all the way down and let go, then the brake as hard
+as you brake when driving, then the clutch. Each step moves on by itself when
+you let go, taking the farthest point you reached, so nothing has to be held.
+**Next** still works if you prefer it. If two bars move together, choose the
+one that follows your pedal. A sleeping, unused controller will not reset you. Skip the clutch if you do not have one.
+Check the rotation (900 unless your wheel software says otherwise). **Finish and save** keeps
 these settings on this PC. Practice edits are discarded when you leave.
 
 Under **More**, adjust the steering range, dead zone and curve, check every
@@ -191,24 +194,28 @@ use one resting position and opposite ends. Use **Save changes** after
 manual edits.
 
 To drive, tick **Drive with the wheel (early version)**, close settings, get
-into a car on a server, press gas and brake once and release both. Keyboard
+into a car on a server, press gas and brake once and release both. That is
+needed once after setup; after that, getting into a car, a menu or switching
+windows only waits for both pedals to be released. Keyboard
 and controller keep working. Under **More**, a wheel button can be given a
 controller button; each is off until you choose one. There are no gear
 changes yet.
 
-Force feedback is a trial and off until you test it. It only pulls the wheel
-to the centre, above about 45 km/h (28 mph) and more with speed. Set a low
-limit in your wheel's own software first and keep its off switch in reach.
-Choose a strength and **Prepare direction test**, close settings, park, centre
-the wheel and release the pedals. Press **Ctrl+Shift+J** and take your hands
-off. The wheel gets several gentle pulls to both sides and SixM measures them,
-which takes 10 to 30 seconds. When it stays still, press **Ctrl+Shift+Y** if it
-moved by itself, or **Ctrl+Shift+N** if you touched it. If a pull didn't move
-the wheel as expected, force feedback stays off and the page says why. **Esc**
-stops it at any time. The test is needed after every start.
+**Force feedback** is off until you tick it in wheel setup, and then it stays
+on (it is saved). The wheel pulls towards where the car is going: straight
+ahead it centres, harder with speed, and in a slide it turns into the slide by
+itself. It goes light when the front tyres let go or the car is in the air,
+feels heavier when slow, and kicks when the car is hit from the side.
 
-If the wheel swings far out at speed or stays at its end, force feedback
-switches off until you test it again. Steering keeps working.
+- **Strength** is a part of what your wheel's own software allows. Start low on
+  a strong (direct drive) wheel.
+- If the wheel pulls *away* from the centre, tick **Reverse**.
+- **Esc** and every menu stop it for a moment; it comes back when you drive on.
+- If the wheel runs to its end while SixM pulls it back, force feedback
+  switches off and setup says why. Steering keeps working. Check **Reverse**,
+  then press **Try again**.
+
+Keep the wheel's off switch in reach.
 
 While wheel driving is on, SixM writes a test log on this PC: product codes,
 calibration, wheel and pedal values, button numbers, speed and direction. No
@@ -236,7 +243,16 @@ After reconnecting, release, press and release again to check the pedal.
 2. **Unbind** removes a key. Browser, console, confirm and back must each
    retain at least one binding. Use **Reset all to defaults** then
    **Yes, reset** to restore the defaults.
-3. Or type `bind` in the console to see current assignments and
+3. **Wheel or joystick**: click an action's wheel cell, then press a
+   button or a hat, or push a stick or an axis well over, on any wheel,
+   button box or joystick. It works for every action in the list,
+   including the menu controls, so a wheel's buttons can open F8 and move
+   through its menus. The **x** next to it takes it away; Esc keeps the one
+   it has. A wheel input works whether or not wheel driving is on, only
+   while the game window is in front. A hat counts its diagonals for both
+   of their directions. With two of one model plugged in, the first one
+   found is used. **Reset all to defaults** takes every wheel input away.
+4. Or type `bind` in the console to see current assignments and
    `bind chat U` to change one key. Use the action IDs above. The console
    rejects conflicts instead of swapping. Try `bind talk Mouse4` for a
    mouse side button. Only talk accepts the extra mouse and modifier keys.
