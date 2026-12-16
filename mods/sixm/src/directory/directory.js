@@ -124,6 +124,7 @@ function buttons() {
   $('refresh').disabled = ui.pending || !m || m.reading;
   $('directJoin').disabled = ui.pending || !!m?.joining;
   $('saveName').disabled = ui.pending || !!m?.joining;
+  if(m?.setup)welcomeFluxer(m.fluxer||{});
   $('character').readOnly = !!m?.joining;
 }
 function kicker(it){
@@ -309,11 +310,33 @@ function render() {
     txt('status',m.joining?'Connecting to the server...':'Your name is saved here. Servers check availability when you join.');
     if(ui.setupKey!==key){
       ui.nameError='';ui.setupKey=key;$('character').value=setup.name || '';
-      if(!readingGuide)$('character').focus({preventScroll:true});
+      // A controller starts on Fluxer, the way we recommend; a keyboard on the name box.
+      const pad=document.documentElement.dataset.sixmInput==='pad'&&!(m.fluxer?.waiting||m.fluxer?.finishing||m.fluxer?.account);
+      if(!readingGuide)(pad?$('welcomeFluxer'):$('character')).focus({preventScroll:true});
     }
     nameFeedback();
+    welcomeFluxer(m.fluxer||{});
   } else {ui.setupKey=null;ui.nameError='';}
   buttons();
+}
+// The welcome's Fluxer choice: sign in, and the game takes the Fluxer name as the character
+// name and carries on (to the server picked, if one was).
+function welcomeFluxer(f){
+  const busy=f.waiting||f.finishing, note=$('welcomeFluxerNote');
+  txt('welcomeFluxerText',f.finishing?'Finishing sign-in…':f.waiting?'Signing in…':f.account?'Use my Fluxer name':f.failed?'Try Fluxer again':'Sign in with Fluxer');
+  hide('welcomeFluxerCancel',!busy);
+  note.classList.toggle('failed',!!(f.failed&&!busy&&!f.account));
+  txt('welcomeFluxerNote',busy?'Your web browser has opened Fluxer. Come back here once you have signed in.':
+    f.account&&!f.nameFits?'Signed in as '+f.account+', but that name can’t be a character name here. Enter one below.':
+    f.account?'Signed in as '+f.account+'.':
+    f.failed?f.failed:
+    'Your Fluxer name becomes your character name, and you can join servers that ask for Fluxer.');
+  $('welcomeFluxer').disabled=ui.pending||!!ui.model?.joining||busy||!!(f.account&&!f.nameFits);
+}
+async function signInFromWelcome(){
+  if(ui.pending)return;
+  const reply=await action('fluxer-account');
+  if(reply?.note&&!ui.model?.setup)txt('status',reply.note);
 }
 function join(){
   const it=active();if(!it||ui.pending)return;
@@ -428,6 +451,8 @@ function submitName(){
 }
 $('nameForm').onsubmit=e=>{e.preventDefault();submitName();};
 $('saveName').onclick=submitName;
+$('welcomeFluxer').onclick=()=>void signInFromWelcome();
+$('welcomeFluxerCancel').onclick=()=>void action('fluxer-cancel');
 $('character').addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();if(!e.repeat)submitName();}
 });
@@ -451,7 +476,7 @@ window.addEventListener('keydown',e=>{
 
 
 window.SixMPad?.bind($('app'),{
-  preferred:()=>ui.model?.setup?$('character'):ui.tab==='direct'?$('address'):$('list').querySelector('.selected'),
+  preferred:()=>ui.model?.setup?(!$('welcomeFluxer').disabled?$('welcomeFluxer'):$('character')):ui.tab==='direct'?$('address'):$('list').querySelector('.selected'),
   keyboard:el=>({nameOnly:el===$('character')}),
   back,
   handle(control,active){

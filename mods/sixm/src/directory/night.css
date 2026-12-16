@@ -177,6 +177,19 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .welcome .name-feedback{margin:0;min-height:1.45em;color:var(--red);font-size:.87rem}
 .welcome-actions{display:flex;gap:8px;margin-top:8px}
 .welcome-actions .secondary{height:clamp(44px,5.2vh,56px)}
+.welcome-actions .save{color:var(--ink);font-size:1rem}
+/* First join: Fluxer first, a typed name as the other way */
+.welcome-fluxer{display:grid;gap:9px;max-width:420px}
+.welcome-fluxer .recommend{margin:0;font:700 13px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--lime)}
+.wf-row{display:flex;gap:8px}
+.wf-button{flex:1;display:flex;align-items:center;justify-content:center;gap:12px}
+.wf-button svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linejoin:round}
+.wf-row .secondary{height:clamp(44px,5.2vh,56px)}
+#welcomeFluxerNote{line-height:1.45}
+#welcomeFluxerNote.failed{color:var(--red)}
+.welcome-or{display:flex;align-items:center;gap:14px;max-width:420px;margin:clamp(16px,2.6vh,26px) 0 clamp(10px,1.6vh,16px);color:var(--mute)!important;font-size:.84rem}
+.welcome-or:before,.welcome-or:after{content:"";flex:1;height:1px;background:var(--line)}
+.welcome label .optional{margin-left:8px;font-weight:500;font-size:.8rem;color:var(--mute)}
 .house{padding:clamp(19px,3vw,44px);background:var(--base);border-left:1px solid var(--line)}
 .house h3{margin:0 0 8px;font:italic 700 1.4rem/1.1 var(--display);text-transform:uppercase;letter-spacing:.02em}
 .house ul,.house dl{margin:0 0 17px;font-size:.85rem}
@@ -243,3 +256,5 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 @media(max-height:760px){.guide-steps li:before{font-size:26px}.guide-pages h2{font-size:clamp(28px,2.4vw,44px)}}
 /* Short screens: a slimmer Fluxer card and two recent servers, so the list keeps its room */
 @media(max-height:820px){.side{gap:10px}.fluxer-card{padding:7px 12px;gap:12px}.fc-icon{width:34px;height:34px}.fc-icon svg{width:18px;height:18px}.fc-text small{display:none}.fc-text b{font-size:20px}.recent-list .card:nth-child(n+3){display:none}}
+/* Short screens: the welcome's title on one line and tighter gaps, so both ways in fit */
+@media(max-height:820px) and (min-width:721px){.welcome-form{padding-block:clamp(16px,3vh,28px)}.welcome h2{font-size:clamp(2.2rem,4vw,3.6rem)}.setup-steps{margin:12px 0 14px}.welcome-or{margin:12px 0 8px}.welcome-fluxer{gap:7px}}

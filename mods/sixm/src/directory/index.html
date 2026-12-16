@@ -67,12 +67,18 @@
       <h2 id="welcomeTitle">Welcome to MP Framework</h2>
       <p id="welcomeCopy">Pick the name other players will see. MP Framework remembers it on this installation.</p>
       <ol class="setup-steps" aria-label="First-join steps"><li aria-current="step">Choose a name</li><li>Pick a server</li></ol>
+      <div class="welcome-fluxer" id="welcomeFluxerBox">
+        <p class="recommend">We recommend signing in with Fluxer</p>
+        <div class="wf-row"><button class="primary wf-button" id="welcomeFluxer" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg><span id="welcomeFluxerText">Sign in with Fluxer</span></button><button class="secondary" id="welcomeFluxerCancel" type="button" hidden>Cancel</button></div>
+        <small id="welcomeFluxerNote">Your Fluxer name becomes your character name, and you can join servers that ask for Fluxer.</small>
+      </div>
+      <p class="welcome-or"><span>Or continue without Fluxer</span></p>
       <form id="nameForm" novalidate>
-        <label for="character">Character name</label>
+        <label for="character">Enter a character name <span class="optional">Fluxer is optional</span></label>
         <input id="character" name="character" autocomplete="off" spellcheck="false" maxlength="16" placeholder="e.g. Alex Rivera" aria-describedby="nameHint nameFeedback" required>
         <small id="nameHint">3&ndash;16 characters. Start and end with a letter or number. Spaces, hyphens and underscores are OK.</small>
         <p id="nameFeedback" class="name-feedback" role="status" aria-live="polite" aria-atomic="true"></p>
-        <div class="welcome-actions"><button class="primary" id="saveName" type="button">Save name and browse <span aria-hidden="true">&#8629;</span></button><button class="secondary" id="cancelName" type="button">Not now</button></div>
+        <div class="welcome-actions"><button class="secondary save" id="saveName" type="button">Save name and browse <span aria-hidden="true">&#8629;</span></button><button class="secondary" id="cancelName" type="button">Not now</button></div>
       </form>
     </div>
     <aside class="house" aria-label="Before you join">
