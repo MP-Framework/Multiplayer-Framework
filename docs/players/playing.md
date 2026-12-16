@@ -146,6 +146,7 @@ and press the D-pad direction. A dash means no default.
 | `command_chat` | Start with a slash | / | — |
 | `roster` | Player list | Backtick | RB + Down |
 | `talk` | Hold to talk | N | — |
+| `radio` | Hold to talk on a radio channel (where a server has them) | — | — |
 | `up` | Move up | Up | D-pad Up |
 | `down` | Move down | Down | D-pad Down |
 | `left` | Move left | Left | D-pad Left |

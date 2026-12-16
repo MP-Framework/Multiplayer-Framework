@@ -820,6 +820,198 @@ mod tests {
         drop((mute, stranger, s));
     }
 
+    /// Joins `name` at `x` (placed in the world once the server knows where).
+    fn place(addr: &str, handle: &server::Handle, name: &str, x: f32) -> (Client, u32) {
+        let c = Client::connect(addr, name, Identity::generate().unwrap()).unwrap();
+        let id = id_of(&c);
+        c.send_state(PlayerState {
+            seq: 1,
+            pos: [x, 0.0, 0.0],
+            ..PlayerState::default()
+        });
+        until(|| handle.player(id).is_some_and(|p| p.1.is_some()));
+        (c, id)
+    }
+
+    /// The numbers (`seq`) of the voice frames `c` hears, once `n` have come, 10 s at most.
+    fn heard_seqs(c: &Client, n: usize) -> Vec<u32> {
+        let mut got = Vec::new();
+        until(|| {
+            got.extend(c.take_voice().into_iter().map(|v| v.1));
+            got.len() >= n
+        });
+        got
+    }
+
+    /// A radio channel carries a frame sent with the Radio key held and no
+    /// other: a plain frame from a radio member goes near, as it did before
+    /// there were words. A talk member's frames reach the channel either way,
+    /// a listener's never, and everyone on a channel hears whatever the word.
+    #[test]
+    fn a_radio_channel_carries_a_frame_only_while_the_key_is_held() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        handle.set_voice_policy(server::VoicePolicy::new(8.0, 30.0, 60.0));
+        // Far apart (range 30 m), except the two pairs that are not.
+        let ((a_client, a), (near, _), (far, f), (talk, t), (listen, l), (beside, b)) = (
+            place(&addr, &handle, "a", 0.0),
+            place(&addr, &handle, "near a", 10.0),
+            place(&addr, &handle, "radio", 100.0),
+            place(&addr, &handle, "talk", 200.0),
+            place(&addr, &handle, "listen", 300.0),
+            place(&addr, &handle, "beside listen", 305.0),
+        );
+        let (radio, plain) = (server::VoiceHow::Radio, server::VoiceHow::Talk);
+        assert!(
+            handle.join_voice_channel_as(a, 1, radio) && handle.join_voice_channel_as(f, 1, radio)
+        );
+        assert!(
+            handle.join_voice_channel_as(t, 1, plain)
+                && handle.join_voice_channel_as(l, 1, server::VoiceHow::Listen)
+        );
+        assert!(
+            handle.join_voice_channel_as(b, 2, plain),
+            "on another channel"
+        );
+
+        // Not holding the key: a plain frame from a radio member stays near (as an old client's would).
+        // Holding it: the radio channel hears too, and so does every member of the channel, however it is on it.
+        a_client.send_voice(1, vec![1]);
+        a_client.send_voice_radio(2, vec![2]);
+        assert_eq!(heard_seqs(&near, 2), [1, 2], "a near player hears both");
+        for (who, c) in [("radio", &far), ("talk", &talk), ("listen", &listen)] {
+            assert_eq!(
+                heard_seqs(c, 1),
+                [2],
+                "{who} member hears only the radio frame"
+            );
+        }
+        assert!(
+            beside.take_voice().is_empty(),
+            "not on the channel, not near"
+        );
+
+        // A talk member's plain frames reach the channel. With no radio channel of their own, a
+        // frame sent with the key held is dropped (a client is told when its key is live, a moment late
+        // when a script changes it often), so the key never opens the microphone to those near.
+        talk.send_voice(3, vec![3]);
+        talk.send_voice_radio(4, vec![4]);
+        talk.send_voice(5, vec![5]);
+        for (who, c) in [("a", &a_client), ("radio", &far), ("listen", &listen)] {
+            assert_eq!(
+                heard_seqs(c, 2),
+                [3, 5],
+                "{who} hears a talk member, not the radio frame"
+            );
+        }
+        assert!(near.take_voice().is_empty() && beside.take_voice().is_empty());
+
+        // A listener's frames never reach the channel, key or no key; those near still hear.
+        listen.send_voice(6, vec![6]);
+        listen.send_voice_radio(7, vec![7]);
+        listen.send_voice(8, vec![8]);
+        assert_eq!(
+            heard_seqs(&beside, 2),
+            [6, 8],
+            "the frame with the key held is dropped: a listener has no radio"
+        );
+        for c in [&a_client, &far, &talk, &near] {
+            assert!(c.take_voice().is_empty(), "a listener reaches no one far");
+        }
+
+        // The word can change: a radio member made a talker reaches the channel with plain frames.
+        assert!(handle.join_voice_channel_as(a, 1, plain));
+        a_client.send_voice(9, vec![9]);
+        assert_eq!(heard_seqs(&far, 1), [9]);
+        assert_eq!(heard_seqs(&talk, 1), [9]);
+    }
+
+    /// The server tells a player when they have a radio channel and when
+    /// they have none, which is when their Radio key starts and stops doing
+    /// anything: not for a talk or listen entry, and on every way a radio
+    /// entry ends. A script that changes the word over and over is told about
+    /// in a message or two, the last state being what the player is told.
+    #[test]
+    fn the_server_tells_a_player_when_the_radio_key_is_live() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let policy = server::VoicePolicy::new(8.0, 30.0, 60.0);
+        handle.set_voice_policy(policy);
+        let (client, a) = place(&addr, &handle, "a", 0.0);
+        let (radio, plain, listen) = (
+            server::VoiceHow::Radio,
+            server::VoiceHow::Talk,
+            server::VoiceHow::Listen,
+        );
+        // Waits for the last thing the server says of the radio to be `last`, and gives all it said.
+        let settle = |last: bool| {
+            let mut told = Vec::new();
+            until(|| {
+                for e in client.events() {
+                    if let Event::Script { name, args } = e
+                        && name == server::VOICE_RADIO_EVENT
+                    {
+                        told.push(args[0].as_bool().unwrap());
+                    }
+                }
+                told.last() == Some(&last)
+            });
+            told
+        };
+        assert!(
+            !handle.join_voice_channel_as(404, 1, radio),
+            "a player who is not here"
+        );
+        // A talk or a listen entry is no radio.
+        assert!(
+            handle.join_voice_channel_as(a, 1, plain) && handle.join_voice_channel_as(a, 2, listen)
+        );
+        assert!(handle.join_voice_channel_as(a, 3, radio));
+        assert_eq!(
+            settle(true),
+            [true],
+            "told at once the first time, and not for the others"
+        );
+        // Still on one: nothing to say. Then the word of the last one changes again and again.
+        assert!(
+            handle.join_voice_channel_as(a, 4, radio) && handle.join_voice_channel_as(a, 3, radio)
+        );
+        assert!(handle.leave_voice_channel(a, 3));
+        for _ in 0..50 {
+            assert!(
+                handle.join_voice_channel_as(a, 4, plain)
+                    && handle.join_voice_channel_as(a, 4, radio)
+            );
+        }
+        assert!(handle.join_voice_channel_as(a, 4, plain));
+        let told = settle(false);
+        assert!(
+            told.len() <= 2,
+            "fifty changes were not fifty messages: {told:?}"
+        );
+        // Every way a radio entry ends.
+        assert!(handle.join_voice_channel_as(a, 5, radio));
+        assert_eq!(settle(true).last(), Some(&true));
+        assert!(handle.leave_voice_channel(a, 5));
+        assert_eq!(settle(false).last(), Some(&false), "leaving");
+        assert!(handle.join_voice_channel_as(a, 5, radio));
+        assert_eq!(settle(true).last(), Some(&true));
+        handle.set_voice_policy(policy);
+        assert_eq!(
+            settle(false).last(),
+            Some(&false),
+            "the voice resource restarted"
+        );
+        assert!(handle.join_voice_channel_as(a, 5, radio));
+        assert_eq!(settle(true).last(), Some(&true));
+        handle.set_voice_policy(None);
+        assert_eq!(settle(false).last(), Some(&false), "it stopped");
+        assert!(
+            !handle.join_voice_channel_as(a, 5, radio),
+            "with no policy there are no channels"
+        );
+    }
+
     /// Reliable messages stay whole while datagrams pour in both ways: the
     /// streams' readers must not be dropped mid-message by `select!` (once
     /// they were, and a body was read as a length: "a message of 578036347
@@ -2044,7 +2236,7 @@ mod tests {
         let c = Client::connect(&server.addr.to_string(), "off", Identity::generate().unwrap()).unwrap();
         let v = wait_for(&c, |v| v.id.is_some());
         assert_eq!(v.mod_bits & world::SHARED_WANTED, 0, "the game keeps the police away");
-        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE, "the other features stay");
+        assert_eq!(v.mod_bits, world::SHOVE | world::COMPACT_POSE | world::COMPACT_STATE | world::CAR_LOOKS | world::LARGE_LOOKS | world::COMPACT_VOICE | world::RADIO_VOICE, "the other features stay");
         // The default server takes it up.
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();

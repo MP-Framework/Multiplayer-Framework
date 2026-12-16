@@ -400,7 +400,8 @@ enum Cmd {
     ObjectPose(u32, u32, Vec<u8>),
     ThingAt(crate::proto::ThingMotion),
     Radio(EntityRef, u32, VehicleRadio),
-    Voice(u32, Vec<u8>),
+    /// A frame of voice, and whether the Radio key was held for it.
+    Voice(u32, Vec<u8>, bool),
     Msg(ClientMsg),
     Object(u32, PlayerState),
     Close,
@@ -606,7 +607,21 @@ impl Client {
 
     /// A frame of our voice, counted by `seq`.
     pub fn send_voice(&self, seq: u32, frame: Vec<u8>) {
-        let _ = self.cmd.send(Cmd::Voice(seq, frame));
+        let _ = self.cmd.send(Cmd::Voice(seq, frame, false));
+    }
+
+    /// Whether this server and we both take voice frames sent with the Radio
+    /// key held ([`crate::world::RADIO_VOICE`]).
+    pub fn radio_voice(&self) -> bool {
+        lock(&self.view).mod_bits & crate::world::RADIO_VOICE != 0
+    }
+
+    /// A frame of our voice taken while the Radio key is held: it also
+    /// reaches the radio channels we are on. Only the key may ask for this,
+    /// and only once the server has said we are on one (`sixm:voice:radio`).
+    /// Dropped, not sent as a plain frame, where [`Self::radio_voice`] is false.
+    pub fn send_voice_radio(&self, seq: u32, frame: Vec<u8>) {
+        let _ = self.cmd.send(Cmd::Voice(seq, frame, true));
     }
 
     /// The voice frames that came since the last call.
@@ -780,6 +795,17 @@ impl Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.shut();
+    }
+}
+
+/// The datagram for a frame of our voice. One taken with the Radio key held (`radio`)
+/// goes only where `bits`, what both sides offered, has [`crate::world::RADIO_VOICE`]:
+/// else it is dropped, not sent as a plain frame, which would reach those near.
+fn voice_datagram(bits: u32, seq: u32, frame: &[u8], radio: bool) -> Option<Vec<u8>> {
+    match radio {
+        false => Some(crate::proto::encode_voice(0, seq, frame)),
+        true => (bits & crate::world::RADIO_VOICE != 0)
+            .then(|| crate::proto::encode_voice_radio(0, seq, frame)),
     }
 }
 
@@ -1007,8 +1033,13 @@ async fn run(
                 Some(Cmd::State(s)) => {
                     out.send(Kind::State(Thing::Player(0), said(&s)), Datagram::State { from: 0, state: s }.encode().into());
                 }
-                Some(Cmd::Voice(seq, frame)) => {
-                    let _ = conn.send_datagram(crate::proto::encode_voice(0, seq, &frame).into());
+                Some(Cmd::Voice(seq, frame, radio)) => {
+                    // A frame taken with the Radio key held goes only where both sides have said they
+                    // take it so; sent plain it would reach those near, which the key is not for.
+                    let bits = if radio { lock(&view).mod_bits } else { 0 };
+                    if let Some(packet) = voice_datagram(bits, seq, &frame, radio) {
+                        let _ = conn.send_datagram(packet.into());
+                    }
                 }
                 Some(Cmd::Pose(seq, pose)) => {
                     out.send(Kind::Pose(Thing::Player(0)), crate::proto::encode_pose(0, seq, &pose).into());
@@ -1659,4 +1690,38 @@ fn a_things_place_only_moves_forward() {
     assert_eq!(x(&v), 5.0);
     for late in [to(2, 1, 9.0), to(2, 2, 9.0), to(1, 3, 9.0), to(2, 3, f32::NAN)] { v.thing_moved(&late); }
     assert_eq!(x(&v), 5.0);
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+    use crate::world::{COMPACT_POSE, COMPACT_STATE, RADIO_VOICE};
+
+    /// A frame taken with the Radio key held is sent as one only where both sides
+    /// take it so, and never as a plain frame: that would reach those near.
+    #[test]
+    fn a_radio_frame_is_sent_only_where_the_server_takes_it() {
+        let frame = [0x61, 128];
+        let plain = crate::proto::encode_voice(0, 5, &frame);
+        let radio = crate::proto::encode_voice_radio(0, 5, &frame);
+        assert_ne!(plain, radio);
+        // A server from before the bit answers a Hello with the bits it knows, not this one.
+        let old_server = crate::world::accepted(Some(COMPACT_POSE | COMPACT_STATE)).unwrap();
+        assert_eq!(old_server & RADIO_VOICE, 0);
+        let new_server = crate::world::accepted(crate::world::offer()).unwrap();
+        for (bits, key, sent) in [
+            (old_server, false, Some(plain.clone())),
+            (old_server, true, None),
+            (new_server, false, Some(plain.clone())),
+            (new_server, true, Some(radio)),
+            (0, false, Some(plain)),
+            (0, true, None),
+        ] {
+            assert_eq!(
+                voice_datagram(bits, 5, &frame, key),
+                sent,
+                "{bits:#b} {key}"
+            );
+        }
+    }
 }

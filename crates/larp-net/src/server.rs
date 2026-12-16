@@ -347,8 +347,10 @@ struct Peer {
     radio_sent: Option<(Instant, u32)>,
     voice_mode: u8,
     voice_wideband: bool,
-    /// The voice channels a resource put them on, at most [`VOICE_CHANNELS`].
-    voice_channels: Vec<u32>,
+    /// The voice channels a resource put them on, and how, at most [`VOICE_CHANNELS`].
+    voice_channels: Vec<(u32, VoiceHow)>,
+    /// What they were told of their radio.
+    radio_tell: RadioTell,
     /// Whom they hear talking: who, when last, how far.
     voice_heard: Vec<(u32, Instant, f32)>,
     /// What goes to them of what is near, and how often.
@@ -395,6 +397,97 @@ const RADIO_PER_SECOND: u32 = 24;
 const VOICE_TALKERS: usize = 8;
 /// The most voice channels one player may be on.
 const VOICE_CHANNELS: usize = 8;
+/// The event that tells a player whether they are on a radio channel, so
+/// whether their Radio key does anything.
+pub const VOICE_RADIO_EVENT: &str = "sixm:voice:radio";
+
+/// How a player is on a voice channel. Whatever the word, they hear every
+/// other member; it says only when the others hear them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceHow {
+    /// Whatever they say reaches the channel.
+    Talk,
+    /// The channel hears them only while they hold their Radio key.
+    Radio,
+    /// The channel never hears them.
+    Listen,
+}
+
+impl VoiceHow {
+    /// The word a script says: `"talk"`, `"radio"` or `"listen"`.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "talk" => Some(Self::Talk),
+            "radio" => Some(Self::Radio),
+            "listen" => Some(Self::Listen),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a frame from a talker on `talker`'s channels reaches a listener on
+/// `listener`'s: they share one the talker's word lets the frame onto. A
+/// `radio` frame is one sent while the Radio key is held.
+fn channel_carries(talker: &[(u32, VoiceHow)], listener: &[(u32, VoiceHow)], radio: bool) -> bool {
+    talker.iter().any(|(channel, how)| {
+        (*how == VoiceHow::Talk || (*how == VoiceHow::Radio && radio))
+            && listener.iter().any(|(c, _)| c == channel)
+    })
+}
+
+fn on_radio(channels: &[(u32, VoiceHow)]) -> bool {
+    channels.iter().any(|(_, how)| *how == VoiceHow::Radio)
+}
+
+/// Whether a player's Radio key does anything: they and the server both take
+/// radio voice frames (`mod_bits`, [`crate::world::RADIO_VOICE`]) and they are on a
+/// radio channel. They are told so; a frame sent when it is not so is dropped.
+fn radio_live(mod_bits: u32, channels: &[(u32, VoiceHow)]) -> bool {
+    mod_bits & crate::world::RADIO_VOICE != 0 && on_radio(channels)
+}
+
+/// The most often a player is told about their radio. A change in between
+/// waits for the next tick of `keep`, so a script that changes the word of a
+/// player's channel every frame costs them a message or two a second.
+const RADIO_TELL_EVERY: Duration = Duration::from_millis(500);
+
+/// What a player was last told about their radio, and when.
+#[derive(Default)]
+struct RadioTell {
+    told: bool,
+    at: Option<Instant>,
+}
+
+impl RadioTell {
+    /// What to tell the player now, given whether they are on a radio channel
+    /// (`live`): nothing when they were told that already or were told something
+    /// a moment ago.
+    fn due(&mut self, live: bool, now: Instant) -> Option<bool> {
+        if live == self.told
+            || self
+                .at
+                .is_some_and(|at| now.saturating_duration_since(at) < RADIO_TELL_EVERY)
+        {
+            return None;
+        }
+        (self.told, self.at) = (live, Some(now));
+        Some(live)
+    }
+}
+
+impl Peer {
+    /// Tells a player who takes radio voice frames ([`crate::world::RADIO_VOICE`])
+    /// whether they are on a radio channel now, if they are not told so yet.
+    fn sync_radio(&mut self, now: Instant) {
+        let live = radio_live(self.mod_bits, &self.voice_channels);
+        if let Some(on) = self.radio_tell.due(live, now) {
+            let _ = self.tx.send(ServerMsg::Event {
+                name: VOICE_RADIO_EVENT.to_owned(),
+                args: vec![serde_json::Value::Bool(on)],
+            });
+        }
+    }
+}
 
 /// Whether a listener, who hears `heard` (who, when last, how far), takes
 /// talker `id` at `far` metres: while it has fewer than [`VOICE_TALKERS`]
@@ -860,10 +953,11 @@ impl Hub {
     }
 
     /// Who gets a voice frame of player `id`: those in its zone within its
-    /// range or on one of its voice channels, each hearing at most
+    /// range or on one of its voice channels (`radio`: sent with the Radio key
+    /// held, which opens its radio channels too), each hearing at most
     /// [`VOICE_TALKERS`], the nearest. None for one who sends too fast or
     /// has not said where they are (nor does a listener who has not).
-    fn listeners(&mut self, id: u32, now: Instant) -> Vec<(quinn::Connection, Outbox, VoiceForm)> {
+    fn listeners(&mut self, id: u32, radio: bool, now: Instant) -> Vec<(quinn::Connection, Outbox, VoiceForm)> {
         let Some(policy) = self.voice_policy else { return Vec::new() };
         let Some(talker) = self.peers.get_mut(&id) else { return Vec::new() };
         let (since, count) = match talker.voice_sent {
@@ -876,13 +970,18 @@ impl Hub {
         if count > VOICE_PER_SECOND {
             return Vec::new();
         }
+        // The Radio key counts only for a player who takes radio frames and is on a radio channel
+        // (the client is told so, a moment late when a script changes it often): else it is dropped.
+        if radio && !radio_live(talker.mod_bits, &talker.voice_channels) {
+            return Vec::new();
+        }
         let channels = talker.voice_channels.clone();
         let mut out = Vec::new();
         for (other, p) in self.peers.iter_mut() {
             let Some(far) = p.pos.map(|q| dist(q, at)) else { continue };
             // On a channel they hear however far, but still in the zone: the
             // players a client knows of are those of its zone.
-            let on_channel = p.voice_channels.iter().any(|c| channels.contains(c));
+            let on_channel = channel_carries(&channels, &p.voice_channels, radio);
             if *other == id || p.zone != zone || !far.is_finite() || (far > range && !on_channel) {
                 continue;
             }
@@ -1373,19 +1472,32 @@ impl Handle {
             peer.voice_sent = None;
             peer.voice_heard.clear();
             peer.voice_channels.clear();
+            peer.sync_radio(Instant::now());
         }
     }
 
     /// Puts player `id` on voice channel `channel`, whose members hear one
-    /// another in a zone, however far apart. Whether they are on it: false
-    /// for no player, no voice policy, or [`VOICE_CHANNELS`] already.
+    /// another in a zone, however far apart, and whatever they say reaches
+    /// it. Whether they are on it: false for no player, no voice policy, or
+    /// [`VOICE_CHANNELS`] already.
     pub fn join_voice_channel(&self, id: u32, channel: u32) -> bool {
+        self.join_voice_channel_as(id, channel, VoiceHow::Talk)
+    }
+
+    /// As [`Self::join_voice_channel`], and how: joining a channel they are on
+    /// changes that. A player who is on a radio channel is told so.
+    pub fn join_voice_channel_as(&self, id: u32, channel: u32, how: VoiceHow) -> bool {
         let mut h = hub(&self.hub);
         if h.voice_policy.is_none() { return false }
         let Some(peer) = h.peers.get_mut(&id) else { return false };
-        if peer.voice_channels.contains(&channel) { return true }
-        if peer.voice_channels.len() >= VOICE_CHANNELS { return false }
-        peer.voice_channels.push(channel);
+        if let Some(entry) = peer.voice_channels.iter_mut().find(|(c, _)| *c == channel) {
+            entry.1 = how;
+        } else if peer.voice_channels.len() >= VOICE_CHANNELS {
+            return false;
+        } else {
+            peer.voice_channels.push((channel, how));
+        }
+        peer.sync_radio(Instant::now());
         true
     }
 
@@ -1394,7 +1506,8 @@ impl Handle {
         let mut h = hub(&self.hub);
         let Some(peer) = h.peers.get_mut(&id) else { return false };
         let before = peer.voice_channels.len();
-        peer.voice_channels.retain(|c| *c != channel);
+        peer.voice_channels.retain(|(c, _)| *c != channel);
+        peer.sync_radio(Instant::now());
         peer.voice_channels.len() != before
     }
 
@@ -1739,6 +1852,8 @@ async fn keep(shared: Shared, log: Log) {
                 }
             }
             h.sync_things();
+            let now = Instant::now();
+            for p in h.peers.values_mut() { p.sync_radio(now); }
             let at: Vec<(u32, [f32; 3])> = h.peers.iter().filter_map(|(id, p)| p.pos.map(|q| (*id, q))).collect();
             let before: BTreeMap<u32, Option<u32>> = h.peers.iter().map(|(id, p)| (*id, p.population.and_then(|(l, _)| l))).collect();
             let cars: Vec<RideCar> = h.peers.iter().filter_map(|(id, p)| {
@@ -2133,6 +2248,110 @@ fn relay_encodes_once_only_with_listeners() {
         let legacy = crate::compact_state::unpack(&bytes).unwrap_or(bytes.to_vec());
         assert_eq!(Datagram::decode(&legacy), Some(state));
     });
+}
+
+#[test]
+fn a_channel_carries_a_frame_by_the_talkers_word() {
+    use VoiceHow::{Listen, Radio, Talk};
+    // (the talker's word, whether the frame is a radio one, whether it reaches a member of the channel)
+    for (how, radio, reaches) in [
+        (Talk, false, true),
+        (Talk, true, true),
+        (Radio, false, false),
+        (Radio, true, true),
+        (Listen, false, false),
+        (Listen, true, false),
+    ] {
+        // Whatever word the listener is on the channel by, it hears.
+        for theirs in [Talk, Radio, Listen] {
+            assert_eq!(
+                channel_carries(&[(1, how)], &[(1, theirs)], radio),
+                reaches,
+                "{how:?} {radio} to {theirs:?}"
+            );
+            assert!(
+                !channel_carries(&[(1, how)], &[(2, theirs)], radio),
+                "another channel"
+            );
+        }
+    }
+    // The channel the frame goes by is one they share, in the word that carries it.
+    let talker = [(1, Radio), (2, Talk), (3, Listen)];
+    assert!(
+        channel_carries(&talker, &[(2, Listen)], false),
+        "a talk channel, key or no key"
+    );
+    assert!(
+        !channel_carries(&talker, &[(1, Talk), (3, Talk)], false),
+        "not by radio or listen entries"
+    );
+    assert!(
+        channel_carries(&talker, &[(1, Talk), (3, Talk)], true),
+        "with the key, by the radio one"
+    );
+    assert!(
+        !channel_carries(&talker, &[(3, Radio)], true),
+        "never by the listen entry"
+    );
+    assert!(!channel_carries(&[], &[(1, Talk)], true) && !channel_carries(&talker, &[], true));
+    assert!(on_radio(&talker) && !on_radio(&[(1, Talk), (2, Listen)]) && !on_radio(&[]));
+    assert_eq!(
+        ["talk", "radio", "listen", "Radio", "", "scan"].map(VoiceHow::parse),
+        [Some(Talk), Some(Radio), Some(Listen), None, None, None]
+    );
+}
+
+#[test]
+fn the_radio_key_is_live_only_with_the_bit_and_a_radio_channel() {
+    use VoiceHow::{Listen, Radio, Talk};
+    let (old, new) = (
+        crate::world::COMPACT_POSE | crate::world::COMPACT_STATE,
+        crate::world::offer().unwrap(),
+    );
+    assert_eq!(new & crate::world::RADIO_VOICE, crate::world::RADIO_VOICE);
+    // A client from before the bit, on a radio channel: not told, and its radio frames are dropped.
+    assert!(!radio_live(old, &[(1, Radio)]) && !radio_live(0, &[(1, Radio)]));
+    assert!(radio_live(new, &[(1, Talk), (2, Radio)]));
+    assert!(!radio_live(new, &[(1, Talk), (2, Listen)]) && !radio_live(new, &[]));
+}
+
+#[test]
+fn a_player_is_told_about_their_radio_at_most_twice_a_second() {
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut tell = RadioTell::default();
+    assert_eq!(
+        tell.due(false, at(0)),
+        None,
+        "nothing to say of a radio they never had"
+    );
+    assert_eq!(
+        tell.due(true, at(1)),
+        Some(true),
+        "told at once the first time"
+    );
+    assert_eq!(tell.due(true, at(2)), None, "not twice");
+    // A script that changes the word every frame: the changes wait, and the last state is what is told.
+    for ms in 3..400 {
+        assert_eq!(tell.due(ms % 2 == 0, at(ms)), None, "{ms}");
+    }
+    assert_eq!(
+        tell.due(true, at(401)),
+        None,
+        "back to what they were told: nothing to say"
+    );
+    assert_eq!(tell.due(false, at(450)), None, "inside the window");
+    assert_eq!(
+        tell.due(false, at(501)),
+        Some(false),
+        "once the window has passed"
+    );
+    assert_eq!(tell.due(false, at(5000)), None);
+    assert_eq!(
+        tell.due(true, at(5000)),
+        Some(true),
+        "a change long after is told at once"
+    );
 }
 
 #[test]
@@ -2819,6 +3038,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             voice_mode: 1,
             voice_wideband:false,
             voice_channels: Vec::new(),
+            radio_tell: RadioTell::default(),
             voice_heard: Vec::new(),
             feed: Feed::default(),
             out: Outbox::new(conn.clone(), GATHER),
@@ -3253,12 +3473,12 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                         hub(&shared).thing_motion(id, session, m);
                     }
                 }
-                Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
-                    if let Some((_, seq, frame)) = crate::proto::decode_voice(&bytes) {
+                Ok(bytes) if crate::proto::decode_voice_marked(&bytes).is_some() => {
+                    if let Some((radio, seq, frame)) = crate::proto::decode_voice_marked(&bytes) {
                         // Only a server makes compact frames. One from a game is dropped:
                         // an older listener could not tell it apart.
                         if frame.first() == Some(&crate::proto::OPUS_VOICE_MARKER) { continue; }
-                        let others = hub(&shared).listeners(id, Instant::now());
+                        let others = hub(&shared).listeners(id, radio, Instant::now());
                         if others.is_empty() { continue; }
                         let forms = voice_forms(frame);
                         let packets = [VoiceForm::Legacy, VoiceForm::Dual, VoiceForm::Compact].map(|f|
@@ -3559,11 +3779,11 @@ fn depart(shared: &Shared, me: &PlayerInfo, connection: usize, log: &Log) -> boo
 
 #[test]
 fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
-    use crate::world::{CAR_LOOKS, COMPACT_POSE, COMPACT_STATE, COMPACT_VOICE, SHARED_WANTED, SHOVE, offer};
+    use crate::world::{CAR_LOOKS, COMPACT_POSE, COMPACT_STATE, COMPACT_VOICE, RADIO_VOICE, SHARED_WANTED, SHOVE, offer};
     let all = offer();
     assert_eq!(welcome_bits(all, true, true), all);
     assert_ne!(welcome_bits(all, true, true).unwrap() & SHARED_WANTED, 0);
-    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE));
+    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), true, true), Some(SHARED_WANTED));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), false, true), None, "nothing left: as an old server");
     assert_eq!(welcome_bits(None, true, true), None);

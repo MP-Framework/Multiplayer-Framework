@@ -1215,6 +1215,7 @@ pub fn tick(m: &Mod) {
                 crate::vehicle_looks::reset_session();
                 crate::scene::reset();
                 crate::radio::reset();
+                crate::voice::set_radio_armed(false);
                 crate::npcs::set_traffic(true);
                 // The server may keep story players and free roam apart.
                 let story = crate::story::active(m);
@@ -1256,6 +1257,17 @@ pub fn tick(m: &Mod) {
                 let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
                 crate::npcs::set_traffic(on);
                 m.log(&format!("npcs: traffic sharing {}", if on { "on" } else { "off" }));
+            }
+            // The server says whether the player is on a radio channel: only then does the Radio key do anything.
+            if let Event::Script { name, args } = &e
+                && name == "sixm:voice:radio"
+            {
+                crate::voice::set_radio_armed(
+                    args.first().and_then(|v| v.as_bool()).unwrap_or(false),
+                );
+            }
+            if matches!(e, Event::Disconnected(_) | Event::Refused(_)) {
+                crate::voice::set_radio_armed(false);
             }
             if let Event::Script { name, args } = &e
                 && name == "sixm:flightreq"

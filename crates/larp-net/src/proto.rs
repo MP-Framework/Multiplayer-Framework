@@ -1357,6 +1357,10 @@ pub fn decode_radio(b: &[u8]) -> Option<(EntityRef, u32, VehicleRadio)> {
 /// pose is: tag, who (0 from a client), a count, then the codec's bytes
 /// (`mods/sixm/VOICE.md`). Peers that do not know the tag drop it.
 const VOICE: u8 = 5;
+/// A voice frame sent while the player holds their Radio key: tag 5's layout
+/// under its own tag, client to server only. The server relays it as tag 5.
+/// A server that does not know the tag drops it.
+const VOICE_RADIO: u8 = 8;
 pub const MAX_VOICE: usize = 400;
 pub const LEGACY_VOICE_LEN: usize = 161;
 pub const LEGACY_VOICE_MARKER: u8 = 0x61;
@@ -1386,9 +1390,28 @@ pub fn encode_voice(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
     b
 }
 
+/// A frame of voice sent while the Radio key is held (see [`VOICE_RADIO`]).
+pub fn encode_voice_radio(from: u32, seq: u32, frame: &[u8]) -> Vec<u8> {
+    let mut b = encode_voice(from, seq, frame);
+    b[0] = VOICE_RADIO;
+    b
+}
+
+/// `(radio, seq, frame)` of a voice datagram a client sent: `radio` if it was
+/// sent with the Radio key held. What [`decode_voice`] reads is never radio.
+pub fn decode_voice_marked(b: &[u8]) -> Option<(bool, u32, &[u8])> {
+    let radio = *b.first()? == VOICE_RADIO;
+    voice_tagged(b, if radio { VOICE_RADIO } else { VOICE })
+        .map(|(_, seq, frame)| (radio, seq, frame))
+}
+
 /// `(from, seq, frame)` of a voice datagram.
 pub fn decode_voice(b: &[u8]) -> Option<(u32, u32, &[u8])> {
-    if *b.first()? != VOICE || b.len() > 9 + MAX_VOICE {
+    voice_tagged(b, VOICE)
+}
+
+fn voice_tagged(b: &[u8], tag: u8) -> Option<(u32, u32, &[u8])> {
+    if *b.first()? != tag || b.len() > 9 + MAX_VOICE {
         return None;
     }
     let u32_at = |i: usize| Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?));
@@ -1819,6 +1842,30 @@ mod tests {
         let mut bad_kind = encode_radio(EntityRef::Player(1), 1, radio);
         bad_kind[1] = 2;
         assert!(decode_radio(&bad_kind).is_none());
+    }
+
+    #[test]
+    fn a_voice_frame_sent_with_the_radio_key_held_has_a_tag_of_its_own() {
+        let frame = [0x61, 128, 7];
+        let (plain, radio) = (encode_voice(0, 9, &frame), encode_voice_radio(0, 9, &frame));
+        // The same layout under another tag.
+        assert_eq!(plain[1..], radio[1..]);
+        assert_ne!(plain[0], radio[0]);
+        assert_eq!(decode_voice_marked(&plain), Some((false, 9, &frame[..])));
+        assert_eq!(decode_voice_marked(&radio), Some((true, 9, &frame[..])));
+        // What the server relays, and what a listener reads, is tag 5 whatever was sent: never the radio tag.
+        assert_eq!(decode_voice(&plain), Some((0, 9, &frame[..])));
+        assert!(decode_voice(&radio).is_none());
+        // A server before the tag drops it cleanly: no datagram decoder it has reads it.
+        assert!(Datagram::decode(&radio).is_none());
+        assert!(decode_pose(&radio).is_none());
+        assert!(decode_object_pose(&radio).is_none());
+        assert!(decode_radio(&radio).is_none());
+        // Bounded as a plain frame is, and truncation is rejected.
+        assert!(decode_voice_marked(&radio[..8]).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE + 1])).is_none());
+        assert!(decode_voice_marked(&encode_voice_radio(0, 1, &[0; MAX_VOICE])).is_some());
+        assert!(decode_voice_marked(&[]).is_none());
     }
 
     #[test]

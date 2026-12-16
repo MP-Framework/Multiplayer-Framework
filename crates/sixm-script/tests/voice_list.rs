@@ -100,3 +100,13 @@ fn not_while_this_player_is_nowhere() {
     assert_eq!(at(&vm, 0.3, "placed = false"), json!("sixm-voicelist-hide"));
     assert_eq!(at(&vm, 0.6, "placed = true"), json!([["P2"], 0]));
 }
+
+#[test]
+fn someone_heard_over_the_radio_is_listed_like_anyone_with_how_far() {
+    // A radio frame reaches the listener as an ordinary voice frame, so
+    // `voice.talking` is true for the talker however far they are: the
+    // list shows them with their real distance, the same as a near one.
+    let vm = vm();
+    assert_eq!(at(&vm, 0.0, "people[2].pos = {x=900, y=0, z=0}; talk[2] = true"), json!([["P2"], 0]));
+    assert_eq!(vm.eval("return sent[#sent].list.rows[1].d").unwrap(), json!(900));
+}

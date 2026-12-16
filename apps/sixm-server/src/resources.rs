@@ -58,7 +58,7 @@ use std::sync::{Arc, RwLock};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy};
+use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoiceHow, VoicePolicy};
 use larp_net::{Bundle, Impact, PlayerInfo};
 use mlua::{Lua, LuaSerdeExt, Value, Variadic};
 use serde::Deserialize;
@@ -1218,7 +1218,18 @@ impl Host {
                 Ok(h.set_voice_mode(id, mode))
             })?;
             let h = self.handle.clone();
-            vm.function("voice", "join", move |_, (id, channel): (u32, u32)| Ok(h.join_voice_channel(id, channel)))?;
+            vm.function(
+                "voice",
+                "join",
+                move |_, (id, channel, how): (u32, u32, Option<String>)| {
+                    // No word is "talk", as it was before there were words; one that is not a word joins no one.
+                    let how = match how.as_deref() {
+                        None => Some(VoiceHow::Talk),
+                        Some(word) => VoiceHow::parse(word),
+                    };
+                    Ok(how.is_some_and(|how| h.join_voice_channel_as(id, channel, how)))
+                },
+            )?;
             let h = self.handle.clone();
             vm.function("voice", "leave", move |_, (id, channel): (u32, u32)| Ok(h.leave_voice_channel(id, channel)))?;
         }

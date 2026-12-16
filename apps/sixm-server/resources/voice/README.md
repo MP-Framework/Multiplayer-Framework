@@ -46,9 +46,8 @@ microphone. Nothing records audio. Clients older than 129 that already
 support SixM voice keep normal push-to-talk on upgraded servers. Build 129+
 does not open audio on a server that does not advertise this resource.
 
-This first port implements proximity modes and voice channels; it does not
-yet implement pma-voice's calls, a radio key of its own, or its FiveM
-scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
+This first port implements proximity modes, voice channels and a radio key; it does not
+yet implement pma-voice's calls or its FiveM scripting API. Build 130 uses wideband Opus in the same bounded datagram as the legacy
 fallback. Only clients that advertise the decoder receive the enhancement;
 older players can still use the previous 8 kHz audio. The server splits each
 frame: a game that agreed to compact voice gets only the Opus part (about 60
@@ -64,6 +63,18 @@ number, with `emit("voice:join", id, channel)` and takes them off with
 `emit("voice:leave", id, channel)`. A player's own client cannot send these.
 Within the voice resource they are `voice.join` and `voice.leave`.
 
+A third word says how the player is on the channel:
+`emit("voice:join", id, channel, how)`, with `how` one of
+
+- `"talk"` (the default): whatever they say reaches the channel. A phone call.
+- `"radio"`: the channel hears them only while they hold their Radio key.
+- `"listen"`: the channel never hears them. A scanner.
+
+Every word hears the whole channel. Joining a channel again with another word
+changes it, and a word that is not one of these joins no one. A player binds
+the Radio key in Settings, under Controls; it has no key until they do, and
+takes the same hold keys and mouse buttons as the talk key.
+
 - Everyone on the channel hears everyone else on it in the same zone, at any
   distance, whatever range mode the talker is in. The client does not lower
   the volume with distance, so a far member is heard at normal level.
@@ -78,8 +89,19 @@ Within the voice resource they are `voice.join` and `voice.leave`.
 - A channel does not cross zones, and a player is on at most 8 channels.
 - Anyone whose position the server does not know yet neither reaches nor
   hears anyone, channel or not.
-- There is no radio key: being on a channel means the others hear your normal
-  talk key. Your resource decides who may join.
+- The Radio key opens the microphone only while it is held, and only for a
+  player on a `"radio"` channel; no script, event or setting can open it. While it
+  is held the frame also reaches the player's `"talk"` and `"radio"` channels. The
+  talk key alone reaches `"talk"` channels only. People near you hear you
+  either way, as in a room: use a short range if you do not want that.
+- A player on a `"radio"` channel is told so with the client event
+  `sixm:voice:radio`, and only then does the key do anything. Calling
+  `voice.join` often is safe: a repeat changes nothing, and the player is told
+  at most twice a second.
+- Radio needs a client and a server that both offer it (`world.rs`, `RADIO_VOICE`). An
+  older client on a `"radio"` channel hears it but cannot talk to it: its talk key
+  reaches only the people near it. On an older server the Radio key does nothing.
+- Your resource decides who may join.
 - Channels end when the voice resource stops or restarts, and when the player leaves.
   A resource that stops does not take its players off their channels.
 

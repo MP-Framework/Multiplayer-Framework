@@ -42,6 +42,7 @@ connection is closed and leaves as usual.
 | Chat (T) | \`/w <player> <message>\` | Whisper to another player on servers with the default chat resource. |
 | F3 | Spawn menu | Spawn a car or change character. \`/ped reset\` restores yours. |
 | Unbound | Hot mic on / off | Optional in Voice chat settings or `voice hotmic on` / `voice hotmic off`. Stay in front and watch the HOT MIC mark; menus do not mute it. |
+| Unbound | Radio (hold) | Talk on a radio channel, on servers that have them. Set the key in Settings, under Controls, or with `mod sixm bind radio <key>` (`mouse5`, `capslock`). It does nothing until a server puts you on a radio channel. |
 | N (hold) | Proximity voice | Talk to players nearby. Change the key in Settings, under Controls, or with \`mod sixm bind talk <key>\` (\`mouse4\`, \`capslock\`, \`v\`). \`/voicerange whisper\|normal\|shout\` sets how far. |
 | H | Passenger seat | Get into a car as a passenger. |
 | Backtick | Player list | See who's online. |

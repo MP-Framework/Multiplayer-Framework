@@ -106,7 +106,7 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `world.set_people` | `number` | The same for people on foot. `world.get()` has it as `people`. | `world.set_people(0.8)` |
 | `world.set_weather` | `name, instant?` | `true` (and `"queued"` while another change runs), or `false` and why. `sunny`, `clear`, `clouds`, `overcast`, `fog`, `drizzle`, `rain`, `thunder`, `hurricane`, `none` (each player's own) or `cycle`. Normally blends for 30 seconds. | `world.set_weather("thunder", true)` |
 | `voice.set_mode` | `id, mode` | Only `voice`. Returns metres or nil for missing player, policy or mode. Byte 0 whisper, 1 normal, 2 shout. | `voice.set_mode(id, 1)` |
-| `voice.join` | `id, channel` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. Returns true, also if they already were on it; false for a missing player, no voice policy, or 8 channels already. Players on a channel hear one another's talking in the same zone however far apart, within the usual limit of 8 talkers heard at once. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3)` |
+| `voice.join` | `id, channel, how?` | Only `voice`. Puts the player on voice channel `channel`, a whole number from 0. `how` says when the channel hears them: `"talk"` (the default: whatever they say reaches it), `"radio"` (only while they hold their Radio key) or `"listen"` (never). Everyone on a channel hears the others whatever their `how`, in the same zone however far apart, within the usual limit of 8 talkers heard at once. Joining a channel they are on changes `how`. Returns true, also if nothing changed; false for a missing player, no voice policy, a `how` that is not one of the three words, or 8 channels already. Safe to call every frame: a repeat changes nothing, and a player is told about their radio (`sixm:voice:radio`) at most twice a second. See the [voice resource](../../apps/sixm-server/resources/voice/README.md). | `voice.join(id, 3, "radio")` |
 | `voice.leave` | `id, channel` | Only `voice`. Takes the player off the channel. Returns true if they were on it. Stopping or restarting `voice` and a player leaving do this for you. | `voice.leave(id, 3)` |
 
 ## Client
@@ -304,7 +304,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `peds:open` | `src, ticket` | Server. Positive connected source; one decimal ticket string (1-9 digits); one response per 0.5 seconds per player. |
 | `menu_select` | `id` | Client local, only to the page owner. Visibility never authorises gameplay. | `on("menu_select", print)` |
 | `peds:pages` | `ticket, flags` | Client. One matching receipt within 3.5 seconds per open. Boolean true exposes a known local shortcut. Ignore late or duplicate replies. Never use this as shared authority. |
-| `voice:join` | `id, channel` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3)` |
+| `voice:join` | `id, channel, how?` | Server, from another server script's `emit` (handled by `voice`). Same as `voice.join`. A player's client cannot send it: `on` hears server scripts only. | `emit("voice:join", id, 3, "radio")` |
 | `voice:leave` | `id, channel` | Server, as above. Same as `voice.leave`. | `emit("voice:leave", id, 3)` |
 | `save:hello` | `src` | Server. Requests free-roam restore, zone 0 only. | `net.on("save:hello", fn)` |
 | `save:restore` | `saved` | Client. `{x,y,z,ped}` (ped optional) or false. | `net.on("save:restore", fn)` |
@@ -312,6 +312,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `sixm:mode` | `src, story` | Server. Story boolean for chat zones and handshake for traffic. | `net.on("sixm:mode", fn)` |
 | `sixm:scene` | `src, alone` | Server. Story scene isolation boolean. | `net.on("sixm:scene", fn)` |
 | `sixm:traffic` | `enabled` | Client. Traffic resource replies true. | `net.on("sixm:traffic", fn)` |
+| `sixm:voice:radio` | `live` | Client. Sent by the server (the `voice` resource) when the player gains their first `"radio"` voice channel (true) or loses their last (false), and only to a client that takes radio voice. Until it is true, the player's Radio key does nothing. It changes nothing a script can do: it cannot open the microphone, which only the held key does. | `net.on("sixm:voice:radio", fn)` |
 | `sixm:stats` | `src, line` | Server. Filtered stats string under 400 bytes. | `net.on("sixm:stats", fn)` |
 | `sixm:flightreq` | `report` | Client. Bug report number as text, recorder request. | `net.on("sixm:flightreq", fn)` |
 | `sixm:flight` | `src, id, why, n, text` | Server. Filtered strings up to 16/40/3/400 bytes; first 2500 accepted lines per sender per run. | `net.on("sixm:flight", fn)` |

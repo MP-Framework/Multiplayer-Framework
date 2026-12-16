@@ -17,9 +17,12 @@ pub const COMPACT_VOICE: u32 = 256;
 /// Both endpoints accept up to 256 fitted parts per vehicle look
 /// ([`crate::proto::MAX_VEHICLE_LOOKS_PARTS`]); without it, 64.
 pub const LARGE_LOOKS: u32 = 128;
-const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE; // MAP stays off
+/// Voice frames sent with the Radio key held ([`crate::proto::encode_voice_radio`]),
+/// and the server's word that a player is on a radio channel (`sixm:voice:radio`).
+pub const RADIO_VOICE: u32 = 512;
+const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE; // MAP stays off
 /// Every feature, MAP too. A new one goes here as well.
-const FEATURES: [u32; 8] = [MAP, SHOVE, COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, CAR_LOOKS, LARGE_LOOKS, COMPACT_VOICE];
+const FEATURES: [u32; 9] = [MAP, SHOVE, COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, CAR_LOOKS, LARGE_LOOKS, COMPACT_VOICE, RADIO_VOICE];
 // Each feature is a bit of its own: none is two bits, two never share one, and none is left out.
 const _: () = {
     let (mut i, mut all) = (0, 0);
@@ -103,7 +106,7 @@ mod tests {
         assert_eq!(negotiate(0, Some(MAP)), None);
         assert_eq!(negotiate(MAP, Some(2)), None);
         assert_eq!(negotiate(MAP, Some(u32::MAX)), Some(MAP));
-        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE));
+        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE));
         let old = COMPACT_POSE | COMPACT_STATE;
         assert_eq!(accepted(Some(old)), Some(old));
         assert_eq!(negotiate(old, offer()), Some(old));
@@ -134,7 +137,7 @@ mod tests {
         // answer has no car looks, so the new client sees it was not agreed.
         assert_eq!(offer().unwrap() & before, before);
         assert_eq!(offer_without(0), offer());
-        assert_eq!(offer_without(CAR_LOOKS), Some(before | SHARED_WANTED | SHOVE | LARGE_LOOKS | COMPACT_VOICE));
+        assert_eq!(offer_without(CAR_LOOKS), Some(before | SHARED_WANTED | SHOVE | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE));
     }
     #[test]
     fn compact_voice_needs_both_sides() {
@@ -146,6 +149,24 @@ mod tests {
         assert_eq!(accepted(Some(COMPACT_VOICE)), Some(COMPACT_VOICE), "a bit of its own");
         assert_eq!(offer_without(COMPACT_VOICE).unwrap() & COMPACT_VOICE, 0);
         assert_eq!(COMPACT_VOICE & (MAP | SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS), 0);
+    }
+    #[test]
+    fn radio_voice_needs_both_sides() {
+        // What a build from before the bit offers, and what a server from before it answers with.
+        let before = COMPACT_POSE | COMPACT_STATE;
+        assert_eq!(
+            accepted(Some(before)),
+            Some(before),
+            "an old client or an old server's answer: no radio voice"
+        );
+        assert_eq!(accepted(offer()), offer());
+        assert_eq!(accepted(offer()).unwrap() & RADIO_VOICE, RADIO_VOICE);
+        assert_eq!(
+            accepted(Some(RADIO_VOICE)),
+            Some(RADIO_VOICE),
+            "a bit of its own: it does not ride on another"
+        );
+        assert_eq!(accepted(None), None);
     }
     #[test]
     fn snapshot_checks() {
