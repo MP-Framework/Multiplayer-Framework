@@ -75,8 +75,9 @@ together. A database write failure stops that account pending investigation.
 
 Only server events award prizes: race:finished(id,place,starters,name,token),
 sprint:finished(id,place,starters,distance,token), bounty:claimed(id,kills),
-turf:taken(id), turf:held(id,name). Race and sprint run tokens prevent repeated
-awards during the session. Solo races do not pay. The original solo sprint
+bounty:survived(id,kills), turf:taken(id), turf:held(id,name). A bounty pays
+more for each kill it was set for (PROGRESS.bounty). Race and sprint run
+tokens prevent repeated awards during the session. Solo races do not pay. The original solo sprint
 prize remains. No other prize resource is needed.
 
 The client sends online:hello. wallet:balance sends the current whole-dollar

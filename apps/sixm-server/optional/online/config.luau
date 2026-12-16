@@ -10,7 +10,8 @@ PROGRESS = {
 		race_win = 200,      -- winning one, on top of finishing (race)
 		sprint_win = 150,    -- winning a /sprint (sprint)
 		turf_take = 250,     -- your crew takes a turf while you're in it (crews)
-		bounty = 200,        -- claiming a bounty (events)
+		bounty = 200,        -- claiming a bounty (events), plus bounty.kill_xp a kill
+		bounty_survived = 300, -- surviving one to the end (events), plus bounty.kill_xp a kill
 		online = 10,         -- every 10 minutes in the game
 	},
 
@@ -33,6 +34,9 @@ PROGRESS = {
 		{what="bounty", count=1, text="Claim a bounty"},
 		{what="online", count=6, text="Play for an hour (%d x 10 min)"},
 	},
+	-- Bounties: money for claiming one and for surviving one, and how much
+	-- more money and XP each of the target's kills adds (counted up to max_kills).
+	bounty = {cash = 250, survive_cash = 500, kill_cash = 50, kill_xp = 50, max_kills = 10},
 	daily_xp = 500,          -- for each task done
 	daily_cash = 1000,
 	-- All three done: this much more, plus streak_step for each day in a row
