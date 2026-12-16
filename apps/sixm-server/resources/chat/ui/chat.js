@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id), frame=$('chat'), log=$('history'), form=$('compose'), line=$('line');
-const tones={dim:'#d0bacc',warn:'#ffbd90',text:'#fff1e6',accent:'#ffae96',good:'#8cebd7',value:'#f1e2fb'};
+const tones={dim:'#a1a1aa',warn:'#fbbf24',text:'#fafafa',accent:'#93c5fd',good:'#86efac',value:'#e4e4e7'};
 let state=null,recall=null,draft='',pending=false,epoch=0;
 const toBottom=()=>{log.scrollTop=log.scrollHeight;};
 let lastEdit=null;
@@ -107,7 +107,7 @@ window.addEventListener('message',({data:d})=>{
 line.oninput=e=>{recall=null;resetTab();if(!composing&&!e.isComposing){checkLength();suggestions();}};
 form.onsubmit=e=>{e.preventDefault();void action('send');};
 $('send').onclick=()=>void action('send');
-$('close').onclick=()=>action('close');
+$('close').onclick=()=>void action('close');
 window.addEventListener('keydown',e=>{
   if(!state?.open||e.isComposing||e.keyCode===229)return;
   // Do not rely on WebView's implicit form submission. Consume repeats too

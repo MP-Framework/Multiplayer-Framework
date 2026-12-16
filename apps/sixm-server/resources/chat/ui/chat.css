@@ -1,10 +1,29 @@
-#chat{position:fixed;top:6vh;left:clamp(12px,3vw,50px);width:min(630px,calc(100vw - 24px));font-size:clamp(13px,1.12vw,16px)}
-#history{max-height:34vh;overflow:auto;scrollbar-width:thin;white-space:pre-wrap;overflow-wrap:anywhere;text-shadow:0 1px 4px #000,0 2px 9px #000;display:flex;flex-direction:column;gap:2px;padding:8px 12px;background:#1510208a;border-radius:6px}
-#history:empty{display:none}#compose{margin-top:5px;padding:10px 12px;background:#20162bf5;border:1px solid #ffae9660;border-radius:6px}#compose label{display:block;color:var(--warm);font-weight:700;margin-bottom:5px}.entry{display:flex;gap:6px}.entry input{flex:1;min-width:0;color:var(--ink);background:#100d1b;border:1px solid var(--line);border-radius:4px;padding:8px;font:inherit}
-.entry input:focus-visible{outline:2px solid var(--mint);outline-offset:1px}#suggestions{margin:3px 0;padding-left:18px;color:var(--quiet)}#chat-status{margin:0;color:var(--warm)}
-
-#compose{background:#1b1b2af5;border:1px solid #a9a1ba57;border-top:2px solid #ffae99;border-radius:9px}
-#compose label{color:#ffae99}.entry input{border-radius:6px}
-:root[data-sixm-input=pad] .entry input:focus{outline:2px solid #9af1da;outline-offset:1px}
-.chat-hints{display:none;justify-content:flex-end;gap:14px;color:#d0bacc;font-size:.76rem;margin-top:6px}
+/* Separate WebViews: reserve the left half for chat, the right for F3. */
+#chat{position:fixed;top:clamp(7rem,22vh,14rem);left:1.25rem;width:min(36rem,calc(50vw - 2rem));font-size:clamp(13px,1.05vw,16px)}
+#history{max-height:30vh;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--accent-strong) transparent;white-space:pre-wrap;overflow-wrap:anywhere;text-shadow:0 1px 2px #000;display:flex;flex-direction:column;gap:2px;padding:.5rem .75rem;background:#09090ba6;border:1px solid #27272a99;border-radius:8px}
+#history:empty{display:none}
+#compose{margin-top:.375rem;padding:.375rem;background:#09090bf2;border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 30px #00000080}
+.entry{display:flex;gap:.5rem}
+.entry input{flex:1;min-width:0;height:2.25rem;padding:0 .625rem;color:var(--ink);background:transparent;border:1px solid transparent;border-radius:6px;font:inherit}
+.entry input::placeholder{color:var(--faint)}
+.entry input:focus{outline:0}
+#send{height:2.25rem;padding:0 1rem;border:0;background:var(--ink);color:#18181b}
+#send:hover{background:#e4e4e7}
+#close{color:var(--quiet);background:var(--accent)}
+#close:is(:hover,:focus-visible){color:var(--ink);background:var(--accent-strong)}
+/* Compact screens: stack above F3, scrolling history before the composer. */
+@media(max-width:640px){
+  #chat{top:22vh;width:calc(100vw - 2.5rem);max-height:35vh;display:flex;flex-direction:column;overflow:auto}
+  #history{min-height:0;flex:1 1 auto}
+  #compose{flex:none}
+  #send,#close{padding:0 .5rem}
+}
+#suggestions{list-style:none;margin:.375rem 0 0;padding:.375rem 0 0;border-top:1px solid var(--line);color:var(--quiet);font-size:.8125em}
+#suggestions:empty{display:none}
+#suggestions li{padding:.3rem .5rem;border-radius:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#suggestions li:first-child{background:var(--accent);color:var(--ink)}
+#chat-status{margin:.375rem .625rem .25rem;color:var(--danger);font-size:.8125em}
+#chat-status:empty{display:none}
+:root[data-sixm-input=pad] .entry input:focus{border-color:var(--faint)}
+.chat-hints{display:none;justify-content:flex-end;gap:1rem;margin:.375rem .5rem .125rem;color:var(--quiet);font-size:.75em}
 :root[data-sixm-input=pad] .chat-hints{display:flex}

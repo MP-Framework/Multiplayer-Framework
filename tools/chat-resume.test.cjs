@@ -83,3 +83,18 @@ test('an admin tag shows bold in its colour, the rest of the line as before', ()
   assert.equal(spans[1].style.fontWeight,undefined);
   assert.equal(spans[2].style.fontWeight,undefined);
 });
+test('mouse close, Escape and pad back close the active chat without sending its draft', () => {
+  const nodes = {}, events = {}, requests = [];
+  let pad;
+  const document = {getElementById(id) {
+    return nodes[id] ??= {dataset:{codepoints:'200'},addEventListener(){},replaceChildren(){},focus(){},setSelectionRange(){}};
+  }};
+  vm.runInNewContext(source, {document, window:{
+    addEventListener(k,f){events[k]=f;}, SixMPad:{bind(_,handlers){pad=handlers;}}
+  }, fetch(_,options){requests.push(JSON.parse(options.body));return Promise.resolve({json:()=>({})});}});
+  events.message({data:{type:'sixm-server-chat',open:true,session:7,edit:1,initial:'draft'}});
+  nodes.close.onclick();
+  events.keydown({key:'Escape',preventDefault(){}});
+  pad.back();
+  assert.deepEqual(requests,Array(3).fill({action:'close',text:'',session:7}));
+});

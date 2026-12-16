@@ -32,7 +32,7 @@ function render(next){
   const keep=samePage && panel.contains(document.activeElement) && !rows.contains(document.activeElement);
   model=next;busy=false;epoch++;
   panel.dataset.large=next.large?'yes':'no';
-  panel.hidden=false;text($('title'),next.page);
+  panel.hidden=false;text($('eyebrow'),next.title);text($('title'),next.page);
   text($('description'),next.description);$('description').hidden=!next.description;
   text(status,next.note);$('back').hidden=!next.canBack;
   rows.replaceChildren();
