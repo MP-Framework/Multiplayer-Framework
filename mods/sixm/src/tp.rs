@@ -689,9 +689,13 @@ fn ground_far(m: &Mod, at: Vector3) -> Option<f32> {
 }
 
 /// With nothing loaded there the game finds nothing, or reads 0: never
-/// ground, as our own height is never ground in [`ground_below`].
+/// ground, as our own height is never ground in [`ground_below`]. Within
+/// 0.1 m of 0 is turned away too, as the landing's check ([`real_height`])
+/// turns it away: taken here, a direct trip set the player down on ground
+/// the release then never accepted, held frozen until the 30 s limit
+/// (Astra on #453). Such a trip goes by the sky instead.
 fn far_ground(found: bool, z: f32) -> Option<f32> {
-    (found && z.is_finite() && z != 0. && z.abs() < HIGH).then_some(z)
+    (found && z.is_finite() && z.abs() >= 0.1 && z.abs() < HIGH).then_some(z)
 }
 
 /// Whether `reading` has been the same for [`STEADY`].
@@ -1210,7 +1214,8 @@ mod tests {
     fn the_ground_read_from_afar_is_only_what_was_loaded() {
         assert_eq!(far_ground(true, 31.5), Some(31.5));
         assert_eq!(far_ground(true, -4.), Some(-4.), "under water: the caller says so");
-        for (found, z) in [(false, 31.5), (true, 0.), (true, f32::NAN), (true, HIGH), (true, -HIGH - 1.)] {
+        assert_eq!(far_ground(true, 0.1), Some(0.1), "at the landing's own limit");
+        for (found, z) in [(false, 31.5), (true, 0.), (true, 0.05), (true, -0.05), (true, f32::NAN), (true, HIGH), (true, -HIGH - 1.)] {
             assert_eq!(far_ground(found, z), None);
         }
         // From above the highest ground, and given up well before the trip's limit.
