@@ -141,6 +141,7 @@ mod markers;
 mod roam;
 mod resources;
 mod god;
+mod ragdoll;
 mod script_map;
 mod tp;
 mod ui;

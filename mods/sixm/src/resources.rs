@@ -764,6 +764,38 @@ fn pad_button(name: &str) -> Option<u32> {
     })
 }
 
+/// `ped.ragdoll(ms, {push = {x, y, z}}?)`: knocks our own player over for
+/// `ms`, with a push. True, or false and why. It starts a fall and nothing
+/// else: no request is kept, so there is nothing to give back when the
+/// resource stops or fails to start. The numbers and the refusals are
+/// [`crate::ragdoll`]'s.
+fn ped_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    let m = m.clone();
+    vm.function(
+        "ped",
+        "ragdoll",
+        move |_, (ms, opts): (f64, Option<Table>)| {
+            let push = match opts {
+                None => None,
+                Some(t) => match t.get::<Value>("push")? {
+                    Value::Nil => None,
+                    Value::Table(p) => Some((p.get("x")?, p.get("y")?, p.get("z")?)),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "ped.ragdoll: push is {x = , y = , z = }",
+                        ));
+                    }
+                },
+            };
+            let req = crate::ragdoll::request(ms, push).map_err(mlua::Error::runtime)?;
+            Ok(match crate::ragdoll::call_game(&m, &req) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            })
+        },
+    )
+}
+
 /// A resource's scripts end: `resource_stopping` runs first, then the clip
 /// they played on our ped and what they held of our car go, so nothing asked
 /// for while stopping is left.
@@ -2446,6 +2478,8 @@ impl Runtime {
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
         health_calls(vm, m)?;
+        ped_calls(vm, m)?;
+
         seat_api(vm, &self.shared)?;
 
         let clock = m.clone();
@@ -3175,6 +3209,10 @@ fn text_api(vm: &Vm) -> Result<(), String> {
 mod car_tests;
 
 #[cfg(test)]
+mod ragdoll_tests;
+
+#[cfg(test)]
+
 mod door_tests;
 
 #[cfg(test)]
