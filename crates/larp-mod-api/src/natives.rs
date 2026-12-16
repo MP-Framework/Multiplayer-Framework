@@ -4203,12 +4203,15 @@ pub mod vehicle {
     pub const CLEAR_VEHICLE_EXCLUSIVE_DRIVERS: u64 = 0xd7d7c7a6864e6652;
     /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
     ///
-    /// title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit preset
-    /// hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the preset
-    /// lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known yet, so
-    /// remote looks never drive it.
-    ///
-    /// **Not live-tested**: named and laid out from IDA only.
+    /// Live 192, driver in own stopped car: with a preset of the model it changes the kit and the preset
+    /// reads back, and the number of fitted items stays the same. Bison 1800 0x2f56bea2: kit b15d46ff ->
+    /// 70612be3 (sheriff truck, no rear bumper). coquette4 0xa5088879: kit c5d61e8b -> 40aaa8f5 (Capri
+    /// police car, black). Tempesta 0x1f500350: kit c26db349 -> badbdc96 (body not drawn). A spec hash is
+    /// not a preset: 0x70612be3 (joaat bison1800_police_spec) read back preset 0x7e01062a and gave another
+    /// stock look. title+0x4A7E950 -> worker +0x4ABD8E0 (IDA on 1.0.2.1). Reads a vehicle guid and a 32-bit
+    /// preset hash, then sets the mod component's kit (+0x2E0) and preset (+0x2E4), removes the items the
+    /// preset lacks and fits its items. sixm does not call it: no catalog check for a preset hash is known
+    /// yet, so remote looks never drive it.
     pub const _APPLY_VEHICLE_PRESET_BY_HASH: u64 = 0x6641a3e95c5a9bcf;
     /// `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)`
     ///
@@ -4216,12 +4219,15 @@ pub mod vehicle {
     /// on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of
     /// the fitted items shows whether it took. Live 1.0.2.1 (docs/vehicle-paint-sync.md): one paint item on
     /// a stopped, empty car with a matching kit read back changed. sixm checks each item's slot in the
-    /// local catalog first and writes only to stopped, empty cars.
+    /// local catalog first and writes only to stopped, empty cars. Live build 192: car.fit fitted a
+    /// 156-item police '19 Buffalo build on the driver's own stopped car with the driver in it, and the
+    /// look changed at once.
     pub const _ADD_MOD_ITEM_TO_VEHICLE: u64 = 0xf8d9720ab9633c40;
     /// `void _REMOVE_MOD_ITEM_FROM_VEHICLE(Vehicle vehicle, uint32_t item)`
     ///
     /// title+0x4A8CF40 -> worker +0x4AA5360 (IDA on 1.0.2.1). Reads a vehicle guid and a fitted item key
-    /// and takes the item off the mod component. Returns nothing. sixm does not call it yet.
+    /// and takes the item off the mod component. Returns nothing. car.fit calls it for its remove list,
+    /// before adding; not yet checked in the game on its own.
     ///
     /// **Not live-tested**: named and laid out from IDA only.
     pub const _REMOVE_MOD_ITEM_FROM_VEHICLE: u64 = 0xbaf45734dd937c4e;

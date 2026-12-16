@@ -121,6 +121,7 @@ work too, but nobody has written down that it does: try it with `mod call` first
 | native | what we saw |
 |---|---|
 | `void _ADD_MOD_ITEM_TO_VEHICLE(Vehicle vehicle, uint32_t item)` | Reads a vehicle guid and a fitted item key and queues the item on the vehicle's mod component, in place of the item in its slot. Returns nothing: only a read of the fitted items shows whether it took. |
+| `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)` | Live 192, driver in own stopped car: with a preset of the model it changes the kit and the preset reads back, and the number of fitted items stays the same. |
 | `Any CREATE_VEHICLE(Any s0, Any s1, Any s2, Any s3, Any s4, Any s5, Any s6, Any s7, Any s8, Any s9, Any s10, Any s11, Any s12, Any s13)` | Takes a 60h-byte creation struct by value in slots 0-11 (+0 model, +8 int flag, +20h position x,y,z, +30h heading in radians, bools from +38h), then slot 12 (u64) and 13 (u32). Checks the model's type is 5 (vehicle). |
 | `void EXPLODE_VEHICLE(Vehicle vehicle, int addExplosion, bool keepDamageEntity, Entity by)` | Works; the blast hurts people near. Entity health then 0 and IS_ENTITY_DEAD true. |
 | `Vehicle GET_CLOSEST_VEHICLE(Vector3 pos, float radius, uint64_t model, int flags)` | The guid of the nearest vehicle of model (0: any) within radius, zero if none; sixm passes flags 70. |

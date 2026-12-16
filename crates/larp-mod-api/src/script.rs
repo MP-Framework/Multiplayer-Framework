@@ -7341,8 +7341,6 @@ pub mod vehicle {
         m.call(crate::natives::vehicle::CLEAR_VEHICLE_EXCLUSIVE_DRIVERS, &Args::new().guid(vehicle)).map(|_| ())
     }
     /// `void _APPLY_VEHICLE_PRESET_BY_HASH(Vehicle vehicle, uint32_t preset)`
-    ///
-    /// **Not live-tested**: named and laid out from IDA only; see `natives::` for what is known.
     pub fn apply_vehicle_preset_by_hash(m: &Mod, vehicle: Guid, preset: u32) -> Option<()> {
         m.call(crate::natives::vehicle::_APPLY_VEHICLE_PRESET_BY_HASH, &Args::new().guid(vehicle).uint(preset)).map(|_| ())
     }
