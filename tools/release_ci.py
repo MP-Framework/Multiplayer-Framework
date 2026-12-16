@@ -144,7 +144,11 @@ def check(tag, build):
     sums_path = os.path.join(OUT, 'SHA256SUMS.txt')
     sums = dict(reversed(line.split(' *')) for line in open(sums_path, encoding='ascii').read().splitlines() if ' *' in line) \
         if os.path.exists(sums_path) else {}
-    ok('the checksum list is right', sums == {f: sha(b) for f, b in data.items()})
+    # The PS5 bridge is in the list too when this release has one.
+    want = {f: sha(b) for f, b in data.items()}
+    if os.path.exists(elf):
+        want['sixm-bridge-ps5.elf'] = sha(open(elf, 'rb').read())
+    ok('the checksum list is right', sums == want, ', '.join(sorted(set(sums) ^ set(want))) or 'a hash differs')
     if bad:
         fail(f'NOT READY: {len(bad)} wrong')
     print(f'PASS: ready to publish as {tag}')
