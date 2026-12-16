@@ -210,6 +210,9 @@ pub enum PadId {
     Xinput(u32),
     /// An SDL pad, by the runner's pointer to it.
     Sdl(usize),
+    /// A pad sixm reads from HID, as the game gets it through GameInput
+    /// (`gameinput_hold`).
+    GameInput,
 }
 
 /// Per pad, the shortcut buttons the game saw go down and that are still

@@ -85,10 +85,17 @@ mod physical {
 
     /// The pad slot past XInput's four: the runner's SDL3 pad.
     const SDL_SLOT: u32 = 4;
+    /// The last: a PlayStation or Switch Pro pad sixm reads from HID itself,
+    /// for runners that read those pads from HID and show them to neither
+    /// XInput nor SDL3 (`hid_pad`).
+    const HID_SLOT: u32 = 5;
 
     fn read(slot: u32) -> Option<RawPad> {
         if slot == SDL_SLOT {
             return crate::sdl_pad::read();
+        }
+        if slot == HID_SLOT {
+            return crate::hid_pad::read();
         }
         let mut state = XINPUT_STATE::default();
         // The OS owns device selection, and fills only our local structure.
@@ -111,7 +118,7 @@ mod physical {
         while RUN.load(Ordering::Acquire) {
             // A pad may also be visible to XInput even though the runner
             // takes its input from SDL. Discover SDL in that case too.
-            if active.is_some_and(|slot| slot != SDL_SLOT) && std::time::Instant::now() >= discover {
+            if active.is_some_and(|slot| slot < SDL_SLOT) && std::time::Instant::now() >= discover {
                 crate::sdl_pad::discover();
                 discover = std::time::Instant::now() + Duration::from_millis(400);
             }
@@ -119,12 +126,13 @@ mod physical {
             let next = if let Some(slot) = previous {
                 read(slot).map(|p| (slot, p))
             } else {
-                (0..=SDL_SLOT).find_map(|slot| read(slot).map(|p| (slot, p)))
+                (0..=HID_SLOT).find_map(|slot| read(slot).map(|p| (slot, p)))
             };
             let delay = if next.is_some() { 4 } else { 400 };
             {
                 let mut q = LATEST.lock().unwrap_or_else(|e| e.into_inner());
                 active = next.map(|(slot, _)| slot);
+                crate::gameinput_hold::set_active(active == Some(HID_SLOT));
                 let raw = next.map(|(_, p)| p);
                 if let (Some(new), Some(old)) = (raw, q.raw)
                     && previous == active
@@ -149,6 +157,7 @@ mod physical {
         let mut h = THREAD.lock().unwrap_or_else(|e| e.into_inner());
         if h.is_none() {
             RUN.store(true, Ordering::Release);
+            crate::hid_pad::start();
             *h = thread::Builder::new().name("sixm-pad".into()).spawn(poll).ok();
             if h.is_none() { RUN.store(false, Ordering::Release); }
         }
@@ -160,6 +169,8 @@ mod physical {
             let _ = h.join();
         }
         crate::sdl_pad::uninstall();
+        crate::gameinput_hold::uninstall();
+        crate::hid_pad::stop();
         *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Frame::default();
         *FRAME.lock().unwrap_or_else(|e| e.into_inner()) = Frame::default();
     }

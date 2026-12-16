@@ -58,6 +58,8 @@ mod controller;
 #[cfg(windows)]
 mod pad_keys;
 mod pad_source;
+mod hid_pad;
+mod gameinput_hold;
 mod focus_release;
 mod menu;
 mod modeswitch;
@@ -356,6 +358,10 @@ fn main(m: Mod, provider: *const ()) {
         startup::tick(&ticker);
         pad_source::begin_frame();
         if let Some(note) = sdl_pad::take_note() {
+            ticker.log(&note);
+        }
+        gameinput_hold::tick();
+        while let Some(note) = hid_pad::take_note().or_else(gameinput_hold::take_note) {
             ticker.log(&note);
         }
         story::tick(&ticker);
