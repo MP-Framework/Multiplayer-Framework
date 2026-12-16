@@ -694,8 +694,9 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
         }
         // Handed to us (its owner left): our clone is the real one now.
         let (ped, made) = puppets::take_npc(m, *id);
-        match ped {
-            Some(guid) if world::exists(m, guid) => {
+        let clone = ped.filter(|&guid| world::exists(m, guid));
+        match (handed(clone.is_some(), HANDOVER.load(Ordering::Relaxed)), clone) {
+            (Handed::Keep, Some(guid)) => {
                 world::block_events(m, guid, false);
                 world::end_tasks(m, guid);
                 match world::vehicle_of(m, guid) {
@@ -718,11 +719,11 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
                 });
                 m.log(&format!("npcs: object {id} handed to us; its clone runs on its own now"));
             }
-            _ => {
+            (what, _) => {
                 if let Some(car) = made {
                     puppets::retire_car(m, car);
                 }
-                client.remove_object(*id);
+                if what == Handed::Decline { client.culled_object(*id) } else { client.remove_object(*id) }
             }
         }
     }
@@ -972,23 +973,60 @@ fn empty_moving(m: &Mod, car: Guid, player: Guid) -> bool {
     if puppets::is_puppet(car) || crate::objects::is_object(car) || crate::is_ours(car)
         || world::vehicle_of(m, player) == Some(car) || crate::parked::protected_car(car)
         || !world::exists(m, car)
-        // Only a confirmed "not a mission car": an unanswered read is no proof.
-        || !m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).is_some_and(|r| !r.bool())
-        // A speed that isn't a number never counts as moving.
-        || { let speed = world::speed(m, car); !speed.is_finite() || speed <= crate::ghost_cars::MOVING }
     {
         return false;
     }
+    // Read in order, cheapest first, and stop at the first read that rules
+    // the car out: most cars near us are parked, and cost two calls, as
+    // before. What was read goes to the pure check all the same.
+    use crate::ghost_cars::{Reads, eligible};
+    let mut r = Reads { mission: None, speed: None, seats: None, driver_free: None };
+    r.mission = m.call(n::IS_ENTITY_A_MISSION_ENTITY, &Args::new().guid(car)).map(|v| v.bool());
+    if r.mission != Some(false) { return false; }
+    r.speed = m.call(n::GET_ENTITY_SPEED, &Args::new().guid(car)).map(|v| v.float());
+    if !r.speed.is_some_and(crate::ghost_cars::moving) { return false; }
     let Some(passengers) = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car))
-        .and_then(|r| world::capped_passengers(r.int())) else { return false };
-    // The driver's seat read empty both ways: who is in it, and whether it is free.
-    (-1..passengers).all(|seat| world::seat_occupant(m, car, seat) == Some(None))
-        && m.call(n::IS_VEHICLE_SEAT_FREE, &Args::new().guid(car).int(-1)).is_some_and(|r| r.bool())
+        .and_then(|v| world::capped_passengers(v.int())) else { return false };
+    let mut seats = Vec::new();
+    for seat in -1..passengers {
+        let empty = world::seat_occupant(m, car, seat).map(|who| who.is_none());
+        seats.push(empty);
+        if empty != Some(true) { return false; }
+    }
+    r.seats = Some(seats);
+    r.driver_free = m.call(n::IS_VEHICLE_SEAT_FREE, &Args::new().guid(car).int(-1)).map(|v| v.bool());
+    eligible(&r)
+}
+
+/// What we do with an NPC the server handed to us.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handed {
+    /// Our clone of it is the real one now.
+    Keep,
+    /// No copy here (not made yet, or waiting for a place): pass it on. Said
+    /// as a cull, the server offers it to the next game that sees it, never
+    /// to us again for 30 s, and removes it with nobody left. Older servers
+    /// remove it, as before.
+    Decline,
+    /// Gone for everyone (hand-over off: as before it).
+    Remove,
+}
+
+fn handed(clone: bool, handover: bool) -> Handed {
+    match (clone, handover) {
+        (true, _) => Handed::Keep,
+        (false, true) => Handed::Decline,
+        (false, false) => Handed::Remove,
+    }
 }
 
 /// Takes away ghost cars near us (`crate::ghost_cars`), twice a second.
 fn take_ghosts(m: &Mod, player: Guid, here: Vector3) {
-    if !GHOSTS.load(Ordering::Relaxed) { return; }
+    if !GHOSTS.load(Ordering::Relaxed) {
+        // Off forgets what it saw: turned on again, every car starts at 0.
+        with(|s| { s.ghosts = Default::default(); s.ghosts_looked = None; });
+        return;
+    }
     let now = Instant::now();
     if with(|s| s.ghosts_looked.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(500))) {
         return;
@@ -1089,6 +1127,16 @@ pub fn report(view: Option<&View>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_handed_npc_is_kept_with_a_clone_else_passed_on_or_removed_when_off() {
+        use super::{Handed, handed};
+        assert_eq!(handed(true, true), Handed::Keep);
+        assert_eq!(handed(true, false), Handed::Keep);
+        // No clone yet: the server can still give it to a third game.
+        assert_eq!(handed(false, true), Handed::Decline);
+        assert_eq!(handed(false, false), Handed::Remove);
+    }
+
     use super::*;
 
     #[test]

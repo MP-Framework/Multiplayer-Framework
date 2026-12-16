@@ -772,7 +772,6 @@ impl Hub {
         self.grants.remove(&id);
         self.object_relays.remove(&id);
         self.script_looks.retain(|queued| *queued != id);
-        // Every way an object goes ends its hand-over blocks too.
         self.cull_blocks.remove(&id);
         self.objects.remove(&id)
     }
@@ -854,7 +853,7 @@ impl Hub {
                 o if ambient(o) => HANDOVER_NEAR,
                 _ => f32::INFINITY,
             };
-            match self.nearest_for(at, id, zone,self.objects[&oid].street.is_some()).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
+            match self.nearest_unblocked(oid, at, id, zone, self.objects[&oid].street.is_some()).filter(|n| self.peers[n].pos.is_none_or(|p| dist(p, at) <= reach)) {
                 Some(n) => {
                     let o = self.objects.get_mut(&oid).expect("object");
                     o.assign_owner(n);
@@ -1109,7 +1108,25 @@ impl Hub {
 
     /// The player in `zone` nearest `at` other than `but`: the one with a
     /// known place nearest, else any.
-    fn nearest(&self, at: [f32; 3], but: u32, zone: u32) -> Option<u32> {self.nearest_for(at,but,zone,false)}
+    /// Whether `peer` culled `object` within [`CULL_BLOCK`].
+    fn cull_blocked(&self, object: u32, peer: u32) -> bool {
+        let now = Instant::now();
+        self.cull_blocks.get(&object).is_some_and(|b| b.iter().any(|(p, until)| *p == peer && *until > now))
+    }
+    /// [`Self::nearest_for`], leaving out the games that culled `object` lately.
+    fn nearest_unblocked(&self, object: u32, at: [f32; 3], but: u32, zone: u32, street: bool) -> Option<u32> {
+        let mut best: Option<(u32, f32)> = None;
+        for (id, p) in &self.peers {
+            if *id == but || p.zone != zone || (street && p.street_session.is_none()) || self.cull_blocked(object, *id) {
+                continue;
+            }
+            let d = p.pos.map_or(f32::MAX, |q| dist(q, at));
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((*id, d));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
     /// Who keeps NPC `object` when its owner `culler`'s game culled it: a
     /// player in the same zone within [`PED_HANDOVER`], not one that culled it
     /// in the last [`CULL_BLOCK`] (two games would pass it back and forth).
@@ -2074,7 +2091,7 @@ async fn keep(shared: Shared, log: Log) {
                     if owner_at.is_some_and(|p| dist(p, o.pos) > PED_FAR) && !occupied_parked(&h, o) {
                         let (owner, at, ped) = (o.owner, o.pos, o.kind == ObjectKind::Ped);
                         // A person goes on in the game of whoever is still by them.
-                        let near = h.nearest(at, owner, h.zone_of(owner)).filter(|n| ped && h.peers[n].pos.is_some_and(|p| dist(p, at) <= PED_HANDOVER));
+                        let near = h.nearest_unblocked(id, at, owner, h.zone_of(owner), false).filter(|n| ped && h.peers[n].pos.is_some_and(|p| dist(p, at) <= PED_HANDOVER));
                         match near {
                             Some(n) => {
                                 let o = h.objects.get_mut(&id).expect("object");
@@ -2726,7 +2743,6 @@ fn object_msg(shared: &Shared, id: u32, msg: ClientMsg) -> (String, Option<Serve
                     h.object_window.culls_handed += 1;
                     (format!("object {object} handed to #{heir} (#{id}'s game culled it)"), Some(ServerMsg::Object { object: o }))
                 } else {
-                    h.cull_blocks.remove(&object);
                     let o = h.remove_object(object).expect("object");
                     bump(&mut h.object_window.removed, o.kind);
                     let said = if o.kind == ObjectKind::Ped { String::new() } else { format!("#{id} removed object {object}") };
