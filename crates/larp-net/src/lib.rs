@@ -659,6 +659,31 @@ mod tests {
         drop(server);
     }
 
+    /// The weapon a player holds is the one their last state said: none
+    /// before the first state, none for 0 (none known), gone with the player.
+    #[test]
+    fn the_weapon_in_hand_follows_the_last_state() {
+        let (_rt, server, addr) = serve();
+        let handle = server.handle();
+        let c = Client::connect(&addr, "armed", Identity::generate().unwrap()).unwrap();
+        let id = id_of(&c);
+        assert_eq!(handle.weapon(id), None, "nothing said yet");
+        assert_eq!(handle.weapon(id + 1000), None, "no such player");
+        let pistol = 0x362c_337e;
+        c.send_state(PlayerState { seq: 1, weapon: pistol, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(pistol));
+        // The 64 bits a state can carry are kept whole; it is only their game's word.
+        c.send_state(PlayerState { seq: 2, weapon: u64::MAX, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(u64::MAX));
+        c.send_state(PlayerState { seq: 3, weapon: 0, ..PlayerState::default() });
+        until(|| handle.weapon(id) == None);
+        c.send_state(PlayerState { seq: 4, weapon: pistol, ..PlayerState::default() });
+        until(|| handle.weapon(id) == Some(pistol));
+        c.close();
+        until(|| handle.player(id).is_none());
+        assert_eq!(handle.weapon(id), None, "gone with the player");
+    }
+
     /// Voice channels carry a talker to their members in the zone whatever
     /// the distance, once each, and to no one else.
     #[test]

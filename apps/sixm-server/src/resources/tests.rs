@@ -240,6 +240,79 @@ fn another_resource_joins_players_to_voice_channels() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A script reads the weapon a player holds from `player(id).weapon` and
+/// `players()`: hex, as their last state said it, absent when none is known.
+#[test]
+fn scripts_read_the_weapon_a_player_holds() {
+    let root = std::env::temp_dir().join(format!("sixm-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("held")).unwrap();
+    std::fs::write(root.join("held/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = r#"register_command("held", function(src, args)
+    local of = tonumber(args[1])
+    local listed = nil
+    for _, p in ipairs(players()) do if p.id == of then listed = p.weapon end end
+    net.emit(src, "held:is", tostring(player(of).weapon), tostring(listed))
+end)
+"#;
+    std::fs::write(root.join("held/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _host = Resources::start(&server, root.clone(), Admins::default(), |_| {});
+    let handle = server.handle();
+    let join = |name: &str| {
+        let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
+        until("joined", || c.view().id.is_some());
+        c
+    };
+    let (asker, holder) = (join("asker"), join("holder"));
+    let holder_id = holder.view().id.unwrap();
+    // What `player(id).weapon` and the `players()` entry gave for `holder`.
+    let ask = || {
+        asker.command(&format!("held {holder_id}"));
+        let mut answer = None;
+        until("an answer", || {
+            for e in asker.events() {
+                if let Event::Script { name, args } = e {
+                    if name == "held:is" {
+                        answer = Some((args[0].as_str().unwrap().to_owned(), args[1].as_str().unwrap().to_owned()));
+                    }
+                }
+            }
+            answer.is_some()
+        });
+        answer.unwrap()
+    };
+    let nothing = || ("nil".to_owned(), "nil".to_owned());
+    assert_eq!(ask(), nothing(), "no state yet");
+    holder.send_state(PlayerState { seq: 1, weapon: 0x362c_337e, ..PlayerState::default() });
+    until("the weapon", || handle.weapon(holder_id).is_some());
+    assert_eq!(ask(), ("362c337e".to_owned(), "362c337e".to_owned()), "hex, no prefix, in both");
+    // Their game can say any 64 bits; a Lua number could not hold them, so it is text.
+    holder.send_state(PlayerState { seq: 2, weapon: u64::MAX, ..PlayerState::default() });
+    until("any bits", || handle.weapon(holder_id) == Some(u64::MAX));
+    assert_eq!(ask().0, "ffffffffffffffff");
+    holder.send_state(PlayerState { seq: 3, weapon: 0, ..PlayerState::default() });
+    until("none known", || handle.weapon(holder_id).is_none());
+    assert_eq!(ask(), nothing(), "0 is none known: absent");
+    drop((asker, holder));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Only `player` and `players` carry the weapon: a player record built
+/// without it, as the events' are, has none, and nothing is added for 0.
+#[test]
+fn the_weapon_is_added_only_where_it_is_read() {
+    let info = larp_net::PlayerInfo { id: 3, name: "n".into(), key: "k".into(), fluxer: None };
+    let mut record = player_json(&info, None, Some(0), None, None);
+    assert!(record.get("weapon").is_none(), "an event's record");
+    with_weapon(&mut record, None);
+    assert!(record.get("weapon").is_none(), "none known");
+    with_weapon(&mut record, Some(0x362c_337e));
+    assert_eq!(record["weapon"], json!("362c337e"));
+}
+
 /// The client script with the game's functions stood in for: what it drew
 /// and sent.
 #[derive(Default)]

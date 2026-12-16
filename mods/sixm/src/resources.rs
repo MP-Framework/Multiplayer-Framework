@@ -622,6 +622,12 @@ fn health_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// A weapon hash as `weapon.current` gives it: lower-case hex, no prefix, the
+/// form the weapons resource names them in. 0 is none known: nil.
+fn weapon_hex(hash: u64) -> Option<String> {
+    (hash != 0).then(|| format!("{hash:08x}"))
+}
+
 /// `input.hide_pad`'s button names: GameInput's gamepad bits (v0). Menu and
 /// view are left out: the game's own pause menu stays reachable.
 fn pad_button(name: &str) -> Option<u32> {
@@ -2509,6 +2515,11 @@ impl Runtime {
             Ok(())
         })?;
         vm.function("skin", "current", move |_, ()| Ok(crate::skin::current().map(|model| format!("{model:016x}"))))?;
+        // What this player holds. Read from the game each call; nothing is kept.
+        let mm = m.clone();
+        vm.function("weapon", "current", move |_, ()| {
+            Ok(game::player_ped(&mm).and_then(|ped| weapon_hex(crate::world::weapon(&mm, ped))))
+        })?;
         anim_api(vm)?;
         car_api(vm, m)?;
         phone_api(vm)?;
@@ -3095,7 +3106,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_marks, revive_point, run_started,
+        health_amount, input_claims, map_marks, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3214,6 +3225,13 @@ mod input_tests {
             left.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
             ["Stop"]
         );
+    }
+
+    #[test]
+    fn a_weapon_is_given_as_bare_hex_and_zero_is_nothing() {
+        assert_eq!(weapon_hex(0x362c_337e).as_deref(), Some("362c337e"));
+        assert_eq!(weapon_hex(0x0208_ac5f).as_deref(), Some("0208ac5f"), "padded as the weapons resource's names");
+        assert_eq!(weapon_hex(0), None);
     }
 
     #[test]

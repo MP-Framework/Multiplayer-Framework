@@ -292,6 +292,9 @@ struct Peer {
     tx: mpsc::UnboundedSender<ServerMsg>,
     /// Where their last state put them.
     pos: Option<[f32; 3]>,
+    /// The weapon in hand their last state said, 0 for none known. Their
+    /// game's claim: nothing here checks it against what they were given.
+    weapon: u64,
     /// When their state last went to everyone, however far.
     far_sent: Option<Instant>,
     last_state_seq: Option<u32>,
@@ -1361,6 +1364,13 @@ impl Handle {
     /// Player `id` and where their last state put them.
     pub fn player(&self, id: u32) -> Option<(PlayerInfo, Option<[f32; 3]>)> {
         hub(&self.hub).peers.get(&id).map(|p| (p.info.clone(), p.pos))
+    }
+
+    /// The weapon in hand (a hash) player `id`'s last state said. None when
+    /// there is no such player, none has been said yet, or their game did
+    /// not know one. It is their game's word, not checked here.
+    pub fn weapon(&self, id: u32) -> Option<u64> {
+        hub(&self.hub).peers.get(&id).map(|p| p.weapon).filter(|w| *w != 0)
     }
 
     /// Player `id`'s key and checked Fluxer account, both of the one
@@ -2594,6 +2604,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             conn: conn.clone(),
             tx,
             pos: None,
+            weapon: 0,
             far_sent: None,
             last_state_seq: None,
             street_session,
@@ -3157,6 +3168,7 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                             peer.car=(state.vehicle!=0 && state.flags & crate::proto::flags::IN_VEHICLE!=0)
                                 .then(|| (state.vehicle, state.seat==-1 && state.flags & driving==driving, state.seat, Instant::now()));
                             peer.pos=Some(state.pos);
+                            peer.weapon=state.weapon;
                             peer.heading=state.heading;
                             let before=peer.things_ready;
                             peer.things_ready=things::pose(before,peer.alive);
