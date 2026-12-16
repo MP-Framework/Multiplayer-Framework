@@ -46,6 +46,7 @@ mod native_guards;
 mod limp_guard;
 mod native_task_order;
 mod car_doors;
+mod car_tune;
 mod door_probe;
 mod ipl_probe;
 mod ipl_test;

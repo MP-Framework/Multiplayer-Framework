@@ -312,7 +312,7 @@
 | 0522993D57192214 |  | slots `v i i` -> `q` |  | title+0x4a8aaf0 |
 | D1B461FC37233075 |  | slots `v q` -> `q` |  | title+0x4a8ab60 |
 | C1FA4ED3F186EF59 | IS_VEHICLE_WINDOW_INTACT | bool IS_VEHICLE_WINDOW_INTACT(Vehicle p0, int p1) | db | title+0x4a8abd0 |
-| 8B353295CA526C73 | MODIFY_VEHICLE_TOP_SPEED | void MODIFY_VEHICLE_TOP_SPEED(Vehicle p0, float p1) | db | title+0x4a8be20 |
+| 8B353295CA526C73 | MODIFY_VEHICLE_TOP_SPEED | void MODIFY_VEHICLE_TOP_SPEED(Vehicle vehicle, float percent) | ours | title+0x4A8BE20. Top speed of that one car as a relative percent, the game using 1 + 0.01 * percent: -50 took one car from 140 to 89 km/h, and 0 put it back. It holds after one call (a whole 25 s run), and it is a set, not an add: the same number again changes nothing. |
 | B6BD7F776A5B4AEC |  | slots `v i` -> `-` |  | title+0x4a8be80 |
 | BAF45734DD937C4E | _REMOVE_MOD_ITEM_FROM_VEHICLE | void _REMOVE_MOD_ITEM_FROM_VEHICLE(Vehicle vehicle, uint32_t item) | untested | title+0x4A8CF40 -> worker +0x4AA5360 (IDA on 1.0.2.1). Reads a vehicle guid and a fitted item key and takes the item off the mod component. Returns nothing. car.fit calls it for its remove list, before adding; not yet checked in the game on its own. |
 | A4C70A527775B198 | REMOVE_VEHICLE_ASSET | void REMOVE_VEHICLE_ASSET(Any p0) | db | title+0x4a8d110 |
@@ -482,7 +482,7 @@
 | 644FAD83099BCA80 |  | slots `v i` -> `-` |  | title+0x4a92510 |
 | 04EAE2A0D72C38BF |  | slots `v i` -> `-` |  | title+0x4a92570 |
 | 50A8695BA4DD157D |  | slots `v i` -> `-` |  | title+0x4a925d0 |
-| AD41E5E73182066B |  | slots `v f` -> `-` |  | title+0x4a92630 |
+| AD41E5E73182066B | SET_VEHICLE_CHEAT_POWER_INCREASE | void SET_VEHICLE_CHEAT_POWER_INCREASE(Vehicle vehicle, float value) | ours | title+0x4A92630. Stores value on the car's control part; the game drives with 1 + value, so 0.0 is normal (a fresh car stores 0), 1.0 is double, 2.0 is triple and -0.5 is half. Tested in the game on one car, 0 to 100 km/h: no call 5.04 s, 0.0 5.03 s, 1.0 2.97 s. Called every frame, 2.0 pulled harder with the top speed unchanged. |
 | 7B82813A5F4CB43F |  | slots `v i` -> `-` |  | title+0x4a92690 |
 | 09BC1070B32D8BD9 |  | slots `v i` -> `-` |  | title+0x4a926f0 |
 | F1A556FF345A1F7A |  | slots `v i` -> `-` |  | title+0x4a92750 |

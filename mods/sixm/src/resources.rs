@@ -1550,6 +1550,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::game_home::release(name);
     crate::game_text::release(name);
     crate::script_cam::release(name);
+    crate::car_tune::release(name);
 }
 
 /// Whether `players.me()`'s copy of the saved name must be read again: a
@@ -1996,6 +1997,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
         drop(shared);
         rt.god.also(asked.invincible);
         rt.god.tick(m);
+        crate::car_tune::tick(m, rt.shared.borrow().view.as_ref(), std::time::Instant::now());
         rt.ped_flags.tick(m, &asked);
         // The keys changed hands: the left shows the panel of the one on top.
         apply_all(m, &mut rt.shared.borrow_mut());
@@ -2169,6 +2171,7 @@ pub fn stop_all(m: &Mod) {
         rt.shared.borrow_mut().ped_asks.clear();
         rt.ped_flags.clear(m);
         rt.god.clear_all(m);
+        crate::car_tune::clear(m);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
             crate::game_prompt::delete(m, h);
@@ -2579,6 +2582,8 @@ impl Runtime {
         // And its fade of the screen: after `resource_stopping`, so one asked
         // for there goes too.
         s.fades.release(name);
+        // And its car tune: the next tick puts the car's own values back.
+        crate::car_tune::release(name);
         if name == crate::race::RESOURCE {
             s.race_marks.clear();
             s.race_organizers.clear();
@@ -3813,6 +3818,7 @@ fn car_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), S
         })
     })?;
     car_door_functions(vm, shared, m)?;
+    car_tune_functions(vm, shared, m)?;
     let handling_m = m.clone();
     {
         let (shared, m) = (shared.clone(), m.clone());
@@ -3898,6 +3904,32 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
             t.set(i + 1, name)?;
         }
         Ok(Some(t))
+    })
+}
+
+/// `car.tune({power?, top?})` and `car.tuned()`: the power and the top speed
+/// of the car you drive (see `car_tune`). The tune is kept while the resource
+/// runs and goes with it, so a resource that stops or fails to start leaves
+/// no car tuned (`Rt::stop`, `drop_claims`). `car.tune` answers true, and why
+/// as a second value when the vehicle driven now is not one power and top
+/// speed go on (the tune is kept for the next road car or motorbike).
+fn car_tune_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
+    let owner = vm.name().to_owned();
+    let (shared, m) = (shared.clone(), m.clone());
+    vm.function("car", "tune", move |_, v: Value| {
+        let tune = crate::car_tune::parse(&v).map_err(mlua::Error::runtime)?;
+        crate::car_tune::set(&owner, tune);
+        Ok((true, crate::car_tune::refusal(&m, shared.borrow().view.as_ref(), tune)))
+    })?;
+    vm.function("car", "tuned", |lua, ()| {
+        let t = crate::car_tune::wanted();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let out = lua.create_table()?;
+        out.set("power", t.power)?;
+        out.set("top", t.top)?;
+        Ok(Some(out))
     })
 }
 
@@ -4527,6 +4559,8 @@ mod seat_leave_tests {
 
 mod door_tests;
 
+#[cfg(test)]
+mod tune_tests;
 #[cfg(test)]
 mod key_tests;
 
@@ -6159,6 +6193,24 @@ mod input_tests {
         // Another resource's markers stay.
         assert_eq!(s.markers.count("marker-stop-garage"), 1);
         assert_eq!(s.markers.len(), 1);
+    }
+
+    #[test]
+    fn stopping_a_resource_lets_go_of_its_car_tune() {
+        // The tune list is one for the whole client: the names are this
+        // test's own.
+        let m = larp_mod_api::Mod::new(&bare_host::API, "stop-tune-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        for name in ["tune-stop-taxi", "tune-stop-bus"] {
+            let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+            rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
+            crate::car_tune::set(name, crate::car_tune::Tune { power: Some(2.0), top: None });
+        }
+        rt.stop(&m, "tune-stop-taxi");
+        assert_eq!(crate::car_tune::wanted().power, Some(2.0), "the other one's stays");
+        rt.stop(&m, "tune-stop-bus");
+        assert!(crate::car_tune::wanted().is_empty());
     }
 
     #[test]
