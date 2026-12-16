@@ -37,6 +37,7 @@ without a file asks for visibility and name, then writes the setup.
 | `people` | number | 1.0 | Free roam pedestrian cap, 0 to 1 (`--people`). Both caps need updated clients and servers. `ambient = false` overrides them. | `0.8` |
 | `resources` | string | `"resources"` | Resource directory path. A missing folder means no resources, including chat. | `"resources"` |
 | `update_resources` | boolean | true | true/false: a newer build updates the default resources it ships, except files you changed ([Updating a server](updates.md#the-default-resources)). false: it only adds missing files, as before. | `false` |
+| `optional` | list of strings | `[]` | Optional resources the build carries but no server gets by default. The only one is `"online"`, MP Framework's own game mode (jobs, wallet, garage, levels): listed, it is written to `resources/online/` and kept up to date; not listed, it never starts ([Optional game mode](#optional-game-mode)). Any other name stops the server with an error. | `["online"]` |
 | `key` | string | `"sixm-server.key"` | Server identity file path, created if missing. Keep it private and stable. | `"sixm-server.key"` |
 
 **`bind` to one home-network address** (like `"192.168.1.5:30120"`): games on the same PC no
@@ -152,3 +153,19 @@ are already here are not affected.
 
 ### Resource database
 Optional [database] settings and limits: [database guide](../modding/database.md).
+
+## Optional game mode
+
+Add `optional = ["online"]` at the top level of `server.toml` and restart for
+[MP Framework's public game mode](../../apps/sixm-server/optional/online/README.md).
+A release already contains it. No copying is required. Before enabling it on
+an older server, follow the migration steps there and disable overlapping
+resources. Existing host folders are not removed or disabled automatically.
+
+The default is `optional = []`. Init never installs the mode. A listed server
+writes it to `resources/online/` at startup, even when enabled on the same build.
+Edited files stay in place; updates are offered in `resources/.new/online/`.
+The optional update record and backup are separate in `resources/.optional/`.
+With `update_resources = false` only missing files are added. Remove the entry
+and restart to leave the folder and data untouched and disable the reserved
+name, including manual starts and refresh.

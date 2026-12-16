@@ -47,7 +47,7 @@ Start with [architecture](architecture.md) for the runtime path. Paths below are
 - `race/`: Car races ([design](races.md)).
 - `roster/`: Player list scripts.
 - `roster/ui/`: Roster page and assets.
-- `save/`: Player save scripts.
+- `save/`: Free-roam position, model, preset and clothing restore.
 - `stats/`: Client statistics receiver.
 - `traffic/`: Traffic event on mode announcement.
 - `voice/`: Voice resource scripts.

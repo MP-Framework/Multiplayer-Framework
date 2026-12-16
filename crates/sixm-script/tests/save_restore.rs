@@ -8,7 +8,8 @@ fn reconnect_only_restores_position_when_the_player_has_moved() {
         local pos = {x=4,y=5,z=6}
         local local_player = true
         local calls = 0
-        net = {on = function(event, cb) assert(event == "save:restore"); handler = cb end}
+        -- save also listens for save:dress (clothes again after a death).
+        net = {on = function(event, cb) if event == "save:restore" then handler = cb end end, emit = function() end}
         teleport = {to = function() calls += 1 end}
         function me() return if local_player then {id=1} else nil end
         function player(id) assert(id == 1); return {pos=pos} end

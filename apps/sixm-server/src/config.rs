@@ -72,19 +72,12 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("events/client.luau", include_str!("../resources/events/client.luau")),
     ("flight/resource.toml", include_str!("../resources/flight/resource.toml")),
     ("flight/server.luau", include_str!("../resources/flight/server.luau")),
-    ("garage/resource.toml", include_str!("../resources/garage/resource.toml")),
-    ("garage/cars.luau", include_str!("../resources/garage/cars.luau")),
-    ("garage/server.luau", include_str!("../resources/garage/server.luau")),
-    ("garage/client.luau", include_str!("../resources/garage/client.luau")),
     ("god/resource.toml", include_str!("../resources/god/resource.toml")),
     ("god/server.luau", include_str!("../resources/god/server.luau")),
     ("god/client.luau", include_str!("../resources/god/client.luau")),
     ("passive/resource.toml", include_str!("../resources/passive/resource.toml")),
     ("passive/server.luau", include_str!("../resources/passive/server.luau")),
     ("passive/client.luau", include_str!("../resources/passive/client.luau")),
-    ("jobs/resource.toml", include_str!("../resources/jobs/resource.toml")),
-    ("jobs/server.luau", include_str!("../resources/jobs/server.luau")),
-    ("jobs/client.luau", include_str!("../resources/jobs/client.luau")),
     ("playerblips/resource.toml", include_str!("../resources/playerblips/resource.toml")),
     ("playerblips/client.luau", include_str!("../resources/playerblips/client.luau")),
     ("race/resource.toml", include_str!("../resources/race/resource.toml")),
@@ -97,9 +90,6 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
     ("sprint/resource.toml", include_str!("../resources/sprint/resource.toml")),
     ("sprint/server.luau", include_str!("../resources/sprint/server.luau")),
     ("sprint/client.luau", include_str!("../resources/sprint/client.luau")),
-    ("progress/resource.toml", include_str!("../resources/progress/resource.toml")),
-    ("progress/config.luau", include_str!("../resources/progress/config.luau")),
-    ("progress/server.luau", include_str!("../resources/progress/server.luau")),
     ("stats/resource.toml", include_str!("../resources/stats/resource.toml")),
     ("stats/server.luau", include_str!("../resources/stats/server.luau")),
     ("traffic/resource.toml", include_str!("../resources/traffic/resource.toml")),
@@ -115,6 +105,23 @@ const DEFAULT_RESOURCES: &[(&str, &str)] = &[
 /// The bundled default resources, as (path in `resources/`, text).
 pub fn bundled_files() -> &'static [(&'static str, &'static str)] {
     DEFAULT_RESOURCES
+}
+
+/// Only materialised at start for servers that explicitly opt in.
+pub const ONLINE: &[(&str, &str)] = &[
+    ("online/cars.luau", include_str!("../optional/online/cars.luau")),
+    ("online/client.luau", include_str!("../optional/online/client.luau")),
+    ("online/config.luau", include_str!("../optional/online/config.luau")),
+    ("online/garage.luau", include_str!("../optional/online/garage.luau")),
+    ("online/jobs.luau", include_str!("../optional/online/jobs.luau")),
+    ("online/resource.toml", include_str!("../optional/online/resource.toml")),
+    ("online/server.luau", include_str!("../optional/online/server.luau")),
+];
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum OptionalResource {
+    Online,
 }
 
 const ADMINS_HEADER: &str = "\
@@ -158,6 +165,8 @@ pub struct Config {
     name_filter: Option<bool>,
     resources: Option<String>,
     update_resources: Option<bool>,
+    #[serde(default)]
+    optional: Vec<OptionalResource>,
     key: Option<String>,
     #[serde(default)]
     list: ListConfig,
@@ -399,6 +408,7 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
     {
         args.no_compact_voice = !v;
     }
+    args.online = c.optional.iter().any(|v| matches!(v, OptionalResource::Online));
     if let Some(u) = c.update_resources
         && !flag("no_update_resources")
     {
@@ -950,6 +960,13 @@ mod tests {
         let mut given: Vec<String> = DEFAULT_RESOURCES.iter().map(|(path, _)| (*path).to_owned()).collect();
         given.sort();
         assert_eq!(given, found, "DEFAULT_RESOURCES and resources/ differ");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("optional");
+        found.clear();
+        files(&root, &root, &mut found);
+        found.sort();
+        let mut optional: Vec<String> = ONLINE.iter().map(|(path, _)| (*path).to_owned()).collect();
+        optional.sort();
+        assert_eq!(optional, found, "ONLINE and optional/ differ");
     }
 
     #[test]

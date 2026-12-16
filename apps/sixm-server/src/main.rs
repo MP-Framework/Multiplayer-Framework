@@ -182,6 +182,9 @@ struct Args {
     /// Don't let a newer build update the default resources it ships (only missing files are written).
     #[arg(long)]
     no_update_resources: bool,
+    /// Config-only: reserved optional resource, never started implicitly.
+    #[arg(skip)]
+    online: bool,
     /// A player's public key (hex) that may run restricted commands; repeatable.
     #[arg(long)]
     admin: Vec<String>,
@@ -368,7 +371,7 @@ fn check_config(args: &mut Args, given: &clap::ArgMatches, file: &std::path::Pat
     }
     if let Err(e) = public_address(args) { problems.push(e); }
     if let Err(e) = fluxer_options(args) { problems.push(e); }
-    problems.extend(resources::check_declarations(std::path::Path::new(&args.resources)));
+    problems.extend(resources::check_declarations(std::path::Path::new(&args.resources), args.online));
     problems
 }
 
@@ -506,12 +509,17 @@ fn main() {
             let mut admins = config::read_admins(&admins_path);
             admins.extend(args.admin.iter().map(|k| k.trim().to_lowercase()));
             let dir = std::path::PathBuf::from(&args.resources);
+            if args.online && !dir.exists() {
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    return stop(format!("resources: {e}"));
+                }
+            }
             if !dir.is_dir() {
                 println!("{} no resources folder `{}`: no chat or anything else (`sixm-server init` writes the default ones)", stamp(), dir.display());
             } else {
                 // A newer build brings its default resources up to date
                 // before they start (the Docker entrypoint's init did already).
-                restart::resources_at(&dir);
+                restart::resources_at(&dir, args.online);
                 match bundled::update(&dir, larp_net::BUILD, config::bundled_files(), bundled::HISTORY, !args.no_update_resources, bundled::When::Start) {
                     Ok(r) => {
                         if let Some(said) = r.summary(&dir, larp_net::BUILD) {
@@ -519,6 +527,16 @@ fn main() {
                         }
                     }
                     Err(e) => println!("{} resources: the default resources were not all updated: {e}", stamp()),
+                }
+                if args.online {
+                    match bundled::update(&dir, larp_net::BUILD, config::ONLINE, bundled::OPTIONAL_HISTORY, !args.no_update_resources, bundled::When::Optional) {
+                        Ok(r) => {
+                            if let Some(said) = r.summary(&dir, larp_net::BUILD) {
+                                println!("{} {}", stamp(), said.replace("default resources", "optional resources").replace(".previous", ".optional/.previous"));
+                            }
+                        }
+                        Err(e) => return stop(format!("resources: optional online update failed: {e}")),
+                    }
                 }
             }
             let admins = Admins { keys: std::sync::Arc::new(std::sync::RwLock::new(admins)), file: admins_path };
@@ -532,7 +550,7 @@ fn main() {
                 Ok(f) => f,
                 Err(e) => return stop(e),
             };
-            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag), args.own_peds, args.held, (!args.no_wanted, !args.no_compact_voice, !args.no_idle_heartbeat), character_names, rules, fluxer, console) {
+            if let Some(next) = serve(args.bind, args.max_players, builds, world, (site, to), who, cert, (dir, admins, admin_tag, args.online), args.own_peds, args.held, (!args.no_wanted, !args.no_compact_voice, !args.no_idle_heartbeat), character_names, rules, fluxer, console) {
                 restart::relaunch(next, |line| println!("{} {line}", stamp()));
             }
         }
@@ -964,7 +982,7 @@ fn serve(
     (site, mut to): (String, ToList),
     (who, public, open_port, introduce, config_path, config_explicit): (Option<reach::Who>, Option<String>, bool, bool, std::path::PathBuf, bool),
     cert: std::path::PathBuf,
-    (resource_dir, admins, admin_tag): (std::path::PathBuf, Admins, config::AdminTag),
+    (resource_dir, admins, admin_tag, online): (std::path::PathBuf, Admins, config::AdminTag, bool),
     own_peds: bool,
     held: bool,
     (wanted, compact_voice, idle): (bool, bool, bool),
@@ -1033,6 +1051,7 @@ fn serve(
             resource_dir.clone(),
             admins.keys.clone(),
             admin_tag.clone(),
+            online,
             |line| println!("{} {line}", stamp()),
         );
         let port = server.addr.port();

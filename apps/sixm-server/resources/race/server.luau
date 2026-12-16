@@ -505,16 +505,7 @@ local function finish(id)
     if r.finished == 1 then r.firstAt = now() end
     for _, other in members() do net.emit(other, "race:finish", r.serial, id, clean(me.name), me.place, me.ms) end
     announce(string.format("%s finished %s in %s.", clean(me.name), ordinal(me.place), clock(me.ms)))
-    -- Prizes for the first three, through the jobs resource's wallet when it
-    -- runs: the server checked every checkpoint, so a place is earned.
-    local racers = #r.order
-    local prize = if racers < 2 then 0 elseif me.place == 1 then 300 + 100 * (racers - 1)
-        elseif me.place == 2 then 150 elseif me.place == 3 and racers >= 4 then 75 else 0
-    if prize > 0 then pcall(call, "jobs", "pay", id, prize, "for " .. ordinal(me.place) .. " place") end
-    if racers >= 2 then
-        pcall(call, "progress", "did", id, "race_finish")
-        if me.place == 1 then pcall(call, "progress", "did", id, "race_win") end
-    end
+    emit("race:finished", id, me.place, r.starters, r.name, r.token)
     for _, other in members() do
         if not r.racers[other].done then return end
     end
@@ -719,6 +710,9 @@ set_interval(250, function()
         end
     elseif r.state == "countdown" and t >= r.startAt then
         r.state = "running"
+        -- Freeze the field at GO: disconnects must not change earlier results.
+        r.starters = #r.order
+        r.token = string.format("race:%d:%d:%.6f", os.time(), r.serial, t)
         announce("Go!")
     elseif r.state == "running" then
         if t - r.startAt > RUN_LIMIT then return finish_race("Time is up.") end

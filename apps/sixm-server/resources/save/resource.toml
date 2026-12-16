@@ -1,5 +1,4 @@
-# Players come back where they left, as the ped they were.
-description = "Saves each player's position and ped"
-version = "1.1"
+description = "Restores a player's free-roam position, ped and look"
+version = "2.0"
 client_scripts = ["client.luau"]
 server_scripts = ["server.luau"]

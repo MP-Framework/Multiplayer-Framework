@@ -1776,6 +1776,14 @@ impl Handle {
         hub(&self.hub).objects.get(&object)?.looks.clone()
     }
 
+    /// The model of a shared car (any vehicle the server shares), or nothing
+    /// for another kind of object or none.
+    pub fn car_model(&self, object: u32) -> Option<u64> {
+        let h = hub(&self.hub);
+        let o = h.objects.get(&object)?;
+        (o.kind == ObjectKind::Vehicle).then_some(o.model)
+    }
+
     /// Removes a shared object, whoever's it is.
     pub fn remove_object(&self, object: u32) -> bool {
         let mut h = hub(&self.hub);

@@ -50,6 +50,8 @@ idle_heartbeat = true
 
 # The folder of resources: what makes this server's game (chat is one).
 resources = "resources"
+# MP Framework public game mode: jobs, wallet, garage and levels. Off by default.
+# optional = ["online"]
 # A newer build updates the default resources it ships, except files you
 # changed (their new versions go to resources/.new/). false: only add missing files.
 # update_resources = false
