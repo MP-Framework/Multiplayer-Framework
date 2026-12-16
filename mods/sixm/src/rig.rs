@@ -242,6 +242,34 @@ struct Profile {
     pad: [Option<u32>; ACTIONS.len() - DIGITAL],
     // Intent only; no keyboard polling or change to existing shortcuts.
     keys: [Option<u32>; ACTIONS.len()],
+    #[serde(default)]
+    force: ForceFeedback,
+}
+
+/// The wheel's force feedback, as the player set it. Changing it doesn't
+/// restart wheel driving.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+struct ForceFeedback {
+    #[serde(default)]
+    on: bool,
+    /// Per cent of what the wheel's own software allows, 10 to 100.
+    #[serde(default = "force_strength")]
+    strength: u8,
+    /// For a wheel that turns the other way round.
+    #[serde(default)]
+    reverse: bool,
+}
+fn force_strength() -> u8 { 50 }
+impl Default for ForceFeedback {
+    fn default() -> Self {
+        Self { on: false, strength: force_strength(), reverse: false }
+    }
+}
+impl Profile {
+    /// Everything but force feedback, which changes without a restart.
+    fn driving(&self) -> Self {
+        Self { force: ForceFeedback::default(), ..self.clone() }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -256,7 +284,7 @@ fn record_default() -> bool { true }
 
 impl Default for Profile {
     fn default() -> Self {
-        Self { record: true, drive: false, bindings: Default::default(), pad: Default::default(), keys: Default::default() }
+        Self { record: true, drive: false, bindings: Default::default(), pad: Default::default(), keys: Default::default(), force: ForceFeedback::default() }
     }
 }
 

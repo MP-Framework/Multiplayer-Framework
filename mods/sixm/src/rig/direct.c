@@ -286,6 +286,7 @@ typedef struct {
     Context *ctx;
     IDirectInputDevice8W *device;
     IDirectInputEffect *effect;
+    IDirectInputEffect *damper; // optional: not every wheel has one
     HWND window;
     BOOL acquired, restore;
     DWORD prior;
@@ -328,6 +329,11 @@ static BOOL cleaned(Motor *m, HRESULT hr) {
 // alone does not prove that exclusive acquisition was lost normally.
 int sixm_motor_close(Motor *m) {
     int fault = 0;
+    if (m->damper) {
+        if (!cleaned(m, IDirectInputEffect_Stop(m->damper))) fault = 3;
+        if (!cleaned(m, IDirectInputEffect_Unload(m->damper))) fault = 3;
+        IDirectInputEffect_Release(m->damper);
+    }
     if (m->effect) {
         if (!cleaned(m, IDirectInputEffect_Stop(m->effect))) fault = 3;
         if (!cleaned(m, IDirectInputEffect_Unload(m->effect))) fault = 3;
@@ -443,6 +449,14 @@ Motor *sixm_motor_open(HWND window, const BYTE *id, DWORD slot, const DWORD *sig
     p.cbTypeSpecificParams = sizeof(neutral);
     p.lpvTypeSpecificParams = &neutral;
     if (!good(IDirectInputDevice8_CreateEffect(dev, &GUID_ConstantForce, &p, &m->effect, NULL))) goto fail;
+    // The damper only resists movement, so it may run until we close. A wheel
+    // without one still gets the constant force.
+    DICONDITION loose = {0};
+    DIEFFECT d = p;
+    d.dwDuration = INFINITE;
+    d.cbTypeSpecificParams = sizeof(loose);
+    d.lpvTypeSpecificParams = &loose;
+    if (IDirectInputDevice8_CreateEffect(dev, &GUID_Damper, &d, &m->damper, NULL) != DI_OK) m->damper = NULL;
     step(8); // ready
     return m;
 fail:
@@ -461,7 +475,7 @@ int sixm_motor_ready(Motor *m) {
 // DIEP_START restarts this single effect with iteration count one.
 int sixm_motor_once(Motor *m, LONG value) {
     if (!focused(m->window)) return -2;
-    if (value < -2500 || value > 2500) return 0;
+    if (value < -DI_FFNOMINALMAX || value > DI_FFNOMINALMAX) return 0;
     DICONSTANTFORCE force = {value};
     DIEFFECT p = {0};
     p.dwSize = sizeof(p);
@@ -470,6 +484,22 @@ int sixm_motor_once(Motor *m, LONG value) {
     p.lpvTypeSpecificParams = &force;
     return good(IDirectInputEffect_SetParameters(m->effect, &p,
             DIEP_TYPESPECIFICPARAMS | DIEP_START));
+}
+
+// The wheel's own damper, 0 to DI_FFNOMINALMAX. 1 when set, 0 when the wheel
+// has none or refused, -2 out of focus.
+int sixm_motor_damp(Motor *m, LONG value) {
+    if (!m->damper) return 0;
+    if (!focused(m->window)) return -2;
+    if (value < 0 || value > DI_FFNOMINALMAX) return 0;
+    DICONDITION c = {0, value, value, DI_FFNOMINALMAX, DI_FFNOMINALMAX, 0};
+    DIEFFECT p = {0};
+    p.dwSize = sizeof(p);
+    p.dwFlags = DIEFF_CARTESIAN | DIEFF_OBJECTOFFSETS;
+    p.cbTypeSpecificParams = sizeof(c);
+    p.lpvTypeSpecificParams = &c;
+    return IDirectInputEffect_SetParameters(m->damper, &p,
+            DIEP_TYPESPECIFICPARAMS | DIEP_START) == DI_OK;
 }
 
 int sixm_motor_stop(Motor *m) {

@@ -321,7 +321,10 @@ impl Setup {
             });
             if self.profile.drive {
                 ui.label(drive::status());
-                drive::force::show(ui);
+                if drive::force::show(ui, &mut self.profile.force) {
+                    drive::configure(&self.profile);
+                    self.save_settings(dir);
+                }
                 ui.small("Switch driving off to edit calibration. Close setup to drive.");
                 if !self.note.is_empty() {
                     ui.label(&self.note);

@@ -196,19 +196,21 @@ and controller keep working. Under **More**, a wheel button can be given a
 controller button; each is off until you choose one. There are no gear
 changes yet.
 
-Force feedback is a trial and off until you test it. It only pulls the wheel
-to the centre, above about 45 km/h (28 mph) and more with speed. Set a low
-limit in your wheel's own software first and keep its off switch in reach.
-Choose a strength and **Prepare direction test**, close settings, park, centre
-the wheel and release the pedals. Press **Ctrl+Shift+J** and take your hands
-off. The wheel gets several gentle pulls to both sides and SixM measures them,
-which takes 10 to 30 seconds. When it stays still, press **Ctrl+Shift+Y** if it
-moved by itself, or **Ctrl+Shift+N** if you touched it. If a pull didn't move
-the wheel as expected, force feedback stays off and the page says why. **Esc**
-stops it at any time. The test is needed after every start.
+**Force feedback** is off until you tick it in wheel setup, and then it stays
+on (it is saved). The wheel pulls towards where the car is going: straight
+ahead it centres, harder with speed, and in a slide it turns into the slide by
+itself. It goes light when the front tyres let go or the car is in the air,
+feels heavier when slow, and kicks when the car is hit from the side.
 
-If the wheel swings far out at speed or stays at its end, force feedback
-switches off until you test it again. Steering keeps working.
+- **Strength** is a part of what your wheel's own software allows. Start low on
+  a strong (direct drive) wheel.
+- If the wheel pulls *away* from the centre, tick **Reverse**.
+- **Esc** and every menu stop it for a moment; it comes back when you drive on.
+- If the wheel runs to its end while SixM pulls it back, force feedback
+  switches off and setup says why. Steering keeps working. Check **Reverse**,
+  then press **Try again**.
+
+Keep the wheel's off switch in reach.
 
 While wheel driving is on, SixM writes a test log on this PC: product codes,
 calibration, wheel and pedal values, button numbers, speed and direction. No

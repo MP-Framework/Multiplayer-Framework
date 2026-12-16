@@ -373,8 +373,10 @@ pub(super) fn status() -> &'static str {
 }
 
 pub(super) fn configure(p: &Profile) {
+    force::apply(&p.force);
     let mut command = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    if command.as_ref() == Some(p) {
+    if command.as_ref().map(Profile::driving) == Some(p.driving()) {
+        *command = Some(p.clone());
         return;
     }
     force::stop();
@@ -602,6 +604,9 @@ pub(crate) fn tick(m: &Mod) {
             return;
         }
         let result = d.update(m, car, at, window, epoch);
+        if result == MOVING {
+            force::keep();
+        }
         if result != MOVING && force::interested() {
             force::suspend(result, window);
         }
