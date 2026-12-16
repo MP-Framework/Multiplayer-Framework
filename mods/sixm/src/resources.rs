@@ -353,11 +353,13 @@ impl Shared {
     }
 
     /// What a resource whose start failed may still hold: a script can ask
-    /// for input, map marks or the respawn hold before a later load fails,
-    /// and with no running VM stop() never releases them.
+    /// for input, map marks, labels or the respawn hold before a later load
+    /// fails, and with no running VM stop() never releases them.
     fn release_failed_start(&mut self, owner: &str) {
         self.release_input(owner);
         self.map_marks.remove(owner);
+        crate::labels::release(owner);
+
         self.markers.release(owner);
         crate::combat::release_hold(owner);
         self.seat.forget(owner);
@@ -594,6 +596,68 @@ fn map_marks(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result<(
             sh.map_marks.insert(owner.clone(), marks);
         }
         Ok(true)
+    })
+}
+
+/// A label's id as a script gave it: a string, or a whole number.
+fn label_id<R>(
+    id: &Value,
+    then: impl FnOnce(crate::labels::IdRef) -> mlua::Result<R>,
+) -> mlua::Result<R> {
+    use crate::labels::IdRef;
+    match id {
+        Value::String(s) => {
+            let text = s.to_str()?;
+            then(IdRef::Text(&text))
+        }
+        Value::Integer(n) => then(IdRef::Number(i64::from(*n))),
+        // A whole number the script wrote as a float, within what a float keeps exactly.
+        Value::Number(n) if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_992.0 => {
+            then(IdRef::Number(*n as i64))
+        }
+        _ => Err(mlua::Error::runtime(
+            "label: an id is a string or a whole number",
+        )),
+    }
+}
+
+/// `label.set(id, {x, y, z, text, range?})` and `label.clear(id)`: text this
+/// resource has at a place in the world, drawn by the nameplates' painter
+/// after the names, nearest first, while the player is within `range`
+/// metres (10 by default, 50 at most). Setting an id to the values it has
+/// does nothing. Up to 32 for a resource and 128 in all. They go when the
+/// resource stops or fails to start, and when the player leaves.
+fn label_calls(vm: &Vm) -> Result<(), String> {
+    let owner = vm.name().to_owned();
+    vm.function("label", "set", move |_, (id, spec): (Value, Table)| {
+        let coord = |k: &str| spec.get::<f32>(k);
+        let at = [coord("x")?, coord("y")?, coord("z")?];
+        let text: mlua::String = spec.get("text")?;
+        let text = text.to_str()?;
+        let range: Option<f32> = spec.get("range")?;
+        let colour = spec.get::<Option<Table>>("colour")?.or(spec.get::<Option<Table>>("color")?);
+        let colour = colour.map(|c| -> mlua::Result<[u8; 3]> {
+            let read = |i| {
+                let n = c.get::<f32>(i)?;
+                if !(0.0..=255.0).contains(&n) {
+                    return Err(mlua::Error::runtime("label.set: colour components are 0 to 255"));
+                }
+                Ok(n.round() as u8)
+            };
+            Ok([read(1)?, read(2)?, read(3)?])
+        }).transpose()?;
+        let style = crate::labels::Style {
+            colour,
+            size: spec.get::<Option<f32>>("size")?.unwrap_or(1.0),
+            height: spec.get::<Option<f32>>("height")?.unwrap_or(0.0),
+        };
+        label_id(&id, |id| {
+            crate::labels::set(&owner, id, at, &text, range, style).map_err(mlua::Error::runtime)
+        })
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("label", "clear", move |_, id: Value| {
+        label_id(&id, |id| Ok(crate::labels::clear(&owner, id)))
     })
 }
 
@@ -1519,6 +1583,8 @@ pub fn stop_all(m: &Mod) {
         rt.player_blips.clear(m);
         rt.race_marks.clear(m);
         rt.map_marks.clear(m);
+        crate::labels::release_all();
+
         rt.shared.borrow_mut().markers.release_all();
         rt.markers.clear(m);
         rt.race_organizers.clear(m);
@@ -1910,6 +1976,9 @@ impl Runtime {
         }
         // Its map marks go with it; the next tick takes them off the map.
         s.map_marks.remove(name);
+        // So do its labels.
+        crate::labels::release(name);
+
         // And its ground markers: the next tick takes them down.
         s.markers.release(name);
         // So does its hold on the respawn: the normal respawn comes.
@@ -2664,6 +2733,8 @@ impl Runtime {
         })?;
 
         map_marks(vm, &self.shared, crate::race::supported(m))?;
+        label_calls(vm)?;
+
         ground_markers(vm, &self.shared, crate::script_markers::supported(m))?;
         health_calls(vm, m)?;
         ped_calls(vm, m)?;
@@ -3483,7 +3554,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, map_marks, revive_point, run_started, weapon_hex,
+        health_amount, input_claims, label_calls, map_marks, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -3759,6 +3830,152 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    /// A VM named `name` with `label.*`, as a resource has them.
+    fn labeller(name: &str) -> Vm {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        label_calls(&vm).unwrap();
+        vm
+    }
+
+    #[test]
+    fn label_set_and_clear_take_a_string_or_a_whole_number() {
+        let vm = labeller("label-test-calls");
+        vm.load(
+            "first",
+            r#"
+            label.set("door", {x=1, y=2, z=3, text="Open"})
+            label.set("door", {x=1, y=2, z=3, text="Open"})
+            assert(not pcall(label.set, 7, {x=1, y=2, z=3, text="Seven", range=500}))
+            label.set(7, {x=1, y=2, z=3, text="Seven", range=50, color={0, 100, 255}, size=1.5, height=2})
+            label.set(8.0, {x=1, y=2, z=3, text="Eight"})
+            assert(label.clear("nothing") == false)
+            "#,
+        )
+        .unwrap();
+        // "door" twice is one; 8.0 is the whole number 8.
+        assert_eq!(crate::labels::count("label-test-calls"), 3);
+        vm.load(
+            "second",
+            r#"
+            assert(label.clear("door") == true)
+            assert(label.clear("door") == false)
+            assert(label.clear(7) == true)
+            assert(label.clear(8) == true)
+            "#,
+        )
+        .unwrap();
+        assert_eq!(crate::labels::count("label-test-calls"), 0);
+    }
+
+    #[test]
+    fn label_set_refuses_what_it_cannot_draw() {
+        let vm = labeller("label-test-refused");
+        vm.load(
+            "bad",
+            r#"
+            local ok = {x=1, y=2, z=3, text="Hi"}
+            local function bad(id, t) assert(not pcall(label.set, id, t)) end
+            bad(true, ok)
+            bad(1.5, ok)
+            bad(0/0, ok)
+            bad("", ok)
+            bad(string.rep("i", 65), ok)
+            bad("a", {x=1, y=2, z=3})
+            bad("a", {x=1, y=2, z=3, text=""})
+            bad("a", {x=1, y=2, z=3, text=string.rep("t", 65)})
+            bad("a", {x=1, y=2, text="Hi"})
+            bad("a", {x=1/0, y=2, z=3, text="Hi"})
+            bad("a", {x=1, y=2, z=3, text="Hi", range=0})
+            bad("a", {x=1, y=2, z=3, text="Hi", range=-1})
+            assert(not pcall(label.set, "a"))
+            "#,
+        )
+        .unwrap();
+        assert_eq!(crate::labels::count("label-test-refused"), 0);
+    }
+
+    #[test]
+    fn a_resource_has_32_labels_and_the_33rd_is_refused() {
+        let vm = labeller("label-test-limit");
+        vm.load(
+            "fill",
+            r#"
+            for i = 1, 32 do label.set(i, {x=i, y=0, z=0, text="x"}) end
+            assert(not pcall(label.set, 33, {x=0, y=0, z=0, text="x"}))
+            -- One that is there can change, and room opens when one goes.
+            label.set(1, {x=9, y=0, z=0, text="y"})
+            label.clear(2)
+            label.set(33, {x=0, y=0, z=0, text="x"})
+            "#,
+        )
+        .unwrap();
+        assert_eq!(crate::labels::count("label-test-limit"), 32);
+        crate::labels::release("label-test-limit");
+    }
+
+    #[test]
+    fn two_resources_can_both_use_the_id_shop() {
+        let (a, b) = (labeller("label-test-a"), labeller("label-test-b"));
+        a.load("a", r#"label.set("shop", {x=1, y=2, z=3, text="A"})"#)
+            .unwrap();
+        b.load("b", r#"label.set("shop", {x=4, y=5, z=6, text="B"})"#)
+            .unwrap();
+        assert_eq!(crate::labels::count("label-test-a"), 1);
+        assert_eq!(crate::labels::count("label-test-b"), 1);
+        // One's clear leaves the other's.
+        a.load("a2", r#"assert(label.clear("shop"))"#).unwrap();
+        assert_eq!(crate::labels::count("label-test-a"), 0);
+        assert_eq!(crate::labels::count("label-test-b"), 1);
+        crate::labels::release("label-test-b");
+    }
+
+    #[test]
+    fn a_failed_start_takes_its_labels_away_and_leaves_the_others() {
+        let (taxi, bus) = (labeller("label-test-taxi"), labeller("label-test-bus"));
+        bus.load("bus", r#"label.set(1, {x=1, y=2, z=3, text="Stop"})"#)
+            .unwrap();
+        taxi.load("first", r#"label.set(1, {x=1, y=2, z=3, text="Rank"})"#)
+            .unwrap();
+        assert!(taxi.load("second", "error('bad')").is_err());
+        assert_eq!(crate::labels::count("label-test-taxi"), 1);
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        shared.borrow_mut().release_failed_start("label-test-taxi");
+        assert_eq!(crate::labels::count("label-test-taxi"), 0);
+        assert_eq!(crate::labels::count("label-test-bus"), 1);
+        crate::labels::release("label-test-bus");
+    }
+
+    #[test]
+    fn stopping_or_disconnecting_takes_a_resources_labels_away() {
+        let m = larp_mod_api::Mod::new(&bare_host::API, "label-stop-test").unwrap();
+        use super::{Running, Runtime};
+        let mut rt = Runtime::default();
+        for name in [
+            "label-test-stop-a",
+            "label-test-stop-b",
+            "label-test-stop-c",
+        ] {
+            let vm = labeller(name);
+            vm.load("l", r#"label.set(1, {x=1, y=2, z=3, text="Here"})"#)
+                .unwrap();
+            rt.running.insert(
+                name.into(),
+                Running {
+                    vm,
+                    hash: "same".into(),
+                },
+            );
+        }
+        rt.stop(&m, "label-test-stop-a");
+        assert_eq!(crate::labels::count("label-test-stop-a"), 0);
+        assert_eq!(crate::labels::count("label-test-stop-b"), 1);
+        // The player leaves the server: what is running stops.
+        rt.event(&m, None, larp_net::Event::Disconnected("gone".into()));
+        assert_eq!(crate::labels::count("label-test-stop-b"), 0);
+        assert_eq!(crate::labels::count("label-test-stop-c"), 0);
+        assert!(rt.running.is_empty());
     }
 
     fn seat_vm(name: &str, shared: &Rc<RefCell<Shared>>) -> Vm {

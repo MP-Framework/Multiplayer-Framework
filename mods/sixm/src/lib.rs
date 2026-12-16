@@ -154,6 +154,7 @@ mod spawn_trace;
 mod walk;
 mod wanted;
 mod world;
+mod labels;
 mod nameplates;
 mod chat_ids;
 mod playerblips;
