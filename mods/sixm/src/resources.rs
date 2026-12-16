@@ -1302,6 +1302,27 @@ fn seat_leave(vm: &Vm, m: &Mod) -> Result<(), String> {
 /// resource stops or fails to start. The numbers and the refusals are
 /// [`crate::ragdoll`]'s.
 fn ped_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    // `ped.face(heading)`: our own player on foot turns to `heading`, in
+    // degrees as `player(id).heading` gives it. True, or false and why.
+    let mm = m.clone();
+    vm.function("ped", "face", move |_, heading: f64| {
+        if !heading.is_finite() {
+            return Err(mlua::Error::runtime("ped.face: a heading in degrees"));
+        }
+        let Some(me) = game::player_ped(&mm) else { return Ok((false, Some("no player"))) };
+        if game::in_any_vehicle(&mm, me) != Some(false) {
+            return Ok((false, Some("in a vehicle")));
+        }
+        if crate::tp::pending() {
+            return Ok((false, Some("moving")));
+        }
+        let radians = (heading.rem_euclid(360.0) as f32).to_radians();
+        Ok(match larp_mod_api::script::entity::set_entity_heading(&mm, me, radians) {
+            Some(()) => (true, None),
+            None => (false, Some("the game did not take it")),
+        })
+    })?;
+    camera_calls(vm, m)?;
     let m = m.clone();
     vm.function(
         "ped",
@@ -1328,6 +1349,40 @@ fn ped_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
     )
 }
 
+/// `camera.set(at, look, fov?, ms?)`, `camera.clear(ms?)`, `camera.held()`:
+/// a still camera for this resource ([`crate::script_cam`]).
+fn camera_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
+    fn point(t: &Table, what: &str) -> mlua::Result<[f32; 3]> {
+        let get = |k: &str| t.get::<Option<f32>>(k).ok().flatten();
+        match (get("x"), get("y"), get("z")) {
+            (Some(x), Some(y), Some(z)) => Ok([x, y, z]),
+            _ => Err(mlua::Error::runtime(format!("camera.set: {what} is {{x = , y = , z = }}"))),
+        }
+    }
+    fn ease(ms: Option<f64>) -> mlua::Result<std::time::Duration> {
+        let ms = ms.unwrap_or(0.0);
+        if !ms.is_finite() || !(0.0..=crate::script_cam::LONGEST_EASE_MS as f64).contains(&ms) {
+            return Err(mlua::Error::runtime("camera: ms is 0 to 10000"));
+        }
+        Ok(std::time::Duration::from_millis(ms as u64))
+    }
+    let mm = m.clone();
+    let owner = vm.name().to_owned();
+    vm.function("camera", "set", move |_, (at, look, fov, ms): (Table, Table, Option<f64>, Option<f64>)| {
+        let (at, look) = (point(&at, "the place")?, point(&look, "what it looks at")?);
+        let fov = fov.filter(|f| f.is_finite()).map(|f| f as f32);
+        Ok(match crate::script_cam::set(&mm, &owner, at, look, fov, ease(ms)?) {
+            Ok(()) => (true, None),
+            Err(why) => (false, Some(why)),
+        })
+    })?;
+    let owner = vm.name().to_owned();
+    vm.function("camera", "clear", move |_, ms: Option<f64>| Ok(crate::script_cam::clear(&owner, ease(ms)?)))?;
+    let owner = vm.name().to_owned();
+    vm.function("camera", "held", move |_, ()| Ok(crate::script_cam::owner().is_some_and(|o| o == owner)))?;
+    Ok(())
+}
+
 /// A resource's scripts end: `resource_stopping` runs first, then the clip
 /// they played on our ped and what they held of our car go, so nothing asked
 /// for while stopping is left.
@@ -1338,6 +1393,7 @@ fn end_scripts(vm: &Vm, name: &str) -> Vec<String> {
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
+    crate::script_cam::release(name);
     errors
 }
 
@@ -1364,6 +1420,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::game_phone::release(name);
     crate::game_home::release(name);
     crate::game_text::release(name);
+    crate::script_cam::release(name);
 }
 
 /// Only the failing handler's new claims are lost. Never undo a release.

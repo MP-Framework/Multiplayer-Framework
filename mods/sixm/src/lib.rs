@@ -174,6 +174,7 @@ mod script_markers;
 mod world_markers;
 mod sky_cam;
 mod killer_cam;
+mod script_cam;
 mod fx_trace;
 mod switch_fx;
 mod game_notice;
@@ -388,6 +389,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "tp", || tp::tick(&ticker));
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
+        script_cam::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -456,6 +458,7 @@ fn main(m: Mod, provider: *const ()) {
         tp::stop(&unloader);
         sky_cam::stop(&unloader);
         killer_cam::stop(&unloader);
+        script_cam::stop(&unloader);
         fx_trace::stop(&unloader);
         // The mod going must not leave our own character hidden.
         protection::drain(&unloader);

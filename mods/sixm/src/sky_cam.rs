@@ -485,6 +485,10 @@ pub(crate) fn view(m: &Mod) -> Option<Shot> {
 /// the camera already up (a server switch, then the save resource's move) it
 /// stays up. False: it is off, or the game made no camera.
 pub fn rise(m: &Mod, at: Vector3, hop: Hop) -> bool {
+    // A script holds the view (`camera.set`): the move goes without this one.
+    if crate::script_cam::held() {
+        return false;
+    }
     rise_anyway(m, at, if enabled(m) { hop } else { STILL })
 }
 

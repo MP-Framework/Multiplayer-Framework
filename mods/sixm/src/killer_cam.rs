@@ -281,6 +281,9 @@ fn may_begin(m: &Mod) -> Result<(), String> {
     if crate::sky_cam::busy() {
         return Err("the sky camera is on".into());
     }
+    if crate::script_cam::held() {
+        return Err("a script holds the camera".into());
+    }
     if !crate::sky_cam::ready_known() {
         return Err("not this game build's camera set-up".into());
     }
