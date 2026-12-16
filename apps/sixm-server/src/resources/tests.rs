@@ -2735,6 +2735,7 @@ fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
 }
 
 mod online;
+mod roster;
 
 /// The shipped `save` resource keeps a player's record in the database: the
 /// restored clothes survive a death until the game confirms re-dressing.

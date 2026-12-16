@@ -14,7 +14,8 @@ To see each player's ID by their name in chat (`Ann #5: hello`), tick
 off at first, saved, and shows at once, on lines already there too.
 
 Press **Backtick** to toggle the player list or use `/roster`. Find your
-friend's number. If `/players` shows them but the roster doesn't, compare
+friend's number. On a server with levels (the `online` game mode), each
+name has its level next to it. If `/players` shows them but the roster doesn't, compare
 the zones in `/players` and game mode. When you're both visible, try `/tp #12`. This puts
 you **near** them, not in their car. A long move (150 m or more), and a
 switch from one server to another, goes through the sky: the view rises
