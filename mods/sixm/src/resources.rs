@@ -1153,8 +1153,13 @@ fn outfit_calls(vm: &Vm, m: &Mod) -> Result<(), String> {
             };
         };
         let (items, variants) = look_of(&look).map_err(mlua::Error::runtime)?;
+        let replace = match look.get::<Value>("replace")? {
+            Value::Nil => false,
+            Value::Boolean(b) => b,
+            _ => return Err(mlua::Error::runtime("skin.outfit: replace is true or false")),
+        };
         let asked = crate::outfit::Look::asked(items, variants)
-            .and_then(|look| crate::outfit::script_ask(&mm, &owner, look));
+            .and_then(|look| crate::outfit::script_ask(&mm, &owner, look, replace));
         match asked {
             Ok(()) => (true,).into_lua_multi(lua),
             Err(why) => (false, why).into_lua_multi(lua),
