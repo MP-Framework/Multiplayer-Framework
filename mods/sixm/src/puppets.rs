@@ -508,14 +508,19 @@ const DIRECT_IN_FLIGHT: usize = 3;
 
 /// Requests in flight as the budget counts them. Searched-for requests allow
 /// one at a time; direct ones [`DIRECT_IN_FLIGHT`], but none beside a search
-/// (the search could take a direct car for its own).
-fn blocking_pending(waits: &[Awaited], direct: bool) -> usize {
+/// (the search could take a direct car for its own). The last direct place
+/// is kept for players' cars (`priority`): copies of the street filled all
+/// three, and a car another player spawned waited behind them. Of other
+/// players' spawned cars, 20% never appeared on the public server, most of
+/// them stuck waiting to be made (2026-12-16 logs, 76 of 372).
+fn blocking_pending(waits: &[Awaited], direct: bool, priority: bool) -> usize {
     let pending = waits.iter().filter(|w| w.before.is_some()).count();
     let searching = waits.iter().any(|w| w.before.is_some() && w.direct.is_none());
-    direct_budget(pending, searching, direct)
+    direct_budget(pending, searching, direct, priority)
 }
-fn direct_budget(pending: usize, searching: bool, direct: bool) -> usize {
-    if !direct || searching { pending } else { usize::from(pending >= DIRECT_IN_FLIGHT) }
+fn direct_budget(pending: usize, searching: bool, direct: bool, priority: bool) -> usize {
+    let most = if priority { DIRECT_IN_FLIGHT } else { DIRECT_IN_FLIGHT - 1 };
+    if !direct || searching { pending } else { usize::from(pending >= most) }
 }
 const BACKGROUND_MAX_REQUESTS: usize = 3;
 
@@ -617,10 +622,13 @@ fn background_vehicle_spawn_backpressure_keeps_room_for_player_cars() {
     let manual = VehicleKey::Manual(3);
     let player = VehicleKey::Player(4);
     let ready = Some(D::from_secs(1));
-    assert_eq!(direct_budget(2, false, true), 0);
-    assert_eq!(direct_budget(3, false, true), 1);
-    assert_eq!(direct_budget(1, true, true), 1);
-    assert_eq!(direct_budget(1, false, false), 1);
+    assert_eq!(direct_budget(2, false, true, true), 0);
+    assert_eq!(direct_budget(3, false, true, true), 1);
+    assert_eq!(direct_budget(1, true, true, true), 1);
+    assert_eq!(direct_budget(1, false, false, true), 1);
+    // The street's copies leave the last direct place for players' cars.
+    assert_eq!(direct_budget(1, false, true, false), 0);
+    assert_eq!(direct_budget(2, false, true, false), 1);
     assert!(vehicle_spawn_ready(parked, true, 0, ready, ready, false));
     assert!(vehicle_spawn_ready(moving, true, 0, ready, ready, false));
     // One in flight at a time, for every kind.
@@ -758,12 +766,22 @@ pub(crate) fn vehicle_turn_open(key: VehicleKey, background: bool) -> bool {
     // The title makes at most 100 cars for scripts. Copies of the street's
     // once took them all, and no player's car could appear any more.
     if (background || matches!(key, VehicleKey::Npc(_))) && !crate::direct_car::room_for_street_cars() { gate(10); return false; }
-    let pending = blocking_pending(&awaited(), crate::direct_car::available());
+    let pending = blocking_pending(&awaited(), crate::direct_car::available(), priority(key));
     let mut last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
     let waiting = last.2.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
     let open = vehicle_spawn_ready(key, background, pending, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed()), waiting);
     if !open && priority(key) { last.2 = Some(Instant::now()); }
     open
+}
+/// Why `key` may not ask for its car now, for the log of a spawned car that
+/// waits (read only, takes no turn): `drawable` (the crash guard's room),
+/// `in_flight` (requests on their way), `spacing` (asked a moment ago), or
+/// `open`.
+pub(crate) fn vehicle_turn_why(key: VehicleKey, background: bool) -> &'static str {
+    if !crate::crashfix::admits_drawable(player_drawable(Some(key), background)) { return "drawable"; }
+    if blocking_pending(&awaited(), crate::direct_car::available(), priority(key)) > 0 { return "in_flight"; }
+    let last = LAST_CAR.lock().unwrap_or_else(|e| e.into_inner());
+    if vehicle_spawn_ready(key, background, 0, last.0.map(|at| at.elapsed()), last.1.map(|at| at.elapsed()), false) { "open" } else { "spacing" }
 }
 /// The gates counted since the last call, `gate_name=count` for each that
 /// held (the server's stats resource takes only `[A-Za-z0-9_=. -]`).
@@ -2417,6 +2435,23 @@ fn motion_lead(rtt: Option<Duration>, driving: bool, history: &VecDeque<(PlayerS
     let spread_ms = (offsets[offsets.len() * 3 / 4] - offsets[offsets.len() / 4]) * 1000.0;
     let cap_ms = if driving { 185.0 } else { 110.0 };
     requested.min(Duration::from_millis((cap_ms - spread_ms * 1.5).max(35.0) as u64))
+        .saturating_sub(slow_sender(history))
+}
+
+/// How much later than the usual 50 ms a player's states come, as their
+/// median gap says. A game at under 10 fps can only send as often as it
+/// draws (97,777 of the public server's 105,193 low-fps reports were under
+/// 10 fps, 2026-12-16): shown ahead of its newest state by the full lead,
+/// its copy was guessed most of the time and jumped back at each state.
+/// Played this much later it is shown between real states instead.
+fn slow_sender(history: &VecDeque<(PlayerState, Instant)>) -> Duration {
+    let mut gaps: Vec<u32> = history.iter().zip(history.iter().skip(1))
+        .map(|((a, _), (b, _))| b.time.saturating_sub(a.time))
+        .filter(|g| *g > 0 && *g < 2000)
+        .collect();
+    if gaps.len() < 4 { return Duration::ZERO; }
+    gaps.sort_unstable();
+    Duration::from_millis(u64::from(gaps[gaps.len() / 2].saturating_sub(50)))
 }
 
 // Don't move the playback clock by the size of a sudden jitter estimate.
@@ -3705,7 +3740,7 @@ fn drive_slot_with_player(m:&Mod,slot:&mut Slot,key:Option<VehicleKey>,model:u64
                     use vehicle_binding::Admission;
                     let existing=waits.iter().find(|w|w.key==key && w.model==model);
                     let direct_ok=crate::direct_car::available();
-                    pending = blocking_pending(&waits, direct_ok);
+                    pending = blocking_pending(&waits, direct_ok, priority(key));
                     // A direct car comes back by its id: a request beside it is no ambiguity.
                     let overlap=!direct_ok && waits.iter().any(|w|w.before.is_some() && vehicle_binding::overlaps(w.model==model,w.at.distance(at),MADE_WITHIN));
                     match vehicle_binding::admission(existing.map(|w|w.before.is_some()),overlap,false){
@@ -7467,6 +7502,15 @@ mod tests {
         assert_eq!(motion_lead(high, true, &history(0)), Duration::from_millis(185));
         assert!(motion_lead(high, true, &history(70)) <= Duration::from_millis(81));
         assert!(motion_lead(high, false, &history(70)) <= Duration::from_millis(40));
+        // A sender at 7 fps (one state every 143 ms) is shown 93 ms later:
+        // between its states, not guessed ahead of them.
+        let slow: VecDeque<_> = (0..12).map(|i| {
+            let time = i * 143;
+            (PlayerState { time, ..PlayerState::default() }, base + Duration::from_millis(300 + u64::from(time)))
+        }).collect();
+        assert_eq!(slow_sender(&slow), Duration::from_millis(93));
+        assert_eq!(slow_sender(&history(0)), Duration::ZERO);
+        assert_eq!(motion_lead(high, true, &slow), Duration::from_millis(185 - 93));
     }
 
     #[test]
