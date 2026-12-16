@@ -12,7 +12,7 @@
 //! people: only one of them asks the game for a person at a time, and none
 //! looks at, or removes, a person another holds.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
@@ -55,6 +55,9 @@ pub(crate) struct Want {
     pub at: [f32; 3],
     pub heading: f32,
     pub model: u64,
+    /// The key of its look (`skin.preset`): the same clothes and face. None:
+    /// the game picks a look.
+    pub preset: Option<u32>,
 }
 
 /// `race.organizers({{x=, y=, z=, heading=, model="hex"}, ...})`.
@@ -110,11 +113,25 @@ fn parse_within(
             }
             _ => return Err(mlua::Error::runtime("an organizer's model is a hex string")),
         };
+        let preset = match t.get::<Value>("preset")? {
+            Value::Nil => None,
+            Value::String(s) => Some(preset_key(&s.to_str()?)?),
+            _ => return Err(mlua::Error::runtime("a preset is 8 hex digits, as skin.preset gives it")),
+        };
         if out.len() < most {
-            out.push(Want { at, heading: heading.rem_euclid(360.0), model });
+            out.push(Want { at, heading: heading.rem_euclid(360.0), model, preset });
         }
     }
     Ok(out)
+}
+
+/// A look's key as `skin.preset` writes it: 8 hex digits.
+fn preset_key(text: &str) -> mlua::Result<u32> {
+    let bad = || mlua::Error::runtime(format!("preset {text} is not 8 hex digits"));
+    if text.len() != 8 {
+        return Err(bad());
+    }
+    u32::from_str_radix(text, 16).map_err(|_| bad())
 }
 
 /// Whether `asked` more people fit with those already asked for by the race
@@ -379,6 +396,12 @@ impl Organizers {
         self.list.iter().filter_map(|o| if let State::Here { ped, .. } = o.state { Some(ped) } else { None }).collect()
     }
 
+    /// The person for each one asked for, in the order asked: none while
+    /// not here yet.
+    fn peds(&self) -> Vec<Option<Guid>> {
+        self.list.iter().map(|o| if let State::Here { ped, .. } = o.state { Some(ped) } else { None }).collect()
+    }
+
     /// Those, and the other sets' people: none of them is looked for or
     /// removed here.
     fn held_with_others(&self) -> HashSet<Guid> {
@@ -587,6 +610,9 @@ impl Organizers {
 #[derive(Default)]
 pub(crate) struct Placed {
     by_owner: BTreeMap<String, Organizers>,
+    /// The look read of each person here, once it could be read: a person
+    /// just made may not have one yet, so a failed read is tried again.
+    looks: HashMap<Guid, u32>,
 }
 
 impl Placed {
@@ -635,6 +661,37 @@ impl Placed {
             }
         }
         self.by_owner.retain(|_, set| !set.idle());
+    }
+
+    /// The look of each person every resource placed, in the order it asked
+    /// for them (`peds.presets`): the key `skin.preset` gives, or none while
+    /// a person isn't here yet or its look can't be read. `read` is
+    /// [`crate::outfit::preset_of`] in the game.
+    pub(crate) fn looks(
+        &mut self,
+        read: impl Fn(Guid) -> Option<Option<u32>>,
+    ) -> BTreeMap<String, Vec<Option<u32>>> {
+        let mut here = HashSet::new();
+        let mut out = BTreeMap::new();
+        for (owner, set) in &self.by_owner {
+            let looks = set
+                .peds()
+                .into_iter()
+                .map(|ped| {
+                    let ped = ped?;
+                    here.insert(ped);
+                    if let Some(&key) = self.looks.get(&ped) {
+                        return Some(key);
+                    }
+                    let key = read(ped).flatten()?;
+                    self.looks.insert(ped, key);
+                    Some(key)
+                })
+                .collect();
+            out.insert(owner.clone(), looks);
+        }
+        self.looks.retain(|ped, _| here.contains(ped));
+        out
     }
 
     /// `owner`'s people given up now, at once where they have stood their
@@ -686,7 +743,7 @@ fn ask(m: &Mod, w: &Want) -> Ask {
         || m.call(larp_mod_api::natives::IS_MODEL_A_PED, &larp_mod_api::Args::new().u64(w.model)).map(|r| r.bool()),
         || world::load_model(m, w.model),
         crate::pool::ped_snapshot,
-        || world::request_ped(m, w.model, at, w.heading),
+        || world::request_ped_with_preset(m, w.model, at, w.heading, w.preset).0,
     )
 }
 
@@ -849,8 +906,32 @@ impl Placed {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_look_of_each_placed_person_is_read_until_it_can_be_and_then_kept() {
+        let ped = |low| Guid { low, high: 1 };
+        let mut placed = Placed::default();
+        placed.stand("shop", spot(1.0), ped(1));
+        placed.stand("shop", spot(2.0), ped(2));
+        placed.by_owner.get_mut("shop").unwrap().list.push(Organizer::new(spot(3.0)));
+        // The first has a look, the second none yet, the third isn't here.
+        let reads = std::cell::Cell::new(0);
+        let read = |g: Guid| {
+            reads.set(reads.get() + 1);
+            (g == ped(1)).then_some(Some(0xc3cf_4581))
+        };
+        assert_eq!(placed.looks(read)["shop"], [Some(0xc3cf_4581), None, None]);
+        assert_eq!(reads.get(), 2);
+        // Kept once read; the one not read yet is asked again, and now has one.
+        let later = |g: Guid| (g == ped(2)).then_some(Some(7));
+        assert_eq!(placed.looks(later)["shop"], [Some(0xc3cf_4581), Some(7), None]);
+        // A person gone takes its look with it.
+        placed.by_owner.get_mut("shop").unwrap().list.remove(0);
+        assert_eq!(placed.looks(|_| None)["shop"], [Some(7), None]);
+        assert!(!placed.looks.contains_key(&ped(1)));
+    }
+
     fn spot(x: f32) -> Want {
-        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL }
+        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, preset: None }
     }
 
     fn lua_list(code: &str) -> mlua::Result<Vec<Want>> {
@@ -862,7 +943,7 @@ mod tests {
     #[test]
     fn a_placed_person_needs_a_model_and_a_list_has_at_most_sixteen() {
         let w = lua_list("return {{x=1, y=2, z=3, heading=-90, model='0c5b4035'}}").unwrap();
-        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035 }]);
+        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035, preset: None }]);
         assert!(lua_list("return {{x=1, y=2, z=3}}").is_err(), "no model is refused, not made a visitor");
         assert!(lua_list("return {{x=1, y=2, z=3, model='zz'}}").is_err());
         assert!(lua_list("return {{x=1, y=2, z=3, model=5}}").is_err());
@@ -873,6 +954,19 @@ mod tests {
         // A list too long is refused whole, not cut to what fits.
         assert!(lua_list(&many(PER_RESOURCE + 1)).is_err());
         assert!(lua_list("return {}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_placed_person_keeps_the_look_it_is_given() {
+        let w = lua_list("return {{x=1, y=2, z=3, model='0c5b4035', preset='C3CF4581'}}").unwrap();
+        assert_eq!(w[0].preset, Some(0xc3cf_4581));
+        // A different look is a different list: the person is made again.
+        let other = lua_list("return {{x=1, y=2, z=3, model='0c5b4035', preset='00000001'}}").unwrap();
+        assert_ne!(w, other);
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='c3cf458'}}").is_err(), "7 digits");
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='c3cf45811'}}").is_err(), "9 digits");
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='zzzzzzzz'}}").is_err());
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset=5}}").is_err());
     }
 
     #[test]
@@ -1079,8 +1173,8 @@ mod tests {
             .eval()
             .unwrap();
         let w = parse(&list, MOST).unwrap();
-        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL });
-        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035 });
+        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL, preset: None });
+        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035, preset: None });
         let bad: Table = lua.load("return {{x=1, y=2}}").eval().unwrap();
         assert!(parse(&bad, MOST).is_err());
         let bad: Table = lua.load("return {{x=1, y=2, z=3, model='zz'}}").eval().unwrap();
