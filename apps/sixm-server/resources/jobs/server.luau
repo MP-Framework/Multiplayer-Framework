@@ -130,25 +130,35 @@ on("player_left", function(p) runs[p.id], last_run[p.id], spent[p.id] = nil, nil
 net.on("jobs:hello", function(src) mark(src); net.emit(src, "jobs:money", balance(src)) end)
 
 -- What a player's game says they spent in one of its own shops (guns,
--- clothes), once sixm shows the server wallet as the game's money: a charge,
--- in whole dollars. A game can lie, but only about money it is taking away
--- from its own player, and at most SPENT_PER_MINUTE a minute. Refused when
--- short. The answer is always the balance (`jobs:money`), so the game can
--- put its own number back after a refusal.
-local SPENT_PER_MINUTE = 50000
+-- clothes, cars, property), once sixm shows the server wallet as the game's
+-- money: a charge, in whole dollars, refused when short. A game can only
+-- spend its own player's money, so the limits only guard against a client
+-- bug draining a wallet; the game's own prices run to hundreds of thousands.
+-- Edit them here. Every refusal is logged with the player and the amount.
+-- The answer is always the balance (`jobs:money`), so the game can put its
+-- own number back after a refusal.
+local SPEND_MAX_ONCE = 5000000
+local SPEND_MAX_MINUTE = 5000000
 net.on("jobs:spent", function(src, amount, what)
-	local ok = false
-	if type(amount) == "number" and amount == amount and amount >= 1 and amount <= SPENT_PER_MINUTE
+	local ok, why = false, "not a whole amount"
+	if type(amount) == "number" and amount == amount and amount >= 1 and amount <= SPEND_MAX_ONCE
 		and amount == math.floor(amount) then
 		local t, w = now(), spent[src]
 		if not w or t - w.since >= 60 then w = {since=t, total=0}; spent[src] = w end
-		if w.total + amount <= SPENT_PER_MINUTE then
+		if w.total + amount <= SPEND_MAX_MINUTE then
 			local label = if type(what) == "string" then string.sub(what, 1, 40) else "the game"
 			ok = add(src, -amount, "spent in " .. label)
-			if ok then w.total += amount end
+			if ok then w.total += amount else why = "short" end
+		else
+			why = "over the minute's limit"
 		end
+	elseif type(amount) == "number" and amount > SPEND_MAX_ONCE then
+		why = "over the limit for one purchase"
 	end
-	if not ok then net.emit(src, "jobs:money", balance(src)) end
+	if not ok then
+		print(string.format("spent refused: #%d %s amount=%s balance=%d", src, why, tostring(amount), balance(src)))
+		net.emit(src, "jobs:money", balance(src))
+	end
 end)
 
 register_command("money", function(src)
