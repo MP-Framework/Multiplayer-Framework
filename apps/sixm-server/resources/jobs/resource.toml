@@ -1,0 +1,4 @@
+description = "Taxi and delivery jobs that pay into a wallet: /job, /money"
+version = "1.0"
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
