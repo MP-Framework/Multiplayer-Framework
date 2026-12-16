@@ -1556,6 +1556,177 @@ fn resources_hear_deaths_and_respawns() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// What `c` is sent until `done` says it has all it needs (or 10 s), in order: script events as
+/// (name, first argument), notices as ("notice", text). A batch is kept whole.
+fn collect(c: &Client, done: impl Fn(&[(String, serde_json::Value)]) -> bool) -> Vec<(String, serde_json::Value)> {
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut out = Vec::new();
+    while Instant::now() < end {
+        for e in c.events() {
+            match e {
+                Event::Script { name, args } => out.push((name, args.first().cloned().unwrap_or_default())),
+                Event::Notice(text) => out.push(("notice".into(), json!(text))),
+                _ => {}
+            }
+        }
+        if done(&out) {
+            return out;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("not all of it came: {out:?}");
+}
+
+#[test]
+fn a_resource_can_refuse_a_players_command_and_say_why() {
+    let root = std::env::temp_dir().join(format!("sixm-veto-{}", std::process::id()));
+    for (name, script) in [
+        ("gate", r#"
+            for _, name in {"hello", "bare", "long", "boom", "spin", "late", "both", "plain"} do
+                register_command(name, function(src, args) net.emit(-1, "gate:ran", {name = name, src = src, args = args}) end)
+            end
+            net.on("gate:say", function(src) net.emit(-1, "gate:ran", {name = "said", src = src}) end)
+            register_command("staff", function(src) net.emit(-1, "gate:ran", {name = "staff", src = src}) end, {restricted = true})
+            on("command", function(src, name, args)
+                net.emit(-1, "gate:asked", {src = src, name = name, args = args})
+                if name == "hello" and args[1] == "no" then return false, "not \nnow" end
+                if name == "late" then return false, "first reason" end
+                if name == "bare" then return false end
+                if name == "long" then return false, string.rep("x", 500) end
+                if name == "boom" then error("handler broke") end
+                if name == "spin" then while true do end end
+                if name == "staff" then return false, "never read" end
+            end)
+            on("command", function(_, name)
+                if name == "late" then return false, "second reason" end
+            end)
+        "#),
+        ("also", r#"
+            on("command", function(src, name) if name == "both" then return false, "also no" end end)
+            on("command", function(src, name) if name == "late" then return false, "second handler" end end)
+        "#),
+    ] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+        std::fs::write(dir.join("server.luau"), script).unwrap();
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = log.clone();
+    let resources = Resources::start(&server, root.clone(), Admins::default(), move |line| { eprintln!("{line}"); l.lock().unwrap().push(line) });
+    let a = Client::connect(&server.addr.to_string(), "alice", Identity::generate().unwrap()).unwrap();
+    until("alice is in", || a.view().id.is_some());
+    let ia = a.view().id.unwrap();
+    // Events reach a player once the server has their first state: ask until one does, then take the rest.
+    a.send_state(PlayerState { seq: 1, pos: [0.0, 0.0, 0.0], ..PlayerState::default() });
+    let mut heard = false;
+    until("a first answer", || {
+        a.command("plain warm");
+        std::thread::sleep(Duration::from_millis(20));
+        heard |= a.events().iter().any(|e| matches!(e, Event::Script { name, .. } if name == "gate:ran"));
+        heard
+    });
+    // What the asking left behind comes before this one's answer: drop it all.
+    a.command("plain drained");
+    until("the last of it", || {
+        a.events().iter().any(|e| matches!(e, Event::Script { name, args } if name == "gate:ran" && args[0]["args"] == json!(["drained"])))
+    });
+    // Sends `line`, then a command nothing refuses, and gives what came up to that one's answer.
+    let run = |line: &str| {
+        a.command(line);
+        a.command("plain end");
+        collect(&a, |seen| seen.iter().any(|(n, v)| n == "gate:ran" && v["args"] == json!(["end"])))
+    };
+    let names = |seen: &[(String, serde_json::Value)], what: &str| -> Vec<serde_json::Value> {
+        seen.iter().filter(|(n, _)| n == what).map(|(_, v)| v.clone()).collect()
+    };
+
+    // Allowed: asked with who, the lower-case name and the words, then run.
+    let seen = run("/HELLO Yes there");
+    assert_eq!(names(&seen, "gate:asked")[0], json!({"src": ia, "name": "hello", "args": ["Yes", "there"]}));
+    assert_eq!(names(&seen, "gate:ran")[0], json!({"name": "hello", "src": ia, "args": ["Yes", "there"]}));
+    assert!(names(&seen, "notice").is_empty());
+
+    // Refused with a reason: they see the reason, and the command did not run.
+    let seen = run("hello no");
+    assert_eq!(names(&seen, "notice"), vec![json!("not now")]);
+    assert_eq!(names(&seen, "gate:ran").len(), 1, "only the command after it ran: {seen:?}");
+
+    // Refused without one: the plain text. A reason too long is cut.
+    let seen = run("bare");
+    assert_eq!(names(&seen, "notice"), vec![json!("/bare is not allowed right now")]);
+    assert_eq!(names(&seen, "gate:ran").len(), 1);
+    let seen = run("long");
+    assert_eq!(names(&seen, "notice"), vec![json!("x".repeat(200))]);
+    assert_eq!(names(&seen, "gate:ran").len(), 1);
+
+    // A handler that errors lets the command run, and the error is logged.
+    let seen = run("boom");
+    assert!(names(&seen, "notice").is_empty());
+    assert_eq!(names(&seen, "gate:ran").len(), 2, "boom ran: {seen:?}");
+    assert!(log.lock().unwrap().iter().any(|l| l.contains("[gate]") && l.contains("handler broke")), "{:?}", log.lock().unwrap());
+
+    // A handler that never ends is stopped at the scripts' time limit, and the command runs.
+    let seen = run("spin");
+    assert!(names(&seen, "notice").is_empty());
+    assert_eq!(names(&seen, "gate:ran").len(), 2, "spin ran: {seen:?}");
+    assert!(log.lock().unwrap().iter().any(|l| l.contains("[gate]") && l.contains("took longer")), "{:?}", log.lock().unwrap());
+
+    // A different resource cannot veto the owner's command.
+    let seen = run("both");
+    assert!(names(&seen, "notice").is_empty());
+    assert_eq!(names(&seen, "gate:ran").len(), 2);
+    // The first handler in the command's own resource wins.
+    let seen = run("late");
+    assert_eq!(names(&seen, "notice"), [json!("first reason")]);
+    assert_eq!(names(&seen, "gate:ran").len(), 1);
+    assert!(log.lock().unwrap().iter().any(|l| l.contains("[gate] refused command /hello")));
+
+    // Not asked at all: a command nobody has, and a restricted one a player may not run.
+    let seen = run("nothing");
+    assert_eq!(names(&seen, "notice").len(), 1);
+    assert!(names(&seen, "notice")[0].as_str().unwrap().contains("unknown command /nothing"));
+    assert_eq!(names(&seen, "gate:asked").len(), 1, "only the command after it: {seen:?}");
+    let seen = run("staff");
+    assert!(names(&seen, "notice")[0].as_str().unwrap().contains("only an admin may"), "{seen:?}");
+    assert_eq!(names(&seen, "gate:asked").len(), 1, "{seen:?}");
+
+    // A net event from the player (chat text is one) is not a command: nothing is asked.
+    a.emit("gate:say", vec![]);
+    let seen = run("plain after");
+    assert_eq!(names(&seen, "gate:ran").iter().filter(|v| v["name"] == "said").count(), 1, "{seen:?}");
+    let asked: Vec<_> = names(&seen, "gate:asked").iter().map(|v| v["name"].clone()).collect();
+    assert_eq!(asked, vec![json!("plain"), json!("plain")], "only the two commands were asked: {seen:?}");
+
+    // The console is never asked, so a handler cannot lock the server's owner out, whatever it says.
+    assert_eq!(resources.console("both"), "");
+    assert_eq!(resources.console("staff"), "");
+    let seen = run("plain again");
+    assert_eq!(names(&seen, "gate:ran").iter().filter(|v| v["src"] == 0).count(), 2, "both ran as the console: {seen:?}");
+    let asked = names(&seen, "gate:asked");
+    assert!(asked.len() == 2 && asked.iter().all(|v| v["src"] == ia), "only the two player commands were asked: {seen:?}");
+
+    drop((a, server));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn refusal_audit_is_bounded_and_strips_control_characters() {
+    let now = Instant::now();
+    let mut log = super::RefusalLog::default();
+    for _ in 0..8 {
+        assert_eq!(log.note(now), (true, 0));
+    }
+    for _ in 0..5 {
+        assert_eq!(log.note(now), (false, 0));
+    }
+    assert_eq!(log.note(now + Duration::from_secs(1)), (true, 5));
+    assert_eq!(super::refusal_text(" hi\nthere\x07 ", 20), "hithere");
+}
+
 #[test]
 fn preflight_reads_server_scripts_as_text_even_if_bundled_as_ui_assets() {
     let root = std::env::temp_dir().join(format!("sixm-preflight-{}", Identity::generate().unwrap().public_hex()));

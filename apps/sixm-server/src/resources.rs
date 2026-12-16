@@ -39,7 +39,10 @@
 //! - events `player_joined(player)`, `player_left(player)`,
 //!   `player_died(player, death)`, `player_respawned(player)`,
 //!   `resource_started(name)`, and `impact(from, impact)` when a player hits,
-//!   shoots or shoves someone else's entity (returning `false` cancels it).
+//!   shoots or shoves someone else's entity (returning `false` cancels it),
+//!   and `command(from, name, args)` when a player runs a command (`return
+//!   false, "why"` refuses it, and they are shown why; the console is never
+//!   asked).
 //!
 //! A command line from a player (`/name args` they typed that no client
 //! script took) runs the resource command `name` with the player as the
@@ -104,6 +107,37 @@ impl Manifest {
             (false, None) => Ok(None),
         }
     }
+}
+
+/// How many characters of a handler's reason for refusing a command the player is shown.
+const MOST_REASON: usize = 200;
+
+#[derive(Default)]
+struct RefusalLog {
+    since: Option<Instant>,
+    logged: u8,
+    suppressed: u64,
+}
+impl RefusalLog {
+    fn note(&mut self, now: Instant) -> (bool, u64) {
+        let mut summary = 0;
+        if self.since.is_none_or(|start| now.saturating_duration_since(start) >= Duration::from_secs(1)) {
+            self.since = Some(now);
+            self.logged = 0;
+            summary = std::mem::take(&mut self.suppressed);
+        }
+        let allowed = self.logged < 8;
+        if allowed {
+            self.logged += 1;
+        } else {
+            self.suppressed = self.suppressed.saturating_add(1);
+        }
+        (allowed, summary)
+    }
+}
+
+fn refusal_text(s: &str, max: usize) -> String {
+    s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 fn yes() -> bool {
@@ -260,6 +294,7 @@ struct Host {
     /// Every resource's commands, kept for `commands()`, with the resource
     /// each is from.
     commands: std::rc::Rc<std::cell::RefCell<Vec<(sixm_script::CommandInfo, String)>>>,
+    refusal_log: std::cell::RefCell<RefusalLog>,
 }
 
 /// A path in a manifest: relative, inside the resource.
@@ -531,6 +566,7 @@ impl Host {
             running: BTreeMap::new(),
             later: Default::default(),
             commands: Default::default(),
+            refusal_log: Default::default(),
         }
     }
 
@@ -720,6 +756,36 @@ impl Host {
         go_on
     }
 
+    /// Only the command's owner can veto it. Reasons are single-line.
+    fn refused(&self, owner: &str, vm: &Vm, source: u32, name: &str, args: &[String]) -> Option<String> {
+        if !vm.handles("command") {
+            return None;
+        }
+        let asked = [Json::from(source), Json::from(name), Json::from(args)];
+        let (refused, errors) = vm.refusal("command", &asked);
+        for e in errors {
+            (self.log)(format!("[{owner}] error: {e}"));
+        }
+        refused.map(|reason| {
+            let (allowed, suppressed) = self.refusal_log.borrow_mut().note(Instant::now());
+            if suppressed > 0 {
+                (self.log)(format!("command refusals: {suppressed} log entries suppressed"));
+            }
+            if allowed {
+                let name = refusal_text(name, 64);
+                let owner = refusal_text(owner, 64);
+                (self.log)(format!("[{owner}] refused command /{name}"));
+            }
+            let reason = refusal_text(&reason, MOST_REASON);
+            let why = reason.trim();
+            if why.is_empty() {
+                format!("/{} is not allowed right now", refusal_text(name, 64))
+            } else {
+                why.to_owned()
+            }
+        })
+    }
+
     fn fire_all(&self, event: &str, args: &[Json]) {
         for (name, r) in &self.running {
             for e in r.vm.fire(event, args) {
@@ -739,6 +805,11 @@ impl Host {
             let Some(info) = r.vm.command_info(&name) else { continue };
             if info.restricted && source != 0 && !self.is_admin(source) {
                 return Err(format!("/{name}: only an admin may"));
+            }
+            if source != 0 {
+                if let Some(why) = self.refused(rname, &r.vm, source, &name, &args) {
+                    return Err(why);
+                }
             }
             return match r.vm.command(&name, source, &args, line) {
                 Some(Err(e)) => {

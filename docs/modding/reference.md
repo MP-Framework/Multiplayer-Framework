@@ -252,7 +252,7 @@ The functions down to `race.world` are limited to the named resources. The rest 
 
 ## Events
 
-Register host events with `on`. Handler results are ignored except for `impact`. These are notifications, not a replay of current state.
+Register host events with `on`. Handler results are ignored except for `impact` and `command`. These are notifications, not a replay of current state.
 
 | Event | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -267,6 +267,7 @@ Register host events with `on`. Handler results are ignored except for `impact`.
 | `nui_ready` | `reloaded` | Client, resources with a page: the page has loaded; `reloaded` is true when an earlier copy was unloaded (send its state again). | `on("nui_ready", function(again) end)` |
 | `nui_unloaded` | none | Client: the page was unloaded (idle, or it failed); it loads again on use. | `on("nui_unloaded", fn)` |
 | `impact` | `from, hit` | Server before forwarding an impact on another owner's entity. Return false to veto promptly; do not delay. | `on("impact", function(from, hit) if hit.kind=="push" then return false end end)` |
+| `command` | `from, name, args` | Server, before a player's command runs: `name` is lower case without the slash, `args` the words after it. Return `false, "why"` to refuse it: the player is shown `why` (cut to 200 characters) as a notice, or "/name is not allowed right now" without one; the command does not run. Only the resource that owns the command is asked, including for its in-game admin commands. The first refusing handler in registration order supplies the reason. Control characters are stripped, and the server logs refusals by resource and command, with a bounded summary if repeated. Asked only for a command that exists and that the player may run (a restricted one they may not run is refused before this). Never asked for the server console or `execute`, and a command a client script takes never reaches the server. A handler that errors or runs out of time allows the command (the error is logged). Runs on the scripts' thread for each command a player sends, so keep it short: read your own table, no waiting. The event keeps nothing, so a player who sends commands all the time costs only the handler's own time, and is held to the server's limit on what a player may send. An event a player sends (chat text is one) is not a command and is not asked. | `on("command", function(from, name, args) if not is_admin(from) and cuffed[from] and name ~= "help" then return false, "you are cuffed" end end)` |
 
 The game of the player who died reports `death.killer` and `death.weapon`, so treat them as a claim, not proof: check them against what the server knows before it counts for anything. A message from a connection the server no longer counts as the player's raises no event. The server passes on only a change of state and limits how often a player's deaths are passed on (a burst of 4, then one every 0.5 s), and a respawn follows every death it passed on while the player stays connected (a player who leaves raises `player_left`; one who reconnects raises `player_joined` again), so a repeated death or a respawn from a player who is not dead raises nothing. `p` is as in `player_joined`.
 
