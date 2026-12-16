@@ -18,6 +18,9 @@ local BOUNTY_FOR = 300        -- s a bounty runs
 local BOUNTY_KILLS = 3        -- kills in KILL_WINDOW that make a bounty
 local KILL_WINDOW = 900       -- s
 local BOUNTY_PLAYERS = 3      -- players on, at least
+-- Paid to whoever takes the target down (the jobs resource's wallet). A death
+-- and its killer are what the victim's game says: a claim, so kept modest.
+local BOUNTY_REWARD, BOUNTY_PER_KILL = 250, 50
 local MAX_SPOTS = 20
 
 local every = store.get("every") or 20      -- minutes between events
@@ -92,7 +95,7 @@ function starters.bounty()
 	local id, n = top_killer()
 	if not id then return false end
 	local p = player(id)
-	current = {kind="bounty", name=p.name, target=id, x=p.pos.x, y=p.pos.y, z=p.pos.z, ends=now() + BOUNTY_FOR,
+	current = {kind="bounty", name=p.name, target=id, kills=n, x=p.pos.x, y=p.pos.y, z=p.pos.z, ends=now() + BOUNTY_FOR,
 		label="Bounty: " .. p.name}
 	shout(string.format("Bounty on %s (%d kills lately)! They're marked on your map for %d minutes. Take them down.", p.name, n, BOUNTY_FOR // 60))
 	say(id, "You have a bounty on you: everyone can see you on the map. Survive " .. (BOUNTY_FOR // 60) .. " minutes.")
@@ -122,7 +125,10 @@ on("player_died", function(p, death)
 	end
 	if current and current.kind == "bounty" and current.target == p.id then
 		if killer and killer ~= p.id and player(killer) then
-			finish(string.format("%s took down %s and claimed the bounty!", name_of(killer), current.name))
+			local reward = BOUNTY_REWARD + BOUNTY_PER_KILL * (current.kills or 0)
+			finish(string.format("%s took down %s and claimed the $%d bounty!", name_of(killer), current.name, reward))
+			pcall(call, "jobs", "pay", killer, reward, "bounty on " .. current.name)
+			pcall(call, "progress", "did", killer, "bounty")
 		else
 			finish(string.format("%s went down: the bounty is off.", current.name))
 		end

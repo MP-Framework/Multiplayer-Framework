@@ -1308,6 +1308,245 @@ fn equipment_polls_once_and_older_clients_do_not_need_the_bridge() {
     assert_eq!(vm.eval("return {starts, polls}").unwrap(), json!([1, 1]));
 }
 
+/// Runs `resources/weapons/server.luau` with the world stood in for: players
+/// 7 and 8 are here, 9 is not. `taken` collects what `weapons:taken` raised
+/// and `asked` what was sent to a player's game.
+fn take_fixture(timeout_ms: u32) -> Vm {
+    let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();
+    vm.set("weapon_list", "pistol 362c337e\n").unwrap();
+    vm.load("fixture", r#"
+        taken, asked, admin = {}, {}, false
+        function now() return 0 end
+        function is_admin(id) return admin end
+        function player(id) return if id == 7 or id == 8 then {pos={}} else nil end
+        function emit(event, id, hash, ok, why) taken[#taken + 1] = {event, id, hash, ok, why} end
+        function net.emit(id, event, hash) asked[#asked + 1] = {id, event, hash} end
+        function report()
+            local r = {}
+            for _, t in taken do
+                assert(t[1] == "weapons:taken")
+                r[#r + 1] = {t[2], t[3], t[4], t[5] or "-"}
+            end
+            return r
+        end
+    "#).unwrap();
+    let src = include_str!("../../resources/weapons/server.luau")
+        .replace("local answer_ms = 5000", &format!("local answer_ms = {timeout_ms}"));
+    vm.load("server.luau", &src).unwrap();
+    vm
+}
+
+/// What `weapons:taken` raised so far, as (id, hash, ok, why or "-").
+fn reported(vm: &Vm) -> Vec<serde_json::Value> {
+    vm.eval("return report()").unwrap().as_array().cloned().unwrap_or_default()
+}
+
+/// What was asked of players' games, as (id, event, hash).
+fn asked(vm: &Vm) -> Vec<serde_json::Value> {
+    vm.eval("return asked").unwrap().as_array().cloned().unwrap_or_default()
+}
+
+/// Taking is not limited by the target's admin status or the host's `access`
+/// choice, only a server script starts it, and the answer is checked.
+#[test]
+fn a_server_script_takes_a_weapon_from_any_player() {
+    for admin in [false, true] {
+        let vm = take_fixture(5000);
+        vm.load("admin", &format!("admin = {admin}")).unwrap();
+        assert!(vm.fire("weapons:take", &[json!(7), json!("362C337E")]).is_empty());
+        // Asked once, in lower case; nothing is reported until the game answers.
+        assert_eq!(asked(&vm), [json!([7, "weapons:remove", "362c337e"])]);
+        assert!(reported(&vm).is_empty());
+        // A client cannot start a take, for itself or anyone.
+        assert!(vm.fire_net("weapons:take", Some(7), &[json!(7), json!("362c337e")]).is_empty());
+        assert_eq!(asked(&vm).len(), 1);
+        // Another player's answer, another weapon's and malformed ones are ignored.
+        assert!(vm.fire_net("weapons:removed", Some(8), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("13a8dc79"), json!(true), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!("yes"), json!("")]).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!(""), json!(1)]).is_empty());
+        assert!(reported(&vm).is_empty());
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert_eq!(reported(&vm), [json!([7, "362c337e", true, "-"])]);
+        // The same answer twice raises nothing more, and the player can be asked again.
+        assert!(vm.fire_net("weapons:removed", Some(7), &[json!("362c337e"), json!(true), json!("")]).is_empty());
+        assert_eq!(reported(&vm).len(), 1);
+        assert!(vm.fire("weapons:take", &[json!(7), json!("362c337e")]).is_empty());
+        assert_eq!(asked(&vm).len(), 2);
+    }
+}
+
+/// The refusals: each says why on `weapons:taken` and asks nobody.
+#[test]
+fn taking_a_weapon_refuses_what_it_cannot_do() {
+    let vm = take_fixture(5000);
+    for (id, hash, why) in [
+        (9, "362c337e", "no such player"),
+        (7, "pistol", "not a weapon"),
+        (7, "0", "not a weapon"),
+        (7, "000000000", "not a weapon"),
+        (7, "", "not a weapon"),
+    ] {
+        assert!(vm.fire("weapons:take", &[json!(id), json!(hash)]).is_empty());
+        let last = reported(&vm).pop().unwrap();
+        assert_eq!((&last[0], &last[2], &last[3]), (&json!(id), &json!(false), &json!(why)), "{hash:?}");
+        assert!(asked(&vm).is_empty(), "{hash:?} asks nobody");
+    }
+    // One take at a time for a player, so a script calling it every frame costs one message.
+    let before = reported(&vm).len();
+    assert!(vm.fire("weapons:take", &[json!(7), json!("362c337e")]).is_empty());
+    for _ in 0..3 {
+        assert!(vm.fire("weapons:take", &[json!(7), json!("13a8dc79")]).is_empty());
+    }
+    assert_eq!(asked(&vm).len(), 1);
+    let busy = reported(&vm).iter().filter(|t| t[3] == json!("busy")).count();
+    assert_eq!((busy, reported(&vm).len() - before), (3, 3));
+    // Not a number or not a string: dropped, not an error.
+    assert!(vm.fire("weapons:take", &[json!("8"), json!("362c337e")]).is_empty());
+    assert!(vm.fire("weapons:take", &[json!(8), json!(5)]).is_empty());
+    assert_eq!(asked(&vm).len(), 1);
+    assert_eq!(reported(&vm).len() - before, 3);
+}
+
+/// What the player's game says it could not do is passed on if it is a reason
+/// the client knows and as "refused" if not; a game that never answers, or a
+/// player who leaves, is reported too.
+#[test]
+fn a_take_reports_the_reason_the_game_gave_and_the_ones_that_never_answer() {
+    let vm = take_fixture(0);
+    let ask = |vm: &Vm, id: u32| vm.fire("weapons:take", &[json!(id), json!("362c337e")]);
+    let answer = |vm: &Vm, id: u32, ok: bool, why: &str| {
+        vm.fire_net("weapons:removed", Some(id), &[json!("362c337e"), json!(ok), json!(why)])
+    };
+    for (said, passed_on) in [("not carried", "not carried"), ("in car", "in car"), ("<b>x</b>", "refused"), ("", "refused")] {
+        assert!(ask(&vm, 7).is_empty());
+        assert!(answer(&vm, 7, false, said).is_empty());
+        assert_eq!(reported(&vm).pop().unwrap(), json!([7, "362c337e", false, passed_on]));
+    }
+    // No answer: the timer (here 0 ms) reports it and frees the player for the next take.
+    assert!(ask(&vm, 7).is_empty());
+    assert!(vm.tick().is_empty());
+    assert_eq!(reported(&vm).pop().unwrap(), json!([7, "362c337e", false, "no answer"]));
+    // A late answer to a take already reported is ignored.
+    let before = reported(&vm).len();
+    assert!(answer(&vm, 7, true, "").is_empty());
+    assert_eq!(reported(&vm).len(), before);
+    assert!(ask(&vm, 7).is_empty());
+    assert_eq!(asked(&vm).len(), 6, "free to be asked again");
+    // A player who leaves while asked.
+    let vm = take_fixture(5000);
+    assert!(ask(&vm, 8).is_empty());
+    assert!(vm.fire("player_left", &[json!({"id": 8, "name": "b"})]).is_empty());
+    assert_eq!(reported(&vm), [json!([8, "362c337e", false, "left"])]);
+    assert!(vm.tick().is_empty());
+    assert_eq!(reported(&vm).len(), 1, "nothing left for the timer to report");
+}
+
+/// The client asks its game with `weapon.remove` and says what it answered;
+/// without that function (an older SixM) it says so instead of raising.
+#[test]
+fn the_client_removes_what_the_server_asks_and_answers() {
+    let vm = Vm::new("weapons", Limits::CLIENT, |_| {}).unwrap();
+    vm.load("fixture", r#"
+        ui = { notify = function(text) end }
+        sent, removed = {}, {}
+        function net.emit(event, ...) sent[#sent + 1] = {event, ...} end
+    "#).unwrap();
+    vm.load("client.luau", include_str!("../../resources/weapons/client.luau")).unwrap();
+    let ask = |hash: &str| assert!(vm.fire_net("weapons:remove", None, &[json!(hash)]).is_empty());
+    ask("362c337e");
+    assert_eq!(vm.eval("return sent").unwrap(), json!([["weapons:removed", "362c337e", false, "update SixM"]]));
+    vm.load("game", r#"
+        weapon = { remove = function(hash)
+            removed[#removed + 1] = hash
+            if hash == "362c337e" then return true end
+            if hash == "13a8dc79" then return false, "in car" end
+            error("raised")
+        end }
+        sent = {}
+    "#).unwrap();
+    ask("362c337e");
+    ask("13a8dc79");
+    ask("0208ac5f");
+    // Not a hash: never reaches the game and is not answered.
+    ask("pistol");
+    assert!(vm.fire_net("weapons:remove", None, &[json!(5)]).is_empty());
+    assert_eq!(vm.eval("return removed").unwrap(), json!(["362c337e", "13a8dc79", "0208ac5f"]));
+    assert_eq!(vm.eval("return sent").unwrap(), json!([
+        ["weapons:removed", "362c337e", true, ""],
+        ["weapons:removed", "13a8dc79", false, "in car"],
+        ["weapons:removed", "0208ac5f", false, "the game would not take it"],
+    ]));
+}
+
+/// Through a real server: a second resource calls `take_weapon`, the target's
+/// game is asked, its answer is passed to `weapons:taken`, and a client that
+/// was never asked cannot make one.
+#[test]
+fn take_weapon_asks_the_players_game_and_reports_its_answer() {
+    let root = std::env::temp_dir().join(format!("sixm-take-weapon-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("weapons")).unwrap();
+    std::fs::create_dir_all(root.join("police")).unwrap();
+    for file in ["resource.toml", "server.luau", "client.luau", "weapons.txt"] {
+        std::fs::copy(shipped().join("weapons").join(file), root.join("weapons").join(file)).unwrap();
+    }
+    std::fs::write(root.join("police/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = r#"
+        register_command("seize", function(src, args) take_weapon(tonumber(args[1]), args[2]) end)
+        on("weapons:taken", function(id, hash, ok, why)
+            net.emit(-1, "police:taken", {id = id, hash = hash, ok = ok, why = why})
+        end)
+    "#;
+    std::fs::write(root.join("police/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let host = Resources::start(&server, root.clone(), Admins::default(), |l| eprintln!("{l}"));
+    assert!(host.console("resources").contains("police") && host.console("resources").contains("weapons"));
+    let addr = server.addr.to_string();
+    let a = Client::connect(&addr, "alice", Identity::generate().unwrap()).unwrap();
+    let b = Client::connect(&addr, "bob", Identity::generate().unwrap()).unwrap();
+    until("joined", || a.view().id.is_some() && b.view().id.is_some());
+    let (ia, ib) = (a.view().id.unwrap(), b.view().id.unwrap());
+    // The next script event called `name` that `c` hears (or 10 s).
+    let next = |c: &Client, name: &str| {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            let found = c.events().into_iter().find_map(|e| match e {
+                Event::Script { name: n, args } if n == name => Some(args),
+                _ => None,
+            });
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    };
+    // Neither player is an admin: alice's command still takes from bob.
+    a.command(&format!("seize {ib} 13A8DC79"));
+    assert_eq!(next(&b, "weapons:remove"), Some(vec![json!("13a8dc79")]));
+    // A client that was not asked cannot report a take, and cannot start one.
+    a.emit("weapons:removed", vec![json!("13a8dc79"), json!(true), json!("")]);
+    a.emit("weapons:take", vec![json!(ib), json!("362c337e")]);
+    b.emit("weapons:removed", vec![json!("362c337e"), json!(true), json!("")]);
+    b.emit("weapons:removed", vec![json!("13a8dc79"), json!(false), json!("not carried")]);
+    assert_eq!(
+        next(&a, "police:taken"),
+        Some(vec![json!({"id": ib, "hash": "13a8dc79", "ok": false, "why": "not carried"})])
+    );
+    a.command(&format!("seize {ia} 362c337e"));
+    assert_eq!(next(&a, "weapons:remove"), Some(vec![json!("362c337e")]));
+    a.emit("weapons:removed", vec![json!("362c337e"), json!(true), json!("")]);
+    assert_eq!(next(&a, "police:taken"), Some(vec![json!({"id": ia, "hash": "362c337e", "ok": true})]));
+    a.command("seize 999 362c337e");
+    assert_eq!(
+        next(&a, "police:taken"),
+        Some(vec![json!({"id": 999, "hash": "362c337e", "ok": false, "why": "no such player"})])
+    );
+}
+
 #[test]
 fn equipment_categories_are_navigation_not_grants() {
     let vm = Vm::new("weapons", Limits::SERVER, |_| {}).unwrap();

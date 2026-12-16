@@ -91,4 +91,52 @@ net.on("weapons:pick", function(id, key, ...)
     if select("#", ...) ~= 0 or type(key) ~= "string" or #key > 40 then return end
     if ids[key] then request(id, key) end
 end)
-on("player_left", function(p) opened[p.id], used[p.id] = nil, nil end)
+
+-- Taking a weapon back, for server scripts: take_weapon(id, hash). It is not
+-- limited by `access`, which is about who may be given equipment. Clients
+-- cannot start it; the player's game is asked and what it answers is a claim.
+local answer_ms = 5000
+local reasons = {}
+for _, why in {"bare hands", "not carried", "not in free roam", "no player", "dead", "in car",
+    "the game would not take it", "update SixM"} do
+    reasons[why] = true
+end
+local taking = {} -- player id -> the take still waiting for their game
+
+local function taken(id, hash, ok, why)
+    emit("weapons:taken", id, hash, ok, why)
+end
+
+on("weapons:take", function(id, hash)
+    if type(id) ~= "number" or type(hash) ~= "string" then return end
+    hash = hash:lower()
+    if #hash > 8 or not hash:match("^%x+$") or tonumber(hash, 16) == 0 then
+        return taken(id, hash:sub(1, 8), false, "not a weapon")
+    end
+    if not player(id) then return taken(id, hash, false, "no such player") end
+    if taking[id] then return taken(id, hash, false, "busy") end
+    local entry = {hash = hash}
+    taking[id] = entry
+    -- A game that never answers (an old SixM, a lost message) is not waited for.
+    set_timeout(answer_ms, function()
+        if taking[id] == entry then
+            taking[id] = nil
+            taken(id, hash, false, "no answer")
+        end
+    end)
+    net.emit(id, "weapons:remove", hash)
+end)
+net.on("weapons:removed", function(id, hash, ok, why, ...)
+    local entry = id and taking[id]
+    if select("#", ...) ~= 0 or not entry or hash ~= entry.hash or type(ok) ~= "boolean" then return end
+    taking[id] = nil
+    if ok then return taken(id, hash, true, nil) end
+    taken(id, hash, false, if reasons[why] then why else "refused")
+end)
+
+on("player_left", function(p)
+    opened[p.id], used[p.id] = nil, nil
+    local entry = taking[p.id]
+    taking[p.id] = nil
+    if entry then taken(p.id, entry.hash, false, "left") end
+end)

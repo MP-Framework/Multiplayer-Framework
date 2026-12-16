@@ -297,6 +297,21 @@ fn same(a: Guid, b: Guid) -> bool {
     a.low == b.low && a.high == b.high
 }
 
+/// The object ID of the shared car this game has bound to `v`, or 0.
+fn net_id(v: Option<Guid>) -> u32 {
+    v.and_then(crate::objects::object_id_for_vehicle)
+        .unwrap_or(0)
+}
+
+/// The car this game has bound to the shared object a script named, if any.
+fn net_vehicle(id: &Value) -> Option<Guid> {
+    let id = number(id)?;
+    if id.fract() != 0.0 || !(1.0..f64::from(u32::MAX)).contains(&id) {
+        return None;
+    }
+    crate::objects::seat_vehicle(id as u32)
+}
+
 fn number(v: &Value) -> Option<f64> {
     match v {
         Value::Integer(i) => Some(*i as f64),
@@ -532,6 +547,16 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
     let p = of_player.clone();
     t.raw_set("IsPedAPlayer", lua.create_function(move |_, e: Value| Ok(p(&e).is_some()))?)?;
     t.raw_set("NetworkGetPlayerIndexFromPed", lua.create_function(move |_, e: Value| Ok(of_player(&e).map_or(-1, i64::from)))?)?;
+    // A shared car's object ID, as the server knows it. Only a handle this game
+    // has bound to one answers: a street car or a nearby car of the same model never does.
+    for name in ["NetworkGetNetworkIdFromEntity", "VehToNet"] {
+        let g = g.clone();
+        t.raw_set(name, lua.create_function(move |_, e: Value| Ok(net_id(g.vehicle(&e))))?)?;
+    }
+    for name in ["NetworkGetEntityFromNetworkId", "NetToVeh"] {
+        let g = g.clone();
+        t.raw_set(name, lua.create_function(move |_, id: Value| Ok(g.number(net_vehicle(&id).filter(|v| g.exists(*v) && g.is(n::IS_ENTITY_A_VEHICLE, *v)))))?)?;
+    }
     give!("IsPedInAnyVehicle", |g, (e, _): (Value, Value)| g.ped(&e).is_some_and(|e| g.rides(e)));
     give!("GetVehiclePedIsIn", |g, (e, _): (Value, Value)| {
         let ped = g.ped(&e).filter(|e| g.rides(*e));
@@ -653,6 +678,90 @@ mod tests {
         assert_eq!(c[&0x3b06_70be_a710_2573], 18, "an ambulance");
         assert_eq!(c[&0x833f_7939_ecb6_a4e3], 19, "a tank");
         assert_eq!(c[&0x9132_b1fa_6b15_6c7c], 7, "a supercar");
+    }
+
+    fn shared(id: u32) -> larp_net::NetObject {
+        larp_net::NetObject {
+            auto_place: false,
+            id,
+            owner: 2,
+            kind: larp_net::ObjectKind::Vehicle,
+            model: 0x1234,
+            pos: [0.0; 3],
+            heading: 0.0,
+            tag: 0,
+            parked_source: None,
+            street: None,
+            paint_epoch: None,
+            paint: None,
+            owner_epoch: 0,
+            looks: None,
+        }
+    }
+
+    fn handle(low: u64) -> Guid {
+        Guid {
+            low,
+            high: 0x7a_0001,
+        }
+    }
+
+    #[test]
+    fn a_bound_shared_car_gives_its_id_and_back() {
+        let car = handle(1);
+        crate::objects::bind_for_test(&shared(7101), car);
+        assert_eq!(net_id(Some(car)), 7101);
+        let back = net_vehicle(&Value::Integer(7101)).expect("bound");
+        assert!(same(back, car));
+        // Lua numbers arrive as floats as often as integers.
+        assert!(net_vehicle(&Value::Number(7101.0)).is_some_and(|v| same(v, car)));
+        crate::objects::unbind_for_test(7101);
+    }
+
+    #[test]
+    fn a_car_that_is_not_bound_gives_zero() {
+        // A street car, a ped, a copy bound to nothing, or no handle at all.
+        assert_eq!(net_id(Some(handle(2))), 0);
+        assert_eq!(net_id(Some(Guid { low: 0, high: 0 })), 0);
+        assert_eq!(net_id(None), 0);
+    }
+
+    #[test]
+    fn an_unknown_number_gives_no_car() {
+        crate::objects::bind_for_test(&shared(7103), handle(3));
+        for v in [
+            Value::Integer(7104),
+            Value::Integer(0),
+            Value::Integer(-7103),
+            Value::Integer(i64::from(u32::MAX)),
+            Value::Integer(i64::MAX),
+            Value::Number(7103.5),
+            Value::Number(f64::NAN),
+            Value::Number(f64::INFINITY),
+            Value::Nil,
+            Value::Boolean(true),
+        ] {
+            assert!(net_vehicle(&v).is_none(), "{v:?}");
+        }
+        crate::objects::unbind_for_test(7103);
+    }
+
+    #[test]
+    fn two_handles_never_give_one_id() {
+        // Two cars, two ids, each back to its own car.
+        let (a, b) = (handle(4), handle(5));
+        crate::objects::bind_for_test(&shared(7105), a);
+        crate::objects::bind_for_test(&shared(7106), b);
+        assert_ne!(net_id(Some(a)), net_id(Some(b)));
+        assert!(net_vehicle(&Value::Integer(7105)).is_some_and(|v| same(v, a)));
+        assert!(net_vehicle(&Value::Integer(7106)).is_some_and(|v| same(v, b)));
+        // One handle bound to two shared cars is no answer for either.
+        crate::objects::bind_for_test(&shared(7107), a);
+        assert_eq!(net_id(Some(a)), 0);
+        for id in [7105, 7106, 7107] {
+            crate::objects::unbind_for_test(id);
+        }
+        assert_eq!(net_id(Some(a)), 0);
     }
 
     #[test]
