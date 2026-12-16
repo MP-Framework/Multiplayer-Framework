@@ -28,7 +28,7 @@ const MANY: usize = 4096;
 /// to twice this, each pair its own, so they are not all asked in one frame.
 const SIGHT: u64 = 350;
 /// How far from the player a script sees entities, as on a FiveM server. The
-/// game keeps far more cars than GTA V, most of them parked out of sight.
+/// game keeps far more cars than FiveM's game, most of them parked out of sight.
 const REACH: f32 = 424.0;
 /// The farthest a script's search looks.
 const FAR: f32 = 1000.0;
@@ -578,7 +578,7 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
     });
     give!("GetVehicleMaxNumberOfPassengers", |g, e: Value| g.vehicle(&e).map_or(0, |v| g.passenger_seats(v)));
     give!("GetVehicleClass", |g, e: Value| {
-        // GTA V's answer for what is no vehicle is its first class, too.
+        // FiveM's answer for what is no vehicle is its first class, too.
         let model = g.vehicle(&e).and_then(|v| g.ask(n::GET_ENTITY_MODEL, &Args::new().guid(v))).map(|r| r.0[0]);
         model.map_or(0, |m| classes().get(&m).copied().unwrap_or(1))
     });
@@ -603,7 +603,7 @@ fn add(g: &Rc<Game>, vm: &Vm, t: &Table, me: Rc<dyn Fn() -> Option<u32>>) -> mlu
     });
     give!("SetBlipSprite", |g, (id, sprite): (u32, u32)| {
         // Only the title's observed chequered race sprite is known; the
-        // GTA V numeric sprite table is not the title's hash table.
+        // FiveM's numeric sprite table is not the title's hash table.
         if let Some(h) = g.raw_blip(id).filter(|_| sprite == 0x7fec_961b) {
             let _ = g.m.call(n::SET_BLIP_SPRITE, &Args::new().int(h).int(sprite as i32).bool(true));
         }

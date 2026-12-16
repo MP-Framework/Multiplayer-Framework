@@ -12,7 +12,7 @@ A bridge from an older release can't join a newer server.
 
 ## On a PS5
 
-Needs a jailbroken PS5 with an ELF loader on port 9021, and GTA VI PPSA38500 01.002.001 exactly.
+Needs a jailbroken PS5 with an ELF loader on port 9021, and the game at PPSA38500 01.002.001 exactly.
 
 1. Put the settings in `/data/sixm-bridge/args.txt`, one argument per line (`#` starts a comment):
    ```

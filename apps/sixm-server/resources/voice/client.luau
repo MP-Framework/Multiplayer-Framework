@@ -57,7 +57,7 @@ local function snapshot()
                 local dz = (other.pos.z or 0) - (here.pos.z or 0)
                 local d = math.sqrt(dx * dx + dy * dy + dz * dz)
                 if d <= reach then
-                    -- GTA headings turn counter-clockwise from north.
+                    -- The game's headings turn counter-clockwise from north.
                     table.insert(rows, {
                         id = p.id,
                         name = p.name,

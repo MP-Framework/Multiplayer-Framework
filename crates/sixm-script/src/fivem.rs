@@ -104,7 +104,7 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     pattern.len() <= 240 && pattern.matches('*').count() <= 8 && parts(&p, &s)
 }
 
-/// GTA's hash of a name (`GetHashKey`), as scripts see it.
+/// The game's hash of a name (`GetHashKey`), as scripts see it.
 pub fn joaat(name: &str) -> i32 {
     let mut h = 0u32;
     for b in name.bytes() {

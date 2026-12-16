@@ -142,7 +142,7 @@ const MAX_CANDIDATES: usize = 8;
 const MAX_NAME_CHARS: usize = 16;
 /// The game's rectangles a frame, at most: enough for [`MAX_FALLBACK`] plates.
 const MAX_DRAW_RECTS: usize = 160;
-// This is the title-verified tag, not the GTA V/FiveM head tag (31086).
+// This is the title-verified tag, not FiveM's head tag (31086).
 pub(crate) const HEAD_BONE: i32 = 21030;
 
 fn remote(local: Option<u32>, id: u32, loopback: bool) -> bool {

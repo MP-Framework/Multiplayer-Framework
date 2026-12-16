@@ -315,7 +315,7 @@
 | 6816C417B7191100 |  | slots `v i` -> `q` |  | title+0x4bcbe30 |
 | 67070F9848E46E4C | GET_PED_BLACKBOARD_SCRIPT_INT | int GET_PED_BLACKBOARD_SCRIPT_INT(Ped p0, int p1) | db | title+0x4bcbeb0 |
 | 4DDFB6DC7BD01457 |  | slots `v i` -> `q` |  | title+0x4bcbf10 |
-| BF1794B1E83F8039 | GET_PED_BONE_COORDS | Vector3 GET_PED_BONE_COORDS(Ped ped, int boneTag, Vector3 offset) | ours | title+0x4BCBF70. A bone TAG, looked up safely: an unknown tag gives the entity's own position (no fault). GTA V's head tag 31086 is unknown here; 21030 (RDR2's head) resolves to a bone but moved under 2 cm between crouched and standing, so it is not a crouch signal. |
+| BF1794B1E83F8039 | GET_PED_BONE_COORDS | Vector3 GET_PED_BONE_COORDS(Ped ped, int boneTag, Vector3 offset) | ours | title+0x4BCBF70. A bone TAG, looked up safely: an unknown tag gives the entity's own position (no fault). FiveM's head tag 31086 is unknown here; 21030 (RDR2's head) resolves to a bone but moved under 2 cm between crouched and standing, so it is not a crouch signal. |
 | 41A551CEC0BD72F7 | GET_PED_BONE_INDEX | int GET_PED_BONE_INDEX(Ped ped, int boneTag) | ours | title+0x4BCBFF0. -1 for an unknown tag (31086 is unknown). |
 | BBA013AE1394A641 | _GET_PED_BRAWLING_STYLE | int _GET_PED_BRAWLING_STYLE(Ped ped) | ours | Live 189: own character 0x1f1bec15; created humans differed by model. |
 | 4D2D23A6E9001BD5 | GET_PED_CAUSE_OF_DEATH | Any GET_PED_CAUSE_OF_DEATH(Ped p0) | db | title+0x4bcc0f0 |

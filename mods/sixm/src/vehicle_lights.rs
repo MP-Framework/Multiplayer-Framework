@@ -116,7 +116,7 @@ pub const POST_EXIT_LIGHTS_MASK: u8 = light_flags::HEADLIGHTS
 // Exact-build guarded read of `CVehicleLightsComponent` (`0x04E9_DBE0`)
 // ---------------------------------------------------------------------------
 //
-// Confidence notes (GTA VI Xbox Series 1.0.2.1, PE stamp `0x6af7_83d4`,
+// Confidence notes (the game, Xbox Series 1.0.2.1, PE stamp `0x6af7_83d4`,
 // `SizeOfImage 0x0b06_d000`):
 // - `RESOLVE` (`0x00D3_5050`): high — verified in `paint_factory.rs` and by
 //   every vehicle native (`*const Guid -> CVehicle*`).

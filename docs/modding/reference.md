@@ -656,7 +656,7 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `DoesBlipExist` | `id` | Checks a marker owned by this resource. | `DoesBlipExist(id)` |
 | `RemoveBlip` | `id` | Removes this resource's marker. Remaining markers go on stop. | `RemoveBlip(id)` |
 | `SetBlipScale` | `id, scale` | Title point-marker scale, from 0.1 to 4. | `SetBlipScale(id, 0.8)` |
-| `SetBlipSprite` | `id, sprite` | Only the known title race sprite hash is supported; GTA V sprite indices are not translated. | `SetBlipSprite(id, 0x7FEC961B)` |
+| `SetBlipSprite` | `id, sprite` | Only the known title race sprite hash is supported; FiveM sprite indices are not translated. | `SetBlipSprite(id, 0x7FEC961B)` |
 | `SetBlipColour` | `id, colour` | Unsupported colour table; no change. | `SetBlipColour(id, 1)` |
 | `SetBlipAlpha` | `id, alpha` | Unsupported transparency; no change. | `SetBlipAlpha(id, 128)` |
 | `IsPauseMenuActive` | none | Boolean title overlay state. | `IsPauseMenuActive()` |
