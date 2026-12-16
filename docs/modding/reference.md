@@ -334,6 +334,7 @@ These are conventions, not extra VM functions. They depend on the [shipped resou
 | `race:finished` | `id, place, starters, name, token` | Server-local. One per finisher after the server checks the course. Places start at 1 and the field is counted at GO. The opaque string token identifies this run, not a durable receipt. | `on("race:finished", fn)` |
 | `sprint:finished` | `id, place, starters, metres, token` | Server-local. Only the winner (place 1), after distance and time checks. Starters at GO, horizontal course length and a run token as above. | `on("sprint:finished", fn)` |
 | `bounty:claimed` | `id, kills` | Server-local. Claimant and target's recent kill count when the bounty began. The victim's game reports the killer; not independent proof. | `on("bounty:claimed", fn)` |
+| `bounty:survived` | `id, kills` | Server-local. The target, still on the server, when a bounty runs out without them going down, and their kill count when it began. | `on("bounty:survived", fn)` |
 | `turf:taken` | `id` | Server-local. One per member present when their crew captures turf. | `on("turf:taken", fn)` |
 | `turf:held` | `id, name` | Server-local. Every ten minutes for each online member and turf held by their crew. | `on("turf:held", fn)` |
 | `wallet:balance` | `amount` | Optional convention: an economy resource may send the balance in whole dollars to a client. No built-in wallet. | `net.emit(id, "wallet:balance", amount)` |

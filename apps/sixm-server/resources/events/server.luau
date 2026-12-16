@@ -5,6 +5,8 @@
 --   meet    a car meet at a spot an admin saved.
 --   bounty  the player with the most kills lately is marked on the map;
 --           whoever takes them down is named. Only when enough are on.
+--           Tells other resources: bounty:claimed(killer, kills) and
+--           bounty:survived(target, kills); this one pays nothing.
 --
 -- Off until an admin turns it on (/event on): it comes with every server.
 --
@@ -155,7 +157,10 @@ local function step()
 		end
 		if t >= current.ends then
 			if current.kind == "bounty" then
+				local target, n = current.target, current.kills or 0
 				finish(string.format("%s survived the bounty!", current.name))
+				-- Only someone still here, and alive: a death ends it before this.
+				if player(target) then emit("bounty:survived", target, n) end
 			else
 				finish(nil)
 			end

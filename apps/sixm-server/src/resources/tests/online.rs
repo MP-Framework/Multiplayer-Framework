@@ -34,6 +34,10 @@ fn optional_online_fixture() {
             for i=1,2 do emit("race:finished", id, 2, 3, "airport", "b") end
             emit("sprint:finished", id, 1, 1, 300, "c")
             emit("sprint:finished", id, 1, 1, 300, "c")
+            -- 3 kills: claimed $250+150 and 200+150 XP, survived $500+150 and
+            -- 300+150 XP; 210 XP + 800 reaches level 2, which pays $200.
+            emit("bounty:claimed", id, 3)
+            emit("bounty:survived", id, 3)
         end)
     "#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -65,16 +69,16 @@ fn optional_online_fixture() {
             await_cash(40990);
             c.emit("wallet:spent", vec![json!(-5), json!("invalid")]);
             r.console(&format!("fixture {}", c.view().id.unwrap()));
-            await_cash(41290);
+            await_cash(42540);
         } else {
-            await_cash(41290);
+            await_cash(42540);
         }
         c.close();
         drop((r, server));
         let conn = rusqlite::Connection::open(base.join("data/db/online.db")).unwrap();
         let row: (i64,i64) = conn.query_row("SELECT cash,xp FROM wallets WHERE owner=?", [&owner],
             |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(row,(41290,210));
+        assert_eq!(row,(42540,1010));
         let looks: String = conn.query_row("SELECT looks FROM cars WHERE owner=?", [&owner], |r| r.get(0)).unwrap();
         assert_eq!(serde_json::from_str::<serde_json::Value>(&looks).unwrap()["paint"], 42);
     }
