@@ -37,7 +37,9 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .pick{flex:1;min-width:0}
 .kicker{display:flex;align-items:center;gap:10px;margin:0;min-height:1em;font:700 clamp(14px,.9vw,17px)/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--lime)}
 .kicker:not(:empty):before{content:"";width:22px;height:2px;background:currentColor}
-.pick h1{margin:12px 0 0;font:italic 800 clamp(44px,5.2vw,100px)/.9 var(--display);letter-spacing:-.01em;text-transform:uppercase;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.pick h1{margin:12px 0 0;font:italic 800 clamp(36px,3.7vw,72px)/.95 var(--display);letter-spacing:-.01em;text-transform:uppercase;overflow:hidden;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+/* A long name (most listed names) a size smaller again, so it keeps to two lines */
+.pick h1.long{font-size:clamp(30px,2.7vw,52px)}
 #serverDescription{margin:10px 0 0;max-width:80ch;color:var(--dim);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #serverDescription:empty{display:none}
 .pick-actions{margin-top:clamp(12px,2vh,20px);display:flex;align-items:center;flex-wrap:wrap;gap:12px 20px}

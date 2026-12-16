@@ -144,6 +144,7 @@ function renderSelection() {
   const it=active(), s=it?.server;
   txt('serverKicker',kicker(it));
   txt('serverName',it?.name||'Select a server');
+  $('serverName').classList.toggle('long',(it?.name||'').length>22);
   txt('serverDescription',it?.description||'');
   const tags=$('tags');tags.replaceChildren();
   if(s)tags.append(el('span','',modeName(s.mode)));
