@@ -277,6 +277,9 @@ struct Shared {
     repair: Option<crate::damage::tools::Pending>,
     /// `god(on)` since the last frame.
     god: Option<bool>,
+    /// `ped.set`: what each resource asks of the player's own character,
+    /// until it gives it back or stops.
+    ped_asks: crate::ped_flags::Asks,
     /// The running resources' own commands, with the resource each is from,
     /// for `commands()`.
     commands: Vec<(sixm_script::CommandInfo, String)>,
@@ -384,6 +387,7 @@ impl Shared {
         crate::outfit::script_release(owner);
         self.seat.forget(owner);
         self.fades.release(owner);
+        self.ped_asks.forget(owner);
     }
 
     /// Whether the race has the player's seat: a `race.seat` this frame, or
@@ -1359,6 +1363,48 @@ fn seat_leave(vm: &Vm, m: &Mod) -> Result<(), String> {
     })
 }
 
+/// `ped.set({frozen?, invincible?, move?})`: what this resource asks of our
+/// own player ([`crate::ped_flags`]). It only keeps the request, so a call
+/// costs nothing however often it is made; the tick does the rest and gives
+/// it back when the resource stops or fails to start. `ped.set(nil)` gives
+/// back everything this resource asked.
+fn ped_set(vm: &Vm, shared: &Rc<RefCell<Shared>>) -> Result<(), String> {
+    const USAGE: &str =
+        "ped.set: {frozen = true|false, invincible = true|false, move = 0.5 to 1.15}, or nil";
+    let (shared, owner) = (shared.clone(), vm.name().to_owned());
+    const PACE_UNSEEN: &str = "move: no effect on your own character seen in the game yet";
+    vm.function("ped", "set", move |_, opts: Option<Table>| {
+        let Some(t) = opts else {
+            shared.borrow_mut().ped_asks.forget(&owner);
+            return Ok((true, None));
+        };
+        let bad = || mlua::Error::runtime(USAGE);
+        let mut change = crate::ped_flags::Change::default();
+        for pair in t.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            let Value::String(key) = key else {
+                return Err(bad());
+            };
+            match (&*key.to_str()?, value) {
+                ("frozen", Value::Boolean(on)) => change.frozen = Some(on),
+                ("invincible", Value::Boolean(on)) => change.invincible = Some(on),
+                ("move", Value::Number(n)) => {
+                    change.pace = Some(crate::ped_flags::pace(n).ok_or_else(bad)?)
+                }
+                ("move", Value::Integer(n)) => {
+                    change.pace = Some(crate::ped_flags::pace(n as f64).ok_or_else(bad)?)
+                }
+                _ => return Err(bad()),
+            }
+        }
+        shared.borrow_mut().ped_asks.set(&owner, change);
+        // The game check of PR 432 measured no change in the player's own
+        // speed from the pace (walk or jog, 0.6 to 1.15): it is kept and set,
+        // and the script is told, until a way the game takes is found.
+        Ok((true, change.pace.filter(|p| *p != 1.0).map(|_| PACE_UNSEEN)))
+    })
+}
+
 /// `ped.ragdoll(ms, {push = {x, y, z}}?)`: knocks our own player over for
 /// `ms`, with a push. True, or false and why. It starts a fall and nothing
 /// else: no request is kept, so there is nothing to give back when the
@@ -1608,6 +1654,8 @@ struct Runtime {
     race_focus_how: Option<&'static str>,
     race_car: crate::race::RaceCar,
     god: crate::god::God,
+    /// The character held still or at another pace for `ped.set`.
+    ped_flags: crate::ped_flags::Flags,
     /// The last game notice each resource posted of each kind: a new one
     /// takes its place.
     notice_ids: BTreeMap<(String, &'static str), u32>,
@@ -1944,8 +1992,11 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
         if let Some(on) = shared.god.take() {
             rt.god.want(on);
         }
+        let asked = shared.ped_asks.want();
         drop(shared);
+        rt.god.also(asked.invincible);
         rt.god.tick(m);
+        rt.ped_flags.tick(m, &asked);
         // The keys changed hands: the left shows the panel of the one on top.
         apply_all(m, &mut rt.shared.borrow_mut());
         {
@@ -2115,7 +2166,9 @@ pub fn stop_all(m: &Mod) {
         rt.placed_peds.clear(m);
         rt.race_car.clear(m);
         rt.shared.borrow_mut().seat.clear();
-        rt.god.clear(m);
+        rt.shared.borrow_mut().ped_asks.clear();
+        rt.ped_flags.clear(m);
+        rt.god.clear_all(m);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
             crate::game_prompt::delete(m, h);
@@ -2554,6 +2607,8 @@ impl Runtime {
         }
         if name == "car-tools" { s.car_tool = None; s.repair = None; }
         if name == crate::god::RESOURCE { s.god = None; self.god.clear(m); }
+        // What it asked of the character is given back by the next tick.
+        s.ped_asks.forget(name);
         // Its notices go with it: one asked for a long time (a tip held
         // while a menu is open) would otherwise stay with nothing to end it.
         s.game_notices.retain(|(owner, ..)| owner != name);
@@ -3325,6 +3380,7 @@ impl Runtime {
         health_calls(vm, m)?;
         outfit_calls(vm, m)?;
         ped_calls(vm, m)?;
+        ped_set(vm, &self.shared)?;
 
         seat_api(vm, &self.shared)?;
         seat_leave(vm, m)?;
@@ -4560,7 +4616,7 @@ mod input_tests {
 
     use super::{
         Change, HEALTH_LIMIT, Json, Limits, REVIVE_RANGE, map_part, Rc, RefCell, Shared, Vm, from_page,
-        health_amount, input_claims, label_calls, map_marks, placed_peds, revive_point, run_started, weapon_hex,
+        health_amount, input_claims, label_calls, map_marks, ped_set, placed_peds, revive_point, run_started, weapon_hex,
     };
     use larp_mod_api::{Panel, Surface, Tone, Vector3};
 
@@ -4678,6 +4734,107 @@ mod input_tests {
         assert_eq!(
             left.iter().map(|w| w.label.as_str()).collect::<Vec<_>>(),
             ["Stop"]
+        );
+    }
+
+    fn ped_set_script(name: &str, shared: &Rc<RefCell<Shared>>) -> Vm {
+        let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
+        ped_set(&vm, shared).unwrap();
+        vm
+    }
+
+    fn want(frozen: bool, invincible: bool, pace: Option<f32>) -> crate::ped_flags::Want {
+        crate::ped_flags::Want {
+            frozen,
+            invincible,
+            pace,
+        }
+    }
+
+    #[test]
+    fn ped_set_keeps_what_a_resource_asks_and_nil_gives_it_all_back() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let asked = || shared.borrow().ped_asks.want();
+        let cuffs = ped_set_script("cuffs", &shared);
+        let zone = ped_set_script("zone", &shared);
+        let ok = |vm: &Vm, code| assert_eq!(vm.eval(code).unwrap(), true, "{code}");
+        ok(&cuffs, "ped.set({frozen = true, move = 0.6})");
+        ok(&zone, "ped.set({invincible = true})");
+        assert_eq!(asked(), want(true, true, Some(0.6)));
+        // A call changes what it names: the rest stays as it was asked.
+        ok(&cuffs, "ped.set({frozen = false})");
+        assert_eq!(asked(), want(false, true, Some(0.6)));
+        // An integer pace is a number too, and 1 is the game's own.
+        ok(&cuffs, "ped.set({move = 1})");
+        assert_eq!(asked().pace, None);
+        // nil gives back what this resource asked, and only that.
+        ok(&cuffs, "ped.set({frozen = true})");
+        ok(&cuffs, "ped.set(nil)");
+        assert_eq!(asked(), want(false, true, None));
+    }
+
+    #[test]
+    fn ped_set_says_the_pace_has_no_effect_yet_and_nothing_else() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = ped_set_script("cuffs", &shared);
+        let said = |code: &str| vm.eval(&format!("local ok, why = {code} return tostring(ok) .. ' ' .. tostring(why)")).unwrap();
+        assert_eq!(said("ped.set({move = 0.6})"), format!("true {PACE_UNSEEN_TEST}"));
+        assert_eq!(said("ped.set({frozen = true, move = 1.15})"), format!("true {PACE_UNSEEN_TEST}"));
+        // The game's own pace, and the asks that were seen working, say nothing more.
+        assert_eq!(said("ped.set({move = 1})"), "true nil");
+        assert_eq!(said("ped.set({frozen = true, invincible = true})"), "true nil");
+        assert_eq!(said("ped.set(nil)"), "true nil");
+        // The pace is still kept.
+        vm.eval("ped.set({move = 0.8})").unwrap();
+        assert_eq!(shared.borrow().ped_asks.want().pace, Some(0.8));
+    }
+
+    const PACE_UNSEEN_TEST: &str = "move: no effect on your own character seen in the game yet";
+
+    #[test]
+    fn ped_set_raises_on_what_it_does_not_take_and_keeps_nothing() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = ped_set_script("cuffs", &shared);
+        for code in [
+            "ped.set({invisible = true})",
+            "ped.set({frozen = 1})",
+            "ped.set({invincible = 'yes'})",
+            "ped.set({move = 0.49})",
+            "ped.set({move = 1.16})",
+            "ped.set({move = 0})",
+            "ped.set({move = 0/0})",
+            "ped.set({move = 1/0})",
+            "ped.set({move = '1'})",
+            "ped.set({1})",
+            "ped.set({frozen = true, move = 2})",
+            "ped.set(true)",
+        ] {
+            assert!(vm.eval(code).is_err(), "{code}");
+            assert_eq!(
+                shared.borrow().ped_asks.want(),
+                want(false, false, None),
+                "{code}"
+            );
+        }
+        assert_eq!(vm.eval("ped.set({})").unwrap(), true);
+    }
+
+    #[test]
+    fn what_a_resource_asked_of_the_player_goes_when_its_start_fails() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let vm = ped_set_script("cuffs", &shared);
+        let other = ped_set_script("zone", &shared);
+        other.eval("ped.set({move = 1.1})").unwrap();
+        // The first script asks; a later one fails to load.
+        let asks = "ped.set({frozen = true, invincible = true, move = 0.7})";
+        vm.load("first", asks).unwrap();
+        assert!(vm.load("second", "error('bad')").is_err());
+        assert_eq!(shared.borrow().ped_asks.want(), want(true, true, Some(0.7)));
+        shared.borrow_mut().release_failed_start("cuffs");
+        // Another resource's stays.
+        assert_eq!(
+            shared.borrow().ped_asks.want(),
+            want(false, false, Some(1.1))
         );
     }
 
@@ -4974,6 +5131,31 @@ mod input_tests {
         assert!(crate::combat::holding("health-stop-bus"));
         rt.stop(&m, "health-stop-bus");
         assert!(!crate::combat::holding("health-stop-bus"));
+    }
+
+    #[test]
+    fn stopping_a_resource_gives_back_what_it_asked_of_the_player() {
+        use super::{Running, Runtime};
+        let m = larp_mod_api::Mod::new(&bare_host::API, "ped-set-stop-test").unwrap();
+        let mut rt = Runtime::default();
+        for name in ["cuffs", "zone"] {
+            let vm = ped_set_script(name, &rt.shared);
+            vm.eval("ped.set({frozen = true, invincible = true, move = 0.8})")
+                .unwrap();
+            let hash = "same".into();
+            rt.running.insert(
+                name.into(),
+                Running {
+                    vm: Rc::new(vm),
+                    hash,
+                },
+            );
+        }
+        rt.stop(&m, "cuffs");
+        // The other still asks; the one that stopped asks nothing.
+        assert!(rt.shared.borrow().ped_asks.want().frozen);
+        rt.stop(&m, "zone");
+        assert_eq!(rt.shared.borrow().ped_asks.want(), want(false, false, None));
     }
 
     /// The one look a client may want is global, so the tests that use it

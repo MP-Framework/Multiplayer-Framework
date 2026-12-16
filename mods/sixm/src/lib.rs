@@ -155,6 +155,7 @@ mod markers;
 mod roam;
 mod resources;
 mod god;
+mod ped_flags;
 mod ragdoll;
 mod script_map;
 mod tp;

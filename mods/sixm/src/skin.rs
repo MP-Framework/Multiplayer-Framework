@@ -118,6 +118,13 @@ pub fn is_own(g: Guid) -> bool {
     state().active.is_some_and(|s| s.own == g)
 }
 
+/// Whether `g` is our own character, hidden here (unseen, no collision,
+/// held still) while we play another. Not once we are in it again, even
+/// before the skin is tidied up: then it is shown and moves as ever.
+pub fn hides(m: &Mod, g: Guid) -> bool {
+    is_own(g) && game::player_ped(m) != Some(g)
+}
+
 fn living(m: &Mod, g: Guid) -> bool {
     world::exists(m, g) && entity::is_entity_a_ped(m, g) == Some(true)
         && ped::is_ped_dead_or_dying(m, g, 1) == Some(false)
