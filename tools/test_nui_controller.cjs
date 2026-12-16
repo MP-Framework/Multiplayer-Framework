@@ -266,7 +266,14 @@ assert(sent.at(-1)[0]==='/browser','Guide also leaves Settings first');
 post(model);assert(!by('guide').hidden,'and opens once the browser is back');
 // The header's Fluxer button and name; the Guide's topics.
 post({...model,fluxer:{account:'alexr',waiting:false,finishing:false,failed:null,nameFits:true}});
-assert(by('fluxerState').textContent==='Fluxer · alexr'&&by('account').classList.contains('signed'),'The header shows the Fluxer account');
+assert(by('fluxerState').textContent==='Fluxer: alexr'&&by('account').classList.contains('signed'),'The header shows the Fluxer account');
+by('fluxerCard').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.at(-1)[0]==='/fluxer-community','Join us on Fluxer opens our community');
+assert(by('accountPicture').hidden&&!by('accountInitial').hidden,'No picture yet: the initial shows');
+post({...model,player:'Andy',fluxer:{account:'Andy',picture:'data:image/png;base64,iVBORw0KGgo='}});
+assert(!by('accountPicture').hidden&&by('accountInitial').hidden&&by('fluxerState').textContent==='Signed in with Fluxer','The Fluxer picture shows once the game has it');
+post({...model,player:'Andy',fluxer:{account:'Andy',picture:'https://example.com/x.png'}});
+assert(by('accountPicture').hidden,'Only a picture the game passed as data is shown');
 by('fluxerLink').click();await new Promise(r=>setTimeout(r,10));
 assert(sent.at(-1)[0]==='/fluxer-community','The Fluxer button opens our community: '+sent.at(-1)[0]);
 by('account').click();await new Promise(r=>setTimeout(r,10));

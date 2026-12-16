@@ -77,8 +77,12 @@ function header(d){
   const name=d?.player||'';
   txt('playerName',name||'No name yet');txt('accountInitial',(name.trim()[0]||'?').toUpperCase());
   const f=d?.fluxer;
-  txt('fluxerState',f?.account?'Fluxer · '+f.account:f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
+  txt('fluxerState',f?.account?(f.account===name?'Signed in with Fluxer':'Fluxer: '+f.account):f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
   $('account').classList.toggle('signed',!!f?.account);
+  // The Fluxer profile picture, once the game has it (a data: URL; the page loads no other images).
+  const pic=f?.account&&typeof f.picture==='string'&&f.picture.startsWith('data:image/png;base64,')?f.picture:'';
+  if($('accountPicture').getAttribute('src')!==pic){if(pic)$('accountPicture').src=pic;else $('accountPicture').removeAttribute('src');}
+  hide('accountPicture',!pic);hide('accountInitial',!!pic);
 }
 // Project support on GitHub, from the header or the Guide: opens in the web browser.
 async function community(){
@@ -315,7 +319,7 @@ $('guideOpen').onclick=()=>inSettings()?leaveSettings('guide'):guide(shell.curre
 $('settingsOpen').onclick=()=>{if(!inSettings())action('settings');};
 // Your name and Fluxer live in Settings, under General.
 $('account').onclick=()=>inSettings()?window.SixMRebinds?.section('general'):action('settings');
-$('fluxerLink').onclick=$('guideFluxer').onclick=()=>void community();
+$('fluxerLink').onclick=$('guideFluxer').onclick=$('fluxerCard').onclick=()=>void community();
 document.querySelectorAll('[data-topic]').forEach(b=>b.onclick=()=>topic(b.dataset.topic));
 $('guideBack').onclick=()=>guide(false);
 $('join').onclick=join;

@@ -19,14 +19,13 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 /* Header: our Fluxer, then you (name and Fluxer state), opening Settings > General */
 .community{display:flex;align-items:center;gap:8px}
 .community svg{width:16px;height:16px;fill:none;stroke:var(--lime);stroke-width:2;stroke-linejoin:round}
-.account{height:44px;display:flex;align-items:center;gap:10px;padding:0 14px 0 5px;border:1px solid var(--line);border-radius:22px;background:var(--panel);text-align:left;max-width:240px}
+.account{height:40px;display:flex;align-items:center;gap:10px;padding:0 14px 0 4px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);text-align:left;max-width:240px}
 .account:hover{border-color:var(--line2);background:var(--panel2)}
-.avatar{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:50%;background:var(--line2);color:var(--ink);font:italic 800 17px/1 var(--display)}
-.account.signed .avatar{background:var(--lime);color:var(--on-lime)}
-.account .who{display:flex;flex-direction:column;gap:2px;min-width:0}
+.avatar{position:relative;width:30px;height:30px;flex:none;display:grid;place-items:center;overflow:hidden;border-radius:6px;background:var(--panel2);box-shadow:inset 0 0 0 1px var(--line2);color:var(--soft);font:600 14px/1 var(--text)}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.account .who{display:flex;flex-direction:column;gap:1px;min-width:0}
 .account b,.account small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.account b{font-size:.88rem}.account small{font-size:.74rem;color:var(--mute)}
-.account.signed small{color:var(--lime)}
+.account b{font-size:.86rem;font-weight:600;line-height:1.15}.account small{font-size:.72rem;line-height:1.15;color:var(--mute)}
 .quiet,.close,.secondary{height:40px;padding:0 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);font-size:.9rem;font-weight:600;white-space:nowrap}
 .quiet:hover:not(:disabled),.close:hover,.secondary:hover{border-color:var(--line2);background:var(--panel2)}
 .quiet:disabled{opacity:.45}
@@ -56,7 +55,17 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .hint{margin:12px 0 0;color:var(--dim);font-size:.85rem}
 
 /* Recently played */
-.recent{width:clamp(300px,29vw,560px);flex:none}
+.side{width:clamp(300px,29vw,560px);flex:none;align-self:stretch;display:flex;flex-direction:column;justify-content:space-between;gap:clamp(14px,2.2vh,24px)}
+.recent{width:100%}
+/* Project support, above Recently played */
+.fluxer-card{display:flex;align-items:center;gap:14px;width:100%;padding:clamp(10px,1.6vh,16px) 16px;border:1px solid #48f4dc40;border-radius:var(--r2);background:linear-gradient(90deg,#48f4dc14,#48f4dc05);text-align:left}
+.fluxer-card:hover{border-color:var(--lime);background:linear-gradient(90deg,#48f4dc22,#48f4dc0a)}
+.fc-icon{width:44px;height:44px;flex:none;display:grid;place-items:center;border-radius:var(--r);background:var(--lime)}
+.fc-icon svg{width:22px;height:22px;fill:none;stroke:var(--on-lime);stroke-width:2.2;stroke-linejoin:round}
+.fc-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.fc-text b{font:italic 700 clamp(20px,1.35vw,26px)/1 var(--display);text-transform:uppercase;letter-spacing:.01em;color:var(--ink)}
+.fc-text small{color:var(--dim);font-size:.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fc-go{width:20px;height:20px;flex:none;fill:none;stroke:var(--lime);stroke-width:2.4}
 .recent h2{margin:0;font:700 15px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
 .recent-list{margin-top:12px;display:flex;flex-direction:column;gap:8px}
 .card{width:100%;height:clamp(56px,6.6vh,72px);display:flex;align-items:center;gap:16px;padding:0 14px;border:1px solid var(--line);border-radius:10px;background:var(--base);text-align:left}
@@ -122,8 +131,8 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 .keyboard{display:flex;gap:22px;white-space:nowrap}
 .keyboard kbd{font:inherit;color:var(--soft)}
 
-@media(max-width:1180px){.news{display:none!important}.recent{width:min(400px,36vw)}}
-@media(max-width:900px){.hero{flex-direction:column;align-items:stretch}.recent{width:auto}.session,.keyboard{display:none}.mast{gap:12px}
+@media(max-width:1180px){.news{display:none!important}.side{width:min(400px,36vw)}}
+@media(max-width:900px){.hero{flex-direction:column;align-items:stretch}.side{width:auto}.session,.keyboard{display:none}.mast{gap:12px}
   .list-label,.row{grid-template-columns:32px minmax(0,1fr) 64px 64px}.list-label span:nth-child(3),.row-tags{display:none}}
 @media(prefers-reduced-motion:no-preference){.shell{animation:open .18s ease-out}@keyframes open{from{opacity:.4}to{opacity:1}}}
 
@@ -210,3 +219,5 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;flex:non
 @media(max-width:1100px){.guide-body{grid-template-columns:200px minmax(0,1fr)}.guide-topics button{font-size:16px;padding:0 10px;gap:8px}.guide-keys{grid-template-columns:auto minmax(0,1fr)}}
 @media(max-width:760px){.guide-body{grid-template-columns:1fr}.guide-topics{flex-direction:row;overflow:auto}.guide-steps,.guide-pair{grid-template-columns:1fr}}
 @media(max-height:760px){.guide-steps li:before{font-size:26px}.guide-pages h2{font-size:clamp(28px,2.4vw,44px)}}
+/* Short screens: a slimmer Fluxer card and two recent servers, so the list keeps its room */
+@media(max-height:820px){.side{gap:10px}.fluxer-card{padding:7px 12px;gap:12px}.fc-icon{width:34px;height:34px}.fc-icon svg{width:18px;height:18px}.fc-text small{display:none}.fc-text b{font-size:20px}.recent-list .card:nth-child(n+3){display:none}}

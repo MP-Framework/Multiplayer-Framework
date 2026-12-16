@@ -4,7 +4,7 @@
   <header class="mast">
     <div class="brand" aria-label="MP Framework"><svg class="logo" viewBox="0 0 122 60" aria-hidden="true"><path d="M0 60 12 0H28L35 25 52 0H69L57 60H41L48 27 30 51 21 27 15 60ZM63 60 75 0H111L122 13 118 33 104 44H82L79 60ZM85 30H100L103 27 105 17 102 14H88Z"/></svg><b>MP <span>Framework</span></b></div>
     <nav class="sections" aria-label="Browser sections"><button type="button" data-tab="servers" aria-pressed="true">Servers</button><button type="button" data-tab="favourites" aria-pressed="false">Favourites</button><button type="button" data-tab="history" aria-pressed="false">History</button><button type="button" data-tab="direct" aria-pressed="false">Direct</button><button id="settingsOpen" type="button">Settings</button><button id="guideOpen" type="button" aria-expanded="false" aria-controls="guide">Guide</button></nav>
-    <div class="headright"><button id="fluxerLink" class="quiet community" type="button" title="MP Framework support on GitHub: help, bug reports and news"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Fluxer</button><button id="account" class="account" type="button" title="Your name and Fluxer account, in Settings"><span id="accountInitial" class="avatar" aria-hidden="true"></span><span class="who"><b id="playerName">No name yet</b><small id="fluxerState">Sign in with Fluxer</small></span></button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="headright"><button id="fluxerLink" class="quiet community" type="button" title="MP Framework support on GitHub: help, bug reports and news"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Fluxer</button><button id="account" class="account" type="button" title="Your name and Fluxer account, in Settings"><span class="avatar" aria-hidden="true"><img id="accountPicture" alt="" hidden><span id="accountInitial"></span></span><span class="who"><b id="playerName">No name yet</b><small id="fluxerState">Sign in with Fluxer</small></span></button><button id="native" class="quiet" type="button">Classic view</button><button id="close" class="close" type="button" aria-label="Close server browser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   </header>
   <main id="directory" class="browser" data-menu-screen="directory">
     <section class="hero" aria-label="Selected server">
@@ -23,10 +23,13 @@
         <p class="hint" id="switchHint" hidden>The game loads your last save in the new mode, then joins. Unsaved progress is lost.</p>
         <p class="hint" id="fluxerHint" hidden>This server and its players see your Fluxer name and profile.</p>
       </div>
+      <div class="side">
+      <button id="fluxerCard" class="fluxer-card" type="button"><span class="fc-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></span><span class="fc-text"><b>Project support</b><small>Get help or report a bug</small></span><svg class="fc-go" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
       <aside class="recent" id="recentBox" aria-labelledby="recentTitle" hidden>
         <h2 id="recentTitle">Recently played</h2>
         <div id="recent" class="recent-list"></div>
       </aside>
+      </div>
     </section>
     <div class="lower">
       <section class="catalog" aria-labelledby="listTitle">

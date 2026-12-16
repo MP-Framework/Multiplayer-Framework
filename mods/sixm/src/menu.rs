@@ -615,6 +615,7 @@ fn fluxer_model(m: &Mod) -> serde_json::Value {
     let name = net::name(m);
     serde_json::json!({
         "account": f.account, "waiting": f.waiting, "finishing": f.finishing, "failed": f.failed,
+        "picture": f.account.as_ref().and_then(|_| crate::fluxer::picture()),
         "nameFits": f.username.as_deref().is_some_and(|u| valid_name(u) && u != name),
     })
 }
