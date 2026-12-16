@@ -87,7 +87,7 @@
       <dl><dt><kbd>F3</kbd></dt><dd>Spawn a car or change character</dd><dt><kbd data-talk-key>N</kbd></dt><dd>Hold to talk to players nearby</dd><dt><kbd>T</kbd></dt><dd>Open chat (default). See Settings &gt; Controls. <code>/help</code> lists commands</dd><dt><kbd>H</kbd></dt><dd>Get in as a passenger</dd><dt><kbd>`</kbd></dt><dd>See who&rsquo;s online (Backtick key)</dd><dt><kbd>F8</kbd></dt><dd>Servers, settings and the full guide</dd></dl>
       <h3>House rules</h3>
       <ul><li>Respect other players. No harassment or griefing.</li><li>No cheats or exploits. Follow your server&rsquo;s rules.</li></ul>
-      <p class="community">Support: <strong>fluxer.gg/5G405E0X</strong></p>
+      <p class="community">Support: <strong data-community>github.com/MP-Framework/Multiplayer-Framework/issues</strong></p>
     </aside>
   </section>
   <main id="guide" class="menu-guide" data-menu-screen="guide" aria-labelledby="guideTitle" hidden>
@@ -108,7 +108,7 @@
           <p class="lead">MP Framework runs its own servers. It never connects to Rockstar&rsquo;s online services.</p>
           <ol class="guide-steps">
             <li><b>Choose a name</b><span>Other players see it over your head and in chat. Change it any time in Settings, under General.</span></li>
-            <li><b>Pick a server</b><span>Online servers share one city. Story servers play the story with others. Each row shows its ping and how full it is.</span></li>
+            <li><b>Pick a server</b><span>Online servers share one city. Story servers play the story with others. Each row shows how full it is, and its ping if you turn that on in Settings.</span></li>
             <li><b>Join</b><span>If the server is in the other mode, MP Framework switches first. That reloads your last save.</span></li>
           </ol>
           <p class="guide-note">Played somewhere before? It waits under <b>Continue</b> and in History. Star a server to keep it in Favourites.</p>
@@ -123,7 +123,7 @@
               <ul><li>Their own rules, scripts and admins.</li><li>Bans, refunds and disputes are up to the owners, not MP Framework.</li><li>Report problems to that server&rsquo;s own staff.</li></ul></section>
           </div>
           <p class="guide-note"><b>A name proves nothing:</b> anyone can put &ldquo;Official&rdquo; in a server&rsquo;s name. Check the project page before joining.</p>
-          <p class="guide-note">Every server you join can see your name and your internet address. It gets your Fluxer account only if you join it with Fluxer. Never type a password into a server&rsquo;s chat.</p>
+          <p class="guide-note">Every server you join can see your name and your internet address. So can every listed server when Show ping to servers is on. It gets your Fluxer account only if you join it with Fluxer. Never type a password into a server&rsquo;s chat.</p>
         </article>
         <article data-page="together" hidden>
           <p class="guide-kicker">Playing together</p><h2>What you share with other players</h2>
@@ -149,7 +149,7 @@
           <div class="guide-pair">
             <section class="guide-card official"><span class="badge">GitHub</span><h3>Project support</h3>
               <p>Get help and report bugs on GitHub.</p>
-              <button id="guideFluxer" class="primary" type="button">Open GitHub</button><small>fluxer.gg/5G405E0X</small></section>
+              <button id="guideFluxer" class="primary" type="button">Open GitHub</button><small data-community>github.com/MP-Framework/Multiplayer-Framework/issues</small></section>
             <section class="guide-card"><span class="badge">Fixes</span><h3>When something goes wrong</h3>
               <ul><li><b>Stuck overlay:</b> Ctrl + Shift + F8 lets go of it.</li><li><b>Bug on a server:</b> type <code>/bug</code>, or open an issue on GitHub.</li><li><b>Updates:</b> MP Framework updates when you leave a server or start the game, never while you play.</li></ul></section>
           </div>
@@ -173,6 +173,7 @@
       <div class="voiceSetting"><div><label for="genRange">Name distance</label><small id="genRangeHint">How far away names show.</small></div><div class="setRange"><input type="range" id="genRange"><output id="genRangeOut" for="genRange"></output></div></div>
       <h3 class="setGroup">Joining</h3>
       <div class="voiceSetting"><div><label for="genAutojoin">Join the last server at start</label><small>Once your world is up, MP Framework goes back to the server you were in last. Not in story mode.</small></div><input type="checkbox" id="genAutojoin" class="toggle" role="switch"></div>
+      <div class="voiceSetting"><div><label for="genPings">Show ping to servers</label><small>Asks each listed server how far it is while the browser is open. That shows them your internet address, as joining does.</small></div><input type="checkbox" id="genPings" class="toggle" role="switch"></div>
       <div class="voiceSetting" id="genDiscordRow"><div><label for="genDiscord">Show MP Framework on Discord</label><small>Your Discord status shows you playing MP Framework, online or in story mode.</small></div><input type="checkbox" id="genDiscord" class="toggle" role="switch"></div>
       <div class="voiceSetting"><div><label id="genModeLabel">Game mode</label><small id="genModeHint">Online is for servers. Story mode plays the story on your own, or on a story server with others. The game starts in the mode chosen here.</small></div><div class="setValue"><div class="segment" role="group" aria-labelledby="genModeLabel"><button id="genOnline" type="button" aria-pressed="true">Online</button><button id="genStory" type="button" aria-pressed="false">Story mode</button></div></div></div>
       <div class="voiceSetting confirm" id="genModeAsk" hidden><div><label>Switch now?</label><small>Switching reloads your last save and leaves the server.</small></div><div class="setValue"><button id="genModeNo" type="button" class="quiet">No</button><button id="genModeYes" type="button" class="primary small">Yes, switch</button></div></div>

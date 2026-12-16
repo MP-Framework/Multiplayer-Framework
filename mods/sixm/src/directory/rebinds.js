@@ -28,9 +28,16 @@ const voiceDirty=()=>!!voiceSaved&&Object.entries(voiceSnapshot()).some(([key,va
 function loadVoice(p){
   $('voiceHot').checked=p.hotMic===true;$('voiceEnabled').value=p.enabled?'on':'off';$('voiceNoise').value=p.noiseSuppression===false?'off':'on';$('voiceMic').value=p.mic;$('voiceOutput').value=p.output;
 }
+// A slider moved with the pad is saved a moment after it stops (`sliding`).
+let sliding=null;
+function slid(save){
+  if(!sliding)return;
+  const {el,timer}=sliding;sliding=null;clearTimeout(timer);
+  if(save&&model)el.dispatchEvent(new Event('change'));
+}
 function selectSection(next){
   if(!SECTIONS.includes(next))return;
-  listen(null);section=next;askMode=null;
+  slid(true);listen(null);section=next;askMode=null;
   for(const key of SECTIONS){$(key+'Tab').setAttribute('aria-pressed',String(next===key));$(key+'Panel').hidden=next!==key;}
   text({general:'General settings are saved as you change them.',voice:'Voice settings are saved on this PC.',controls:'Click a key, then press the one you want. It is saved at once.',wheel:'Wheel setup opens in the classic menu.'}[next]);
   general();buttons();
@@ -39,8 +46,9 @@ function selectSection(next){
 function general(){
   const g=model?.general,f=model?.fluxer;if(!g)return;
   $('genName').textContent=g.name||'No name yet';
-  const box=$('genFluxer');box.replaceChildren();
-  const add=(label,route,cls)=>{const b=document.createElement('button');b.type='button';b.className=cls||'quiet';b.textContent=label;b.onclick=()=>void say(route);box.append(b);return b;};
+  const box=$('genFluxer'),had=box.contains(document.activeElement)?document.activeElement.dataset.route:null;box.replaceChildren();
+  // A button rebuilt on an echo keeps the focus it had.
+  const add=(label,route,cls)=>{const b=document.createElement('button');b.type='button';b.className=cls||'quiet';b.textContent=label;b.dataset.route=route;b.onclick=()=>void say(route);box.append(b);if(route===had)queueMicrotask(()=>b.focus({preventScroll:true}));return b;};
   if(f?.account){
     const who=document.createElement('b');who.textContent=f.account;box.append(who);
     if(f.nameFits)add('Use as name','fluxer-name');
@@ -60,7 +68,7 @@ function general(){
   if(document.activeElement!==range)range.value=g.range;
   $('genRangeOut').textContent=range.value+' m';
   $('genRangeHint').textContent='How far away names show. Default '+def+' m.';
-  $('genAutojoin').checked=!!g.autojoin;
+  $('genAutojoin').checked=!!g.autojoin;$('genPings').checked=!!g.pings;
   $('genDiscordRow').hidden=g.discord==null;$('genDiscord').checked=!!g.discord;
   const story=askMode??!!g.story;
   $('genOnline').setAttribute('aria-pressed',String(!story));$('genStory').setAttribute('aria-pressed',String(story));
@@ -205,7 +213,7 @@ $('bindCancel').onclick=close;$('settingsClose').onclick=close;
 for(const key of SECTIONS)$(key+'Tab').onclick=()=>selectSection(key);
 $('genRename').onclick=()=>void request('rename');
 $('genCommunity').onclick=()=>void say('fluxer-community');
-for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['genDiscord','discord'],['genUpdates','updates']])
+for(const [id,route] of [['genTags','nameplates'],['genAutojoin','autojoin'],['genPings','pings'],['genDiscord','discord'],['genUpdates','updates']])
   $(id).onchange=()=>void say(route,{on:$(id).checked});
 $('genRange').oninput=()=>{$('genRangeOut').textContent=$('genRange').value+' m';};
 $('genRange').onchange=()=>void say('nameplate-range',{metres:Number($('genRange').value)});
@@ -230,6 +238,8 @@ $('voiceReset').onclick=()=>{loadVoice(model.voice.defaults);text('Defaults sele
 window.addEventListener('keydown',e=>{
   if(root.hidden)return;
   if(wheelWait&&e.code==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(!e.repeat)wheelStop();return;}
+  // The browser's key (F8) closes Settings too, as it closes the browser.
+  if(!listening&&!wheelWait&&!e.repeat&&model?.closeKey&&e.key.toUpperCase()===String(model.closeKey).toUpperCase()){e.preventDefault();void fetch('/close-key',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>{});return;}
   if(listening){
     e.preventDefault();e.stopImmediatePropagation();if(e.repeat)return;
     if(e.code==='Escape'&&listening.id!=='back'){const was=listening;listen(null);text(was.label+' stays as it was.');return;}
@@ -292,7 +302,7 @@ window.SixMPad?.bind(root,{
       }
       if(active?.type==='range'&&(action==='left'||action==='right')){
         active.stepUp?.(action==='right'?1:-1);active.dispatchEvent(new Event('input'));
-        clearTimeout(active._saving);active._saving=setTimeout(()=>active.dispatchEvent(new Event('change')),450);
+        slid(sliding?.el!==active);sliding={el:active,timer:setTimeout(()=>slid(true),450)};
         return true;
       }
       // Buttons side by side in a row (Online / Story mode, Sign out): left and right.
@@ -324,14 +334,14 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     // Joining or leaving a server with voice: said while Settings is open too.
     $('voiceAway').hidden=data.voice?.running!==false;
     // The page has what it saved itself; an echo changes only what General shows.
-    if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;general();return;}
+    if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;model.closeKey=data.closeKey;general();return;}
     model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
     voiceSaved=data.voice?.current||null;
     if(voiceSaved){fill('voiceMic',50,400,data.voice.defaults.mic);fill('voiceOutput',0,200,data.voice.defaults.output);loadVoice(voiceSaved);}
     showTalk();draw();body.scrollTop=0;selectSection(data.controlsFirst?'controls':data.general?'general':voiceSaved?'voice':'controls');
     $(section+'Tab').focus();
   },
-  hide(){listen(null);wheelWait=null;model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
+  hide(){slid(false);listen(null);wheelWait=null;model=null;draft=[];voiceSaved=null;pending=false;epoch++;body.replaceChildren();},
   // From Settings to the browser ('browser') or Classic view ('classic'): the menu stays open.
   leave(route){if(!model||root.hidden)return;listen(null);wheelWait=null;void request(route);},
   // The header's name and Fluxer: General, from the browser's header.

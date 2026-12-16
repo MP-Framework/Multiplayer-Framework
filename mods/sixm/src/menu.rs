@@ -156,8 +156,10 @@ const STORY: Tone = Tone::Rgb(190, 140, 255);
 /// on that key is the same press. The game reads keys from the keyboard's
 /// state, the page from the window's messages, which can come a frame or a
 /// slow frame later: the press that opened the browser then reached the page
-/// once it held the focus, and closed it again.
-const MENU_KEY_ECHO: Duration = Duration::from_millis(1500);
+/// once it held the focus, and closed it again. `nui_input` drops a press
+/// posted before the page had the focus; this is what is left of the guard,
+/// short enough for a quick second press to close.
+const MENU_KEY_ECHO: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct State {
@@ -608,7 +610,7 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
             "name": p.input, "note": p.note,
             "target": p.server.as_ref().map(|server| directory_text(mode(&server.listing.name).1, 68))
         })),
-        s.note.as_ref().map(|(v,_)| v.clone()), s.joining.is_some(), s.confirm.clone(),
+        s.note.as_ref().map(|(v,_)| directory_text(v, 400)), s.joining.is_some(), s.confirm.clone(),
     )
     });
     let confirm = confirmed.as_ref().and_then(|key| {
@@ -625,6 +627,7 @@ fn directory_model(m: &Mod, servers: &[Listed], reading: bool, error: bool) -> s
          "servers":found, "reading":reading, "error":error, "note":note,
          "setup":setup, "joining":joining, "confirm":confirm, "total":servers.len(),
          "closeKey":keys::name(m, keys::Action::Menu), "talkKey":keys::talk_name(m),
+         "community":crate::fluxer::COMMUNITY,
          "player":player, "history":history, "news":news, "fluxer":fluxer_model(m)})
 }
 
@@ -633,7 +636,8 @@ fn fluxer_model(m: &Mod) -> serde_json::Value {
     let f = crate::fluxer::view();
     let name = net::name(m);
     serde_json::json!({
-        "account": f.account, "waiting": f.waiting, "finishing": f.finishing, "failed": f.failed,
+        "account": f.account.as_deref().map(|a| directory_text(a, 80)), "waiting": f.waiting, "finishing": f.finishing,
+        "failed": f.failed.as_deref().map(|e| directory_text(e, 300)),
         "nameFits": f.username.as_deref().is_some_and(|u| valid_name(u) && u != name),
     })
 }
@@ -644,6 +648,7 @@ fn general_model(m: &Mod) -> serde_json::Value {
     serde_json::json!({
         "name": if unset_name(&name) { "" } else { &name },
         "autojoin": net::autojoin_on(m),
+        "pings": browse::pings_on(m),
         "discord": crate::discord::preferences(),
         "updates": crate::update::enabled(m),
         "build": crate::update::BUILD,
@@ -722,9 +727,16 @@ fn fluxer_name(m: &Mod) {
 /// The page's Fluxer buttons, from the browser or its Settings. None: not one.
 fn fluxer_route(m: &Mod, route: &str) -> Option<Result<serde_json::Value, String>> {
     use serde_json::json;
-    let note = || with(|s| s.note.as_ref().map(|n| n.0.clone()));
+    // What the step just said, taken: an older note of the browser's is not it.
+    if !route.starts_with("fluxer-") {
+        return None;
+    }
+    let note = || with(|s| s.note.take().map(|n| n.0));
+    with(|s| s.note = None);
     Some(match route {
         "fluxer-sign-in" => {
+            // Signing in from Settings takes no name, even if the account button began one.
+            with(|s| s.fluxer_then_name = false);
             crate::fluxer::sign_in(m, None);
             Ok(json!({"ok":true,"note":"Finish signing in in your web browser."}))
         }
@@ -740,6 +752,7 @@ fn fluxer_route(m: &Mod, route: &str) -> Option<Result<serde_json::Value, String
             Ok(json!({"ok":true,"note":"Finish signing in in your web browser."}))
         }
         "fluxer-cancel" => {
+            with(|s| s.fluxer_then_name = false);
             crate::fluxer::cancel();
             Ok(json!({"ok":true}))
         }
@@ -897,8 +910,11 @@ fn starred(mut favourites: Vec<String>, key: &str, on: Option<bool>) -> Vec<Stri
 
 /// Stars or unstars a server, and saves it.
 fn star(m: &Mod, key: &str, on: Option<bool>) -> Result<(), String> {
+    // From the file, not what was read when the menu opened: Classic may
+    // have starred others since, and saving ours would drop theirs.
+    let saved = store::favourites(&m.data_dir());
     let favourites = with(|s| {
-        s.favourites = starred(std::mem::take(&mut s.favourites), key, on);
+        s.favourites = starred(saved, key, on);
         s.favourites.clone()
     });
     store::save_favourites(&m.data_dir(), &favourites)?;
@@ -947,6 +963,7 @@ fn browser_calls(m: &Mod, servers: &[Listed]) {
                 "discord"=>flag("on").and_then(|on| saved(general_setting(m, Action::Discord(on)))),
                 "updates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Updates(on)))),
                 "nameplates"=>flag("on").and_then(|on| saved(general_setting(m, Action::Nameplates(on)))),
+                "pings"=>flag("on").and_then(|on| saved(browse::set_pings(m, on))),
                 "check-updates"=>saved(general_setting(m, Action::CheckUpdates)),
                 "nameplate-range"=>match data["metres"].as_u64().and_then(|v| u32::try_from(v).ok()) {
                     Some(metres) if crate::nameplates::RANGES.contains(&metres) =>
@@ -1347,6 +1364,7 @@ pub fn tick(m: &Mod) {
         let mut payload=keys::model(m);
         payload["controlsFirst"]=serde_json::Value::Bool(with(|s|s.settings_controls));
         payload["general"]=general_model(m);
+        payload["closeKey"]=keys::name(m, keys::Action::Menu).into();
         payload["fluxer"]=fluxer_model(m);
         payload["player"]=Some(net::name(m)).filter(|n| !unset_name(n)).into();
         match crate::directory::present(payload) {
@@ -1819,7 +1837,12 @@ fn egui_tick(m: &Mod, servers: &[Listed], reading: bool, error: Option<String>) 
             Action::Direct { name, address, fingerprint } => direct_join(m, &name, &address, fingerprint),
             Action::NewBrowser => {
                 prefer_classic(m, false);
+                // What Classic starred or joined meanwhile.
+                let dir = m.data_dir();
+                let (favourites, history) = (store::favourites(&dir), store::history(&dir));
                 with(|s| {
+                    s.favourites = favourites;
+                    s.history = history;
                     s.classic = false;
                     s.egui = false;
                     s.directory_opened = Some(Instant::now());
@@ -2229,7 +2252,7 @@ mod tests {
         assert!(s.page_key_closes(now), "the browser's window had the keys");
         s.menu_key_at = Some(now);
         assert!(!s.page_key_closes(now), "the press that opened it, echoed");
-        assert!(!s.page_key_closes(now + Duration::from_millis(700)), "echoed after a slow frame");
+        assert!(!s.page_key_closes(now + Duration::from_millis(150)), "echoed a frame later");
         assert!(s.page_key_closes(now + MENU_KEY_ECHO), "a later press the game did not see");
     }
 

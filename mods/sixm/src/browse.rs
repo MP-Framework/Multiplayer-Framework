@@ -7,8 +7,10 @@
 //!
 //! The list is read on a thread of its own (a request can take seconds);
 //! what it found is shown and logged at the next tick. For the F8 browser the
-//! same thread then measures each server's round trip ([`larp_net::ping`]) and
-//! reads the list's news: they arrive after the list, which never waits on them.
+//! same thread then measures each server's round trip ([`larp_net::ping`]),
+//! when the player turned that on, and reads the list's news: they arrive
+//! after the list, which never waits on them, and a new read of the list can
+//! start while they are still coming.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -28,15 +30,23 @@ struct Browse {
     error: Option<String>,
     /// The read in flight was asked for by the browser: no notice.
     quiet: bool,
-    /// The list is still to come from the read in flight.
+    /// The list is still to come from a read in flight.
     reading: bool,
-    /// A read in flight: what it finds arrives here, the list first.
-    answer: Option<Receiver<Got>>,
+    /// Reads in flight: what each finds arrives on its channel, the list first.
+    answers: Vec<Read>,
     /// Round trips in ms by server key (None: no answer), and when measured.
     pings: Option<HashMap<String, (Instant, Option<u32>)>>,
-    /// The list's news, and when it was last asked for.
+    /// The list's news, and when it is next due (None: now).
     news: Vec<list::News>,
-    news_at: Option<Instant>,
+    news_due: Option<Instant>,
+}
+
+struct Read {
+    rx: Receiver<Got>,
+    /// Its list is still to come.
+    list: bool,
+    /// It measures round trips or reads news after the list.
+    extras: bool,
 }
 
 /// What a read sends back, in this order.
@@ -47,7 +57,7 @@ enum Got {
     News(Option<Vec<list::News>>),
 }
 
-static BROWSE: Mutex<Browse> = Mutex::new(Browse { servers: Vec::new(), at: None, error: None, quiet: false, reading: false, answer: None, pings: None, news: Vec::new(), news_at: None });
+static BROWSE: Mutex<Browse> = Mutex::new(Browse { servers: Vec::new(), at: None, error: None, quiet: false, reading: false, answers: Vec::new(), pings: None, news: Vec::new(), news_due: None });
 
 /// A server's round trip is measured again after this long.
 const PING_AGAIN: Duration = Duration::from_secs(60);
@@ -57,6 +67,38 @@ const PING_WAIT: Duration = Duration::from_millis(1500);
 const PING_MOST: usize = 32;
 /// The news is read again after this long.
 const NEWS_AGAIN: Duration = Duration::from_secs(600);
+/// News that could not be read is asked for again after this long.
+const NEWS_RETRY: Duration = Duration::from_secs(60);
+
+/// Whether the player turned on round trips (Settings › General): asking a
+/// server shows it this player's internet address, so it is their choice.
+/// 0: not read yet, 1: off, 2: on.
+static PINGS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const PINGS_FILE: &str = "server-pings.txt";
+
+pub fn pings_on(m: &Mod) -> bool {
+    use std::sync::atomic::Ordering;
+    match PINGS.load(Ordering::Relaxed) {
+        0 => {
+            let on = std::fs::read_to_string(m.data_dir().join(PINGS_FILE)).is_ok_and(|s| s.trim() == "on");
+            PINGS.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+            on
+        }
+        v => v == 2,
+    }
+}
+
+pub fn set_pings(m: &Mod, on: bool) -> Result<String, String> {
+    std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(m.data_dir().join(PINGS_FILE), if on { "on" } else { "off" }).map_err(|e| e.to_string())?;
+    PINGS.store(if on { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+    if on {
+        Ok("Ping is measured to listed servers while the browser is open.".into())
+    } else {
+        browse().pings = None;
+        Ok("No server is asked until you join it.".into())
+    }
+}
 
 fn browse() -> std::sync::MutexGuard<'static, Browse> {
     BROWSE.lock().unwrap_or_else(|e| e.into_inner())
@@ -116,50 +158,68 @@ pub fn set_site(m: &Mod, url: &str) -> Result<String, String> {
     }
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join("site.txt"), url).map_err(|e| e.to_string())?;
-    browse().at = None;
+    // Nothing of the last list carries over: what is still coming from it is dropped.
+    let mut b = browse();
+    b.at = None;
+    b.answers.clear();
+    b.reading = false;
+    b.pings = None;
+    b.news.clear();
+    b.news_due = None;
     Ok(format!("server list: {url}"))
 }
 
-/// Starts a read of `site`, unless one is in flight; for the browser (`more`),
-/// with the round trips and news that are due.
-fn read(b: &mut Browse, site: &str, more: bool) {
-    if b.answer.is_none() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let from = site.to_owned();
-        let measured: Vec<String> = b.pings.iter().flatten().filter(|(_, (at, _))| at.elapsed() < PING_AGAIN).map(|(key, _)| key.clone()).collect();
-        let news = more && b.news_at.is_none_or(|at| at.elapsed() >= NEWS_AGAIN);
-        if news {
-            b.news_at = Some(Instant::now());
-        }
-        std::thread::spawn(move || {
-            let near = std::thread::spawn(|| larp_net::nearby::ask("*"));
-            let listed = with_near(list::fetch(&from).map_err(|e| e.to_string()), near.join().unwrap_or_default());
-            let due = if more { due_pings(listed.as_deref().unwrap_or_default(), &measured) } else { Vec::new() };
-            if tx.send(Got::List(listed)).is_err() {
-                return;
-            }
-            if !due.is_empty() {
-                let found = larp_net::ping::round_trips(&due.iter().map(|(_, join, fingerprint)| (join.clone(), fingerprint.clone())).collect::<Vec<_>>(), PING_WAIT);
-                let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX).max(1);
-                let _ = tx.send(Got::Pings(due.into_iter().zip(found).map(|((key, _, _), rtt)| (key, rtt.map(ms))).collect()));
-            }
-            if news {
-                let _ = tx.send(Got::News(list::news(&from).ok()));
-            }
-        });
-        b.reading = true;
-        b.answer = Some(rx);
+/// Starts a read of `site`, unless its list is still to come from one in
+/// flight; for the browser (`more`), with the news and, when `pings`, the
+/// round trips that are due, unless an earlier read is still at those.
+fn read(b: &mut Browse, site: &str, more: bool, pings: bool) {
+    if b.answers.iter().any(|r| r.list) {
+        return;
     }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let from = site.to_owned();
+    let busy = b.answers.iter().any(|r| r.extras);
+    let pings = more && pings && !busy;
+    let measured: Vec<String> = b.pings.iter().flatten().filter(|(_, (at, _))| at.elapsed() < PING_AGAIN).map(|(key, _)| key.clone()).collect();
+    let news = more && !busy && b.news_due.is_none_or(|at| Instant::now() >= at);
+    // A list read from this machine or its own network (only those go over http://) may name servers there.
+    let local_list = from.starts_with("http://");
+    std::thread::spawn(move || {
+        let near = std::thread::spawn(|| larp_net::nearby::ask("*"));
+        let listed = with_near(list::fetch(&from).map_err(|e| e.to_string()), near.join().unwrap_or_default());
+        let due = if pings { due_pings(listed.as_deref().unwrap_or_default(), &measured, local_list) } else { Vec::new() };
+        if tx.send(Got::List(listed)).is_err() {
+            return;
+        }
+        if !due.is_empty() {
+            let found = larp_net::ping::round_trips(&due.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), PING_WAIT);
+            let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX).max(1);
+            let _ = tx.send(Got::Pings(due.into_iter().zip(found).map(|((key, _), rtt)| (key, rtt.map(ms))).collect()));
+        }
+        if news {
+            let _ = tx.send(Got::News(list::news(&from).ok()));
+        }
+    });
+    b.reading = true;
+    b.answers.push(Read { rx, list: true, extras: pings || news });
 }
 
 /// The servers to measure: those of this protocol, with a certificate to
-/// check, not measured lately. Key, address and fingerprint.
-fn due_pings(servers: &[Listed], measured: &[String]) -> Vec<(String, String, String)> {
+/// check, not measured lately. A server may be at a private address only
+/// when it was found on this network, or the list is read from there.
+fn due_pings(servers: &[Listed], measured: &[String], local_list: bool) -> Vec<(String, larp_net::ping::Target)> {
     servers
         .iter()
         .filter(|s| s.listing.version == larp_net::proto::VERSION && s.listing.fingerprint.len() == 64 && !measured.contains(&s.key))
         .take(PING_MOST)
-        .map(|s| (s.key.clone(), s.join.clone(), s.listing.fingerprint.clone()))
+        .map(|s| {
+            let target = larp_net::ping::Target {
+                address: s.join.clone(),
+                fingerprint: s.listing.fingerprint.clone(),
+                private_ok: local_list || s.listing.tags.first().is_some_and(|t| t == NEAR_TAG),
+            };
+            (s.key.clone(), target)
+        })
         .collect()
 }
 
@@ -199,10 +259,11 @@ fn with_near(listed: Result<Vec<Listed>, String>, near: Vec<Listed>) -> Result<V
 /// For the browser: reads the list again, quietly.
 pub fn refresh(m: &Mod) {
     let site = site(m);
+    let pings = pings_on(m);
     let mut b = browse();
-    if b.answer.is_none() {
+    if !b.answers.iter().any(|r| r.list) {
         b.quiet = true;
-        read(&mut b, &site, true);
+        read(&mut b, &site, true, pings);
     }
 }
 
@@ -218,7 +279,7 @@ pub fn servers(m: &Mod) -> String {
     let site = site(m);
     let mut b = browse();
     b.quiet = false;
-    read(&mut b, &site, false);
+    read(&mut b, &site, false, false);
     match b.at {
         Some(at) if at.elapsed() < FRESH => format!("{}\n(reading {site} again)", show(&b.servers)),
         _ => format!("reading the server list at {site}..."),
@@ -245,22 +306,36 @@ pub fn tick(m: &Mod) {
     loop {
         let got = {
             let mut b = browse();
-            let Some(rx) = &b.answer else { return };
-            match rx.try_recv() {
-                Ok(got) => got,
-                Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => {
-                    b.answer = None;
-                    if !std::mem::take(&mut b.reading) {
-                        return;
+            let mut found = None;
+            let mut i = 0;
+            while i < b.answers.len() {
+                match b.answers[i].rx.try_recv() {
+                    Ok(got) => {
+                        if matches!(got, Got::List(_)) {
+                            b.answers[i].list = false;
+                        }
+                        found = Some(got);
+                        break;
                     }
-                    Got::List(Err("the read stopped".into()))
+                    Err(TryRecvError::Empty) => i += 1,
+                    Err(TryRecvError::Disconnected) => {
+                        let gone = b.answers.remove(i);
+                        if gone.list {
+                            found = Some(Got::List(Err("the read stopped".into())));
+                            break;
+                        }
+                    }
                 }
             }
+            let Some(got) = found else { return };
+            got
         };
         match got {
             Got::List(listed) => {
-                browse().reading = false;
+                {
+                    let mut b = browse();
+                    b.reading = b.answers.iter().any(|r| r.list);
+                }
                 listed_back(m, listed);
             }
             Got::Pings(found) => {
@@ -273,9 +348,12 @@ pub fn tick(m: &Mod) {
                 }
             }
             Got::News(news) => {
+                let mut b = browse();
+                let ok = news.is_some();
                 if let Some(news) = news {
-                    browse().news = news;
+                    b.news = news;
                 }
+                b.news_due = Some(Instant::now() + if ok { NEWS_AGAIN } else { NEWS_RETRY });
             }
         }
     }
@@ -402,10 +480,26 @@ mod tests {
         };
         let fp = "ab".repeat(32);
         let v = larp_net::proto::VERSION;
-        let due = due_pings(&[s("new", v, &fp), s("newer", v + 1, &fp), s("bare", v, ""), s("seen", v, &fp)], &["seen".into()]);
-        assert_eq!(due, [("new".to_string(), "new.example:1".to_string(), fp.clone())]);
+        let due = due_pings(&[s("new", v, &fp), s("newer", v + 1, &fp), s("bare", v, ""), s("seen", v, &fp)], &["seen".into()], false);
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].0.as_str(), due[0].1.address.as_str(), due[0].1.fingerprint.as_str()), ("new", "new.example:1", fp.as_str()));
         let many: Vec<Listed> = (0..40).map(|i| s(&format!("s{i}"), v, &fp)).collect();
-        assert_eq!(due_pings(&many, &[]).len(), PING_MOST);
+        assert_eq!(due_pings(&many, &[], false).len(), PING_MOST);
+    }
+
+    #[test]
+    fn only_a_server_found_at_home_or_on_a_list_from_home_may_be_private() {
+        let fp = "ab".repeat(32);
+        let mut listed = Listed {
+            key: "k".into(),
+            join: "192.168.1.5:30120".into(),
+            listing: larp_net::list::Listing { version: larp_net::proto::VERSION, fingerprint: fp, ..Default::default() },
+            seen: 0,
+        };
+        assert!(!due_pings(std::slice::from_ref(&listed), &[], false)[0].1.private_ok, "from a public list");
+        assert!(due_pings(std::slice::from_ref(&listed), &[], true)[0].1.private_ok, "a list read from home");
+        listed.listing.tags.insert(0, NEAR_TAG.into());
+        assert!(due_pings(&[listed], &[], false)[0].1.private_ok, "found on this network");
     }
 
     #[test]

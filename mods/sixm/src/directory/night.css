@@ -170,7 +170,7 @@ body.closing{opacity:0;pointer-events:none}
 @media(prefers-reduced-motion:no-preference){body.closing{animation:shut .15s ease-in}@keyframes shut{from{opacity:1}to{opacity:0}}}
 
 /* First join */
-.shell.is-welcome .keyboard,.shell.is-welcome .sections button[data-tab]{display:none}
+.shell.is-welcome .keyboard,.shell.is-welcome .sections button[data-tab],.shell.is-welcome #settingsOpen,.shell.is-welcome #account{display:none}
 .welcome{flex:1 0 auto;display:grid;grid-template-columns:minmax(0,1.48fr) minmax(0,1fr);margin-top:clamp(14px,3vh,34px);border:1px solid var(--line);border-radius:var(--r2);overflow:hidden;background:var(--panel)}
 .welcome-form{padding:clamp(22px,4vw,64px)}
 .welcome .welcome-kicker{display:flex;align-items:center;gap:10px;margin:0;font:700 clamp(14px,.9vw,17px)/1 var(--display);letter-spacing:.14em;text-transform:uppercase;color:var(--lime)}

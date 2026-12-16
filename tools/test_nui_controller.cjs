@@ -107,6 +107,10 @@ post({...model,fluxer:{account:null,failed:'The browser could not be opened.'}})
 assert(by('welcomeFluxerNote').classList.contains('failed')&&by('welcomeFluxerText').textContent==='Try Fluxer again','A failed sign-in says why and offers another try');
 post({...model,fluxer:{account:'x',nameFits:false}});
 assert(by('welcomeFluxer').disabled&&by('welcomeFluxerNote').textContent.includes('Enter one below'),'A Fluxer name that cannot be used says to type one: '+by('welcomeFluxer').disabled+' '+by('welcomeFluxerNote').textContent);
+post(model);by('guideOpen').click();
+assert(document.querySelector('.shell').classList.contains('is-welcome')&&getComputedStyle(document.querySelector('[data-tab=favourites]')).display==='none','The Guide from Welcome shows no browser tabs');
+assert(by('settingsOpen').disabled&&by('account').disabled&&getComputedStyle(by('account')).display==='none','No Settings or account before there is a name');
+by('guideOpen').click();
 post({...model,setup:null});pad('tertiary');
 assert(!by('guide').hidden,'Y must open guide');pad('back');assert(by('guide').hidden,'B must exit guide');
 `,'welcome');

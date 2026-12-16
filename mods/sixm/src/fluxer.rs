@@ -243,8 +243,18 @@ pub fn take_join() -> Option<(String, String)> {
 }
 
 /// The signed-in account's profile picture, for the F8 page: keyed by its
-/// account ID and avatar hash, and None while loading or when it failed.
-static PICTURE: Mutex<Option<((String, String), Option<String>)>> = Mutex::new(None);
+/// account ID and avatar hash.
+static PICTURE: Mutex<Option<((String, String), Picture)>> = Mutex::new(None);
+
+enum Picture {
+    Loading,
+    Shown(String),
+    /// The download failed then: tried again after [`PICTURE_AGAIN`].
+    Failed(std::time::Instant),
+}
+
+/// A picture that could not be downloaded is tried again after this long.
+const PICTURE_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The profile picture of the account signed in, as a `data:` URL the page
 /// can show (its rules allow no other images). The first call for an account
@@ -254,20 +264,25 @@ pub fn picture() -> Option<String> {
     let key = with(|s| s.pass.as_ref().and_then(|(_, d)| Some((d.account.id.clone(), d.account.avatar.clone()?))))?;
     let mut p = PICTURE.lock().unwrap_or_else(|e| e.into_inner());
     match p.as_ref() {
-        Some((k, shown)) if *k == key => return shown.clone(),
+        Some((k, Picture::Shown(shown))) if *k == key => return Some(shown.clone()),
+        Some((k, Picture::Loading)) if *k == key => return None,
+        Some((k, Picture::Failed(at))) if *k == key && at.elapsed() < PICTURE_AGAIN => return None,
         _ => {}
     }
-    *p = Some((key.clone(), None));
+    *p = Some((key.clone(), Picture::Loading));
     drop(p);
     std::thread::spawn(move || {
-        let shown = fx::fetch_avatar(&key.0, &key.1).ok().map(|png| {
-            use base64::Engine;
-            format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
-        });
+        let got = match fx::fetch_avatar(&key.0, &key.1) {
+            Ok(png) => {
+                use base64::Engine;
+                Picture::Shown(format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+            }
+            Err(_) => Picture::Failed(std::time::Instant::now()),
+        };
         let mut p = PICTURE.lock().unwrap_or_else(|e| e.into_inner());
         // Only if the account is still the one it was fetched for.
         if p.as_ref().is_some_and(|(k, _)| *k == key) {
-            *p = Some((key, shown));
+            *p = Some((key, got));
         }
     });
     None

@@ -204,11 +204,13 @@ function popCard(s,rank){
   btn.classList.toggle('selected',ui.selected===it.key);
   return btn;
 }
+// The clock runs only while shown (one server: hidden); a card kept when a
+// second server comes is unhidden, and its clock starts then.
 function popTimer(card,many){
   const bar=el('span','pop-time');card.append(bar);
-  if(!many){bar.hidden=true;return;}
+  bar.hidden=!many;
   bar.style.animationDuration=POP_TIME+'ms';
-  bar.addEventListener('animationend',()=>{if(!$('app').hidden&&card.isConnected&&!card.classList.contains('leave'))showPopular(1);});
+  bar.addEventListener('animationend',()=>{if(!$('app').hidden&&card.isConnected&&!card.classList.contains('leave')&&pop.keys.length>1)showPopular(1);});
 }
 function showPopular(step){
   const stage=$('popular'), list=pop.keys.map(listed).filter(Boolean);
@@ -303,12 +305,17 @@ function render() {
   renderSelection();
   header(m);
   document.querySelectorAll('[data-talk-key]').forEach(el=>{el.textContent=m.talkKey||'Unbound';});
+  // The address the Fluxer buttons open, as they open it.
+  if(typeof m.community==='string')document.querySelectorAll('[data-community]').forEach(el=>{el.textContent=m.community.replace(/^https:\/\//,'');});
   txt('status',m.note || (m.error?'Couldn’t refresh the server list. Showing the last one.':m.reading?'Refreshing the server list…':footerCount(m)));
   const welcome=!!m.setup;
   shell.setBase(welcome?'welcome':'directory');
   const readingGuide=shell.current()==='guide';
   $('guideOpen').setAttribute('aria-expanded',String(readingGuide));
-  $('app').classList.toggle('is-welcome',welcome&&!readingGuide);
+  // Welcome, with or without its Guide open: only the name and Fluxer, no
+  // tabs, Settings or account (Settings can't open before there is a name).
+  $('app').classList.toggle('is-welcome',welcome);
+  $('settingsOpen').disabled=welcome;$('account').disabled=welcome;
   if (welcome) {
     const setup=m.setup,target=setup.target || '',key=target || 'startup';
     txt('welcomeTitle',target?'Choose a character name':'Welcome to MP Framework');
@@ -353,10 +360,15 @@ function join(){
   if(s.connected){void action('disconnect',{id:s.id});return;}
   void action('join',s.fluxer?{id:s.id,fluxer:true}:{id:s.id});
 }
-function favourite(){
+// The star turns at once; if the game could not save it, it turns back (the
+// game sends no new model then: for it, nothing changed).
+async function favourite(){
   const s=active()?.server;if(!s||ui.pending)return;
-  s.favourite=!s.favourite;render();
-  void action('favourite',{id:s.id,on:s.favourite});
+  const was=!!s.favourite;s.favourite=!was;render();
+  const reply=await action('favourite',{id:s.id,on:!was});
+  if(reply?.ok)return;
+  const now=ui.model?.servers.find(x=>x.id===s.id);
+  if(now&&now.favourite===!was){now.favourite=was;render();}
 }
 window.addEventListener('message',({data})=>{
   // The game hides the page a moment after this: it fades out meanwhile.
@@ -422,7 +434,8 @@ function headerStep(dir){
   if(next==='settings'){if(shell.current()==='guide')guide(false);$('settingsOpen').click();return;}
   if(next==='guide'){if(inSettings())leaveSettings('guide');else if(shell.current()!=='guide')guide(true);return;}
   setTab(next);
-  if(next!=='direct')$('list').querySelector('.selected')?.focus({preventScroll:true});
+  // An empty Favourites or History has no row: the focus goes to its tab.
+  if(next!=='direct')($('list').querySelector('.selected')||document.querySelector('[data-tab="'+next+'"]'))?.focus({preventScroll:true});
 }
 window.SixMHeaderStep=headerStep;
 $('guideFluxer').onclick=$('fluxerCard').onclick=()=>void community();

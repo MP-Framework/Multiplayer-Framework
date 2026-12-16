@@ -22,6 +22,8 @@ struct Screen {
     parked: Option<Instant>,
     /// Closed, still shown while it fades out: hidden from then.
     fading: Option<Instant>,
+    /// Made visible and not hidden since: a close hides it whatever came between.
+    shown: bool,
     last: Option<Value>,
     /// The Fluxer picture the page has: sent apart from the model, which
     /// it would push past a message's 32 KiB.
@@ -67,33 +69,60 @@ pub fn ready() -> bool {
     s.activated && crate::nui::page_ready(OWNER)
 }
 
+/// What one message to the page may hold, under the helper's 32 KiB with room.
+const MESSAGE_ROOM: usize = 30 * 1024;
+
+fn size(v: &Value) -> usize {
+    serde_json::to_vec(v).map_or(usize::MAX, |b| b.len())
+}
+
 fn send_model(payload: &Value) -> Result<(), String> {
-    let rows = payload["servers"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if rows.len() <= 48 {
-        return crate::nui::send(OWNER, payload.clone());
-    }
-    let mut meta = payload.clone();
-    meta["servers"] = serde_json::json!([]);
-    meta["type"] = "sixm-directory-start".into();
-    crate::nui::send(OWNER, meta)?;
-    let total = rows.len().div_ceil(48);
-    for (i, batch) in rows.chunks(48).enumerate() {
-        crate::nui::send(
-            OWNER,
-            serde_json::json!({
-                "type":"sixm-directory-part","servers":batch,"done":i+1==total
-            }),
-        )?;
+    for message in model_messages(payload) {
+        crate::nui::send(OWNER, message)?;
     }
     Ok(())
 }
 
+/// The model as messages that each fit: whole when it does, else the rest of
+/// it first (`sixm-directory-start`), then the servers in parts by their size.
+fn model_messages(payload: &Value) -> Vec<Value> {
+    if size(payload) <= MESSAGE_ROOM {
+        return vec![payload.clone()];
+    }
+    let rows = payload["servers"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut meta = payload.clone();
+    meta["servers"] = serde_json::json!([]);
+    meta["type"] = "sixm-directory-start".into();
+    let mut out = vec![meta];
+    // What a part holds besides its rows, with room to spare.
+    const PART: usize = 64;
+    let mut batch: Vec<Value> = Vec::new();
+    let mut used = PART;
+    for row in rows {
+        let more = size(row) + 1;
+        if !batch.is_empty() && used + more > MESSAGE_ROOM {
+            out.push(serde_json::json!({"type":"sixm-directory-part","servers":std::mem::take(&mut batch),"done":false}));
+            used = PART;
+        }
+        used += more;
+        batch.push(row.clone());
+    }
+    out.push(serde_json::json!({"type":"sixm-directory-part","servers":batch,"done":true}));
+    out
+}
+
 pub fn present(payload: Value) -> Visible {
     let mut s = state();
-    s.fading = None;
+    // Opened again while it faded out: it starts over as a parked page would,
+    // on the server list, with nothing of Settings or the Guide kept.
+    if s.fading.take().is_some()
+        && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_err()
+    {
+        retire(&mut s);
+    }
     if s.parked.take().is_some() && !crate::nui::has_page(OWNER) {
         retire(&mut s);
     }
@@ -124,6 +153,7 @@ pub fn present(payload: Value) -> Visible {
             return Visible::Failed(error);
         }
         s.activated = true;
+        s.shown = true;
     }
     Visible::Active
 }
@@ -134,6 +164,7 @@ fn retire(s: &mut Screen) {
     }
     s.mounted = false;
     s.activated = false;
+    s.shown = false;
     s.parked = None;
     s.fading = None;
     s.last = None;
@@ -148,7 +179,12 @@ pub fn picture(shown: Option<String>) {
     if !s.activated || s.picture.as_ref() == Some(&shown) || !crate::nui::page_ready(OWNER) {
         return;
     }
-    if crate::nui::send(OWNER, serde_json::json!({"type":"sixm-picture","picture":shown})).is_ok() {
+    if crate::nui::send(
+        OWNER,
+        serde_json::json!({"type":"sixm-picture","picture":shown}),
+    )
+    .is_ok()
+    {
         s.picture = Some(shown);
     }
 }
@@ -162,6 +198,11 @@ pub fn close() {
         return;
     }
     if !s.activated {
+        // Shown, then opened again and not yet back (Waiting): still on screen.
+        if std::mem::take(&mut s.shown) && crate::nui::visibility(OWNER, false).is_err() {
+            retire(&mut s);
+            return;
+        }
         if s.keep_warm {
             s.parked = Some(Instant::now());
         } else {
@@ -199,6 +240,7 @@ fn finish_fade(s: &mut Screen) {
     s.fading = None;
     let hidden = crate::nui::visibility(OWNER, false).is_ok()
         && crate::nui::send(OWNER, serde_json::json!({"type":"sixm-directory-park"})).is_ok();
+    s.shown = false;
     if !hidden {
         retire(s);
     }
@@ -253,12 +295,40 @@ mod dev {
         seen: Vec<Option<(SystemTime, u64)>>,
         at: Option<Instant>,
     }
-    static WATCH: Mutex<Watch> = Mutex::new(Watch { folder: None, seen: Vec::new(), at: None });
+    static WATCH: Mutex<Watch> = Mutex::new(Watch {
+        folder: None,
+        seen: Vec::new(),
+        at: None,
+    });
+
+    /// The most `FILE` or a page file may hold: one larger is not read.
+    const FILE_MOST: u64 = 4 * 1024;
+    const PAGE_FILE_MOST: u64 = 4 * 1024 * 1024;
 
     fn folder_in(data: &Path) -> Option<PathBuf> {
-        let named = std::fs::read_to_string(data.join(FILE)).ok()?;
-        let folder = PathBuf::from(named.trim());
-        (folder.is_absolute() && folder.is_dir()).then_some(folder)
+        let file = data.join(FILE);
+        if std::fs::metadata(&file).ok()?.len() > FILE_MOST {
+            return None;
+        }
+        let folder = PathBuf::from(std::fs::read_to_string(file).ok()?.trim());
+        (on_this_pc(&folder) && folder.is_dir()).then_some(folder)
+    }
+
+    /// A full path on one of this PC's drives: not a share on the network
+    /// (`\\host\share`), a device, or a path that only means something
+    /// from where the game happens to run.
+    pub(super) fn on_this_pc(folder: &Path) -> bool {
+        #[cfg(windows)]
+        {
+            use std::path::{Component, Prefix};
+            folder.is_absolute()
+                && matches!(
+                    folder.components().next(),
+                    Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                )
+        }
+        #[cfg(not(windows))]
+        folder.is_absolute()
     }
     fn stamps(folder: &Path) -> Vec<Option<(SystemTime, u64)>> {
         super::menu_assets::FILES
@@ -290,15 +360,27 @@ mod dev {
         WATCH.lock().unwrap_or_else(|e| e.into_inner()).at = None;
     }
     pub fn live() -> bool {
-        WATCH.lock().unwrap_or_else(|e| e.into_inner()).folder.is_some()
+        WATCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .folder
+            .is_some()
     }
     /// The built-in files, with those found in the folder in their place.
     pub fn overlay(assets: &mut std::collections::BTreeMap<String, Vec<u8>>) {
-        let Some(folder) = WATCH.lock().unwrap_or_else(|e| e.into_inner()).folder.clone() else {
+        let Some(folder) = WATCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .folder
+            .clone()
+        else {
             return;
         };
         for (name, bytes) in assets.iter_mut() {
-            if let Ok(found) = std::fs::read(folder.join(name)) {
+            let path = folder.join(name);
+            if std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PAGE_FILE_MOST)
+                && let Ok(found) = std::fs::read(path)
+            {
                 *bytes = found;
             }
         }
@@ -336,6 +418,42 @@ pub fn watch(data: &std::path::Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_page_folder_is_on_this_pc_only() {
+        let ok = |p: &str| dev::on_this_pc(std::path::Path::new(p));
+        assert!(ok(r"C:\dev\directory"));
+        assert!(ok(r"\\?\C:\dev\directory"));
+        assert!(!ok(r"\\host\share\directory"), "a network share");
+        assert!(!ok(r"\\?\UNC\host\share\directory"));
+        assert!(!ok(r"\\.\pipe\directory"), "a device");
+        assert!(!ok(r"directory"), "relative");
+        assert!(!ok(r"\directory"), "no drive");
+    }
+
+    #[test]
+    fn a_big_model_goes_in_parts_that_each_fit() {
+        let small =
+            serde_json::json!({"type":"sixm-directory","servers":[{"name":"a"}],"history":[]});
+        assert_eq!(model_messages(&small), vec![small.clone()]);
+        let row = |i: usize| serde_json::json!({"id":format!("{i:024}"),"name":"😎\"".repeat(30),"description":"x".repeat(500),"favourite":true,"ping":20});
+        let big = serde_json::json!({"type":"sixm-directory","servers":(0..48).map(row).collect::<Vec<_>>(),"history":vec!["h".repeat(200); 20]});
+        assert!(
+            size(&big) > 32 * 1024,
+            "48 servers and the rest no longer fit in one"
+        );
+        let parts = model_messages(&big);
+        assert_eq!(parts[0]["type"], "sixm-directory-start");
+        assert!(parts.iter().all(|p| size(p) <= 32 * 1024));
+        let sent: usize = parts[1..]
+            .iter()
+            .map(|p| p["servers"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(sent, 48);
+        assert!(parts[1..].iter().rev().skip(1).all(|p| p["done"] == false));
+        assert_eq!(parts.last().unwrap()["done"], true);
+    }
     #[test]
     fn a_named_folder_replaces_only_the_page_files_it_has_and_a_change_is_seen() {
         let data = tempfile::tempdir().unwrap();
@@ -344,14 +462,24 @@ mod tests {
         assert!(!dev::changed(data.path()), "nothing named, nothing changes");
         std::fs::write(page.path().join("night.css"), "body{}").unwrap();
         std::fs::write(page.path().join("other.js"), "not ours").unwrap();
-        std::fs::write(data.path().join(dev::FILE), format!("{}\n", page.path().display())).unwrap();
+        std::fs::write(
+            data.path().join(dev::FILE),
+            format!("{}\n", page.path().display()),
+        )
+        .unwrap();
         wait();
         assert!(dev::changed(data.path()), "the folder is picked up");
         let mut files = menu_assets::bundle();
         dev::overlay(&mut files);
         assert_eq!(files["night.css"], b"body{}");
-        assert_eq!(files["index.html"], menu_assets::file("index.html").unwrap().0);
-        assert!(!files.contains_key("other.js"), "only the page's own names are read");
+        assert_eq!(
+            files["index.html"],
+            menu_assets::file("index.html").unwrap().0
+        );
+        assert!(
+            !files.contains_key("other.js"),
+            "only the page's own names are read"
+        );
         wait();
         assert!(!dev::changed(data.path()));
         std::fs::write(page.path().join("night.css"), "body{color:red}").unwrap();
@@ -359,10 +487,16 @@ mod tests {
         assert!(dev::changed(data.path()), "an edit is seen");
         std::fs::remove_file(data.path().join(dev::FILE)).unwrap();
         wait();
-        assert!(dev::changed(data.path()), "and so is going back to the built-in page");
+        assert!(
+            dev::changed(data.path()),
+            "and so is going back to the built-in page"
+        );
         let mut files = menu_assets::bundle();
         dev::overlay(&mut files);
-        assert_eq!(files["night.css"], menu_assets::file("night.css").unwrap().0);
+        assert_eq!(
+            files["night.css"],
+            menu_assets::file("night.css").unwrap().0
+        );
     }
     #[test]
     fn healthy_preload_survives_quiet_play_but_dead_page_never_lingers() {

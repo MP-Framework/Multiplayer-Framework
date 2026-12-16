@@ -99,7 +99,11 @@ pub fn put(name: &str, generation: u64, at: (i32, i32), png: &[u8]) {
             && still == Some(from)
         {
             changes = kept;
-            changes.push_back(Change { from, to: serial, area });
+            changes.push_back(Change {
+                from,
+                to: serial,
+                area,
+            });
             while changes.len() > CHANGES_KEPT {
                 changes.pop_front();
             }
@@ -136,7 +140,12 @@ fn changed_since(changes: &VecDeque<Change>, have: u64, now: u64) -> Option<Opti
             return None;
         }
         area = match (area, c.area) {
-            (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+            (Some(a), Some(b)) => Some([
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]),
             (a, b) => a.or(b),
         };
         at = c.to;
@@ -156,7 +165,10 @@ fn changed_area(old: &egui::ColorImage, new: &egui::ColorImage) -> Option<[usize
     }
     let differs = |y: usize| row(old.pixels(), w, y) != row(new.pixels(), w, y);
     let top = (0..h).find(|&y| differs(y))?;
-    let bottom = (top..h).rev().find(|&y| differs(y)).map_or(top + 1, |y| y + 1);
+    let bottom = (top..h)
+        .rev()
+        .find(|&y| differs(y))
+        .map_or(top + 1, |y| y + 1);
     let (mut left, mut right) = (w, 0);
     for y in top..bottom {
         let (a, b) = (row(old.pixels(), w, y), row(new.pixels(), w, y));
@@ -301,9 +313,19 @@ mod tests {
     #[test]
     fn only_the_area_that_changed_is_found() {
         let old = image(8, 6, &[]);
-        assert_eq!(changed_area(&old, &old), None, "the same image: nothing to upload");
-        assert_eq!(changed_area(&old, &image(8, 6, &[(2, 1)])), Some([2, 1, 3, 2]));
-        assert_eq!(changed_area(&old, &image(8, 6, &[(6, 1), (1, 4)])), Some([1, 1, 7, 5]));
+        assert_eq!(
+            changed_area(&old, &old),
+            None,
+            "the same image: nothing to upload"
+        );
+        assert_eq!(
+            changed_area(&old, &image(8, 6, &[(2, 1)])),
+            Some([2, 1, 3, 2])
+        );
+        assert_eq!(
+            changed_area(&old, &image(8, 6, &[(6, 1), (1, 4)])),
+            Some([1, 1, 7, 5])
+        );
         let new = image(8, 6, &[(2, 1), (5, 3)]);
         let p = part(&new, [2, 1, 6, 4]);
         assert_eq!(p.resolution(), [4, 3]);
@@ -314,11 +336,24 @@ mod tests {
     #[test]
     fn changes_since_an_upload_are_joined_and_a_gap_means_the_whole_image() {
         let c = |from, to, area| Change { from, to, area };
-        let changes: VecDeque<_> = [c(1, 3, Some([0, 0, 2, 2])), c(3, 4, None), c(4, 7, Some([5, 5, 6, 9]))].into();
+        let changes: VecDeque<_> = [
+            c(1, 3, Some([0, 0, 2, 2])),
+            c(3, 4, None),
+            c(4, 7, Some([5, 5, 6, 9])),
+        ]
+        .into();
         assert_eq!(changed_since(&changes, 1, 7), Some(Some([0, 0, 6, 9])));
-        assert_eq!(changed_since(&changes, 3, 4), Some(None), "no change in between");
+        assert_eq!(
+            changed_since(&changes, 3, 4),
+            Some(None),
+            "no change in between"
+        );
         assert_eq!(changed_since(&changes, 4, 7), Some(Some([5, 5, 6, 9])));
-        assert_eq!(changed_since(&changes, 2, 7), None, "an image the changes don't start from");
+        assert_eq!(
+            changed_since(&changes, 2, 7),
+            None,
+            "an image the changes don't start from"
+        );
         assert_eq!(changed_since(&VecDeque::new(), 1, 7), None);
         assert_eq!(changed_since(&VecDeque::new(), 7, 7), Some(None));
     }

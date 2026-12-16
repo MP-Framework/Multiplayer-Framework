@@ -2012,11 +2012,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
                             let _ = i.serve(conn).await;
                             return;
                         }
-                        let seen = conn.clone();
-                        // A browser's ping closes before its hello: not worth a line.
-                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await
-                            && !crate::ping::was_ping(&seen)
-                        {
+                        if let Err(e) = serve(conn, waiting, shared, log.clone(), max, builds, roles).await {
                             log(format!("{from}: {e}"));
                         }
                     }
@@ -3113,7 +3109,12 @@ fn the_door_leaves_out_only_this_machines_own_and_private_addresses() {
 async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: Log, max_players: usize, builds: BuildPolicy, roles: Roles) -> Result<(), Error> {
     let from = conn.remote_address();
     let late = || Error::Protocol("did not join in time".into());
-    let (mut send, mut recv) = waiting.until(conn.accept_bi()).await.ok_or_else(late)?.map_err(|e| Error::Io(e.to_string()))?;
+    let (mut send, mut recv) = match waiting.until(conn.accept_bi()).await.ok_or_else(late)? {
+        Ok(streams) => streams,
+        // A browser's ping closes before its hello: not worth a line.
+        Err(e) if crate::ping::closed_as_ping(&e) => return Ok(()),
+        Err(e) => return Err(Error::Io(e.to_string())),
+    };
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
     let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO)).await.ok_or_else(late)?? else {
