@@ -615,7 +615,6 @@ fn fluxer_model(m: &Mod) -> serde_json::Value {
     let name = net::name(m);
     serde_json::json!({
         "account": f.account, "waiting": f.waiting, "finishing": f.finishing, "failed": f.failed,
-        "picture": f.account.as_ref().and_then(|_| crate::fluxer::picture()),
         "nameFits": f.username.as_deref().is_some_and(|u| valid_name(u) && u != name),
     })
 }
@@ -1287,7 +1286,7 @@ pub fn tick(m: &Mod) {
         payload["fluxer"]=fluxer_model(m);
         payload["player"]=Some(net::name(m)).filter(|n| !unset_name(n)).into();
         match crate::directory::present(payload) {
-            crate::directory::Visible::Active => hide(m),
+            crate::directory::Visible::Active => {crate::directory::picture(crate::fluxer::view().account.and_then(|_| crate::fluxer::picture()));hide(m)}
             crate::directory::Visible::Waiting => opening_directory(m),
             crate::directory::Visible::Released => set_open(m,false),
             crate::directory::Visible::Failed(_) => {
@@ -1346,6 +1345,7 @@ pub fn tick(m: &Mod) {
                 if !with(|s| std::mem::replace(&mut s.directory_ready, true)) {
                     m.log("menu: NUI directory ready on the game window");
                 }
+                crate::directory::picture(crate::fluxer::view().account.and_then(|_| crate::fluxer::picture()));
                 hide(m);
 
                 return;

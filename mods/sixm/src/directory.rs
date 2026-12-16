@@ -18,6 +18,9 @@ struct Screen {
     keep_warm: bool,
     parked: Option<Instant>,
     last: Option<Value>,
+    /// The Fluxer picture the page has: sent apart from the model, which
+    /// it would push past a message's 32 KiB.
+    picture: Option<Option<String>>,
     calls: VecDeque<(String, u64, Value)>,
 }
 static STATE: LazyLock<Mutex<Screen>> = LazyLock::new(|| Mutex::new(Screen::default()));
@@ -127,7 +130,20 @@ fn retire(s: &mut Screen) {
     s.activated = false;
     s.parked = None;
     s.last = None;
+    s.picture = None;
     s.calls.clear();
+}
+
+/// The signed-in Fluxer account's picture (a `data:` URL), or none: sent to
+/// the open page only when it changed.
+pub fn picture(shown: Option<String>) {
+    let mut s = state();
+    if !s.activated || s.picture.as_ref() == Some(&shown) || !crate::nui::page_ready(OWNER) {
+        return;
+    }
+    if crate::nui::send(OWNER, serde_json::json!({"type":"sixm-picture","picture":shown})).is_ok() {
+        s.picture = Some(shown);
+    }
 }
 pub fn hide() {
     retire(&mut state());
@@ -155,6 +171,7 @@ pub fn close() {
         s.activated = false;
         s.parked = Some(Instant::now());
         s.last = None;
+        s.picture = None;
         s.calls.clear();
     } else {
         retire(&mut s);

@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const shell=SixMMenu.createShell($('app'));
 const TABS=['servers','favourites','history','direct'];
-const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, topic: 'start', pending: false, visible: [], setupKey: null, nameError: '' };
+const ui = { building: null, model: null, selected: null, filter: 'all', tab: 'servers', after: null, topic: 'start', picture: '', header: null, pending: false, visible: [], setupKey: null, nameError: '' };
 const modeName = mode => mode === 'story' ? 'Story Mode' : mode === 'free' ? 'Online' : 'Multiplayer';
 const txt = (id,v) => { $(id).textContent = v || ''; };
 const hide = (id,v) => { $(id).hidden = v; };
@@ -76,11 +76,12 @@ function topic(name){
 function header(d){
   const name=d?.player||'';
   txt('playerName',name||'No name yet');txt('accountInitial',(name.trim()[0]||'?').toUpperCase());
+  if(d)ui.header=d;
   const f=d?.fluxer;
   txt('fluxerState',f?.account?(f.account===name?'Signed in with Fluxer':'Fluxer: '+f.account):f?.waiting||f?.finishing?'Signing in to Fluxer…':'Sign in with Fluxer');
   $('account').classList.toggle('signed',!!f?.account);
   // The Fluxer profile picture, once the game has it (a data: URL; the page loads no other images).
-  const pic=f?.account&&typeof f.picture==='string'&&f.picture.startsWith('data:image/png;base64,')?f.picture:'';
+  const pic=f?.account&&/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/.test(ui.picture)?ui.picture:'';
   if($('accountPicture').getAttribute('src')!==pic){if(pic)$('accountPicture').src=pic;else $('accountPicture').removeAttribute('src');}
   hide('accountPicture',!pic);hide('accountInitial',!!pic);
 }
@@ -278,11 +279,13 @@ window.addEventListener('message',({data})=>{
   if(data?.type==='sixm-rebinds'){
     hide('app',false);shell.setBase('rebinds');window.SixMRebinds?.show(data);header(data);return;
   }
+  // The Fluxer picture comes apart from the model: it would make that too big.
+  if(data?.type==='sixm-picture'){ui.picture=typeof data.picture==='string'?data.picture:'';header(ui.header);return;}
   if (data?.type === 'sixm-directory-park') {
     window.SixMRebinds?.hide();
     window.SixMPad?.dismiss(false,false);
     hide('app',true);shell.reset();actions.reset();ui.pending=false;
-    ui.model=null; ui.building=null; ui.visible=[]; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers'; ui.after=null;
+    ui.model=null; ui.building=null; ui.visible=[]; ui.picture=''; ui.header=null; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers'; ui.after=null;
     document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab==='servers')));
     txt('directError','');
     return;

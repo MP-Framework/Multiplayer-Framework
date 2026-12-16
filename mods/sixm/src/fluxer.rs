@@ -262,7 +262,7 @@ pub fn picture() -> Option<String> {
     std::thread::spawn(move || {
         let shown = fx::fetch_avatar(&key.0, &key.1).ok().map(|png| {
             use base64::Engine;
-            format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+            format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
         });
         let mut p = PICTURE.lock().unwrap_or_else(|e| e.into_inner());
         // Only if the account is still the one it was fetched for.
