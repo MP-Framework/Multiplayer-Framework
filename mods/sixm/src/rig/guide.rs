@@ -17,7 +17,9 @@ pub(super) struct Guide {
     saved: bool,
     /// The farthest the control of this step went: taken when it comes back,
     /// so nothing has to be held while clicking.
-    peak: Option<(Binding, f32)>,
+    /// The farthest a control went this step, and the epoch of its device's
+    /// connection the rest sample is of: a reconnect starts it again.
+    peak: Option<(Binding, f32, u64)>,
     /// Since when the wheel has rested in the centre.
     still: Option<Instant>,
 }
@@ -30,6 +32,7 @@ const PROMPTS: [&str; 6] = [
     "Press the brake as hard as you brake when driving, then let go.",
     "Press the clutch all the way down and let go, or skip it.",
 ];
+const TOGETHER: &str = "Two controls moved together. Choose one below.";
 /// How far a control must go before its peak counts, and how far it must come
 /// back from it: a part of its travel.
 const REACH_WHEEL: f32 = 0.25;
@@ -198,7 +201,7 @@ impl Guide {
             .get(1)
             .is_some_and(|(_, second)| *best - *second < 0.1 || *best < 1.2 * (*second))
         {
-            return Err("Two controls moved together. Choose one below.");
+            return Err(TOGETHER);
         }
         Ok(b.clone())
     }
@@ -277,19 +280,31 @@ impl Guide {
         if self.step > 5 {
             return None;
         }
+        // Two controls moving together: nothing is taken by itself, not even
+        // a peak from a clear frame before. The player chooses below.
+        if matches!(result, Err(e) if *e == TOGETHER) {
+            self.peak = None;
+            return None;
+        }
+        let epoch = |b: &Binding| self.base.device(&b.id).map(|d| d.epoch);
+        // A peak measured against a connection since replaced: gone.
+        if self.peak.as_ref().is_some_and(|(p, _, e)| epoch(p) != Some(*e)) {
+            self.peak = None;
+        }
         if let Ok(b) = result
             && let Some(x) = b.raw(f)
             && let Some(rest) = b.raw(&self.base)
+            && let Some(e) = epoch(b)
         {
             let further = match &self.peak {
-                Some((p, px)) if p.id == b.id && p.index == b.index => (x - rest).abs() > (*px - rest).abs(),
+                Some((p, px, _)) if p.id == b.id && p.index == b.index => (x - rest).abs() > (*px - rest).abs(),
                 _ => true,
             };
             if further {
-                self.peak = Some((b.clone(), x));
+                self.peak = Some((b.clone(), x, e));
             }
         }
-        let (b, px) = self.peak.clone()?;
+        let (b, px, _) = self.peak.clone()?;
         let x = b.raw(f)?;
         let rest = b.raw(&self.base)?;
         let reach = (px - rest).abs();
@@ -496,6 +511,67 @@ mod motion_tests {
         assert_eq!((curve(0).left, curve(0).full, curve(0).rest), (Some(0.0), Some(1.0), Some(0.5)));
         assert_eq!((curve(1).rest, curve(1).full), (Some(1.0), Some(0.0)));
         assert_eq!((curve(2).rest, curve(2).full), (Some(0.0), Some(1.0)));
+    }
+
+    fn step(g: &mut Guide, f: &Frame, ms: u64) {
+        g.observe(f);
+        let r = g.candidate(f);
+        if let Some(b) = g.auto(f, Instant::now() + Duration::from_millis(ms), &r) {
+            g.next(b);
+        }
+    }
+    /// At the gas step, past the wheel's three.
+    fn at_pedals() -> (Frame, Guide) {
+        let f = setup::simulated();
+        let mut g = Guide::start(&f, &Profile::default());
+        let wheel = |x: f32| {
+            let mut f = f.clone();
+            f.devices[0].axes[0] = x;
+            f.devices[0].counts[0] = (x * 100.) as i32;
+            f
+        };
+        let left = g.candidate(&wheel(0.)).unwrap();
+        g.next(left);
+        let right = g.candidate(&wheel(1.)).unwrap();
+        g.next(right);
+        let centre = g.candidate(&f).unwrap();
+        g.next(centre);
+        assert_eq!(g.step, 3);
+        (f, g)
+    }
+    #[test]
+    fn a_peak_is_not_taken_while_two_controls_move_together() {
+        let (mut f, mut g) = at_pedals();
+        // The gas alone, far: a clear peak.
+        f.devices[1].axes[0] = 0.2;
+        f.devices[1].counts[0] = 20;
+        step(&mut g, &f, 0);
+        assert!(g.peak.is_some());
+        // Then the brake too, as far, while the gas comes back.
+        f.devices[1].axes[0] = 0.4;
+        f.devices[1].counts[0] = 40;
+        f.devices[1].axes[1] = 0.6;
+        f.devices[1].counts[1] = 60;
+        step(&mut g, &f, 100);
+        assert_eq!(g.step, 3, "nothing taken from a frame with two moving");
+        assert!(g.peak.is_none());
+    }
+    #[test]
+    fn a_reconnected_pedal_starts_its_peak_again() {
+        let (mut f, mut g) = at_pedals();
+        f.devices[1].axes[0] = 0.2;
+        f.devices[1].counts[0] = 20;
+        step(&mut g, &f, 0);
+        assert!(g.peak.is_some());
+        // The pedals reconnect, with the gas still down: that's their rest now.
+        f.devices[1].epoch += 1;
+        step(&mut g, &f, 100);
+        assert!(g.peak.is_none(), "the old peak is of the old connection");
+        // Let go a little: not a press from the new rest.
+        f.devices[1].axes[0] = 0.35;
+        f.devices[1].counts[0] = 35;
+        step(&mut g, &f, 200);
+        assert_eq!(g.step, 3);
     }
 }
 
