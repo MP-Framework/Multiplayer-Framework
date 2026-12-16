@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 
 use larp_net::server::{Handle, Scripts, Target, VOICE_RESOURCE, VoicePolicy};
 use larp_net::{Bundle, Impact, PlayerInfo};
-use mlua::{Lua, Value, Variadic};
+use mlua::{Lua, LuaSerdeExt, Value, Variadic};
 use serde::Deserialize;
 use sixm_script::{Json, Limits, Vm, to_json};
 
@@ -1035,6 +1035,24 @@ impl Host {
         let h = self.handle.clone();
         vm.function("", "remove_object", move |_, object: u32| Ok(h.remove_object(object)))?;
         let h = self.handle.clone();
+        vm.function("", "set_car_looks", move |lua, (object, looks): (u32, Value)| {
+            let set = lua
+                .from_value::<CarLooks>(looks)
+                .map_err(|_| "give {kit, parts = {{slot, item}, ...}, dirt}, hashes as hex strings")
+                .and_then(CarLooks::checked);
+            Ok(match set.and_then(|set| h.set_car_looks(object, set)) {
+                Ok(_) => (true, None),
+                Err(why) => (false, Some(why)),
+            })
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "car_looks", move |lua, object: u32| {
+            match h.car_looks(object) {
+                Some(looks) => sixm_script::to_lua(lua, &car_looks_json(&looks)),
+                None => Ok(Value::Nil),
+            }
+        })?;
+        let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
         let h = self.handle.clone();
         vm.function("", "set_zone_ambient", move |_, (zone, on): (u32, bool)| { h.set_zone_ambient(zone, on); Ok(()) })?;
@@ -1119,6 +1137,70 @@ impl Host {
         vm.set("SERVER", true)?;
         Ok(())
     }
+}
+
+/// What a script gives `set_car_looks`. Hashes are hex strings, as a script's
+/// number cannot hold every one; `dirt` runs from 0 (clean) to 1, and the
+/// stored dirt stays when it is left out. The kit is needed: a game fits
+/// nothing for a kit that is not the model's own.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct CarLooks {
+    kit: Option<String>,
+    parts: Vec<(String, String)>,
+    dirt: Option<f64>,
+}
+
+impl CarLooks {
+    fn checked(self) -> Result<larp_net::proto::VehicleLooks, &'static str> {
+        let hash = |text: &str| {
+            let digits = text.strip_prefix("0x").unwrap_or(text);
+            if digits.is_empty() || digits.len() > 8 {
+                return None;
+            }
+            u32::from_str_radix(digits, 16).ok()
+        };
+        let Some(kit) = self.kit.as_deref().map(hash) else {
+            return Err("a kit is needed");
+        };
+        let Some(kit) = kit else {
+            return Err("a hash is not up to 8 hex digits");
+        };
+        if self.parts.len() > larp_net::MAX_VEHICLE_LOOKS_PARTS {
+            return Err("too many parts");
+        }
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for (slot, item) in &self.parts {
+            let (Some(slot), Some(item)) = (hash(slot), hash(item)) else {
+                return Err("a hash is not up to 8 hex digits");
+            };
+            parts.push((slot, item));
+        }
+        let dirt = match self.dirt {
+            Some(d) if (0.0..=1.0).contains(&d) => Some((d * 255.0).round() as u8),
+            Some(_) => return Err("dirt is a number from 0 to 1"),
+            None => None,
+        };
+        Ok(larp_net::proto::VehicleLooks {
+            kit,
+            parts,
+            dirt_level: dirt,
+            ..Default::default()
+        })
+    }
+}
+
+/// The looks `car_looks` hands a script, in the shape `set_car_looks` takes.
+fn car_looks_json(looks: &larp_net::proto::VehicleLooks) -> Json {
+    let hex = |v: u32| Json::from(format!("{v:x}"));
+    let mut out = serde_json::json!({
+        "kit": hex(looks.kit),
+        "parts": looks.parts.iter().map(|&(slot, item)| Json::from(vec![hex(slot), hex(item)])).collect::<Vec<_>>(),
+    });
+    if let Some(dirt) = looks.dirt_level {
+        out["dirt"] = Json::from(f64::from(dirt) / 255.0);
+    }
+    out
 }
 
 /// `world.set_traffic` and `world.set_people`: true, or false and why.

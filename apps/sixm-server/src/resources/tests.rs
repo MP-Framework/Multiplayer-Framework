@@ -1346,6 +1346,128 @@ fn a_lost_connection_neither_exposes_a_running_scene_nor_keeps_an_ended_one() {
     until("the cutscene is over", || server.zone(on) == Some(1));
 }
 
+/// `set_car_looks` and `car_looks` from a resource: what a script sets is
+/// what everyone is told, and every refusal says why.
+#[test]
+fn a_resource_sets_a_cars_looks_and_reads_them_back() {
+    let root = std::env::temp_dir().join(format!("sixm-looks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("looks");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("resource.toml"),
+        "version = \"1.0\"\nserver_scripts = [\"server.luau\"]\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("server.luau"), r#"
+        register_command("paint", function(src, args)
+            local looks = { kit = "5", parts = { { "fdb508cb", "c3a1" }, { "0x8cb81681", "2002" } }, dirt = 0.5 }
+            local how = args[2]
+            if how == "hash" then looks.parts[1][2] = "zz"
+            elseif how == "long" then looks.kit = "123456789"
+            elseif how == "dirt" then looks.dirt = 2
+            elseif how == "typo" then looks.part, looks.parts = looks.parts, nil
+            elseif how == "shape" then looks = 3
+            elseif how == "twice" then looks.parts[2][2] = "c3a1"
+            elseif how == "slots" then looks.parts[2][1] = "fdb508cb"
+            elseif how == "nokit" then looks.kit = nil
+            elseif how == "zerokit" then looks.kit = "0"
+            elseif how == "preset" then looks.preset = "9"
+            elseif how == "empty" then looks = {}
+            elseif how == "many" then
+                looks.parts = {}
+                for i = 1, 65 do looks.parts[i] = { string.format("%x", i), string.format("%x", i) } end
+            end
+            print("paint", set_car_looks(tonumber(args[1]), looks))
+        end)
+        register_command("readback", function(src, args)
+            local l = car_looks(tonumber(args[1]))
+            if not l then return print("readback none") end
+            print("readback", l.kit, #l.parts, l.parts[1][1], l.parts[1][2], l.parts[2][1], l.parts[2][2], string.format("%.2f", l.dirt))
+        end)
+    "#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_players: 8,
+        ..Default::default()
+    };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| {
+        l.lock().unwrap().push(line)
+    });
+    let a = Client::connect(
+        &server.addr.to_string(),
+        "painter",
+        Identity::generate().unwrap(),
+    )
+    .unwrap();
+    until("joined", || a.view().id.is_some());
+    a.spawn_object(larp_net::ObjectKind::Vehicle, 0x3d45, [0.0; 3], 0.0);
+    until("a car", || !server.objects().is_empty());
+    let car = server.objects()[0].id;
+    let say = |line: String| {
+        lines.lock().unwrap().clear();
+        r.console(&line);
+        let said = lines.lock().unwrap().join("\n");
+        said
+    };
+
+    assert!(say(format!("readback {car}")).contains("readback none"));
+    assert!(say(format!("paint {car}")).contains("paint true"));
+    // Hashes come back as hex, paint first, dirt as the number it was.
+    let back = say(format!("readback {car}"));
+    assert!(
+        back.contains("readback 5 2 fdb508cb c3a1 8cb81681 2002 0.50"),
+        "{back}"
+    );
+    until("the owner is told", || {
+        a.view()
+            .objects
+            .get(&car)
+            .and_then(|o| o.looks.as_ref())
+            .is_some_and(|l| l.kit == 5)
+    });
+    // What they hand back is what they were given: an equal set is no revision.
+    assert!(say(format!("paint {car}")).contains("paint true"));
+    assert_eq!(server.handle().car_looks(car).map(|l| l.version), Some(1));
+
+    for (how, why) in [
+        ("hash", "a hash is not up to 8 hex digits"),
+        ("long", "a hash is not up to 8 hex digits"),
+        ("dirt", "dirt is a number from 0 to 1"),
+        ("typo", "give {kit, parts"),
+        ("shape", "give {kit, parts"),
+        ("preset", "give {kit, parts"),
+        ("twice", "an item is listed twice"),
+        ("slots", "a slot is listed twice"),
+        ("nokit", "a kit is needed"),
+        ("zerokit", "a kit is needed"),
+        ("empty", "a kit is needed"),
+        ("many", "too many parts"),
+    ] {
+        let said = say(format!("paint {car} {how}"));
+        assert!(
+            said.contains("paint false") && said.contains(why),
+            "{how}: {said}"
+        );
+    }
+    let said = say("paint 9999".into());
+    assert!(
+        said.contains("paint false") && said.contains("no such object"),
+        "{said}"
+    );
+    assert_eq!(
+        server.handle().car_looks(car).map(|l| l.version),
+        Some(1),
+        "no refusal changed the car"
+    );
+    a.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn local_status_json_reports_roster_and_resource_state() {
     let rt = tokio::runtime::Runtime::new().unwrap();
