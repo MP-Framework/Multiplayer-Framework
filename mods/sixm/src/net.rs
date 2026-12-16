@@ -7,7 +7,8 @@
 //! is pinged every 3 s), `ping <id>|all` pings at once. What a server's
 //! game does beyond that (chat and the rest) comes as its resources
 //! ([`crate::resources`]). A dropped connection is tried again, after 2 s and then waiting
-//! twice as long each time up to 30 s, until `disconnect`. A reload of sixm
+//! twice as long each time up to 30 s, until `disconnect`. A server never got into is
+//! given up after [`GIVE_UP_AFTER`] tries in a row, with a hint about what to check. A reload of sixm
 //! leaves for a moment and joins again at load: the server keeps the id
 //! (ids are the key's for as long as the server runs), and no one sees a
 //! leave. Dying keeps the connection: the game respawns the player. Everyone else shows as a puppet ([`crate::puppets`]).
@@ -208,6 +209,10 @@ struct Net {
     server: Option<String>,
     /// A dropped connection's next try, and the wait after that one.
     retry: Option<(Instant, Duration)>,
+    /// Whether this destination let us in at least once since it was chosen.
+    reached: bool,
+    /// Tries in a row that never got in (see [`GIVE_UP_AFTER`]).
+    unanswered: u32,
     /// The server's certificate fingerprint when joined from the list: every
     /// connection to it (tries again, rejoins) checks it.
     pin: Option<String>,
@@ -224,6 +229,8 @@ static NET: Mutex<Net> = Mutex::new(Net {
     record: None,
     server: None,
     retry: None,
+    reached: false,
+    unanswered: 0,
     pin: None,
     share_fluxer: false,
 });
@@ -245,6 +252,46 @@ static SHOTS: AtomicU32 = AtomicU32::new(0);
 /// to the last.
 const RETRY_FIRST: Duration = Duration::from_secs(2);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+/// Tries in a row at a server that never let us in, before the game stops
+/// trying: the last server joined may be gone for good, or a firewall drops
+/// the game's traffic. Trying it forever only filled the console (2026-12-16).
+/// A server that was reached keeps being tried, as it may be restarting.
+pub(crate) const GIVE_UP_AFTER: u32 = 3;
+
+/// After a dropped connection: the tries in a row that never got in, and
+/// whether to stop trying. `hopeless` drops (refused, kicked) stop anyway.
+fn unanswered_after(reached: bool, hopeless: bool, before: u32) -> (u32, bool) {
+    if reached || hopeless {
+        return (0, false);
+    }
+    let tries = before.saturating_add(1);
+    (tries, tries >= GIVE_UP_AFTER)
+}
+
+#[test]
+fn a_server_never_reached_is_given_up_after_three_tries() {
+    assert_eq!(unanswered_after(false, false, 0), (1, false));
+    assert_eq!(unanswered_after(false, false, 1), (2, false));
+    assert_eq!(unanswered_after(false, false, 2), (3, true));
+    // Once in, a drop is a restart or a hiccup: keep trying.
+    assert_eq!(unanswered_after(true, false, 2), (0, false));
+    // Refused or kicked: the existing rule stops it, without counting.
+    assert_eq!(unanswered_after(false, true, 2), (0, false));
+}
+
+/// What a player is told when the game stops trying `addr`.
+fn give_up_text(addr: &str) -> String {
+    format!("{addr} didn't answer {GIVE_UP_AFTER} tries in a row, so the game stopped trying. \
+             Pick a server with players in the server list (F8). If none of them answers either, \
+             let the game (larp.exe or your runner) through your firewall: SixM uses UDP.")
+}
+
+#[test]
+fn the_give_up_text_names_the_server_and_what_to_check() {
+    let t = give_up_text("example.org:30120");
+    assert!(t.starts_with("example.org:30120 didn't answer 3 tries"), "{t}");
+    assert!(t.contains("F8") && t.contains("firewall") && t.contains("UDP"), "{t}");
+}
 
 /// The next number for something we send in order, after `prev`: the
 /// clock in 10 ms steps, so it goes on rising over a reload or a restart.
@@ -727,6 +774,8 @@ pub fn disconnect() -> bool {
         let mut n = net();
         n.server = None;
         n.retry = None;
+        n.reached = false;
+        n.unanswered = 0;
         n.progress.cancel();
         n.pin = None;
         n.share_fluxer = false;
@@ -1262,7 +1311,12 @@ pub fn tick(m: &Mod) {
                 }
                 Event::Disconnected(why) => {
                     crate::menu::join_dropped(drop_text(why));
-                    console::line_from(m, "net", &format!("{e}"), larp_mod_api::Tone::Warn);
+                    // Which server: an auto-join at start tries the last one by itself.
+                    let line = match n.server.as_deref() {
+                        Some(addr) => format!("disconnected from {addr}: {why}"),
+                        None => format!("{e}"),
+                    };
+                    console::line_from(m, "net", &line, larp_mod_api::Tone::Warn);
                     dropped = Some(why.clone());
                     crate::ending::link_lost();
                 }
@@ -1307,7 +1361,17 @@ pub fn tick(m: &Mod) {
             Some((_, w)) => (w * 2).min(RETRY_MOST),
             None => RETRY_FIRST,
         };
-        if hopeless || n.server.is_none() {
+        let (unanswered, give_up) = unanswered_after(n.reached, hopeless || n.server.is_none(), n.unanswered);
+        n.unanswered = unanswered;
+        if give_up && let Some(addr) = n.server.take() {
+            n.progress.cancel();
+            n.retry = None;
+            n.unanswered = 0;
+            let text = give_up_text(&addr);
+            console::line_from(m, "net", &text, larp_mod_api::Tone::Warn);
+            m.log(&format!("net: stopped trying {addr}: never got in after {GIVE_UP_AFTER} tries"));
+            crate::ui::notify(&m, &format!("SixM: {addr} didn't answer. Pick a server in the list (F8)."), 8000);
+        } else if hopeless || n.server.is_none() {
             n.progress.cancel();
             n.server = None;
             crate::ui::notify(&m, &format!("SixM: {}", drop_text(&why)), 5000);
@@ -1349,6 +1413,8 @@ pub fn tick(m: &Mod) {
     crate::low_fps::joined(connected);
     if connected {
         n.progress.cancel();
+        n.reached = true;
+        n.unanswered = 0;
     } else if !matches!(n.progress, JoinProgress::Quiet)
         && let Some(note) = n.progress.milestone(Instant::now())
     {

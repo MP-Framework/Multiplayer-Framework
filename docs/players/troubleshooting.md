@@ -94,7 +94,7 @@ The server you are in shows Disconnect in the browser instead of Join: it does t
 | Message | What to do |
 |---|---|
 | `no answer in 15 s` or `No reply in time` | Confirm the host and port and check your connection. This doesn't prove that a firewall blocked you. |
-| `the server didn't answer: it may be off, or a router isn't letting you through`, `timed out` or `connection lost` | Check your network and ask whether the host is online and accepting connections. Confirm the UDP port (default 30120). |
+| `the server didn't answer: it may be off, or a router isn't letting you through`, `timed out` or `connection lost` | The console line names the server. A server you never got into is tried 3 times, then the game stops (often the last server, joined by itself at start, is gone). Pick a server with players in the list (F8). If none of them answers, your network is the cause: let `larp.exe` or your runner through the firewall (SixM uses UDP) and turn off a VPN. Otherwise ask whether the host is online and check the UDP port (default 30120). |
 | `the introducer is not on the server list`, `the introducer didn't answer`, `the introducer: …` or `our own internet address could not be learnt` | The service that helps connect by invitation couldn't complete its part. Retry later or ask for a verified direct address and fingerprint. |
 | `that server isn't running, or isn't open to others` | Check the invite and ask the host about availability and visibility. |
 | `the same player connected again` or `replaced` | Another connection took over this identity. Check for a second running instance. |
