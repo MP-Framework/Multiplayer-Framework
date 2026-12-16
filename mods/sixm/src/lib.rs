@@ -408,6 +408,8 @@ fn main(m: Mod, provider: *const ()) {
         }
         // The server's resources (they take the network's events net's
         // tick queued, and the typed text), then the console (F9).
+        // Before the resources: their tick holds the network.
+        browse::note_current();
         timed(&ticker, "resources", || net::with_client_or_none(|c| resources::tick(&ticker, c, c.map(|c| c.view()))));
         low_fps::part(frame, "things", || things::tick(&ticker));
         timed(&ticker, "held", || held::tick(&ticker));

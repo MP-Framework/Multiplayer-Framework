@@ -19,16 +19,14 @@ function microphone(){
   return svg;
 }
 function build(id){
-  const avatar=make('span','avatar'),label=make('span','label'),you=make('span','you','You'),session=make('span','session-id','#'+id),mic=make('button','mic',microphone());
-  avatar.setAttribute('aria-hidden','true');
+  const label=make('span','label'),you=make('span','you','You'),session=make('span','session-id','#'+id),mic=make('button','mic',microphone());
   mic.type='button';
   mic.addEventListener('click',()=>mute(id));
-  return {avatar,label,you,mic,item:make('li','',make('span','name',avatar,label,you),make('span','side',mic,session))};
+  return {label,you,mic,item:make('li','',make('span','name',label,you),make('span','side',mic,session))};
 }
 function row(r){
   let k=kept.get(r.id);
   if(!k)kept.set(r.id,k=build(r.id));
-  k.avatar.textContent=(Array.from(r.name)[0]||'?').toUpperCase();
   k.label.textContent=r.name;
   k.you.hidden=!r.self;
   if(r.self)k.item.setAttribute('aria-current','true');else k.item.removeAttribute('aria-current');
@@ -54,6 +52,8 @@ function draw(){
   $('total').textContent=model.rows.length;
   $('story-hint').hidden=!(model.mode==='story'&&model.rows.length===1&&model.rows[0].self);
   $('matches').textContent=query?found.length+' found':'';
+  // The server's name as the server list shows it; SixM where it isn't known.
+  $('server').textContent=model.server||'SixM';
   $('mode').textContent=model.mode==='story'?'Story Mode':model.mode==='free'?'Free Roam':'This session';
   // The key that opened the list closes it: the bound one, else the backtick.
   const key=typeof model.closeKey==='string'&&model.closeKey?model.closeKey:'`';
@@ -78,7 +78,7 @@ function accept(data){
       pending=null;model=null;root.hidden=true;list.replaceChildren();kept.clear();window.SixMPad?.dismiss?.(false);return;
     case 'sixm-roster-start':
       if(!Number.isSafeInteger(data.id)||data.id<=newest||!Number.isInteger(data.total)||data.total<1||data.total>MAX)return;
-      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,voice:data.voice===true,closeKey:data.closeKey,rows:[]};return;
+      newest=data.id;pending={id:data.id,total:data.total,mode:data.mode,latency:data.latency,server:typeof data.server==='string'&&data.server.trim()?data.server.trim().slice(0,48):null,voice:data.voice===true,closeKey:data.closeKey,rows:[]};return;
     case 'sixm-roster-part':
       if(!pending||data.id!==pending.id||data.first!==pending.rows.length+1||!Array.isArray(data.rows)||pending.rows.length+data.rows.length>pending.total)return;
       for(const r of data.rows){

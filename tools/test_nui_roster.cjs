@@ -93,5 +93,9 @@ show(6,[fake[0],fake[2]],true);
 assert(by('members').children.length===2&&document.activeElement===by('members'),'The focus stays in the list when its player leaves');
 post({type:'sixm-roster-start',id:7,total:1,closeKey:'F6'});part(7,1,fake.slice(0,1));post({type:'sixm-roster-commit',id:7});
 assert(by('close-key').textContent==='F6','The close hint shows the bound key');
+assert(by('server').textContent==='SixM','Without a server name: SixM');
+post({type:'sixm-roster-start',id:8,total:1,server:"Tide's place"});part(8,1,fake.slice(0,1));post({type:'sixm-roster-commit',id:8});
+assert(by('server').textContent==="Tide's place",'The server name in the header');
+assert(!by('members').querySelector('.avatar'),'No letter avatars');
 `,'roster');
 }finally{fs.rmSync(tmp,{recursive:true,force:true});}

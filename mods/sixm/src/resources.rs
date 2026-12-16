@@ -3346,7 +3346,8 @@ impl Runtime {
             let s = session.borrow();
             let latency = s.view.as_ref().and_then(|v| v.server_rtt)
                 .map(|r| r.as_millis().min(99_999) as u32);
-            to_lua(lua, &serde_json::json!({ "mode": mode, "latency": latency }))
+            let server = crate::browse::current_name();
+            to_lua(lua, &serde_json::json!({ "mode": mode, "latency": latency, "server": server }))
         })?;
         vm.function("", "me", move |lua, ()| match &shared.borrow().me {
             Some((id, name)) => to_lua(lua, &serde_json::json!({"id": id, "name": name})),

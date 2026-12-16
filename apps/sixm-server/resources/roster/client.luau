@@ -44,13 +44,13 @@ local function snapshot()
         return a.id < b.id
     end)
     local info = if type(roster_session) == "function" then roster_session() else {}
-    return {members=members, mode=info.mode, latency=info.latency, voice=muted and true or nil}
+    return {members=members, mode=info.mode, latency=info.latency, server=info.server, voice=muted and true or nil}
 end
 
 local function update()
     local data = snapshot()
     if not data then close(); return end
-    local keys = {tostring(data.latency), tostring(data.mode), tostring(data.voice)}
+    local keys = {tostring(data.latency), tostring(data.mode), tostring(data.voice), tostring(data.server)}
     for _, p in data.members do
         table.insert(keys, tostring(p.id) .. ":" .. tostring(p.self) .. ":" .. tostring(p.muted) .. ":" .. tostring(p.name))
     end
@@ -59,7 +59,7 @@ local function update()
     refresh_id += 1
     local token = refresh_id
     local total = #data.members
-    local ok = SendNUIMessage({type="sixm-roster-start", id=token, total=total, mode=data.mode, latency=data.latency, voice=data.voice, closeKey=type(input.action_key)=="function" and input.action_key("roster") or nil})
+    local ok = SendNUIMessage({type="sixm-roster-start", id=token, total=total, mode=data.mode, latency=data.latency, server=data.server, voice=data.voice, closeKey=type(input.action_key)=="function" and input.action_key("roster") or nil})
     if not ok then return end
     for first = 1, total, PAGE_SIZE do
         local batch = {}

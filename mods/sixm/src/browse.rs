@@ -247,6 +247,36 @@ pub fn join(m: &Mod, args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// The name the server this game is in goes by on the list read (its mode's
+/// suffix left off), noted once a second for scripts (`roster_session`).
+/// Noted here and not asked by them: the resources' tick runs with the
+/// network locked.
+static CURRENT: Mutex<(Option<Instant>, Option<String>)> = Mutex::new((None, None));
+
+fn name_on_list(servers: &[Listed], address: &str, pin: Option<&str>) -> Option<String> {
+    let here = crate::ui::list::Connected { address, pin };
+    let s = servers.iter().find(|s| here.is(&s.listing.fingerprint, &s.join))?;
+    let name: String = crate::ui::list::mode(&s.listing.name).1.trim().chars().take(48).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Notes the current server's name; call outside the resources' tick.
+pub fn note_current() {
+    {
+        let c = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        if c.0.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+    }
+    let name = net::destination().and_then(|(address, pin)| name_on_list(&browse().servers, &address, pin.as_deref()));
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), name);
+}
+
+/// The current server's name, as last noted; None off the list or in none.
+pub fn current_name() -> Option<String> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +289,25 @@ mod tests {
         assert_eq!(all.iter().map(|s| (s.key.as_str(), s.join.as_str(), s.listing.tags.len())).collect::<Vec<_>>(), [("a", "1.2.3.4:1", 0), ("b", "1.2.3.5:1", 1), ("c", "127.0.0.1:2", 1)]);
         assert!(with_near(Err("down".into()), vec![]).is_err());
         assert_eq!(with_near(Err("down".into()), vec![s("c", "x")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_current_server_is_named_as_listed_without_its_mode() {
+        let s = |name: &str, fp: &str, join: &str| Listed {
+            key: fp.into(),
+            join: join.into(),
+            listing: larp_net::list::Listing { name: name.into(), fingerprint: fp.into(), ..Default::default() },
+            seen: 0,
+        };
+        let fp = "ab".repeat(32);
+        let list = [s("Other", &"cd".repeat(32), "1.2.3.4:30120"), s("Tide's place (Free Roam)", &fp, "5.6.7.8:30120")];
+        // The pinned fingerprint decides; then the address.
+        assert_eq!(name_on_list(&list, "9.9.9.9:1", Some(&fp)).as_deref(), Some("Tide's place"));
+        assert_eq!(name_on_list(&list, "1.2.3.4:30120", None).as_deref(), Some("Other"));
+        assert_eq!(name_on_list(&list, "7.7.7.7:30120", None), None);
+        assert_eq!(name_on_list(&[s("  ", &fp, "5.6.7.8:30120")], "5.6.7.8:30120", None), None);
+        let long = "x".repeat(80);
+        assert_eq!(name_on_list(&[s(&long, &fp, "5.6.7.8:30120")], "5.6.7.8:30120", None).map(|n| n.chars().count()), Some(48));
     }
 
     #[test]
