@@ -243,7 +243,16 @@ After reconnecting, release, press and release again to check the pedal.
 2. **Unbind** removes a key. Browser, console, confirm and back must each
    retain at least one binding. Use **Reset all to defaults** then
    **Yes, reset** to restore the defaults.
-3. Or type `bind` in the console to see current assignments and
+3. **Wheel or joystick**: click an action's wheel cell, then press a
+   button or a hat, or push a stick or an axis well over, on any wheel,
+   button box or joystick. It works for every action in the list,
+   including the menu controls, so a wheel's buttons can open F8 and move
+   through its menus. The **x** next to it takes it away; Esc keeps the one
+   it has. A wheel input works whether or not wheel driving is on, only
+   while the game window is in front. A hat counts its diagonals for both
+   of their directions. With two of one model plugged in, the first one
+   found is used. **Reset all to defaults** takes every wheel input away.
+4. Or type `bind` in the console to see current assignments and
    `bind chat U` to change one key. Use the action IDs above. The console
    rejects conflicts instead of swapping. Try `bind talk Mouse4` for a
    mouse side button. Only talk accepts the extra mouse and modifier keys.

@@ -19,6 +19,7 @@ mod search;
 #[cfg(windows)]
 pub(crate) mod title_hook;
 pub(crate) mod setup;
+pub(crate) mod buttons;
 
 const AGE: Duration = Duration::from_millis(200);
 const LIMIT: usize = 32;

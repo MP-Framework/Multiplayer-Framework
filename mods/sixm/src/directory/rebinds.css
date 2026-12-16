@@ -7,7 +7,7 @@
 .bindHero p{margin:5px 0 0;font-weight:580}
 .bindBrand{font-weight:730;font-size:.84rem}
 .bindMotif{position:absolute;right:0;inset-block:0;width:45%;z-index:-1;background:linear-gradient(137deg,#ffffff20 14%,transparent 14% 33%,#38214516 33% 48%,transparent 48% 66%,#ffffff2d 66% 68%,transparent 68%)}
-.bindHead,.bindRow{display:grid;grid-template-columns:minmax(100px,1.3fr) minmax(76px,1fr) minmax(87px,1.25fr);gap:clamp(5px,1.5vw,21px);align-items:center}
+.bindHead,.bindRow{display:grid;grid-template-columns:minmax(100px,1.3fr) minmax(76px,1fr) minmax(87px,1.25fr) minmax(76px,1fr);gap:clamp(5px,1.5vw,21px);align-items:center}
 .bindHead{flex:none;padding:9px 20px;color:#f5bdab;background:#ffffff0a;font-weight:650;font-size:.82rem;border-bottom:1px solid #ffffff20}
 .bindRows{overflow:auto;min-height:0;flex:1;padding:0 20px;scrollbar-width:thin;scroll-padding:12px}
 .bindRows h2{margin:12px 0 4px;color:#f2bbad;font-size:.80rem;font-weight:700}

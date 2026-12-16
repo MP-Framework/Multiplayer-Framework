@@ -329,6 +329,8 @@ fn main(m: Mod, provider: *const ()) {
     limp_guard::init_trace();
     #[cfg(windows)]
     m.on_unload(rig::drive::unload);
+    #[cfg(windows)]
+    m.on_unload(rig::buttons::unload);
     pad_source::start();
     m.on_unload(pad_source::stop);
     microphones::start(&m);
@@ -442,6 +444,8 @@ fn main(m: Mod, provider: *const ()) {
         low_fps::part(frame, "padkeys", || pad_keys::tick(&ticker));
         #[cfg(windows)]
         low_fps::part(frame, "rig", || rig::drive::tick(&ticker));
+        #[cfg(windows)]
+        low_fps::part(frame, "wheel binds", || rig::buttons::tick(keys::wheel_bound(&ticker)));
         low_fps::end(frame);
     });
     update::start(&m, provider);
