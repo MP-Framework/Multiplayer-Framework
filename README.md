@@ -18,11 +18,22 @@ SixM isn't tied to one runner. It loads into any runner with a mod loader: Larp 
 
 `p11` is the network protocol: a game and a server must have the same one. After that SixM updates itself. New here? Read [getting started](docs/players/getting-started.md). Something doesn't work? See [troubleshooting](docs/players/troubleshooting.md).
 
+## On a PS5
+
+From build 194, a **jailbroken PS5** can join the same servers as PC players: walk, drive, chat with the PS5 keyboard, and use the server browser from a phone.
+
+1. You need a jailbroken PS5 with an ELF loader on port 9021, your own copy of the game at PPSA38500 01.002.001 exactly, and the community port's in-game payload (Leonida Duo). We don't ship that part.
+2. Download **[sixm-bridge-ps5.elf](https://github.com/traidy2222/sixm/releases/latest/download/sixm-bridge-ps5.elf)** and its `.sha256` from the latest release. It's built from the same code as that release, so it always matches the servers. Use the one from the release the server runs.
+3. Follow the [PS5 bridge guide](apps/ps5-bridge/README.md#on-a-ps5): put the server and your name in `/data/sixm-bridge/args.txt`, load into the world, send Leonida Duo, then send the bridge.
+
+Not yet on PS5: hitting PC players, voice, and crouch. It's new, so test on your own server first and tell us what breaks on [GitHub](https://github.com/MP-Framework/Multiplayer-Framework/issues).
+
 ## What next?
 
 | I want to | Start here |
 |---|---|
 | play | [Getting started](docs/players/getting-started.md), [playing together](docs/players/playing.md), [all commands](docs/players/commands.md), [what is sent about you](docs/players/privacy.md) |
+| play on a PS5 | [PS5 bridge guide](apps/ps5-bridge/README.md) |
 | host a server | [Hosting guide](apps/sixm-server/HOSTING.md), with `sixm-server-p11.zip` from [Releases](https://github.com/traidy2222/sixm/releases/latest) |
 | make mods | [Your first resource](docs/modding/README.md), [script reference](docs/modding/reference.md), [recipes](docs/modding/recipes.md), [porting a FiveM script](docs/modding/fivem.md) |
 | work on SixM | [Contributing](CONTRIBUTING.md), [architecture](docs/dev/architecture.md), [building](docs/dev/building.md), [code map](docs/dev/code-map.md) |
