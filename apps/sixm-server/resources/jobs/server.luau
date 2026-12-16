@@ -24,6 +24,7 @@ local COOLDOWN = 20           -- s between runs
 local MAX_POINTS = 60
 
 local points = store.get("points") or {}
+local spent = {}              -- id -> {since, total} spent in the game's shops this minute
 local runs = {}               -- id -> {kind, from, to, stage, started, ends, pay}
 local last_run = {}           -- id -> time the last run ended
 
@@ -125,8 +126,30 @@ local function step()
 end
 set_timeout(1000, step)
 
-on("player_left", function(p) runs[p.id], last_run[p.id] = nil, nil end)
+on("player_left", function(p) runs[p.id], last_run[p.id], spent[p.id] = nil, nil, nil end)
 net.on("jobs:hello", function(src) mark(src); net.emit(src, "jobs:money", balance(src)) end)
+
+-- What a player's game says they spent in one of its own shops (guns,
+-- clothes), once sixm shows the server wallet as the game's money: a charge,
+-- in whole dollars. A game can lie, but only about money it is taking away
+-- from its own player, and at most SPENT_PER_MINUTE a minute. Refused when
+-- short. The answer is always the balance (`jobs:money`), so the game can
+-- put its own number back after a refusal.
+local SPENT_PER_MINUTE = 50000
+net.on("jobs:spent", function(src, amount, what)
+	local ok = false
+	if type(amount) == "number" and amount == amount and amount >= 1 and amount <= SPENT_PER_MINUTE
+		and amount == math.floor(amount) then
+		local t, w = now(), spent[src]
+		if not w or t - w.since >= 60 then w = {since=t, total=0}; spent[src] = w end
+		if w.total + amount <= SPENT_PER_MINUTE then
+			local label = if type(what) == "string" then string.sub(what, 1, 40) else "the game"
+			ok = add(src, -amount, "spent in " .. label)
+			if ok then w.total += amount end
+		end
+	end
+	if not ok then net.emit(src, "jobs:money", balance(src)) end
+end)
 
 register_command("money", function(src)
 	if src <= 0 then return print("Use /money in the game.") end
