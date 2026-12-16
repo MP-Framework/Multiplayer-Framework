@@ -58,6 +58,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/passive` | `[on/off]` | You can't hurt players and they can't hurt you. Goes on after 10 s; refused within 60 s of hitting a player. Off at once. |
 | `/safezone` | `add <metres> <name>`, `remove <name>` or `list` | **Admin:** zones around where you stand where no player can hurt another, marked on everyone's map. |
 | `/pvp` | `[on/off]` | **Admin:** whether players can hurt each other on this server. |
+| `/event` | admins also `on/off`, `now [race/meet/bounty]`, `every <minutes>`, `spot add/remove/list` | What event is on and when the next comes: races, car meets and bounties, marked on the map. Off until an admin turns them on. |
 | `/fix` | none | Repair the car you drive. Stop first. Admins only, unless the host opens it to everyone. |
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |

@@ -1091,3 +1091,15 @@ end, {help = "car races: /race join, leave, list, status; admins: new, edit, cp,
 
 -- Players already here when races (re)start see the starts too.
 send_starts(-1)
+
+-- The tracks players can open, with their starts, for other resources (the
+-- events resource announces one now and then): {name, x, y, z} each.
+provide("tracks", function()
+    local list = {}
+    local all = saved_races()
+    for _, name in shown_names() do
+        local p = all[name].points[1]
+        table.insert(list, {name = name, x = p.x, y = p.y, z = p.z})
+    end
+    return list
+end)

@@ -1,0 +1,4 @@
+description = "Something on every few minutes: races, car meets and bounties, marked on the map: /event"
+version = "1.0"
+server_scripts = ["server.luau"]
+client_scripts = ["client.luau"]
