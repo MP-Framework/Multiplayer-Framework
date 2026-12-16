@@ -128,6 +128,7 @@ on("player_died", function(p, death)
 			local reward = BOUNTY_REWARD + BOUNTY_PER_KILL * (current.kills or 0)
 			finish(string.format("%s took down %s and claimed the $%d bounty!", name_of(killer), current.name, reward))
 			pcall(call, "jobs", "pay", killer, reward, "bounty on " .. current.name)
+			pcall(call, "progress", "did", killer, "bounty")
 		else
 			finish(string.format("%s went down: the bounty is off.", current.name))
 		end

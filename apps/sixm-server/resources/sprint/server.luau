@@ -79,6 +79,7 @@ local function step()
 						local prize = PRIZE + PER_RACER * math.max(0, s.count - 1)
 						local text = string.format("%s won the sprint in %d s!", p.name, math.floor(t - s.began))
 						pcall(call, "jobs", "pay", id, prize, "for winning a sprint")
+						pcall(call, "progress", "did", id, "sprint_win")
 						return finish(text), set_timeout(500, step)
 					end
 				end

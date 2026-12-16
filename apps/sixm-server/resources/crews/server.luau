@@ -111,6 +111,9 @@ local function step()
 				taking[t.name] = nil
 				save_turfs()
 				net.emit(-1, "chat:add", {kind="system", text=string.format("%s took the turf %s%s.", only, t.name, if was then " from " .. was else "")})
+				for _, p in players() do
+					if inside(t, p) and crew_of(p.id) == only then pcall(call, "progress", "did", p.id, "turf_take") end
+				end
 			end
 		elseif k then
 			taking[t.name] = nil
