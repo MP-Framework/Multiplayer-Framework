@@ -256,6 +256,7 @@ update SixM.
 | --- | --- | --- |
 | `db` | list, backup, restore, import, export | Local stdin only. See [database commands and precautions](../modding/database.md#local-owner-console-only). |
 | `resources` | none | Show discovered resources and status; running entries include version and memory. |
+| `downloads` | none | Running [resource downloads](stream-files.md): shortened player keys and files. |
 | `refresh` | none | Scan and list names only. Does not reload scripts. |
 | `start` | resource name | Start unless already running. |
 | `restart` | resource name | Load again, or start if stopped. Without a name it restarts the server (above). |

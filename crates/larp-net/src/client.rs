@@ -446,6 +446,7 @@ impl Farewell {
 }
 
 pub struct Client {
+    pub downloads: Option<Arc<crate::streams::Downloads>>,
     farewell: Arc<Farewell>,
     runtime: Option<tokio::runtime::Runtime>,
     cmd: mpsc::UnboundedSender<Cmd>,
@@ -494,15 +495,25 @@ impl Client {
 
     /// Only the listed join button with a disclosure may opt into sharing.
     pub fn connect_listed(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool) -> Result<Client, Error> {
+        Self::connect_listed_with(addr, name, identity, fingerprint, build, share, None)
+    }
+
+    /// As [`Client::connect_listed`], and takes the files a server offers (see [`crate::streams`]),
+    /// kept in `cache`.
+    pub fn connect_streaming(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool, cache: std::path::PathBuf) -> Result<Client, Error> {
+        Self::connect_listed_with(addr, name, identity, fingerprint, build, share, Some(crate::streams::Downloads::new(cache)))
+    }
+
+    fn connect_listed_with(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, build: Option<u32>, share: bool, downloads: Option<Arc<crate::streams::Downloads>>) -> Result<Client, Error> {
         let share = share && fingerprint.is_some_and(|f| !f.trim().is_empty());
         let held = OFFER_HELD.load(std::sync::atomic::Ordering::Relaxed);
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held, share, 0), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, build, held, share, 0), Ways::usual(), downloads)
     }
 
     /// As [`Client::connect_pinned`], asking `ways` for the way in.
     #[cfg(test)]
     pub(crate) fn connect_ways(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, ways: Ways) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false, false, 0), ways)
+        Self::connect_by(addr, name, identity, fingerprint, (Some(true), true, None, false, false, 0), ways, None)
     }
 
     #[cfg(test)]
@@ -512,24 +523,24 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn connect_caps(addr:&str,name:&str,identity:Identity,fingerprint:Option<&str>,outfits:Option<bool>,street:bool)->Result<Client,Error>{
-        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false, false, 0), Ways::usual())
+        Self::connect_by(addr, name, identity, fingerprint, (outfits, street, None, false, false, 0), Ways::usual(), None)
     }
 
     /// A game from before scripts could set a car's looks: it does not offer [`crate::world::CAR_LOOKS`].
     #[cfg(test)]
     pub(crate) fn connect_without_car_looks(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::CAR_LOOKS), Ways::usual())
+        Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::CAR_LOOKS), Ways::usual(), None)
     }
 
     /// A game from before [`crate::world::COMPACT_VOICE`]: a wideband one still gets each voice frame whole.
     #[cfg(test)]
     pub(crate) fn connect_without_compact_voice(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
-        Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::COMPACT_VOICE), Ways::usual())
+        Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::COMPACT_VOICE), Ways::usual(), None)
     }
 
     /// A bot always asks for held items; the server decides. It plays no voice.
     pub fn connect_bot(addr:&str,name:&str,identity:Identity)->Result<Client,Error> {
-        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true,false,crate::world::CAR_LOOKS|crate::world::COMPACT_VOICE),Ways::usual())
+        Self::connect_by(addr,name,identity,None,(Some(true),true,Some(crate::BUILD),true,false,crate::world::CAR_LOOKS|crate::world::COMPACT_VOICE),Ways::usual(), None)
     }
 
     pub fn thing(&self, action:crate::proto::ThingAction) {
@@ -538,7 +549,7 @@ impl Client {
         }
     }
 
-    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool, bool, u32), ways: Ways) -> Result<Client, Error> {
+    fn connect_by(addr: &str, name: &str, identity: Identity, fingerprint: Option<&str>, hello: (Option<bool>, bool, Option<u32>, bool, bool, u32), ways: Ways, downloads: Option<Arc<crate::streams::Downloads>>) -> Result<Client, Error> {
         // An invite code names the server, not where it is.
         let code = crate::meet::read_code(addr);
         let to = if code.is_some() { None } else { Some(resolve(addr)?) };
@@ -555,11 +566,13 @@ impl Client {
         let (v, name) = (view.clone(), name.to_owned());
         let farewell = Arc::new(Farewell::default());
         let bye = farewell.clone();
+        let files = downloads.clone();
         runtime.spawn(async move {
-            let why = match run((to, code, ways), name, identity, pin, hello, rx, etx.clone(), v.clone(), bye.clone()).await {
+            let why = match run((to, code, ways), name, identity, pin, hello, rx, etx.clone(), v.clone(), bye.clone(), files.clone()).await {
                 Ok(why) => why,
                 Err(e) => e.to_string(),
             };
+            if let Some(d)=files { d.cancel(); }
             bye.over.store(true, std::sync::atomic::Ordering::Release);
             let mut v = lock(&v);
             v.status = format!("not connected: {why}");
@@ -568,7 +581,7 @@ impl Client {
             v.players.clear();
             let _ = etx.send(Event::Disconnected(why));
         });
-        Ok(Client { farewell, runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
+        Ok(Client { downloads, farewell, runtime: Some(runtime), cmd, events: Mutex::new(erx), view, removed: Mutex::new(std::collections::HashMap::new()) })
     }
 
     /// For saying goodbye when the game ends ([`Farewell::say`]).
@@ -797,6 +810,7 @@ impl Client {
     }
 
     fn shut(&mut self) {
+        if let Some(d)=&self.downloads { d.cancel(); }
         let _ = self.cmd.send(Cmd::Close);
         if let Some(rt) = self.runtime.take() {
             std::thread::sleep(Duration::from_millis(100));
@@ -902,6 +916,7 @@ async fn run(
     events: std::sync::mpsc::Sender<Event>,
     view: Arc<Mutex<View>>,
     farewell: Arc<Farewell>,
+    downloads: Option<Arc<crate::streams::Downloads>>,
 ) -> Result<String, Error> {
     let bind: SocketAddr = if to.is_some_and(|t| t.is_ipv6()) { "[::]:0".parse().expect("address") } else { "0.0.0.0:0".parse().expect("address") };
     let socket = std::net::UdpSocket::bind(bind).and_then(|s| Shared::new(s, ways.test)).map_err(crate::socket::refused)?;
@@ -946,9 +961,9 @@ async fn run(
     let to = conn.remote_address();
     lock(&view).server = tls::peer_fingerprint(&conn);
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer_without(withheld), fluxer: None }).await?;
-    let (nonce, required) = match read_msg::<ServerMsg>(&mut recv).await? {
-        Some(ServerMsg::Challenge { nonce, fluxer_required }) => (nonce, fluxer_required),
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer_without(if downloads.is_some() { withheld } else { withheld | crate::world::STREAM_FILES }), fluxer: None }).await?;
+    let (nonce, required, catalogue) = match read_msg::<ServerMsg>(&mut recv).await? {
+        Some(ServerMsg::Challenge { nonce, fluxer_required, catalogue }) => (nonce, fluxer_required, catalogue),
         Some(ServerMsg::Refused { reason }) => {
             let _ = events.send(Event::Refused(reason.clone()));
             return Ok(format!("refused: {reason}"));
@@ -967,6 +982,11 @@ async fn run(
         connection_signature: Some(identity.sign_hex(&message)),
         fluxer: pass.clone(),
     }).await?;
+    // Only a server that was offered the bit sends a catalogue, and only if it has files.
+    let _files = match (downloads, catalogue) {
+        (Some(d), Some(json)) => d.negotiate(&conn, &mut send, json).await?,
+        _ => None,
+    };
     let (id, players, shove) = match crate::proto::read_msg_within::<ServerMsg>(&mut recv, crate::proto::MAX_WELCOME).await? {
         Some(ServerMsg::Welcome { id, players, world, objects, resources, street_session, vehicle_looks, mod_v1, things, same_build, console }) => {
             let mut v = lock(&view);
@@ -1674,7 +1694,7 @@ mod old_server_tests {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             let (mut send, mut recv) = conn.accept_bi().await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Hello { .. }))));
-            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]), fluxer_required: None }).await.unwrap();
+            write_msg(&mut send, &ServerMsg::Challenge { nonce: tls::hex(&[7; 32]), fluxer_required: None, catalogue: None }).await.unwrap();
             assert!(matches!(read_msg::<ClientMsg>(&mut recv).await, Ok(Some(ClientMsg::Proof { .. }))));
             // As they wrote it: no look at its length.
             send.write_all(&(body.len() as u32).to_le_bytes()).await.unwrap();

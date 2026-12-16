@@ -903,6 +903,8 @@ pub enum ServerMsg {
         nonce: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fluxer_required: Option<bool>,
+        #[serde(default, skip_serializing_if="Option::is_none")]
+        catalogue: Option<String>,
     },
     /// In: your id, everyone already here, and the resources to run.
     Welcome {

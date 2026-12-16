@@ -37,6 +37,7 @@ pub mod proto;
 pub mod same_build;
 pub mod world;
 pub mod server;
+pub mod streams;
 pub mod update;
 pub mod tls;
 
@@ -2293,6 +2294,96 @@ mod tests {
         let (_rt, _on, addr) = serve();
         let c = Client::connect(&addr, "on", Identity::generate().unwrap()).unwrap();
         assert_ne!(wait_for(&c, |v| v.id.is_some()).mod_bits & world::SHARED_WANTED, 0);
+    }
+
+    /// A texture dictionary header that adds up: `blips.ztd`, 32 bytes.
+    fn little_ztd() -> Vec<u8> {
+        let mut bytes = b"RSC8".to_vec();
+        for word in [0x1F03u32, 0x10, 0x3] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.resize(32, 7);
+        bytes
+    }
+
+    #[test]
+    fn a_game_that_offered_takes_the_servers_files_and_one_that_did_not_gets_none() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-e2e-{}", std::process::id()));
+        let (res, cache) = (dir.join("res"), dir.join("cache"));
+        std::fs::create_dir_all(res.join("stream")).unwrap();
+        std::fs::write(res.join("stream").join("blips.ztd"), little_ztd()).unwrap();
+        let (_rt, server, addr) = serve();
+        let store = server.handle().streams();
+        let files = store.scan("paint", &res, true, true).unwrap();
+        let publication = store.preflight("paint", files).unwrap();
+        store.publish(publication).unwrap();
+        // A game from before the bit: joins, with nothing offered and no bit agreed.
+        let old = Client::connect(&addr, "old", Identity::generate().unwrap()).unwrap();
+        let v = wait_for(&old, |v| v.id.is_some());
+        assert!(v.id.is_some(), "an old game still joins");
+        assert_eq!(v.mod_bits & world::STREAM_FILES, 0);
+        assert_eq!(store.status(), "0 downloads: ");
+        // A game that offers it is asked, and the files come before it is in.
+        let new = Client::connect_streaming(&addr, "new", Identity::generate().unwrap(), None, None, false, cache.clone()).unwrap();
+        let downloads = new.downloads.clone().unwrap();
+        until(|| downloads.status(false).is_some_and(|s| s.contains("CODE")));
+        let asked = downloads.status(false).unwrap();
+        assert!(asked.contains("game files, not scripts"), "{asked}");
+        let code = asked.rsplit("CODE ").next().unwrap().to_owned();
+        assert!(downloads.answer("download", "not the code").is_err());
+        downloads.answer("download", &code).unwrap();
+        let v = wait_for(&new, |v| v.id.is_some());
+        assert!(v.id.is_some(), "it joins once it has them");
+        assert_ne!(v.mod_bits & world::STREAM_FILES, 0);
+        let staged = downloads.take_staged();
+        assert_eq!(staged.len(), 1);
+        assert_eq!((staged[0].resource.as_str(), staged[0].path.as_str()), ("paint", "blips.ztd"));
+        assert_eq!(std::fs::read(&staged[0].file).unwrap(), little_ztd());
+        assert!(staged[0].file.starts_with(&cache));
+        assert!(downloads.take_staged().is_empty(), "handed over once");
+        drop((old, new));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_game_that_offered_joins_a_server_with_no_files_as_before() {
+        let (_rt, server, addr) = serve();
+        assert_eq!(server.handle().streams().status(), "0 downloads: ");
+        let c = Client::connect_streaming(&addr, "new", Identity::generate().unwrap(), None, None, false, std::env::temp_dir().join("sixm-stream-none")).unwrap();
+        let v = wait_for(&c, |v| v.id.is_some());
+        assert!(v.id.is_some(), "no files, no prompt, no wait");
+        let downloads = c.downloads.clone().unwrap();
+        assert!(downloads.take_staged().is_empty());
+        assert!(downloads.status(false).is_none(), "nothing was offered");
+    }
+
+    #[test]
+    fn only_a_texture_file_that_is_a_resource_file_is_offered() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-refused-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("stream")).unwrap();
+        let (_rt, server, _addr) = serve();
+        let store = server.handle().streams();
+        // What is offered after a resource with this one file in its stream folder starts: the files
+        // listed, or the reason the resource does not start.
+        let offered = |name: &str, bytes: &[u8]| -> Result<usize, String> {
+            std::fs::write(dir.join("stream").join(name), bytes).unwrap();
+            let result = store.scan("paint", &dir, true, false).and_then(|files| store.preflight("paint", files)).and_then(|p| store.publish(p));
+            std::fs::remove_file(dir.join("stream").join(name)).unwrap();
+            result.map(|()| {
+                let offer = store.offer(true);
+                store.remove("paint");
+                offer.map_or(0, |o| serde_json::from_str::<Vec<serde_json::Value>>(&o.json).unwrap().len())
+            })
+        };
+        assert_eq!(offered("a.ztd", &little_ztd()), Ok(1));
+        let mut cut = little_ztd();
+        cut.pop();
+        assert!(offered("a.ztd", &cut).is_err(), "sizes that do not add up");
+        assert!(offered("a.ztd", b"not a texture dictionary at all, just text").is_err());
+        assert_eq!(offered("a.zdr", &little_ztd()), Ok(0), "a model stays on the server");
+        assert_eq!(offered("a.yft", &[0, 255, 254]), Ok(0), "so do the cars of a resource made for another server");
+        assert_eq!(offered("a.rpf", &little_ztd()), Ok(0), "an archive is never sent");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

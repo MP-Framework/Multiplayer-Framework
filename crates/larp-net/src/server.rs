@@ -706,6 +706,7 @@ struct Hub {
     fluxer: Option<Arc<FluxerOptions>>,
     /// The resources players run: their client bundles, by name.
     resources: BTreeMap<String, Bundle>,
+    streams: Arc<crate::streams::Store>,
     voice_policy: Option<VoicePolicy>,
     scripts: Option<Arc<dyn Scripts>>,
     grants: BTreeMap<u32, handoff::Grant>,
@@ -1895,6 +1896,10 @@ impl Handle {
         }
     }
 
+    pub fn streams(&self) -> Arc<crate::streams::Store> {
+        hub(&self.hub).streams.clone()
+    }
+
     /// The resources players run.
     pub fn resources(&self) -> Vec<ResourceRef> {
         hub(&self.hub).resources.values().map(Bundle::reference).collect()
@@ -1961,6 +1966,7 @@ pub async fn start_with_rules(options: ServerOptions, file: Option<std::path::Pa
         idle: options.idle,
         compact_voice: options.compact_voice,
         things: Default::default(),
+        streams: Arc::default(),
         voice_policy: None,
         scripts: None,
     }));
@@ -3144,9 +3150,15 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         n
     };
     let required = hub(&shared).fluxer.clone().filter(|o| o.required);
+    // Files are offered only to a game that offered to take them.
+    let streams = crate::world::accepted(mod_v1).is_some_and(|b| b & crate::world::STREAM_FILES != 0);
+    let store = hub(&shared).streams.clone();
+    let offer = store.offer(streams);
+    let catalogue = offer.as_ref().map(|o| o.json.clone());
     waiting.until(write_msg(&mut send, &ServerMsg::Challenge {
         nonce: tls::hex(&nonce),
         fluxer_required: required.is_some().then_some(true),
+        catalogue,
     })).await.ok_or_else(late)??;
     let Some(ClientMsg::Proof { signature, connection_signature, fluxer: proof_pass }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, MAX_PROOF)).await.ok_or_else(late)?? else {
         return Err(Error::Protocol("no proof".into()));
@@ -3173,6 +3185,9 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
             return Err(Error::Refused(reason));
         }
     };
+    let _serving = if let Some(offer) = offer.clone() {
+        Some(store.begin(&conn, &mut recv, offer, &key).await?)
+    } else { None };
     // The same key again, proven: the player came back (a game that crashed,
     // reloaded sixm or lost its network) before its old connection timed
     // out. The new connection takes over the same id; the old one is closed
@@ -3212,6 +3227,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
         };
         let console_admin = is_admin(&admins, &key, account.as_ref());
         drop(admins);
+        // Serialize the snapshot comparison and ID allocation with stream publication.
+        // No network or disk waits while either lock is held.
+        let _catalogue = if streams {
+            Some(store.admission(&offer)?)
+        } else { None };
         // The pre-proof check is only a fast rejection. Reserve under this
         // lock together with admission, after proving the player's identity.
         if h.peers.values().filter(|p| p.info.key != key).count() >= max_players {
@@ -4111,7 +4131,7 @@ fn a_server_without_wanted_levels_leaves_shared_wanted_out() {
     let all = offer();
     assert_eq!(welcome_bits(all, true, true), all);
     assert_ne!(welcome_bits(all, true, true).unwrap() & SHARED_WANTED, 0);
-    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | crate::world::EMPTY_WORLD));
+    assert_eq!(welcome_bits(all, false, true), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | CAR_LOOKS | crate::world::LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | crate::world::EMPTY_WORLD | crate::world::STREAM_FILES));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), true, true), Some(SHARED_WANTED));
     assert_eq!(welcome_bits(Some(SHARED_WANTED), false, true), None, "nothing left: as an old server");
     assert_eq!(welcome_bits(None, true, true), None);

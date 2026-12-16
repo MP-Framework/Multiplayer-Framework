@@ -398,7 +398,7 @@ fn open(m: &Mod, addr: &str) -> Result<String, String> {
         let n = net();
         (n.pin.clone(), n.share_fluxer)
     };
-    let client = Client::connect_listed(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share).map_err(|e| format!("Check the address and port with the host. {e}"))?;
+    let client = Client::connect_streaming(addr, &name, identity, pin.as_deref(), Some(crate::update::BUILD), share, m.data_dir().join("stream-cache")).map_err(|e| format!("Check the address and port with the host. {e}"))?;
     DELIVERY.lock().unwrap_or_else(|e| e.into_inner()).start(None);
     crate::things::stop();
     // Mutes use this server's session numbers, not global player identities.
@@ -726,9 +726,24 @@ pub fn leave_for_good(m: &Mod) {
     disconnect_and_clear(m);
 }
 
+pub fn streams(choice:Option<&str>,token:Option<&str>)->Result<String,String> {
+    let files=with_client(|c|c.downloads.clone()).flatten().ok_or("no download session")?;
+    match choice {
+        None=>Ok(files.status(false).unwrap_or_else(||"No stream files offered".into())),
+        Some("cancel")=>{files.cancel(); Ok("Download cancelled".into())}
+        Some(c @ ("download"|"without"))=>{
+            files.answer(c,token.unwrap_or_default())?;
+            Ok(if c=="download" {"Download approved"} else {"Joining without files"}.into())
+        }
+        _=>Err("streams [download CODE|without CODE|cancel]".into()),
+    }
+}
+
 pub fn disconnect_and_clear(m: &Mod) -> bool {
     let was = disconnect();
     clear_replicas(m);
+    // Textures the server sent: the game's own go back where they can, and the player is told of what stays.
+    crate::stream_mount::left(m);
     was
 }
 
@@ -1176,6 +1191,14 @@ pub fn tick(m: &Mod) {
     let mut progress = n.progress;
     let mut story_notice = n.story_notice;
     if let Some(client) = n.client.as_ref() {
+        if let Some(text)=client.downloads.as_ref().and_then(|d|d.status(true)) {
+            console::line_from(m,"streams",&text,larp_mod_api::Tone::Value);
+            crate::ui::notify(m,&format!("F9: {text}"),5000);
+        }
+        // Files that finished downloading are given to the game once the server has let us in.
+        if let Some(d)=client.downloads.as_ref().filter(|_|client.joined()) {
+            crate::stream_mount::tick(m,d,n.server.as_deref().unwrap_or("this server"));
+        }
         let events = client.events();
         let view_now = client.view();
         let empty_world = empty_world(&view_now);

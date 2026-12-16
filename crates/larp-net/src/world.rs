@@ -22,9 +22,13 @@ pub const LARGE_LOOKS: u32 = 128;
 pub const RADIO_VOICE: u32 = 512;
 /// A game that can enforce a server's empty-world presentation.
 pub const EMPTY_WORLD: u32 = 1024;
-const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD; // MAP stays off
+/// A game that takes the files a server offers ([`crate::streams`]). A server sends its catalogue
+/// only to a connection that offered this bit, and the bit is offered only by a game that has
+/// somewhere to keep them.
+pub const STREAM_FILES: u32 = 2048;
+const ENABLED: u32 = SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD | STREAM_FILES; // MAP stays off
 /// Every feature, MAP too. A new one goes here as well.
-const FEATURES: [u32; 10] = [MAP, SHOVE, COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, CAR_LOOKS, LARGE_LOOKS, COMPACT_VOICE, RADIO_VOICE, EMPTY_WORLD];
+const FEATURES: [u32; 11] = [MAP, SHOVE, COMPACT_POSE, COMPACT_STATE, SHARED_WANTED, CAR_LOOKS, LARGE_LOOKS, COMPACT_VOICE, RADIO_VOICE, EMPTY_WORLD, STREAM_FILES];
 // Each feature is a bit of its own: none is two bits, two never share one, and none is left out.
 const _: () = {
     let (mut i, mut all) = (0, 0);
@@ -44,7 +48,7 @@ pub fn offer() -> Option<u32> {
     negotiate(ENABLED, Some(ENABLED))
 }
 /// What a client offers: everything but the `withheld` bits, such as [`CAR_LOOKS`] for a game
-/// that does not bring its cars to a script's looks.
+/// that does not bring its cars to a script's looks, or [`STREAM_FILES`] for one that keeps no downloaded files.
 pub fn offer_without(withheld: u32) -> Option<u32> {
     negotiate(ENABLED & !withheld, Some(ENABLED))
 }
@@ -108,7 +112,7 @@ mod tests {
         assert_eq!(negotiate(0, Some(MAP)), None);
         assert_eq!(negotiate(MAP, Some(2)), None);
         assert_eq!(negotiate(MAP, Some(u32::MAX)), Some(MAP));
-        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD));
+        assert_eq!(offer(), Some(SHOVE | COMPACT_POSE | COMPACT_STATE | SHARED_WANTED | CAR_LOOKS | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD | STREAM_FILES));
         let old = COMPACT_POSE | COMPACT_STATE;
         assert_eq!(accepted(Some(old)), Some(old));
         assert_eq!(negotiate(old, offer()), Some(old));
@@ -139,7 +143,7 @@ mod tests {
         // answer has no car looks, so the new client sees it was not agreed.
         assert_eq!(offer().unwrap() & before, before);
         assert_eq!(offer_without(0), offer());
-        assert_eq!(offer_without(CAR_LOOKS), Some(before | SHARED_WANTED | SHOVE | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD));
+        assert_eq!(offer_without(CAR_LOOKS), Some(before | SHARED_WANTED | SHOVE | LARGE_LOOKS | COMPACT_VOICE | RADIO_VOICE | EMPTY_WORLD | STREAM_FILES));
     }
     #[test]
     fn compact_voice_needs_both_sides() {
@@ -169,6 +173,19 @@ mod tests {
             "a bit of its own: it does not ride on another"
         );
         assert_eq!(accepted(None), None);
+    }
+    #[test]
+    fn stream_files_need_both_sides() {
+        // A game with nowhere to keep files does not offer it, and a server never answers with it then.
+        let without = offer_without(STREAM_FILES).unwrap();
+        assert_eq!(without & STREAM_FILES, 0);
+        assert_eq!(accepted(Some(without)).unwrap() & STREAM_FILES, 0);
+        // An old game offers no such bit; an old server answers without it.
+        assert_eq!(accepted(Some(COMPACT_POSE)).unwrap() & STREAM_FILES, 0);
+        let with = offer_without(0).unwrap();
+        assert_eq!(accepted(Some(with)).unwrap() & STREAM_FILES, STREAM_FILES);
+        assert_eq!(accepted(Some(STREAM_FILES)), Some(STREAM_FILES), "a bit of its own: it does not ride on another");
+        assert_eq!(STREAM_FILES.count_ones(), 1);
     }
     #[test]
     fn snapshot_checks() {
