@@ -51,11 +51,14 @@ A host can choose a different chat, for example, or no spawn menu at all.
 
 ## Your saves
 
-Free roam keeps a save of its own, so playing online doesn't change your
-story. Story Mode shows your own saves as always. The console command
-`save` says which save free roam uses now. `save new` starts free roam
-afresh the next time it loads, and `save own` starts it from a copy of
-your story.
+Free roam starts afresh every time it loads, from the save SixM brings,
+so everyone starts in the same world, and nothing the game saves in free
+roam is kept. What you keep online (where you were, your clothes, money,
+rank and cars) is kept by the server you play on. Playing online never
+changes your story: Story Mode shows your own saves as always. The
+console command `save` says which save free roam started from. `save own`
+starts it from a copy of your story instead, each time it loads, and
+`save new` goes back to the save SixM brings.
 
 ## Talk nearby
 

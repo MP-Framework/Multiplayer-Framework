@@ -1,14 +1,16 @@
 //! Free roam's own save. The title keeps its saves as containers named
 //! `SARC0000` to `SARC0015` (the last is the autosave) and continues from the
 //! newest. In free roam it sees a single one of those, which is really
-//! [`OURS`]: it starts as the save SixM brings, and everything the title saves
-//! while online goes into it. Story mode sees the player's own saves, as they
-//! are, and never ours.
+//! [`OURS`]: each time free roam loads, it is made again from the save SixM
+//! brings, so every player starts in the same world. What a player has that
+//! lasts (money, clothes, cars, rank) is the server's to keep, not the game's.
+//! Story mode sees the player's own saves, as they are, and never ours.
 //!
-//! What free roam saves never reaches the player's own saves, whatever goes
-//! wrong. Where a save is written is decided when it begins, by whose world is
-//! up ([`written_to`]), and not by which one was read. Without a save of ours
-//! free roam continues from the player's, and saves into ours all the same.
+//! Nothing free roam saves is kept, and none of it reaches the player's own
+//! saves, whatever goes wrong. Where a save is written is decided when it
+//! begins, by whose world is up ([`written_to`]), and not by which one was
+//! read. Without a save of ours free roam starts from the player's, and keeps
+//! nothing all the same.
 //!
 //! The title asks the console's runtime for its save interface through a
 //! pointer it keeps ([`QUERY`]) and calls methods of its table. Seven of them
@@ -42,7 +44,7 @@ const IDS_ARE: [u8; 32] = [
 /// Free roam's save as it is really kept, and as the title sees it.
 const OURS: &CStr = c"SIXM0015";
 const SEEN: &CStr = c"SARC0015";
-/// Where saves made between two modes go: nobody reads it.
+/// Where saves made in free roam and between two modes go: nobody reads it.
 const NOWHERE: &CStr = c"SIXM0000";
 const HEADER: &CStr = c"Save Game Header";
 const DATA: &CStr = c"Save Game Data";
@@ -52,8 +54,8 @@ const HEADER_LEN: usize = 296;
 /// settings, `free-roam.save` is taken instead.
 static BUILT_IN: &[u8] = include_bytes!("../assets/free-roam.save");
 const FILE: &str = "free-roam.save";
-/// What the next load of free roam is to start from instead of its save:
-/// `new` (the one SixM brings) or `own` (the player's story, as a copy).
+/// What free roam starts from, if not the save SixM brings: `own` (the
+/// player's story, as a copy, each time).
 const NEXT_FILE: &str = "free-roam-next.txt";
 
 type This = *const c_void;
@@ -164,11 +166,8 @@ const KEPT: &str = "SIXM_SAVE_WORLD";
 static READY: AtomicU8 = AtomicU8::new(0);
 /// A world is about to be loaded: the time to make our save, or a new one.
 static LOADS: AtomicBool = AtomicBool::new(false);
-/// The title hasn't looked for its saves since this mod came: the world that
-/// is up, or that comes up, isn't one it loaded through us.
-static LATE: AtomicBool = AtomicBool::new(true);
-/// This world comes from the player's own save, as they asked.
-static FROM_OWN: AtomicBool = AtomicBool::new(false);
+/// Said once that free roam's saves aren't kept.
+static TOLD: AtomicBool = AtomicBool::new(false);
 /// The save interface's provider as last seen.
 static PROVIDER: AtomicUsize = AtomicUsize::new(0);
 /// The title's open containers, from [`create`] to [`close`].
@@ -228,30 +227,17 @@ fn title_save(name: &CStr) -> bool {
     name.to_bytes().starts_with(b"SARC")
 }
 
-/// Where a save the title asked to write as `asked` goes. Between two modes,
-/// and in a story whose mode is already free roam's (a switch that failed
-/// half way), what the title has is nobody's.
+/// Where a save the title asked to write as `asked` goes: only the story's
+/// own are kept. Free roam's, those between two modes, and those of a story
+/// whose mode is already free roam's (a switch that failed half way) are
+/// nobody's.
 fn written_to(asked: &CStr, moving: bool, world_free: bool, mode_free: bool) -> &CStr {
-    match (moving, world_free, mode_free) {
-        (true, ..) | (false, false, true) => NOWHERE,
-        (false, true, _) => OURS,
-        (false, false, false) => asked,
-    }
+    if moving || world_free || mode_free { NOWHERE } else { asked }
 }
 
 fn goes_to(m: &Mod, asked: &CStr) -> CString {
     let who = Who::now();
-    let to = written_to(asked, who.coming != 0, who.world_free(m), story::online_now(m));
-    // A world from before this mod could bring its save: that one is still to
-    // come, and this world isn't to take its place.
-    if to == OURS && LATE.load(Ordering::Acquire) {
-        // Nor is it to be taken for a load later on: the next start is one.
-        LOADS.store(false, Ordering::Release);
-        if !ready(m, false) && start_from(m).is_some() {
-            return NOWHERE.into();
-        }
-    }
-    to.into()
+    written_to(asked, who.coming != 0, who.world_free(m), story::online_now(m)).into()
 }
 
 /// What the title is told of the container `name` in a list: by which name,
@@ -330,11 +316,7 @@ extern "system" fn delete(this: This, provider: Handle, name: *const c_char, blo
     // SAFETY: as in `create`.
     let real: Delete = unsafe { real(DELETE) };
     let Some((m, asked, _)) = asked(this, provider, name) else { return real(this, provider, name, block) };
-    let to = goes_to(&m, &asked);
-    if to.as_c_str() == OURS {
-        READY.store(2, Ordering::Release);
-    }
-    real(this, provider, to.as_ptr(), block)
+    real(this, provider, goes_to(&m, &asked).as_ptr(), block)
 }
 
 /// A title callback, and the name it asked about (none: a list).
@@ -423,13 +405,8 @@ extern "system" fn update(this: This, container: Handle, display: *const c_char,
         }
         hr
     };
-    if to.as_c_str() == NOWHERE {
-        log("the game saved a world that is neither mode's: not kept");
-    } else if to.as_c_str() == OURS && hr >= 0 {
-        READY.store(1, Ordering::Release);
-        if FROM_OWN.swap(false, Ordering::AcqRel) {
-            let _ = std::fs::remove_file(m.data_dir().join(NEXT_FILE));
-        }
+    if to.as_c_str() == NOWHERE && !TOLD.swap(true, Ordering::AcqRel) {
+        log("free roam's saves aren't kept: it starts afresh each time");
     }
     hr
 }
@@ -466,12 +443,12 @@ enum Plan {
 
 fn plan(there: Option<bool>, loads: bool, next: &str, brought: bool) -> Plan {
     match (there, next) {
-        // It may be there: not written over.
+        // The runtime doesn't answer: nothing to make it with.
         (None, _) => Plan::Own,
         (_, "own") if loads => Plan::Own,
-        (_, "new") if loads && brought => Plan::Make,
+        // Every load starts afresh.
+        _ if loads && brought => Plan::Make,
         (Some(true), _) => Plan::Ours,
-        (Some(false), _) if loads && brought => Plan::Make,
         (Some(false), _) => Plan::Own,
     }
 }
@@ -493,7 +470,6 @@ fn ready(m: &Mod, load: bool) -> bool {
     let loads = load && waits;
     if loads {
         LOADS.store(false, Ordering::Release);
-        LATE.store(false, Ordering::Release);
     }
     let save = start_from(m);
     let there_now = there(this, provider);
@@ -505,14 +481,12 @@ fn ready(m: &Mod, load: bool) -> bool {
     let good = match plan {
         Plan::Ours => true,
         Plan::Own => {
-            FROM_OWN.store(loads && next.trim() == "own", Ordering::Release);
-            log("free roam continues from your own save, and saves into its own");
+            log("free roam starts from your own save, and keeps nothing");
             false
         }
         Plan::Make => match make(this, provider, &save.unwrap_or_default()) {
             Ok(()) => {
-                let _ = std::fs::remove_file(&next_file);
-                log("free roam starts from the save SixM brings");
+                log("free roam starts afresh, from the save SixM brings");
                 there(this, provider) == Some(true)
             }
             Err(why) => {
@@ -743,7 +717,6 @@ pub fn leaving(m: &Mod, story: bool) {
     let world = if Who::now().world_free(m) { FREE } else { STORY };
     Who { world, coming: if story { STORY } else { FREE } }.keep();
     LOADS.store(!story, Ordering::Release);
-    LATE.store(false, Ordering::Release);
     READY.store(0, Ordering::Release);
 }
 
@@ -755,37 +728,31 @@ pub fn arrived(done: bool) {
     }
 }
 
-/// `save`: which one free roam uses; `save new|own|keep`.
+/// `save`: which one free roam starts from; `save new|own`.
 pub fn command(m: &Mod, arg: Option<&str>) -> Result<String, String> {
     let file = m.data_dir().join(NEXT_FILE);
-    let next = |what: &str| {
-        std::fs::create_dir_all(m.data_dir()).and_then(|()| std::fs::write(&file, what)).map_err(|e| format!("not changed: {e}"))
-    };
     match arg {
         None => Ok(match READY.load(Ordering::Acquire) {
-            1 => "free roam has a save of its own; your story's saves are left alone",
-            2 => "free roam began from your own save, and saves into its own",
-            _ => "free roam's save wasn't needed yet",
+            1 => "free roam started afresh; nothing it saves is kept, and your story's saves are left alone",
+            2 => "free roam started from your own save; nothing it saves is kept",
+            _ => "free roam hasn't loaded yet",
         }
         .into()),
-        Some("new") => {
+        // `keep` was "go on with the save it has", before free roam kept none.
+        Some("new" | "keep") => {
             if start_from(m).is_none() {
                 return Err("this build brings no save to start from".into());
             }
-            next("new")?;
-            Ok("the next time free roam loads it starts afresh, from the save SixM brings".into())
-        }
-        Some("own") => {
-            next("own")?;
-            Ok("the next time free roam loads it starts from a copy of your story; the story itself is left alone".into())
-        }
-        Some("keep") => {
             if file.exists() {
                 std::fs::remove_file(&file).map_err(|e| format!("not changed: {e}"))?;
             }
-            Ok("free roam goes on with the save it has".into())
+            Ok("free roam starts afresh each time it loads, from the save SixM brings".into())
         }
-        _ => Err("save [new|own|keep]".into()),
+        Some("own") => {
+            std::fs::create_dir_all(m.data_dir()).and_then(|()| std::fs::write(&file, "own")).map_err(|e| format!("not changed: {e}"))?;
+            Ok("from the next time free roam loads, it starts from a copy of your story; the story itself is left alone".into())
+        }
+        _ => Err("save [new|own]".into()),
     }
 }
 
@@ -816,12 +783,11 @@ mod tests {
     fn free_roam_never_writes_into_the_story() {
         let own = c"SARC0015";
         assert_eq!(written_to(own, false, false, false), own);
-        for (moving, world, mode) in [(true, true, true), (true, true, false), (true, false, true), (true, false, false), (false, false, true)] {
+        // Free roam's own saves, a switch under way, and a switch to the story
+        // that failed (still free roam's world): none is kept.
+        for (moving, world, mode) in [(true, true, true), (true, true, false), (true, false, true), (true, false, false), (false, false, true), (false, true, true), (false, true, false)] {
             assert_eq!(written_to(own, moving, world, mode), NOWHERE, "{moving} {world} {mode}");
         }
-        assert_eq!(written_to(own, false, true, true), OURS);
-        // A switch to the story that failed: still free roam's world.
-        assert_eq!(written_to(own, false, true, false), OURS);
     }
 
     #[test]
@@ -835,12 +801,14 @@ mod tests {
     }
 
     #[test]
-    fn our_save_is_only_made_for_a_load_and_never_on_a_guess() {
+    fn every_load_starts_afresh_and_nothing_is_made_on_a_guess() {
         assert_eq!(plan(Some(false), true, "", true), Plan::Make);
         assert_eq!(plan(Some(false), false, "", true), Plan::Own);
         assert_eq!(plan(Some(false), true, "", false), Plan::Own);
-        assert_eq!(plan(Some(true), true, "", true), Plan::Ours);
+        // Made again on every load, whatever is there.
+        assert_eq!(plan(Some(true), true, "", true), Plan::Make);
         assert_eq!(plan(Some(true), true, "new", true), Plan::Make);
+        assert_eq!(plan(Some(true), false, "", true), Plan::Ours);
         assert_eq!(plan(Some(true), false, "new", true), Plan::Ours);
         assert_eq!(plan(Some(true), true, "new", false), Plan::Ours);
         assert_eq!(plan(Some(true), true, "own", true), Plan::Own);
