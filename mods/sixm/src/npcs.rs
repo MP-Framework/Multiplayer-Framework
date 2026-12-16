@@ -100,6 +100,14 @@ pub fn clearing() -> bool {
     CLEARING.load(Ordering::Relaxed)
 }
 
+/// Ghost cars are taken away (`crate::ghost_cars`) unless turned off.
+static GHOSTS: AtomicBool = AtomicBool::new(true);
+
+pub fn set_ghosts(on: bool) -> String {
+    GHOSTS.store(on, Ordering::Relaxed);
+    format!("taking away ghost cars (empty, moving near us): {on}")
+}
+
 pub fn set_traffic(on: bool) {
     TRAFFIC.store(on, Ordering::Relaxed);
 }
@@ -151,6 +159,11 @@ struct Npcs {
     coverage: Option<Coverage>,
     vehicle_source: Option<u32>,
     last_coverage_report: Option<Instant>,
+    /// Empty cars moving near us, and when they were last looked at.
+    ghosts: crate::ghost_cars::Watch,
+    ghosts_looked: Option<Instant>,
+    /// Ghost cars taken away since the start.
+    ghosts_gone: u32,
 }
 
 static NPCS: Mutex<Option<Npcs>> = Mutex::new(None);
@@ -612,6 +625,7 @@ pub fn tick(m: &Mod, client: &Client, view: &View) {
     let Some(player) = game::player_ped(m) else { return };
     let Some(here) = game::coords(m, player) else { return };
     crate::parked::note_used(m, player);
+    take_ghosts(m, player, here);
     // The server groups players near enough to see each other's world; alone
     // (or where it keeps worlds apart) ours is left as it is.
     // A race without traffic, or a server without ambient life, shares none
@@ -933,6 +947,78 @@ fn traffic_driver(m: &Mod, car: Guid, player: Guid) -> Option<Guid> {
         || crate::is_ours(driver)
         || is(m, n::IS_ENTITY_A_MISSION_ENTITY, driver);
     (!claimed).then_some(driver)
+}
+
+/// A car of the game's own that nothing of ours claims, our player hasn't
+/// used and nobody is in (every seat read as empty), moving.
+fn empty_moving(m: &Mod, car: Guid, player: Guid) -> bool {
+    if puppets::is_puppet(car) || crate::objects::is_object(car) || crate::is_ours(car)
+        || world::vehicle_of(m, player) == Some(car) || crate::parked::protected_car(car)
+        || !world::exists(m, car) || is(m, n::IS_ENTITY_A_MISSION_ENTITY, car)
+        || world::speed(m, car) <= crate::ghost_cars::MOVING
+    {
+        return false;
+    }
+    let Some(passengers) = m.call(n::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, &Args::new().guid(car))
+        .and_then(|r| world::capped_passengers(r.int())) else { return false };
+    // The driver's seat read empty both ways: who is in it, and whether it is free.
+    (-1..passengers).all(|seat| world::seat_occupant(m, car, seat) == Some(None))
+        && m.call(n::IS_VEHICLE_SEAT_FREE, &Args::new().guid(car).int(-1)).is_some_and(|r| r.bool())
+}
+
+/// Takes away ghost cars near us (`crate::ghost_cars`), twice a second.
+fn take_ghosts(m: &Mod, player: Guid, here: Vector3) {
+    if !GHOSTS.load(Ordering::Relaxed) { return; }
+    let now = Instant::now();
+    if with(|s| s.ghosts_looked.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(500))) {
+        return;
+    }
+    let near: Vec<Guid> = crate::pool::vehicles().unwrap_or_default().into_iter()
+        .filter(|&car| game::coords(m, car).is_some_and(|c| c.distance(here) <= crate::ghost_cars::NEAR))
+        .filter(|&car| empty_moving(m, car, player))
+        .collect();
+    let gone = with(|s| {
+        s.ghosts_looked = Some(now);
+        s.ghosts.look(near, now)
+    });
+    for car in gone {
+        let model = world::model_of(m, car).map_or_else(|| "?".into(), |v| format!("{v:016x}"));
+        m.log(&format!("npcs: ghost car {car} ({model}): empty and moving near us for {}s, taken away", crate::ghost_cars::FOR.as_secs()));
+        delete_car(m, car);
+        with(|s| s.ghosts_gone += 1);
+    }
+}
+
+/// For `mod sixm traffic`: the game's vehicles by distance (under 100 m,
+/// 100-250, beyond), how many are empty and how many of those move, and the
+/// drivers' population types, with `m` for a mission entity.
+pub fn traffic_report(m: &Mod) -> String {
+    let Some(player) = game::player_ped(m) else { return "no player".into() };
+    let Some(here) = game::coords(m, player) else { return "no position".into() };
+    let mut bands = [[0u32; 3]; 3];
+    let mut drivers: BTreeMap<String, u32> = BTreeMap::new();
+    for car in crate::pool::vehicles().unwrap_or_default() {
+        let Some(c) = game::coords(m, car) else { continue };
+        let d = c.distance(here);
+        let band = if d < 100.0 { 0 } else if d < 250.0 { 1 } else { 2 };
+        bands[band][0] += 1;
+        match world::ped_in_seat(m, car, -1) {
+            None => {
+                bands[band][1] += 1;
+                if world::speed(m, car) > crate::ghost_cars::MOVING { bands[band][2] += 1; }
+            }
+            Some(driver) => {
+                let pop = m.call(n::GET_ENTITY_POPULATION_TYPE, &Args::new().guid(driver)).map_or(-1, |r| r.int());
+                let mission = if is(m, n::IS_ENTITY_A_MISSION_ENTITY, driver) { "m" } else { "" };
+                let model = world::model_of(m, car).map_or_else(|| "?".into(), |v| format!("{v:016x}"));
+                let key = if mission.is_empty() { format!("pop{pop}") } else { format!("pop{pop}m {model}") };
+                *drivers.entry(key).or_default() += 1;
+            }
+        }
+    }
+    let band = |b: [u32; 3], name: &str| format!("{name}: {} cars, {} empty, {} of those moving", b[0], b[1], b[2]);
+    format!("{}; {}; {}; drivers {:?}; ghost cars taken away {}",
+        band(bands[0], "under 100 m"), band(bands[1], "100-250 m"), band(bands[2], "beyond"), drivers, with(|s| s.ghosts_gone))
 }
 
 /// Lets a driver handed to us carry on down the road.
