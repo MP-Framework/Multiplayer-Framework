@@ -34,6 +34,9 @@ jobs:
     runs-on: windows-latest
     environment: release
     timeout-minutes: 90
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
     defaults:
       run:
         shell: pwsh
@@ -144,3 +147,24 @@ jobs:
             sixm.dll sixm_host.dll sixm-server.exe sixm-mod-p11.zip sixm-server-p11.zip sixm-voice-resource.zip `
             SixM-Windows-Launcher.zip update.json update.sig SHA256SUMS.txt
           if ($LASTEXITCODE) { exit 1 }
+
+  # The PS5 bridge (apps/ps5-bridge), built from the same commit for the PS5 and attached to the
+  # release just made, so a PS5 player's bridge is always on the servers' build. A failure here
+  # leaves the release as it is: the PC files are already out.
+  ps5:
+    needs: release
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+      - name: Build for the PS5
+        run: bash apps/ps5-bridge/ps5/ci-build.sh "$RUNNER_TEMP/ps5"
+      - name: Attach to the release
+        run: |
+          gh release upload '${{ needs.release.outputs.tag }}' --repo '${{ github.repository }}' \
+            "$RUNNER_TEMP/ps5/sixm-bridge-ps5.elf" "$RUNNER_TEMP/ps5/sixm-bridge-ps5.elf.sha256"
