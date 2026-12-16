@@ -418,10 +418,9 @@ pub(super) fn invalid() {
 trait Motor {
     fn ready(&mut self) -> bool;
     fn current(&self, p: Packet) -> bool;
-    fn once(&mut self, value: i32) -> bool;
+    /// The push and the wheel's own damper (0 to CAP), both for EFFECT ms.
+    fn once(&mut self, value: i32, damper: i32) -> bool;
     fn quiet(&mut self) -> bool;
-    /// The wheel's own damper, 0 to CAP. False when the wheel has none.
-    fn damp(&mut self, value: i32) -> bool;
 }
 type Ptr = *mut c_void;
 unsafe extern "C" {
@@ -440,8 +439,7 @@ unsafe extern "C" {
     ) -> Ptr;
     fn sixm_motor_note(out: *mut u32);
     fn sixm_motor_ready(m: Ptr) -> i32;
-    fn sixm_motor_once(m: Ptr, value: i32) -> i32;
-    fn sixm_motor_damp(m: Ptr, value: i32) -> i32;
+    fn sixm_motor_once(m: Ptr, value: i32, damper: i32) -> i32;
     fn sixm_motor_stop(m: Ptr) -> i32;
     fn sixm_motor_close(m: Ptr) -> i32;
     #[cfg(test)]
@@ -543,8 +541,8 @@ impl Motor for DirectMotor {
             }
         }
     }
-    fn once(&mut self, v: i32) -> bool {
-        match unsafe { sixm_motor_once(self.0, v) } {
+    fn once(&mut self, v: i32, damper: i32) -> bool {
+        match unsafe { sixm_motor_once(self.0, v, damper) } {
             1 => {
                 SENT.store(v, SeqCst);
                 true
@@ -562,10 +560,6 @@ impl Motor for DirectMotor {
     fn quiet(&mut self) -> bool {
         SENT.store(0, SeqCst);
         unsafe { sixm_motor_stop(self.0) != 0 }
-    }
-    fn damp(&mut self, v: i32) -> bool {
-        // SAFETY: our handle; the C side checks focus and the range.
-        unsafe { sixm_motor_damp(self.0, v) == 1 }
     }
 }
 impl Drop for DirectMotor {
@@ -645,12 +639,32 @@ fn feel(angle: f32, speed: f32, r: Road) -> (f32, f32) {
     (force.clamp(-1., 1.), damper)
 }
 
-/// A wheel turning the wrong way: we pull it back and it runs out to its end.
+/// A wheel turning the wrong way: we pull it back and it runs out to its end,
+/// or sits there.
 #[derive(Default)]
 struct Runaway {
     go: Option<Go>,
     end: Option<u64>,
+    /// Since when it has sat at its end against a pull back, at speed.
+    pinned: Option<u64>,
+    /// When each of the last pins began (those that lasted PIN ms).
+    pins: [u64; PINS],
 }
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Go,
+    /// No force for now, only the damper: the wheel sits at its end against us.
+    Fade,
+    Trip,
+}
+/// Above this, m/s, holding full lock is not normal driving.
+const PIN_SPEED: f32 = 3.;
+/// At its end against a pull back this long, ms: the force fades out.
+const PIN: u64 = 300;
+/// This long, or PINS times within PIN_WINDOW: force feedback ends.
+const PIN_LONG: u64 = 3_000;
+const PINS: usize = 3;
+const PIN_WINDOW: u64 = 60_000;
 struct Go {
     at: u64,
     angle: f32,
@@ -658,7 +672,33 @@ struct Go {
     grew: u64,
 }
 impl Runaway {
-    /// `pull` is our force, right positive, a part of the strength.
+    /// `pull` is the force we want, right positive, a part of the strength.
+    fn check(&mut self, t: u64, angle: f32, pull: f32, speed: f32) -> Verdict {
+        if self.trips(t, angle, pull) {
+            return Verdict::Trip;
+        }
+        let pinned = speed > PIN_SPEED && angle.abs() >= 0.95 && pull * angle < 0. && pull.abs() >= 0.1;
+        if !pinned {
+            self.pinned = None;
+            return Verdict::Go;
+        }
+        let since = *self.pinned.get_or_insert(t);
+        let held = t.saturating_sub(since);
+        if held >= PIN_LONG {
+            return Verdict::Trip;
+        }
+        if held < PIN {
+            return Verdict::Go;
+        }
+        if !self.pins.contains(&since) {
+            self.pins.rotate_right(1);
+            self.pins[0] = since;
+            if self.pins.iter().all(|&p| p != 0 && t.saturating_sub(p) <= PIN_WINDOW) {
+                return Verdict::Trip;
+            }
+        }
+        Verdict::Fade
+    }
     fn trips(&mut self, t: u64, angle: f32, pull: f32) -> bool {
         let out = angle.abs();
         let back = pull * angle < 0.;
@@ -700,7 +740,7 @@ impl Runaway {
 fn dispatch(
     m: &mut impl Motor,
     p: Packet,
-    command: impl FnOnce(u64) -> Option<i32>,
+    command: impl FnOnce(u64) -> Option<(i32, i32)>,
     clock: impl Fn() -> u64,
     live: impl Fn() -> bool,
 ) -> Option<(u64, i32)> {
@@ -712,11 +752,11 @@ fn dispatch(
     if !p.fresh(after) || after.checked_sub(before)? >= EFFECT {
         return None;
     }
-    let v = command(after)?;
-    if !(-CAP..=CAP).contains(&v) {
+    let (v, damper) = command(after)?;
+    if !(-CAP..=CAP).contains(&v) || !(0..=CAP).contains(&damper) {
         return None;
     }
-    let ok = m.once(v);
+    let ok = m.once(v, damper);
     let returned = clock();
     if !ok || !live() || !p.fresh(returned) || returned.saturating_sub(after) >= EFFECT {
         let _ = m.quiet();
@@ -791,7 +831,6 @@ fn lease(first: Packet, signature: &[u32], watch: &Watch, runaway: &mut Runaway)
     let mut floor = opened;
     let mut sent = None;
     let mut ramp = Ramp::default();
-    let mut damped = -1;
     loop {
         thread::sleep(Duration::from_millis(4));
         if !watch.intact() || MODE.load(SeqCst) != RUNNING || escape() {
@@ -822,22 +861,21 @@ fn lease(first: Packet, signature: &[u32], watch: &Watch, runaway: &mut Runaway)
         last = p;
         let limit = LIMIT.load(SeqCst).clamp(0, CAP);
         let (goal, damper, force) = push(p, limit, REVERSE.load(SeqCst));
-        if runaway.trips(t, p.angle, force) {
-            let _ = motor.quiet();
-            let _ = motor.damp(0);
-            return fail(RUNAWAY);
-        }
-        // The damper only resists movement; it changes seldom.
-        if (damper - damped).abs() >= 150 && motor.damp(damper) {
-            damped = damper;
-        }
+        let goal = match runaway.check(t, p.angle, force, p.speed) {
+            Verdict::Go => goal,
+            Verdict::Fade => 0,
+            Verdict::Trip => {
+                let _ = motor.quiet();
+                return fail(RUNAWAY);
+            }
+        };
         let Some((returned, _)) = dispatch(
             &mut motor,
             p,
             |at| {
                 let v = next(&mut ramp, sent, t, at, goal, limit)?;
                 sent = Some(at);
-                Some(v)
+                Some((v, damper))
             },
             now,
             || watch.intact() && p.live(),
@@ -880,7 +918,7 @@ mod tests {
         clock: impl Fn() -> u64,
         live: impl Fn() -> bool,
     ) -> Option<()> {
-        dispatch(m, p, |_| Some(v), clock, live).map(|_| ())
+        dispatch(m, p, |_| Some((v, 0)), clock, live).map(|_| ())
     }
     fn road(forward: f32, side: f32) -> Road {
         Road { forward, side, ..Road::default() }
@@ -900,7 +938,7 @@ mod tests {
             dispatch(
                 &mut f,
                 p,
-                |at| next(&mut r, Some(100), 190, at, CAP, CAP),
+                |at| next(&mut r, Some(100), 190, at, CAP, CAP).map(|v| (v, 0)),
                 || {
                     let x = t.get();
                     t.set(x + 10);
@@ -1023,15 +1061,12 @@ mod tests {
         fn ready(&mut self) -> bool {
             !self.unsupported
         }
-        fn once(&mut self, v: i32) -> bool {
+        fn once(&mut self, v: i32, _damper: i32) -> bool {
             self.calls.push(v);
             true
         }
         fn quiet(&mut self) -> bool {
             self.stops += 1;
-            true
-        }
-        fn damp(&mut self, _v: i32) -> bool {
             true
         }
     }
@@ -1179,6 +1214,85 @@ mod tests {
         for speed in [10., 15., 20., 30., 60.] {
             assert!(hands_off(-1., speed, 0.1), "{speed}");
             assert!(!hands_off(1., speed, 0.6), "{speed}");
+        }
+    }
+    /// Like `hands_off`, through `check`: a faded push is no push.
+    fn checked(motor: f32, speed: f32, start: f32, steps: u64) -> Option<u64> {
+        let mut runaway = Runaway::default();
+        let (mut angle, mut turning) = (start, 0f32);
+        for i in 0..steps {
+            let t = 1000 + i * 30;
+            let (want, damper) = feel(angle, speed, road(speed, 0.));
+            let force = match runaway.check(t, angle, want, speed) {
+                Verdict::Go => want,
+                Verdict::Fade => 0.,
+                Verdict::Trip => return Some(t - 1000),
+            };
+            turning += (motor * force * 40. - damper * turning * 20.) * 0.03;
+            angle = (angle + turning * 0.03).clamp(-1., 1.);
+            if angle.abs() == 1. {
+                turning = 0.;
+            }
+        }
+        None
+    }
+    #[test]
+    fn a_reversed_wheel_that_starts_turned_or_slow_is_let_go() {
+        // Astra's case: 5 m/s, full lock asks for only 0.3, started turned.
+        for start in [0.5, 0.8, 1.0] {
+            let at = checked(-1., 5., start, 400).expect("let go");
+            assert!(at <= PIN_LONG + 1000, "{start}: {at}");
+        }
+        // The right way round it centres and is never let go.
+        for start in [0.5, 0.8, 1.0] {
+            assert_eq!(checked(1., 5., start, 400), None, "{start}");
+        }
+    }
+    #[test]
+    fn a_reversed_wheel_gets_no_push_while_it_sits_at_its_end() {
+        let mut r = Runaway::default();
+        let pull = feel(1., 5., road(5., 0.)).0;
+        assert!(pull < -0.25 && pull > -0.5);
+        assert_eq!(r.check(1000, 1., pull, 5.), Verdict::Go);
+        assert_eq!(r.check(1290, 1., pull, 5.), Verdict::Go);
+        assert_eq!(r.check(1300, 1., pull, 5.), Verdict::Fade);
+        assert_eq!(r.check(3999, 1., pull, 5.), Verdict::Fade);
+        assert_eq!(r.check(4000, 1., pull, 5.), Verdict::Trip);
+    }
+    #[test]
+    fn a_driver_holding_full_lock_in_a_tight_turn_is_not_let_go() {
+        // Held for 1.5 s at 15 km/h, then back: faded meanwhile, never off.
+        let mut r = Runaway::default();
+        for i in 0..50u64 {
+            let pull = feel(1., 4., road(4., 0.)).0;
+            assert_ne!(r.check(1000 + i * 30, 1., pull, 4.), Verdict::Trip);
+        }
+        assert_eq!(r.check(2600, 0.5, feel(0.5, 4., road(4., 0.)).0, 4.), Verdict::Go);
+        // Parking at full lock, slowly: nothing at all.
+        let mut r = Runaway::default();
+        for i in 0..300u64 {
+            assert_eq!(r.check(1000 + i * 30, 1., feel(1., 2., road(2., 0.)).0, 2.), Verdict::Go);
+        }
+    }
+    #[test]
+    fn three_pins_in_a_minute_end_it() {
+        let mut r = Runaway::default();
+        let pull = feel(1., 5., road(5., 0.)).0;
+        let mut t = 1000;
+        for n in 0..3 {
+            assert_eq!(r.check(t, 1., pull, 5.), Verdict::Go);
+            let v = r.check(t + PIN, 1., pull, 5.);
+            assert_eq!(v, if n == 2 { Verdict::Trip } else { Verdict::Fade }, "{n}");
+            assert_eq!(r.check(t + PIN + 30, 0.2, feel(0.2, 5., road(5., 0.)).0, 5.), Verdict::Go);
+            t += 10_000;
+        }
+        // Spread over more than a minute: no.
+        let mut r = Runaway::default();
+        for n in 0..3u64 {
+            let t = 1000 + n * 40_000;
+            r.check(t, 1., pull, 5.);
+            assert_eq!(r.check(t + PIN, 1., pull, 5.), Verdict::Fade);
+            r.check(t + PIN + 30, 0.2, 0., 5.);
         }
     }
     #[test]
