@@ -2084,6 +2084,7 @@ async fn keep(shared: Shared, log: Log) {
                     100.0 * l.lost_packets as f64 / l.sent_packets.max(1) as f64, l.cwnd as f64 * 8e-6 / l.rtt.as_secs_f64().max(0.001))
             }).collect();
             if !lines.is_empty() { log(format!("lines: interval_s={:.2} {}", world_sent.elapsed().as_secs_f64(), lines.join("; "))); }
+            if let Some(line) = crate::pose_change::take() { log(line); }
             world_sent = Instant::now();
             let h = hub(&shared);
             h.tell_world(h.world_now());
@@ -3353,6 +3354,8 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     // of a client runs on when its game hangs.
     let mut moved: Option<Instant> = None;
     let mut idle = Idle::new(hub(&shared).idle);
+    // The last compact pose this player sent, for crate::pose_change.
+    let mut last_pose: Option<bytes::Bytes> = None;
     let mut heard = Instant::now();
     let ended = loop {
         tokio::select! {
@@ -3683,6 +3686,11 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
                 }
                 Ok(bytes) if crate::proto::decode_pose(&bytes).is_some() => {
                     if let Some((_, seq, pose)) = crate::proto::decode_pose(&bytes) {
+                        // Counted before the idle filter: what the game sends.
+                        if let Some(c) = crate::compact_pose::pack(&crate::proto::encode_pose(id, seq, pose)) {
+                            crate::pose_change::note(last_pose.as_deref(), &c);
+                            last_pose = Some(c);
+                        }
                         // Standing still: one now and then (crate::idle).
                         let beat = match idle.pose(&bytes, Instant::now()) {
                             Go::Hold => continue,

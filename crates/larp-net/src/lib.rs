@@ -19,6 +19,7 @@ mod compact_pose;
 mod compact_state;
 mod feed;
 mod idle;
+mod pose_change;
 pub mod fluxer;
 pub mod group_slots;
 pub mod host_release;
