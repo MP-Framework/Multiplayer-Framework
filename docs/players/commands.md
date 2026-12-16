@@ -58,6 +58,10 @@ scripts; running client scripts get the next chance, then the server.
 | `/crew` | `create <name>`, `invite <id>`, `join <name>`, `leave` or `kick <id>` | Crews: crew-mates can't hurt each other and see each other on the map. |
 | `/c` | `<text>` | Talk to your crew. |
 | `/turf` | admins also `add <metres> <name>`, `remove <name>` | Who holds which turf. A crew takes one by holding it 60 s; it pays its members now and then. |
+| `/sprint` | `[join or leave]` | A quick race from where you stand to your map marker (0.4-8 km). Players near you can join for 30 s; the winner is paid. |
+| `/level` | | Your level and XP. Jobs, races, sprints, turfs, bounties and time in the game earn XP; each level pays money. |
+| `/daily` | | Today's three tasks (new each day at 00:00 UTC). Each pays money and XP; all three a bonus that grows with your streak. |
+| `/top` | | The ten players with the most XP. |
 | `/passive` | `[on/off]` | You can't hurt players and they can't hurt you. Goes on after 10 s; refused within 60 s of hitting a player. Off at once. |
 | `/safezone` | `add <metres> <name>`, `remove <name>` or `list` | **Admin:** zones around where you stand where no player can hurt another, marked on everyone's map. |
 | `/pvp` | `[on/off]` | **Admin:** whether players can hurt each other on this server. |

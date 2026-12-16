@@ -48,6 +48,7 @@ Before you start, some scripts won't work whatever you do:
 | Pages | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, jQuery |
 | Text | `chat:addMessage`; `chat:addSuggestion`, `chat:removeSuggestion` and `chat:clear` for the chat box ([reference](reference.md#bundled-resource-events)); help text and notifications come as SixM notices |
 | Looking at the game | `GetEntityCoords`, `GetEntityHeading`, `GetEntitySpeed`, `GetEntityHealth`, `GetEntityModel`, `GetVehiclePedIsIn`, `GetPedInVehicleSeat`, `IsPedInAnyVehicle`, shape tests and their like |
+| A shared car's ID | `VehToNet`, `NetworkGetNetworkIdFromEntity` and `NetToVeh`, `NetworkGetEntityFromNetworkId`: the object ID the server uses, and back. 0 for a street car or one not bound here |
 
 Some answers are fixed: `GetPlayerPing` is 0, `GetPlayerEndpoint` is empty, a
 car's plate is empty and `GetConvar` gives back your default. `DrawText` does
@@ -62,7 +63,7 @@ nothing: use a page or a notice.
 | `SetPedIntoVehicle(PlayerPedId(), vehicle, seat)` | `seat.put(car, seat)` in the game: seats are numbered as in FiveM (`-1` the driver), it waits for the car and tries for 20 s |
 | `TaskLeaveVehicle(PlayerPedId(), vehicle, 0)` | `seat.leave()` in the game: your own player, out of the car they sit in, the game's own way |
 | `DeleteEntity(vehicle)` | `remove_object(car)` on the server |
-| `RemoveWeaponFromPed(PlayerPedId(), weapon)` | `weapon.remove(hash)` in the game, for your own player, on foot |
+| `RemoveWeaponFromPed(PlayerPedId(), weapon)` | `weapon.remove(hash)` in the game, for your own player, on foot; `take_weapon(id, hash)` on the server, for any player, with the bundled weapons resource |
 | `SetPlayerModel` | `skin.set(model)` in the game |
 | `SetPedAmmo`, `AddAmmoToPed` | `ammo.fill(amount)` in the game, for the weapon in the player's hands |
 | `GetAmmoInPedWeapon` | `ammo.count()` in the game, for the weapon in the player's hands |

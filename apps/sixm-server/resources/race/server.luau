@@ -511,6 +511,10 @@ local function finish(id)
     local prize = if racers < 2 then 0 elseif me.place == 1 then 300 + 100 * (racers - 1)
         elseif me.place == 2 then 150 elseif me.place == 3 and racers >= 4 then 75 else 0
     if prize > 0 then pcall(call, "jobs", "pay", id, prize, "for " .. ordinal(me.place) .. " place") end
+    if racers >= 2 then
+        pcall(call, "progress", "did", id, "race_finish")
+        if me.place == 1 then pcall(call, "progress", "did", id, "race_win") end
+    end
     for _, other in members() do
         if not r.racers[other].done then return end
     end

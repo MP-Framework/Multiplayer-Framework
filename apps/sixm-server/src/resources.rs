@@ -1434,6 +1434,14 @@ impl Host {
             }
             Ok(())
         })?;
+        // The weapons resource checks the rest and reports on `weapons:taken`.
+        let later = self.later.clone();
+        vm.function("", "take_weapon", move |_, (id, hash): (u32, String)| {
+            if id != 0 && !hash.is_empty() && hash.len() <= 40 {
+                later.borrow_mut().push(Later::Local("weapons:take".into(), vec![Json::from(id), Json::from(hash)]));
+            }
+            Ok(())
+        })?;
         vm.set("SERVER", true)?;
         Ok(())
     }

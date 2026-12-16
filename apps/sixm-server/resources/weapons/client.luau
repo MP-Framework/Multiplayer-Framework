@@ -36,3 +36,13 @@ net.on("weapons:apply", function(key)
     if type(key) == "string" and #key == 8 and key:match("^%x+$") then step(key) end
 end)
 on("tick", function() if pending then step(nil) end end)
+-- The server takes a weapon back. weapon.remove only touches this player.
+net.on("weapons:remove", function(hash)
+    if type(hash) ~= "string" or #hash > 8 or not hash:match("^%x+$") then return end
+    local ok, why = false, "update SixM"
+    if type(weapon) == "table" and type(weapon.remove) == "function" then
+        local called, result, reason = pcall(weapon.remove, hash)
+        if called then ok, why = result == true, reason else why = "the game would not take it" end
+    end
+    net.emit("weapons:removed", hash, ok, why or "")
+end)

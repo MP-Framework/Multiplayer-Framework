@@ -117,6 +117,7 @@ local function step()
 					local pay = r.pay
 					stop(id, nil)
 					add(id, pay, if r.kind == "taxi" then "taxi fare" else "delivery")
+					pcall(call, "progress", "did", id, r.kind)
 				end
 			end
 		end
