@@ -93,13 +93,14 @@ fn decode(v: &serde_json::Value) -> Option<Preferences> {
     valid(p).then_some(p)
 }
 
+/// The voice settings for the Settings page. They are kept on this PC and
+/// read at start, so they can be changed off a server or on one without
+/// voice too (`running` says whether this server runs it).
 pub fn settings_model() -> serde_json::Value {
-    if !crate::resources::voice_running() { return serde_json::Value::Null; }
-    serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default())})
+    serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default()),"running":crate::resources::voice_running()})
 }
 
 pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
-    if !crate::resources::voice_running() { return Err("This server isn't running the voice resource.".into()); }
     if body["previousHot"].as_bool() != Some(HOT.load(Ordering::Acquire)) {
         return Err("Voice settings changed. Reopen settings.".into());
     }

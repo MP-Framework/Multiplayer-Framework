@@ -157,6 +157,17 @@ assert(sent.at(-1)[0]==='/bindings-save'&&sent.at(-1)[1].rows.find(r=>r.id==='ch
 press('Escape',27,'Escape');await soon();
 assert(sent.filter(([route])=>route==='/close').length===1,'Escape closes the page once');
 `,'rebinds');
+check('mods/sixm/src/directory/index.html',`
+const v={enabled:true,hotMic:false,noiseSuppression:true,mic:250,output:150};
+post({type:'sixm-rebinds',rows:[],keys:[[0,'Unbound']],pads:[[0,'Unbound']],voice:{current:v,defaults:v,running:false}});
+await new Promise(r=>setTimeout(r,10));
+assert(!by('voiceTab').disabled,'Voice settings can be changed off a voice server');
+by('voiceTab').click();await new Promise(r=>setTimeout(r,10));
+assert(!by('voiceAway').hidden,'Off a voice server, Voice says its settings wait for one');
+post({type:'sixm-rebinds',rows:[],keys:[[0,'Unbound']],pads:[[0,'Unbound']],voice:{current:v,defaults:v,running:true}});
+await new Promise(r=>setTimeout(r,10));
+assert(by('voiceAway').hidden,'On a voice server the note goes');
+`,'rebinds-voice-anywhere');
 check('mods/sixm/src/directory/index.html',bindings+`
 const picker=by('pad-menu');
 picker.focus();pad('accept');

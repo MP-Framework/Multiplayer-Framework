@@ -193,6 +193,7 @@
     <section id="voicePanel" class="settingsVoice" aria-label="Voice settings" hidden>
       <div class="voiceList">
       <p class="voiceLead">Hold <kbd data-talk-key>N</kbd> to talk to players within 30 m. Hot mic needs the in-game indicator.</p>
+      <p class="voiceLead" id="voiceAway" hidden>You&rsquo;re not on a server with voice chat right now. These settings are saved on this PC and used on every server that has it.</p>
       <div class="voiceSetting"><div><label for="talkChange">Talk key</label><small>Hold it to talk. Use a key, a mouse side button or a controller button.</small></div><button id="talkChange" type="button"><kbd data-talk-key>N</kbd> Change</button></div>
       <div class="voiceSetting"><div><label for="voiceEnabled">Proximity voice</label><small>Turn nearby voice chat on or off.</small></div><select id="voiceEnabled"><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="voiceSetting"><div><label for="voiceHot">Hot mic (talk without a key)</label><small id="voiceHint"></small></div><input type="checkbox" id="voiceHot" class="toggle" role="switch"></div>

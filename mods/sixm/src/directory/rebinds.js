@@ -279,6 +279,8 @@ window.SixMPad?.bind(root,{
 Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
   show(data){
     if(!Array.isArray(data.rows)||!Array.isArray(data.keys)||!Array.isArray(data.pads))return;
+    // Joining or leaving a server with voice: said while Settings is open too.
+    $('voiceAway').hidden=data.voice?.running!==false;
     // The page has what it saved itself; an echo changes only what General shows.
     if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;general();return;}
     model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
