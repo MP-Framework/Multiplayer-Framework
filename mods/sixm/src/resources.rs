@@ -3238,10 +3238,16 @@ impl Runtime {
             }
         })?;
         // Playing as another ped (`crate::skin`): the model as hex.
-        vm.function("skin", "set", move |_, model: String| {
+        vm.function("skin", "set", move |_, (model, preset): (String, Option<String>)| {
             let model = u64::from_str_radix(model.trim_start_matches("0x"), 16).map_err(|_| mlua::Error::runtime("not a model hash"))?;
-            crate::skin::become_model(model);
+            let preset = preset.map(|p| parse_preset(&p).ok_or_else(|| mlua::Error::runtime("not a preset key"))).transpose()?;
+            crate::skin::become_model(model, preset);
             Ok(())
+        })?;
+        // The preset key of the look the player has now, to give back to `skin.set` later.
+        let mm = m.clone();
+        vm.function("skin", "preset", move |_, ()| {
+            Ok(crate::skin::preset(&mm).flatten().map(|key| format!("{key:08x}")))
         })?;
         vm.function("skin", "reset", move |_, ()| {
             crate::skin::back();
@@ -6050,6 +6056,28 @@ mod input_tests {
         s.put(LEFT, "chat", panel_of("Me: hello"));
         assert_eq!(s.settle(LEFT, false), Some(Change::Show(panel_of("Spawn"))));
         assert!(!s.covered("peds") && s.typist().is_none());
+    }
+}
+
+/// A preset key as `skin.preset` gives it: up to 8 hex digits, `0x` allowed, not zero.
+fn parse_preset(text: &str) -> Option<u32> {
+    let digits = text.trim_start_matches("0x");
+    if digits.is_empty() || digits.len() > 8 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    u32::from_str_radix(digits, 16).ok().filter(|&k| k != 0)
+}
+
+#[cfg(test)]
+mod preset_key_tests {
+    use super::parse_preset;
+
+    #[test]
+    fn takes_what_skin_preset_gives_and_nothing_else() {
+        assert_eq!(parse_preset("c3cf4581"), Some(0xc3cf_4581));
+        assert_eq!(parse_preset("0xbfbdbc96"), Some(0xbfbd_bc96));
+        assert_eq!(parse_preset("7"), Some(7));
+        for bad in ["", "0x", "0", "00000000", "123456789", "+1", "c3cf458g", " c3cf4581"] {
+            assert_eq!(parse_preset(bad), None, "{bad:?}");
+        }
     }
 }
 

@@ -139,6 +139,12 @@ pub(crate) fn spawn_preset_descriptor(model:u64, preset:u32) -> Option<[u32;3]> 
     }
 }
 
+/// The preset key `ped`'s look was made from: `Some(None)` when it has none,
+/// `None` when it can't be read on this build.
+pub(crate) fn preset_of(ped: Guid) -> Option<Option<u32>> {
+    variants::active_preset(ped)
+}
+
 /// Calls `title+rva` under the native lock.
 ///
 /// # Safety

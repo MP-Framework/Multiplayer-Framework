@@ -23,12 +23,14 @@ const FIND_RADIUS: f32 = 3.0;
 
 #[derive(Clone, Copy)]
 enum Ask {
-    Become(u64),
+    /// A model, and the preset key of its look (the game picks one at random without).
+    Become(u64, Option<u32>),
     Back,
 }
 
 struct Pending {
     model: u64,
+    preset: Option<u32>,
     since: Instant,
     /// Where the ped was asked for, and who stood nearest before.
     made: Option<(Vector3, Option<Guid>)>,
@@ -86,8 +88,8 @@ fn state() -> MutexGuard<'static, State> {
 }
 
 /// Done at the next [`tick`] (a script asks while the connection is locked).
-pub fn become_model(model: u64) {
-    state().asked = Some(Ask::Become(model));
+pub fn become_model(model: u64, preset: Option<u32>) {
+    state().asked = Some(Ask::Become(model, preset));
 }
 
 pub fn back() {
@@ -103,6 +105,12 @@ pub(crate) fn changing() -> bool {
 /// The model we play as; `None` as ourselves.
 pub fn current() -> Option<u64> {
     state().active.map(|s| s.model)
+}
+
+/// The preset key of the look we play in: `Some(None)` when the ped has
+/// none (our own character), `None` when it can't be read on this build.
+pub fn preset(m: &Mod) -> Option<Option<u32>> {
+    crate::outfit::preset_of(game::player_ped(m)?)
 }
 
 /// Our hidden character is not one of the crowd, nor a puppet's.
@@ -291,12 +299,12 @@ pub fn tick(m: &Mod) {
             state().pending = None;
             restore(m, false);
         }
-        Some(Ask::Become(model)) => {
+        Some(Ask::Become(model, preset)) => {
             if state().last.is_some_and(|at| at.elapsed() < BETWEEN) {
                 crate::ui::notify(&m, "wait a few seconds between ped changes", 3000);
                 crate::stats::event("ev=skin_too_fast".into());
             } else if world::model_valid(m, model) {
-                state().pending = Some(Pending { model, since: Instant::now(), made: None });
+                state().pending = Some(Pending { model, preset, since: Instant::now(), made: None });
             } else {
                 crate::ui::notify(&m, "the game has no such ped", 4000);
             }
@@ -321,7 +329,8 @@ pub fn tick(m: &Mod) {
             {
                 at.z += 0.5;
                 let before = world::closest_ped(m, at, FIND_RADIUS);
-                if world::request_ped(m, p.model, at, heading) {
+                // A preset that isn't one of this model's is left out: a look at random, as before.
+                if world::request_ped_with_preset(m, p.model, at, heading, p.preset).0 {
                     p.made = Some((at, before));
                 }
             }

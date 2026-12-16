@@ -60,7 +60,7 @@ The [script reference](../../apps/sixm-server/resources/README.md) has every fun
 | Commands | `register_command`, admins only with `restricted = true` | `register_command` |
 | Cars | `spawn_car`, `remove_object` | |
 | Places | `set_zone` (a separate copy of the world) | `teleport.to` |
-| Looks | | `skin.set`, `skin.reset` |
+| Looks | | `skin.set`, `skin.reset`, `skin.preset` |
 | Ammo | | `ammo.fill`: weapons arrive as the game gives them; the server decides when ammo comes |
 | Screen and keys | | `ui.show`, `ui.notify`, `input` |
 | Web pages | | an HTML page over the game: [NUI](../../NUI.md) |
