@@ -4,7 +4,7 @@ Car races between players. An admin defines a race once (track, car, time, weath
 it. Its start is on everyone's map; whoever goes there opens it, the chat calls the others, and the
 racers race in their own copy of the world, in the race's car, time and weather, through the game's own
 checkpoint beams, while the server announces the finish order. This note says what the game offers for
-races, what SixM uses of it, and how a race stays the same for everyone. Playing one is in
+races, what MP Framework uses of it, and how a race stays the same for everyone. Playing one is in
 [commands](../players/commands.md#races).
 
 A race's copy of the world is for its racers only. The server never passes on a hit from one copy of
@@ -17,7 +17,7 @@ the world. That covers someone left there by a restart of races, or by a return 
 
 ## What the game offers
 
-The question was whether SixM can drive the game's own race system (the checkpoints, race blips,
+The question was whether MP Framework can drive the game's own race system (the checkpoints, race blips,
 countdown and positions its missions use) instead of building races. Findings, from the native catalogue
 ([reference](../../crates/larp-mod-api/natives/reference/README.md)), the title and earlier research:
 
@@ -28,12 +28,12 @@ countdown and positions its missions use) instead of building races. Findings, f
 | GPS route | Read only: `IS_WAYPOINT_ACTIVE`, `_GET_WAYPOINT_COORDS` (used by `/tp` on its own), `GET_GPS_BLIP_ROUTE_FOUND` and `_LENGTH`. Nothing named sets a waypoint or gives a blip a route; a route flag (`0x400`) was seen in a map structure, not a native. | No |
 | 3D checkpoints | `_CREATE_MARKER` (`3EE3A8EDB00C611A`) and `_REMOVE_MARKER` (`AD5DE3C4D6CD6A2C`), named in the public [GTA VI hash database](https://github.com/NotHGM/gta6-hash-database). Kind [2] is the game's race checkpoint: the tall pink beam with its distance, plus its own map blip ("Checkpoint", or the flag of "Finish Line"). See [below](#the-games-race-checkpoints). (`DB107A3FA834D989` turned out to be `ADD_DECAL`.) | Yes |
 | Countdown, race HUD | No named scaleform or movie natives. The title holds no race strings in the clear. | No |
-| Race missions | Mission scripts are in `script.rpf`, compressed. SixM can resume the story and end a script thread, not start or drive a mission script. | No |
+| Race missions | Mission scripts are in `script.rpf`, compressed. MP Framework can resume the story and end a script thread, not start or drive a mission script. | No |
 
-So the game's race pieces that SixM can call today are the map markers and the race checkpoints. The rest is not reachable yet:
+So the game's race pieces that MP Framework can call today are the map markers and the race checkpoints. The rest is not reachable yet:
 it needs natives found in the title and checked in the game first (see
 [native mods](../modding/native-mods.md)). The design keeps each of them behind the engine, so a later
-build can swap SixM's own drawing for the game's without changing the race or the network.
+build can swap MP Framework's own drawing for the game's without changing the race or the network.
 
 ## Who owns a race
 

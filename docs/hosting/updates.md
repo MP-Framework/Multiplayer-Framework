@@ -61,7 +61,7 @@ use the image's build. A restart ends `docker attach`: attach again.
 **What stays as it was.** Everything listed below under "Keep". The
 default resources are updated as the next section says.
 
-Only a program the SixM release key signed is started, and that is checked
+Only a program the MP Framework release key signed is started, and that is checked
 again right before. It can't guard against somebody changing the file at that
 very moment, so **whoever may write into the update folder can run programs as
 your server**. That is the folder of `sixm-server`, or the one in

@@ -1,4 +1,4 @@
-# SixM resources
+# MP Framework resources
 
 Each folder here is a resource. Start with [writing a resource](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/modding/README.md), then use the **[script and manifest reference](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/modding/reference.md)** or [eight complete examples](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/modding/recipes.md).
 

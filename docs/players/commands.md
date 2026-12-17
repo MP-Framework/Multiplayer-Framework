@@ -1,9 +1,9 @@
-# SixM commands
+# MP Framework commands
 
-Press **T** and start with a slash for chat. In **F9** type SixM's own commands
+Press **T** and start with a slash for chat. In **F9** type MP Framework's own commands
 without a slash or prefix. For example, `/players` asks the server; `players`
 shows your client's view. While you're on a server, F9 takes its commands too:
-with a slash as in the chat (`/players`), or without one when SixM has no command of that
+with a slash as in the chat (`/players`), or without one when MP Framework has no command of that
 name. The answer comes where the server sends it, usually the chat. Off a
 server a slash changes nothing. `tp` follows the server's rule for the console's movement tools, typed either way,
 unless a resource has a `/tp` of its own. In a runner console that routes mod commands,
@@ -19,7 +19,7 @@ values means.
 
 Anyone can use these with the corresponding [stock resources](../../apps/sixm-server/resources)
 running, except the **admin** rows. A server can add, remove or replace
-resources. SixM handles settings, rebinds and teleport before asking
+resources. MP Framework handles settings, rebinds and teleport before asking
 scripts; running client scripts get the next chance, then the server.
 
 | Chat command | Arguments | Effect |
@@ -74,7 +74,7 @@ scripts; running client scripts get the next chance, then the server.
 | `/flip` | none | Turn your overturned car upright. Same rule as `/fix`; nobody may stand right beside it. |
 | `/dv` | none | Remove your `/car` vehicle. |
 | `/ped` | `[reset]` | Open or close the F3 main menu: Vehicles, Characters, pages of other resources, players nearby, settings and controls. Every row is a button. **Find by name** in Vehicles and Characters narrows the list letter by letter; pick a name to use it or pin it for this session (up to eight cars and eight characters). Browser menus also offer larger text. Ping is yours, not each player’s. A request is not a confirmed spawn; `reset` restores your character model. |
-| `/settings` | none | Open SixM settings. |
+| `/settings` | none | Open MP Framework settings. |
 | `/rebinds` | none | Open the controls page. |
 | `/voice` | none | Open voice settings. |
 | `/voicerange` | `whisper`, `normal` or `shout` | Change speaking range. |
@@ -84,12 +84,12 @@ scripts; running client scripts get the next chance, then the server.
 
 ## F9: everyday use
 
-The [SixM console](../../mods/sixm/src/lib.rs) is local. None of its
+The [MP Framework console](../../mods/sixm/src/lib.rs) is local. None of its
 built-ins needs a server admin role, unless the server keeps a family of its
 tools for its admins or turns it off (`[console]` in
 [server.toml](../hosting/server-toml.md#the-consoles-tools)): cars (`car`,
 `share`, `directcars`, `drop`), people (`spawn`, `clone`, `walker`, `find`,
-`walk`, `stop`, `obey`, `health`, `del`), moves (SixM's own `tp`,
+`walk`, `stop`, `obey`, `health`, `del`), moves (MP Framework's own `tp`,
 `spawnpoint`), code (`eval`, `execute`, `nui press`) and tests (`loopback`,
 `fakelook`, `marker`, `notice`). The console then says so in one line.
 Commands that use a session, resource,
@@ -99,7 +99,7 @@ apply, including permissions on commands sent through `execute`.
 | Console command | Arguments | Effect |
 |---|---|---|
 | `help` | none | Short built-in list, not this full reference. |
-| `rules` | none | Show SixM's basic rules. |
+| `rules` | none | Show MP Framework's basic rules. |
 | `name` | `[new name]` | Show or save the name for next connection. `name unnamed` reopens setup; close F9. |
 | `menu` | `[open/close/classic/enter/switch]` | Toggle browser, open or close it, open classic view, choose the highlighted entry or confirm its mode switch. |
 | `site` | `[url]` | Show or set the server list source. Use a trusted HTTPS list. |
@@ -108,11 +108,11 @@ apply, including permissions on commands sent through `execute`.
 | `join` | `number` or `host:port fingerprint` | Join by list number or with a trusted 64-hex-digit server fingerprint. |
 | `connect` | `invite` or `host[:port]` | Connect directly. |
 | `autojoin` | `[on/off]` | Show or change whether to rejoin at startup. |
-| `discord` | `on` or `off` | Shows SixM on your Discord profile, or stops. On unless you turn it off. |
+| `discord` | `on` or `off` | Shows MP Framework on your Discord profile, or stops. On unless you turn it off. |
 | `disconnect` | none | Leave and clear the remembered server. |
 | `quit` | none | Close the game, as the cross of its window does. The server is told you left. |
 | `story` | `[on/off]` | Check mode, switch to story (on) or free roam (off). Switching loads your last save. |
-| `save` | `[new/own]` | Check which save free roam started from. It starts afresh from the save SixM brings every time it loads, and keeps nothing it saves. `own` starts it from a copy of your story instead, each time; `new` goes back to the save SixM brings. |
+| `save` | `[new/own]` | Check which save free roam started from. It starts afresh from the save MP Framework brings every time it loads, and keeps nothing it saves. `own` starts it from a copy of your story instead, each time; `new` goes back to the save MP Framework brings. |
 | `players` | none | Show your session and visible players, including round trips when measured. |
 | `peoplestate` | none | Show the game's counts of people and of requests that wait, for a report about invisible players. |
 | `pause` | `[status/trace]` | Show whether the world keeps running behind the pause menu, the game's pause tokens and clock, or the last calls for a pause token (`trace`), for reports about pausing. |

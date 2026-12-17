@@ -1,4 +1,4 @@
-# SixM: notes for Claude Code
+# MP Framework: notes for Claude Code
 
 @AGENTS.md
 

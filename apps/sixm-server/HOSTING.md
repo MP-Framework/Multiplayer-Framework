@@ -133,11 +133,11 @@ it checks the pass's signature against the list's key, built into sixm.
   `Fluxer sign-in required:`, and their game offers to sign in. Listed with a
   `fluxer-required` tag. Players there play under their Fluxer name: the
   account's display name, or its username when that one is empty or blocked
-  (by `names.txt` or SixM's own filter). The name a player chose in the game
+  (by `names.txt` or MP Framework's own filter). The name a player chose in the game
   isn't used, and character names (`first_join`) aren't claimed.
 - `[fluxer] trust = ["<key>"]` (or `--fluxer-trust <key>`): also take passes
   signed by another key (64 hex digits), for a list of your own that signs
-  passes. The SixM list's are always taken. Whoever holds such a key can say
+  passes. The MP Framework list's are always taken. Whoever holds such a key can say
   that a player is any Fluxer account, also one of your admins: only add a
   key you trust that far.
 

@@ -26,7 +26,7 @@ connection is closed and leaves as usual.
 
 ## First join on servers with onboarding enabled
 
-1. If you do not have a character name, SixM opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F8** or **RB + D-pad Up**.
+1. If you do not have a character name, MP Framework opens a welcome screen when the game is ready. With a name saved, you can open the server browser with **F8** or **RB + D-pad Up**.
 2. Read the welcome card. Type a character name with the keyboard, then press **Enter** or pad **A**. **Esc** or pad **B** goes back. Names are 3–16 ASCII characters: letters, digits, single internal spaces, underscores or hyphens. Start and end with a letter or digit. \`player\` and \`unnamed\` are reserved.
 3. Choose Free Roam or Story Mode. If a mode change is needed, press **M** (pad **Y**): the game loads your last save in the other mode and joins by itself, without a restart. Progress since that save is lost. The server checks availability when you join. Capitalisation does not make a second name available. If the name is taken, choose another. Use the same installation to keep the same identity.
 

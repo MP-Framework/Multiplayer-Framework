@@ -1,6 +1,6 @@
-# SixM documentation
+# MP Framework documentation
 
-Pick what you want to do. SixM is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
+Pick what you want to do. MP Framework is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
 
 ## Play
 
@@ -20,7 +20,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 
 ## Make mods
 
-- [First resource](modding/README.md): Write and run a SixM resource.
+- [First resource](modding/README.md): Write and run an MP Framework resource.
 - [Script reference](modding/reference.md): Resource manifests, APIs, events and compatibility.
 - [Recipes](modding/recipes.md): Small complete resources you can adapt.
 - [Map files](modding/maps.md): The format for placed objects; checked and sent, not shown in the game yet.
@@ -32,7 +32,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Native mod API](../crates/larp-mod-api/README.md): Rust, C and C++ API entry points.
 - [Native reference](../crates/larp-mod-api/natives/reference/README.md): Generated title-native catalogue.
 
-## Work on SixM
+## Work on MP Framework
 
 - [Contributing](../CONTRIBUTING.md): Repository workflow and contribution expectations.
 - [Architecture](dev/architecture.md): Components, threads and how updates reach another client.
@@ -47,7 +47,7 @@ Pick what you want to do. SixM is independent and is not affiliated with Rocksta
 - [Voice notes](../mods/sixm/VOICE.md): The voice transport and client behavior.
 - [Replication notes](../mods/sixm/REPLICATION.md): Client-side movement and entity replication.
 - [Client updates](UPDATES.md): How staged client updates work.
-- [Credits](CREDITS.md): Other projects whose ideas SixM uses.
+- [Credits](CREDITS.md): Other projects whose ideas MP Framework uses.
 - [Launcher packaging](../apps/sixm-launcher/README.txt): Optional launcher; not required to install the mod ZIP.
 - [World research](world/README.md): Engine research and proposed world work, not a promise of implemented features.
 - [Animation research](animation/README.md): Animation engine notes and validation plans.
