@@ -193,6 +193,7 @@ mod race_organizers;
 mod list_menu;
 mod game_interaction;
 mod game_prompt;
+mod script_lights;
 mod script_markers;
 mod world_markers;
 mod sky_cam;
