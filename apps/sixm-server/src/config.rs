@@ -205,6 +205,7 @@ pub struct Config {
     weather: Option<String>,
     ambient: Option<bool>,
     empty_world: Option<bool>,
+    nameplates: Option<bool>,
     empty_world_parts: Option<EmptyWorldParts>,
     wanted: Option<bool>,
     idle_heartbeat: Option<bool>,
@@ -493,6 +494,11 @@ pub fn apply(args: &mut Args, given: &ArgMatches, c: Config) {
         && !flag("no_ambient")
     {
         args.no_ambient = !a;
+    }
+    if let Some(v) = c.nameplates
+        && !flag("no_nameplates")
+    {
+        args.no_nameplates = !v;
     }
     if let Some(w) = c.wanted
         && !flag("no_wanted")
@@ -906,6 +912,22 @@ mod tests {
         assert_eq!((a.name.as_str(), a.tags.as_str()), ("x", "a,b"));
 
         assert!(toml::from_str::<Config>("bnid = \"x\"").is_err(), "a misspelt setting is an error, not ignored");
+    }
+
+    #[test]
+    fn names_over_heads_stay_unless_the_file_or_a_flag_says_off() {
+        let no_names = |line: &[&str], text: &str| {
+            let (mut a, m) = parse(line);
+            apply(&mut a, &m, toml::from_str(text).unwrap());
+            a.no_nameplates
+        };
+        let server = ["sixm-server"];
+        assert!(!no_names(&server, ""));
+        assert!(!no_names(&server, TEMPLATE), "the template leaves names on");
+        assert!(!no_names(&server, "nameplates = true"));
+        assert!(no_names(&server, "nameplates = false"));
+        assert!(no_names(&["sixm-server", "--no-nameplates"], "nameplates = true"), "the flag wins");
+        assert!(toml::from_str::<Config>("nameplates = 1").is_err());
     }
 
     #[test]

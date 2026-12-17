@@ -2395,6 +2395,63 @@ fn a_resource_sets_a_cars_looks_and_reads_them_back() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// `world.set_nameplates` hides players' names in every game that reads the
+/// world, `world.get()` says so, a repeat changes nothing, and a game that
+/// joins later is told in its `Welcome`.
+#[test]
+fn a_resource_hides_and_shows_names_over_heads() {
+    let root = std::env::temp_dir().join(format!("sixm-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("names");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("resource.toml"), "version = \"1.0\"\nserver_scripts = [\"server.luau\"]\n").unwrap();
+    std::fs::write(dir.join("server.luau"), r#"
+        register_command("names", function(src, args)
+            if args[1] == "get" then return print("names", tostring(world.get().nameplates)) end
+            print("names", world.set_nameplates(args[1] == "on"))
+        end)
+    "#).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    assert_eq!(server.world().nameplates, None, "a server that never says leaves each player's own setting");
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let r = Resources::start(&server, root.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let a = Client::connect(&server.addr.to_string(), "first", Identity::generate().unwrap()).unwrap();
+    until("joined", || a.view().id.is_some());
+    let say = |line: &str| {
+        lines.lock().unwrap().clear();
+        r.console(line);
+        lines.lock().unwrap().join("\n")
+    };
+    let hidden = |c: &Client| c.view().world_now().is_some_and(|w| w.nameplates == Some(false));
+    assert!(say("names get").contains("names true"), "names are on until told");
+
+    assert!(say("names off").contains("names true"));
+    assert_eq!(server.world().nameplates, Some(false));
+    until("the first game is told", || hidden(&a));
+    assert!(say("names get").contains("names false"));
+    // Nothing changes, so nothing is sent: a script may call it every tick.
+    // `server.world()` is the world as of now, so its clock moves between two
+    // reads: compare everything but the clock.
+    let still = |w: larp_net::World| larp_net::World { hour: 0, minute: 0, second: 0, weather_segment: None, ..w };
+    let before = still(server.world());
+    assert!(say("names off").contains("names true"));
+    assert_eq!(still(server.world()), before);
+
+    let b = Client::connect(&server.addr.to_string(), "second", Identity::generate().unwrap()).unwrap();
+    until("the second joined", || b.view().id.is_some());
+    until("a game that joins later is told", || hidden(&b));
+
+    assert!(say("names on").contains("names true"));
+    until("names come back", || !hidden(&a) && !hidden(&b));
+    assert!(say("names get").contains("names true"));
+    a.close();
+    b.close();
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn local_status_json_reports_roster_and_resource_state() {
     let rt = tokio::runtime::Runtime::new().unwrap();

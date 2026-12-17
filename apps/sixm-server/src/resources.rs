@@ -1567,6 +1567,7 @@ impl Host {
                 "weather": weather, "cycle": crate::weather::cycling(),
                 "traffic": w.traffic.map_or(1.0, |v| v.value()),
                 "people": w.people.map_or(1.0, |v| v.value()),
+                "nameplates": w.nameplates != Some(false),
             }))
         })?;
         // The setters answer true, or false and why.
@@ -1574,6 +1575,12 @@ impl Host {
         vm.function("world", "set_traffic", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.traffic = Some(v))))?;
         let h = self.handle.clone();
         vm.function("world", "set_people", move |_, value: f64| Ok(set_density(&h, value, |w, v| w.people = Some(v))))?;
+        // Nothing is sent when it is already so, so a script may call it every tick.
+        let h = self.handle.clone();
+        vm.function("world", "set_nameplates", move |_, on: bool| {
+            h.set_world(|w| w.nameplates = Some(on));
+            Ok(true)
+        })?;
         let h = self.handle.clone();
         vm.function("world", "set_time", move |_, time: String| {
             // Tried on a copy first: a refused time is not sent to everyone.
