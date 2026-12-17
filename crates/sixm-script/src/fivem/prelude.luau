@@ -647,13 +647,24 @@ if SIDE_SERVER then
     end
     function GetPlayerIdentifiers(id)
         local p = who(id)
-        return if p then { "license:" .. p.key } else {}
+        if not p then return {} end
+        local out = { "license:" .. p.key }
+        -- A player signed in with Fluxer also has their account id, as `player(id).fluxer.id`
+        -- gives it: the form `ban` takes. Only digits, as there.
+        local account = p.fluxer
+        if account and raw_type(account.id) == "string" and account.id:match("^%d+$") then
+            table.insert(out, "fluxer:" .. account.id)
+        end
+        return out
     end
     function GetNumPlayerIdentifiers(id) return #GetPlayerIdentifiers(id) end
     function GetPlayerIdentifier(id, i) return GetPlayerIdentifiers(id)[(i or 0) + 1] end
     function GetPlayerIdentifierByType(id, kind)
-        local one = GetPlayerIdentifiers(id)[1]
-        return if one and one:sub(1, #kind + 1) == kind .. ":" then one else nil
+        local prefix = kind .. ":"
+        for _, one in GetPlayerIdentifiers(id) do
+            if one:sub(1, #prefix) == prefix then return one end
+        end
+        return nil
     end
     function GetPlayerEndpoint() return "" end
     function GetPlayerPing() return 0 end

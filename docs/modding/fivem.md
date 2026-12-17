@@ -42,7 +42,7 @@ Before you start, some scripts won't work whatever you do:
 | Threads and time | `CreateThread`, `Wait`, `SetTimeout`, `Citizen.Await`, promises |
 | Events | `AddEventHandler`, `RegisterNetEvent`, `TriggerEvent`, `TriggerServerEvent`, `TriggerClientEvent`, `CancelEvent` |
 | Commands and keys | `RegisterCommand`, `ExecuteCommand`, `RegisterKeyMapping` (keyboard) |
-| Players | `GetPlayers`, `GetPlayerName`, `GetPlayerIdentifiers` (only `license:`), `DropPlayer`, `IsPlayerAceAllowed` (true for SixM admins) |
+| Players | `GetPlayers`, `GetPlayerName`, `GetPlayerIdentifiers` (`license:`, and `fluxer:` for a player signed in with Fluxer), `DropPlayer`, `IsPlayerAceAllowed` (true for SixM admins) |
 | Exports | `exports("name", fn)` and `exports.other:name(...)` between resources on the same side: server to server, and game to game. Never across the network. See `exports` in the [reference](reference.md) |
 | Saved data | `SetResourceKvp` and the rest of it, `LoadResourceFile`, `SaveResourceFile` on the server |
 | Pages | `SendNUIMessage`, `RegisterNUICallback`, `SetNuiFocus`, jQuery |

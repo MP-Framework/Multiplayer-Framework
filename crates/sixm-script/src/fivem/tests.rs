@@ -57,7 +57,18 @@ fn vm_named(name: &str, server: bool, info: &Info, calls: Option<&crate::Calls>)
         })
         .unwrap();
         vm.function("", "players", |lua, ()| to_lua(lua, &json!([{"id": 3, "name": "p"}]))).unwrap();
-        vm.function("", "player", |lua, id: u32| to_lua(lua, &if id == 3 { json!({"id": 3, "name": "p", "key": "ab", "pos": {"x": 1, "y": 2, "z": 3}}) } else { Json::Null })).unwrap();
+        vm.function("", "player", |lua, id: u32| {
+            let record = match id {
+                3 => json!({"id": 3, "name": "p", "key": "ab", "pos": {"x": 1, "y": 2, "z": 3}}),
+                // Signed in with Fluxer, and two accounts that are not a plain run of digits.
+                4 => json!({"id": 4, "name": "q", "key": "cd", "fluxer": {"id": "1234567890123456789", "username": "q", "name": "Q"}}),
+                5 => json!({"id": 5, "name": "r", "key": "ef", "fluxer": {"id": "12:34", "username": "r", "name": "R"}}),
+                6 => json!({"id": 6, "name": "s", "key": "gh", "fluxer": {"id": "", "username": "s", "name": "S"}}),
+                _ => Json::Null,
+            };
+            to_lua(lua, &record)
+        })
+        .unwrap();
         vm.function("", "is_admin", |_, id: i64| Ok(id == 3)).unwrap();
         vm.function("", "kick", |_, _: Value| Ok(true)).unwrap();
         vm.set("SERVER", true).unwrap();
@@ -319,6 +330,83 @@ fn the_games_side_has_keys_notices_and_kept_values() {
     assert!(said.contains(&("notice".into(), vec![json!("plate SET")])), "{said:?}");
     assert!(said.contains(&("net pressed".into(), vec![json!(7)])), "{said:?}");
     assert!(said.contains(&("others chat:add".into(), vec![json!({"kind": "system", "text": "a: b"})])), "{said:?}");
+}
+
+#[test]
+fn a_fluxer_account_is_an_identifier_of_a_player_signed_in_with_it() {
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem(
+        "i.lua",
+        r#"
+        got = {
+            GetPlayerIdentifiers(3), GetPlayerIdentifiers(4), #GetPlayerIdentifiers(9),
+            GetNumPlayerIdentifiers(3), GetNumPlayerIdentifiers(4), GetNumPlayerIdentifiers(9),
+            GetPlayerIdentifier(4, 0), GetPlayerIdentifier(4, 1), GetPlayerIdentifier(4, 2) or false,
+            GetPlayerIdentifier(3, 1) or false,
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("return got").unwrap(),
+        json!([
+            ["license:ab"],
+            ["license:cd", "fluxer:1234567890123456789"],
+            0,
+            1,
+            2,
+            0,
+            "license:cd",
+            "fluxer:1234567890123456789",
+            false,
+            false
+        ])
+    );
+}
+
+#[test]
+fn an_identifier_is_found_by_type_past_the_first_entry() {
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem(
+        "t.lua",
+        r#"
+        got = {
+            GetPlayerIdentifierByType(4, "license"), GetPlayerIdentifierByType(4, "fluxer"),
+            GetPlayerIdentifierByType(3, "license"), GetPlayerIdentifierByType(3, "fluxer") or false,
+            GetPlayerIdentifierByType(4, "discord") or false, GetPlayerIdentifierByType(4, "flux") or false,
+            GetPlayerIdentifierByType(9, "license") or false, GetPlayerIdentifierByType(9, "fluxer") or false,
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("return got").unwrap(),
+        json!([
+            "license:cd",
+            "fluxer:1234567890123456789",
+            "license:ab",
+            false,
+            false,
+            false,
+            false,
+            false
+        ])
+    );
+}
+
+/// The ban form is `fluxer:` and digits: nothing else is offered as that.
+#[test]
+fn only_a_plain_account_id_is_offered_as_an_identifier() {
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem(
+        "o.lua",
+        "got = { GetPlayerIdentifiers(5), GetPlayerIdentifiers(6) }",
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("return got").unwrap(),
+        json!([["license:ef"], ["license:gh"]])
+    );
 }
 
 #[test]

@@ -74,7 +74,7 @@ admin as one short line), and only the player asked can settle their own move:
 the newest one, when they wait on a group's and a single one. Each game's
 first two refusals in a second count; the rest are dropped.
 
-A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. `player(id)` and `players()` also carry `weapon`, the weapon in hand as 8 or more lower-case hex digits without a prefix (`"362c337e"`). The string matches the weapons resource’s names without converting a number. Bare hands are `"5595784f"`, not nil. It is what the player's game said in its last state, so it is a claim, not proof: their game can say any 64 bits, and nothing checks it against what they were given. It is absent before their first state, when their game did not know a weapon, and in the events' player records. Reading it costs a lookup and keeps nothing, so calling it every tick is fine. Keep the key private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
+A server player has `id`, `name`, `key`, `zone` and, when known, `fluxer`, `pos={x,y,z}` and `car`: `{object, driver}` for the shared car their game says they are in (`driver` true while they drive it), or false for none. `car` is nil on older servers and in `player_joined`/`player_left`. `player(id)` and `players()` also carry `weapon`, the weapon in hand as 8 or more lower-case hex digits without a prefix (`"362c337e"`). The string matches the weapons resource’s names without converting a number. Bare hands are `"5595784f"`, not nil. It is what the player's game said in its last state, so it is a claim, not proof: their game can say any 64 bits, and nothing checks it against what they were given. It is absent before their first state, when their game did not know a weapon, and in the events' player records. Reading it costs a lookup and keeps nothing, so calling it every tick is fine. `fluxer` is there only for a player signed in with a Fluxer account: `{id, username, name}`, where `id` is the account's id as text of digits (too long for a number), `username` its Fluxer username and `name` the name it shows. A player who is not signed in has no `fluxer`. It is the same account id the server checks for admin and bans (`fluxer:<id>`). Keep the key and the account private. IDs and zone numbers are unsigned 32-bit integers. Use the server's own checks for permissions and zone policy, not client UI.
 
 | Function | Arguments | Result and limits | Example |
 |---|---|---|---|
@@ -597,10 +597,10 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 | `GetNumPlayerIndices` | none | Player count. | `GetNumPlayerIndices()` |
 | `GetPlayerFromIndex` | `i` | String ID or nil, zero-based. | `GetPlayerFromIndex(0)` |
 | `GetPlayerName` | `id` | Name or nil. | `GetPlayerName(id)` |
-| `GetPlayerIdentifiers` | `id` | Array with license-prefixed key or empty. Keep private. | `GetPlayerIdentifiers(id)` |
-| `GetNumPlayerIdentifiers` | `id` | Zero or one. | `GetNumPlayerIdentifiers(id)` |
+| `GetPlayerIdentifiers` | `id` | Array: `"license:<key>"`, then `"fluxer:<id>"` when the player is signed in with a Fluxer account (digits only, as `player(id).fluxer.id` and the `moderate` ban ticket give it). Empty for no such player. Not signed in: no `fluxer:` entry, as FiveM leaves out an identifier a player does not have. Gives scripts nothing `player(id)` does not already. Keep private. | `GetPlayerIdentifiers(id)` |
+| `GetNumPlayerIdentifiers` | `id` | Zero, one or two. | `GetNumPlayerIdentifiers(id)` |
 | `GetPlayerIdentifier` | `id, i?` | Identifier or nil, index defaults to 0. | `GetPlayerIdentifier(id,0)` |
-| `GetPlayerIdentifierByType` | `id, kind` | Identifier or nil; only license available. | `GetPlayerIdentifierByType(id,"license")` |
+| `GetPlayerIdentifierByType` | `id, kind` | The first identifier of that kind (`"license"` or `"fluxer"`), or nil. | `GetPlayerIdentifierByType(id,"license")` |
 | `GetPlayerEndpoint` | `id` | Always empty string. | `GetPlayerEndpoint(id)` |
 | `GetPlayerPing` | `id` | Always zero. | `GetPlayerPing(id)` |
 | `DropPlayer` | `id, why?` | Boolean kick result. | `DropPlayer(id,"Session ended")` |
