@@ -235,7 +235,7 @@ fn voice_resource_controls_range_and_live_start_stop() {
     let opts = ServerOptions { bind:"127.0.0.1:0".parse().unwrap(), max_players:8, ..Default::default() };
     let server = rt.block_on(start(opts, |_| {})).unwrap();
     let host = Resources::start(&server, shipped(), Admins::default(), |l| eprintln!("{l}"));
-    assert!(host.console("resources").contains("voice 1.5: running, sent to players"));
+    assert!(host.console("resources").contains("voice 1.6: running, sent to players"));
     let join = |name, x| {
         let c = Client::connect(&server.addr.to_string(), name, Identity::generate().unwrap()).unwrap();
         let events = wait(&c, 350);
@@ -279,7 +279,7 @@ fn another_resource_joins_players_to_voice_channels() {
     std::fs::create_dir_all(root.join("voice")).unwrap();
     std::fs::create_dir_all(root.join("radio")).unwrap();
     std::fs::create_dir_all(root.join("voice/ui")).unwrap();
-    for file in ["resource.toml", "server.luau", "client.luau", "ui/index.html", "ui/voicemap.css", "ui/voicemap.js", "ui/voicelist.css", "ui/voicelist.js"] {
+    for file in ["resource.toml", "server.luau", "client.luau", "ui/index.html", "ui/voicemap.css", "ui/voicemap.js"] {
         std::fs::copy(shipped().join("voice").join(file), root.join("voice").join(file)).unwrap();
     }
     std::fs::write(root.join("radio/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
@@ -360,8 +360,6 @@ fn voice_join_takes_a_word_for_how_they_are_on_the_channel() {
         "ui/index.html",
         "ui/voicemap.css",
         "ui/voicemap.js",
-        "ui/voicelist.css",
-        "ui/voicelist.js",
     ] {
         std::fs::copy(
             shipped().join("voice").join(file),
