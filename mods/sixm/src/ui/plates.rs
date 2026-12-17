@@ -24,7 +24,7 @@ use sixm_egui::egui::{
     vec2,
 };
 
-/// MP Framework's lime, as the menus have it (a trial: the cards were pink).
+/// MP Framework's lime, as the menus have it.
 const LIME: Color32 = Color32::from_rgb(72, 244, 220);
 
 /// A nameplate to draw this frame.
