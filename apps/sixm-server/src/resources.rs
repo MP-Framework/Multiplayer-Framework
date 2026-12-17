@@ -79,6 +79,7 @@ use sixm_script::{Json, Limits, Vm, to_json};
 
 mod fivem;
 mod maps;
+mod models;
 
 mod registry;
 mod places;
@@ -107,6 +108,8 @@ struct Manifest {
     files: Vec<String>,
     #[serde(default)]
     maps: Vec<String>,
+    #[serde(default)]
+    models: Vec<String>,
     #[serde(default)]
     ui_page: Option<String>,
     #[serde(default = "yes")]
@@ -575,6 +578,7 @@ fn client_bundle(
 ) -> Result<Bundle, String> {
     use sixm_script::nui;
     let mut files = maps::load(dir, manifest)?;
+    files.extend(models::load(dir, manifest)?);
     if manifest.files.iter().chain(&manifest.client_scripts).chain(&manifest.ui_page)
         .any(|p| larp_net::streams::reserved(p)) {
         return Err("stream/ is reserved for binary data".into());
@@ -583,7 +587,14 @@ fn client_bundle(
         .files
         .iter()
         .chain(&manifest.client_scripts)
-        .any(|s| s.eq_ignore_ascii_case(nui::INDEX) || s.eq_ignore_ascii_case(sixm_script::fivem::INDEX))
+        .chain(&manifest.maps)
+        .chain(&manifest.models)
+        .chain(&manifest.ui_page)
+        .any(|s| {
+            s.eq_ignore_ascii_case(nui::INDEX)
+                || s.eq_ignore_ascii_case(sixm_script::fivem::INDEX)
+                || s.eq_ignore_ascii_case(sixm_script::content::INDEX)
+        })
     {
         return Err("reserved NUI metadata filename".into());
     }
@@ -617,6 +628,11 @@ fn client_bundle(
         info.convars = convars.clone();
         let info = serde_json::to_string(&info).map_err(|e| e.to_string())?;
         files.insert(sixm_script::fivem::INDEX.into(), info);
+    }
+    // The only files a player's game reads as maps or models: those the manifest declares.
+    let content = sixm_script::content::Declared { maps: manifest.maps.clone(), models: manifest.models.clone() };
+    if let Some(index) = content.index() {
+        files.insert(sixm_script::content::INDEX.into(), index);
     }
     let bundle = Bundle::new(name, manifest.client_scripts.clone(), files);
     if bundle.size() > larp_net::proto::MAX_BUNDLE {
@@ -1284,7 +1300,7 @@ impl Host {
                 }
             }
             let has_client = manifest.ui_page.is_some() || !manifest.client_scripts.is_empty()
-                || !manifest.maps.is_empty();
+                || !manifest.maps.is_empty() || !manifest.models.is_empty();
             store.publish(publication)?;
             if name == VOICE_RESOURCE { self.handle.set_voice_policy(voice); }
             if has_client {
