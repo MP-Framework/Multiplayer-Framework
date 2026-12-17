@@ -1648,6 +1648,7 @@ fn drop_claims(shared: &RefCell<Shared>, name: &str) {
     crate::script_cam::release(name);
     crate::ped_hide::release(name);
     crate::car_tune::release(name);
+    crate::map_objects::release(name);
 }
 
 /// Whether `players.me()`'s copy of the saved name must be read again: a
@@ -2001,6 +2002,9 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
                 rt.stop(m, &n);
             }
             rt.wanted.clear();
+            // The map tick runs only while connected: the map's objects and hides go now.
+            crate::map_objects::clear(m);
+        crate::map_parts::clear(m);
         }
         if let Some((id,stamp,anchors,slot)) = rt.visit.take() && let Some(c) = client {
             let v = c.view();
@@ -2112,6 +2116,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>, local_server: 
         rt.god.also(asked.invincible);
         rt.god.tick(m);
         crate::car_tune::tick(m, rt.shared.borrow().view.as_ref(), std::time::Instant::now());
+        crate::map_objects::tick(m, std::time::Instant::now());
         rt.ped_flags.tick(m, &asked);
         // The keys changed hands: the left shows the panel of the one on top.
         apply_all(m, &mut rt.shared.borrow_mut());
@@ -2287,6 +2292,8 @@ pub fn stop_all(m: &Mod) {
         rt.ped_flags.clear(m);
         rt.god.clear_all(m);
         crate::car_tune::clear(m);
+        crate::map_objects::clear(m);
+        crate::map_parts::clear(m);
         crate::list_menu::close(m);
         if let Some((h, _)) = rt.race_prompt.take() {
             crate::game_prompt::delete(m, h);
@@ -2553,6 +2560,8 @@ impl Runtime {
                     self.stop(m, &n);
                 }
                 self.wanted.clear();
+                crate::map_objects::clear(m);
+        crate::map_parts::clear(m);
             }
             // A welcome names every resource that runs; it comes before the
             // client's Connected, so that one changes nothing here.
@@ -2667,6 +2676,8 @@ impl Runtime {
     }
 
     fn stop(&mut self, m: &Mod, name: &str) {
+        // Its map objects and hides go at the next looks, even for a resource with only map files.
+        crate::map_objects::release(name);
         if name == "moderation" { self.check_intent(None); }
         let Some(r) = self.running.remove(name) else { return };
         // Not called from here on, not even by its own `resource_stopping`.
@@ -2877,6 +2888,7 @@ impl Runtime {
                     say(m, &format!("[{name}] {e}"), Tone::Warn);
                 }
                 say(m, &format!("resource {name} running ({} scripts)", b.scripts.len()), Tone::Dim);
+                crate::map_objects::load(m, &name, &b.files);
                 let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
