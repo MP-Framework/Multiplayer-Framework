@@ -119,8 +119,8 @@ mod voice {
         pub output: u16,
     }
     pub fn badge() -> bool { false }
-    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
-    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=150;
+    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=150;
     pub const LEVEL_STEP: u16 = 25;
     pub fn preferences() -> Preferences {
         Preferences::default()
