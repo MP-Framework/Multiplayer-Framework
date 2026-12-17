@@ -628,7 +628,7 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 |---|---|---|---|
 | `PlayerId` | none | Local ID or 0. | `PlayerId()` |
 | `GetPlayerServerId` | `i` | Nonnegative index unchanged, else 0. | `GetPlayerServerId(i)` |
-| `GetPlayerFromServerId` | `id` | Visible ID or −1 for a missing player. Pass valid unsigned IDs. | `GetPlayerFromServerId(id)` |
+| `GetPlayerFromServerId` | `id` | Visible ID, or −1 for a missing player or an id that is not a whole number from 0 (−1, text, nil). | `GetPlayerFromServerId(id)` |
 | `GetActivePlayers` | none | Visible numeric ID list including self when present. | `GetActivePlayers()` |
 | `NetworkIsPlayerActive` | `i` | Boolean, player record exists. | `NetworkIsPlayerActive(i)` |
 | `GetPlayerName` | `i` | Name or literal `**Invalid**`. | `GetPlayerName(i)` |
