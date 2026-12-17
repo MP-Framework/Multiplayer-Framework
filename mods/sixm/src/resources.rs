@@ -2853,6 +2853,8 @@ impl Runtime {
         for e in end_scripts(&r.vm, name) {
             say(m, &format!("[{name}] {e}"), Tone::Warn);
         }
+        // Its Discord words go with it (after its last handlers ran).
+        crate::discord::forget(name);
         // A move it asked for that has not started goes with it.
         crate::tp::drop_asked(name);
         let mut s = self.shared.borrow_mut();
@@ -3360,6 +3362,40 @@ impl Runtime {
         vm.function("", "console_access", |lua, ()| {
             let bits = crate::net::view().and_then(|v| v.console).unwrap_or(larp_net::proto::console::ALL);
             sixm_script::to_lua(lua, &larp_net::proto::ConsoleAccess::table(bits))
+        })?;
+        // What the player's Discord shows while here, when the server has its
+        // own Discord application (`[discord] app`): words, or nil for ours.
+        // The view the tick handed over: never NET, which the tick holds.
+        let shared = self.shared.clone();
+        let owner = name.clone();
+        vm.function("discord", "presence", move |_, words: Value| {
+            // Read field by field, within the limits, before anything is
+            // converted: a script can't make the game's thread walk a big table.
+            let words = match words {
+                Value::Nil => None,
+                Value::Table(t) => {
+                    let mut fields = serde_json::Map::new();
+                    for pair in t.pairs::<Value, Value>() {
+                        let (k, v) = pair?;
+                        if fields.len() == crate::discord::FIELDS {
+                            return Err(mlua::Error::runtime(format!(
+                                "discord.presence: at most {} fields", crate::discord::FIELDS
+                            )));
+                        }
+                        let (Value::String(k), Value::String(v)) = (k, v) else {
+                            return Err(mlua::Error::runtime("discord.presence: names and words are text"));
+                        };
+                        if k.as_bytes().len() > 16 || v.as_bytes().len() > crate::discord::FIELD_BYTES {
+                            return Err(mlua::Error::runtime("discord.presence: a field is too long"));
+                        }
+                        fields.insert(k.to_str()?.to_string(), Json::String(v.to_str()?.to_string()));
+                    }
+                    Some(crate::discord::words(&fields).map_err(mlua::Error::runtime)?)
+                }
+                _ => return Err(mlua::Error::runtime("discord.presence: a table of words, or nil")),
+            };
+            let app = shared.borrow().view.as_ref().and_then(|v| v.discord);
+            Ok(crate::discord::presence(app, &owner, words))
         })?;
         #[cfg(windows)]
         if name == larp_net::server::VOICE_RESOURCE {
