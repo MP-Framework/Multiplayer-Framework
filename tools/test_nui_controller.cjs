@@ -178,6 +178,8 @@ check('mods/sixm/src/directory/index.html',bindings+`
 const picker=by('pad-menu');
 picker.focus();pad('accept');
 assert(document.querySelector('[role=dialog]'),'A opens the button list');
+{const chosen=getComputedStyle(document.activeElement),sheet=getComputedStyle(document.querySelector('[role=dialog]>section'));
+assert(chosen.borderTopColor==='rgb(72, 244, 220)'&&sheet.backgroundColor==='rgb(17, 20, 24)','The list is in MP Framework colours, aqua on near-black: '+chosen.borderTopColor+' '+sheet.backgroundColor);}
 pad('up');assert(document.activeElement.textContent==='Unbound'||document.activeElement.textContent==='A','The list stays in its ends');
 pad('back');
 assert(!document.querySelector('[role=dialog]')&&picker.value==='1'&&sent.length===0,'First B closes the list, not the page');
@@ -235,7 +237,7 @@ post({type:'sixm-directory-park'});
 assert(document.body.classList.contains('closing'),'Parking keeps it faded until it opens again');
 post(model);
 assert(!document.body.classList.contains('closing'),'Opening again shows it at once');
-assert(document.querySelector('.headright #fluxerCard')&&!document.querySelector('.side #fluxerCard'),'Join us on Fluxer sits in the header');
+assert(document.querySelector('.headright #fluxerCard')&&!document.querySelector('.side #fluxerCard'),'Project support sits in the header');
 `,'directory-close-fade');
 check('mods/sixm/src/directory/index.html',`
 post({type:'sixm-directory',mode:'free',total:3,servers:[{id:'a',name:'A',mode:'free',tags:[],players:1200,capacity:2000,compatible:true},{id:'b',name:'B',mode:'free',tags:[],players:34,capacity:64,compatible:true},{id:'c',name:'C',mode:'free',tags:[],players:0,capacity:8,compatible:false}]});
@@ -335,7 +337,7 @@ post({...model,fluxer:{account:'alexr',waiting:false,finishing:false,failed:null
 assert(by('fluxerState').textContent==='Fluxer: alexr'&&by('account').classList.contains('signed'),'The header shows the Fluxer account');
 by('fluxerCard').click();await new Promise(r=>setTimeout(r,10));
 assert(!by('fluxerLink'),'The header has no Fluxer button');
-assert(sent.at(-1)[0]==='/fluxer-community','Join us on Fluxer opens our community');
+assert(sent.at(-1)[0]==='/fluxer-community','Project support opens our community');
 assert(by('accountPicture').hidden&&!by('accountInitial').hidden,'No picture yet: the initial shows');
 post({...model,player:'Andy',fluxer:{account:'Andy'}});post({type:'sixm-picture',picture:'data:image/webp;base64,UklGRg=='});
 assert(!by('accountPicture').hidden&&by('accountInitial').hidden&&by('fluxerState').textContent==='Signed in with Fluxer','The Fluxer picture shows once the game sends it');
