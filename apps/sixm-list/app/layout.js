@@ -27,9 +27,9 @@ export default function Layout({ children }) {
             <Link href="/docs">Documentation</Link>
             <Link href="/docs/troubleshooting">Support</Link>
             <a href="https://github.com/MP-Framework/Multiplayer-Framework/issues" rel="noopener">
-              Community
+              Report an issue
             </a>
-            <a href="https://github.com/traidy2222/sixm" rel="noopener">
+            <a href="https://github.com/MP-Framework/Multiplayer-Framework" rel="noopener">
               Source code
             </a>
           </div>
