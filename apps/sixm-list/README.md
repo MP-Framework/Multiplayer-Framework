@@ -74,13 +74,14 @@ the site is redeployed, on the next read of the list (no need to wait for heartb
 - `match` takes one or more of these, and a rule applies when all of them hold. Each takes one
   value or a list of values (any of them).
   - `ip`: IP or range. Matches the address the heartbeats come from, and the listed address
-    (`--public`) when that is an IP.
+    (`--public`, or the host in `join`) when that is an IP.
   - `key`: the server's public key (the `key` in `/api/servers`). It stays the same across
     addresses until the host makes a new `sixm-server.key`.
   - `host`: the listed host name (`--public`). `example.net` matches that name only;
-    `*.example.net` matches it and every name under it.
+    `*.example.net` matches it and every name under it. Trailing dots are ignored.
   - `name`, `description`, `tag`: text. A plain value matches anywhere in the text, ignoring
-    case; `/regex/flags` (flags `i`, `m`, `s`, `u`) is a regular expression. Both see the text
+    case; `/regex/flags` (flags `i`, `m`, `s`, `u`; any other is a mistake, reported like one)
+    is a regular expression. Both see the text
     in one form (NFKC), with hidden characters removed, spaces collapsed and in lower case, so
     look-alike letters and zero-width spaces don't get around a rule.
 - `"block": true`: the server's heartbeats are refused with 403 and

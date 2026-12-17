@@ -18,7 +18,9 @@ export function plain(s) {
 
 function textPattern(raw) {
   if (typeof raw !== "string" || !raw.trim()) return null;
-  const re = /^\/(.+)\/([imsu]*)$/s.exec(raw);
+  // "/.../" plus any letters is a regex, so a wrong flag is reported, not read as text.
+  const re = /^\/(.+)\/([a-z]*)$/is.exec(raw);
+  if (re && !/^[imsu]*$/.test(re[2])) return null;
   if (!re) {
     const want = plain(raw);
     return want ? (s) => plain(s).includes(want) : null;
@@ -31,9 +33,12 @@ function textPattern(raw) {
   }
 }
 
+// Trailing dots name the same host; the list allows several.
+const bareHost = (h) => h.trim().toLowerCase().replace(/\.+$/, "");
+
 function hostPattern(raw) {
   if (typeof raw !== "string") return null;
-  const h = raw.trim().toLowerCase().replace(/\.$/, "");
+  const h = bareHost(raw);
   if (!/^(\*\.)?[a-z0-9.\-:]+$/.test(h)) return null;
   if (h.startsWith("*.")) {
     const base = h.slice(2);
@@ -141,16 +146,28 @@ export function compile(raw) {
   return { rules, problems };
 }
 
-/** The IPs and host name a listing can be known by. */
+/** The host in a `join` ("host:port" or "[v6]:port"), or "". */
+function joinHost(join) {
+  if (typeof join !== "string") return "";
+  const m = /^\[([^\]]+)\]:\d+$/.exec(join) || /^([^:]+):\d+$/.exec(join);
+  return m ? m[1] : "";
+}
+
+/**
+ * The IPs and host name a listing can be known by. `join` counts too: rows
+ * stored before `from` existed, and rows copied from the public list while the
+ * database is paused, have their sender's address only there.
+ */
 function addresses(row) {
   const ips = [];
   let host = "";
   const from = parseIp(row.from);
   if (from) ips.push(from);
-  if (typeof row.address === "string" && row.address) {
-    const a = parseIp(row.address);
+  for (const h of [row.address, joinHost(row.join)]) {
+    if (typeof h !== "string" || !h) continue;
+    const a = parseIp(h);
     if (a) ips.push(a);
-    else host = row.address.toLowerCase().replace(/\.$/, "");
+    else host = bareHost(h);
   }
   return { ips, host };
 }

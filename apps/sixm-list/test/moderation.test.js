@@ -165,3 +165,38 @@ test("a wrong entry is skipped and named; the rest still apply", () => {
   assert.deepEqual(compile(null).problems, ["the file is not a JSON object"]);
   assert.deepEqual(compile([]).rules, []);
 });
+
+test("an IP rule also hides listings that only have their address in join", async (t) => {
+  t.after(done);
+  const mod = fresh({ blocked_ips: ["192.0.2.10", "2001:db8::/32"] });
+  // Stored before `from` existed, or copied from the public list while the database is paused.
+  assert.ok(verdict(mod, { ...listing, address: null, join: "192.0.2.10:30120" }).block);
+  assert.ok(verdict(mod, { ...listing, address: null, join: "[2001:db8::1]:30120" }).block);
+  assert.ok(!verdict(mod, { ...listing, address: null, join: "192.0.2.11:30120" }).block);
+  const { put } = await import("../lib/store.js");
+  const key = "ef".repeat(32);
+  const now = Math.floor(Date.now() / 1000);
+  await put(key, { ...listing, address: null, join: "192.0.2.10:30120", key, time: now, seen: now, since: now }, 180, {});
+  assert.deepEqual(await list(), []);
+});
+
+test("a regex with a flag the list doesn't take is reported, not read as text", () => {
+  for (const name of ["/free/g", "/free/y", "/a/b", "/free/ii"]) {
+    const mod = compile({ rules: [{ match: { name }, block: true }] });
+    assert.equal(mod.rules.length, 0, name);
+    assert.equal(mod.problems.length, 1, name);
+  }
+  const ok = compile({ rules: [{ match: { name: "/FREE/i" }, block: true }, { match: { name: "/usr" }, block: true }] });
+  assert.deepEqual(ok.problems, []);
+  assert.ok(verdict(ok, { ...listing, name: "free stuff" }).block);
+  assert.ok(verdict(ok, { ...listing, name: "see /usr here" }).block, "no closing slash: plain text");
+});
+
+test("trailing dots don't get a host around a host rule", () => {
+  const mod = compile({ rules: [{ match: { host: "play.example.net." }, block: true }, { match: { host: "*.example.org" }, block: true }] });
+  assert.deepEqual(mod.problems, []);
+  for (const address of ["play.example.net", "PLAY.example.net..", "a.example.org...", "example.org."]) {
+    assert.ok(verdict(mod, { ...listing, address, join: `${address}:30120` }).block, address);
+  }
+  assert.ok(!verdict(mod, { ...listing, address: "example.net", join: "example.net:30120" }).block);
+});
