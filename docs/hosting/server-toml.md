@@ -4,7 +4,7 @@
 
 Edit the file in the working folder, then restart. A matching command-line flag wins.
 Use `--config other.toml` to select a different file; it must exist. Unknown keys
-stop startup. Put top-level settings **before** `[list]`, `[fluxer]`, `[console]` and `[admin_tag]`.
+stop startup. Put top-level settings **before** `[list]`, `[fluxer]`, `[console]`, `[admin_tag]`, `[convars]` and `[convars_players]`.
 
 Defaults below mean **key omitted**. The [template](../../apps/sixm-server/server.toml)
 written by `sixm-server init` makes three important choices: home, **32** players
@@ -215,6 +215,40 @@ starting the new server, or have each admin type `/tag off`.
 | `admin_tag.color` | string | `"red"` | `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`, `white`, `grey`, or `"#rrggbb"`. | `"#3080ff"` |
 | `admin_tag.brackets` | boolean | true | true: `[Admin]`. false: `Admin`. An admin's `/tag brackets on` or `off` changes it for every admin and is kept over this; `/tag brackets default` goes back to it. | `false` |
 | `admin_tag.bold` | boolean | false | true: the tag is bold (the plain text overlay, without the browser helper, shows the colour only). | `true` |
+
+## Settings for scripts (convars)
+
+Two optional tables hold the settings your FiveM-style resources read with
+`GetConvar`, `GetConvarInt`, `GetConvarFloat` and `GetConvarBool` (see the
+[reference](../modding/reference.md)), so a setting needs no code edit. Each
+key is a name and each value is text, a number or true/false, kept as text.
+The tables are read at start: change them, then restart. In either table a name
+that is empty, over 64 characters or has anything but letters, digits and
+`_ . : -`, a value over 1 KiB, or more than 256 keys stops startup.
+
+- `[convars]` is for **your server's scripts only**. Nothing in it is ever sent
+  to a player's game, whatever its name: a script running in a player's game
+  that asks for one of these names gets its own default. Put a database
+  password, a webhook address or a key here, such as `mysql_connection_string`.
+  Settings copied over from a FiveM `server.cfg` by name belong here.
+- `[convars_players]` is for settings a player's game may read as well. **Every
+  player's game is sent all of them** with each FiveM-style resource's files,
+  whether or not that resource reads them, and a player can read what their
+  game was sent. Put nothing private here. A name starting with `sv_` (any case)
+  stops startup here, and so does a name that is in both tables: the message
+  names the setting, never its value.
+
+The server's scripts read both tables.
+
+**When you upgrade:** without either table every `GetConvar` call gives the
+script's own default, as before, and nothing else changes. A resource that
+only runs here (its `resource.toml` and `.luau` scripts, not an `fxmanifest.lua`
+one) has no `GetConvar`.
+
+| Key | Type | Default | Allowed values and effect | Example value |
+| --- | --- | --- | --- | --- |
+| `convars` | table | empty | Names to text, number or true/false values, as above. Read by the server's scripts only; never sent to a player's game. | `mysql_connection_string = "mysql://user:password@localhost/db"` |
+| `convars_players` | table | empty | Names to text, number or true/false values, as above. Read by the server's scripts and sent to every player's game. A name starting with `sv_`, or one also in `convars`, stops startup. | `shop_name = "Corner Store"` |
 
 ## The console's tools
 

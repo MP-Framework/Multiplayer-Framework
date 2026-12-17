@@ -553,12 +553,12 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 | `StartFindKvp` | `prefix` | Search handle over a snapshot of matching keys. | `StartFindKvp("ui:")` |
 | `FindKvp` | `h` | Next key or nil. | `FindKvp(h)` |
 | `EndFindKvp` | `h` | Void. Clears remaining matches. | `EndFindKvp(h)` |
-| `GetConvar` | `name, default` | Returns supplied default unchanged. No configuration lookup. | `GetConvar("demo",0)` |
-| `GetConvarInt` | `name, default` | Returns supplied default unchanged. No configuration lookup. | `GetConvarInt("demo",0)` |
-| `GetConvarFloat` | `name, default` | Returns supplied default unchanged. No configuration lookup. | `GetConvarFloat("demo",0)` |
-| `GetConvarBool` | `name, default` | Returns supplied default unchanged. No configuration lookup. | `GetConvarBool("demo",0)` |
-| `SetConvar` | `...` | Void. Ignored. | `SetConvar("demo","1")` |
-| `SetConvarReplicated` | `...` | Void. Ignored. | `SetConvarReplicated("demo","1")` |
+| `GetConvar` | `name, default` | The value of `name` in the host's `[convars]` or `[convars_players]` table in `server.toml` ([server settings](../hosting/server-toml.md#settings-for-scripts-convars)), as text, or `default` when the host set none. Names are case-sensitive. A value is at most 1 KiB, and a table has at most 256. Both sides read it: on the server both tables, in the game only `[convars_players]`; a name in `[convars]` is never sent to a player, so there it gives `default`. The game reads the copy it got when the resource started. Safe to call every frame: a lookup in a small table. | `GetConvar("shop_name","Shop")` |
+| `GetConvarInt` | `name, default` | The value as a whole number (a fraction is cut off), or `default` when it is missing or not a finite number. Same sides and limits as `GetConvar`. | `GetConvarInt("shop_cap",10)` |
+| `GetConvarFloat` | `name, default` | The value as a number, or `default` when it is missing or not a finite number. Same sides and limits as `GetConvar`. | `GetConvarFloat("shop_rate",1.5)` |
+| `GetConvarBool` | `name, default` | `true` for `true` or `1`, `false` for `false` or `0` (any case), else `default`. Same sides and limits as `GetConvar`. | `GetConvarBool("shop_open",false)` |
+| `SetConvar` | `...` | Void. Ignored: settings come from `server.toml` and last until the server restarts. | `SetConvar("demo","1")` |
+| `SetConvarReplicated` | `...` | Void. Ignored. Only the host's `[convars_players]` names are sent to players. | `SetConvarReplicated("demo","1")` |
 | `GetGameTimer` | none | Integer elapsed resource milliseconds. | `GetGameTimer()` |
 | `IsDuplicityVersion` | none | Boolean, true on server. | `IsDuplicityVersion()` |
 | `GetGameName` | none | Fixed string `sixm`. | `GetGameName()` |

@@ -517,10 +517,30 @@ end
 function FindKvp(h) return if finds[h] then table.remove(finds[h], 1) else nil end
 function EndFindKvp(h) if finds[h] then finds[h] = nil end end
 
-function GetConvar(_, default) return default end
-function GetConvarInt(_, default) return default end
-function GetConvarFloat(_, default) return default end
-function GetConvarBool(_, default) return default end
+-- The server's [convars] (the game's copy leaves out the server-only ones).
+function GetConvar(name, default)
+    local v = host.convars[name]
+    return if v == nil then default else v
+end
+-- A value that is no finite number (`inf`, `nan`) is no number here.
+local function convar_number(name)
+    local n = tonumber(host.convars[name])
+    return if n and n - n == 0 then n else nil
+end
+function GetConvarFloat(name, default)
+    return convar_number(name) or default
+end
+function GetConvarInt(name, default)
+    local n = convar_number(name)
+    return if n then math.floor(n) else default
+end
+function GetConvarBool(name, default)
+    local v = host.convars[name]
+    v = if v then v:lower() else v
+    if v == "true" or v == "1" then return true end
+    if v == "false" or v == "0" then return false end
+    return default
+end
 function SetConvar() end
 function SetConvarReplicated() end
 function GetGameTimer() return math.floor(sixm_now() * 1000) end

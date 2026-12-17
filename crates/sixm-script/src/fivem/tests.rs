@@ -289,7 +289,14 @@ fn the_games_side_has_keys_notices_and_kept_values() {
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join("radar.json");
     let load = || {
-        let (vm, said) = vm(false, &Info { meta: [("version".to_owned(), vec!["1.3".to_owned()])].into(), exports: vec!["Lock".into()] });
+        let (vm, said) = vm(
+            false,
+            &Info {
+                meta: [("version".to_owned(), vec!["1.3".to_owned()])].into(),
+                exports: vec!["Lock".into()],
+                ..Default::default()
+            },
+        );
         // Kept values are the host's to give before the scripts: here after.
         (vm, said)
     };
@@ -330,6 +337,71 @@ fn the_games_side_has_keys_notices_and_kept_values() {
     assert!(said.contains(&("notice".into(), vec![json!("plate SET")])), "{said:?}");
     assert!(said.contains(&("net pressed".into(), vec![json!(7)])), "{said:?}");
     assert!(said.contains(&("others chat:add".into(), vec![json!({"kind": "system", "text": "a: b"})])), "{said:?}");
+}
+
+/// `GetConvar` and its kin read the settings the host gave the resource, and
+/// give the script's own default for what is missing or not of the kind asked.
+#[test]
+fn convars_are_read_from_what_the_host_gave() {
+    let convars = [
+        ("name", "Corner"),
+        ("cap", "12"),
+        ("rate", "1.75"),
+        ("on", "true"),
+        ("off", "0"),
+        ("word", "yes"),
+        ("big", "1e999"),
+        ("Mixed", "ON"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let info = Info {
+        convars,
+        ..Default::default()
+    };
+    for server in [true, false] {
+        let (vm, _) = vm(server, &info);
+        vm.load_fivem(
+            "c.lua",
+            r#"
+            got = {
+                GetConvar("name", "d"), GetConvar("missing", "d"), GetConvar("cap", "d"), GetConvar("NAME", "d"),
+                GetConvarInt("cap", 0), GetConvarInt("rate", 0), GetConvarInt("name", 7), GetConvarInt("missing", 7), GetConvarInt("big", 3),
+                GetConvarFloat("rate", 0), GetConvarFloat("name", 0.5), GetConvarFloat("missing", 0.5), GetConvarFloat("big", 0.25),
+                GetConvarBool("on", false), GetConvarBool("off", true), GetConvarBool("word", true), GetConvarBool("missing", true),
+                GetConvarBool("Mixed", false), GetConvarBool("cap", false),
+            }
+            "#,
+        )
+        .unwrap();
+        let want = json!([
+            "Corner", "d", "12", "d", 12, 1, 7, 7, 3, 1.75, 0.5, 0.5, 0.25, true, false, true,
+            true, false, false
+        ]);
+        assert_eq!(vm.eval("return got").unwrap(), want, "server: {server}");
+    }
+    // A host that gave none: every call is the default, as before.
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem("c.lua", r#"got = { GetConvar("a", "d"), GetConvarInt("a", 4), GetConvarFloat("a", 1.5), GetConvarBool("a", true) }"#).unwrap();
+    assert_eq!(vm.eval("return got").unwrap(), json!(["d", 4, 1.5, true]));
+}
+
+/// The info file an older host wrote has no settings: it still reads.
+#[test]
+fn an_info_file_without_convars_still_reads() {
+    let old = r#"{"meta":{"version":["1"]},"exports":["A"]}"#;
+    let info: Info = serde_json::from_str(old).unwrap();
+    assert!(info.convars.is_empty() && info.exports == ["A"]);
+    let new: Info = serde_json::from_str(
+        &serde_json::to_string(&Info {
+            convars: [("k".into(), "v".into())].into(),
+            ..Default::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(new.convars["k"], "v");
 }
 
 #[test]
@@ -458,6 +530,7 @@ fn running(calls: &crate::Calls, name: &str, exports: &[&str], script: &str) -> 
     let info = Info {
         meta: Default::default(),
         exports: exports.iter().map(|e| e.to_string()).collect(),
+        convars: Default::default(),
     };
     let (vm, _) = vm_named(name, true, &info, Some(calls));
     vm.load_fivem("s.lua", script).unwrap();
