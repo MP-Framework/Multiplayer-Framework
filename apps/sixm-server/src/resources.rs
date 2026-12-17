@@ -27,6 +27,9 @@
 //! - `players()`, `player(id)` (`{id, name, key, pos}`), `notice(id, text)`,
 //!   `kick(id, reason)`, `is_admin(id)` (the console, id 0, is);
 //! - `store.get(key)`, `store.set(key, value)`: kept between runs.
+//! - `player_data.set(id, key, value)`, `player_data.get(id, key)`,
+//!   `player_data.private(id, key, on)`: values on a player that every
+//!   game gets, or only the player's own for a private key ([`player_data`]);
 //! - `set_zone(id, n)`: moves a player to zone `n`, a separate copy of the
 //!   world (players and cars are seen only within one); `player(id).zone`;
 //! - `set_join_zone(n, own)`: new players start in zone `n` (`n` + their
@@ -79,6 +82,7 @@ mod places;
 mod areas;
 mod projection;
 mod doors;
+mod player_data;
 mod event_limits;
 
 #[derive(Deserialize, Default)]
@@ -493,6 +497,8 @@ struct Host {
     /// each is from.
     commands: std::rc::Rc<std::cell::RefCell<Vec<(sixm_script::CommandInfo, String)>>>,
     refusal_log: std::cell::RefCell<RefusalLog>,
+    /// Shared player data (`player_data`), sent once a turn.
+    player_data: std::rc::Rc<std::cell::RefCell<player_data::PlayerData>>,
     /// The scripts' limits on players' events (`net.limit`).
     limits: std::rc::Rc<std::cell::RefCell<event_limits::EventLimits>>,
     /// The last number given to a running copy of a resource.
@@ -784,6 +790,7 @@ impl Host {
             later: Default::default(),
             commands: Default::default(),
             refusal_log: Default::default(),
+            player_data: Default::default(),
             limits: Default::default(),
             last_owner: 0,
         }
@@ -857,6 +864,7 @@ impl Host {
                 }
             }
             self.do_later();
+            self.send_player_data();
             self.sample_places();
             self.projection.tick(&self.handle,&self.world);
             self.doors.borrow_mut().send(&self.handle, None);
@@ -867,6 +875,11 @@ impl Host {
         match i {
             In::Joined(p) => {
                 self.doors.borrow_mut().send(&self.handle, Some(p.id));
+                // What is waiting goes first: the snapshot is the latest, and the
+                // joiner hears nothing older after it.
+                self.send_player_data();
+                let snapshot = self.player_data.borrow_mut().joined(p.id, &p.key);
+                self.send(snapshot);
                 let player = player_json(&p, None, self.handle.zone(p.id), self.handle.fluxer(p.id), None);
                 self.fire_all("player_joined", &[player]);
             }
@@ -883,6 +896,9 @@ impl Host {
                 let player = player_json(&p, None, self.handle.zone(p.id), None, None);
                 self.fire_all("player_left", &[player]);
                 let _ = self.unknown_events.remove(&p.id);
+                self.send_player_data();
+                let gone = self.player_data.borrow_mut().left(p.id, &p.key);
+                self.send(gone);
                 self.limits.borrow_mut().left(p.id);
             }
             In::Died { player, killer, weapon } => {
@@ -954,6 +970,18 @@ impl Host {
             }
         }
         self.do_later();
+    }
+
+    /// Sends the player data changed since the last time.
+    fn send_player_data(&self) {
+        let out = self.player_data.borrow_mut().flush();
+        self.send(out);
+    }
+
+    fn send(&self, out: Vec<player_data::Out>) {
+        for o in out {
+            self.handle.emit_to_key(o.id, &o.who, player_data::EVENT, o.args);
+        }
     }
 
     fn do_later(&mut self) {
@@ -1314,10 +1342,45 @@ impl Host {
         }
         let h = self.handle.clone();
         vm.function("net", "emit", move |lua, (target, name, args): (i64, String, Variadic<Value>)| {
+            if name == player_data::EVENT {
+                return Err(mlua::Error::runtime(format!("net.emit: {} is the server's own (use player_data.set)", player_data::EVENT)));
+            }
             let to = if target < 0 { Target::All } else { Target::Player(target as u32) };
             h.emit(to, &name, to_json(lua, args)?);
             Ok(())
         })?;
+        let data = self.player_data.clone();
+        vm.function("player_data", "set", move |lua, (id, key, value): (u32, String, Value)| {
+            let value = to_json(lua, Variadic::from_iter([value]))?.pop().unwrap_or(Json::Null);
+            if let Some(why) = player_data::bad_key(&key) {
+                return Err(mlua::Error::runtime(format!("player_data.set: {why}")));
+            }
+            Ok(match data.borrow_mut().set(id, &key, value) {
+                Ok(()) => (true, None),
+                Err(why) if why == "no such player" => (false, Some(why)),
+                Err(why) => return Err(mlua::Error::runtime(format!("player_data.set: {why}"))),
+            })
+        })?;
+        let data = self.player_data.clone();
+        vm.function("player_data", "get", move |lua, (id, key): (u32, String)| {
+            match data.borrow().get(id, &key) {
+                Some(v) => sixm_script::to_lua(lua, v),
+                None => Ok(Value::Nil),
+            }
+        })?;
+        let data = self.player_data.clone();
+        vm.function("player_data", "private", move |_, (id, key, on): (u32, String, Option<bool>)| {
+            if let Some(why) = player_data::bad_key(&key) {
+                return Err(mlua::Error::runtime(format!("player_data.private: {why}")));
+            }
+            Ok(match data.borrow_mut().set_private(id, &key, on.unwrap_or(true)) {
+                Ok(()) => (true, None),
+                Err(why) if why == "no such player" => (false, Some(why)),
+                Err(why) => return Err(mlua::Error::runtime(format!("player_data.private: {why}"))),
+            })
+        })?;
+        let data = self.player_data.clone();
+        vm.function("player_data", "is_private", move |_, (id, key): (u32, String)| Ok(data.borrow().is_private(id, &key)))?;
         let limits = self.limits.clone();
         vm.function("net", "limit", move |_, (name, count, ms): (Value, Value, Value)| {
             let fail = |why: &str| mlua::Error::runtime(format!("net.limit: {why}"));
