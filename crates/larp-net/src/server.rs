@@ -3282,7 +3282,12 @@ async fn serve(conn: quinn::Connection, waiting: Waiting, shared: Shared, log: L
     let anticheat = hub(&shared).anticheat.clone();
     let from = conn.remote_address();
     let late = || Error::Protocol("did not join in time".into());
-    let (mut send, mut recv) = waiting.until(conn.accept_bi()).await.ok_or_else(late)?.map_err(|e| Error::Io(e.to_string()))?;
+    let (mut send, mut recv) = match waiting.until(conn.accept_bi()).await.ok_or_else(late)? {
+        Ok(streams) => streams,
+        // A browser's ping closes before its hello: not worth a line.
+        Err(e) if crate::ping::closed_as_ping(&e) => return Ok(()),
+        Err(e) => return Err(Error::Io(e.to_string())),
+    };
     // A game's hello is a few hundred bytes: a longer one is not read, so an
     // unknown connection cannot make the server hold a megabyte for it.
     let Some(ClientMsg::Hello { name, key, version, build, outfits, street, mod_v1, things, fluxer }) = waiting.until(crate::proto::read_msg_within::<ClientMsg>(&mut recv, crate::proto::MAX_HELLO)).await.ok_or_else(late)?? else {
