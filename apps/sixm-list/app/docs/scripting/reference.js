@@ -2465,6 +2465,18 @@ export const compat = [
         r: "number",
         d: "Health as a whole number.",
       },
+      {
+        n: "GetEntityMaxHealth",
+        a: "e",
+        r: "number",
+        d: "Maximum health as a whole number. 0 for no entity.",
+      },
+      {
+        n: "GetPedMaxHealth",
+        a: "ped",
+        r: "number",
+        d: "Maximum health of a ped as a whole number. 0 when it is not a ped.",
+      },
       { n: "IsEntityDead", a: "e", r: "boolean", d: "Whether it is dead." },
       {
         n: "GetEntityModel",

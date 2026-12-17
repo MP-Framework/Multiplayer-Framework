@@ -710,6 +710,8 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetEntityVelocity` | `e` | Velocity vector3. | `GetEntityVelocity(e)` |
 | `GetEntityForwardVector` | `e` | Forward vector3. | `GetEntityForwardVector(e)` |
 | `GetEntityHealth` | `e` | Integer health. | `GetEntityHealth(e)` |
+| `GetEntityMaxHealth` | `e` | Integer maximum health the game gives the entity; 0 for no entity. | `GetEntityHealth(e) / GetEntityMaxHealth(e)` |
+| `GetPedMaxHealth` | `ped` | Integer maximum health of a ped; 0 when it is not a ped. | `GetPedMaxHealth(PlayerPedId())` |
 | `IsEntityDead` | `e, ignored?` | Boolean dead flag. | `IsEntityDead(e,false)` |
 | `GetEntityModel` | `e` | Numeric low-53-bit token, not full model hash. | `GetEntityModel(e)` |
 | `GetOffsetFromEntityInWorldCoords` | `e, x, y, z` | World vector3 from local offset; each component finite and below 100000 in magnitude. | `GetOffsetFromEntityInWorldCoords(e,0,1,0)` |
