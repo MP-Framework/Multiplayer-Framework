@@ -1,4 +1,4 @@
-//! Focused SixM controller navigation; no synthetic OS input.
+//! Focused MP Framework controller navigation; no synthetic OS input.
 use larp_mod_api::{Mod, RawPad, pad};
 use std::time::{Duration, Instant};
 

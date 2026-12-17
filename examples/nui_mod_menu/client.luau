@@ -1,5 +1,5 @@
 local preferences = SixMModMenu.new({
-    title = "SixM Mod Menu",
+    title = "MP Framework Mod Menu",
     pages = {
         main = {
             title = "Player preferences",

@@ -110,7 +110,7 @@ fn tell(m: &Mod, ped: Guid, on: bool) -> bool {
     seen && solid && held
 }
 
-/// Sixm unloading, with no tick to come: nobody stays hidden.
+/// MP Framework unloading, with no tick to come: nobody stays hidden.
 pub(crate) fn unload(m: &Mod) {
     let was = {
         let mut h = hide();

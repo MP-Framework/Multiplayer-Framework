@@ -54,7 +54,7 @@ cargo build --offline --release -p sixm-host
 Run `tools/Install-NeoBridge.ps1` with `-NeoRoot`, `-SixmDll`, and `-LarpProfile`
 (the existing regular launcher's JSON profile). It copies save data only when
 Neo has none, sets up a separate mod configuration and cache, and adds
-`Play SixM Neo.cmd`. It does not replace the regular launcher's profile.
+`Play MP Framework Neo.cmd`. It does not replace the regular launcher's profile.
 
 The isolated Neo profile uses **Home** for the MP Framework browser, **F8** for the
 console and **F3** for the spawn menu. Neo keeps F7 for first-person view.

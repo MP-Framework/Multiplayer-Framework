@@ -24,13 +24,6 @@ use crate::identity::verify;
 
 /// Where the latest release's files are.
 pub const FROM: &str = "https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download";
-/// The GitHub repository the releases are in, under each name it has had,
-/// the current one ([`FROM`]'s) first. GitHub sends a renamed repository's
-/// URLs on to its new name, so a redirect from one name can end under
-/// another: the SixM to MP Framework rename broke every downgrade, which
-/// looked for the release's tag under the old name only. The old name can
-/// go once no player runs build 194 or older, whose `FROM` still names it.
-const REPOS: &[&str] = &["MP-Framework/Multiplayer-Framework", "traidy2222/sixm"];
 /// The release key's public half: what signs `update.json`.
 pub const RELEASE_KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 /// The largest files read.
@@ -556,17 +549,9 @@ fn tag_root(from: &str) -> Option<String> {
     from.strip_suffix("/latest/download").map(|releases| format!("{releases}/download/"))
 }
 
-/// [`tag_root`], and when `from` is the releases' repository under one of
-/// its names ([`REPOS`]), the same releases under its other names: where a
-/// redirect from `from` may name the latest release's tag.
+/// Only accept release redirects within the configured repository.
 fn tag_roots(from: &str) -> Vec<String> {
-    let Some(root) = tag_root(from) else { return Vec::new() };
-    let named = |repo: &&str| format!("https://github.com/{repo}/releases/download/");
-    let mut roots = vec![root.clone()];
-    if REPOS.iter().map(named).any(|r| r == root) {
-        roots.extend(REPOS.iter().map(named).filter(|r| *r != root));
-    }
-    roots
+    tag_root(from).into_iter().collect()
 }
 
 /// The first release in `redirects` that is under one of `roots`: the root
@@ -613,7 +598,7 @@ fn signed_exactly(manifest: &[u8], signature: &str, key: &str, build: u32) -> Re
 /// signed manifest that names `build` is taken, whatever the tags say.
 pub fn exact(from: &str, key: &str, build: u32, extras: Extras) -> Result<Vec<u8>, Failure> {
     if build < crate::same_build::OLDEST {
-        return Err(error(format!("build {build} is older than SixM goes back to (build {})", crate::same_build::OLDEST)));
+        return Err(error(format!("build {build} is older than MP Framework goes back to (build {})", crate::same_build::OLDEST)));
     }
     exact_within(from, key, build, extras, Limits { text: TEXT_WITHIN, quiet: QUIET })
 }
@@ -961,33 +946,29 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_repository_still_names_the_latest_tag() {
-        // What GitHub answers since the rename: the old name's latest alias
-        // goes to the new name's, then to the tagged release.
+    fn only_the_configured_repository_names_the_latest_tag() {
         let ended = "https://github.com/MP-Framework/Multiplayer-Framework/releases/download/p11.199/update.json".parse().unwrap();
-        for from in [FROM, "https://github.com/traidy2222/sixm/releases/latest/download"] {
-            let found = tag_in(std::slice::from_ref(&ended), &tag_roots(from));
-            assert_eq!(found, Some(("https://github.com/MP-Framework/Multiplayer-Framework/releases/download/".to_owned(), "p11.199".to_owned())), "{from}");
-        }
+        let found = tag_in(std::slice::from_ref(&ended), &tag_roots(FROM));
+        assert_eq!(found, Some((tag_root(FROM).unwrap(), "p11.199".to_owned())));
         assert_eq!(tagged_release(&ended).as_deref(), Some("https://github.com/MP-Framework/Multiplayer-Framework/releases/download/p11.199"));
         assert_eq!(tag_root(FROM).as_deref(), Some("https://github.com/MP-Framework/Multiplayer-Framework/releases/download/"));
         // Any other source keeps only its own releases.
         assert_eq!(tag_roots("http://127.0.0.1:5000/releases/latest/download"), vec!["http://127.0.0.1:5000/releases/download/".to_owned()]);
-        assert!(tag_roots("https://github.com/someone/else/releases/latest/download").iter().all(|r| !r.contains("traidy2222")));
+        assert!(tag_roots("https://github.com/someone/else/releases/latest/download").iter().all(|r| !r.contains("MP-Framework")));
     }
 
     #[test]
     fn canonical_redirect_can_pin_a_release_but_not_another_origin() {
-        let good="https://github.com/traidy2222/sixm/releases/download/p11.109/update.json".parse().unwrap();
-        assert_eq!(tagged_release(&good).as_deref(),Some("https://github.com/traidy2222/sixm/releases/download/p11.109"));
+        let good="https://github.com/MP-Framework/Multiplayer-Framework/releases/download/p11.109/update.json".parse().unwrap();
+        assert_eq!(tagged_release(&good).as_deref(),Some("https://github.com/MP-Framework/Multiplayer-Framework/releases/download/p11.109"));
         for invalid in [
-            "http://github.com/traidy2222/sixm/releases/download/v5/update.json",
-            "https://github.com.example/traidy2222/sixm/releases/download/v5/update.json",
-            "https://github.com/other/sixm/releases/download/v5/update.json",
+            "http://github.com/MP-Framework/Multiplayer-Framework/releases/download/v5/update.json",
+            "https://github.com.example/MP-Framework/Multiplayer-Framework/releases/download/v5/update.json",
+            "https://github.com/MP-Framework/other/releases/download/v5/update.json",
             "https://github.com/other/Multiplayer-Framework/releases/download/v5/update.json",
-            "https://github.com/traidy2222/sixm/releases/download/../update.json",
-            "https://github.com/traidy2222/sixm/releases/download/v5/sub/update.json",
-            "https://github.com/traidy2222/sixm/releases/download/v5/update.json?q=1"
+            "https://github.com/MP-Framework/Multiplayer-Framework/releases/download/../update.json",
+            "https://github.com/MP-Framework/Multiplayer-Framework/releases/download/v5/sub/update.json",
+            "https://github.com/MP-Framework/Multiplayer-Framework/releases/download/v5/update.json?q=1"
         ] {
             assert_eq!(tagged_release(&invalid.parse().unwrap()),None);
         }
@@ -1323,7 +1304,7 @@ mod tests {
         assert!(get(195).unwrap_err().message.contains("no release with build 195"), "older than anything kept");
         // Never further back than the floor, whoever asks.
         let floor = crate::same_build::OLDEST;
-        assert!(exact(&from, &public, floor - 1, Extras::default()).unwrap_err().message.contains("older than SixM goes back to"));
+        assert!(exact(&from, &public, floor - 1, Extras::default()).unwrap_err().message.contains("older than MP Framework goes back to"));
         // A source that is not laid out by tag has no older builds to give.
         assert!(get(200).is_ok());
         let plain = release(&key, 201, b"b201", b"b201");

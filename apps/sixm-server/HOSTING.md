@@ -1,8 +1,8 @@
-# Hosting a sixm server
+# Hosting an MP Framework server
 
 Reference: [server.toml](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/hosting/server-toml.md) · [Console and admins](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/hosting/admin.md) · [Updating](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/docs/hosting/updates.md)
 
-A sixm server is one program, `sixm-server.exe`. It needs no game, no GPU
+An MP Framework server is one program, `sixm-server.exe`. It needs no game, no GPU
 and no account: a spare PC or a small Windows VPS will do. Players join it
 from their game with sixm.
 
@@ -116,7 +116,7 @@ Players can sign in with their Fluxer account from the server browser (F8).
 The game opens the browser, Fluxer asks the player to allow it, and the server
 list (<https://sixm-servers.vercel.app>) finishes the sign-in: it asks Fluxer
 who it was, revokes Fluxer's tokens at once, and gives the game a **pass**: the
-Fluxer account and the player's sixm key, signed with the list's pass key. The
+Fluxer account and the player's MP Framework key, signed with the list's pass key. The
 game stores it for up to 30 days. Only the disclosed **Join with Fluxer**
 button on a pinned, required listing allows sharing, and only if the server
 also asks in its challenge. This gives the server your account including
@@ -156,7 +156,7 @@ in two ways, by itself, and either is enough:
 
 1. It asks the router to open the port (UPnP, as game consoles do), and closes
    it again when it stops.
-2. Where the router won't, the public sixm server introduces each player to
+2. Where the router won't, the public MP Framework server introduces each player to
    you: it tells your server and their game where the other is, both write to
    each other at the same moment, and both routers then let them through. The
    game connects to your server **directly**; the public one carries none of the
@@ -187,7 +187,7 @@ and let UDP 30120 through its firewall.
 
 ## 4. How players join
 
-In the game, with sixm loaded: **F8**, and pick a server. Or in the F9
+In the game, with MP Framework loaded: **F8**, and pick a server. Or in the F9
 console, `connect` with an invite code (`connect <invite-code>`) or an
 address (`connect 203.0.113.10:30120`).
 
@@ -300,9 +300,9 @@ guarantee. Only join hosts and run resources you trust.
 
 ## 8. Versions
 
-A server and the games joining it must run the same sixm protocol. A game of
-another version is refused with the reason: "your sixm is older ... update
-sixm", or "this server runs an older sixm ... it needs updating". The list
+A server and the games joining it must run the same MP Framework protocol. A game of
+another version is refused with the reason: "your MP Framework is older ... update
+MP Framework", or "this server runs an older MP Framework ... it needs updating". The list
 shows a server of another version as such.
 
 Within that protocol, everyone plays on the server's own build

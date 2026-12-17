@@ -18,7 +18,7 @@ recovery console even if you've changed the keys.
    initialization itself (`existing mod API v4 runner`). Neither proves
    gameplay works. In game, try F9 `update` for a running client build,
    then `menu classic` if the graphical browser won't open.
-3. `host: not installed`? Read the rest of the line. `SixM client missing`
+3. `host: not installed`? Read the rest of the line. `MP Framework client missing`
    or `SIXM_CLIENT_DLL must name an existing absolute sixm.dll path`:
    check the files and configured client path. If the title file isn't
    named, isn't readable or says `not a PE file`, check the selected game
@@ -167,7 +167,7 @@ Enter, then Esc. Check `bind` or [reset controls](playing.md).
 - `build … ready; not installed while the server you play on runs build …`:
   that server lets in only its own build, so MP Framework stays on it. It updates
   again when you join a server that takes any build, or with `update now`.
-- `SixM couldn't get build … for this server`: join the server again to
+- `MP Framework couldn't get build … for this server`: join the server again to
   retry. `no release with build … was found` means that release was taken
   down: ask the host to update the server.
 - `build … ready`: disconnect or explicitly request `update now`. If you

@@ -150,7 +150,7 @@ the server. Neither setting below fixes a protocol mismatch.
 
 For matching protocols, a server lets in only games on its own build
 (`same_build`, on unless you set `min_build`). Startup prints the rule in
-force: `builds: same_build=true: only SixM build … gets in`, or
+force: `builds: same_build=true: only MP Framework build … gets in`, or
 `builds: same_build=false min_build=… old_builds=…`.
 
 **With `same_build` on** (the default):

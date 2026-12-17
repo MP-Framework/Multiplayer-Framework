@@ -1,4 +1,4 @@
-SIXM MANUAL INSTALL
+MP FRAMEWORK MANUAL INSTALL
 
 This package includes BOTH required files:
   sixm_host.dll  - standalone mod API host for Larp-derived DLL loaders

@@ -1,5 +1,5 @@
 //! The launcher's window: started with no options (a double click). Finds the
-//! runners, shows what SixM will do with each, and runs the same steps as the
+//! runners, shows what MP Framework will do with each, and runs the same steps as the
 //! console (`act`) on a worker thread. The look is our own 80s neon sunset,
 //! drawn with shapes: no pictures, fonts or names from any game.
 
@@ -19,16 +19,16 @@ use std::{
     time::Instant,
 };
 
-// The palette: night, magenta, sunset, neon.
-const NIGHT: Color32 = Color32::from_rgb(0x12, 0x03, 0x24);
-const DUSK: Color32 = Color32::from_rgb(0x3d, 0x0a, 0x5c);
-const MAGENTA: Color32 = Color32::from_rgb(0xa3, 0x19, 0x5b);
-const SUNSET: Color32 = Color32::from_rgb(0xff, 0x7a, 0x59);
-const GROUND: Color32 = Color32::from_rgb(0x0c, 0x01, 0x1c);
-const PINK: Color32 = Color32::from_rgb(0xff, 0x2e, 0x93);
-const CYAN: Color32 = Color32::from_rgb(0x2e, 0xf2, 0xff);
-const SUN_TOP: Color32 = Color32::from_rgb(0xff, 0xe0, 0x5a);
-const SUN_LOW: Color32 = Color32::from_rgb(0xff, 0x3d, 0x8b);
+// The palette: navy, blue and aqua.
+const NIGHT: Color32 = Color32::from_rgb(0x07, 0x0e, 0x19);
+const DUSK: Color32 = Color32::from_rgb(0x10, 0x25, 0x3f);
+const MAGENTA: Color32 = Color32::from_rgb(0x13, 0x52, 0x70);
+const SUNSET: Color32 = Color32::from_rgb(0x39, 0x86, 0xad);
+const GROUND: Color32 = Color32::from_rgb(0x07, 0x0e, 0x19);
+const PINK: Color32 = Color32::from_rgb(0x48, 0xf4, 0xdc);
+const CYAN: Color32 = Color32::from_rgb(0x68, 0xb8, 0xff);
+const SUN_TOP: Color32 = Color32::from_rgb(0xa5, 0xff, 0xef);
+const SUN_LOW: Color32 = Color32::from_rgb(0x38, 0x7b, 0xf9);
 const SHADE: Color32 = Color32::from_rgb(0x09, 0x00, 0x14);
 const GREEN: Color32 = Color32::from_rgb(0x5d, 0xff, 0x9c);
 const AMBER: Color32 = Color32::from_rgb(0xff, 0xc2, 0x4d);
@@ -114,13 +114,13 @@ pub fn run() -> ExitCode {
     app.scan();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("SixM Launcher")
+            .with_title("MP Framework Launcher")
             .with_inner_size([980.0, 640.0])
             .with_min_inner_size([900.0, 600.0]),
         ..Default::default()
     };
     match eframe::run_native(
-        "SixM Launcher",
+        "MP Framework Launcher",
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -290,12 +290,12 @@ impl App {
                                 Some(Instant::now() + std::time::Duration::from_secs(6));
                             (
                                 true,
-                                "The game is starting. Press F8 in game for SixM.".into(),
+                                "The game is starting. Press F8 in game for MP Framework.".into(),
                             )
                         }
                         Ok(()) if what == Act::Install => (
                             true,
-                            "SixM is installed. Play from here or from your usual launcher.".into(),
+                            "MP Framework is installed. Play from here or from your usual launcher.".into(),
                         ),
                         Ok(()) => (true, "Opened.".into()),
                         Err(e) => (false, e),
@@ -387,7 +387,7 @@ impl App {
             });
         ui.add_space(10.0);
 
-        // The game and where SixM goes.
+        // The game and where MP Framework goes.
         match self.shown.clone() {
             Some(Ok(s)) => {
                 ui.horizontal(|ui| {
@@ -403,7 +403,7 @@ impl App {
                     });
                 });
                 ui.horizontal(|ui| {
-                    label(ui, "SIXM", 12.0, CYAN);
+                    label(ui, "MP FRAMEWORK", 12.0, CYAN);
                     label(ui, &short(&s.folder, 50), 12.0, DIM);
                     let (text, color) = if s.installed {
                         ("installed", GREEN)
@@ -420,7 +420,7 @@ impl App {
                 if s.hidden > 0 {
                     label(
                         ui,
-                        "An older SixM copy in a later folder is ignored by this runner.",
+                        "An older MP Framework copy in a later folder is ignored by this runner.",
                         12.0,
                         DIM,
                     );
@@ -483,8 +483,8 @@ impl App {
         }
         if let Some(busy) = self.busy {
             let what = match busy {
-                Act::Play => "Getting SixM ready and starting the game",
-                Act::Install => "Installing SixM",
+                Act::Play => "Getting MP Framework ready and starting the game",
+                Act::Install => "Installing MP Framework",
                 Act::OpenMods => "Opening the mods folder",
             };
             let dots = ".".repeat(1 + (t * 3.0) as usize % 3);
@@ -896,19 +896,19 @@ fn palm(p: &Painter, base: Pos2, height: f32, lean: f32, t: f32) {
 
 fn title(p: &Painter, r: Rect) {
     let at = pos2(r.left() + 30.0, r.top() + 22.0);
-    let font = FontId::proportional(64.0);
-    // Cyan shadow, then hot pink in a few close passes for weight.
+    let font = FontId::proportional(43.0);
+    // Blue shadow, then aqua in a few close passes for weight.
     for (d, c) in [
         (vec2(5.0, 5.0), CYAN.gamma_multiply(0.85)),
         (vec2(3.0, 3.0), CYAN.gamma_multiply(0.4)),
     ] {
-        p.text(at + d, Align2::LEFT_TOP, "SIXM", font.clone(), c);
+        p.text(at + d, Align2::LEFT_TOP, "MP FRAMEWORK", font.clone(), c);
     }
     for dx in [0.0, 1.0, 2.0] {
         p.text(
             at + vec2(dx, 0.0),
             Align2::LEFT_TOP,
-            "SIXM",
+            "MP FRAMEWORK",
             font.clone(),
             PINK,
         );

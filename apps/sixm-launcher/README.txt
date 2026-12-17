@@ -1,5 +1,5 @@
-SIXM FOR WINDOWS | FIRST-TIME INSTALL
-====================================
+MP FRAMEWORK FOR WINDOWS | FIRST-TIME INSTALL
+========================================
 
 MP Framework is a mod, not the game. Before you start, make sure your runner
 (LarpCity, VODKA, larp-amd, MiniXS, Darner, ReVIctory, OceanDrive...)

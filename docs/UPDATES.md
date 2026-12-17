@@ -20,7 +20,7 @@ At the start, the game waits with joining your last server while an update is on
 the download keeps coming, up to two minutes, and it shows how far it is. After that it joins, and the update
 is installed when you leave the server or start the game again.
 
-If the game keeps running on the old build after an install, the mod says "SixM build … is installed.
+If the game keeps running on the old build after an install, the mod says "MP Framework build … is installed.
 Restart the game to use it." Your runner didn't load the changed file by itself.
 
 If the mod says "your antivirus took the new file away", the old build is still in place and still works.
@@ -35,7 +35,7 @@ the server's build by itself:
 2. It downloads that build from its release, signed with the release key like any update, and shows how far
    the download is.
 3. It puts the build in place once the game has settled (within a minute), reloads, and joins the server again.
-4. It says "SixM is now build …, the build your server runs".
+4. It says "MP Framework is now build …, the build your server runs".
 
 After that MP Framework stays on the server's build, even when a newer release is out. The newer build is still
 downloaded and kept; `update` in F9 says "not installed while the server you play on runs build …". MP Framework

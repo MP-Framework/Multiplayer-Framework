@@ -1,4 +1,4 @@
-//! Hash-covered UI manifest and strictly local assets in the existing SixM bundle.
+//! Hash-covered UI manifest and strictly local assets in the existing MP Framework bundle.
 use data_encoding::BASE64;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
