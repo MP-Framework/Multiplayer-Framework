@@ -562,6 +562,11 @@ KVP is separate from `store`. Keep the serialized map within 1 MiB. NoSync names
 | `GetGameTimer` | none | Integer elapsed resource milliseconds. | `GetGameTimer()` |
 | `IsDuplicityVersion` | none | Boolean, true on server. | `IsDuplicityVersion()` |
 | `GetGameName` | none | Fixed string `sixm`. | `GetGameName()` |
+| `GetDistanceBetweenCoords` | `x1, y1, z1, x2, y2, z2, useZ` | Number, the distance between two points. `useZ` false or missing ignores height. A non-number argument raises an error. Plain maths, safe to call every frame. | `GetDistanceBetweenCoords(0,0,0,3,4,12,true)` |
+| `Vdist` | `x1, y1, z1, x2, y2, z2` | Number, the distance in 3D. A non-number argument raises an error. Safe every frame. | `Vdist(0,0,0,3,4,12)` |
+| `Vdist2` | `x1, y1, z1, x2, y2, z2` | Number, the distance in 3D squared (no square root: cheaper to compare). A non-number argument raises an error. Safe every frame. | `Vdist2(0,0,0,3,4,12)` |
+| `GetRandomIntInRange` | `a, b` | Whole number from `a` up to but not including `b`; fractions in `a` and `b` are cut off. `b <= a` gives `a`. A non-number argument raises an error. | `GetRandomIntInRange(1,7)` |
+| `GetRandomFloatInRange` | `a, b` | Number from `a` up to but not including `b`. `b <= a` gives `a`. A non-number argument raises an error. | `GetRandomFloatInRange(0,1)` |
 | `PerformHttpRequest` | `url, cb?` | Void. No network; schedules `cb(0,nil,{})`. | `PerformHttpRequest("example.com",fn)` |
 | `joaat` | `text` | Signed 32-bit case-folded hash, not a SixM model ID. | `joaat("demo")` |
 | `GetHashKey` | `value` | Number unchanged, otherwise joaat of string form. | `GetHashKey("demo")` |

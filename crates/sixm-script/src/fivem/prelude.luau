@@ -527,6 +527,38 @@ function GetGameTimer() return math.floor(sixm_now() * 1000) end
 function IsDuplicityVersion() return SIDE_SERVER end
 function GetGameName() return "sixm" end
 
+-- Distances and random numbers: plain maths, nothing kept between calls.
+local function numbers(name, ...)
+    for i = 1, select("#", ...) do
+        if raw_type((select(i, ...))) ~= "number" then error(`{name}: argument {i} must be a number`, 3) end
+    end
+end
+function GetDistanceBetweenCoords(x1, y1, z1, x2, y2, z2, use_z)
+    numbers("GetDistanceBetweenCoords", x1, y1, z1, x2, y2, z2)
+    local dz = if use_z then z2 - z1 else 0
+    return math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2 + dz ^ 2)
+end
+function Vdist(x1, y1, z1, x2, y2, z2)
+    numbers("Vdist", x1, y1, z1, x2, y2, z2)
+    return math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2 + (z2 - z1) ^ 2)
+end
+function Vdist2(x1, y1, z1, x2, y2, z2)
+    numbers("Vdist2", x1, y1, z1, x2, y2, z2)
+    return (x2 - x1) ^ 2 + (y2 - y1) ^ 2 + (z2 - z1) ^ 2
+end
+-- An empty range (`b <= a`) gives `a`, not an error.
+function GetRandomIntInRange(a, b)
+    numbers("GetRandomIntInRange", a, b)
+    a, b = math.floor(a), math.floor(b)
+    return if b > a then a + math.floor(math.random() * (b - a)) else a
+end
+function GetRandomFloatInRange(a, b)
+    numbers("GetRandomFloatInRange", a, b)
+    if not (b > a) then return a end
+    local v = a + math.random() * (b - a)
+    return if v < b then v else a
+end
+
 function joaat(text)
     local h = 0
     for i = 1, #text do

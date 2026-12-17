@@ -583,3 +583,80 @@ fn line_comments_end_at_lf_crlf_or_cr() {
         assert_eq!(translate(&source).0, format!("-- {bt}in_comment{bt}{end}local h = (-1216765807)"));
     }
 }
+
+#[test]
+fn distances_are_measured_and_the_height_is_optional() {
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        vm.load_fivem(
+            "d.lua",
+            r#"
+            got = {
+                GetDistanceBetweenCoords(0, 0, 0, 3, 4, 12, true),
+                GetDistanceBetweenCoords(0, 0, 0, 3, 4, 12, false),
+                GetDistanceBetweenCoords(0, 0, 0, 3, 4, 12),
+                GetDistanceBetweenCoords(-1.5, 2, 3, -1.5, 2, 3, true),
+                Vdist(1, 2, 3, 3, 5, 9),
+                Vdist2(1, 2, 3, 3, 5, 9),
+                Vdist2(0.5, 0.5, 0.5, 1, 1, 1),
+            }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("return got").unwrap(),
+            json!([13, 5, 5, 0, 7, 49, 0.75])
+        );
+    }
+}
+
+#[test]
+fn distances_and_ranges_refuse_what_is_not_a_number() {
+    let (vm, _) = vm(true, &Info::default());
+    for call in [
+        "GetDistanceBetweenCoords(0, 0, 0, 1, 1, '1', true)",
+        "GetDistanceBetweenCoords(vector3(0, 0, 0), vector3(1, 1, 1), true)",
+        "Vdist(0, 0, 0, 1, 1)",
+        "Vdist2(nil, 0, 0, 1, 1, 1)",
+        "GetRandomIntInRange(1)",
+        "GetRandomIntInRange('1', 5)",
+        "GetRandomFloatInRange(0, {})",
+    ] {
+        let e = vm.load_fivem("bad.lua", call).unwrap_err();
+        assert!(e.contains("must be a number"), "{call}: {e}");
+    }
+    let e = vm
+        .load_fivem("bad.lua", "Vdist(0, 0, 0, 1, 1)")
+        .unwrap_err();
+    assert!(e.contains("Vdist: argument 6"), "{e}");
+}
+
+#[test]
+fn random_numbers_stay_in_their_range() {
+    for server in [false, true] {
+        let (vm, _) = vm(server, &Info::default());
+        vm.load_fivem(
+            "r.lua",
+            r#"
+            local seen, ok = {}, true
+            for _ = 1, 1000 do
+                local n = GetRandomIntInRange(3, 6)
+                seen[n] = true
+                ok = ok and n % 1 == 0 and n >= 3 and n < 6
+                local f = GetRandomFloatInRange(-2.5, 2.5)
+                ok = ok and f >= -2.5 and f < 2.5
+                local m = GetRandomIntInRange(-4, -2)
+                ok = ok and m >= -4 and m < -2
+            end
+            got = { ok, seen[3] == true, seen[4] == true, seen[5] == true, seen[6] == nil,
+                GetRandomIntInRange(7, 7), GetRandomFloatInRange(1.5, 1.5),
+                GetRandomIntInRange(9, 2), GetRandomFloatInRange(9, 2) }
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            vm.eval("return got").unwrap(),
+            json!([true, true, true, true, true, 7, 1.5, 9, 9])
+        );
+    }
+}
