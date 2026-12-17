@@ -233,8 +233,9 @@ function showPopular(step){
   }
   $('popularDots').replaceChildren(...list.map((_,i)=>el('i',i===pop.at?'on':'')));
 }
+const popularKeys=()=>(ui.model?.servers||[]).filter(s=>s.players>0&&s.compatible!==false).sort((a,b)=>b.players-a.players||a.name.localeCompare(b.name)).slice(0,3).map(s=>s.id);
 function renderPopular(){
-  const top=(ui.model?.servers||[]).filter(s=>s.players>0&&s.compatible!==false).sort((a,b)=>b.players-a.players||a.name.localeCompare(b.name)).slice(0,3).map(s=>s.id);
+  const top=popularKeys();
   hide('popularBox',!top.length);
   const cur=pop.keys[pop.at];pop.keys=top;pop.at=Math.max(0,top.indexOf(cur));
   showPopular(0);
@@ -278,8 +279,12 @@ function footerCount(m){
 function render() {
   const m = ui.model; if (!m) return;
   ui.visible = ui.tab==='direct'?[]:items();
-  // First the server to continue on, if it is still listed; then the first one shown.
-  if (!active()) ui.selected = (history()[0] && visitItem(history()[0]).key) || ui.visible[0]?.key || m.servers[0]?.id || null;
+  // Join and Disconnect act on the selection, so it is always one on screen: in the
+  // list, the Continue card or Most popular. One a search or tab hides is let go for the
+  // server to continue on, then the first one shown, else none (and Join is off).
+  const cont=history()[0]&&visitItem(history()[0]).key;
+  const shown=k=>!!k&&(k===cont||popularKeys().includes(k)||ui.visible.some(it=>it.key===k));
+  if (!active()||!shown(ui.selected)) ui.selected = cont || ui.visible[0]?.key || null;
   const list = $('list'), prev = list.scrollTop, focus = document.activeElement?.dataset?.server;
   list.replaceChildren(...ui.visible.map(row));
   list.scrollTop=prev;

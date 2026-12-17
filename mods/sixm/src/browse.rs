@@ -88,6 +88,24 @@ pub fn pings_on(m: &Mod) -> bool {
     }
 }
 
+/// Whether a ping may go out now: the player has it on and the browser is
+/// open. Asked by the reading thread right before it pings, since the player
+/// can turn it off or close the browser while the list is still on its way.
+fn may_ping() -> bool {
+    PINGS.load(std::sync::atomic::Ordering::Relaxed) == 2 && crate::menu::browser_open()
+}
+
+/// Measures `due` if `allowed` still says so when it is time to: `None` when
+/// it doesn't, and nothing is sent.
+fn measure(due: &[(String, larp_net::ping::Target)], allowed: impl Fn() -> bool) -> Option<Vec<(String, Option<u32>)>> {
+    if due.is_empty() || !allowed() {
+        return None;
+    }
+    let found = larp_net::ping::round_trips(&due.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), PING_WAIT);
+    let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX).max(1);
+    Some(due.iter().map(|(key, _)| key.clone()).zip(found).map(|(key, rtt)| (key, rtt.map(ms))).collect())
+}
+
 pub fn set_pings(m: &Mod, on: bool) -> Result<String, String> {
     std::fs::create_dir_all(m.data_dir()).map_err(|e| e.to_string())?;
     std::fs::write(m.data_dir().join(PINGS_FILE), if on { "on" } else { "off" }).map_err(|e| e.to_string())?;
@@ -193,10 +211,8 @@ fn read(b: &mut Browse, site: &str, more: bool, pings: bool) {
         if tx.send(Got::List(listed)).is_err() {
             return;
         }
-        if !due.is_empty() {
-            let found = larp_net::ping::round_trips(&due.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(), PING_WAIT);
-            let ms = |d: Duration| u32::try_from(d.as_millis()).unwrap_or(u32::MAX).max(1);
-            let _ = tx.send(Got::Pings(due.into_iter().zip(found).map(|((key, _), rtt)| (key, rtt.map(ms))).collect()));
+        if let Some(found) = measure(&due, may_ping) {
+            let _ = tx.send(Got::Pings(found));
         }
         if news {
             let _ = tx.send(Got::News(list::news(&from).ok()));
@@ -269,7 +285,8 @@ fn with_near(listed: Result<Vec<Listed>, String>, near: Vec<Listed>) -> Result<V
 /// For the browser: reads the list again, quietly.
 pub fn refresh(m: &Mod) {
     let site = site(m);
-    let pings = pings_on(m);
+    // Only for the browser on screen: the launcher reads the list before it opens.
+    let pings = pings_on(m) && crate::menu::browser_open();
     let mut b = browse();
     if !b.answers.iter().any(|r| r.list) {
         b.quiet = true;
@@ -528,6 +545,23 @@ mod tests {
         assert_eq!(all.iter().map(|s| (s.key.as_str(), s.join.as_str(), s.listing.tags.len())).collect::<Vec<_>>(), [("a", "1.2.3.4:1", 0), ("b", "1.2.3.5:1", 1), ("c", "127.0.0.1:2", 1)]);
         assert!(with_near(Err("down".into()), vec![]).is_err());
         assert_eq!(with_near(Err("down".into()), vec![s("c", "x")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_pinged_once_the_player_has_said_no() {
+        // A server that only listens: it sees whether anything was sent at all.
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let target = larp_net::ping::Target { address: server.local_addr().unwrap().to_string(), fingerprint: "a".repeat(64), private_ok: true };
+        let due = vec![("k".to_owned(), target)];
+        let asked = std::cell::Cell::new(0);
+        assert!(measure(&due, || { asked.set(asked.get() + 1); false }).is_none());
+        assert_eq!(asked.get(), 1, "the permission is asked when it is time to ping");
+        assert!(server.recv(&mut [0; 2048]).is_err(), "nothing was sent");
+        let measured = measure(&due, || true).expect("allowed");
+        assert_eq!(measured.len(), 1);
+        assert!(server.recv(&mut [0; 2048]).is_ok(), "allowed, the server is asked");
+        assert!(measure(&[], || panic!("nothing due, nothing to ask")).is_none());
     }
 
     #[test]

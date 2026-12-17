@@ -222,6 +222,11 @@ pub fn is_open() -> bool {
     with(|s| s.open)
 }
 
+/// Whether the server browser is on screen (F8 open, not on Settings alone).
+pub fn browser_open() -> bool {
+    with(|s| s.open && !s.rebinds)
+}
+
 /// Whether the open menu is drawn with egui (`ui`), not as the page or panel.
 pub fn drawn_with_egui() -> bool {
     with(|s| s.open && s.egui)

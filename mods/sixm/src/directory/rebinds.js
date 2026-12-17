@@ -337,8 +337,9 @@ Object.defineProperty(window,'SixMRebinds',{value:Object.freeze({
     if(model&&!root.hidden){model.general=data.general;model.fluxer=data.fluxer;model.closeKey=data.closeKey;general();return;}
     model=data;draft=data.rows.map(r=>({...r}));pending=false;epoch++;
     voiceSaved=data.voice?.current||null;
-    // The levels the game allows; the numbers after ?? are for a game that doesn't say.
-    if(voiceSaved){const l=data.voice.levels;fill('voiceMic',l?.mic?.[0]??50,l?.mic?.[1]??150,data.voice.defaults.mic);fill('voiceOutput',l?.output?.[0]??0,l?.output?.[1]??150,data.voice.defaults.output);loadVoice(voiceSaved);}
+    // The levels the game allows. A game that doesn't say is one from before the
+    // limits were lowered, which still takes (and may have saved) up to 400% and 200%.
+    if(voiceSaved){const l=data.voice.levels;fill('voiceMic',l?.mic?.[0]??50,l?.mic?.[1]??400,data.voice.defaults.mic);fill('voiceOutput',l?.output?.[0]??0,l?.output?.[1]??200,data.voice.defaults.output);loadVoice(voiceSaved);}
     showTalk();draw();body.scrollTop=0;selectSection(data.controlsFirst?'controls':data.general?'general':voiceSaved?'voice':'controls');
     $(section+'Tab').focus();
   },

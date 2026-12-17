@@ -170,6 +170,9 @@ const v={enabled:true,hotMic:false,noiseSuppression:true,mic:250,output:150};
 post({type:'sixm-rebinds',rows:[],keys:[[0,'Unbound']],pads:[[0,'Unbound']],voice:{current:v,defaults:v,running:false}});
 await new Promise(r=>setTimeout(r,10));
 assert(!by('voiceTab').disabled,'Voice settings can be changed off a voice server');
+// This game sends no levels: its own limits (up to 400% and 200%) stand, and its 250% shows.
+{const top=id=>[...by(id).options].at(-1).textContent;assert(top('voiceMic')==='400%'&&top('voiceOutput')==='200%','its own limits stand: '+top('voiceMic')+' '+top('voiceOutput'));}
+assert(by('voiceMic').value==='250','a saved 250% is shown, not left blank: '+by('voiceMic').value);assert(by('voiceSave').disabled,'nothing to save until something changes');
 by('voiceTab').click();await new Promise(r=>setTimeout(r,10));
 assert(!by('voiceAway').hidden,'Off a voice server, Voice says its settings wait for one');
 post({type:'sixm-rebinds',rows:[],keys:[[0,'Unbound']],pads:[[0,'Unbound']],voice:{current:v,defaults:v,running:true}});
@@ -276,6 +279,23 @@ pad('up');
 assert(document.activeElement.dataset.server==='city'&&by('serverName').textContent==='City','Up moves back to the previous server and updates details');
 pad('accept');assert(sent[0]?.[1]?.id==='city','The selected server and joined server must match');
 `,'directory-directions');
+check('mods/sixm/src/directory/index.html',`
+post({type:'sixm-directory',mode:'free',servers:[
+  {id:'city',name:'City',mode:'free',tags:[],players:0,capacity:10,compatible:true},
+  {id:'shore',name:'Shore',mode:'free',tags:[],players:0,capacity:10,compatible:true}
+]});
+const search=q=>{by('search').value=q;by('search').dispatchEvent(new Event('input'));};
+pad('down');
+assert(by('serverName').textContent==='Shore','Shore is selected');
+search('city');
+assert(by('serverName').textContent==='City','A search that hides the selection moves it to a server shown: '+by('serverName').textContent);
+by('join').click();await new Promise(r=>setTimeout(r,10));
+assert(sent.length===1&&sent[0][0]==='/join'&&sent[0][1].id==='city','Join goes to the server on screen: '+JSON.stringify(sent));
+search('nothing like it');
+assert(by('join').disabled&&by('serverName').textContent==='Select a server','With nothing shown, nothing is selected and Join is off');
+pad('accept');await new Promise(r=>setTimeout(r,10));
+assert(sent.length===1,'A does nothing either: '+JSON.stringify(sent));
+`,'directory-search-hides-selection');
 check('mods/sixm/src/directory/index.html',`
 const now=Math.floor(Date.now()/1000);
 const model={type:'sixm-directory',mode:'free',player:'Pilot',servers:[
