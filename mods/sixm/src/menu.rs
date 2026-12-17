@@ -910,15 +910,18 @@ fn starred(mut favourites: Vec<String>, key: &str, on: Option<bool>) -> Vec<Stri
 
 /// Stars or unstars a server, and saves it.
 fn star(m: &Mod, key: &str, on: Option<bool>) -> Result<(), String> {
+    star_in(&m.data_dir(), key, on)?;
+    crate::ui::reload_store(m);
+    Ok(())
+}
+
+fn star_in(dir: &std::path::Path, key: &str, on: Option<bool>) -> Result<(), String> {
     // From the file, not what was read when the menu opened: Classic may
     // have starred others since, and saving ours would drop theirs.
-    let saved = store::favourites(&m.data_dir());
-    let favourites = with(|s| {
-        s.favourites = starred(saved, key, on);
-        s.favourites.clone()
-    });
-    store::save_favourites(&m.data_dir(), &favourites)?;
-    crate::ui::reload_store(m);
+    let favourites = starred(store::favourites(dir), key, on);
+    // Saved first: a star that can't be saved isn't kept, so the next model doesn't bring it back.
+    store::save_favourites(dir, &favourites)?;
+    with(|s| s.favourites = favourites);
     Ok(())
 }
 fn browser_calls(m: &Mod, servers: &[Listed]) {
@@ -2264,6 +2267,22 @@ mod tests {
         assert_eq!(starred(f.clone(), "b", Some(true)), ["a", "b"]);
         assert_eq!(starred(f.clone(), "a", None), ["b"]);
         assert_eq!(starred(f.clone(), "c", Some(false)), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_star_that_could_not_be_saved_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("sixm-star-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the folder should be: nothing can be saved in it.
+        let blocked = dir.join("not-a-folder");
+        std::fs::write(&blocked, "").unwrap();
+        with(|s| s.favourites = vec!["a".into()]);
+        assert!(star_in(&blocked, "b", Some(true)).is_err());
+        assert_eq!(with(|s| s.favourites.clone()), ["a"], "kept only once saved");
+        star_in(&dir, "b", Some(true)).unwrap();
+        assert_eq!(with(|s| s.favourites.clone()), ["b"], "the file's stars, with the new one");
+        assert_eq!(store::favourites(&dir), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

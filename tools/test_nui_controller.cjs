@@ -110,7 +110,9 @@ assert(by('welcomeFluxer').disabled&&by('welcomeFluxerNote').textContent.include
 post(model);by('guideOpen').click();
 assert(document.querySelector('.shell').classList.contains('is-welcome')&&getComputedStyle(document.querySelector('[data-tab=favourites]')).display==='none','The Guide from Welcome shows no browser tabs');
 assert(by('settingsOpen').disabled&&by('account').disabled&&getComputedStyle(by('account')).display==='none','No Settings or account before there is a name');
-by('guideOpen').click();
+post({type:'sixm-directory-park'});
+assert(!document.querySelector('.shell').classList.contains('is-welcome')&&!by('settingsOpen').disabled&&!by('account').disabled,'Closing Welcome leaves no hidden header for Settings');
+post(model);
 post({...model,setup:null});pad('tertiary');
 assert(!by('guide').hidden,'Y must open guide');pad('back');assert(by('guide').hidden,'B must exit guide');
 `,'welcome');

@@ -386,6 +386,8 @@ window.addEventListener('message',({data})=>{
     ui.model=null; ui.building=null; ui.visible=[]; ui.picture=''; ui.header=null; ui.setupKey=null; ui.nameError=''; ui.selected=null; ui.tab='servers'; ui.after=null;
     document.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab==='servers')));
     txt('directError','');
+    // Welcome's hidden header isn't left for Settings, which may open next without a model.
+    $('app').classList.remove('is-welcome');$('settingsOpen').disabled=false;$('account').disabled=false;
     return;
   }
   if (data?.type === 'sixm-directory-start') {

@@ -50,14 +50,13 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || (a == 100 && (64..128).contains(&b))
                 || a >= 240)
         }
+        // Only global unicast (2000::/3), which leaves out this machine, link- and site-local, unique
+        // local, NAT64, IPv4-compatible and multicast in one go; less the documentation ranges in it.
         IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-                || first == 0x2001 && v6.segments()[1] == 0x0db8)
+            let [first, second, ..] = v6.segments();
+            (first & 0xe000) == 0x2000
+                && !(first == 0x2001 && second == 0x0db8)
+                && (first & 0xfff0) != 0x3ff0
         }
     }
 }
@@ -201,7 +200,11 @@ mod tests {
             "fe80::1",
             "ff02::1",
             "2001:db8::1",
+            "3fff::1",
             "::ffff:192.168.1.1",
+            "64:ff9b::c0a8:101",
+            "fec0::1",
+            "::c0a8:101",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }

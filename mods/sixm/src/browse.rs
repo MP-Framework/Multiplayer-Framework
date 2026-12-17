@@ -186,8 +186,10 @@ fn read(b: &mut Browse, site: &str, more: bool, pings: bool) {
     let local_list = from.starts_with("http://");
     std::thread::spawn(move || {
         let near = std::thread::spawn(|| larp_net::nearby::ask("*"));
-        let listed = with_near(list::fetch(&from).map_err(|e| e.to_string()), near.join().unwrap_or_default());
-        let due = if pings { due_pings(listed.as_deref().unwrap_or_default(), &measured, local_list) } else { Vec::new() };
+        let near = near.join().unwrap_or_default();
+        let found: Near = near.iter().map(|n| (n.key.clone(), n.join.clone())).collect();
+        let listed = with_near(list::fetch(&from).map_err(|e| e.to_string()), near);
+        let due = if pings { due_pings(listed.as_deref().unwrap_or_default(), &measured, local_list, &found) } else { Vec::new() };
         if tx.send(Got::List(listed)).is_err() {
             return;
         }
@@ -206,8 +208,9 @@ fn read(b: &mut Browse, site: &str, more: bool, pings: bool) {
 
 /// The servers to measure: those of this protocol, with a certificate to
 /// check, not measured lately. A server may be at a private address only
-/// when it was found on this network, or the list is read from there.
-fn due_pings(servers: &[Listed], measured: &[String], local_list: bool) -> Vec<(String, larp_net::ping::Target)> {
+/// when the list is read from this network, or this PC found it there at that
+/// address: what a public list says (its key, its tags) is not taken for it.
+fn due_pings(servers: &[Listed], measured: &[String], local_list: bool, near: &Near) -> Vec<(String, larp_net::ping::Target)> {
     servers
         .iter()
         .filter(|s| s.listing.version == larp_net::proto::VERSION && s.listing.fingerprint.len() == 64 && !measured.contains(&s.key))
@@ -216,7 +219,7 @@ fn due_pings(servers: &[Listed], measured: &[String], local_list: bool) -> Vec<(
             let target = larp_net::ping::Target {
                 address: s.join.clone(),
                 fingerprint: s.listing.fingerprint.clone(),
-                private_ok: local_list || s.listing.tags.first().is_some_and(|t| t == NEAR_TAG),
+                private_ok: local_list || near.get(&s.key).is_some_and(|at| *at == s.join),
             };
             (s.key.clone(), target)
         })
@@ -236,6 +239,9 @@ pub fn news() -> Vec<list::News> {
 /// The tag of a server in this home (shown on its card).
 pub const NEAR_TAG: &str = "your network";
 
+/// Where each server this PC found on its network is, by key.
+type Near = HashMap<String, String>;
+
 /// The list, with the servers on this PC and in this home: those not on the
 /// list are added, joined where they are. With one of those found, a list that
 /// could not be read is no error.
@@ -244,6 +250,10 @@ fn with_near(listed: Result<Vec<Listed>, String>, near: Vec<Listed>) -> Result<V
         Err(e) if near.is_empty() => return Err(e),
         listed => listed.unwrap_or_default(),
     };
+    // Only this PC finds out that a server is in this home: a list can't say so.
+    for s in &mut all {
+        s.listing.tags.retain(|t| !t.trim().eq_ignore_ascii_case(NEAR_TAG));
+    }
     for mut n in near {
         match all.iter_mut().find(|s| s.key == n.key) {
             Some(s) => s.listing.tags.insert(0, NEAR_TAG.into()),
@@ -338,6 +348,8 @@ pub fn tick(m: &Mod) {
                 }
                 listed_back(m, listed);
             }
+            // Round trips still on their way when ping was turned off are dropped.
+            Got::Pings(_) if !pings_on(m) => {}
             Got::Pings(found) => {
                 let now = Instant::now();
                 let mut b = browse();
@@ -480,11 +492,11 @@ mod tests {
         };
         let fp = "ab".repeat(32);
         let v = larp_net::proto::VERSION;
-        let due = due_pings(&[s("new", v, &fp), s("newer", v + 1, &fp), s("bare", v, ""), s("seen", v, &fp)], &["seen".into()], false);
+        let due = due_pings(&[s("new", v, &fp), s("newer", v + 1, &fp), s("bare", v, ""), s("seen", v, &fp)], &["seen".into()], false, &Near::new());
         assert_eq!(due.len(), 1);
         assert_eq!((due[0].0.as_str(), due[0].1.address.as_str(), due[0].1.fingerprint.as_str()), ("new", "new.example:1", fp.as_str()));
         let many: Vec<Listed> = (0..40).map(|i| s(&format!("s{i}"), v, &fp)).collect();
-        assert_eq!(due_pings(&many, &[], false).len(), PING_MOST);
+        assert_eq!(due_pings(&many, &[], false, &Near::new()).len(), PING_MOST);
     }
 
     #[test]
@@ -496,10 +508,16 @@ mod tests {
             listing: larp_net::list::Listing { version: larp_net::proto::VERSION, fingerprint: fp, ..Default::default() },
             seen: 0,
         };
-        assert!(!due_pings(std::slice::from_ref(&listed), &[], false)[0].1.private_ok, "from a public list");
-        assert!(due_pings(std::slice::from_ref(&listed), &[], true)[0].1.private_ok, "a list read from home");
+        let none = Near::new();
+        assert!(!due_pings(std::slice::from_ref(&listed), &[], false, &none)[0].1.private_ok, "from a public list");
+        assert!(due_pings(std::slice::from_ref(&listed), &[], true, &none)[0].1.private_ok, "a list read from home");
+        // A public list's own tag says nothing: only where this PC found the server counts.
         listed.listing.tags.insert(0, NEAR_TAG.into());
-        assert!(due_pings(&[listed], &[], false)[0].1.private_ok, "found on this network");
+        assert!(!due_pings(std::slice::from_ref(&listed), &[], false, &none)[0].1.private_ok, "a list's tag");
+        let elsewhere = Near::from([("k".to_owned(), "192.168.1.9:30120".to_owned())]);
+        assert!(!due_pings(std::slice::from_ref(&listed), &[], false, &elsewhere)[0].1.private_ok, "its key, found at another address");
+        let here = Near::from([("k".to_owned(), "192.168.1.5:30120".to_owned())]);
+        assert!(due_pings(&[listed], &[], false, &here)[0].1.private_ok, "found on this network");
     }
 
     #[test]
@@ -510,6 +528,18 @@ mod tests {
         assert_eq!(all.iter().map(|s| (s.key.as_str(), s.join.as_str(), s.listing.tags.len())).collect::<Vec<_>>(), [("a", "1.2.3.4:1", 0), ("b", "1.2.3.5:1", 1), ("c", "127.0.0.1:2", 1)]);
         assert!(with_near(Err("down".into()), vec![]).is_err());
         assert_eq!(with_near(Err("down".into()), vec![s("c", "x")]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_list_cannot_say_a_server_is_in_this_home() {
+        let s = |key: &str, tags: &[&str]| Listed {
+            key: key.into(),
+            join: "1.2.3.4:1".into(),
+            listing: larp_net::list::Listing { tags: tags.iter().map(|t| (*t).into()).collect(), ..Default::default() },
+            seen: 0,
+        };
+        let all = with_near(Ok(vec![s("a", &[NEAR_TAG, "rp"]), s("b", &[" Your Network "])]), vec![]).unwrap();
+        assert_eq!(all.iter().map(|s| s.listing.tags.clone()).collect::<Vec<_>>(), [vec!["rp".to_owned()], vec![]]);
     }
 
     #[test]
