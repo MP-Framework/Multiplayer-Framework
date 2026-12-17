@@ -135,6 +135,7 @@ pub struct View {
     /// Shared car, other occupant, stars, receipt time. Expires on the client.
     pub shared_wanted: Option<(u32, u32, u8, Instant)>,
     pub shove_poses: HashMap<u32,(u32,u32)>,
+    pub held: crate::grapple::Held,
     pub map_snapshot:crate::world::Mirror,
     pub id: Option<u32>,
     /// Everyone else, by id.
@@ -251,6 +252,7 @@ impl View {
         self.history.remove(&id);
         self.poses.remove(&id);
         self.shove_poses.remove(&id);
+        self.held.forget(id);
         self.pose_windows.remove(&(false,id));
         self.player_radios.remove(&id);
         self.looks.remove(&id);
@@ -467,6 +469,7 @@ enum Cmd {
     Ping(u32),
     State(PlayerState),
     Pose(u32, Vec<u8>),
+    Grapple(crate::grapple::Frame),
     ObjectPose(u32, u32, Vec<u8>),
     ThingAt(crate::proto::ThingMotion),
     Radio(EntityRef, u32, VehicleRadio),
@@ -611,6 +614,11 @@ impl Client {
         Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::PHONE_HELD), Ways::usual(), None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn connect_without_grapple(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
+        Self::connect_by(addr, name, identity, None, (Some(true), true, None, false, false, crate::world::GRAPPLE), Ways::usual(), None)
+    }
+
     /// A game from before [`crate::world::COMPACT_VOICE`]: a wideband one still gets each voice frame whole.
     #[cfg(test)]
     pub(crate) fn connect_without_compact_voice(addr: &str, name: &str, identity: Identity) -> Result<Client, Error> {
@@ -738,6 +746,10 @@ impl Client {
     /// Our ped's body pose, counted by `seq`.
     pub fn send_pose(&self, seq: u32, pose: Vec<u8>) {
         let _ = self.cmd.send(Cmd::Pose(seq, pose));
+    }
+
+    pub fn send_grapple(&self, frame: crate::grapple::Frame) {
+        let _ = self.cmd.send(Cmd::Grapple(frame));
     }
 
     /// Where a thing we let go of is now, while it moves.
@@ -1056,7 +1068,13 @@ async fn run(
     let to = conn.remote_address();
     lock(&view).server = tls::peer_fingerprint(&conn);
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Io(e.to_string()))?;
-    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer_without(if downloads.is_some() { withheld } else { withheld | crate::world::STREAM_FILES }), fluxer: None }).await?;
+    // The relay can serve peers with playback support. Until the game can
+    // render the held player, only the protocol tests opt in here.
+    #[cfg(not(test))]
+    let withheld = withheld | crate::world::GRAPPLE;
+    // What we left out of the offer stays off whatever the reply says.
+    let not_offered = if downloads.is_some() { withheld } else { withheld | crate::world::STREAM_FILES };
+    write_msg(&mut send, &ClientMsg::Hello { name, key: identity.public_hex(), version: VERSION, build, outfits, street: street.then_some(true), things: offer_things.then_some(true), mod_v1: crate::world::offer_without(not_offered), fluxer: None }).await?;
     let (nonce, required, catalogue) = match read_msg::<ServerMsg>(&mut recv).await? {
         Some(ServerMsg::Challenge { nonce, fluxer_required, catalogue }) => (nonce, fluxer_required, catalogue),
         Some(ServerMsg::Refused { reason }) => {
@@ -1090,7 +1108,7 @@ async fn run(
             v.console = console;
             v.things_enabled = offer_things && things == Some(true);
             v.street_session = street_session.filter(|_| street);
-            v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0);
+            v.mod_bits = crate::world::accepted(mod_v1).unwrap_or(0) & !not_offered;
             let shove = v.mod_bits & crate::world::SHOVE != 0;
             v.vehicle_looks = vehicle_looks.unwrap_or(false);
             v.objects = objects.iter().map(|o| (o.id, o.clone())).collect();
@@ -1124,6 +1142,7 @@ async fn run(
     let _ = events.send(Event::Connected { id, players: players.len() });
 
     let compact_poses = lock(&view).mod_bits & crate::world::COMPACT_POSE != 0;
+    let grapple = lock(&view).mod_bits & crate::world::GRAPPLE != 0;
     let compact_states = lock(&view).mod_bits & crate::world::COMPACT_STATE != 0;
     let out = Outbox::new(conn.clone(), Duration::ZERO);
     let start = Instant::now();
@@ -1172,6 +1191,11 @@ async fn run(
                 }
                 Some(Cmd::Pose(seq, pose)) => {
                     out.send(Kind::Pose(Thing::Player(0)), crate::proto::encode_pose(0, seq, &pose).into());
+                }
+                Some(Cmd::Grapple(frame)) => {
+                    if grapple && frame.actor == id && let Some(bytes) = frame.encode() {
+                        let _ = conn.send_datagram(bytes.into());
+                    }
                 }
                 Some(Cmd::ObjectPose(id, seq, pose)) => {
                     out.send(Kind::Pose(Thing::Object(id)), crate::proto::encode_object_pose(id, seq, &pose).into());
@@ -1343,6 +1367,14 @@ async fn run(
                 Ok(bytes) if crate::proto::decode_voice(&bytes).is_some() => {
                     if let Some((from, seq, frame)) = crate::proto::decode_voice(&bytes) {
                         lock(&view).heard_voice(from, seq, frame);
+                    }
+                }
+                Ok(bytes) if grapple && bytes.first() == Some(&crate::grapple::TAG) => {
+                    if let Some(frame) = crate::grapple::Frame::decode(&bytes) && frame.target == id {
+                        let mut v = lock(&view);
+                        if v.players.contains_key(&frame.actor) {
+                            v.held.receive(frame, Instant::now());
+                        }
                     }
                 }
                 Ok(bytes) if compact_poses && bytes.first() == Some(&crate::compact_pose::TAG) => {
