@@ -1085,6 +1085,14 @@ impl Placed {
         if let Some(set) = self.by_owner.get_mut(owner) {
             set.clear(m);
         }
+        self.forget_failures(owner);
+    }
+
+    /// `owner`'s clothes that couldn't be put on are forgotten: it stopped,
+    /// and if it starts again before its people are gone, the same people in
+    /// the same clothes are tried again rather than made undressed.
+    fn forget_failures(&mut self, owner: &str) {
+        self.fallen.remove(owner);
     }
 
     /// Everyone's people given up: a server left.
@@ -1092,6 +1100,7 @@ impl Placed {
         for set in self.by_owner.values_mut() {
             set.clear(m);
         }
+        self.fallen.clear();
         self.undress();
     }
 
@@ -1864,5 +1873,28 @@ mod tests {
         // The same person as before: still made undressed.
         let mut fallen = HashMap::from([(0, fell)]);
         assert!(!as_made(&[dressed(0.0)], &looks, &mut fallen)[0].dressed);
+    }
+
+    #[test]
+    fn a_resource_that_stops_takes_its_failures_with_it() {
+        let dressed = Want { dressed: true, model: 7, ..spot(0.0) };
+        let shirt = clothes(&[SHIRT]);
+        let fell = Fallen { asked: dressed, look: shirt.clone(), key: Some(KEY) };
+        let mut placed = Placed::default();
+        let a = Guid { low: 1, high: 0 };
+        placed.stand("shop", dressed, a);
+        placed.stand("guard", dressed, Guid { low: 2, high: 0 });
+        for owner in ["shop", "guard"] {
+            placed.fallen.entry(owner.to_owned()).or_default().insert(0, fell.clone());
+        }
+        // The shop stops while its person is still here: its failure goes,
+        // the guard's stays.
+        placed.forget_failures("shop");
+        assert!(placed.has_set("shop"), "its people go on later turns");
+        assert!(!placed.fallen.contains_key("shop"));
+        assert!(placed.fallen.contains_key("guard"));
+        // Started again with the same person in the same clothes: dressed.
+        let mut none = placed.fallen.remove("shop").unwrap_or_default();
+        assert_eq!(as_made(&[dressed], &[Some(shirt)], &mut none), [dressed]);
     }
 }
