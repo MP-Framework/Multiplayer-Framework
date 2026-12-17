@@ -108,6 +108,8 @@ export function compile(raw) {
     list.forEach((r, i) => {
       const where = `rules[${i}]`;
       if (!r || typeof r !== "object" || Array.isArray(r)) return problems.push(`${where}: not an object`);
+      // Any problem found from here on skips the whole rule, never half of it.
+      const before = problems.length;
       for (const k of Object.keys(r)) {
         if (!["match", "block", "set", "note"].includes(k)) problems.push(`${where}: unknown field "${k}"`);
       }
@@ -116,29 +118,23 @@ export function compile(raw) {
         return problems.push(`${where}: "match" needs at least one of ${FIELDS.join(", ")}`);
       }
       const match = {};
-      let bad = false;
       for (const [k, v] of Object.entries(m)) {
         if (!KINDS[k]) {
           problems.push(`${where}: match.${k} is not one of ${FIELDS.join(", ")}`);
-          bad = true;
           continue;
         }
         const tests = many(v).map(KINDS[k]);
         if (!tests.length || tests.some((t) => !t)) {
           problems.push(`${where}: match.${k} has a value that is not a valid ${k}`);
-          bad = true;
           continue;
         }
         match[k] = tests;
       }
       if (r.block !== undefined && typeof r.block !== "boolean") {
         problems.push(`${where}: "block" is not true or false`);
-        bad = true;
       }
-      const before = problems.length;
       const set = checkSet(r.set, where, problems);
-      // A rule with a wrong part is skipped whole, never half applied.
-      if (bad || problems.length > before) return;
+      if (problems.length > before) return;
       if (r.block !== true && !set) return problems.push(`${where}: neither "block": true nor a "set"`);
       rules.push({ match, block: r.block === true, set: r.block === true ? null : set });
     });
@@ -154,15 +150,16 @@ function joinHost(join) {
 }
 
 /**
- * The IPs and host name a listing can be known by. `join` counts too: rows
- * stored before `from` existed, and rows copied from the public list while the
- * database is paused, have their sender's address only there.
+ * The IPs and host name a listing can be known by: `from`, the address its
+ * heartbeats come from, and the hosts in `address` and `join`. `join` covers
+ * rows with no known sender, such as rows copied from the public list while
+ * the database is paused.
  */
-function addresses(row) {
+function addresses(row, from) {
   const ips = [];
   let host = "";
-  const from = parseIp(row.from);
-  if (from) ips.push(from);
+  const sender = parseIp(from);
+  if (sender) ips.push(sender);
   for (const h of [row.address, joinHost(row.join)]) {
     if (typeof h !== "string" || !h) continue;
     const a = parseIp(h);
@@ -188,11 +185,13 @@ function matches(match, row, at) {
 
 /**
  * What the rules say about one listing: `block`, and the fields to show in
- * place of its own (later rules win). `row` is a listing with `key` and,
- * where known, `from` (the address its heartbeats come from).
+ * place of its own (later rules win). `row` is a listing with `key`; `from`,
+ * where known, is the address its heartbeats come from. That address is never
+ * part of the listing: the store keeps it apart (its `owner`), so no version
+ * of /api/servers can show it.
  */
-export function verdict(mod, row) {
-  const at = addresses(row);
+export function verdict(mod, row, from = "") {
+  const at = addresses(row, from);
   let set = null;
   for (const r of mod.rules) {
     if (!matches(r.match, row, at)) continue;
@@ -202,11 +201,11 @@ export function verdict(mod, row) {
   return { block: false, set };
 }
 
-/** The listings the list may show, as it shows them. */
-export function moderate(mod, rows) {
+/** The listings the list may show, as it shows them. `owners` maps a key to its sender's address. */
+export function moderate(mod, rows, owners = new Map()) {
   const out = [];
   for (const row of rows) {
-    const v = verdict(mod, row);
+    const v = verdict(mod, row, owners.get(row.key));
     if (v.block) continue;
     out.push(v.set ? { ...row, ...v.set } : row);
   }

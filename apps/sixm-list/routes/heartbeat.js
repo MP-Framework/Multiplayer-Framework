@@ -58,11 +58,11 @@ export async function POST(request) {
 
   const listing = listingOf(p, ip);
   if (typeof listing === "string") return json(400, { error: listing });
-  // Kept with the listing, never shown: IP rules apply to what is already listed.
-  const entry = { ...listing, key: p.key, time: p.time, seen: now, since: before?.since ?? now, ...(ip ? { from: ip } : {}) };
+  const entry = { ...listing, key: p.key, time: p.time, seen: now, since: before?.since ?? now };
   // Blocked by moderation.json: one plain answer whatever the rule, which an
   // old sixm-server already prints as "not listed: the list said 403 ...".
-  if (verdict(current(), entry).block) return json(403, { error: REFUSED });
+  // `ip` is not stored in the listing: the store keeps it apart as `ownerIp`.
+  if (verdict(current(), entry, ip).block) return json(403, { error: REFUSED });
   const put = await store.put(p.key, entry, KEEP_FOR, {
     ownerIp: ip,
     maxServers: limits.maxServers,

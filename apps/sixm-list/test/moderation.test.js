@@ -63,6 +63,25 @@ test("a heartbeat from a blocked IP or range is refused, saying no more than tha
   assert.equal(rows[0].from, undefined, "the sender's address is never shown");
 });
 
+test("the sender's address is never in a stored listing, yet IP rules still see it", async (t) => {
+  t.after(done);
+  // What any deployment, old or new, reads and shares is the listing value:
+  // a rollback or an old instance mid-rollout must find no address in it.
+  // A host listed under --public sends from an address it never published.
+  const st = createMemoryStore();
+  setStore(st);
+  setModeration({});
+  const s = server();
+  assert.equal((await POST(beat(s, { ...listing, address: "play.example.net" }, "192.0.2.10"))).status, 200);
+  const [stored] = await st.all();
+  assert.equal(stored.key, s.key);
+  assert.ok(!JSON.stringify(stored).includes("192.0.2.10"), "not in the listing");
+  assert.ok(!JSON.stringify(st.record(s.key).value).includes("192.0.2.10"), "not in what is copied to the database");
+  assert.equal((await st.owners()).get(s.key), "192.0.2.10", "kept apart, as the owner");
+  setModeration({ blocked_ips: ["192.0.2.10"] });
+  assert.deepEqual(await list(), []);
+});
+
 test("a blocked host can't list itself through another address with --public", async (t) => {
   t.after(done);
   fresh({ blocked_ips: ["192.0.2.10"], rules: [{ match: { host: "*.example.net" }, block: true }] });
@@ -135,14 +154,14 @@ test("every part of a match must hold, and block wins over set", () => {
     ],
   });
   assert.deepEqual(mod.problems, []);
-  const row = { ...listing, key: "cd".repeat(32), from: "198.51.100.3" };
-  assert.deepEqual(verdict(mod, row), { block: false, set: { name: "A", description: "B" } });
-  assert.deepEqual(verdict(mod, { ...row, from: "203.0.113.1" }), { block: false, set: { description: "B" } });
-  assert.deepEqual(verdict(mod, { ...row, from: "192.0.2.1" }), { block: true, set: null });
-  assert.deepEqual(moderate(mod, [{ ...row, from: "192.0.2.1" }]), []);
+  const row = { ...listing, key: "cd".repeat(32) };
+  assert.deepEqual(verdict(mod, row, "198.51.100.3"), { block: false, set: { name: "A", description: "B" } });
+  assert.deepEqual(verdict(mod, row, "203.0.113.1"), { block: false, set: { description: "B" } });
+  assert.deepEqual(verdict(mod, row, "192.0.2.1"), { block: true, set: null });
+  assert.deepEqual(moderate(mod, [row], new Map([[row.key, "192.0.2.1"]])), []);
 });
 
-test("a wrong entry is skipped and named; the rest still apply", () => {
+test("a wrong entry is skipped whole and named; the rest still apply", () => {
   const mod = compile({
     blocked_ips: ["192.0.2.1", "not an ip", "198.51.100.0/40"],
     rules: [
@@ -153,15 +172,16 @@ test("a wrong entry is skipped and named; the rest still apply", () => {
       { match: { name: "x" } },
       { match: { name: "x" }, set: { name: "y".repeat(49) } },
       { match: { name: "x" }, block: "yes" },
-      { match: { tag: "spam" }, block: true, why: "a typo" },
+      { match: { tag: "typo" }, block: true, why: "a typo" },
       { match: { tag: "spam" }, block: true },
     ],
     extra: 1,
   });
   assert.equal(mod.problems.length, 11, mod.problems.join("\n"));
-  assert.equal(mod.rules.length, 3, "192.0.2.1, the rule with a typo'd field, and the good one");
-  assert.ok(verdict(mod, { ...listing, from: "192.0.2.1" }).block);
+  assert.equal(mod.rules.length, 2, "192.0.2.1 and the good rule");
+  assert.ok(verdict(mod, listing, "192.0.2.1").block);
   assert.ok(verdict(mod, { ...listing, tags: ["spam"] }).block);
+  assert.ok(!verdict(mod, { ...listing, tags: ["typo"] }).block, "a rule with a typo'd field is not half applied");
   assert.deepEqual(compile(null).problems, ["the file is not a JSON object"]);
   assert.deepEqual(compile([]).rules, []);
 });

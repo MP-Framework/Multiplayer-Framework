@@ -74,7 +74,9 @@ the site is redeployed, on the next read of the list (no need to wait for heartb
 - `match` takes one or more of these, and a rule applies when all of them hold. Each takes one
   value or a list of values (any of them).
   - `ip`: IP or range. Matches the address the heartbeats come from, and the listed address
-    (`--public`, or the host in `join`) when that is an IP.
+    (`--public`, or the host in `join`) when that is an IP. The sending address is never part
+    of the stored listing: the store keeps it apart, as the listing's owner (the same record
+    the per-IP limits use), so no version of `/api/servers` can show it.
   - `key`: the server's public key (the `key` in `/api/servers`). It stays the same across
     addresses until the host makes a new `sixm-server.key`.
   - `host`: the listed host name (`--public`). `example.net` matches that name only;
@@ -94,7 +96,8 @@ the site is redeployed, on the next read of the list (no need to wait for heartb
   ones win per field; a block wins over any `set`.
 - `note`: for maintainers, never sent.
 - A wrong entry is skipped and logged (`moderation.json: ... (skipped)`), and the rest still
-  apply. `npm test` fails while the file has one.
+  apply. A rule with any wrong part (an unknown field, a bad value) is skipped whole, never half
+  applied. `npm test` fails while the file has one.
 - Listings have no icon yet. When one is added it belongs in `set` next to the others.
 - Only documentation addresses (192.0.2.x, 198.51.100.x, 203.0.113.x, 2001:db8::/32) in examples,
   tests and pull request text.
