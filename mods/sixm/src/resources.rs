@@ -4258,19 +4258,22 @@ fn car_door_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
     })
 }
 
-/// `car.tune({power?, top?})` and `car.tuned()`: the power and the top speed
-/// of the car you drive (see `car_tune`). The tune is kept while the resource
-/// runs and goes with it, so a resource that stops or fails to start leaves
-/// no car tuned (`Rt::stop`, `drop_claims`). `car.tune` answers true, and why
-/// as a second value when the vehicle driven now is not one power and top
-/// speed go on (the tune is kept for the next road car or motorbike).
+/// `car.tune({power?, top?, grip?})` and `car.tuned()`: the power, the top
+/// speed and the grip of the car you drive (see `car_tune`; `grip` corrects the
+/// car's path every frame and is not tyre grip). The tune is kept while the
+/// resource runs and goes with it, so a resource that stops or fails to start
+/// leaves no car tuned (`Rt::stop`, `drop_claims`). `car.tune` answers true,
+/// and why as a second value when part of it does not go on the vehicle driven
+/// now: a `grip` (other than 1.0) out of a road car is dropped and the rest set,
+/// and power and top speed out of a road car or motorbike are kept for the next.
 fn car_tune_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<(), String> {
     let owner = vm.name().to_owned();
     let (shared, m) = (shared.clone(), m.clone());
     vm.function("car", "tune", move |_, v: Value| {
         let tune = crate::car_tune::parse(&v).map_err(mlua::Error::runtime)?;
+        let (tune, why) = crate::car_tune::check(&m, shared.borrow().view.as_deref(), tune);
         crate::car_tune::set(&owner, tune);
-        Ok((true, crate::car_tune::refusal(&m, shared.borrow().view.as_deref(), tune)))
+        Ok((true, why))
     })?;
     vm.function("car", "tuned", |lua, ()| {
         let t = crate::car_tune::wanted();
@@ -4280,6 +4283,7 @@ fn car_tune_functions(vm: &Vm, shared: &Rc<RefCell<Shared>>, m: &Mod) -> Result<
         let out = lua.create_table()?;
         out.set("power", t.power)?;
         out.set("top", t.top)?;
+        out.set("grip", t.grip)?;
         Ok(Some(out))
     })
 }
@@ -7050,7 +7054,7 @@ mod input_tests {
         for name in ["tune-stop-taxi", "tune-stop-bus"] {
             let vm = Vm::new(name, Limits::CLIENT, |_| {}).unwrap();
             rt.running.insert(name.into(), Running { vm: vm.into(), hash: "same".into() });
-            crate::car_tune::set(name, crate::car_tune::Tune { power: Some(2.0), top: None });
+            crate::car_tune::set(name, crate::car_tune::Tune { power: Some(2.0), top: None, grip: None });
         }
         rt.stop(&m, "tune-stop-taxi");
         assert_eq!(crate::car_tune::wanted().power, Some(2.0), "the other one's stays");
