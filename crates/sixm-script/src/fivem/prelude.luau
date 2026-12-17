@@ -687,7 +687,10 @@ if SIDE_SERVER then
         return nil
     end
     function GetPlayerEndpoint() return "" end
-    function GetPlayerPing() return 0 end
+    function GetPlayerPing(id)
+        local p = who(id)
+        return if p and p.ping then p.ping else 0
+    end
     function DropPlayer(id, why) return sixm_kick(tonumber(id) or 0, why) end
     function IsPlayerAceAllowed(id) return sixm_admin(tonumber(id) or -1) end
     function IsPrincipalAceAllowed() return false end

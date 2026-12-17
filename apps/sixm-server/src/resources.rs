@@ -1426,6 +1426,7 @@ impl Host {
             let list: Vec<Json> = h.players().iter().map(|p| {
                 let mut j = player_json(p, h.player(p.id).and_then(|(_, pos)| pos), h.zone(p.id), h.fluxer(p.id), h.seat(p.id));
                 with_weapon(&mut j, h.weapon(p.id));
+                with_ping(&mut j, h.ping(p.id));
                 j
             }).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
@@ -1462,6 +1463,7 @@ impl Host {
             Some((p, pos)) => {
                 let mut j = player_json(&p, pos, h.zone(id), h.fluxer(id), h.seat(id));
                 with_weapon(&mut j, h.weapon(id));
+                with_ping(&mut j, h.ping(id));
                 sixm_script::to_lua(lua, &j)
             }
             None => Ok(Value::Nil),
@@ -1808,6 +1810,14 @@ fn player_json(p: &PlayerInfo, pos: Option<[f32; 3]>, zone: Option<u32>, fluxer:
         None => {}
     }
     j
+}
+
+/// `ping`: the round trip to the player in whole milliseconds, as their
+/// connection last measured it. Only `player` and `players` carry it.
+fn with_ping(player: &mut Json, ping: Option<u32>) {
+    if let Some(p) = ping {
+        player["ping"] = Json::from(p);
+    }
 }
 
 /// `weapon`: the hash of what the player's last state said they hold, as hex

@@ -2208,7 +2208,12 @@ export const compat = [
         d: "Only license is available.",
       },
       { n: "GetPlayerEndpoint", a: "id", r: "string", d: "Always empty." },
-      { n: "GetPlayerPing", a: "id", r: "number", d: "Always 0." },
+      {
+        n: "GetPlayerPing",
+        a: "id",
+        r: "number",
+        d: "The round trip to the player in whole milliseconds, from the connection's own running estimate. 0 for no such player. Safe to read every frame.",
+      },
       { n: "DropPlayer", a: "id, why?", r: "boolean", d: "Kicks the player." },
       {
         n: "IsPlayerAceAllowed",

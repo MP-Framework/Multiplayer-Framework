@@ -579,6 +579,62 @@ end)
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A script reads a player's ping from `player(id).ping` and `players()`: a
+/// whole number of milliseconds, there for anyone connected.
+#[test]
+fn scripts_read_the_ping_of_a_player() {
+    let root = std::env::temp_dir().join(format!("sixm-ping-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("ping")).unwrap();
+    std::fs::write(root.join("ping/resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+    let script = r#"register_command("ping", function(src, args)
+    local of = tonumber(args[1])
+    local listed = nil
+    for _, p in ipairs(players()) do if p.id == of then listed = p.ping end end
+    net.emit(src, "ping:is", type(player(of).ping), type(listed), player(of).ping)
+end)
+"#;
+    std::fs::write(root.join("ping/server.luau"), script).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let _host = Resources::start(&server, root.clone(), Admins::default(), |_| {});
+    let c = Client::connect(&server.addr.to_string(), "p", Identity::generate().unwrap()).unwrap();
+    until("joined", || c.view().id.is_some());
+    c.command(&format!("ping {}", c.view().id.unwrap()));
+    let mut answer = None;
+    until("an answer", || {
+        for e in c.events() {
+            if let Event::Script { name, args } = e {
+                if name == "ping:is" {
+                    answer = Some((args[0].as_str().unwrap().to_owned(), args[1].as_str().unwrap().to_owned(), args[2].as_f64().unwrap()));
+                }
+            }
+        }
+        answer.is_some()
+    });
+    let (own, listed, ms) = answer.unwrap();
+    assert_eq!((own.as_str(), listed.as_str()), ("number", "number"), "in both");
+    assert!(ms.fract() == 0.0 && (0.0..5000.0).contains(&ms), "whole milliseconds: {ms}");
+    drop(c);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Only `player` and `players` carry the ping: a record built without it, as
+/// the events' are, has none.
+#[test]
+fn the_ping_is_added_only_where_it_is_read() {
+    let info = larp_net::PlayerInfo { id: 3, name: "n".into(), key: "k".into(), fluxer: None };
+    let mut record = player_json(&info, None, Some(0), None, None);
+    assert!(record.get("ping").is_none(), "an event's record");
+    with_ping(&mut record, None);
+    assert!(record.get("ping").is_none(), "no such player");
+    with_ping(&mut record, Some(0));
+    assert_eq!(record["ping"], json!(0), "0 ms is a ping");
+    with_ping(&mut record, Some(48));
+    assert_eq!(record["ping"], json!(48));
+}
+
 /// Only `player` and `players` carry the weapon: a player record built
 /// without it, as the events' are, has none, and nothing is added for 0.
 #[test]

@@ -59,7 +59,7 @@ fn vm_named(name: &str, server: bool, info: &Info, calls: Option<&crate::Calls>)
         vm.function("", "players", |lua, ()| to_lua(lua, &json!([{"id": 3, "name": "p"}]))).unwrap();
         vm.function("", "player", |lua, id: u32| {
             let record = match id {
-                3 => json!({"id": 3, "name": "p", "key": "ab", "pos": {"x": 1, "y": 2, "z": 3}}),
+                3 => json!({"id": 3, "name": "p", "key": "ab", "ping": 48, "pos": {"x": 1, "y": 2, "z": 3}}),
                 // Signed in with Fluxer, and two accounts that are not a plain run of digits.
                 4 => json!({"id": 4, "name": "q", "key": "cd", "fluxer": {"id": "1234567890123456789", "username": "q", "name": "Q"}}),
                 5 => json!({"id": 5, "name": "r", "key": "ef", "fluxer": {"id": "12:34", "username": "r", "name": "R"}}),
@@ -214,6 +214,13 @@ fn nested_events_keep_their_own_cancellation() {
         assert_eq!(vm.eval("return resumed").unwrap(), json!(true));
         vm.load_fivem("clean.lua", "assert(TriggerEvent('clean') and not WasEventCanceled())").unwrap();
     }
+}
+
+#[test]
+fn get_player_ping_is_the_players_ping() {
+    let (vm, _said) = vm(true, &Info::default());
+    vm.load_fivem("ping.lua", "known, by_text, stranger = GetPlayerPing(3), GetPlayerPing('3'), GetPlayerPing(9)").unwrap();
+    assert_eq!(vm.eval("return {known, by_text, stranger}").unwrap(), json!([48, 48, 0]), "nil is 0, as FiveM");
 }
 
 #[test]
