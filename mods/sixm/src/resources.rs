@@ -4739,7 +4739,63 @@ fn map_api(vm: &Vm, m: &Mod) -> Result<(), String> {
         let k = key("map.loaded", part)?;
         Ok(mm.call(n::IS_IPL_ACTIVE_HASH, &Args::new().u64(k)).is_some_and(|r| r.bool()))
     })?;
+    let mm = m.clone();
+    vm.function("map", "waypoint", waypoint_fn(move |place| match place {
+        Some((x, y, z)) => larp_mod_api::script::map::set_new_waypoint_at_coord(&mm, x, y, z, 0).is_some(),
+        None => larp_mod_api::script::map::set_waypoint_off(&mm).is_some(),
+    }))?;
     Ok(())
+}
+
+/// `map.waypoint` as Lua calls it: the arguments are checked as they came,
+/// before `set` touches the waypoint, so a stray nil or extra argument
+/// raises instead of clearing or moving the player's waypoint.
+fn waypoint_fn(set: impl Fn(Option<(f32, f32, f32)>) -> bool) -> impl Fn(&Lua, Variadic<Value>) -> mlua::Result<bool> {
+    move |_, args| Ok(set(waypoint_place(&args).map_err(mlua::Error::runtime)?))
+}
+
+/// `map.waypoint(x, y, z)` sets the player's waypoint, as a click on the
+/// pause map does, so the game draws its GPS route there; `map.waypoint()`
+/// takes it away. Exactly three numbers or nothing: no nil, string or extra.
+fn waypoint_place(args: &[Value]) -> Result<Option<(f32, f32, f32)>, &'static str> {
+    let num = |v: &Value| match *v {
+        Value::Integer(i) => Some(i as f64),
+        Value::Number(n) => Some(n),
+        _ => None,
+    }.filter(|n| n.is_finite() && n.abs() < 100_000.0);
+    match args {
+        [] => Ok(None),
+        [x, y, z] => match (num(x), num(y), num(z)) {
+            (Some(x), Some(y), Some(z)) => Ok(Some((x as f32, y as f32, z as f32))),
+            _ => Err("map.waypoint: x, y and z, or nothing"),
+        },
+        _ => Err("map.waypoint: x, y and z, or nothing"),
+    }
+}
+
+#[test]
+fn map_waypoint_leaves_the_waypoint_alone_on_a_bad_call() {
+    // The registered function itself, with `set` recording what the game would get.
+    use std::{cell::RefCell, rc::Rc};
+    let lua = Lua::new();
+    let waypoint = Rc::new(RefCell::new(Some((1., 2., 3.))));
+    let w = waypoint.clone();
+    let f = lua.create_function(waypoint_fn(move |place| { *w.borrow_mut() = place; true })).unwrap();
+    lua.globals().set("waypoint", f).unwrap();
+    let call = |src: &str| lua.load(src).eval::<bool>();
+    assert_eq!(call("return waypoint(-1731, -3975.8, 0.4)").unwrap(), true);
+    assert_eq!(*waypoint.borrow(), Some((-1731., -3975.8, 0.4)));
+    for bad in [
+        "waypoint(nil)", "waypoint(nil, nil, nil)", "waypoint(1, 2, nil)", "waypoint(1, nil, 3)",
+        "waypoint(1, 2, 3, 4)", "waypoint(1, 2, 3, nil)", "waypoint(nil, nil, nil, nil)", "waypoint(1, 2)", "waypoint(1)",
+        "waypoint('1', 2, 3)", "waypoint(1, 2, '3')", "waypoint(true, 2, 3)", "waypoint({}, 2, 3)",
+        "waypoint(0/0, 2, 3)", "waypoint(1, math.huge, 3)", "waypoint(1, 2, -100000)",
+    ] {
+        assert!(lua.load(bad).exec().is_err(), "{bad} should raise");
+        assert_eq!(*waypoint.borrow(), Some((-1731., -3975.8, 0.4)), "{bad} changed the waypoint");
+    }
+    assert_eq!(call("return waypoint()").unwrap(), true);
+    assert_eq!(*waypoint.borrow(), None);
 }
 
 /// `anim.play(dict, clip, {mode, duration, cancel_on_move})`,
