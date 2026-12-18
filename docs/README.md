@@ -1,6 +1,6 @@
 # MP Framework documentation
 
-MP Framework was previously called SixM. File names and commands keep the old name (`sixm.dll`, `sixm-server`, `mod sixm ...`).
+For compatibility, use the existing file names and commands (`sixm.dll`, `sixm-server`, `mod sixm ...`).
 
 Pick what you want to do. MP Framework is independent and is not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
 
@@ -11,6 +11,7 @@ Pick what you want to do. MP Framework is independent and is not affiliated with
 - [Commands](players/commands.md): Chat and local console commands.
 - [Troubleshooting](players/troubleshooting.md): Find the cause of common problems and report one.
 - [Privacy](players/privacy.md): What is sent, what stays local and what you can turn off.
+- [Testing a pull request](players/test-builds.md): Install a test build, try it and go back to the release.
 
 ## Host
 
@@ -44,6 +45,7 @@ Pick what you want to do. MP Framework is independent and is not affiliated with
 - [Code map](dev/code-map.md): Find the source for a subsystem.
 - [Races](dev/races.md): How car races use the game's markers and stay in sync.
 - [Releasing](dev/releasing.md): Public build and release process.
+- [Test builds](dev/test-builds.md): The `test-build` label and how a pull request reaches testers.
 - [Third-party notices](dev/attribution.md): Licences and attribution.
 - [Client notes](../mods/sixm/README.md): The mod's own setup and developer notes.
 - [Voice notes](../mods/sixm/VOICE.md): The voice transport and client behavior.
