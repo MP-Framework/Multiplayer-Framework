@@ -226,7 +226,12 @@ fn nested_events_keep_their_own_cancellation() {
 const PLAYER_DATA: &str = r#"
 local store = {}
 player_data = {
-    set = function(id, k, v) __log("player_data.set", id, k, v) store[id .. "/" .. k] = v return true end,
+    set = function(id, k, v)
+        if id == 9 then return false, "no such player" end
+        __log("player_data.set", id, k, v)
+        store[id .. "/" .. k] = v
+        return true
+    end,
     get = function(id, k) return store[id .. "/" .. k] end,
 }
 "#;
@@ -261,6 +266,15 @@ fn a_players_state_bag_is_their_player_data() {
         Player("3").state:set("cash", { 1, 2 }, true)
         Player(3).state:set("secret", 5, false)
         Player(-1).state.job = "nobody"
+        Player(9).state.job = "refused"
+        local list = { 1 }
+        Player(3).state:set("list", list, false)
+        list[1] = 2
+        local back = Player(3).state.list
+        back[1] = 3
+        AddStateBagChangeHandler("list", nil, function(_, _, v) v[1] = 9 end)
+        Player(3).state:set("list", { 5 }, false)
+        copies = { Player(3).state.list[1], Player(9).state.job == nil }
         got = { Player(3).state.job, Player(3).state.cash[2], Player(3).state.secret, Player(-1).state.job == nil,
             GetStateBagValue("player:3", "job"), GetStateBagValue("player:x", "job") == nil, GetPlayerFromStateBagName("global") }
         "#,
@@ -268,7 +282,12 @@ fn a_players_state_bag_is_their_player_data() {
     .unwrap();
     assert!(run_for(&vm, 3).is_empty());
     assert_eq!(vm.eval("return got").unwrap(), json!(["police", 2, 5, true, "police", true, 0]));
-    assert_eq!(vm.eval("return heard").unwrap(), json!([["player:3", "job", "police", true, 3]]));
+    assert_eq!(vm.eval("return heard").unwrap(), json!([["player:3", "job", "police", true, 3]]), "a refused set is heard by nobody");
+    assert!(run_for(&vm, 2).is_empty());
+    assert_eq!(vm.eval("return { copies[1], copies[2], Player(3).state.list[1] }").unwrap(), json!([5, true, 5]), "a handler changing its value changes nothing");
+    // A player who leaves takes their values with them.
+    assert!(vm.fire("player_left", &[json!({"id": 3}), json!("quit")]).is_empty());
+    assert_eq!(vm.eval("return Player(3).state.secret == nil").unwrap(), json!(true));
     let sets: Vec<_> = said.borrow().iter().filter(|(x, _)| x == "player_data.set").cloned().collect();
     assert_eq!(
         sets,
@@ -296,10 +315,16 @@ fn a_game_hears_the_servers_changes_to_state_bags() {
     )
     .unwrap();
     assert!(vm.fire("player_data", &[json!(8), json!("job"), json!("taxi")]).is_empty());
+    vm.load("t", "player_data.set(7, 'mood', 'busy')").unwrap();
+    assert!(vm.fire("player_data", &[json!(7), json!("mood"), json!("busy")]).is_empty());
+    assert_eq!(vm.eval("return LocalPlayer.state.mood").unwrap(), json!("busy"), "the server's change replaces the game's own");
     assert!(run_for(&vm, 3).is_empty());
     assert_eq!(vm.eval("return got").unwrap(), json!(["medic", 2, "vector3", "calm"]));
-    assert_eq!(vm.eval("return heard").unwrap(), json!([["player:7", "mood", "calm", false], ["player:8", "job", "taxi", true]]));
-    assert_eq!(said.borrow().iter().filter(|(x, _)| x == "player_data.set").count(), 2, "only the test's own sets");
+    assert_eq!(
+        vm.eval("return heard").unwrap(),
+        json!([["player:7", "mood", "calm", false], ["player:8", "job", "taxi", true], ["player:7", "mood", "busy", true]])
+    );
+    assert_eq!(said.borrow().iter().filter(|(x, _)| x == "player_data.set").count(), 3, "only the test's own sets");
 }
 
 #[test]
@@ -342,7 +367,9 @@ fn buckets_commands_and_deaths_on_the_server() {
         r#"
         SetPlayerRoutingBucket(3, 7)
         SetPlayerRoutingBucket(-1, 7)
-        SetEntityRoutingBucket(GetPlayerPed(3), 2.6)
+        SetEntityRoutingBucket(GetPlayerPed(3), 2)
+        refused = { pcall(SetPlayerRoutingBucket, 3, 2.6), pcall(SetPlayerRoutingBucket, 3, nil), pcall(SetPlayerRoutingBucket, 3, "x"),
+            pcall(SetRoutingBucketPopulationEnabled, -1, false), (pcall(SetEntityRoutingBucket, GetPlayerPed(3))) }
         SetRoutingBucketPopulationEnabled(7, false)
         SetGameType("race")
         SetMapName("city")
@@ -355,6 +382,7 @@ fn buckets_commands_and_deaths_on_the_server() {
     )
     .unwrap();
     assert_eq!(vm.eval("return got").unwrap(), json!([4, 0, 4, 0, true, "ab", 908866430, 0, "car"]));
+    assert_eq!(vm.eval("return refused").unwrap(), json!([false, false, false, false, false]), "a bucket that is no whole number moves nobody");
     assert!(vm.fire("player_died", &[json!({"id": 3, "name": "p"}), json!({"weapon": 5, "killer": 4})]).is_empty());
     assert!(vm.fire("player_died", &[json!({"id": 3, "name": "p"}), json!({"weapon": 0})]).is_empty());
     let said = said.borrow();
@@ -441,7 +469,8 @@ fn closed_kvp_searches_release_their_slots() {
 }
 
 /// spawnmanager's exports, as MP Framework answers them in the game: points,
-/// spawns where asked, the hold after a death, and the death callback.
+/// spawns once the game shows the player there, the hold kept, and the
+/// death callback once per death.
 #[test]
 fn spawnmanagers_exports_are_answered_in_the_game() {
     let (vm, said) = vm_with("radar", false, &Info::default(), None, |vm, said| {
@@ -455,10 +484,19 @@ fn spawnmanagers_exports_are_answered_in_the_game() {
             "mocks",
             r#"
             local function log(name) return function(...) __log(name, ...) end end
-            teleport = { to = log("teleport.to") }
-            health = { revive = function(...) __log("health.revive", ...) return false end, hold = log("health.hold") }
-            dead = false
-            __fivem.game = { PlayerPedId = function() return 11 end, IsEntityDead = function() return dead end }
+            at = { 0, 0, 0 }
+            teleport = { to = function(x, y, z, ...) __log("teleport.to", x, y, z, ...) at = { x, y, z } end, busy = function() return false end }
+            health = { revive = function(...) __log("health.revive", ...) return false end,
+                hold = function(on) __log("health.hold", on) return ped ~= 0 end }
+            dead, ped, gone = false, 0, false
+            __fivem.game = {
+                PlayerPedId = function() return ped end,
+                -- A failed read is what the game's own reads give: false, 0, zeros.
+                DoesEntityExist = function() return ped ~= 0 and not gone end,
+                IsEntityDead = function() return not gone and dead end,
+                GetEntityHealth = function() return if gone or dead then 0 else 200 end,
+                GetEntityCoords = function() if gone then return 0, 0, 0 end return at[1], at[2], at[3] end,
+            }
             "#,
         )
         .unwrap();
@@ -468,41 +506,99 @@ fn spawnmanagers_exports_are_answered_in_the_game() {
         r#"
         got = {}
         AddEventHandler("playerSpawned", function(at) got[#got + 1] = at.x or "here" end)
-        local i = exports.spawnmanager:addSpawnPoint({ x = 1, y = 2, z = 3, heading = 90 })
-        exports.spawnmanager:spawnPlayer(i, function(at) got[#got + 1] = "done " .. at.y end)
-        exports["spawnmanager"]:spawnPlayer({ x = 4, y = 5, z = 6 })
-        exports.spawnmanager:removeSpawnPoint(i)
-        exports.spawnmanager:spawnPlayer(i)
-        exports.spawnmanager:spawnPlayer()
         exports.spawnmanager:setAutoSpawn(false)
-        exports.spawnmanager:setAutoSpawn(true)
-        exports.spawnmanager:setAutoSpawnCallback(function() got[#got + 1] = "died" end)
-        ok, why = pcall(function() return exports.other:thing() end)
         "#,
     )
     .unwrap();
+    // No player yet: the hold isn't taken, and is asked again once there is one.
+    assert!(vm.fire("tick", &[]).is_empty());
+    vm.load("t", "ped = 11").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert!(vm.fire("tick", &[]).is_empty());
+    // One spawn at a time, each heard once the game shows the player there.
+    for script in [
+        r#"point_i = exports.spawnmanager:addSpawnPoint({ x = 1, y = 2, z = 3, heading = 90 })
+           exports.spawnmanager:spawnPlayer(point_i, function(at) got[#got + 1] = "done " .. at.y end)"#,
+        r#"exports["spawnmanager"]:spawnPlayer({ x = 4, y = 5, z = 6 })"#,
+        r#"exports.spawnmanager:spawnPlayer({ x = 4 })
+           exports.spawnmanager:removeSpawnPoint(point_i)
+           exports.spawnmanager:spawnPlayer(point_i)
+           exports.spawnmanager:spawnPlayer()
+           exports.spawnmanager:setAutoSpawn(true)
+           ok, why = pcall(function() return exports.other:thing() end)"#,
+    ] {
+        vm.load_fivem("d.lua", script).unwrap();
+        assert!(run_for(&vm, 20).is_empty());
+    }
+    assert_eq!(vm.eval("return got").unwrap(), json!([1, "done 2", 4, "here"]), "a spawn without x, y and z or with an unknown number is none");
+    assert_eq!(vm.eval("return { ok, string.find(tostring(why), 'other is not running', 1, true) ~= nil }").unwrap(), json!([false, true]));
+
+    // The callback: once per death, and a death before it was set isn't one.
+    vm.load("t", "dead = true").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    vm.load_fivem("e.lua", r#"exports.spawnmanager:setAutoSpawnCallback(function() got[#got + 1] = "died" end)"#).unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    vm.load("t", "dead = false").unwrap();
     assert!(vm.fire("tick", &[]).is_empty());
     vm.load("t", "dead = true").unwrap();
     assert!(vm.fire("tick", &[]).is_empty());
     assert!(vm.fire("tick", &[]).is_empty());
-    assert!(run_for(&vm, 3).is_empty());
     assert_eq!(vm.eval("return got").unwrap(), json!([1, "done 2", 4, "here", "died"]));
-    assert_eq!(vm.eval("return { ok, string.find(tostring(why), 'other is not running', 1, true) ~= nil }").unwrap(), json!([false, true]));
+    // A failed read between two dead samples is no new death.
+    vm.load("t", "gone = true").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    vm.load("t", "gone = false").unwrap();
+    assert!(vm.fire("tick", &[]).is_empty());
+    assert_eq!(vm.eval("return #got").unwrap(), json!(5));
+
     let exact = json!({"exact": true});
     let logged: Vec<_> = said.borrow().iter().filter(|(x, _)| !x.contains(' ')).cloned().collect();
     assert_eq!(
         logged,
         vec![
+            ("health.hold".into(), vec![json!(true)]),
+            ("health.hold".into(), vec![json!(true)]),
+            ("health.hold".into(), vec![json!(true)]),
             ("health.revive".into(), vec![json!(1), json!(2), json!(3)]),
             ("teleport.to".into(), vec![json!(1), json!(2), json!(3), json!(false), exact.clone()]),
             ("health.revive".into(), vec![json!(4), json!(5), json!(6)]),
             ("teleport.to".into(), vec![json!(4), json!(5), json!(6), json!(false), exact]),
-            ("health.revive".into(), vec![]),
-            ("health.hold".into(), vec![json!(true)]),
             ("health.hold".into(), vec![json!(false)]),
+            ("health.revive".into(), vec![]),
             ("health.hold".into(), vec![json!(true)]),
         ]
     );
+
+    // While the game's reads fail, with a ped there, a spawn isn't heard; it
+    // is once they come back. A move the game refuses is never heard.
+    vm.load("t", "dead, gone, got = false, true, {}").unwrap();
+    vm.load_fivem("f.lua", "exports.spawnmanager:spawnPlayer({ x = 7, y = 8, z = 9 })").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return #got").unwrap(), json!(0), "unconfirmed: nothing heard");
+    vm.load("t", "gone = false").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return got").unwrap(), json!([7]));
+    vm.load("t", "got = {} teleport.to = function() error('refused') end").unwrap();
+    vm.load_fivem("g.lua", "exports.spawnmanager:spawnPlayer({ x = 70, y = 80, z = 90 })").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return #got").unwrap(), json!(0), "a refused move is no spawn");
+
+    // The origin is a real place; a newer spawn takes over from one still waiting.
+    vm.load("t", "got = {} teleport.to = function(x, y, z) at = { x, y, z } end").unwrap();
+    vm.load_fivem("h.lua", "exports.spawnmanager:spawnPlayer({ x = 0, y = 0, z = 0 })").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return got").unwrap(), json!([0]));
+    vm.load("t", "got, gone = {}, true").unwrap();
+    vm.load_fivem("i.lua", "exports.spawnmanager:spawnPlayer({ x = 1, y = 1, z = 1 }) exports.spawnmanager:spawnPlayer({ x = 30, y = 30, z = 30 })").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    vm.load("t", "gone = false").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return got").unwrap(), json!([30]), "only the newer spawn is heard");
+    // Two asked before either starts, the newer refused: the older one never moves the player.
+    vm.load("t", "got, moved = {}, {} teleport.to = function(x, y, z) if x == 50 then error('refused') end moved[#moved + 1] = x at = { x, y, z } end").unwrap();
+    vm.load_fivem("j.lua", "exports.spawnmanager:spawnPlayer({ x = 2, y = 2, z = 2 }) exports.spawnmanager:spawnPlayer({ x = 50, y = 50, z = 50 })").unwrap();
+    assert!(run_for(&vm, 30).is_empty());
+    assert_eq!(vm.eval("return { #got, #moved }").unwrap(), json!([0, 0]), "the older spawn touched nothing");
 }
 
 #[test]
