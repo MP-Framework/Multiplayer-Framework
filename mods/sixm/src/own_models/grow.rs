@@ -19,6 +19,11 @@ const CLUSTER_TRIANGLES: usize = 76;
 const MOST_CLUSTERS: usize = 2048;
 /// Corner and triangle starts are 16-bit in a cluster's head, and so is the remap.
 const MOST_START: usize = 65_535;
+/// The most neighbours a growing cluster weighs at once: each step's work stays bounded.
+const MOST_NEAR: usize = 256;
+/// The most of a corner's triangles looked at past its taken ones when it joins a cluster: a
+/// corner of thousands of triangles (a fan's middle) costs no more than an ordinary one.
+const MOST_LOOKED: usize = 4 * MOST_NEAR;
 
 /// A part cut into clusters: which part corner each slot is, and each cluster's triangles as
 /// slots local to it. Made once from the part alone.
@@ -83,44 +88,124 @@ impl Plan {
     }
 }
 
-/// Cuts a part into clusters in its own triangle order: a cluster closes when the next triangle
-/// would bring it past 126 corners or 76 triangles. Corners shared across clusters are repeated.
+/// Cuts a part into clusters of at most 126 corners and 76 triangles. Each cluster grows from the
+/// first triangle not yet taken through its neighbours, taking the one that adds fewest new
+/// corners each time, so corners shared across clusters (which are repeated) stay few. With no
+/// neighbour that fits, the next triangle in the part's order is taken.
 pub(super) fn plan(p: &Part) -> R<Plan> {
     if p.triangles.is_empty() || p.corners.len() < 3 {
         return Err("a part needs corners and triangles");
     }
-    let mut plan = Plan::default();
-    let mut local: HashMap<u32, u8> = HashMap::new();
-    let (mut first, mut faces) = (0, 0);
-    for t in &p.triangles {
-        if t.iter().any(|&i| i as usize >= p.corners.len()) {
-            return Err("triangle references a missing corner");
-        }
-        let mut new = 0;
-        for (k, i) in t.iter().enumerate() {
-            if !local.contains_key(i) && !t[..k].contains(i) {
-                new += 1;
+    if p.triangles.iter().flatten().any(|&i| i as usize >= p.corners.len()) {
+        return Err("triangle references a missing corner");
+    }
+    // Over what any grown part holds: said before any work.
+    if p.triangles.len() > MOST_START + CLUSTER_TRIANGLES {
+        return Err("part too big: at most about 65,000 corners and triangles");
+    }
+    // The triangles at each corner.
+    let mut at: Vec<Vec<u32>> = vec![Vec::new(); p.corners.len()];
+    for (n, t) in p.triangles.iter().enumerate() {
+        for &i in t {
+            if at[i as usize].last() != Some(&(n as u32)) {
+                at[i as usize].push(n as u32);
             }
         }
-        // Room for the new corners and one more for an even count.
-        if faces == CLUSTER_TRIANGLES || local.len() + new > CLUSTER_CORNERS - 1 {
-            plan.close(first, faces);
-            local.clear();
-            first = plan.slots.len();
-            faces = 0;
-        }
-        let mut face = [0u8; 3];
-        for (f, &i) in face.iter_mut().zip(t) {
-            let next = (plan.slots.len() - first) as u8;
-            *f = *local.entry(i).or_insert_with(|| {
-                plan.slots.push(i);
-                next
-            });
-        }
-        plan.faces.push(face);
-        faces += 1;
     }
-    plan.close(first, faces);
+    let mut taken = vec![false; p.triangles.len()];
+    // Per corner: the cluster (its number + 1) it is in, and its slot there. Per triangle: the
+    // cluster it was last queued for. No hashing, nothing queued twice for one cluster.
+    let mut in_cluster = vec![0u32; p.corners.len()];
+    let mut slot_of = vec![0u8; p.corners.len()];
+    let mut queued = vec![0u32; p.triangles.len()];
+    // Per corner: how many of its triangles from the start are taken (taken stays taken), so
+    // none is looked at twice for that.
+    let mut from = vec![0u32; p.corners.len()];
+    let mut plan = Plan::default();
+    let mut near: Vec<u32> = Vec::new();
+    let mut seed = 0;
+    let mut cluster = 0u32;
+    loop {
+        while seed < taken.len() && taken[seed] {
+            seed += 1;
+        }
+        if seed == taken.len() {
+            break;
+        }
+        cluster += 1;
+        let first = plan.slots.len();
+        let (mut faces, mut corners) = (0, 0usize);
+        near.clear();
+        let mut sum = [0f64; 3];
+        let new_in = |in_cluster: &[u32], t: &[u32; 3]| {
+            t.iter().enumerate().filter(|&(k, &i)| in_cluster[i as usize] != cluster && !t[..k].contains(&i)).count()
+        };
+        let mut next = Some(seed);
+        while let Some(n) = next {
+            let t = p.triangles[n];
+            taken[n] = true;
+            let mut face = [0u8; 3];
+            for (f, &i) in face.iter_mut().zip(&t) {
+                let i = i as usize;
+                if in_cluster[i] != cluster {
+                    in_cluster[i] = cluster;
+                    slot_of[i] = (plan.slots.len() - first) as u8;
+                    plan.slots.push(i as u32);
+                    corners += 1;
+                    let q = p.corners[i].position;
+                    (0..3).for_each(|k| sum[k] += f64::from(q[k]));
+                    let list = &at[i];
+                    let mut c = from[i] as usize;
+                    while c < list.len() && taken[list[c] as usize] {
+                        c += 1;
+                    }
+                    from[i] = c as u32;
+                    for &m in list[c..].iter().take(MOST_LOOKED) {
+                        if near.len() >= MOST_NEAR {
+                            break;
+                        }
+                        if !taken[m as usize] && queued[m as usize] != cluster {
+                            queued[m as usize] = cluster;
+                            near.push(m);
+                        }
+                    }
+                }
+                *f = slot_of[i];
+            }
+            plan.faces.push(face);
+            faces += 1;
+            if faces == CLUSTER_TRIANGLES {
+                break;
+            }
+            // Room for the new corners and one more for an even count.
+            let room = CLUSTER_CORNERS - 1 - corners;
+            near.retain(|&m| !taken[m as usize]);
+            // Fewest new corners, then nearest the cluster's middle: compact clusters, not strips.
+            let mid = sum.map(|v| v / corners as f64);
+            let away = |t: &[u32; 3]| {
+                (0..3)
+                    .map(|k| {
+                        let c: f64 = t.iter().map(|&i| f64::from(p.corners[i as usize].position[k])).sum();
+                        (c / 3. - mid[k]).powi(2)
+                    })
+                    .sum::<f64>()
+            };
+            next = near
+                .iter()
+                .map(|&m| (new_in(&in_cluster, &p.triangles[m as usize]), away(&p.triangles[m as usize]), m))
+                .filter(|&(new, d, _)| new <= room && d.is_finite())
+                .min_by(|a, b| (a.0, a.1, a.2).partial_cmp(&(b.0, b.1, b.2)).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(_, _, m)| m as usize);
+            if next.is_none() {
+                // The first free triangle: `seed` only moves on, past ones taken for good.
+                while seed < taken.len() && taken[seed] {
+                    seed += 1;
+                }
+                next = (seed < taken.len() && new_in(&in_cluster, &p.triangles[seed]) <= room).then_some(seed);
+            }
+        }
+        plan.close(first, faces);
+    }
     plan.check()?;
     Ok(plan)
 }
@@ -459,17 +544,51 @@ mod tests {
         for &(nv, nt) in &plan.clusters {
             assert!((4..=126).contains(&nv) && nv % 2 == 0 && (1..=76).contains(&nt));
         }
-        // Each triangle, read back through its cluster, is the part's own.
+        // Each triangle, read back through its cluster, is one of the part's own, each once.
         let (mut vi, mut ti) = (0, 0);
+        let mut back = Vec::new();
         for &(nv, nt) in &plan.clusters {
-            for (f, t) in plan.faces[ti..ti + nt].iter().zip(&p.triangles[ti..ti + nt]) {
+            for f in &plan.faces[ti..ti + nt] {
                 assert!(f.iter().all(|&l| (l as usize) < nv));
-                assert_eq!(f.map(|l| plan.slots[vi + l as usize]), *t);
+                back.push(f.map(|l| plan.slots[vi + l as usize]));
             }
             vi += nv;
             ti += nt;
         }
+        let mut own = p.triangles.clone();
+        back.sort_unstable();
+        own.sort_unstable();
+        assert_eq!(back, own);
         assert_eq!(plan.counts(), [plan.clusters.len() as u32, 7200, plan.slots.len() as u32]);
+    }
+
+    #[test]
+    fn a_fan_of_sixty_thousand_triangles_on_one_corner_plans_whole() {
+        // One corner in every triangle: its list is looked at past its taken triangles once, and
+        // at most MOST_LOOKED of the rest per cluster, never all 60,000 again.
+        let n = 60_000u32;
+        let mut corners = vec![Corner { position: [0., 0., 0.5], normal: [0., 0., 1.], rgba: [255; 4] }];
+        for i in 0..=n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            corners.push(Corner { position: [a.cos(), a.sin(), 0.5], normal: [0., 0., 1.], rgba: [255; 4] });
+        }
+        let triangles: Vec<[u32; 3]> = (1..=n).map(|i| [0, i, i + 1]).collect();
+        let p = Part { target: box_stock().target, corners, triangles };
+        let t = std::time::Instant::now();
+        let plan = plan(&p).unwrap();
+        let took = t.elapsed();
+        let (mut vi, mut ti, mut back) = (0, 0, Vec::new());
+        for &(nv, nt) in &plan.clusters {
+            assert!((4..=126).contains(&nv) && (1..=76).contains(&nt));
+            back.extend(plan.faces[ti..ti + nt].iter().map(|f| f.map(|l| plan.slots[vi + l as usize])));
+            vi += nv;
+            ti += nt;
+        }
+        let mut own = p.triangles.clone();
+        back.sort_unstable();
+        own.sort_unstable();
+        assert_eq!(back, own, "every triangle once");
+        assert!(took.as_secs() < 20, "planning took {took:?}");
     }
 
     #[test]
@@ -696,5 +815,44 @@ mod tests {
         let (low, high) = bounds(&c, n).unwrap();
         assert!((low[1] + 2.).abs() < 1e-3 && (high[0] - 3.).abs() < 1e-3 && (high[2] - 7.5).abs() < 1e-3, "{low:?} {high:?}");
         assert!(plan(&grid(250)).is_err(), "more than 65,535 corners after clustering");
+    }
+
+    #[test]
+    fn clusters_grow_through_neighbours_and_repeat_few_corners() {
+        // 32,761 corners, 64,800 triangles: in the part's own row order its clusters repeated
+        // more than 65,535 corners. Grown through neighbours, they repeat far fewer.
+        let p = grid(180);
+        let plan = plan(&p).expect("fits");
+        assert!(plan.slots.len() < 50_000, "{}", plan.slots.len());
+        assert_eq!(plan.faces.len(), p.triangles.len());
+        // Every triangle once, as the part has it.
+        let mut seen: Vec<[u32; 3]> = Vec::new();
+        let mut at = 0;
+        for &(c, t) in &plan.clusters {
+            for f in &plan.faces[seen.len()..seen.len() + t] {
+                seen.push(f.map(|k| plan.slots[at + k as usize]));
+            }
+            at += c;
+        }
+        let (mut a, mut b) = (seen, p.triangles.clone());
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn a_part_over_what_the_game_holds_is_refused_aloud() {
+        let (sc, st) = (stock_corners(142), stock_triangles(142));
+        let key = |b: &[u8]| Fingerprint { sha256: super::super::watch::digest(b), len: b.len() as u32 };
+        let mut s = box_stock();
+        s.target.vertices = key(&sc);
+        s.target.indices = key(&st);
+        let mut p = grid(250);
+        p.target = s.target;
+        let e = Lazy::default().add(&p, s).unwrap_err();
+        assert!(e.contains("65,000") || e.contains("2048"), "{e}");
+        let mut fine = grid(60);
+        fine.target = s.target;
+        assert!(Lazy::default().add(&fine, s).is_ok());
     }
 }
