@@ -22,5 +22,7 @@
 
 Already playing? You don't need to download anything: MP Framework updates itself.
 
+**⭐ Enjoying MP Framework? [Star it on GitHub](https://github.com/MP-Framework/Multiplayer-Framework)**: stars are how mod lists rank projects, so it helps new players find us.
+
 ---
 
