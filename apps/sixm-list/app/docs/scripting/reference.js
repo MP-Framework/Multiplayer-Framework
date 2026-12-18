@@ -1389,10 +1389,10 @@ export const events = [
       },
       {
         n: "player_left",
-        a: "p",
+        a: "p, reason",
         r: "both sides",
-        d: "A player left (server) or went out of view (game). Out of view does not mean disconnected. The record is not a final position.",
-        e: `on("player_left", function(p) cars[p.id] = nil end)`,
+        d: "A player left (server) or went out of view (game). Out of view does not mean disconnected. The record is not a final position. Server only: reason is why they went, as far as the server can tell: \"quit\" (their game said goodbye), \"crashed\" (their game said it crashed), \"timeout\" (nothing came from them for too long), \"kicked\" (a kick, a ban or the anticheat), \"stopped\" (the server is stopping) or \"lost\" (any other end without a goodbye). Absent in the game and on older servers.",
+        e: `on("player_left", function(p, reason) cars[p.id] = nil end)`,
       },
       {
         n: "player_died",
