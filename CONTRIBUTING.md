@@ -30,7 +30,16 @@ tested in CI: say in your pull request what you checked in the game and what you
 3. Add a test where the change can be tested without the game (the network code, the server, the Luau
    scripting layer and the parsers can).
 4. Run the tests above and `cargo fmt`. A pull request must pass the test workflow.
-5. Open the pull request and fill in the template. A maintainer merges, and it goes out in the next release.
+5. Open the pull request and fill in the template, including **What to test**. A maintainer merges, and it
+   goes out in the next release.
+
+### Test builds
+
+A maintainer can put the `test-build` label on a pull request. Testers then get a download of it (a
+pre-release, a comment here and a post in Fluxer's test-builds channel), with your **What to test**
+section. The game shows that it is a test build and never updates itself. New commits on a branch in this
+repository are published while the label stays on; from a fork, a maintainer labels again for each one.
+See [test builds](docs/dev/test-builds.md) and the [tester guide](docs/players/test-builds.md).
 
 ### Size of a pull request
 
@@ -72,8 +81,6 @@ MP Framework builds on other people's work, and that credit must stay.
 - **Anything you bring in from elsewhere** (code, data, an idea you copied closely) needs its source,
   author and licence written down: in the file's header, and in the README's licence section if it ships.
   Only bring in code whose licence is compatible with GPL-3.0-or-later. If you are not sure, ask first.
-- **Your own work is credited to you** in the git history, so commit under the name you want shown. A
-  `Co-Authored-By:` line is welcome when someone else helped.
 - **Forks and mods built on MP Framework** must keep the same: the `LICENSE`, the credits above, and a note that
   they are modified.
 
