@@ -46,6 +46,7 @@ Before you start, some scripts won't work whatever you do:
 | Routing buckets | `SetPlayerRoutingBucket`, `GetPlayerRoutingBucket`, their `Entity` kin for a player's ped, and `SetRoutingBucketPopulationEnabled`: MP Framework's zones |
 | Deaths | `baseevents:onPlayerKilled` and `baseevents:onPlayerDied` on the server, from the player's own game (a claim, as `player_died`); `playerDropped` says why they went |
 | Exports | `exports("name", fn)` and `exports.other:name(...)` between resources on the same side: server to server, and game to game. Never across the network. See `exports` in the [reference](reference.md) |
+| spawnmanager | `exports.spawnmanager:spawnPlayer`, `setAutoSpawn`, `setAutoSpawnCallback`, `forceRespawn`, `addSpawnPoint`, `removeSpawnPoint` and `loadSpawns` in the game, answered by MP Framework itself ([reference](reference.md#spawnmanager-exports)) |
 | Saved data | `SetResourceKvp` and the rest of it, `LoadResourceFile`, `SaveResourceFile` on the server |
 | Settings | `GetConvar`, `GetConvarInt`, `GetConvarFloat`, `GetConvarBool`: the host's `[convars]` (server only) and `[convars_players]` (players too) tables in `server.toml` |
 | Player state bags | `Player(id).state`, `LocalPlayer.state` and `AddStateBagChangeHandler`, as MP Framework's player data: the server's replicated sets reach every game. `GlobalState` and `Entity(e).state` aren't here yet ([reference](reference.md#state-bags)) |
