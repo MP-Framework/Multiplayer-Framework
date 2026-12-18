@@ -851,7 +851,13 @@ fn client_bundle_picked(
         nui::package(page, assets, &mut files)?;
     } else {
         for p in &manifest.files {
-            files.insert(p.clone(), read(dir, p)?);
+            if p.to_ascii_lowercase().ends_with(".png") {
+                use base64::Engine as _;
+                let bytes = bounded_file(dir, p, 300 * 1024, "PNG exceeds 300 KiB")?;
+                files.insert(p.clone(), base64::engine::general_purpose::STANDARD.encode(bytes));
+            } else {
+                files.insert(p.clone(), read(dir, p)?);
+            }
         }
     }
     if let Some(fx) = fx {
