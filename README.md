@@ -1,12 +1,14 @@
+![MP Framework](docs/branding/banner.png)
+
 # MP Framework
 
-MP Framework is a multiplayer mod for PC runners: Larp, VODKA and most others. Join a server, see each other, drive, fight and talk together. Each server's game is made of **resources**: Luau scripts the server sends its players. So anyone can host a server and make their own game mode.
+MP Framework is a multiplayer mod for PC runners. Join a server, see each other, drive, fight and talk together. Each server's game is made of **resources**: Luau scripts the server sends its players. So anyone can host a server and make their own game mode.
 
 **⭐ Like MP Framework? Star it on GitHub** with the ⭐ Star button at the top of this page. Stars are how mod lists rank projects, so each one helps new players find us.
 
 **Community:** [Get help or report a bug](https://github.com/MP-Framework/Multiplayer-Framework/issues).
 
-MP Framework isn't tied to one runner. It loads into any runner with a mod loader: Larp and its forks (LarpCity, larp-amd, Frontier, Nerr, Neo, MiniXS...), VODKA, Jaxe, Darner, ReVIctory, OceanDrive and more. Runners without a mod loader (CNF Larp, Gimzzy) can't run it. No runner is part of this repository. MP Framework is independent and not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
+MP Framework isn't tied to one runner. It loads into any runner with a mod loader; runners without a mod loader can't run it. No runner is part of this repository. MP Framework is independent and not affiliated with Rockstar Games, Take-Two Interactive or FiveM.
 
 ## Download and play
 
@@ -16,7 +18,7 @@ MP Framework isn't tied to one runner. It loads into any runner with a mod loade
 2. The launcher finds your runner, puts MP Framework where that runner loads mods from, and starts the game.
 3. Press **F8** in the game and choose a server.
 
-**By hand instead:** download [sixm-mod-p11.zip](https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download/sixm-mod-p11.zip) and copy **both** `sixm.dll` and `sixm_host.dll` into your runner's mods folder (for Larp-based runners usually `bin/mods`). Keep only one copy of each. Which folder each runner uses is in the [launcher guide](apps/sixm-launcher/README.txt).
+**By hand instead:** download [sixm-mod-p11.zip](https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download/sixm-mod-p11.zip) and copy **both** `sixm.dll` and `sixm_host.dll` into your runner's mods folder. Keep only one copy of each. Which folder each runner uses is in the [launcher guide](apps/sixm-launcher/README.txt).
 
 `p11` is the network protocol: a game and a server must have the same one. After that MP Framework updates itself. New here? Read [getting started](docs/players/getting-started.md). Something doesn't work? See [troubleshooting](docs/players/troubleshooting.md).
 
@@ -44,4 +46,4 @@ Not yet on PS5: hitting PC players, voice, and crouch. It's new, so test on your
 
 ## Licence
 
-MP Framework is [GPL-3.0-or-later](LICENSE). Some of it is ported from [GotTwoApples](https://github.com/TideOPL/GotTwoApples) by TideOPL. Empty-world HUD layouts also draw on [KeepMyHUD](https://github.com/neocromicon/KeepMyHUD) by neocromicon (MIT). See the [third-party notices](docs/dev/attribution.md).
+MP Framework is a modified distribution licensed under [GPL-3.0-or-later](LICENSE). See the [third-party notices](docs/dev/attribution.md) and [credits](docs/CREDITS.md).
