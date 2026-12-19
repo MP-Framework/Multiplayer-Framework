@@ -1219,7 +1219,7 @@ fn shared_objects_are_counted_not_logged_one_by_one() {
             paint_epoch: None,
             paint: None,
             owner_epoch: 0,
-            looks: None,
+            preset: None, looks: None,
         })
     };
     assert!(seen.due(t + OBJECTS_EVERY).is_none());

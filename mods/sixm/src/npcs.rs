@@ -364,7 +364,7 @@ static COP_SWEEP_TIME: Mutex<(Duration, Duration)> = Mutex::new((Duration::ZERO,
 /// read on this game), so a calmed guard is never put back: when police are
 /// allowed again, or this game leaves, those this game calmed are taken, at
 /// most `COP_TAKES_PER_MINUTE` a minute and nearest first, and the game makes
-/// normal guards there (traidy2222's review, 2026-12-18). Past the minute's
+/// normal guards there (code review, 2026-12-18). Past the minute's
 /// limit, police within `CALM_WITHIN` are calmed the same way.
 const POST_NEAR: f32 = 4.0;
 const POST_SOON: Duration = Duration::from_secs(20);
@@ -520,7 +520,7 @@ fn calm_at_once(d: f32, fighting: bool) -> bool {
 /// `gone` taken so far this sweep; `sweep` this sweep's budget and `minute`
 /// what the minute had left when the sweep began, kept apart: only once the
 /// minute is spent is anyone calmed. A sweep that has used its own budget
-/// while the minute has more leaves the rest for the next sweep (traidy2222's
+/// while the minute has more leaves the rest for the next sweep (code
 /// review). `calmed` calmed so far this sweep, `d` the distance to the
 /// player (negative when unread).
 fn plan(gone: usize, sweep: usize, minute: usize, calmed: usize, d: f32) -> Plan {
@@ -1939,7 +1939,9 @@ fn share(client: &Client, g: Guid, model: u64, c: Vector3, heading: f32, now: In
         s.shared += 1;
         s.next_tag
     });
-    client.share(ObjectKind::Ped, model, [c.x, c.y, c.z], heading, tag);
+    // Which of the model's people this is, so the others see the same person.
+    let preset = crate::outfit::preset_of(g).flatten().filter(|&k| k != 0);
+    client.share_person(ObjectKind::Ped, model, [c.x, c.y, c.z], heading, tag, preset);
 }
 
 /// The candidate still has exactly its verified driver. Unreadable seats,

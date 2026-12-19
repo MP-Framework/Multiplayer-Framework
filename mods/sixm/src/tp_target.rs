@@ -265,7 +265,7 @@ mod tests {
         larp_net::NetObject {
             auto_place: false, id, owner: 9, kind: larp_net::ObjectKind::Vehicle, model: 42, pos,
             heading: 0., tag: 1, parked_source: None, street: None, paint_epoch: None, paint: None,
-            owner_epoch: 0, looks: None,
+            owner_epoch: 0, preset: None, looks: None,
         }
     }
 

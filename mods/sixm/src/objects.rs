@@ -714,7 +714,7 @@ pub(crate) fn tick_own(m: &Mod, client: &Client, view: &View, id: u32) {
 fn only_our_own_asked_for_cars_near_us_are_made_mid_teleport() {
     use larp_net::{NetObject, ObjectKind};
     let car = |id, owner, tag, x| NetObject { auto_place: false, id, kind: ObjectKind::Vehicle, tag, owner, model: 1,
-        pos: [x, 0.0, 0.0], heading: 0.0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+        pos: [x, 0.0, 0.0], heading: 0.0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, preset: None, looks: None };
     let mut ped = car(5, 1, 0, 0.0);
     ped.kind = ObjectKind::Ped;
     let objects = BTreeMap::from([
@@ -1536,7 +1536,7 @@ mod spawn_tests {
     #[test]
     fn manual_vehicles_run_before_parked_traffic() {
         let entry = |id, kind, tag| NetObject { auto_place: false, id, kind, tag, owner: 1, model: 123,
-            pos: [0.0; 3], heading: 0.0, parked_source:None,street:None, paint_epoch: None, paint: None, owner_epoch: 0, looks: None };
+            pos: [0.0; 3], heading: 0.0, parked_source:None,street:None, paint_epoch: None, paint: None, owner_epoch: 0, preset: None, looks: None };
         let objects: larp_net::sharded::ShardedMap<_> = [
             (1, entry(1, ObjectKind::Vehicle, PARKED_TAG | 1)),
             (2, entry(2, ObjectKind::Ped, 0)),

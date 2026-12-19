@@ -3878,6 +3878,8 @@ pub fn tick_npcs(m: &Mod, view: &View) -> Vec<Impact> {
         let Some(s) = sample_body(view, true, *id, history, now, ahead, 0.0) else { continue };
         let model = if world::model_valid(m, o.model) { o.model } else { continue };
         let mut p = puppets().by_object.remove(id).unwrap_or_else(Puppet::new);
+        // The person the owner shared, made with the same preset (drive_npc_ped).
+        p.look_preset = o.preset.filter(|&k| k != 0);
         let _damage = crate::damage::observe(p.vehicle.guid(), view, EntityRef::Object(*id), history);
         // Observe the previous body before step can replace it. No seating or motion calls.
         if let Some(car) = p.vehicle.guid().filter(|_| s.vehicle != 0)
@@ -4557,7 +4559,7 @@ fn drive_npc_ped(m: &Mod, p: &mut Puppet, model: u64, at: Vector3, heading: f32)
             let Some(all) = crate::pool::ped_snapshot() else { return };
             p.npc_spawn.before = all.into_iter().collect();
             p.npc_spawn.checked = None;
-            let asked = world::request_ped(m, model, at, heading);
+            let asked = world::request_ped_with_preset(m, model, at, heading, p.look_preset).0;
             ped_admission::returned(asked, model, at, true);
             if asked {
                 crate::create_line::asked(turn == crate::create_line::Turn::Trickle);

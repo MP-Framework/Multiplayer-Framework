@@ -524,6 +524,10 @@ pub struct NetObject {
     /// Versioned full vehicle appearance (kit, preset, up to 256 fitted mod items).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub looks: Option<VehicleLooks>,
+    /// A shared person's preset key ([`ClientMsg::Share`]), so every copy is
+    /// the same person. None from older clients and servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1053,7 +1057,18 @@ pub enum ClientMsg {
     /// Share an entity our game has already (an NPC of ours): it becomes a
     /// shared object, ours, whose [`NetObject::tag`] is `tag` (ours to
     /// pick, to know it when it comes back).
-    Share { kind: ObjectKind, model: u64, pos: [f32; 3], heading: f32, tag: u32 },
+    Share {
+        kind: ObjectKind,
+        model: u64,
+        pos: [f32; 3],
+        heading: f32,
+        tag: u32,
+        /// A person's preset key: which of the model's people it is (face,
+        /// body, the clothes it came in). Without it a copy is whoever the
+        /// game picks from the model. Older servers ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<u32>,
+    },
     /// Hand object `object` to us (we are at it, say in its driver's seat).
     Take { object: u32 },
     EnrollStreet { session:u64, request:u32, model:u64, pos:[f32;3], heading:f32 },
@@ -3008,7 +3023,7 @@ mod vehicle_paint_tests {
     #[test]
     fn paint_is_intact_on_handoff_and_late_packets_cannot_overwrite_it() {
         let mut o = NetObject { auto_place: true, id: 8, owner: 2, kind: ObjectKind::Vehicle, model: 77,
-            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None, owner_epoch: 0, looks: None };
+            pos: [0.0; 3], heading: 0.0, tag: 0, parked_source:None, street:None, paint_epoch: Some(1), paint: None, owner_epoch: 0, preset: None, looks: None };
         let paint = VehiclePaint { kit: 19, slots: [2, 3, 4, 5] };
         assert!(!o.cache_paint(1, 1, 77, paint));
         assert!(!o.cache_paint(2, 1, 78, paint));
@@ -3160,6 +3175,29 @@ mod vehicle_paint_tests {
     }
 
     #[test]
+    fn a_shared_persons_preset_is_optional_both_ways() {
+        let plain = ClientMsg::Share { kind: ObjectKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 4.0, tag: 5, preset: None };
+        let wire = serde_json::to_string(&plain).unwrap();
+        assert!(!wire.contains("preset"), "nothing new is sent without one: {wire}");
+        assert_eq!(serde_json::from_str::<ClientMsg>(&wire).unwrap(), plain);
+        let with = ClientMsg::Share { kind: ObjectKind::Ped, model: 7, pos: [1.0, 2.0, 3.0], heading: 4.0, tag: 5, preset: Some(0xdc7e_739b) };
+        let wire = serde_json::to_string(&with).unwrap();
+        assert_eq!(serde_json::from_str::<ClientMsg>(&wire).unwrap(), with);
+        // An older server's Share, without the field, still takes it.
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "t", rename_all = "snake_case")]
+        enum OldMsg { Share { model: u64, tag: u32 } }
+        let OldMsg::Share { model, tag } = serde_json::from_str(&wire).unwrap();
+        assert_eq!((model, tag), (7, 5));
+        // And an object: an older client's copy of it ignores the preset.
+        let object = NetObject { auto_place: false, id: 1, owner: 2, kind: ObjectKind::Ped, model: 7, pos: [0.0; 3], heading: 0.0, tag: 5, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0, preset: Some(9), looks: None };
+        let wire = serde_json::to_string(&object).unwrap();
+        assert_eq!(serde_json::from_str::<NetObject>(&wire).unwrap(), object);
+        let none = NetObject { preset: None, ..object };
+        assert!(!serde_json::to_string(&none).unwrap().contains("preset"));
+    }
+
+    #[test]
     fn a_culled_remove_reads_as_a_plain_one_for_old_servers_and_back() {
         // Old clients send no flag; new ones only add it for a cull.
         let old: ClientMsg = serde_json::from_str(r#"{"t":"remove","object":7}"#).unwrap();
@@ -3302,7 +3340,7 @@ mod vehicle_paint_tests {
     fn a_spawn_preset_stays_through_the_owners_looks_and_only_the_server_sets_it() {
         let mut car = NetObject { auto_place: false, id: 3, owner: 2, kind: ObjectKind::Vehicle, model: 77, pos: [0.0; 3],
             heading: 0.0, tag: 0, parked_source: None, street: None, paint_epoch: None, paint: None, owner_epoch: 0,
-            looks: VehicleLooks { version: 1, model: 77, preset: 0x99, spawn_preset: Some(0x99), ..Default::default() }.checked() };
+            preset: None, looks: VehicleLooks { version: 1, model: 77, preset: 0x99, spawn_preset: Some(0x99), ..Default::default() }.checked() };
         let full = VehicleLooks { version: 2, model: 77, kit: 0x900, preset: 0x99, parts: vec![(VEHICLE_LOOKS_SLOT_LIVERY, 0xC1)], ..Default::default() };
         assert_eq!(car.cache_looks(2, full), LooksCacheResult::Updated);
         assert_eq!(car.looks.as_ref().and_then(|l| l.spawn_preset), Some(0x99));
@@ -3344,7 +3382,7 @@ mod vehicle_paint_tests {
             paint_epoch: None,
             paint: None,
             owner_epoch: 0,
-            looks: None,
+            preset: None, looks: None,
         };
         let v1 = VehicleLooks {
             version: 1,
@@ -3398,7 +3436,7 @@ mod vehicle_paint_tests {
             paint_epoch: None,
             paint: None,
             owner_epoch: 0,
-            looks: None,
+            preset: None, looks: None,
         };
         let cop_car_looks = VehicleLooks {
             version: 1,

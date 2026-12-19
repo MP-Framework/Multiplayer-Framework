@@ -446,7 +446,7 @@ fn shared_car(shared: &Rc<RefCell<Shared>>, id: u32, car: [u64; 2], owner: u32) 
         paint_epoch: None,
         paint: None,
         owner_epoch: 0,
-        looks: None,
+        preset: None, looks: None,
     };
     shared
         .borrow_mut()

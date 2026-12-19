@@ -742,7 +742,7 @@ mod tests {
             paint_epoch: None,
             paint: None,
             owner_epoch: 0,
-            looks: None,
+            preset: None, looks: None,
         }
     }
 
