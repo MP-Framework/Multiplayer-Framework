@@ -2193,6 +2193,55 @@ do
         end
     end
 
+    -- Lights: `car.lights` holds every part a call names and lets go of the
+    -- rest, so a FiveM call, which sets one part, sends the parts this
+    -- resource holds now (`car.lights_held`) with its own changed. Nothing
+    -- is kept here: what is held ends as the host's hold does (released,
+    -- taken, or the driver's seat left).
+    if sixm_car and sixm_car.lights and sixm_car.lights_held then
+        local function send(what, veh, part, value)
+            if not driving(veh, what) then return end
+            local parts = sixm_car.lights_held()
+            parts[part] = value
+            sixm_car.lights(parts)
+        end
+        -- FiveM's turn signal 0 is the right, 1 the left; both are hazards.
+        local SIDES = { hazard = { left = true, right = true }, left = { left = true }, right = { right = true } }
+        function SetVehicleIndicatorLights(veh, signal, on)
+            if not driving(veh, "SetVehicleIndicatorLights") then return end
+            local now = sixm_car.lights_held().indicators
+            local sides = table.clone(SIDES[now] or {})
+            sides[if tonumber(signal) == 1 then "left" else "right"] = on == true or on == 1
+            local l, r = sides.left, sides.right
+            send("SetVehicleIndicatorLights", veh, "indicators",
+                if l and r then "hazard" elseif l then "left" elseif r then "right" else "off")
+        end
+        -- 0 the game's own, 1 off, 2 on.
+        function SetVehicleLights(veh, state)
+            local n = tonumber(state)
+            send("SetVehicleLights", veh, "headlights", if n == 1 then false elseif n == 2 then true else nil)
+        end
+        function SetVehicleFullbeam(veh, on) send("SetVehicleFullbeam", veh, "high_beams", on == true or on == 1) end
+        -- The emergency lights; the sound stays the driver's own button.
+        function SetVehicleSiren(veh, on)
+            send("SetVehicleSiren", veh, "siren", if on == true or on == 1 then 1 else 0)
+        end
+        -- `car.lights()` reads the car the player drives.
+        local function now(veh)
+            return if driving(veh) then sixm_car.lights() else nil
+        end
+        function IsVehicleSirenOn(veh)
+            local l = now(veh)
+            return l ~= nil and (l.siren or 0) > 0
+        end
+        -- `local ok, lightsOn, highbeamsOn = GetVehicleLightsState(veh)`
+        function GetVehicleLightsState(veh)
+            local l = now(veh)
+            if not l then return false, false, false end
+            return true, l.headlights == true, l.high_beams == true
+        end
+    end
+
     -- Weapons: sixm names one as hex text, FiveM as a number.
     local function hex(hash)
         hash = tonumber(hash)
