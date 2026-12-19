@@ -888,7 +888,7 @@ fn client_bundle_picked(
         return Err("reserved NUI metadata filename".into());
     }
     for p in &manifest.client_scripts {
-        files.insert(p.clone(), read(dir, p)?);
+        files.insert(p.clone(), read_script(dir, p, true)?);
     }
     if let Some(page) = &manifest.ui_page {
         let mut assets = BTreeMap::new();
@@ -1018,7 +1018,12 @@ pub(crate) fn check_declarations(root: &Path, online: bool) -> Vec<String> {
             .collect::<std::collections::BTreeSet<_>>();
         let mut raw_bytes = 0u64;
         for path in &bundle_paths {
-            match checked_asset(&dir, path).and_then(|p| p.metadata().map_err(|e| e.to_string())) {
+            let check = if manifest.client_scripts.contains(path) {
+                checked_script_asset(&dir, path, true)
+            } else {
+                checked_asset(&dir, path)
+            };
+            match check.and_then(|p| p.metadata().map_err(|e| e.to_string())) {
                 Ok(meta) => raw_bytes = raw_bytes.saturating_add(meta.len()),
                 Err(e) => out.push(format!("{name}: {path}: {e}")),
             }
@@ -1037,7 +1042,7 @@ pub(crate) fn check_declarations(root: &Path, online: bool) -> Vec<String> {
         for path in manifest.server_scripts.iter().collect::<std::collections::BTreeSet<_>>() {
             // NUI files may be binary even when also declared as scripts.
             // Every server script needs its own bounded text validation.
-            if let Err(e) = checked_asset(&dir, path).and_then(|p| {
+            if let Err(e) = checked_script_asset(&dir, path, false).and_then(|p| {
                 let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
                 use std::io::Read as _;
                 let mut bytes = Vec::new();
@@ -1107,6 +1112,69 @@ fn checked_asset(dir: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err("resource manifest larger than 4 MiB".into());
     }
     Ok(real)
+}
+
+/// Checks whether `rel` is declared by `supplier_dir`'s manifest (`public_only`:
+/// client-readable/public entries only; otherwise any declared script/file).
+pub(super) fn supplier_declared_file(
+    supplier_dir: &Path,
+    rel: &str,
+    public_only: bool,
+) -> Result<PathBuf, String> {
+    let norm = rel.replace('\\', "/");
+    let norm = norm.trim_start_matches("./").trim_start_matches('/');
+    if norm.is_empty() || norm.starts_with('@') {
+        return Err("invalid cross-resource file path".into());
+    }
+    let allowed = if let Some(fx_file) = fivem::file(supplier_dir) {
+        fivem::local_declared_contains(supplier_dir, fx_file, norm, public_only)?
+    } else if supplier_dir.join("resource.toml").is_file() {
+        let text = std::fs::read_to_string(checked_asset(supplier_dir, "resource.toml")?)
+            .map_err(|e| e.to_string())?;
+        let m: Manifest = toml::from_str(&text).map_err(|e| e.to_string())?;
+        m.client_scripts.iter().any(|p| p == norm)
+            || m.files.iter().any(|p| p == norm)
+            || (!public_only && m.server_scripts.iter().any(|p| p == norm))
+    } else {
+        false
+    };
+    if !allowed {
+        return Err("file is not declared by the supplying resource".into());
+    }
+    checked_asset(supplier_dir, norm)
+}
+
+pub(super) fn checked_script_asset(dir: &Path, path: &str, client_only: bool) -> Result<PathBuf, String> {
+    let Some(rest) = path.strip_prefix('@') else {
+        return checked_asset(dir, path);
+    };
+    if !rest.to_ascii_lowercase().ends_with(".lua") {
+        return Err("only .lua scripts may be imported from another resource".into());
+    }
+    let Some((other, rel)) = rest.split_once('/') else {
+        return Err("invalid cross-resource script path".into());
+    };
+    if !good_name(other)
+        || rel.is_empty()
+        || rel.split('/').any(|seg| seg.starts_with('.') && seg != ".")
+    {
+        return Err("invalid cross-resource script path".into());
+    }
+    let resources_root = dir
+        .parent()
+        .ok_or_else(|| "no resources parent directory".to_owned())?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let other_dir = resources_root.join(other).canonicalize().map_err(|e| e.to_string())?;
+    if !other_dir.starts_with(&resources_root) || !other_dir.is_dir() {
+        return Err("imported resource directory is outside the resources folder".into());
+    }
+    supplier_declared_file(&other_dir, rel, client_only)
+}
+
+fn read_script(dir: &Path, path: &str, client_only: bool) -> Result<String, String> {
+    let real = checked_script_asset(dir, path, client_only)?;
+    std::fs::read_to_string(real).map_err(|e| format!("{path}: {e}"))
 }
 
 /// A resource's name: what its folder is called, plain.
@@ -1838,7 +1906,7 @@ impl Host {
                     later.borrow_mut().push(Later::Others(me.clone(), event, to_json(lua, args)?));
                     Ok(())
                 })?;
-                fivem::files_api(&vm, &dir)?;
+                fivem::files_api(&vm, &dir, name, &self.calls)?;
                 vm.fivem_kvp(dir.join("kvp.json"))?;
                 let mut info = fx.said.info("server");
                 info.convars = self.convars.all();
@@ -1846,7 +1914,7 @@ impl Host {
                 vm.load("mysql", include_str!("mysql.luau"))?;
                 let mut sources = Vec::new();
                 for path in &manifest.server_scripts {
-                    let source = read(&dir, path)?;
+                    let source = read_script(&dir, path, false)?;
                     vm.load_fivem(path, &source).map_err(|e| format!("{path}: {e}"))?;
                     sources.push(source);
                 }
