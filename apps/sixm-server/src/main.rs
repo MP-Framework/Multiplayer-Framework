@@ -190,7 +190,7 @@ struct Args {
     /// Another signer's key (hex) whose Fluxer passes this server takes, besides the server list's; repeatable.
     #[arg(long)]
     fluxer_trust: Vec<String>,
-    /// Put this server on the server list: `--list` alone, the public one (https://sixm-servers.vercel.app), or `--list <site>` another.
+    /// Put this server on the server list: `--list` alone, the public one (https://multiplayerframe.work), or `--list <site>` another.
     #[arg(long, num_args = 0..=1, default_missing_value = larp_net::list::DEFAULT_LIST)]
     list: Option<String>,
     /// List it twice: free roam and story mode, each with its own players.

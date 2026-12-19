@@ -25,7 +25,7 @@ use crate::identity::verify;
 /// Where the latest release's files are.
 pub const FROM: &str = "https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download";
 /// The release key's public half: what signs `update.json`.
-pub const RELEASE_KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
+pub const RELEASE_KEY: &str = "830923f6b8789b27ac13a9d387bb0be5993c652aff894ffd3504cf129b6c55e5";
 /// The largest files read.
 const MOST_DLL: u64 = 64 << 20;
 const MOST_TEXT: u64 = 4096;

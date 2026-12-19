@@ -49,7 +49,7 @@ pub fn beat_every(body: &str) -> Duration {
     }
 }
 /// The list's address unless one is given (the deployed site's API).
-pub const DEFAULT_LIST: &str = "https://sixm-servers.vercel.app";
+pub const DEFAULT_LIST: &str = "https://multiplayerframe.work";
 
 /// What a server says about itself.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

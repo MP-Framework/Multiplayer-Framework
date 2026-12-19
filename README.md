@@ -12,6 +12,8 @@ MP Framework isn't tied to one runner. It loads into any runner with a mod loade
 
 ## Download and play
 
+[Server browser](https://multiplayerframe.work/servers) · [Documentation](https://multiplayerframe.work/docs)
+
 **Players: download [SixM-Windows-Launcher.zip](https://github.com/MP-Framework/Multiplayer-Framework/releases/latest/download/SixM-Windows-Launcher.zip).**
 
 1. Close the game, extract the ZIP and double-click `launcher.bat`.
@@ -43,6 +45,10 @@ Not yet on PS5: hitting PC players, voice, and crouch. It's new, so test on your
 | work on MP Framework | [Contributing](CONTRIBUTING.md), [architecture](docs/dev/architecture.md), [building](docs/dev/building.md), [code map](docs/dev/code-map.md) |
 
 **[All guides on one page](docs/README.md)**
+
+## Development
+
+Contributors used Claude Code and GPT coding agents to write and review parts of this project. The commit history includes session links and model credits. See [contributing](CONTRIBUTING.md) for testing and review guidance.
 
 ## Licence
 
