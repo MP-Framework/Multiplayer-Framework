@@ -31,6 +31,9 @@ use larp_mod_api::Mod;
 
 use crate::{pool, story};
 
+#[path = "save_age.rs"]
+mod save_age;
+
 /// Where the title keeps the runtime's `QueryApiImpl`.
 const QUERY: usize = 0x6E0_4EB0;
 /// The ids it asks with, one after the other: the provider's and the
@@ -481,19 +484,34 @@ fn ready(m: &Mod, load: bool) -> bool {
     let good = match plan {
         Plan::Ours => true,
         Plan::Own => {
+            save_age::clear(Some(m));
             log("free roam starts from your own save, and keeps nothing");
             false
         }
-        Plan::Make => match make(this, provider, &save.unwrap_or_default()) {
-            Ok(()) => {
-                log("free roam starts afresh, from the save MP Framework brings");
-                there(this, provider) == Some(true)
+        Plan::Make => {
+            let save = save.unwrap_or_default();
+            if let Some(ts) = save_age::save_timestamp(&save) {
+                save_age::pin(m, ts);
             }
-            Err(why) => {
-                log(&format!("the save MP Framework brings was not made: {why}"));
-                there_now == Some(true)
+            match make(this, provider, &save) {
+                Ok(()) => {
+                    log("free roam starts afresh, from the save MP Framework brings");
+                    let ok = there(this, provider) == Some(true);
+                    if !ok {
+                        save_age::clear(Some(m));
+                    }
+                    ok
+                }
+                Err(why) => {
+                    log(&format!("the save MP Framework brings was not made: {why}"));
+                    let ok = there_now == Some(true);
+                    if !ok {
+                        save_age::clear(Some(m));
+                    }
+                    ok
+                }
             }
-        },
+        }
     };
     READY.store(if good { 1 } else { 2 }, Ordering::Release);
     good
@@ -618,6 +636,9 @@ fn install() -> Option<Result<(), String>> {
     if TAKEN.iter().chain(&USED).any(|s| unsafe { *(table as *const usize).add(*s) } == 0) {
         return Some(Err("the runtime can't do all that saving takes".into()));
     }
+    if let Err(why) = save_age::install(base) {
+        log(&format!("save-age guard not installed: {why}"));
+    }
     TABLE.store(table, Ordering::Release);
     let taken = ours_for();
     let slot = |i: usize| (table + TAKEN[i] * 8) as *const AtomicUsize;
@@ -695,6 +716,7 @@ pub fn stop() {
     while INSIDE.load(Ordering::SeqCst) > 0 && Instant::now() < until {
         thread::sleep(Duration::from_millis(1));
     }
+    save_age::clear(None);
     lock(&MOD).take();
 }
 
@@ -714,10 +736,20 @@ fn stay() {}
 /// [`arrived`] the title reads the saves of the one that comes, and what it
 /// saves is not kept.
 pub fn leaving(m: &Mod, story: bool) {
+    if story {
+        save_age::clear(Some(m));
+    }
     let world = if Who::now().world_free(m) { FREE } else { STORY };
     Who { world, coming: if story { STORY } else { FREE } }.keep();
     LOADS.store(!story, Ordering::Release);
     READY.store(0, Ordering::Release);
+}
+
+/// Restores the title's wall clock once free roam's world is up.
+pub fn tick(m: &Mod) {
+    if save_age::is_pinned() && (crate::roam::up() || !Who::now().loads_free(m)) {
+        save_age::clear(Some(m));
+    }
 }
 
 /// The switch is over: the new world is up (`done`), or the old one still.
