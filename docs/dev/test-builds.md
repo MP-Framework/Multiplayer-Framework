@@ -5,7 +5,8 @@ Testers can try a pull request without anyone building or uploading it by hand. 
 
 ## How it works
 
-1. **Every pull request's build is a test build.** The `build` job of the `test` workflow
+1. **Every pull request's build is a test build**, once it is marked ready for review: drafts and
+   pull requests that only change docs (`docs/` and Markdown outside `apps/`) have no build. The `build` job of the `test` workflow
    (`.github/workflows/test.yml`) sets `SIXM_TEST_BUILD=<number>-<short commit>` before building. The
    build is the pull request merged onto its base, as CI always builds it. `sixm.dll` then:
    - never updates itself, neither to a release nor to the build a server asks for
