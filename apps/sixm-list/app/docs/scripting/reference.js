@@ -261,6 +261,21 @@ export const server = [
     ],
   },
   {
+    id: "random",
+    title: "Secure random codes",
+    intro:
+      "math.random is fine for effects and NPC choices, but its numbers can be predicted. For anything nobody may guess, use random.token. Server only: a player's game can't keep a secret.",
+    items: [
+      {
+        n: "random.token",
+        a: "bytes?",
+        r: "string",
+        d: "Lower-case hex of that many random bytes (bytes: 1 to 64, default 16, so 32 characters) from the system's secure random source. For one-time codes, link and invite codes, and OAuth state. Any other bytes, or a system that can't give random numbers, raises an error that starts with random.token:. Absent on older servers: check if random then.",
+        e: `local code = random.token(4)`,
+      },
+    ],
+  },
+  {
     id: "cars",
     title: "Cars and objects",
     intro:
