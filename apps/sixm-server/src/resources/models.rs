@@ -7,7 +7,23 @@ use std::path::Path;
 
 const MAX_FILES: usize = sixm_script::content::MAX_MODELS;
 const MAX_BYTES: usize = sixm_script::content::MAX_MODEL_BYTES;
-const MAX_PARTS: usize = 64;
+const MAX_PARTS: usize = 64; // per file; distinct from the pack limit
+const PACK_PARTS: usize = sixm_script::content::MAX_MODEL_PARTS;
+
+/// Use the validated emitted payload, not the size of the source models.
+fn needs_large_model_packs(files: usize, parts: usize, bytes: usize) -> bool {
+    files > 16 || parts > 64 || bytes > 16 * 1024 * 1024
+}
+
+fn account_pack(parts: &mut usize, bytes: &mut usize, n: usize, len: usize) -> Result<(), String> {
+    let new_parts = parts.checked_add(n).filter(|&n| n <= PACK_PARTS)
+        .ok_or_else(|| format!("models exceed {PACK_PARTS} parts per resource"))?;
+    let new_bytes = bytes.checked_add(len).filter(|&n| n <= MAX_BYTES)
+        .ok_or_else(|| format!("models exceed {} MiB per resource", MAX_BYTES >> 20))?;
+    (*parts, *bytes) = (new_parts, new_bytes);
+    Ok(())
+}
+const SIDECAR_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CORNERS: usize = 65_535;
 /// What one grown part can hold in the game (16-bit cluster starts).
 const MAX_FACES: usize = 65_535;
@@ -291,7 +307,7 @@ impl Named {
 
 /// The resource's model files, as every player's game gets them, and its model names with the
 /// keys they stand for.
-pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<String>) -> Result<(BTreeMap<String, String>, BTreeMap<String, u64>), String> {
+pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<String>) -> Result<(BTreeMap<String, String>, BTreeMap<String, u64>, bool), String> {
     if m.models.len() > MAX_FILES {
         return Err(format!("at most {MAX_FILES} model files per resource"));
     }
@@ -311,15 +327,17 @@ pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<
     }
     let mut files = BTreeMap::new();
     let mut named = Vec::new();
+    let mut model_names = HashSet::new();
+    let (mut outgoing_parts, mut outgoing_bytes) = (0, 0);
     let mut remaining = MAX_BYTES;
     for p in &m.models {
-        let bytes = super::bounded_file(dir, p, remaining, "models exceed 16 MiB per resource")
+        let bytes = super::bounded_file(dir, p, remaining, "models exceed 20 MiB per resource")
             .map_err(|e| format!("{p}: {e}"))?;
         remaining -= bytes.len();
         let text = String::from_utf8(bytes).map_err(|e| format!("{p}: {e}"))?;
         match Named::read(&text).map_err(|e| format!("{p}: {e}"))? {
             Some(n) => {
-                if named.iter().any(|(_, o): &(String, Named)| o.name == n.name) {
+                if !model_names.insert(n.name.clone()) {
                     return Err(format!("{p}: model name {:?} used twice", n.name));
                 }
                 named.push((p.clone(), n));
@@ -330,6 +348,8 @@ pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<
                     return Err(format!("{p}: a model's own key is the server's to give: give the model a name"));
                 }
                 let model = validated(&text).map_err(|e| format!("{p}: {e}"))?;
+                account_pack(&mut outgoing_parts, &mut outgoing_bytes, model.parts.len(), text.len())
+                    .map_err(|e| format!("{p}: {e}"))?;
                 for part in &model.parts {
                     warnings.extend(winding_warning(p, part.part, part.lod, &part.corners, &part.faces));
                 }
@@ -364,16 +384,15 @@ pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<
             if let Some(png) = picture {
                 let wire = n.sidecar(like, key, png)?;
                 sidecar_bytes += wire.len();
-                if sidecar_bytes > MAX_BYTES {
+                if sidecar_bytes > SIDECAR_BYTES {
                     return Err("model pictures exceed 16 MiB encoded per resource".into());
                 }
                 files.insert(sixm_script::model_picture::sidecar_for(p), wire);
             }
             let text = keyed(&shape, key, like.key());
-            validate(&text).map_err(|e| format!("{p}: {e}"))?;
-            if text.len() > MAX_BYTES {
-                return Err(format!("{p}: models exceed 16 MiB per resource"));
-            }
+            let parts = validate(&text).map_err(|e| format!("{p}: {e}"))?;
+            account_pack(&mut outgoing_parts, &mut outgoing_bytes, parts, text.len())
+                .map_err(|e| format!("{p}: {e}"))?;
             // Named LODs may be copied to several donor LODs. Warn once per
             // authored part, not once for every copied or blank donor part.
             for (i, part) in n.parts.iter().enumerate() {
@@ -383,7 +402,7 @@ pub(super) fn load(resource: &str, dir: &Path, m: &Manifest, warnings: &mut Vec<
             names.insert(n.name.clone(), key);
         }
     }
-    Ok((files, names))
+    Ok((files, names, needs_large_model_packs(m.models.len(), outgoing_parts, outgoing_bytes)))
 }
 
 /// What every named model is shaped like in a game until its own shape goes in: a one-part prop
@@ -417,6 +436,24 @@ fn keyed(text: &str, key: u64, like: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn escalation_uses_the_emitted_declaration_file_and_byte_limits() {
+        let bytes = 16 * 1024 * 1024;
+        assert!(!super::needs_large_model_packs(16, 64, bytes));
+        assert!(super::needs_large_model_packs(16, 64, bytes + 1));
+        assert!(super::needs_large_model_packs(17, 17, 1000));
+        assert!(super::needs_large_model_packs(2, 65, 1000));
+    }
+
+    #[test]
+    fn outgoing_pack_counts_actual_parts_and_bytes_across_files() {
+        let (mut parts, mut bytes) = (0, 0);
+        for _ in 0..4096 { account_pack(&mut parts, &mut bytes, 1, 5120).unwrap(); }
+        assert_eq!((parts, bytes), (4096, MAX_BYTES));
+        assert!(account_pack(&mut parts, &mut bytes, 1, 0).unwrap_err().contains("parts"));
+        assert!(account_pack(&mut parts, &mut bytes, 0, 1).unwrap_err().contains("MiB"));
+        assert_eq!((parts, bytes), (4096, MAX_BYTES));
+    }
     #[test]
     fn winding_warning_requires_a_closed_consistently_wound_part() {
         // Hard-edged cube: each of the six sides has its own four corners.

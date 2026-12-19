@@ -2314,7 +2314,7 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<std::sync::Arc<View>>
                 rt.stop(m, &n);
             }
             rt.wanted.clear();
-            // The map tick runs only while connected: the map's objects and hides go now.
+            // Withdraw the map now; the placement tick keeps confirming deletes after disconnect.
             crate::map_objects::clear(m);
         crate::map_parts::clear(m);
         #[cfg(windows)]
@@ -2603,8 +2603,8 @@ pub fn eval(resource: &str, code: &str) -> Result<String, String> {
     with_rt(|rt| rt.running.get(resource).ok_or_else(|| format!("{resource} isn't running"))?.vm.eval(code).map(|v| v.to_string()))
 }
 
-/// Stops every resource (leaving a server, sixm unloading).
-pub fn stop_all(m: &Mod) {
+/// Final stop: unlike a disconnect, nothing is left for another mod tick.
+fn stop_all(m: &Mod) {
     crate::script_map::refresh(None);
     with_rt(|rt| {
         let names: Vec<String> = rt.running.keys().cloned().collect();
@@ -2630,7 +2630,7 @@ pub fn stop_all(m: &Mod) {
         rt.god.clear_all(m);
         crate::wanted::cancel();
         crate::car_tune::clear(m);
-        crate::map_objects::clear(m);
+        crate::map_objects::finish(m);
         crate::map_parts::clear(m);
         #[cfg(windows)]
         crate::own_models::release(None);
@@ -3274,11 +3274,11 @@ impl Runtime {
                     say(m, &format!("[{name}] maps and models not used: {e}"), Tone::Warn);
                     Default::default()
                 });
-                crate::map_objects::load(m, &name, maps);
                 #[cfg(windows)]
                 crate::own_models::serve(m, &name, &models, &b.files);
                 #[cfg(not(windows))]
                 let _ = models;
+                crate::map_objects::load(m, &name, maps);
                 let voice = name == larp_net::server::VOICE_RESOURCE;
                 self.running.insert(name, Running { vm, hash: b.hash });
                 if voice { VOICE_RUNNING.store(true, std::sync::atomic::Ordering::Release); }
