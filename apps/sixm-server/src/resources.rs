@@ -85,6 +85,7 @@ mod names;
 mod registry;
 mod places;
 mod seats;
+mod spawns;
 mod areas;
 mod projection;
 mod doors;
@@ -694,6 +695,7 @@ struct Host {
     projection: projection::Projection,
     places: places::Sampler,
     seats: seats::Seats,
+    spawns: spawns::Spawns,
     running: BTreeMap<String, Running>,
     unknown_events: BTreeMap<u32, UnknownEventLog>,
     /// The running resources, for `call` between them.
@@ -1195,6 +1197,7 @@ impl Host {
             projection: Default::default(),
             places: Default::default(),
             seats: Default::default(),
+            spawns: Default::default(),
             running: BTreeMap::new(),
             calls: Default::default(), unknown_events: BTreeMap::new(),
             later: Default::default(),
@@ -1315,6 +1318,7 @@ impl Host {
             self.send_player_data();
             self.sample_places();
             self.sample_seats();
+            self.sample_objects();
             self.projection.tick(&self.handle,&self.world);
             self.doors.borrow_mut().send(&self.handle, None);
         }
@@ -2175,6 +2179,11 @@ impl Host {
         vm.function("", "objects", move |lua, ()| {
             let list: Vec<Json> = h.objects().iter().map(object_json).collect();
             sixm_script::to_lua(lua, &Json::Array(list))
+        })?;
+        let h = self.handle.clone();
+        vm.function("", "object", move |lua, id: u32| match h.object(id) {
+            Some(o) => sixm_script::to_lua(lua, &object_json(&o)),
+            None => Ok(Value::Nil),
         })?;
         let h = self.handle.clone();
         vm.function("", "set_zone", move |_, (id, zone): (u32, u32)| Ok(h.set_zone(id, zone)))?;
