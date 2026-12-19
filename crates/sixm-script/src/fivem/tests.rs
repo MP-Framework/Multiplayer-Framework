@@ -2636,3 +2636,31 @@ fn point_in_angled_area_checks_width_length_and_optional_z() {
     .unwrap();
     assert_eq!(vm.eval("return GOT").unwrap(), json!([true, true, false, true, false, false]));
 }
+
+#[test]
+fn flush_resource_kvp_is_callable_after_nosync_writes() {
+    let store: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, String>>> = Default::default();
+    let s1 = store.clone();
+    let s2 = store.clone();
+    let (vm, _) = vm_with("kvp", true, &Info::default(), None, move |vm, _| {
+        let s1 = s1.clone();
+        let s2 = s2.clone();
+        vm.function("__fivem", "kvp_set", move |_, (k, v): (String, Option<String>)| {
+            if let Some(v) = v { s1.borrow_mut().insert(k, v); } else { s1.borrow_mut().remove(&k); }
+            Ok(())
+        }).unwrap();
+        vm.function("__fivem", "kvp_get", move |_, k: String| {
+            Ok(s2.borrow().get(&k).cloned())
+        }).unwrap();
+    });
+    vm.load_fivem(
+        "kvp.lua",
+        r#"
+        SetResourceKvpNoSync("k", "v")
+        FlushResourceKvp()
+        GOT = GetResourceKvpString("k")
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!("v"));
+}
