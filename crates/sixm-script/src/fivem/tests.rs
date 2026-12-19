@@ -2571,3 +2571,24 @@ fn quat_type_rotation_inverse_and_slerp() {
         json!(["quat", "quat(1, 0, 0, 0)", true, true, true, true, true, true, true, false, true, true, false])
     );
 }
+
+#[test]
+fn point_in_angled_area_checks_width_length_and_optional_z() {
+    let (vm, _) = vm_with("area", true, &Info::default(), None, |_, _| {});
+    vm.load_fivem(
+        "area.lua",
+        r#"
+        -- Diagonal segment (0,0,0) -> (10,10,10), width 4 (half-width 2)
+        GOT = {
+            IsPointInAngledArea(5, 5, 5, 0, 0, 0, 10, 10, 10, 4, false, true),
+            IsPointInAngledArea(4, 6, 5, 0, 0, 0, 10, 10, 10, 4, false, true),
+            IsPointInAngledArea(2, 8, 5, 0, 0, 0, 10, 10, 10, 4, false, true),
+            IsPointInAngledArea(5, 5, 50, 0, 0, 0, 10, 10, 10, 4, false, false),
+            IsPointInAngledArea(5, 5, 50, 0, 0, 0, 10, 10, 10, 4, false, true),
+            IsPointInAngledArea(-1, -1, 5, 0, 0, 0, 10, 10, 10, 4, false, true),
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([true, true, false, true, false, false]));
+}
