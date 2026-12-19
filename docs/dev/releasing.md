@@ -1,22 +1,12 @@
-# Public release checks
+# MP Framework releases
 
-This is a review checklist for the artifacts the repository defines. The [build workflows](building.md) do not publish releases; only the release button below does, for maintainers.
+## Build and sign
 
-## The release button
-
-Maintainers release from GitHub: **Actions → release → Run workflow** on `main`. The [workflow](../../.github/workflows/release.yml) builds the menus, free roam, the mod, the server and the launcher from `main`, signs the update, packs the ZIPs, checks everything ([release_ci.py](../../tools/release_ci.py)) and publishes the next `p<protocol>.<n>` release. The release announcement on Fluxer follows on its own.
-
-Before pressing it:
-
-1. Every change since the last release was tried in the game, and `main`'s `test` check is green.
-2. `BUILD` in [update.rs](../../mods/sixm/src/update.rs) is raised by one, in a pull request. Tick **Only the server changed** instead when nothing but the server changed.
-3. [.github/release-notes.md](../../.github/release-notes.md) holds the new notes, in a pull request: a sentence or two, then one `## Heading` per topic with bullets that start with a bold sentence (each heading becomes a card on Fluxer). Thank contributors in a `## 💜 Thank you` section. Anything below `<!-- github only -->` stays off Fluxer.
-
-Tick **Dry run** to build, sign and check without publishing: the files go to the run's artifacts for three days.
-
-The signing key exists only as the `SIXM_RELEASE_KEY` secret of the `release` environment. That environment gives it to runs from `main` only and asks a maintainer to approve each run. The workflow refuses a secret whose public half isn't the key the mod trusts, so it can never sign with a new key by mistake.
-
-The button reuses the pinned `sixm_host.dll` ([host.sha256](../../apps/sixm-launcher/host.sha256), [host-source.json](../../apps/sixm-launcher/host-source.json)). When the host's own source changed since the release that shipped it, the run stops: that release is made by hand, with a new host and a new pin.
+1. Fetch tags and run `python3 tools/release_ci.py plan` on tested main. With no published releases, the first build uses the next free protocol tag. Raise both build constants and the helper version when changing the helper.
+2. Set the source and asset URLs in [host-source.json](../../apps/sixm-launcher/host-source.json) to the intended tag. Run the [release workflow](../../.github/workflows/release.yml) on the reviewed revision. It produces unsigned Windows and Linux artifacts without access to signing keys or publication rights.
+3. Verify the workflow revision and both artifact digests. Download the two artifacts into separate `windows-packages` and `linux-server` subdirectories. Review the helper hash against the Windows output and record it in [host.sha256](../../apps/sixm-launcher/host.sha256). The pin must match the exact helper embedded in both launcher and client. Keep the original artifacts for this release.
+4. With no existing `release-out` directory, run `python3 tools/release_ci.py stage "$TAG" "$ARTIFACTS" "$KEY_PATH"` from the repository root. Use an existing private signing key outside the checkout. The command checks the trusted key, signs the manifest, verifies its signature and checks the archives. Discard incomplete output if this fails.
+5. Review the [download guide](../../.github/release-download.md) and [release notes](../../.github/release-notes.md). Publish only verified files from `release-out` against the reviewed source. Test a fresh install and a second launch, then check the website links. Never publish a client signed with an untrusted key.
 
 ## Keep the version numbers distinct
 

@@ -4,12 +4,10 @@
 
 **Hosting a server:**
 - Windows: **`sixm-server-p11.zip`**, unzip and run `start.bat`
-- Linux: **`sixm-server-linux-x64.tar.gz`**, or the Docker image `ghcr.io/mp-framework/mp-framework-server`
+- Linux: **`sixm-server-linux-x64.tar.gz`**
 - Guide: [HOSTING.md](https://github.com/MP-Framework/Multiplayer-Framework/blob/main/apps/sixm-server/HOSTING.md)
 
 **Installing by hand instead of the launcher:** `sixm-mod-p11.zip` has both DLLs (`sixm.dll` and `sixm_host.dll`) and where they go.
-
-**PS5 (jailbroken):** `sixm-bridge-ps5.elf`
 
 <details><summary>The other files (you don't need these)</summary>
 
@@ -20,7 +18,7 @@
 
 </details>
 
-Already playing? You don't need to download anything: MP Framework updates itself.
+Install build 197 manually if you previously installed a build signed with a different release key. Future updates must be signed by MP Framework.
 
 **⭐ Enjoying MP Framework? [Star it on GitHub](https://github.com/MP-Framework/Multiplayer-Framework)**: stars are how mod lists rank projects, so it helps new players find us.
 

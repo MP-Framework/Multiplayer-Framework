@@ -1,9 +1,6 @@
 name: release
 on:
   workflow_dispatch:
-  push:
-    branches: ['release/independent-build-197']
-    paths-ignore: ['**.md', 'apps/sixm-list/**']
 permissions:
   contents: read
 jobs:
