@@ -1805,6 +1805,92 @@ fn controls_are_their_keyboard_keys() {
 }
 
 #[test]
+fn does_player_exist_and_is_ped_a_player_on_server() {
+    let (vm, _) = vm(true, &Info::default());
+    assert_eq!(
+        vm.eval(
+            r#"
+            local ped = GetPlayerPed(3)
+            return {
+                DoesPlayerExist(3),
+                DoesPlayerExist("3"),
+                DoesPlayerExist(0),
+                DoesPlayerExist(99),
+                DoesPlayerExist("nope"),
+                DoesPlayerExist(nil),
+                IsPedAPlayer(ped),
+                IsPedAPlayer(0),
+                IsPedAPlayer(0x10000 + 99),
+                IsPedAPlayer(nil),
+            }
+            "#
+        )
+        .unwrap(),
+        json!([true, true, false, false, false, false, true, false, false, false])
+    );
+}
+
+#[test]
+fn msgpack_round_trips_values_and_rejects_bad_inputs() {
+    let (vm, _) = vm(true, &Info::default());
+    assert_eq!(
+        vm.eval(
+            r#"
+            local t = {
+                a = 1,
+                b = -33,
+                c = 70000,
+                d = -70000,
+                f = 3.25,
+                s = "hello world",
+                ok = true,
+                no = false,
+                arr = { 10, 20, "x" },
+            }
+            local packed = msgpack.pack(t)
+            local back = msgpack.unpack(packed)
+            local nil_ok = msgpack.unpack(msgpack.pack(nil)) == nil
+            local trunc_ok = pcall(msgpack.unpack, "\x92\x01")
+            local cycle = {}
+            cycle.self = cycle
+            local cycle_ok = pcall(msgpack.pack, cycle)
+
+            local u64_exact = msgpack.unpack("\xcf\x00\x20\x00\x00\x00\x00\x00\x00")
+            local u64_over_ok = pcall(msgpack.unpack, "\xcf\x00\x20\x00\x00\x00\x00\x00\x01")
+            local i64_pos_exact = msgpack.unpack("\xd3\x00\x20\x00\x00\x00\x00\x00\x00")
+            local i64_pos_over_ok = pcall(msgpack.unpack, "\xd3\x00\x20\x00\x00\x00\x00\x00\x01")
+            local i64_neg_exact = msgpack.unpack("\xd3\xff\xe0\x00\x00\x00\x00\x00\x00")
+            local i64_neg_over_ok = pcall(msgpack.unpack, "\xd3\xff\xdf\xff\xff\xff\xff\xff\xff")
+            return {
+                type(packed) == "string",
+                back.a,
+                back.b,
+                back.c,
+                back.d,
+                back.f,
+                back.s,
+                back.ok,
+                back.no,
+                back.arr[1],
+                back.arr[3],
+                nil_ok,
+                trunc_ok,
+                cycle_ok,
+                u64_exact == 9007199254740992,
+                u64_over_ok,
+                i64_pos_exact == 9007199254740992,
+                i64_pos_over_ok,
+                i64_neg_exact == -9007199254740992,
+                i64_neg_over_ok,
+            }
+            "#
+        )
+        .unwrap(),
+        json!([true, 1, -33, 70000, -70000, 3.25, "hello world", true, false, 10, "x", true, false, false, true, false, true, false, true, false])
+    );
+}
+
+#[test]
 fn heading_and_angle_from_2d_vectors() {
     let (vm, _) = vm(true, &Info::default());
     assert_eq!(
