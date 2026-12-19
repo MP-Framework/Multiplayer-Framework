@@ -97,7 +97,7 @@ code or the address can join, also people who kept it from when the server was
 listed. People on your own network still see it under F8.
 
 **Everyone:** the public list appears under F8 and at
-<https://sixm-servers.vercel.app>. It gives players the address your server is
+<https://multiplayerframe.work>. It gives players the address your server is
 reached at. How it looks there is in `server.toml`:
 
 ```toml
@@ -118,7 +118,7 @@ are in
 
 Players can sign in with their Fluxer account from the server browser (F8).
 The game opens the browser, Fluxer asks the player to allow it, and the server
-list (<https://sixm-servers.vercel.app>) finishes the sign-in: it asks Fluxer
+list (<https://multiplayerframe.work>) finishes the sign-in: it asks Fluxer
 who it was, revokes Fluxer's tokens at once, and gives the game a **pass**: the
 Fluxer account and the player's MP Framework key, signed with the list's pass key. The
 game stores it for up to 30 days. Only the disclosed **Join with Fluxer**

@@ -12,7 +12,21 @@ use larp_net::update::{Manifest, sha256_hex};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "--verify") {
+        let out = Path::new(args.get(1).ok_or("give the release folder")?);
+        let manifest = std::fs::read(out.join("update.json"))?;
+        let signature = std::fs::read_to_string(out.join("update.sig"))?;
+        let signed = larp_net::update::newer(&manifest, &signature, larp_net::update::RELEASE_KEY, 0)?
+            .ok_or("invalid build")?;
+        if signed.build != larp_net::BUILD || signed.sha256 != sha256_hex(&std::fs::read(out.join("sixm.dll"))?) {
+            return Err("signed build or client hash mismatch".into());
+        }
+        return Ok(());
+    }
     let key = larp_net::Identity::load_or_create(Path::new(args.first().ok_or("give the key file")?))?;
+    if args.len() > 1 && key.public_hex() != larp_net::update::RELEASE_KEY {
+        return Err("signing key does not match this build".into());
+    }
     println!("public key {}", key.public_hex());
     if let [_, build, dll, out, servers @ ..] = args.as_slice() {
         let client = std::fs::read(dll)?;

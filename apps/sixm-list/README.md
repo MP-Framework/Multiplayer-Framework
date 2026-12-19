@@ -1,11 +1,6 @@
 # sixm-list: the server browser
 
-Live at **https://sixm-servers.vercel.app** (Vercel project `sixm-servers`, Upstash Redis for the
-listings). `sixm-server --list` and the game use it by default. A change to this folder on `main`
-goes live by itself once the server list tests pass (`.github/workflows/site.yml`): the new version is
-checked on its own address first, and the live site is only replaced if it answers. A failed check leaves
-the live site as it was; `vercel rollback` goes back. By hand: `vercel deploy --prod` from this folder.
-`.env.local` here holds the project's tokens: never commit or show it.
+[multiplayerframe.work](https://multiplayerframe.work) runs on Vercel (project `mp-framework`) with Upstash Redis. The game and server use this directory by default. Keep credentials in the hosting provider’s project settings.
 
 The MP Framework website: servers list themselves here and players find and join them, plus the API
 both use. It is a Next.js app (App Router, static pages):

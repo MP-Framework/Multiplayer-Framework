@@ -1,4 +1,4 @@
-use larp_net::update::{Extras, FROM, check_with, sha256_hex};
+use larp_net::update::{Extras, FROM, RELEASE_KEY, check_with, sha256_hex};
 #[cfg(windows)]
 mod gui;
 mod portable_host;
@@ -36,7 +36,6 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const RELEASE_KEY: &str = "4ff860b1fac61cad8bddc5d74929ec740df2a81506e20d71ad8309efe26e0377";
 const JSON_LIMIT: u64 = 1024 * 1024;
 const DLL_LIMIT: u64 = 64 * 1024 * 1024;
 

@@ -1,12 +1,15 @@
-"""The release button's helpers, run by .github/workflows/release.yml on a Windows runner.
+"""Plan a release and validate the locally signed packages from the release workflow.
 
   plan [--server-only] [--dry-run]  main's tests are green, the build was raised, the notes are new; picks
                         the tag (a dry run only warns about the build and the notes)
   host                  puts the pinned sixm_host.dll in release-out when its source hasn't changed
+  stage <tag> <download directory> <key path>  sign and check the reviewed workflow artifacts locally
   check <tag> <build>   the last look before publishing: every file there, signed, packed and pinned right
 
 Each step stops with a plain reason when something isn't ready. Nothing here uploads anything.
 """
+import shutil, tarfile
+from pathlib import Path
 import hashlib, io, json, os, re, subprocess, sys, urllib.request, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -42,13 +45,21 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def numbers(text):
-    return [int(x) for x in re.findall(r'\d+', text)]
-
-
 def source_build():
     text = open(os.path.join(ROOT, 'mods/sixm/src/update.rs'), encoding='utf-8').read()
     return int(re.search(r'pub const BUILD: u32 = (\d+)', text)[1])
+
+
+def next_release(last, tags):
+    # Imported source tags can exist before the first published release.
+    count = max((int(t[4:]) for t in tags if re.fullmatch(r'p11\.\d+', t)), default=0)
+    if not last:
+        return f'p11.{count + 1}', 0
+    tag = re.fullmatch(r'p11\.(\d+)', last['tagName'])
+    build = re.search(r'build (\d+)', last['name'])
+    if not tag or not build:
+        fail('Check the latest release protocol and build number before publishing.')
+    return f'p11.{max(count, int(tag[1])) + 1}', int(build[1])
 
 
 def plan(server_only, dry):
@@ -57,10 +68,12 @@ def plan(server_only, dry):
     runs = json.loads(run('gh', 'api', f'repos/{REPO}/commits/{head}/check-runs?check_name=test'))['check_runs']
     if not runs or any(r.get('conclusion') != 'success' for r in runs):
         fail("main's `test` check isn't green on this commit (yet). Wait for it, then press the button again.")
-    last = json.loads(run('gh', 'release', 'list', '--repo', REPO, '-L', '1', '--json', 'tagName,name'))[0]
-    protocol, count = numbers(last['tagName'])[:2]
-    tag = f'p{protocol}.{count + 1}'
-    old = int(re.search(r'build (\d+)', last['name'])[1])
+    releases = json.loads(run('gh', 'release', 'list', '--repo', REPO, '--exclude-drafts',
+                              '--exclude-pre-releases', '-L', '1', '--json', 'tagName,name'))
+    last = releases[0] if releases else None
+    if not last and server_only:
+        fail('The first release must include the client.')
+    tag, old = next_release(last, run('git', 'tag', '--list', 'p11.*').splitlines())
     build = source_build()
     if server_only and build != old:
         stop(f'"server only" keeps the build number, but the source says {build} and the last release {old}.')
@@ -70,7 +83,7 @@ def plan(server_only, dry):
     notes = open(NOTES, encoding='utf-8').read().strip() if os.path.exists(NOTES) else ''
     if len(notes) < 80:
         stop('Write the release notes in .github/release-notes.md (in a pull request) first.')
-    last_notes = run('gh', 'release', 'view', last['tagName'], '--repo', REPO, '--json', 'body', '--jq', '.body')
+    last_notes = run('gh', 'release', 'view', last['tagName'], '--repo', REPO, '--json', 'body', '--jq', '.body') if last else ''
     # The published page is the download guide, NOTES_MARK, then the notes: compare the notes only,
     # whatever the guide said then.
     if NOTES_MARK in last_notes:
@@ -100,7 +113,42 @@ def host():
     print(f"host: the pinned one from {source['source_ref']}")
 
 
-def check(tag, build):
+def stage(tag, directory, key):
+    """Use a clean output directory and the two artifacts from one reviewed run."""
+    windows = Path(directory) / 'windows-packages'
+    linux = Path(directory) / 'linux-server'
+    out = Path(OUT)
+    if not Path(key).is_file():
+        fail('Missing release signing key.')
+    if Path(ROOT) in Path(key).resolve().parents:
+        fail('Keep signing keys outside the checkout.')
+    pin = Path(ROOT, 'apps/sixm-launcher/host.sha256').read_text().strip()
+    source = json.loads(Path(ROOT, 'apps/sixm-launcher/host-source.json').read_text())
+    if source['source_ref'] != tag or sha((windows / 'sixm_host.dll').read_bytes()) != pin:
+        fail('Review the helper pin and release tag before signing.')
+    out.mkdir(exist_ok=False)
+    for name in FILES:
+        if name not in ('update.json', 'update.sig'):
+            shutil.copyfile(windows / name, out / name)
+    server = 'sixm-server-linux-x86_64'
+    for name in [server, 'sixm-server-linux-x64.tar.gz', 'mp-framework-pengvin-linux-x64.tar.gz']:
+        if name.startswith('mp-framework-') and not (linux / name).exists():
+            continue
+        shutil.copyfile(linux / name, out / name)
+    with tarfile.open(out / 'sixm-server-linux-x64.tar.gz') as archive:
+        if archive.extractfile('sixm-server/sixm-server').read() != (out / server).read_bytes():
+            fail('Linux package and updater binary differ.')
+    build = source_build()
+    subprocess.run(['cargo', 'run', '--locked', '--quiet', '-p', 'larp-net', '--example',
+                    'sign-update', '--', str(Path(key).resolve()), str(build), out / 'sixm.dll',
+                    out, out / 'sixm-server.exe', out / server], cwd=ROOT, check=True,
+                   env=dict(os.environ, SIXM_HOST_DLL=str(out / 'sixm_host.dll')), stdout=subprocess.DEVNULL)
+    sums = ''.join(f'{sha(f.read_bytes())} *{f.name}\n' for f in sorted(out.iterdir()))
+    (out / 'SHA256SUMS.txt').write_text(sums, encoding='ascii')
+    check(tag, build, windows)
+
+
+def check(tag, build, target=TARGET):
     bad = []
 
     def ok(name, good, why=''):
@@ -112,11 +160,13 @@ def check(tag, build):
     ok(f'all {len(FILES)} files are there', len(data) == len(FILES), ', '.join(sorted(set(FILES) - set(data))))
     if bad:
         fail('NOT READY')
-    built = lambda name: open(os.path.join(TARGET, name), 'rb').read()
+    built = lambda name: open(os.path.join(target, name), 'rb').read()
     manifest = json.loads(data['update.json'])
     ok('signed as the build in the source', manifest['build'] == int(build) == source_build(), f"{manifest['build']}, {build}, {source_build()}")
     ok('the signature is for this sixm.dll', manifest['sha256'] == sha(data['sixm.dll']), 'sign again')
-    ok('the signature has its length', len(data['update.sig'].strip()) == 128, 'sign again')
+    run('cargo', 'run', '--locked', '--quiet', '-p', 'larp-net', '--example', 'sign-update', '--', '--verify', OUT)
+    ok('the manifest covers the Windows server',
+       manifest.get('servers', {}).get('sixm-server.exe') == sha(data['sixm-server.exe']))
     ok('the mod is the one just built', data['sixm.dll'] == built('sixm.dll'))
     ok('the server is the one just built', data['sixm-server.exe'] == built('sixm-server.exe'))
     ok('the menus are inside sixm.dll', built('sixm-nui-host.exe') in data['sixm.dll'], 'build sixm with SIXM_NUI_HOST_EXE')
@@ -176,6 +226,8 @@ if __name__ == '__main__':
     what = sys.argv[1] if len(sys.argv) > 1 else ''
     if what == 'plan':
         plan('--server-only' in sys.argv, '--dry-run' in sys.argv)
+    elif what == 'stage' and len(sys.argv) == 5:
+        stage(*sys.argv[2:])
     elif what == 'host':
         host()
     elif what == 'check' and len(sys.argv) == 4:
