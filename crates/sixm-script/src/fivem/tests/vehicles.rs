@@ -209,3 +209,287 @@ fn lights_go_through_sixms_car_lights() {
     vm.load("t", "driver = false").unwrap();
     assert_eq!(vm.eval("return { IsVehicleSirenOn(22), GetVehicleLightsState(22) }").unwrap(), json!([false, false, false, false]));
 }
+
+#[test]
+fn vehicle_dirt_level_set_and_get() {
+    let (vm, _) = vm_with("dirt", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "dirt.lua",
+        r#"
+        local a = GetVehicleDirtLevel(31)
+        SetVehicleDirtLevel(31, 7.5)
+        local b = GetVehicleDirtLevel(31)
+        SetVehicleDirtLevel(31, 25)
+        local c = GetVehicleDirtLevel(31)
+        SetVehicleDirtLevel(31, 0 / 0)
+        local d = GetVehicleDirtLevel(31)
+        SetVehicleDirtLevel(0, 5.0)
+        local e = GetVehicleDirtLevel(0)
+        GOT = { a, b, c, d, e }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([0, 7.5, 15, 15, 0]));
+
+}
+
+#[test]
+fn set_vehicle_number_plate_text_index_is_a_noop_matching_host_getter() {
+    let (vm, _) = vm_with("plti", false, &Info::default(), None, |vm, _| {
+        vm.load(
+            "mocks",
+            "__fivem.game = { PlayerPedId = function() return 1 end, GetVehicleNumberPlateTextIndex = function() return 0 end }",
+        )
+        .unwrap();
+    });
+    vm.load_fivem(
+        "plti.lua",
+        r#"
+        SetVehicleNumberPlateTextIndex(66, 3)
+        GOT = GetVehicleNumberPlateTextIndex(66)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!(0));
+
+}
+
+#[test]
+fn set_vehicle_has_been_owned_by_player_is_a_noop_matching_host_getter() {
+    let (vm, _) = vm_with("vown", false, &Info::default(), None, |vm, _| {
+        vm.load(
+            "mocks",
+            "__fivem.game = { PlayerPedId = function() return 1 end, IsVehiclePreviouslyOwnedByPlayer = function() return false end }",
+        )
+        .unwrap();
+    });
+    vm.load_fivem(
+        "vown.lua",
+        r#"
+        SetVehicleHasBeenOwnedByPlayer(66, true)
+        GOT = IsVehiclePreviouslyOwnedByPlayer(66)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!(false));
+
+}
+
+#[test]
+fn vehicle_colours_set_and_get_round_trip() {
+    let (vm, _) = vm_with("vcol", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vcol.lua",
+        r#"
+        local p0, s0 = GetVehicleColours(44)
+        SetVehicleColours(44, 12, 34)
+        local p1, s1 = GetVehicleColours(44)
+        GOT = { p0, s0, p1, s1 }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([0, 0, 12, 34]));
+
+}
+
+#[test]
+fn vehicle_extra_colours_set_and_get_round_trip() {
+    let (vm, _) = vm_with("vxcol", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vxcol.lua",
+        r#"
+        local p0, w0 = GetVehicleExtraColours(44)
+        SetVehicleExtraColours(44, 5, 112)
+        local p1, w1 = GetVehicleExtraColours(44)
+        GOT = { p0, w0, p1, w1 }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([0, 0, 5, 112]));
+
+}
+
+#[test]
+fn vehicle_window_tint_set_and_get_clamps_range() {
+    let (vm, _) = vm_with("vtint", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vtint.lua",
+        r#"
+        local a = GetVehicleWindowTint(44)
+        SetVehicleWindowTint(44, 3)
+        local b = GetVehicleWindowTint(44)
+        SetVehicleWindowTint(44, 99)
+        local c = GetVehicleWindowTint(44)
+        GOT = { a, b, c }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([0, 3, 6]));
+
+}
+
+#[test]
+fn vehicle_wheel_type_set_and_get_clamps_range() {
+    let (vm, _) = vm_with("vwht", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vwht.lua",
+        r#"
+        local a = GetVehicleWheelType(44)
+        SetVehicleWheelType(44, 7)
+        local b = GetVehicleWheelType(44)
+        SetVehicleWheelType(44, 99)
+        local c = GetVehicleWheelType(44)
+        GOT = { a, b, c }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([0, 7, 12]));
+
+}
+
+#[test]
+fn vehicle_mod_kit_and_mods_round_trip() {
+    let (vm, _) = vm_with("vmod", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vmod.lua",
+        r#"
+        local a = GetVehicleMod(44, 11)
+        SetVehicleModKit(44, 0)
+        SetVehicleMod(44, 11, 3, false)
+        local b = GetVehicleMod(44, 11)
+        local n = GetNumVehicleMods(44, 11)
+        GOT = { a, b, n }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([-1, 3, 0]));
+
+}
+
+#[test]
+fn toggle_vehicle_mod_and_is_toggle_mod_on_round_trip() {
+    let (vm, _) = vm_with("vtog", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vtog.lua",
+        r#"
+        local a = IsToggleModOn(44, 18)
+        ToggleVehicleMod(44, 18, true)
+        local b = IsToggleModOn(44, 18)
+        ToggleVehicleMod(44, 18, false)
+        local c = IsToggleModOn(44, 18)
+        GOT = { a, b, c }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([false, true, false]));
+
+}
+
+#[test]
+fn vehicle_livery_set_and_get_round_trip() {
+    let (vm, _) = vm_with("vliv", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vliv.lua",
+        r#"
+        local a = GetVehicleLivery(44)
+        SetVehicleLivery(44, 2)
+        local b = GetVehicleLivery(44)
+        GOT = { a, b }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([-1, 2]));
+
+}
+
+#[test]
+fn vehicle_neon_lights_and_colour_round_trip() {
+    let (vm, _) = vm_with("vneon", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vneon.lua",
+        r#"
+        local e0 = IsVehicleNeonLightEnabled(44, 2)
+        SetVehicleNeonLightEnabled(44, 2, true)
+        local e1 = IsVehicleNeonLightEnabled(44, 2)
+        SetVehicleNeonLightsColour(44, 10, 200, 300)
+        local r, g, b = GetVehicleNeonLightsColour(44)
+        GOT = { e0, e1, r, g, b }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([false, true, 10, 200, 255]));
+
+}
+
+#[test]
+fn vehicle_xenon_lights_color_round_trip() {
+    let (vm, _) = vm_with("vxen", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vxen.lua",
+        r#"
+        local a = GetVehicleXenonLightsColor(44)
+        SetVehicleXenonLightsColor(44, 8)
+        local b = GetVehicleXenonLightsColor(44)
+        GOT = { a, b }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([255, 8]));
+
+}
+
+#[test]
+fn vehicle_tyre_smoke_color_round_trip() {
+    let (vm, _) = vm_with("vsmk", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end }").unwrap();
+    });
+    vm.load_fivem(
+        "vsmk.lua",
+        r#"
+        local r0, g0, b0 = GetVehicleTyreSmokeColor(44)
+        SetVehicleTyreSmokeColor(44, 255, 64, 0)
+        local r1, g1, b1 = GetVehicleTyreSmokeColor(44)
+        GOT = { r0, g0, b0, r1, g1, b1 }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!([255, 255, 255, 255, 64, 0]));
+
+}
+
+#[test]
+fn set_vehicle_body_health_is_a_noop_leaving_car_health_unchanged() {
+    let (vm, _) = vm_with("vbh", false, &Info::default(), None, |vm, _| {
+        vm.load("mocks", "__fivem.game = { PlayerPedId = function() return 1 end, GetVehiclePedIsIn = function() return 44 end }").unwrap();
+        vm.load("car", "car = { health = function() return { body = 0.5 } end }").unwrap();
+    });
+    vm.load_fivem(
+        "vbh.lua",
+        r#"
+        SetVehicleBodyHealth(44, 1000.0)
+        GOT = GetVehicleBodyHealth(44)
+        "#,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("return GOT").unwrap(), json!(500));
+}

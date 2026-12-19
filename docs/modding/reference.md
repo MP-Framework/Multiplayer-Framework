@@ -931,6 +931,9 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `SetVehicleFixed` | `veh` | Client. For the car you drive, `car.repair()`, with its limits (standing still, your own car). Another car is left as it is, said once in the console. | `SetVehicleFixed(GetVehiclePedIsIn(PlayerPedId(), false))` |
 | `SetVehicleDeformationFixed` | `veh` | Client. The same as `SetVehicleFixed`: `car.repair()` fixes the body too. | `SetVehicleDeformationFixed(veh)` |
 | `GetVehicleBodyHealth` | `veh` | Client. 0 to 1000 as on FiveM, from `car.health().body`, for the car you are in (any seat); 1000 for any other car, whose body this game can't read. | `if GetVehicleBodyHealth(veh) < 300 then end` |
+| `SetVehicleDirtLevel` | `veh, level` | Client. Does nothing in the game (said once in the console); only remembers `0.0..15.0` per resource for `GetVehicleDirtLevel`. | `SetVehicleDirtLevel(veh,0.0)` |
+| `GetVehicleDirtLevel` | `veh` | Client. Returns what `SetVehicleDirtLevel` stored in this resource (`0.0` if unset), not the game's dirt level. | `GetVehicleDirtLevel(veh)` |
+| `SetVehicleBodyHealth` | `veh, health` | Client. Void. Does nothing (said once in the console): `GetVehicleBodyHealth` is not changed; use `SetVehicleFixed` to repair. | `SetVehicleBodyHealth(veh, 1000.0)` |
 | `SetVehicleDoorOpen` | `veh, door, loose?, instantly?` | Client. `car.door` with FiveM's numbering, 0 front left, 1 front right, 2 rear left, 3 rear right, 4 hood, 5 boot: for the car you are in, or a shared car by its network ID (`VehToNet`), with `car.door`'s rules (yours to set). Another car is left, said once in the console. | `SetVehicleDoorOpen(veh, 5, false, false)` |
 | `SetVehicleDoorShut` | `veh, door, instantly?` | Client. As `SetVehicleDoorOpen`, shut. | `SetVehicleDoorShut(veh, 5, false)` |
 | `SetVehicleDoorsShut` | `veh, instantly?` | Client. Shuts all six, as `SetVehicleDoorShut`. | `SetVehicleDoorsShut(veh, true)` |
@@ -950,9 +953,35 @@ Only with the [client game bindings](../../mods/sixm/src/fivem.rs). Use returned
 | `GetVehicleClass` | `v` | List estimate, unknown model 1, no model 0. | `GetVehicleClass(v)` |
 | `GetVehicleNumberPlateText` | `v` | Fixed empty string. | `GetVehicleNumberPlateText(v)` |
 | `GetVehicleNumberPlateTextIndex` | `v` | Fixed 0. | `GetVehicleNumberPlateTextIndex(v)` |
+| `SetVehicleNumberPlateTextIndex` | `v, index` | Client. Void. Does nothing: plate index is not changed and `GetVehicleNumberPlateTextIndex` returns `0`. | `SetVehicleNumberPlateTextIndex(v, 1)` |
 | `GetVehicleFuelLevel` | `v` | Local resource value for a known car, starts at 100; returns 0 for an invalid handle. Not engine fuel. | `GetVehicleFuelLevel(v)` |
 | `SetVehicleFuelLevel` | `v, level` | Updates this resource's value, clamped to 0-100; no wire update or fuel consumption. | `SetVehicleFuelLevel(v, 42.5)` |
 | `IsVehiclePreviouslyOwnedByPlayer` | `v` | Fixed false. | `IsVehiclePreviouslyOwnedByPlayer(v)` |
+| `SetVehicleHasBeenOwnedByPlayer` | `v, owned` | Client. Void. Does nothing: `IsVehiclePreviouslyOwnedByPlayer` remains `false`. | `SetVehicleHasBeenOwnedByPlayer(v, true)` |
+| `SetVehicleColours` | `v, primary, secondary` | Client. Stores per-resource vehicle primary/secondary colour indices (`0` default); does not change game rendering or sync. | `SetVehicleColours(v, 12, 0)` |
+| `GetVehicleColours` | `v` | Client. Returns `primary, secondary` colour indices stored by this resource (`0, 0` if unset). | `GetVehicleColours(v)` |
+| `SetVehicleExtraColours` | `v, pearl, wheel` | Client. Stores per-resource pearlescent/wheel colour indices (`0` default); does not change game rendering or sync. | `SetVehicleExtraColours(v, 5, 112)` |
+| `GetVehicleExtraColours` | `v` | Client. Returns `pearl, wheel` colour indices stored by this resource (`0, 0` if unset). | `GetVehicleExtraColours(v)` |
+| `SetVehicleWindowTint` | `v, tint` | Client. Stores per-resource window tint (`0..6`); does not change game rendering or sync. | `SetVehicleWindowTint(v, 1)` |
+| `GetVehicleWindowTint` | `v` | Client. Returns window tint stored by this resource (`0` if unset). | `GetVehicleWindowTint(v)` |
+| `SetVehicleWheelType` | `v, wheelType` | Client. Stores per-resource wheel type (`0..12`); does not change game rendering or sync. | `SetVehicleWheelType(v, 7)` |
+| `GetVehicleWheelType` | `v` | Client. Returns wheel type stored by this resource (`0` if unset). | `GetVehicleWheelType(v)` |
+| `SetVehicleModKit` | `v, kit` | Client. Stores per-resource mod kit index; does not change game rendering or sync. | `SetVehicleModKit(v, 0)` |
+| `SetVehicleMod` | `v, modType, modIndex, customTires?` | Client. Stores per-resource mod index for `modType`; does not change game rendering or sync. | `SetVehicleMod(v, 11, 2, false)` |
+| `GetVehicleMod` | `v, modType` | Client. Returns mod index stored by this resource (`-1` if unset). | `GetVehicleMod(v, 11)` |
+| `GetNumVehicleMods` | `v, modType` | Client. Returns `0` (mod counts unavailable without game native). | `GetNumVehicleMods(v, 11)` |
+| `ToggleVehicleMod` | `v, modType, toggle` | Client. Stores per-resource toggle mod state (e.g. turbo `18`); does not change game rendering or sync. | `ToggleVehicleMod(v, 18, true)` |
+| `IsToggleModOn` | `v, modType` | Client. Returns whether toggle mod `modType` is enabled in this resource (`false` if unset). | `IsToggleModOn(v, 18)` |
+| `SetVehicleLivery` | `v, livery` | Client. Stores per-resource vehicle livery index (`-1` default); does not change game rendering or sync. | `SetVehicleLivery(v, 2)` |
+| `GetVehicleLivery` | `v` | Client. Returns livery index stored by this resource (`-1` if unset). | `GetVehicleLivery(v)` |
+| `SetVehicleNeonLightEnabled` | `v, index, toggle` | Client. Stores per-resource neon side state (`0..3`); does not change game rendering or sync. | `SetVehicleNeonLightEnabled(v, 0, true)` |
+| `IsVehicleNeonLightEnabled` | `v, index` | Client. Returns whether neon `index` (`0..3`) is enabled in this resource (`false` if unset). | `IsVehicleNeonLightEnabled(v, 0)` |
+| `SetVehicleNeonLightsColour` | `v, r, g, b` | Client. Stores per-resource neon RGB (`0..255`); does not change game rendering or sync. | `SetVehicleNeonLightsColour(v, 0, 255, 128)` |
+| `GetVehicleNeonLightsColour` | `v` | Client. Returns `r, g, b` neon colour stored by this resource (`255, 0, 255` if unset). | `GetVehicleNeonLightsColour(v)` |
+| `SetVehicleXenonLightsColor` | `v, colorIndex` | Client. Stores per-resource xenon colour index (`-1..255`); does not change game rendering or sync. | `SetVehicleXenonLightsColor(v, 8)` |
+| `GetVehicleXenonLightsColor` | `v` | Client. Returns xenon colour index stored by this resource (`255` if unset). | `GetVehicleXenonLightsColor(v)` |
+| `SetVehicleTyreSmokeColor` | `v, r, g, b` | Client. Stores per-resource tyre smoke RGB (`0..255`); does not change game rendering or sync. | `SetVehicleTyreSmokeColor(v, 255, 0, 0)` |
+| `GetVehicleTyreSmokeColor` | `v` | Client. Returns `r, g, b` tyre smoke colour stored by this resource (`255, 255, 255` if unset). | `GetVehicleTyreSmokeColor(v)` |
 | `FindFirstVehicle` | none | Snapshot cursor and first handle or 0. Object pool empty. | `FindFirstVehicle()` |
 | `FindNextVehicle` | `h` | Boolean and next handle, false and 0 when exhausted. | `FindNextVehicle(h)` |
 | `EndFindVehicle` | `h` | Void. Discard cursor. | `EndFindVehicle(h)` |
