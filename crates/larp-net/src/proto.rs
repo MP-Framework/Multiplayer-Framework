@@ -902,6 +902,9 @@ pub struct LookVariants {
     pub whole: bool,
 }
 
+/// The most colour pairs a look keeps: as many as the items a same-build game sends.
+pub const LOOK_VARIANT_PAIRS: usize = 48;
+
 impl LookVariants {
     pub(crate) fn checked(mut self, items: &[u32]) -> Option<Self> {
         if !matches!(self.knocked_off.as_slice(), [i] if *i != 0 && !items.contains(i)) {
@@ -909,13 +912,16 @@ impl LookVariants {
         }
         self.preset = self.preset.filter(|&key| key != 0);
         if self.model == 0 || (self.pairs.is_empty() && self.preset.is_none() && self.knocked_off.is_empty() && !self.whole)
-            || self.pairs.len() > 32
             || self.pairs.iter().any(|&(item, variant)| item == 0 || variant == 0 || !items.contains(&item))
         {
             return None;
         }
         self.pairs.sort_unstable();
         if self.pairs.windows(2).any(|w| w[0].0 == w[1].0) { return None; }
+        // A same-build sender puts up to 48 colours on the wire (a street model's own
+        // outfit is often over 32). Past the cap only colours are lost: the spawn
+        // preset still comes, so the copy is made in the right look.
+        self.pairs.truncate(LOOK_VARIANT_PAIRS);
         Some(self)
     }
 }
@@ -2096,6 +2102,23 @@ async fn read_sized<T: for<'de> Deserialize<'de>>(recv: &mut quinn::RecvStream, 
 
 #[cfg(test)]
 mod tests {
+    /// A street model's own outfit (45 pieces) keeps its preset and colours;
+    /// past the cap only colours go.
+    #[test]
+    fn a_long_look_keeps_its_preset() {
+        let items: Vec<u32> = (1..=60).collect();
+        let look = |n: u32| super::LookVariants {
+            model: 77, pairs: (1..=n).map(|i| (i, 5)).collect(), preset: Some(0xc3cf_4581), knocked_off: vec![], whole: false,
+        };
+        let kept = look(45).checked(&items).expect("45 pairs");
+        assert_eq!((kept.pairs.len(), kept.preset), (45, Some(0xc3cf_4581)));
+        let cut = look(60).checked(&items).expect("over the cap");
+        assert_eq!((cut.pairs.len(), cut.preset), (super::LOOK_VARIANT_PAIRS, Some(0xc3cf_4581)));
+        let mut bad = look(3);
+        bad.pairs.push((99, 5)); // not one of the items
+        assert!(bad.checked(&items).is_none());
+    }
+
     use super::*;
 
     #[test]
