@@ -2057,6 +2057,62 @@ fn cloud_posix_utc_and_local_time_return_valid_components() {
     );
 }
 
+#[test]
+fn promise_all_catch_and_json_encode_options() {
+    let (vm, _) = vm(true, &Info::default());
+    vm.load_fivem(
+        "promise_test.lua",
+        r#"
+        local p1 = promise.resolved("a")
+        local p2 = promise.new()
+        SetTimeout(5, function() p2:resolve("b") end)
+        local all_res
+        promise.all({ p1, p2, "c" }):next(function(v) all_res = v end)
+
+        local caught
+        promise.rejected("boom"):catch(function(err) caught = err end)
+
+        local empty_ok
+        promise.all({}):next(function(v) empty_ok = (#v == 0) end)
+
+        local reject_err
+        promise.all({ promise.resolved(1), promise.rejected("bad") }):catch(function(e) reject_err = e end)
+
+        CreateThread(function()
+            Wait(25)
+            local pretty = json.encode({ b = 2, a = { 1, 2 } }, { indent = true, sort_keys = true })
+            local sorted = json.encode({ b = 2, a = 1 }, { sort_keys = true })
+            local empty_same = json.encode({}, { indent = true }) == json.encode({})
+            local nan_fmt = json.encode({ x = 0/0 }, { indent = true }) == "{\n  \"x\": null\n}"
+            local deep = {}
+            local cur = deep
+            for _ = 1, 33 do cur.n = {}; cur = cur.n end
+            local plain_ok = pcall(json.encode, deep)
+            local fmt_ok = pcall(json.encode, deep, { indent = true, sort_keys = true })
+            RESULT = {
+                all_res[1],
+                all_res[2],
+                all_res[3],
+                caught,
+                empty_ok,
+                reject_err,
+                pretty == "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 2\n}",
+                sorted == "{\"a\":1,\"b\":2}",
+                empty_same,
+                nan_fmt,
+                plain_ok,
+                fmt_ok,
+            }
+        end)
+        "#,
+    )
+    .unwrap();
+    run_for(&vm, 60);
+    assert_eq!(
+        vm.eval("return RESULT").unwrap(),
+        json!(["a", "b", "c", "boom", true, "bad", true, true, true, true, false, false])
+    );
+}
 
 #[test]
 fn register_client_event_and_ped_player_dead_aliases() {
