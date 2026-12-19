@@ -3057,6 +3057,71 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// M15b75: the PS5 bridge: the sounds come without a question, textures never, and it won't say yes to what it doesn't take.
+    #[test]
+    fn a_client_of_sounds_alone() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-sounds-{}", std::process::id()));
+        let res = dir.join("res");
+        std::fs::create_dir_all(res.join("stream")).unwrap();
+        let sound = streams::sound::tests::tone(1, 0.4);
+        std::fs::write(res.join("stream").join("blips.ztd"), little_ztd()).unwrap();
+        std::fs::write(res.join("stream").join("intro.opus"), &sound).unwrap();
+        let (_rt, server, addr) = serve();
+        let store = server.handle().streams();
+        let publish = |required: bool| store.publish(store.preflight("shop", store.scan("shop", &res, true, required).unwrap()).unwrap()).unwrap();
+        let join = |most: u64| Client::connect_sounds(&addr, "ps5", Identity::generate().unwrap(), None, None, dir.join("cache"), most).unwrap();
+        publish(false);
+        for _ in 0..2 { // the second from the cache
+            let c = join(1 << 20);
+            assert!(wait_for(&c, |v| v.id.is_some()).id.is_some());
+            let d = c.downloads.clone().unwrap();
+            until(|| d.status(false).is_some_and(|s| s.contains("verified")));
+            let got = d.take_staged();
+            assert_eq!((got.len(), got[0].path.as_str()), (1, "intro.opus"));
+            assert_eq!(std::fs::read(&got[0].file).unwrap(), sound);
+        }
+        let small = join(10);
+        assert!(wait_for(&small, |v| v.id.is_some()).id.is_some());
+        assert!(small.downloads.clone().unwrap().take_staged().is_empty());
+        publish(true);
+        let c = join(1 << 20);
+        let mut why = String::new();
+        until(|| { for e in c.events() { why += &e.to_string(); } why.contains(streams::NOT_OURS) });
+        assert!(c.view().id.is_none());
+        std::fs::remove_file(res.join("stream").join("blips.ztd")).unwrap();
+        publish(true);
+        let c = join(1 << 20);
+        assert!(wait_for(&c, |v| v.id.is_some()).id.is_some());
+        assert_eq!(c.downloads.clone().unwrap().take_staged().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// PR 793 review: optional sounds over the budget don't cost the join when the required ones fit;
+    /// the required sound comes, the optional one doesn't.
+    #[test]
+    fn a_client_of_sounds_alone_joins_when_only_its_required_sounds_fit() {
+        let dir = std::env::temp_dir().join(format!("sixm-stream-sounds-mixed-{}", std::process::id()));
+        let (need, extra) = (dir.join("need"), dir.join("extra"));
+        for d in [&need, &extra] { std::fs::create_dir_all(d.join("stream")).unwrap(); }
+        let small = streams::sound::tests::tone(1, 0.2);
+        let big = streams::sound::tests::tone(2, 2.0);
+        std::fs::write(need.join("stream").join("door.opus"), &small).unwrap();
+        std::fs::write(extra.join("stream").join("music.opus"), &big).unwrap();
+        let (_rt, server, addr) = serve();
+        let store = server.handle().streams();
+        let publish = |name: &str, res: &std::path::Path, required: bool| store.publish(store.preflight(name, store.scan(name, res, true, required).unwrap()).unwrap()).unwrap();
+        publish("need", &need, true);
+        publish("extra", &extra, false);
+        let most = small.len() as u64 + big.len() as u64 / 2;
+        let c = Client::connect_sounds(&addr, "ps5", Identity::generate().unwrap(), None, None, dir.join("cache"), most).unwrap();
+        assert!(wait_for(&c, |v| v.id.is_some()).id.is_some(), "joined");
+        let d = c.downloads.clone().unwrap();
+        until(|| d.status(false).is_some_and(|s| s.contains("optional sounds are too big")));
+        let got = d.take_staged();
+        assert_eq!(got.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["door.opus"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_game_that_offered_joins_a_server_with_no_files_as_before() {
         let (_rt, server, addr) = serve();
