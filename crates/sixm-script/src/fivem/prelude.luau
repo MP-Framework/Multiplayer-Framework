@@ -469,8 +469,33 @@ function ExecuteCommand(line) sixm_execute(line) end
 
 -- resource facts and what a resource keeps --------------------------------
 
+local MAIN_CO = {}
+local self_invoking = setmetatable({}, { __mode = "k" })
+local function push_self_invoking()
+    local key = running() or MAIN_CO
+    local frames = self_invoking[key]
+    if not frames then
+        frames = {}
+        self_invoking[key] = frames
+    end
+    local _, depth = host.invoking()
+    table.insert(frames, depth)
+    return key, frames
+end
+local function finish_self_export(key, frames, ok, ...)
+    table.remove(frames)
+    if #frames == 0 then self_invoking[key] = nil end
+    if not ok then error((...), 2) end
+    return ...
+end
 function GetCurrentResourceName() return me_name end
-function GetInvokingResource() return me_name end
+function GetInvokingResource()
+    local inv, depth = host.invoking()
+    local frames = self_invoking[running() or MAIN_CO]
+    local top = frames and frames[#frames]
+    if top ~= nil and top >= depth then return me_name end
+    return inv
+end
 function GetResourceMetadata(res, key, i)
     local list = res == me_name and host.meta[key]
     return if list then list[(i or 0) + 1] else nil
@@ -479,7 +504,10 @@ function GetNumResourceMetadata(res, key)
     local list = res == me_name and host.meta[key]
     return if list then #list else 0
 end
-function GetResourceState(res) return if res == me_name then "started" else "missing" end
+function GetResourceState(res)
+    if res == me_name then return "started" end
+    return host.resource_state(tostring(res))
+end
 function GetResourcePath(res) return res end
 function LoadResourceFile(res, path)
     if res ~= me_name then return nil end
@@ -637,7 +665,8 @@ exports = setmetatable({}, {
                     if res == me_name then
                         local f = own_export(name)
                         if not f then error(`no export {name} in resource {res}`, 2) end
-                        return f(...)
+                        local key, frames = push_self_invoking()
+                        return finish_self_export(key, frames, pcall(f, ...))
                     end
                     return host.call(res, name, ...)
                 end

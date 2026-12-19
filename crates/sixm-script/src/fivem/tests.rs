@@ -1011,6 +1011,166 @@ fn an_export_that_is_declared_but_not_defined_is_an_error_for_its_caller() {
     assert!(e.contains("Lock is not defined"), "{e}");
 }
 
+#[test]
+fn invoking_resource_and_resource_state_track_cross_resource_exports() {
+    let calls = crate::Calls::default();
+    let _core = running(
+        &calls,
+        "core",
+        &[],
+        "exports('who', function() return GetInvokingResource() end)",
+    );
+    let _mid = running(
+        &calls,
+        "mid",
+        &[],
+        r#"
+        exports('inner_self', function()
+            return GetInvokingResource(), exports.core:who()
+        end)
+        exports('reentered', function()
+            return GetInvokingResource()
+        end)
+        exports('with_self_and_reentry', function()
+            local a = GetInvokingResource()
+            local s1, c1 = exports.mid:inner_self()
+            local b = GetInvokingResource()
+            local ok = pcall(function() exports.mid:boom() end)
+            local c = GetInvokingResource()
+            local r = exports.app:call_mid_reentered()
+            local d = GetInvokingResource()
+            return a, s1, c1, b, ok, c, r, d
+        end)
+        exports('boom', function()
+            assert(GetInvokingResource() == 'mid')
+            error('self boom')
+        end)
+        exports('thread_now', function()
+            local outer_before = GetInvokingResource()
+            local inside_thread, self_in_thread, deeper_in_thread
+            Citizen.CreateThreadNow(function()
+                inside_thread = GetInvokingResource()
+                self_in_thread = exports.mid:reentered()
+                deeper_in_thread = exports.core:who()
+            end)
+            local outer_after = GetInvokingResource()
+            return outer_before, inside_thread == nil, self_in_thread, deeper_in_thread, outer_after
+        end)
+        exports('bounce', function() return GetInvokingResource(), exports.core:who(), GetInvokingResource() end)
+        "#,
+    );
+    let app = running(
+        &calls,
+        "app",
+        &[],
+        r#"
+        exports('local_who', function() return GetInvokingResource() end)
+        exports('call_mid_reentered', function() return exports.mid:reentered() end)
+        exports('none', function() end)
+        exports('tuple_with_nils', function()
+            return 1, nil, 'three', nil, 5, nil
+        end)
+        exports('waits', function()
+            local before = GetInvokingResource()
+            Wait(5)
+            local after = GetInvokingResource()
+            return nil, before, after, nil
+        end)
+        "#,
+    );
+
+    assert_eq!(
+        app.eval("return GetInvokingResource() == nil").unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        app.eval("return { GetResourceState('app'), GetResourceState('core'), GetResourceState('missing_res') }")
+            .unwrap(),
+        json!(["started", "started", "missing"])
+    );
+    assert_eq!(
+        app.eval("return exports.app:local_who()").unwrap(),
+        json!("app")
+    );
+    // Exact return arity and nil preservation on self-exports (0 values and >4 values with nils).
+    assert_eq!(
+        app.eval("return select('#', exports.app:none())").unwrap(),
+        json!(0)
+    );
+    assert_eq!(
+        app.eval(
+            r#"
+            local n = select('#', exports.app:tuple_with_nils())
+            local a, b, c, d, e, f = exports.app:tuple_with_nils()
+            return { n, a == 1, b == nil, c == 'three', d == nil, e == 5, f == nil }
+            "#
+        )
+        .unwrap(),
+        json!([6, true, true, true, true, true, true])
+    );
+    // Self-export called inside a cross-resource export honors the innermost frame,
+    // cleans up on error, and yields to deeper cross-resource re-entry.
+    assert_eq!(
+        app.eval("return { exports.mid:with_self_and_reentry() }")
+            .unwrap(),
+        json!(["app", "mid", "mid", "app", false, "app", "app", "app"])
+    );
+    assert_eq!(
+        app.eval("return { exports.mid:bounce() }").unwrap(),
+        json!(["app", "mid", "app"])
+    );
+    // An unrelated coroutine started immediately via CreateThreadNow inside a
+    // cross-resource export must not inherit the outer cross-resource caller.
+    assert_eq!(
+        app.eval("return { exports.mid:thread_now() }").unwrap(),
+        json!(["app", true, "mid", "mid", "app"])
+    );
+    // Self-export that waits keeps its caller context only on its own coroutine.
+    app.eval(
+        r#"
+        wait_obs = {}
+        Citizen.CreateThread(function()
+            wait_obs.entry = GetInvokingResource() == nil
+            local n = select('#', exports.app:waits())
+            local a, b, c, d = exports.app:waits()
+            wait_obs.n = n
+            wait_obs.ok = (a == nil and b == 'app' and c == 'app' and d == nil)
+            wait_obs.exit = GetInvokingResource() == nil
+        end)
+        Citizen.CreateThread(function()
+            wait_obs.other_before = GetInvokingResource() == nil
+            Wait(2)
+            wait_obs.other_during = GetInvokingResource() == nil
+        end)
+        "#,
+    )
+    .unwrap();
+    assert!(app.tick().is_empty());
+    assert_eq!(
+        app.eval("return GetInvokingResource() == nil").unwrap(),
+        json!(true)
+    );
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(app.tick().is_empty());
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(app.tick().is_empty());
+    assert_eq!(
+        app.eval("return { wait_obs.entry, wait_obs.n, wait_obs.ok, wait_obs.exit, wait_obs.other_before, wait_obs.other_during }")
+            .unwrap(),
+        json!([true, 4, true, true, true, true])
+    );
+    assert_eq!(
+        app.eval("return GetInvokingResource() == nil").unwrap(),
+        json!(true)
+    );
+
+    calls.withdraw("core");
+    assert_eq!(
+        app.eval("return GetResourceState('core')").unwrap(),
+        json!("missing")
+    );
+}
+
 /// The chat suggestions a resource passed on, in order, of `said`.
 fn suggested(said: &Said, event: &str) -> Vec<Json> {
     let name = format!("others {event}");
