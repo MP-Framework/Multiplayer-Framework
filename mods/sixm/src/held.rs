@@ -243,6 +243,9 @@ fn ours(m: &Mod, g: Guid, model: u64) -> Option<bool> {
 }
 
 fn create(m: &Mod, spot: Vector3, model: u64) -> bool {
+    // In the world from now on: its boxes are never written while the title may read them.
+    #[cfg(windows)]
+    crate::own_models::object_made(model);
     // Slots as title+0x4C129C0 reads them; the last is the id box's type.
     let args = Args::new().u64(model).vector(spot).bool(false).bool(false).bool(false).bool(false).bool(false)
         .int(0).u64(0).u64(crate::world::ID_BOX);

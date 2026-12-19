@@ -952,6 +952,70 @@ mod tests {
             grown
         }
     }
+    impl Restart {
+        /// A start whose route isn't bound yet (its key not made in this run yet).
+        fn start_unrouted(&self, p: &Part) -> Lazy {
+            let mut lazy = Lazy::default();
+            lazy.add_planned(p, self.s, plan(p), Some((KEY, super::super::swaps::SlotRoute::default()))).unwrap();
+            lazy
+        }
+    }
+
+    /// What placement makes of the key under `lazy` ([`super::super::fit_model`]): its wanted shapes
+    /// fitted against the model as it is loaded (`loaded`: the shapes its slot holds), and whether
+    /// its collision went in.
+    fn place(kept: &mut super::super::Kept, lazy: &Lazy, loaded: &[super::super::bounds::Shape]) -> (super::super::ModelFit, bool) {
+        use super::super::{bounds, settle_fit, wanted_in};
+        let w = wanted_in(kept, lazy, KEY);
+        let installed = std::cell::Cell::new(false);
+        // No shapes: no fit at all (fit_cached), which placement takes as stock.
+        let f = (!w.shapes.is_empty()).then(|| bounds::walk_loaded(loaded, true, &w));
+        (settle_fit(f.as_ref(), |_| true, |_| installed.set(true)), installed.get())
+    }
+
+    /// The live restart (the server stops and starts the pack): the stop keeps what the finder
+    /// grew; meanwhile the sweep asks about the model under whatever finder is on (another pack's,
+    /// the new one before its route is bound); the new finder never sees the model load. Placement
+    /// must still find the loaded parts by the kept shapes, make the object and its collision.
+    #[test]
+    fn a_restart_places_with_kept_shapes_whatever_the_sweep_asked_meanwhile() {
+        use super::super::{ModelFit, wanted_in};
+        let (r, p) = Restart::new();
+        let mut kept = Default::default();
+        let first = r.start(&p);
+        assert!(r.load(&first));
+        let seen = wanted_in(&mut kept, &first, KEY).shapes;
+        assert_eq!(seen.len(), 1);
+        assert_eq!(place(&mut kept, &first, &seen), (ModelFit::Grown, true));
+        stop(&mut kept, first);
+        for _ in 0..3 {
+            // Another pack's finder: no shapes for the key, nothing waits for it.
+            let other = wanted_in(&mut kept, &Lazy::default(), KEY);
+            assert!(other.shapes.is_empty() && other.pending == 0);
+            // The new start before its key is made again: its part is still to come.
+            let unrouted = wanted_in(&mut kept, &r.start_unrouted(&p), KEY);
+            assert!(unrouted.shapes.is_empty() && unrouted.pending == 1);
+        }
+        let again = r.start(&p);
+        assert!(again.keyed_grown(None).is_empty(), "the slot stayed loaded: never seen loading");
+        assert_eq!(place(&mut kept, &again, &seen), (ModelFit::Grown, true));
+        // A quick stop, start, stop, then the restart, with sweeps in between.
+        stop(&mut kept, again);
+        let brief = r.start(&p);
+        wanted_in(&mut kept, &Lazy::default(), KEY);
+        stop(&mut kept, brief);
+        wanted_in(&mut kept, &r.start_unrouted(&p), KEY);
+        let last = r.start(&p);
+        assert_eq!(place(&mut kept, &last, &seen), (ModelFit::Grown, true));
+        // Changed files: the old shape never stands for the new part; once a finder with every part
+        // routed asks, it goes.
+        let mut changed = p.clone();
+        changed.corners[0].position[0] += 0.25;
+        let next = r.start(&changed);
+        assert_ne!(place(&mut kept, &next, &seen).0, ModelFit::Grown, "the loaded model is the old file's");
+        assert!(!kept.contains_key(&KEY), "the old file's shape is gone");
+    }
+
     /// What `fit_model` hands the box fit for the key under `lazy`.
     fn shapes(kept: &mut super::super::Kept, lazy: &Lazy) -> Vec<super::super::bounds::Shape> {
         let fresh = lazy.keyed_grown(Some(KEY)).into_iter().map(|(_, d, s)| (d, s)).collect();
