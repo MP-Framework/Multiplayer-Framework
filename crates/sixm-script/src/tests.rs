@@ -301,6 +301,30 @@ fn waiting_timers_cost_a_tick_nothing() {
     }
 }
 
+/// A VM counts the time its scripts run, a nested call once, and a load
+/// is that time per second over its window.
+#[test]
+fn script_time_is_counted_once_and_given_per_second() {
+    let (vm, _) = vm();
+    assert_eq!(vm.busy(), Duration::ZERO);
+    vm.load("t", "function spin(ms) local until_ = os.clock() + ms / 1000 while os.clock() < until_ do end end on('go', function() spin(30) end)").unwrap();
+    let before = vm.busy();
+    vm.eval("spin(20) fire('go') return 1").ok();
+    vm.fire("go", &[]);
+    let spent = vm.busy() - before;
+    assert!(spent >= Duration::from_millis(45), "{spent:?}");
+    assert!(spent < Duration::from_millis(400), "a nested call counts once: {spent:?}");
+
+    let start = Instant::now();
+    let mut load = Load { at: start, busy: Duration::ZERO, per_second: None };
+    load.sample_at(Duration::from_millis(10), start + Duration::from_secs(1));
+    assert_eq!(load.per_second(), None, "not before a window");
+    load.sample_at(Duration::from_millis(40), start + Duration::from_secs(4));
+    assert_eq!(load.per_second(), Some(Duration::from_millis(10)));
+    load.sample_at(Duration::from_millis(40), start + Duration::from_secs(6));
+    assert_eq!(load.per_second(), Some(Duration::ZERO), "an idle window");
+}
+
 #[test]
 fn hosts_add_functions() {
     let (vm, _) = vm();

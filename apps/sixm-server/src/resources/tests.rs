@@ -3765,6 +3765,55 @@ fn player_data_in(events: &[Event]) -> (Vec<(u64, String, Json)>, Vec<u64>) {
     (sets, gone)
 }
 
+/// `resources` says how much script time each resource takes a second,
+/// once it has run a window: a busy one more than an idle one.
+#[test]
+fn resources_say_their_script_time() {
+    /// A folder this test made, new, and so may remove.
+    struct Own(std::path::PathBuf);
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("sixm-load-{}-{nanos}", std::process::id()));
+        // `create_dir` fails on a folder that is there: that one isn't ours.
+        std::fs::create_dir(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Own(path)
+    };
+    for (name, script) in [
+        ("busy", "set_interval(50, function() local t = os.clock() + 0.01 while os.clock() < t do end end)"),
+        ("idle", "set_interval(1000, function() end)"),
+    ] {
+        let dir = own.0.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("resource.toml"), "server_scripts = [\"server.luau\"]\n").unwrap();
+        std::fs::write(dir.join("server.luau"), script).unwrap();
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    let r = Resources::start(&server, own.0.clone(), Admins::default(), |_| {});
+    assert!(!r.console("resources").contains("ms/s"), "nothing before a window");
+    let until = Instant::now() + Duration::from_secs(10);
+    let json = loop {
+        let json: Json = serde_json::from_str(&r.console("resources --json")).unwrap();
+        if json["resources"].as_array().unwrap().iter().all(|x| !x["script_us_per_s"].is_null()) {
+            break json;
+        }
+        assert!(Instant::now() < until, "no figure: {json}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let us = |name: &str| json["resources"].as_array().unwrap().iter().find(|x| x["name"] == name).unwrap()["script_us_per_s"].as_u64().unwrap();
+    // 10 ms every 50 ms is about 200 ms a second; give a slow machine room.
+    assert!(us("busy") > 50_000, "{json}");
+    assert!(us("idle") < us("busy") / 10, "{json}");
+    let text = r.console("resources");
+    assert!(text.lines().any(|l| l.contains("busy") && l.contains("ms/s")), "{text}");
+}
+
 /// Player 0's data is the server's own: every game gets it, a game that
 /// joins later too, and it can't be made private.
 #[test]

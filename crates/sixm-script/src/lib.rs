@@ -181,6 +181,8 @@ pub struct Vm {
     /// Errors from calls the host did not wait on (timers, `emit` inside
     /// scripts), until [`Vm::take_errors`].
     errors: Rc<RefCell<Vec<String>>>,
+    /// Time its scripts have run, all calls together (see [`Vm::busy`]).
+    busy: Cell<Duration>,
     /// FiveM manifest metadata for cross-resource `GetResourceMetadata`.
     fivem_meta: RefCell<std::collections::BTreeMap<String, Vec<String>>>,
 }
@@ -262,6 +264,7 @@ impl Vm {
             start: Instant::now(),
             log,
             errors: Rc::new(RefCell::new(Vec::new())),
+            busy: Cell::new(Duration::ZERO),
             fivem_meta: RefCell::default(),
             env,
             lua,
@@ -563,12 +566,14 @@ impl Vm {
     pub fn guarded<R>(&self, f: impl FnOnce() -> mlua::Result<R>) -> Result<R, String> {
         // Nested calls (an event fired from a script) keep the outer limit.
         let outer = self.deadline.get();
-        if outer.is_none() {
-            self.deadline.set(Some(Instant::now() + self.limits.per_call));
+        let started = outer.is_none().then(Instant::now);
+        if let Some(at) = started {
+            self.deadline.set(Some(at + self.limits.per_call));
         }
         let r = f();
-        if outer.is_none() {
+        if let Some(at) = started {
             self.deadline.set(None);
+            self.busy.set(self.busy.get() + at.elapsed());
         }
         r.map_err(err)
     }
@@ -815,6 +820,14 @@ impl Vm {
     }
 
     /// Bytes its scripts hold now.
+    /// How long its scripts have run since it was made: every call the
+    /// host made into it (events, timers, commands, loads), with what they
+    /// called in other resources. A call made from inside another (an
+    /// event a script fires) counts once, in the outer one.
+    pub fn busy(&self) -> Duration {
+        self.busy.get()
+    }
+
     pub fn memory(&self) -> usize {
         self.lua.used_memory()
     }
@@ -1109,6 +1122,45 @@ thread_local! {
 /// How many of Luau's interrupt asks (calls and loop turns) pass between
 /// two looks at the clock for the time limit.
 const CLOCK_EVERY: u32 = 64;
+
+/// A resource's script time per second of real time, over the last
+/// [`Load::WINDOW`]: what its scripts cost the thread they run on.
+#[derive(Debug, Clone, Copy)]
+pub struct Load {
+    at: Instant,
+    busy: Duration,
+    per_second: Option<Duration>,
+}
+
+impl Load {
+    /// How often the figure is taken.
+    pub const WINDOW: Duration = Duration::from_secs(2);
+
+    pub fn new(vm: &Vm) -> Self {
+        Load { at: Instant::now(), busy: vm.busy(), per_second: None }
+    }
+
+    /// Takes the figure again once a window has passed since the last.
+    pub fn sample(&mut self, vm: &Vm) {
+        self.sample_at(vm.busy(), Instant::now());
+    }
+
+    fn sample_at(&mut self, busy: Duration, now: Instant) {
+        let span = now.saturating_duration_since(self.at);
+        if span < Self::WINDOW {
+            return;
+        }
+        let used = busy.saturating_sub(self.busy);
+        self.per_second = Some(used.mul_f64(1.0 / span.as_secs_f64()));
+        self.at = now;
+        self.busy = busy;
+    }
+
+    /// Script time per second over the last window, once one has passed.
+    pub fn per_second(&self) -> Option<Duration> {
+        self.per_second
+    }
+}
 
 /// How many timers a script may have at once. Each is a table and a function
 /// that live until they run or are cleared, and nothing bounded them: a loop

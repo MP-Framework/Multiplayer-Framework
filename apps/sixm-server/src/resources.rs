@@ -687,6 +687,8 @@ struct Running {
     picks: BTreeMap<String, u64>,
     /// This running copy's number, for what it holds in [`Host::limits`].
     owner: u64,
+    /// Its scripts' time per second, for `resources`.
+    load: std::cell::Cell<sixm_script::Load>,
 }
 
 struct Host {
@@ -1426,6 +1428,9 @@ impl Host {
                 for e in r.vm.tick() {
                     (self.log)(format!("[{name}] error: {e}"));
                 }
+                let mut load = r.load.get();
+                load.sample(&r.vm);
+                r.load.set(load);
             }
             self.do_later();
             self.joins.borrow_mut().sweep();
@@ -1832,6 +1837,8 @@ impl Host {
                         "running": r.is_some(),
                         "version": r.map_or("", |r| r.manifest.version.as_str()),
                         "kib": r.map(|r| r.vm.memory() / 1024),
+                        // Script time per second, in microseconds: null until measured.
+                        "script_us_per_s": r.and_then(|r| r.load.get().per_second()).map(|d| d.as_micros() as u64),
                     })
                 }).collect();
                 serde_json::json!({"sixm_status": 1, "resources": resources}).to_string()
@@ -1842,10 +1849,11 @@ impl Host {
                     .iter()
                     .map(|(name, auto)| match self.running.get(name) {
                         Some(r) => format!(
-                            "  {name} {}: running{}, {} KiB{}, {}",
+                            "  {name} {}: running{}, {} KiB{}{}, {}",
                             r.manifest.version,
                             if r.has_client { ", sent to players" } else { "" },
                             r.vm.memory() / 1024,
+                            r.load.get().per_second().map_or(String::new(), |d| format!(", scripts {:.1} ms/s", d.as_secs_f64() * 1e3)),
                             if r.manifest.description.is_empty() { String::new() } else { format!(" ({})", r.manifest.description) },
                             r.lease.report()
                         ),
@@ -1993,6 +2001,7 @@ impl Host {
                 db,
                 net,
                 lease,
+                load: std::cell::Cell::new(sixm_script::Load::new(&vm)),
                 vm: std::rc::Rc::new(vm),
                 manifest,
                 has_client,

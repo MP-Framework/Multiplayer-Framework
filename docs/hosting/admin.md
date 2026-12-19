@@ -36,6 +36,14 @@ not access to the server window. Use Ctrl+C to shut down; `stop` is for a resour
 | `admins` | same as `admin` | Alias for all three operations. |
 | `anticheat` | none, `off`, `log`, `on`, or `kick` | Show the current server-side god mode anticheat mode (`off` by default), or change it until restart. `log` emits `ev=anticheat` trigger (`would_kick`) and near-miss lines by player ID without kicking; `kick`/`on` kicks offenders. Admins and resource-exempt players bypass anticheat. |
 
+### Which resource costs what
+
+`resources` shows each running resource's script time as `scripts 1.2 ms/s`:
+how long its scripts ran per second over the last two seconds, events,
+timers and commands together. The server runs every resource's scripts on
+one thread, so the sum of these figures is how busy that thread is: a
+resource at hundreds of ms/s is slowing every other one down.
+
 ### Machine-readable status
 
 For a local supervisor, type `players --json` or `resources --json` in the
@@ -43,7 +51,10 @@ server window. After the usual time prefix, each reply is one JSON object
 with `sixm_status` set to `1` and either a `players` or a `resources` array.
 Player rows contain numeric `id`, `name` and the same short public `key`
 shown by `players`. Resource rows contain `name`, `running`, `version` and
-`kib` (Luau memory in KiB). Stopped resources have an empty version and
+`kib` (Luau memory in KiB) and `script_us_per_s`: the time its scripts
+took per second of real time over the last two seconds, in microseconds
+(1000 is 1 ms a second). It is null for a stopped resource and in a
+resource's first two seconds. Stopped resources have an empty version and
 null memory. Ignore unknown fields. Neither command opens a network port.
 Older builds may reply in plain text. Treat names as untrusted display
 text and short keys as hints, never as proof of identity.
