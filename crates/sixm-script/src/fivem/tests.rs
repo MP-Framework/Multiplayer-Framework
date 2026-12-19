@@ -1805,6 +1805,29 @@ fn controls_are_their_keyboard_keys() {
 }
 
 #[test]
+fn heading_and_angle_from_2d_vectors() {
+    let (vm, _) = vm(true, &Info::default());
+    assert_eq!(
+        vm.eval(
+            r#"
+            return {
+                GetHeadingFromVector_2d(0, 1),
+                GetHeadingFromVector_2d(-1, 0),
+                GetHeadingFromVector_2d(0, -1),
+                GetHeadingFromVector_2d(1, 0),
+                GetHeadingFromVector_2d(0, 0),
+                math.abs(GetAngleBetween_2dVectors(1, 0, 0, 1) - 90) < 1e-6,
+                math.abs(GetAngleBetween_2dVectors(1, 0, -1, 0) - 180) < 1e-6,
+                GetAngleBetween_2dVectors(0, 0, 1, 0),
+            }
+            "#
+        )
+        .unwrap(),
+        json!([0, 90, 180, 270, 0, true, true, 0])
+    );
+}
+
+#[test]
 fn cloud_posix_utc_and_local_time_return_valid_components() {
     let (vm, _) = vm(true, &Info::default());
     assert_eq!(
