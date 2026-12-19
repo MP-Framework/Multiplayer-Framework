@@ -519,6 +519,27 @@ fn own_deaths_raise_baseevents_on_the_client() {
     );
 }
 
+/// GetPedCauseOfDeath and GetPedSourceOfDeath answer for the player's own
+/// last death, until they are up again; for anyone else, 0.
+#[test]
+fn own_death_is_read_back_as_fivem_scripts_do() {
+    let (vm, _) = vm_with("radar", false, &Info::default(), None, |vm, _| {
+        vm.function("", "__log", |_, _: Variadic<Value>| Ok(())).unwrap();
+        vm.function("input", "has_key", |_, _: String| Ok(true)).unwrap();
+        vm.load("mocks", GAME_MOCKS).unwrap();
+        vm.load("killer", "__fivem.game.GetPlayerPed = function(p) return if p == 4 then 0x10004 else 0 end").unwrap();
+    });
+    vm.load_fivem("c.lua", "function ask(ped) return { GetPedCauseOfDeath(ped or PlayerPedId()), GetPedSourceOfDeath(ped or PlayerPedId()) } end").unwrap();
+    assert_eq!(vm.eval("return ask()").unwrap(), json!([0, 0]));
+    vm.fire("own_died", &[json!({"killer": 4, "weapon": 0x1b06d571})]);
+    assert_eq!(vm.eval("return ask()").unwrap(), json!([0x1b06d571, 0x10004]));
+    assert_eq!(vm.eval("return ask(22)").unwrap(), json!([0, 0]));
+    vm.fire("own_died", &[json!({"weapon": 0x2c3ee6a1})]);
+    assert_eq!(vm.eval("return ask()").unwrap(), json!([0x2c3ee6a1, 0]));
+    vm.fire("own_respawned", &[]);
+    assert_eq!(vm.eval("return ask()").unwrap(), json!([0, 0]));
+}
+
 #[test]
 fn does_player_exist_and_is_ped_a_player_on_server() {
     let (vm, _) = vm(true, &Info::default());
