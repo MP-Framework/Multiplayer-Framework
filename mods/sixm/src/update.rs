@@ -26,7 +26,7 @@ mod policy;
 pub mod server;
 
 /// This build. Raised for every release: only a higher one replaces it.
-pub const BUILD: u32 = 195;
+pub const BUILD: u32 = 196;
 /// A test build of a pull request: `SIXM_TEST_BUILD` when it was built, `<number>-<short commit>`
 /// (CI's `test-build` label, `.github/workflows/test.yml`). None in a release. A test build never
 /// updates itself, neither to a release nor to a server's build, so the release can't replace

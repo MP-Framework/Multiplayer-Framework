@@ -49,7 +49,7 @@ pub static CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The MP Framework build shipped with this server and its bot, not the wire version.
 /// Keep in step with the mod's update::BUILD (checked by the mod's tests).
-pub const BUILD: u32 = 195;
+pub const BUILD: u32 = 196;
 
 pub use client::{Client, Event, Farewell, HISTORY, View};
 pub use identity::Identity;
